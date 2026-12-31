@@ -16,14 +16,13 @@
 // buffers, C-ABI worker hooks, and multi-threaded synchronization without
 // forming whole-struct borrows over shared decoder state.
 
-use crate::aom::aom_codec::{aom_internal_error, aom_merge_corrupted_flag};
-use crate::aom_dsp::aom_dsp_common::clamp;
+use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::bitreader::{
     aom_reader_find_begin, aom_reader_find_end, aom_reader_has_overflowed, aom_reader_init,
     aom_reader_tell, reader_parts,
 };
-use crate::aom_dsp::bitreader_buffer::{aom_rb_bytes_read, aom_rb_read_bit, aom_rb_read_literal};
-use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign, aom_memset16};
+use crate::aom_dsp::bitreader_buffer::{aom_rb_bytes_read, aom_rb_read_literal};
+use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
 use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
 use crate::aom_util::aom_thread::aom_get_worker_interface;
 use crate::av1::common::alloccommon::{
@@ -41,20 +40,13 @@ use crate::av1::common::av1_common_int::{
     update_ext_partition_context,
 };
 use crate::av1::common::blockd::{
-    av1_get_block_dimensions, av1_get_max_uv_txsize, av1_get_tx_size, av1_get_tx_type,
-    av1_get_txb_size_index, av1_reset_entropy_context, av1_reset_loop_filter_delta,
-    av1_reset_loop_restoration, av1_setup_block_planes, block_signals_txsize,
-    get_partition_subsize, get_plane_block_size, get_plane_type, get_vartx_max_txsize,
-    has_second_ref, is_cur_buf_hbd, is_global_mv_block, is_inter_block, is_interintra_pred,
-    is_intrabc_block, is_masked_compound_type, max_neighbor_obmc,
+    av1_get_block_dimensions, av1_get_tx_size, av1_get_tx_type, av1_reset_entropy_context,
+    av1_reset_loop_filter_delta, av1_reset_loop_restoration, av1_setup_block_planes,
+    get_plane_type, get_vartx_max_txsize, is_cur_buf_hbd, is_global_mv_block,
+    is_masked_compound_type,
 };
 use crate::av1::common::cdef::{av1_cdef_frame, av1_cdef_init_fb_row};
 use crate::av1::common::cfl::{cfl_init, cfl_store_block, cfl_store_tx, store_cfl_required};
-use crate::av1::common::common_data::{
-    av1_ss_size_lookup, block_size_high, block_size_wide, max_txsize_rect_lookup, mi_size_high,
-    mi_size_high_log2, mi_size_wide, mi_size_wide_log2, sub_tx_size_map, tx_size_high_log2,
-    tx_size_high_unit, tx_size_wide_log2, tx_size_wide_unit,
-};
 use crate::av1::common::convolve::get_conv_params_no_round;
 use crate::av1::common::entropy::av1_reset_cdf_symbol_counters;
 use crate::av1::common::entropymode::{
@@ -69,9 +61,7 @@ use crate::av1::common::mvref_common::{
 };
 use crate::av1::common::obmc::{foreach_overlappable_nb_above, foreach_overlappable_nb_left};
 use crate::av1::common::pred_common::get_tx_size_context;
-use crate::av1::common::quant_common::{
-    av1_ac_quant_QTX, av1_dc_quant_QTX, av1_get_qindex, av1_use_qmatrix,
-};
+use crate::av1::common::quant_common::{av1_get_qindex, av1_use_qmatrix};
 use crate::av1::common::reconinter::{
     av1_build_interintra_predictor, av1_build_obmc_inter_prediction,
     av1_dist_wtd_comp_weight_assign, av1_init_comp_mode, av1_init_inter_params,
@@ -115,7 +105,6 @@ use crate::av1::decoder::decodetxb::av1_read_coeffs_txb;
 use crate::av1::decoder::detokenize::av1_decode_palette_tokens;
 use crate::av1::decoder::types::*;
 use crate::platform::c_assert;
-use crate::platform::{pthread_cond_t, pthread_mutex_t};
 use crate::types::*;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -143,16 +132,22 @@ mod core {
     use crate::aom_ports::bitops::get_msb;
     use crate::av1::common::av1_common_int::partition_cdf_length;
     use crate::av1::common::blockd::{
-        block_signals_txsize, bsize_to_max_depth, bsize_to_tx_size_cat, tx_size_from_tx_mode,
+        av1_get_max_uv_txsize, av1_get_txb_size_index, block_signals_txsize, bsize_to_max_depth,
+        bsize_to_tx_size_cat, get_partition_subsize, get_plane_block_size, interintra_allowed_ref,
+        is_interintra_allowed_bsize, is_interintra_allowed_mode, max_neighbor_obmc,
+        mbmi_has_second_ref, mbmi_is_inter, mbmi_is_intrabc, tx_size_from_tx_mode,
     };
     use crate::av1::common::common::get_unsigned_bits;
     use crate::av1::common::common_data::{
-        max_txsize_rect_lookup, mi_size_wide, mi_size_wide_log2, sub_tx_size_map, tx_size_high,
-        tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
+        av1_ss_size_lookup, block_size_high, block_size_wide, max_txsize_rect_lookup, mi_size_high,
+        mi_size_high_log2, mi_size_wide, mi_size_wide_log2, sub_tx_size_map, tx_size_high,
+        tx_size_high_log2, tx_size_high_unit, tx_size_wide, tx_size_wide_log2, tx_size_wide_unit,
     };
     use crate::av1::common::mv::default_warp_params;
+    use crate::av1::common::quant_common::{av1_ac_quant_QTX, av1_dc_quant_QTX};
     use crate::av1::common::restoration::av1_sgr_params;
     use crate::av1::common::seg_common::{av1_is_segfeature_signed, av1_seg_feature_data_max};
+    use crate::av1::decoder::types::*;
     use crate::platform::c_assert;
     use crate::types::*;
 
@@ -2056,6 +2051,8488 @@ mod core {
         }
         need_reset_lf
     }
+
+    // ---- Safe frame-header & setup orchestration (Pass 4A) ----
+
+    #[derive(Copy, Clone)]
+    pub(super) enum HeaderQuery {
+        NumPlanes,
+        FrameIsIntraOnly,
+        FrameIsSframe,
+        SuperresScaled,
+        IsMinTileWidthSatisfied,
+        IsCodedLossless,
+        MightAllowRefFrameMvs,
+        MightAllowWarpedMotion,
+        RefMapNonNull(usize),
+        PrimaryRefNonNull,
+        RbBytesRead,
+        GetQindex(i32, i32),
+        UseQmatrix(i32),
+        ValidRefFrameSize(MV_REFERENCE_FRAME, i32, i32),
+        ValidRefFrameImgFmt(MV_REFERENCE_FRAME),
+    }
+
+    pub(super) enum HeaderCmd<'a> {
+        Raise(aom_codec_err_t, &'static [u8]),
+        RaiseDimLimit(i32, i32, u32),
+        RaiseInvalidFgRef(i32, [i32; 7]),
+        ResetFrameBuffers,
+        ResetRefFrameMap,
+        ShowExistingFrameSwap(usize),
+        AllocErrorResilientRef(usize, u32),
+        CalcSuperresSize(&'a mut i32, &'a mut i32, i32),
+        ResizeContextBuffers(i32, i32),
+        SetupBufferPool,
+        ReadRefDims(MV_REFERENCE_FRAME, &'a mut Option<(i32, i32, i32, i32)>),
+        SetFrameRefs(i32, i32),
+        SetupScaleFactors(MV_REFERENCE_FRAME, i32, i32),
+        SetupFrameBufRefsAndSignBias,
+        TileLimits,
+        CalcTileCols,
+        CalcTileRows,
+        ReallocAboveContexts(i32),
+        SetupPastIndependence,
+        ClearSegMap,
+        ApplySegFeatures(
+            &'a [[bool; SEG_LVL_MAX as usize]; MAX_SEGMENTS as usize],
+            &'a [[i32; SEG_LVL_MAX as usize]; MAX_SEGMENTS as usize],
+        ),
+        CopySegFromPrev,
+        CopySegToCur,
+        ResetLoopFilterDelta(i32),
+        CopyPrevLfDeltas,
+        CopyCurLfDeltas,
+        SetupSkipModeAllowed,
+        ReadPrevGlobalMotion(usize, &'a mut WarpedMotionParams),
+        GetShearParams(&'a mut WarpedMotionParams, &'a mut bool),
+        CopyFilmGrainFromRef(usize, u16),
+        CheckTrailingBits,
+        FinalizeHeaderSetup(i32),
+    }
+
+    pub(super) enum CurFrameSet {
+        DefaultLfDeltas,
+        GlobalMotion([WarpedMotionParams; 8]),
+        ResetGlobalMotion,
+        FilmGrain(aom_film_grain_t),
+        ShowableFrame(i32),
+        FilmGrainPresent(u8),
+        FrameType(FRAME_TYPE),
+        BufColorMetadata {
+            bit_depth: u32,
+            color_primaries: aom_color_primaries_t,
+            transfer_characteristics: aom_transfer_characteristics_t,
+            matrix_coefficients: aom_matrix_coefficients_t,
+            monochrome: u8,
+            chroma_sample_position: aom_chroma_sample_position_t,
+            color_range: aom_color_range_t,
+            render_width: i32,
+            render_height: i32,
+        },
+    }
+
+    pub(super) trait HeaderOps {
+        fn with_cursor<R>(
+            &mut self,
+            f: impl FnOnce(&mut BitCursor<'_, &mut dyn FnMut()>) -> R,
+        ) -> R;
+        fn with_pbi<R>(&mut self, f: impl FnOnce(&mut AV1Decoder) -> R) -> R;
+        fn with_seq<R>(&self, f: impl FnOnce(&SequenceHeader) -> R) -> R;
+        fn cur_frame_set(&mut self, set: CurFrameSet);
+        fn query(&mut self, q: HeaderQuery) -> i32;
+        fn exec(&mut self, cmd: HeaderCmd<'_>);
+    }
+
+    fn setup_segmentation_core(ops: &mut impl HeaderOps) {
+        let enabled = ops.with_cursor(|c| c.read_bit() as u8);
+        ops.with_pbi(|pbi| {
+            let seg = &mut pbi.common.seg;
+            seg.update_map = 0;
+            seg.update_data = 0;
+            seg.temporal_update = 0;
+            seg.enabled = enabled;
+        });
+        if enabled == 0 {
+            ops.exec(HeaderCmd::ClearSegMap);
+            return;
+        }
+        let primary_ref = ops.with_pbi(|pbi| pbi.common.features.primary_ref_frame);
+        let (update_map, temporal_update, update_data) = if primary_ref == PRIMARY_REF_NONE {
+            (1u8, 0u8, 1u8)
+        } else {
+            ops.with_cursor(|c| {
+                let um = c.read_bit() as u8;
+                let tu = if um != 0 { c.read_bit() as u8 } else { 0 };
+                let ud = c.read_bit() as u8;
+                (um, tu, ud)
+            })
+        };
+        ops.with_pbi(|pbi| {
+            pbi.common.seg.update_map = update_map;
+            pbi.common.seg.temporal_update = temporal_update;
+            pbi.common.seg.update_data = update_data;
+        });
+        ops.exec(HeaderCmd::CopySegFromPrev); // sets last_frame_seg_map; also copies seg if !update_data
+        if update_data != 0 {
+            let (en, vals) = ops.with_cursor(|c| read_seg_features(c));
+            ops.exec(HeaderCmd::ApplySegFeatures(&en, &vals));
+        }
+        ops.exec(HeaderCmd::CopySegToCur);
+    }
+
+    fn setup_loopfilter_core(ops: &mut impl HeaderOps) {
+        let num_planes = ops.query(HeaderQuery::NumPlanes);
+        let skip_lf = ops.with_pbi(|pbi| {
+            pbi.common.features.allow_intrabc || pbi.common.features.coded_lossless
+        });
+        if skip_lf {
+            ops.cur_frame_set(CurFrameSet::DefaultLfDeltas);
+            return;
+        }
+        ops.exec(HeaderCmd::CopyPrevLfDeltas);
+        let mut lf = ops.with_pbi(|pbi| pbi.common.lf);
+        ops.with_cursor(|c| read_loopfilter_header(&mut lf, num_planes, c));
+        ops.with_pbi(|pbi| pbi.common.lf = lf);
+        ops.exec(HeaderCmd::CopyCurLfDeltas);
+    }
+
+    fn setup_segmentation_dequant_core(ops: &mut impl HeaderOps) {
+        let bit_depth = ops.with_seq(|s| s.bit_depth);
+        let max_segments = ops.with_pbi(|pbi| {
+            if pbi.common.seg.enabled != 0 {
+                MAX_SEGMENTS as usize
+            } else {
+                1
+            }
+        });
+        for i in 0..max_segments {
+            let use_qm = ops.query(HeaderQuery::UseQmatrix(i as i32)) != 0;
+            ops.with_pbi(|pbi| {
+                let qindex = pbi.dcb.xd.qindex[i];
+                let qp = &mut pbi.common.quant_params;
+                qp.y_dequant_QTX[i][0] = av1_dc_quant_QTX(qindex, qp.y_dc_delta_q, bit_depth);
+                qp.y_dequant_QTX[i][1] = av1_ac_quant_QTX(qindex, 0, bit_depth);
+                qp.u_dequant_QTX[i][0] = av1_dc_quant_QTX(qindex, qp.u_dc_delta_q, bit_depth);
+                qp.u_dequant_QTX[i][1] = av1_ac_quant_QTX(qindex, qp.u_ac_delta_q, bit_depth);
+                qp.v_dequant_QTX[i][0] = av1_dc_quant_QTX(qindex, qp.v_dc_delta_q, bit_depth);
+                qp.v_dequant_QTX[i][1] = av1_ac_quant_QTX(qindex, qp.v_ac_delta_q, bit_depth);
+                let qm_y = if use_qm { qp.qmatrix_level_y } else { NUM_QM_LEVELS - 1 } as usize;
+                let qm_u = if use_qm { qp.qmatrix_level_u } else { NUM_QM_LEVELS - 1 } as usize;
+                let qm_v = if use_qm { qp.qmatrix_level_v } else { NUM_QM_LEVELS - 1 } as usize;
+                for j in 0..(TX_SIZES_ALL as usize) {
+                    c_assert!(
+                        !qp.giqmatrix[qm_y][AOM_PLANE_Y as usize][j].is_null()
+                            || qm_y == (NUM_QM_LEVELS - 1) as usize,
+                        c"quant_params->giqmatrix[qmlevel][plane][tx_size] != NULL || qmlevel == NUM_QM_LEVELS - 1",
+                        c"upstream/aom/av1/decoder/decodeframe.c",
+                        1860,
+                        c"get_iqmatrix"
+                    );
+                    qp.y_iqmatrix[i][j] = qp.giqmatrix[qm_y][AOM_PLANE_Y as usize][j];
+                    qp.u_iqmatrix[i][j] = qp.giqmatrix[qm_u][AOM_PLANE_U as usize][j];
+                    qp.v_iqmatrix[i][j] = qp.giqmatrix[qm_v][AOM_PLANE_V as usize][j];
+                }
+            });
+        }
+    }
+
+    fn setup_superres_core(ops: &mut impl HeaderOps, width: &mut i32, height: &mut i32) {
+        ops.with_pbi(|pbi| {
+            pbi.common.superres_upscaled_width = *width;
+            pbi.common.superres_upscaled_height = *height;
+        });
+        if ops.with_seq(|s| s.enable_superres) == 0 {
+            return;
+        }
+        let bit = ops.with_cursor(|c| c.read_bit());
+        if bit != 0 {
+            let denom = ops.with_cursor(|c| c.read_literal(SUPERRES_SCALE_BITS))
+                + SUPERRES_SCALE_DENOMINATOR_MIN;
+            ops.with_pbi(|pbi| pbi.common.superres_scale_denominator = denom as u8);
+            ops.exec(HeaderCmd::CalcSuperresSize(width, height, denom));
+        } else {
+            ops.with_pbi(|pbi| pbi.common.superres_scale_denominator = SCALE_NUMERATOR as u8);
+        }
+    }
+
+    fn resize_context_buffers_core(
+        ops: &mut impl HeaderOps,
+        width: i32,
+        height: i32,
+        frame_size_limit: u32,
+    ) {
+        if frame_size_limit != 0
+            && (width as u64).wrapping_mul(height as u64) > frame_size_limit as u64
+        {
+            ops.exec(HeaderCmd::RaiseDimLimit(width, height, frame_size_limit));
+        }
+        ops.exec(HeaderCmd::ResizeContextBuffers(width, height));
+    }
+
+    fn setup_frame_size_core(
+        ops: &mut impl HeaderOps,
+        frame_size_override_flag: i32,
+        frame_size_limit: u32,
+    ) {
+        let (max_w, max_h, bits_w, bits_h) = ops.with_seq(|s| {
+            (
+                s.max_frame_width,
+                s.max_frame_height,
+                s.num_bits_width,
+                s.num_bits_height,
+            )
+        });
+        let (mut width, mut height) = if frame_size_override_flag != 0 {
+            let (w, h) = ops.with_cursor(|c| read_frame_size(c, bits_w, bits_h));
+            if w > max_w || h > max_h {
+                ops.exec(HeaderCmd::Raise(
+                    AOM_CODEC_CORRUPT_FRAME,
+                    b"Frame dimensions are larger than the maximum values\0",
+                ));
+            }
+            (w, h)
+        } else {
+            (max_w, max_h)
+        };
+        setup_superres_core(ops, &mut width, &mut height);
+        resize_context_buffers_core(ops, width, height, frame_size_limit);
+        let (up_w, up_h) = ops.with_pbi(|pbi| {
+            (
+                pbi.common.superres_upscaled_width,
+                pbi.common.superres_upscaled_height,
+            )
+        });
+        let (rw, rh) = ops.with_cursor(|c| setup_render_size(up_w, up_h, c));
+        ops.with_pbi(|pbi| {
+            pbi.common.render_width = rw;
+            pbi.common.render_height = rh;
+        });
+        ops.exec(HeaderCmd::SetupBufferPool);
+    }
+
+    fn setup_frame_size_with_refs_core(ops: &mut impl HeaderOps, frame_size_limit: u32) {
+        let mut width = 0;
+        let mut height = 0;
+        let mut found = false;
+        for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
+            if ops.with_cursor(|c| c.read_bit()) != 0 {
+                let mut dims = None;
+                ops.exec(HeaderCmd::ReadRefDims(i as MV_REFERENCE_FRAME, &mut dims));
+                let Some((w, h, rw, rh)) = dims else {
+                    ops.exec(HeaderCmd::Raise(
+                        AOM_CODEC_CORRUPT_FRAME,
+                        b"Invalid condition: invalid reference buffer\0",
+                    ));
+                    unreachable!();
+                };
+                width = w;
+                height = h;
+                ops.with_pbi(|pbi| {
+                    pbi.common.render_width = rw;
+                    pbi.common.render_height = rh;
+                });
+                setup_superres_core(ops, &mut width, &mut height);
+                resize_context_buffers_core(ops, width, height, frame_size_limit);
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            let (bits_w, bits_h) = ops.with_seq(|s| (s.num_bits_width, s.num_bits_height));
+            let (w, h) = ops.with_cursor(|c| read_frame_size(c, bits_w, bits_h));
+            width = w;
+            height = h;
+            setup_superres_core(ops, &mut width, &mut height);
+            resize_context_buffers_core(ops, width, height, frame_size_limit);
+            let (up_w, up_h) = ops.with_pbi(|pbi| {
+                (
+                    pbi.common.superres_upscaled_width,
+                    pbi.common.superres_upscaled_height,
+                )
+            });
+            let (rw, rh) = ops.with_cursor(|c| setup_render_size(up_w, up_h, c));
+            ops.with_pbi(|pbi| {
+                pbi.common.render_width = rw;
+                pbi.common.render_height = rh;
+            });
+        }
+        if width <= 0 || height <= 0 {
+            ops.exec(HeaderCmd::Raise(
+                AOM_CODEC_CORRUPT_FRAME,
+                b"Invalid frame size\0",
+            ));
+        }
+        let mut has_valid_ref = false;
+        for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
+            if ops.query(HeaderQuery::ValidRefFrameSize(
+                i as MV_REFERENCE_FRAME,
+                width,
+                height,
+            )) != 0
+            {
+                has_valid_ref = true;
+            }
+        }
+        if !has_valid_ref {
+            ops.exec(HeaderCmd::Raise(
+                AOM_CODEC_CORRUPT_FRAME,
+                b"Referenced frame has invalid size\0",
+            ));
+        }
+        for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
+            if ops.query(HeaderQuery::ValidRefFrameImgFmt(i as MV_REFERENCE_FRAME)) == 0 {
+                ops.exec(HeaderCmd::Raise(
+                    AOM_CODEC_CORRUPT_FRAME,
+                    b"Referenced frame has incompatible color format\0",
+                ));
+            }
+        }
+        ops.exec(HeaderCmd::SetupBufferPool);
+    }
+
+    fn read_tile_info_core(ops: &mut impl HeaderOps) {
+        let mib_log2 = ops.with_seq(|s| s.mib_size_log2);
+        let (width_sb, height_sb) = ops.with_pbi(|pbi| {
+            let mp = &pbi.common.mi_params;
+            (
+                (mp.mi_cols + (1 << mib_log2) - 1) >> mib_log2,
+                (mp.mi_rows + (1 << mib_log2) - 1) >> mib_log2,
+            )
+        });
+        ops.exec(HeaderCmd::TileLimits);
+        let mut tiles = ops.with_pbi(|pbi| pbi.common.tiles);
+        ops.with_cursor(|c| read_tile_cols_header(&mut tiles, width_sb, c));
+        ops.with_pbi(|pbi| pbi.common.tiles = tiles);
+        ops.exec(HeaderCmd::CalcTileCols);
+        let mut tiles = ops.with_pbi(|pbi| pbi.common.tiles);
+        ops.with_cursor(|c| read_tile_rows_header(&mut tiles, height_sb, c));
+        ops.with_pbi(|pbi| pbi.common.tiles = tiles);
+        ops.exec(HeaderCmd::CalcTileRows);
+        let tiles = ops.with_pbi(|pbi| pbi.common.tiles);
+        match ops.with_cursor(|c| read_tile_context_and_size_bytes(&tiles, c)) {
+            Ok((ctx_id, tile_sz)) => ops.with_pbi(|pbi| {
+                pbi.context_update_tile_id = ctx_id;
+                if let Some(sz) = tile_sz {
+                    pbi.tile_size_bytes = sz;
+                }
+            }),
+            Err(e) => ops.exec(HeaderCmd::Raise(e.code, e.msg)),
+        }
+    }
+
+    fn read_global_motion_core(ops: &mut impl HeaderOps) {
+        let allow_hp = ops.with_pbi(|pbi| pbi.common.features.allow_high_precision_mv);
+        for frame in (LAST_FRAME as usize)..=(ALTREF_FRAME as usize) {
+            let mut ref_params = default_warp_params;
+            ops.exec(HeaderCmd::ReadPrevGlobalMotion(frame, &mut ref_params));
+            let mut params =
+                ops.with_cursor(|c| read_global_motion_params_core(&ref_params, c, allow_hp));
+            let mut valid = false;
+            ops.exec(HeaderCmd::GetShearParams(&mut params, &mut valid));
+            if !valid {
+                params.invalid = 1;
+            }
+            ops.with_pbi(|pbi| pbi.common.global_motion[frame] = params);
+        }
+        let gm = ops.with_pbi(|pbi| pbi.common.global_motion);
+        ops.cur_frame_set(CurFrameSet::GlobalMotion(gm));
+    }
+
+    pub(super) fn read_film_grain_core(ops: &mut impl HeaderOps) {
+        let seq = ops.with_seq(|s| *s);
+        let (show, showable, frame_type, remapped, mut fg) = ops.with_pbi(|pbi| {
+            let cm = &pbi.common;
+            (
+                cm.show_frame,
+                cm.showable_frame,
+                cm.current_frame.frame_type,
+                cm.remapped_ref_idx,
+                cm.film_grain_params,
+            )
+        });
+        if seq.film_grain_params_present != 0 && (show != 0 || showable != 0) {
+            let remapped_7 = [
+                remapped[0],
+                remapped[1],
+                remapped[2],
+                remapped[3],
+                remapped[4],
+                remapped[5],
+                remapped[6],
+            ];
+            let res = ops.with_cursor(|c| {
+                read_film_grain_params_core(&mut fg, &seq, frame_type, &remapped_7, c)
+            });
+            match res {
+                Ok(FilmGrainReadResult::Done) => {
+                    ops.with_pbi(|pbi| pbi.common.film_grain_params = fg);
+                }
+                Ok(FilmGrainReadResult::CopyFromRef {
+                    ref_idx,
+                    random_seed,
+                }) => {
+                    ops.exec(HeaderCmd::CopyFilmGrainFromRef(ref_idx, random_seed));
+                }
+                Err(FilmGrainReadError::Static(e)) => ops.exec(HeaderCmd::Raise(e.code, e.msg)),
+                Err(FilmGrainReadError::InvalidRefIdx {
+                    ref_idx,
+                    remapped_ref_idx,
+                }) => {
+                    ops.exec(HeaderCmd::RaiseInvalidFgRef(ref_idx, remapped_ref_idx));
+                }
+            }
+        } else {
+            ops.with_pbi(|pbi| pbi.common.film_grain_params = zeroed_film_grain());
+        }
+        let fg_final = ops.with_pbi(|pbi| {
+            pbi.common.film_grain_params.bit_depth = seq.bit_depth as u32;
+            pbi.common.film_grain_params
+        });
+        ops.cur_frame_set(CurFrameSet::FilmGrain(fg_final));
+    }
+
+    fn update_ref_frame_id_core(ops: &mut impl HeaderOps) {
+        ops.with_pbi(|pbi| {
+            let flags = pbi.common.current_frame.refresh_frame_flags;
+            let cur_id = pbi.common.current_frame_id;
+            for i in 0..(REF_FRAMES as usize) {
+                if ((flags >> i) & 1) != 0 {
+                    pbi.common.ref_frame_id[i] = cur_id;
+                    pbi.valid_for_referencing[i] = 1;
+                }
+            }
+        });
+    }
+
+    fn read_uncompressed_header_core(ops: &mut impl HeaderOps) -> i32 {
+        let seq = ops.with_seq(|s| *s);
+        let ready = ops.with_pbi(|pbi| {
+            pbi.sframe_info.is_s_frame = 0;
+            pbi.sframe_info.is_s_frame_at_altref = 0;
+            pbi.sequence_header_ready
+        });
+        if ready == 0 {
+            ops.exec(HeaderCmd::Raise(
+                AOM_CODEC_CORRUPT_FRAME,
+                b"No sequence header\0",
+            ));
+        }
+
+        if seq.reduced_still_picture_hdr != 0 {
+            let seq_changed = ops.with_pbi(|pbi| {
+                pbi.common.show_existing_frame = 0;
+                pbi.common.show_frame = 1;
+                pbi.common.current_frame.frame_type = KEY_FRAME as FRAME_TYPE;
+                let changed = pbi.sequence_header_changed != 0;
+                if changed {
+                    pbi.sequence_header_changed = 0;
+                    pbi.decoding_first_frame = 1;
+                }
+                pbi.common.features.error_resilient_mode = true;
+                changed
+            });
+            if seq_changed {
+                ops.exec(HeaderCmd::ResetFrameBuffers);
+            }
+        } else {
+            let show_existing = ops.with_cursor(|c| c.read_bit());
+            ops.with_pbi(|pbi| {
+                pbi.common.show_existing_frame = show_existing;
+                pbi.reset_decoder_state = 0;
+            });
+            if show_existing != 0 {
+                if ops.with_pbi(|pbi| pbi.sequence_header_changed != 0) {
+                    ops.exec(HeaderCmd::Raise(
+                        AOM_CODEC_CORRUPT_FRAME,
+                        b"New sequence header starts with a show_existing_frame.\0",
+                    ));
+                }
+                let existing_idx = ops.with_cursor(|c| c.read_literal(3)) as usize;
+                if ops.query(HeaderQuery::RefMapNonNull(existing_idx)) == 0 {
+                    ops.exec(HeaderCmd::Raise(
+                        AOM_CODEC_UNSUP_BITSTREAM,
+                        b"Buffer does not contain a decoded frame\0",
+                    ));
+                }
+                if seq.decoder_model_info_present_flag != 0
+                    && seq.timing_info.equal_picture_interval == 0
+                {
+                    let len = seq.decoder_model_info.frame_presentation_time_length;
+                    let fpt = ops.with_cursor(|c| c.read_unsigned_literal(len));
+                    ops.with_pbi(|pbi| pbi.common.frame_presentation_time = fpt);
+                }
+                if seq.frame_id_numbers_present_flag != 0 {
+                    let display_id = ops.with_cursor(|c| c.read_literal(seq.frame_id_length));
+                    let mismatch = ops.with_pbi(|pbi| {
+                        display_id != pbi.common.ref_frame_id[existing_idx]
+                            || pbi.valid_for_referencing[existing_idx] == 0
+                    });
+                    if mismatch {
+                        ops.exec(HeaderCmd::Raise(
+                            AOM_CODEC_CORRUPT_FRAME,
+                            b"Reference buffer frame ID mismatch\0",
+                        ));
+                    }
+                }
+                ops.exec(HeaderCmd::ShowExistingFrameSwap(existing_idx));
+                let reset_state = ops.with_pbi(|pbi| pbi.reset_decoder_state);
+                if reset_state != 0 {
+                    let need_resync = ops.with_pbi(|pbi| {
+                        pbi.common.current_frame.frame_type = KEY_FRAME as FRAME_TYPE;
+                        pbi.common.current_frame.refresh_frame_flags = (1 << REF_FRAMES as i32) - 1;
+                        pbi.common.remapped_ref_idx.fill(INVALID_IDX);
+                        let nr = pbi.need_resync != 0;
+                        pbi.need_resync = 0;
+                        pbi.common.current_frame_id = pbi.common.ref_frame_id[existing_idx];
+                        pbi.common.features.refresh_frame_context =
+                            REFRESH_FRAME_CONTEXT_DISABLED as REFRESH_FRAME_CONTEXT_MODE;
+                        nr
+                    });
+                    if need_resync {
+                        ops.exec(HeaderCmd::ResetRefFrameMap);
+                    }
+                    update_ref_frame_id_core(ops);
+                } else {
+                    ops.with_pbi(|pbi| pbi.common.current_frame.refresh_frame_flags = 0);
+                }
+                return 0;
+            }
+
+            let frame_type = ops.with_cursor(|c| c.read_literal(2)) as FRAME_TYPE;
+            let seq_changed = ops.with_pbi(|pbi| {
+                pbi.common.current_frame.frame_type = frame_type;
+                pbi.sequence_header_changed != 0
+            });
+            if seq_changed {
+                if frame_type as i32 == KEY_FRAME as i32 {
+                    ops.with_pbi(|pbi| {
+                        pbi.sequence_header_changed = 0;
+                        pbi.decoding_first_frame = 1;
+                    });
+                    ops.exec(HeaderCmd::ResetFrameBuffers);
+                } else {
+                    ops.exec(HeaderCmd::Raise(
+                        AOM_CODEC_CORRUPT_FRAME,
+                        b"Sequence header has changed without a keyframe.\0",
+                    ));
+                }
+            }
+            let show_frame = ops.with_cursor(|c| c.read_bit());
+            ops.with_pbi(|pbi| {
+                pbi.common.show_frame = show_frame;
+                if show_frame == 0 {
+                    pbi.is_arf_frame_present = 1;
+                }
+                if show_frame == 0 && frame_type as i32 == KEY_FRAME as i32 {
+                    pbi.is_fwd_kf_present = 1;
+                }
+                if frame_type as i32 == S_FRAME as i32 {
+                    pbi.sframe_info.is_s_frame = 1;
+                    pbi.sframe_info.is_s_frame_at_altref = i32::from(show_frame == 0);
+                }
+            });
+            if seq.still_picture != 0 && (frame_type as i32 != KEY_FRAME as i32 || show_frame == 0)
+            {
+                ops.exec(HeaderCmd::Raise(
+                    AOM_CODEC_CORRUPT_FRAME,
+                    b"Still pictures must be coded as shown keyframes\0",
+                ));
+            }
+            let mut showable_frame = i32::from(frame_type as i32 != KEY_FRAME as i32);
+            if show_frame != 0 {
+                if seq.decoder_model_info_present_flag != 0
+                    && seq.timing_info.equal_picture_interval == 0
+                {
+                    let len = seq.decoder_model_info.frame_presentation_time_length;
+                    let fpt = ops.with_cursor(|c| c.read_unsigned_literal(len));
+                    ops.with_pbi(|pbi| pbi.common.frame_presentation_time = fpt);
+                }
+            } else {
+                showable_frame = ops.with_cursor(|c| c.read_bit());
+            }
+            ops.with_pbi(|pbi| pbi.common.showable_frame = showable_frame);
+            ops.cur_frame_set(CurFrameSet::ShowableFrame(showable_frame));
+            let is_sframe = ops.query(HeaderQuery::FrameIsSframe) != 0;
+            let err_res = is_sframe
+                || (frame_type as i32 == KEY_FRAME as i32 && show_frame != 0)
+                || ops.with_cursor(|c| c.read_bit()) != 0;
+            ops.with_pbi(|pbi| pbi.common.features.error_resilient_mode = err_res);
+        }
+
+        let (frame_type, show_frame) =
+            ops.with_pbi(|pbi| (pbi.common.current_frame.frame_type, pbi.common.show_frame));
+        if frame_type as i32 == KEY_FRAME as i32 && show_frame != 0 {
+            ops.with_pbi(|pbi| pbi.valid_for_referencing = [0; 8]);
+        }
+        let (disable_cdf, allow_sct, force_int_mv) = ops.with_cursor(|c| {
+            let d = c.read_bit() != 0;
+            let sct = if seq.force_screen_content_tools == 2 {
+                c.read_bit() != 0
+            } else {
+                seq.force_screen_content_tools != 0
+            };
+            let fim = if sct {
+                if seq.force_integer_mv == 2 {
+                    c.read_bit() != 0
+                } else {
+                    seq.force_integer_mv != 0
+                }
+            } else {
+                false
+            };
+            (d, sct, fim)
+        });
+        ops.with_pbi(|pbi| {
+            pbi.common.features.disable_cdf_update = disable_cdf;
+            pbi.common.features.allow_screen_content_tools = allow_sct;
+            pbi.common.features.cur_frame_force_integer_mv = force_int_mv;
+            pbi.common.features.allow_intrabc = false;
+            pbi.common.features.primary_ref_frame = PRIMARY_REF_NONE;
+        });
+
+        let mut frame_size_override_flag = 0;
+        if seq.reduced_still_picture_hdr == 0 {
+            if seq.frame_id_numbers_present_flag != 0 {
+                let id_len = seq.frame_id_length;
+                let diff_len = seq.delta_frame_id_length;
+                let (have_prev, prev_id) = ops.with_pbi(|pbi| {
+                    let hp = pbi.decoding_first_frame == 0
+                        && !(frame_type as i32 == KEY_FRAME as i32 && show_frame != 0);
+                    (hp, if hp { pbi.common.current_frame_id } else { 0 })
+                });
+                let cur_id = ops.with_cursor(|c| c.read_literal(id_len));
+                ops.with_pbi(|pbi| pbi.common.current_frame_id = cur_id);
+                if have_prev && !validate_frame_id_delta(cur_id, prev_id, id_len) {
+                    ops.exec(HeaderCmd::Raise(
+                        AOM_CODEC_CORRUPT_FRAME,
+                        b"Invalid value of current_frame_id\0",
+                    ));
+                }
+                ops.with_pbi(|pbi| {
+                    invalidate_expired_ref_frame_ids(
+                        cur_id,
+                        id_len,
+                        diff_len,
+                        &pbi.common.ref_frame_id,
+                        &mut pbi.valid_for_referencing,
+                    );
+                });
+            }
+            let is_sframe = ops.query(HeaderQuery::FrameIsSframe) != 0;
+            frame_size_override_flag = if is_sframe {
+                1
+            } else {
+                ops.with_cursor(|c| c.read_bit())
+            };
+            let order_hint = ops
+                .with_cursor(|c| c.read_literal(seq.order_hint_info.order_hint_bits_minus_1 + 1))
+                as u32;
+            ops.with_pbi(|pbi| {
+                pbi.common.current_frame.order_hint = order_hint;
+                if seq.order_hint_info.enable_order_hint != 0 {
+                    pbi.common.current_frame.frame_number = order_hint;
+                }
+            });
+            let err_res = ops.with_pbi(|pbi| pbi.common.features.error_resilient_mode);
+            if !err_res && ops.query(HeaderQuery::FrameIsIntraOnly) == 0 {
+                let prf = ops.with_cursor(|c| c.read_literal(PRIMARY_REF_BITS));
+                ops.with_pbi(|pbi| pbi.common.features.primary_ref_frame = prf);
+            }
+        }
+
+        if seq.decoder_model_info_present_flag != 0 {
+            let brt_present = ops.with_cursor(|c| c.read_bit() != 0);
+            ops.with_pbi(|pbi| pbi.buffer_removal_time_present = brt_present);
+            if brt_present {
+                let (tid, sid, mut brt) = ops.with_pbi(|pbi| {
+                    (
+                        pbi.common.temporal_layer_id,
+                        pbi.common.spatial_layer_id,
+                        pbi.common.buffer_removal_times,
+                    )
+                });
+                ops.with_cursor(|c| read_buffer_removal_times(&seq, tid, sid, &mut brt, c));
+                ops.with_pbi(|pbi| pbi.common.buffer_removal_times = brt);
+            }
+        }
+
+        let need_resync = ops.with_pbi(|pbi| pbi.need_resync);
+        if frame_type as i32 == KEY_FRAME as i32 {
+            let rff = if show_frame == 0 {
+                ops.with_cursor(|c| c.read_literal(REF_FRAMES as i32))
+            } else {
+                (1 << REF_FRAMES as i32) - 1
+            };
+            ops.with_pbi(|pbi| {
+                pbi.common.current_frame.refresh_frame_flags = rff;
+                pbi.common.remapped_ref_idx.fill(INVALID_IDX);
+                pbi.need_resync = 0;
+            });
+            if need_resync != 0 {
+                ops.exec(HeaderCmd::ResetRefFrameMap);
+            }
+        } else if frame_type as i32 == INTRA_ONLY_FRAME as i32 {
+            let rff = ops.with_cursor(|c| c.read_literal(REF_FRAMES as i32));
+            ops.with_pbi(|pbi| pbi.common.current_frame.refresh_frame_flags = rff);
+            if rff == 0xff {
+                ops.exec(HeaderCmd::Raise(
+                    AOM_CODEC_UNSUP_BITSTREAM,
+                    b"Intra only frames cannot have refresh flags 0xFF\0",
+                ));
+            }
+            if need_resync != 0 {
+                ops.with_pbi(|pbi| pbi.need_resync = 0);
+                ops.exec(HeaderCmd::ResetRefFrameMap);
+            }
+        } else if need_resync != 1 {
+            let is_sframe = ops.query(HeaderQuery::FrameIsSframe) != 0;
+            let rff = if is_sframe {
+                0xff
+            } else {
+                ops.with_cursor(|c| c.read_literal(REF_FRAMES as i32))
+            };
+            ops.with_pbi(|pbi| pbi.common.current_frame.refresh_frame_flags = rff);
+        }
+
+        let (err_res, rff) = ops.with_pbi(|pbi| {
+            (
+                pbi.common.features.error_resilient_mode,
+                pbi.common.current_frame.refresh_frame_flags,
+            )
+        });
+        if (ops.query(HeaderQuery::FrameIsIntraOnly) == 0 || rff != 0xff)
+            && err_res
+            && seq.order_hint_info.enable_order_hint != 0
+        {
+            for ref_idx in 0..(REF_FRAMES as usize) {
+                let order_hint = ops.with_cursor(|c| {
+                    c.read_literal(seq.order_hint_info.order_hint_bits_minus_1 + 1)
+                }) as u32;
+                ops.exec(HeaderCmd::AllocErrorResilientRef(ref_idx, order_hint));
+            }
+        }
+
+        let frame_size_limit = ops.with_pbi(|pbi| pbi.frame_size_limit);
+        if frame_type as i32 == KEY_FRAME as i32 {
+            setup_frame_size_core(ops, frame_size_override_flag, frame_size_limit);
+            if allow_sct && ops.query(HeaderQuery::SuperresScaled) == 0 {
+                let intrabc = ops.with_cursor(|c| c.read_bit() != 0);
+                ops.with_pbi(|pbi| pbi.common.features.allow_intrabc = intrabc);
+            }
+            ops.with_pbi(|pbi| {
+                pbi.common.features.allow_ref_frame_mvs = false;
+                pbi.common.prev_frame = ::core::ptr::null_mut();
+            });
+        } else {
+            ops.with_pbi(|pbi| pbi.common.features.allow_ref_frame_mvs = false);
+            if frame_type as i32 == INTRA_ONLY_FRAME as i32 {
+                ops.cur_frame_set(CurFrameSet::FilmGrainPresent(seq.film_grain_params_present));
+                setup_frame_size_core(ops, frame_size_override_flag, frame_size_limit);
+                if allow_sct && ops.query(HeaderQuery::SuperresScaled) == 0 {
+                    let intrabc = ops.with_cursor(|c| c.read_bit() != 0);
+                    ops.with_pbi(|pbi| pbi.common.features.allow_intrabc = intrabc);
+                }
+            } else if ops.with_pbi(|pbi| pbi.need_resync != 1) {
+                let short_sig = if seq.order_hint_info.enable_order_hint != 0 {
+                    ops.with_cursor(|c| c.read_bit() != 0)
+                } else {
+                    false
+                };
+                if short_sig {
+                    let (lst_ref, gld_ref) = ops.with_cursor(|c| {
+                        (
+                            c.read_literal(REF_FRAMES_LOG2),
+                            c.read_literal(REF_FRAMES_LOG2),
+                        )
+                    });
+                    if ops.query(HeaderQuery::RefMapNonNull(lst_ref as usize)) == 0
+                        || ops.query(HeaderQuery::RefMapNonNull(gld_ref as usize)) == 0
+                    {
+                        ops.exec(HeaderCmd::Raise(
+                            AOM_CODEC_CORRUPT_FRAME,
+                            b"Inter frame requests nonexistent reference\0",
+                        ));
+                    }
+                    ops.exec(HeaderCmd::SetFrameRefs(lst_ref, gld_ref));
+                }
+                for i in 0..(INTER_REFS_PER_FRAME as usize) {
+                    let ref_0 = if !short_sig {
+                        let r_idx = ops.with_cursor(|c| c.read_literal(REF_FRAMES_LOG2));
+                        if ops.query(HeaderQuery::RefMapNonNull(r_idx as usize)) == 0 {
+                            ops.exec(HeaderCmd::Raise(
+                                AOM_CODEC_CORRUPT_FRAME,
+                                b"Inter frame requests nonexistent reference\0",
+                            ));
+                        }
+                        ops.with_pbi(|pbi| pbi.common.remapped_ref_idx[i] = r_idx);
+                        r_idx as usize
+                    } else {
+                        ops.with_pbi(|pbi| pbi.common.remapped_ref_idx[i] as usize)
+                    };
+                    if ops.with_pbi(|pbi| pbi.valid_for_referencing[ref_0] == 0) {
+                        ops.exec(HeaderCmd::Raise(
+                            AOM_CODEC_CORRUPT_FRAME,
+                            b"Reference frame not valid for referencing\0",
+                        ));
+                    }
+                    ops.with_pbi(|pbi| pbi.common.ref_frame_sign_bias[LAST_FRAME as usize + i] = 0);
+                    if seq.frame_id_numbers_present_flag != 0 {
+                        let id_len = seq.frame_id_length;
+                        let delta_m1 =
+                            ops.with_cursor(|c| c.read_literal(seq.delta_frame_id_length));
+                        let mismatch = ops.with_pbi(|pbi| {
+                            let ref_id = (pbi.common.current_frame_id - (delta_m1 + 1)
+                                + (1 << id_len))
+                                % (1 << id_len);
+                            ref_id != pbi.common.ref_frame_id[ref_0]
+                        });
+                        if mismatch {
+                            ops.exec(HeaderCmd::Raise(
+                                AOM_CODEC_CORRUPT_FRAME,
+                                b"Reference buffer frame ID mismatch\0",
+                            ));
+                        }
+                    }
+                }
+                if !err_res && frame_size_override_flag != 0 {
+                    setup_frame_size_with_refs_core(ops, frame_size_limit);
+                } else {
+                    setup_frame_size_core(ops, frame_size_override_flag, frame_size_limit);
+                }
+                let (hp, filt, sw_mm) = ops.with_cursor(|c| {
+                    let hp = if force_int_mv {
+                        false
+                    } else {
+                        c.read_bit() != 0
+                    };
+                    let filt = read_frame_interp_filter(c);
+                    let sw = c.read_bit() != 0;
+                    (hp, filt, sw)
+                });
+                ops.with_pbi(|pbi| {
+                    pbi.common.features.allow_high_precision_mv = hp;
+                    pbi.common.features.interp_filter = filt;
+                    pbi.common.features.switchable_motion_mode = sw_mm;
+                });
+            }
+            let primary_ok = ops.query(HeaderQuery::PrimaryRefNonNull) != 0;
+            if ops.with_pbi(|pbi| pbi.common.features.primary_ref_frame != PRIMARY_REF_NONE)
+                && !primary_ok
+            {
+                ops.exec(HeaderCmd::Raise(
+                    AOM_CODEC_CORRUPT_FRAME,
+                    b"Reference frame containing this frame's initial frame context is unavailable.\0",
+                ));
+            }
+            if frame_type as i32 != INTRA_ONLY_FRAME as i32
+                && ops.with_pbi(|pbi| pbi.need_resync != 1)
+            {
+                let allow_ref_mvs = ops.query(HeaderQuery::MightAllowRefFrameMvs) != 0
+                    && ops.with_cursor(|c| c.read_bit() != 0);
+                let (w, h) = ops.with_pbi(|pbi| {
+                    pbi.common.features.allow_ref_frame_mvs = allow_ref_mvs;
+                    (pbi.common.width, pbi.common.height)
+                });
+                for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
+                    ops.exec(HeaderCmd::SetupScaleFactors(i as MV_REFERENCE_FRAME, w, h));
+                }
+            }
+        }
+
+        ops.exec(HeaderCmd::SetupFrameBufRefsAndSignBias);
+        ops.cur_frame_set(CurFrameSet::FrameType(frame_type));
+        update_ref_frame_id_core(ops);
+        let refresh_ctx = if seq.reduced_still_picture_hdr == 0 && !disable_cdf {
+            if ops.with_cursor(|c| c.read_bit()) != 0 {
+                REFRESH_FRAME_CONTEXT_DISABLED as REFRESH_FRAME_CONTEXT_MODE
+            } else {
+                REFRESH_FRAME_CONTEXT_BACKWARD as REFRESH_FRAME_CONTEXT_MODE
+            }
+        } else {
+            REFRESH_FRAME_CONTEXT_DISABLED as REFRESH_FRAME_CONTEXT_MODE
+        };
+        let (rw, rh, need_resync_now, allow_intrabc) = ops.with_pbi(|pbi| {
+            pbi.common.features.refresh_frame_context = refresh_ctx;
+            (
+                pbi.common.render_width,
+                pbi.common.render_height,
+                pbi.need_resync,
+                pbi.common.features.allow_intrabc,
+            )
+        });
+        ops.cur_frame_set(CurFrameSet::BufColorMetadata {
+            bit_depth: seq.bit_depth as u32,
+            color_primaries: seq.color_primaries,
+            transfer_characteristics: seq.transfer_characteristics,
+            matrix_coefficients: seq.matrix_coefficients,
+            monochrome: seq.monochrome,
+            chroma_sample_position: seq.chroma_sample_position,
+            color_range: seq.color_range as aom_color_range_t,
+            render_width: rw,
+            render_height: rh,
+        });
+        if need_resync_now != 0 {
+            ops.exec(HeaderCmd::Raise(
+                AOM_CODEC_CORRUPT_FRAME,
+                b"Keyframe / intra-only frame required to reset decoder state\0",
+            ));
+        }
+        if allow_intrabc {
+            ops.with_pbi(|pbi| {
+                pbi.common.lf.filter_level = [0, 0];
+                pbi.common.cdef_info.cdef_bits = 0;
+                pbi.common.cdef_info.cdef_strengths[0] = 0;
+                pbi.common.cdef_info.nb_cdef_strengths = 1;
+                pbi.common.cdef_info.cdef_uv_strengths[0] = 0;
+                for r in &mut pbi.common.rst_info {
+                    r.frame_restoration_type = RESTORE_NONE;
+                }
+            });
+        }
+        read_tile_info_core(ops);
+        if ops.query(HeaderQuery::IsMinTileWidthSatisfied) == 0 {
+            ops.exec(HeaderCmd::Raise(
+                AOM_CODEC_CORRUPT_FRAME,
+                b"Minimum tile width requirement not satisfied\0",
+            ));
+        }
+        let num_planes = ops.query(HeaderQuery::NumPlanes);
+        let mut qp = ops.with_pbi(|pbi| pbi.common.quant_params);
+        ops.with_cursor(|c| {
+            setup_quantization(&mut qp, num_planes, seq.separate_uv_delta_q != 0, c);
+        });
+        let (primary_ref, need_above_realloc) = ops.with_pbi(|pbi| {
+            pbi.common.quant_params = qp;
+            pbi.dcb.xd.bd = seq.bit_depth as i32;
+            let ac = &pbi.common.above_contexts;
+            let realloc = ac.num_planes < num_planes
+                || ac.num_mi_cols < pbi.common.mi_params.mi_cols
+                || ac.num_tile_rows < pbi.common.tiles.rows;
+            (pbi.common.features.primary_ref_frame, realloc)
+        });
+        if need_above_realloc {
+            ops.exec(HeaderCmd::ReallocAboveContexts(num_planes));
+        }
+        if primary_ref == PRIMARY_REF_NONE {
+            ops.exec(HeaderCmd::SetupPastIndependence);
+        }
+        setup_segmentation_core(ops);
+        let base_qindex = ops.with_pbi(|pbi| pbi.common.quant_params.base_qindex);
+        let mut dqi = ops.with_pbi(|pbi| pbi.common.delta_q_info);
+        let need_reset_lf =
+            ops.with_cursor(|c| read_delta_q_header(&mut dqi, base_qindex, allow_intrabc, c));
+        ops.with_pbi(|pbi| {
+            pbi.common.delta_q_info = dqi;
+            if dqi.delta_q_present_flag != 0 {
+                pbi.dcb.xd.current_base_qindex = base_qindex;
+            }
+            pbi.dcb.xd.cur_frame_force_integer_mv = i32::from(force_int_mv);
+        });
+        if dqi.delta_q_present_flag != 0 && need_reset_lf {
+            ops.exec(HeaderCmd::ResetLoopFilterDelta(num_planes));
+        }
+        for i in 0..MAX_SEGMENTS {
+            let qindex = ops.query(HeaderQuery::GetQindex(i, base_qindex));
+            ops.with_pbi(|pbi| {
+                let qp = &pbi.common.quant_params;
+                pbi.dcb.xd.lossless[i as usize] = i32::from(
+                    qindex == 0
+                        && qp.y_dc_delta_q == 0
+                        && qp.u_dc_delta_q == 0
+                        && qp.u_ac_delta_q == 0
+                        && qp.v_dc_delta_q == 0
+                        && qp.v_ac_delta_q == 0,
+                );
+                pbi.dcb.xd.qindex[i as usize] = qindex;
+            });
+        }
+        let coded_lossless = ops.query(HeaderQuery::IsCodedLossless) != 0;
+        let all_lossless = coded_lossless && ops.query(HeaderQuery::SuperresScaled) == 0;
+        ops.with_pbi(|pbi| {
+            pbi.common.features.coded_lossless = coded_lossless;
+            pbi.common.features.all_lossless = all_lossless;
+        });
+        setup_segmentation_dequant_core(ops);
+        ops.with_pbi(|pbi| {
+            if coded_lossless {
+                pbi.common.lf.filter_level = [0, 0];
+            }
+            if coded_lossless || seq.enable_cdef == 0 {
+                pbi.common.cdef_info.cdef_bits = 0;
+                pbi.common.cdef_info.cdef_strengths[0] = 0;
+                pbi.common.cdef_info.cdef_uv_strengths[0] = 0;
+            }
+            if all_lossless || seq.enable_restoration == 0 {
+                for r in &mut pbi.common.rst_info {
+                    r.frame_restoration_type = RESTORE_NONE;
+                }
+            }
+        });
+        setup_loopfilter_core(ops);
+        if !coded_lossless && seq.enable_cdef != 0 {
+            let mut cdef_info = ops.with_pbi(|pbi| pbi.common.cdef_info);
+            ops.with_cursor(|c| setup_cdef(&mut cdef_info, num_planes, allow_intrabc, c));
+            ops.with_pbi(|pbi| pbi.common.cdef_info = cdef_info);
+        }
+        if !all_lossless && seq.enable_restoration != 0 {
+            let mut rst_info = ops.with_pbi(|pbi| pbi.common.rst_info);
+            ops.with_cursor(|c| {
+                decode_restoration_mode(
+                    &mut rst_info,
+                    num_planes,
+                    all_lossless,
+                    allow_intrabc,
+                    seq.sb_size,
+                    seq.subsampling_x,
+                    seq.subsampling_y,
+                    c,
+                );
+            });
+            ops.with_pbi(|pbi| pbi.common.rst_info = rst_info);
+        }
+        let intra_only = ops.query(HeaderQuery::FrameIsIntraOnly) != 0;
+        let (tx_mode, ref_mode) = ops.with_cursor(|c| {
+            (
+                read_tx_mode(c, coded_lossless),
+                read_frame_reference_mode(intra_only, c),
+            )
+        });
+        ops.with_pbi(|pbi| {
+            pbi.common.features.tx_mode = tx_mode;
+            pbi.common.current_frame.reference_mode = ref_mode;
+        });
+        ops.exec(HeaderCmd::SetupSkipModeAllowed);
+        let skip_allowed =
+            ops.with_pbi(|pbi| pbi.common.current_frame.skip_mode_info.skip_mode_allowed);
+        let skip_flag = if skip_allowed != 0 {
+            ops.with_cursor(|c| c.read_bit())
+        } else {
+            0
+        };
+        let allow_warped = ops.query(HeaderQuery::MightAllowWarpedMotion) != 0
+            && ops.with_cursor(|c| c.read_bit() != 0);
+        let reduced_tx = ops.with_cursor(|c| c.read_bit() != 0);
+        let allow_ref_mvs = ops.with_pbi(|pbi| {
+            pbi.common.current_frame.skip_mode_info.skip_mode_flag = skip_flag;
+            pbi.common.features.allow_warped_motion = allow_warped;
+            pbi.common.features.reduced_tx_set_used = reduced_tx;
+            pbi.common.features.allow_ref_frame_mvs
+        });
+        if allow_ref_mvs && ops.query(HeaderQuery::MightAllowRefFrameMvs) == 0 {
+            ops.exec(HeaderCmd::Raise(
+                AOM_CODEC_CORRUPT_FRAME,
+                b"Frame wrongly requests reference frame MVs\0",
+            ));
+        }
+        if !intra_only {
+            read_global_motion_core(ops);
+        }
+        ops.cur_frame_set(CurFrameSet::FilmGrainPresent(seq.film_grain_params_present));
+        read_film_grain_core(ops);
+        let (ext_debug, large_scale, tiles) = ops.with_pbi(|pbi| {
+            (
+                pbi.ext_tile_debug,
+                pbi.common.tiles.large_scale,
+                pbi.common.tiles,
+            )
+        });
+        if ext_debug != 0 && large_scale != 0 {
+            if let Some((col_sz, tile_sz)) = ops.with_cursor(|c| read_ext_tile_info_core(&tiles, c))
+            {
+                ops.with_pbi(|pbi| {
+                    pbi.tile_col_size_bytes = col_sz;
+                    pbi.tile_size_bytes = tile_sz;
+                });
+            }
+            ops.with_pbi(|pbi| {
+                pbi.common.tiles.single_tile_decoding = compute_single_tile_decoding_mode(
+                    pbi.common.tiles.large_scale,
+                    pbi.common.features.coded_lossless,
+                    pbi.common.features.all_lossless,
+                    &pbi.common.lf,
+                    &pbi.common.cdef_info,
+                    &pbi.common.rst_info,
+                );
+            });
+        }
+        0
+    }
+
+    pub(super) fn decode_frame_headers_and_setup_core(
+        ops: &mut impl HeaderOps,
+        trailing_bits_present: i32,
+    ) -> u32 {
+        let num_planes = ops.query(HeaderQuery::NumPlanes);
+        ops.with_pbi(|pbi| {
+            for i in (LAST_FRAME as usize)..=(ALTREF_FRAME as usize) {
+                pbi.common.global_motion[i] = default_warp_params;
+            }
+        });
+        ops.cur_frame_set(CurFrameSet::ResetGlobalMotion);
+        read_uncompressed_header_core(ops);
+        if trailing_bits_present != 0 {
+            ops.exec(HeaderCmd::CheckTrailingBits);
+        }
+        ops.with_pbi(|pbi| {
+            if pbi.common.tiles.single_tile_decoding == 0
+                && (pbi.dec_tile_row >= 0 || pbi.dec_tile_col >= 0)
+            {
+                pbi.dec_tile_row = -1;
+                pbi.dec_tile_col = -1;
+            }
+        });
+        let uncomp_hdr_size = ops.query(HeaderQuery::RbBytesRead) as u32;
+        ops.exec(HeaderCmd::FinalizeHeaderSetup(num_planes));
+        uncomp_hdr_size
+    }
+
+    // ---- Safe tile-buffer parsing, tile-group orchestration & post-filter dispatch (Pass 4B) ----
+
+    pub(super) enum TileBufError {
+        Static(&'static [u8]),
+        RowOffset(i32, i32),
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum FrameQuery {
+        NumPlanes,
+        SuperresScaled,
+        UniformTileSize,
+        SbRowsInTile(i32),
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum AllocOp {
+        RestorationBuffers,
+        MainMcTmpBuf,
+        TileData(i32, bool),
+        SegMask,
+        MtInit,
+        TileMtQueue {
+            tile_cols: i32,
+            tile_rows: i32,
+            win: TileDecodeWindow,
+            start_tile: i32,
+            end_tile: i32,
+        },
+        RowMtSync(i32, i32),
+        CbBuf,
+        RowMtFrameInit {
+            win: TileDecodeWindow,
+            start_tile: i32,
+            end_tile: i32,
+            max_sb_rows: i32,
+        },
+        CdefBuffers,
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum FrameCmd {
+        RaiseCorrupt(&'static [u8]),
+        RaiseColOob(i32),
+        RaiseRowOffset(i32, i32),
+        DecodeSingleTileSt {
+            row: i32,
+            col: i32,
+            tile_idx: i32,
+            allow_update_cdf: u8,
+        },
+        InitTileInfo(i32, i32),
+        RunWorkers {
+            row_mt: bool,
+            num_workers: i32,
+        },
+        NeutralGreyChroma,
+        LoopFilter(i32),
+        SaveLrBoundary(i32),
+        RunCdef,
+        RunSuperres,
+        RunLoopRestoration(i32),
+        RefreshFrameContextBackward,
+        CopyFrameContextToCur,
+        MaybeIncFrameNumber,
+        SetResultEndFromReader(i32),
+        SetResultEndOffset(usize),
+        SetResultEndNull,
+    }
+
+    pub(super) trait FrameOps {
+        fn packet(&self) -> &[u8];
+        fn with_pbi<R>(&mut self, f: impl FnOnce(&mut AV1Decoder) -> R) -> R;
+        fn set_tile_buffer(&mut self, row: i32, col: i32, off: usize, size: usize);
+        fn copy_tile_buffer(&mut self, dst_row: i32, src_row: i32, col: i32);
+        fn query(&mut self, q: FrameQuery) -> i32;
+        fn alloc(&mut self, op: AllocOp);
+        fn exec(&mut self, cmd: FrameCmd);
+    }
+
+    fn raise_tile_buf_err(ops: &mut impl FrameOps, err: TileBufError) {
+        match err {
+            TileBufError::Static(msg) => ops.exec(FrameCmd::RaiseCorrupt(msg)),
+            TileBufError::RowOffset(r, off) => ops.exec(FrameCmd::RaiseRowOffset(r, off)),
+        }
+    }
+
+    fn parse_ls_tile_buffer_core(
+        ops: &mut impl FrameOps,
+        pos: &mut usize,
+        col_end: usize,
+        tile_size_bytes: i32,
+        col: i32,
+        row: i32,
+        tile_copy_mode: bool,
+    ) -> Result<(), TileBufError> {
+        let tsb = tile_size_bytes as usize;
+        if tsb == 0 || *pos + tsb > col_end {
+            return Err(TileBufError::Static(
+                b"Truncated packet or corrupt tile length\0",
+            ));
+        }
+        let mut size = mem_get_varsize_slice(&ops.packet()[*pos..*pos + tsb], tile_size_bytes);
+        let mut copy_row = None;
+        if tile_copy_mode && (size >> (tile_size_bytes * 8 - 1)) == 1 {
+            let offset = ((size >> ((tile_size_bytes - 1) * 8)) & 0x7f) as i32;
+            if offset > row {
+                return Err(TileBufError::RowOffset(row, offset));
+            }
+            copy_row = Some(row - offset);
+            size = 0;
+        } else {
+            size = size.wrapping_add(AV1_MIN_TILE_SIZE_BYTES as usize);
+        }
+        *pos += tsb;
+        if size > col_end - *pos {
+            return Err(TileBufError::Static(
+                b"Truncated packet or corrupt tile size\0",
+            ));
+        }
+        if let Some(src_row) = copy_row {
+            ops.copy_tile_buffer(row, src_row, col);
+        } else {
+            ops.set_tile_buffer(row, col, *pos, size);
+        }
+        *pos += size;
+        Ok(())
+    }
+
+    fn parse_ls_tile_buffers_core(ops: &mut impl FrameOps) -> Option<usize> {
+        let (tile_cols, tile_rows, dec_row, dec_col, col_sz_bytes, tile_sz_bytes) =
+            ops.with_pbi(|pbi| {
+                (
+                    pbi.common.tiles.cols,
+                    pbi.common.tiles.rows,
+                    pbi.dec_tile_row,
+                    pbi.dec_tile_col,
+                    pbi.tile_col_size_bytes,
+                    pbi.tile_size_bytes,
+                )
+            });
+        let pkt_len = ops.packet().len();
+        if tile_cols * tile_rows <= 1 {
+            ops.set_tile_buffer(0, 0, 0, pkt_len);
+            return None;
+        }
+        let win =
+            compute_tile_decode_window(true, tile_rows, tile_cols, dec_row, dec_col, false, false);
+        let tile_copy_mode_val = ops.query(FrameQuery::UniformTileSize);
+        if tile_copy_mode_val < 0 {
+            ops.exec(FrameCmd::RaiseCorrupt(
+                b"Not all the tiles in the tile list have the same size.\0",
+            ));
+        }
+        let tile_copy_mode = tile_copy_mode_val != 0;
+        let mut tile_col_end = [0usize; 64];
+        let mut pos = 0usize;
+        let csb = col_sz_bytes as usize;
+        for c in 0..tile_cols {
+            let is_last = c == tile_cols - 1;
+            let col_sz = if !is_last {
+                if pos + csb > pkt_len {
+                    ops.exec(FrameCmd::RaiseCorrupt(
+                        b"Not enough data to read tile_col_size\0",
+                    ));
+                }
+                let sz = mem_get_varsize_slice(&ops.packet()[pos..pos + csb], col_sz_bytes);
+                pos += csb;
+                if sz > pkt_len - pos {
+                    ops.exec(FrameCmd::RaiseColOob(c));
+                }
+                tile_col_end[c as usize] = pos + sz;
+                sz
+            } else {
+                tile_col_end[c as usize] = pkt_len;
+                pkt_len - pos
+            };
+            pos += col_sz;
+        }
+        pos = 0;
+        for c in win.tile_cols_start..win.tile_cols_end {
+            let is_last = c == tile_cols - 1;
+            if c > 0 {
+                pos = tile_col_end[(c - 1) as usize];
+            }
+            if !is_last {
+                pos += csb;
+            }
+            let r_end = if is_last {
+                tile_rows
+            } else {
+                win.tile_rows_end
+            };
+            for r in 0..r_end {
+                if let Err(e) = parse_ls_tile_buffer_core(
+                    ops,
+                    &mut pos,
+                    tile_col_end[c as usize],
+                    tile_sz_bytes,
+                    c,
+                    r,
+                    tile_copy_mode,
+                ) {
+                    raise_tile_buf_err(ops, e);
+                }
+            }
+        }
+        if win.tile_cols_end != tile_cols {
+            let c = tile_cols - 1;
+            pos = tile_col_end[(c - 1) as usize];
+            for r in 0..tile_rows {
+                if let Err(e) = parse_ls_tile_buffer_core(
+                    ops,
+                    &mut pos,
+                    tile_col_end[c as usize],
+                    tile_sz_bytes,
+                    c,
+                    r,
+                    tile_copy_mode,
+                ) {
+                    raise_tile_buf_err(ops, e);
+                }
+            }
+        }
+        Some(pos)
+    }
+
+    fn parse_tile_buffers_core(ops: &mut impl FrameOps, start_tile: i32, end_tile: i32) {
+        let (tile_cols, tile_rows, tile_size_bytes) = ops.with_pbi(|pbi| {
+            (
+                pbi.common.tiles.cols,
+                pbi.common.tiles.rows,
+                pbi.tile_size_bytes,
+            )
+        });
+        let pkt_len = ops.packet().len();
+        let tsb = tile_size_bytes as usize;
+        let mut pos = 0usize;
+        let mut tc = 0;
+        for r in 0..tile_rows {
+            for c in 0..tile_cols {
+                if tc >= start_tile && tc <= end_tile {
+                    if pos >= pkt_len {
+                        ops.exec(FrameCmd::RaiseCorrupt(
+                            b"Data ended before all tiles were read.\0",
+                        ));
+                    }
+                    let size = if tc != end_tile {
+                        if tsb == 0 || pos + tsb > pkt_len {
+                            ops.exec(FrameCmd::RaiseCorrupt(
+                                b"Not enough data to read tile size\0",
+                            ));
+                        }
+                        let sz =
+                            mem_get_varsize_slice(&ops.packet()[pos..pos + tsb], tile_size_bytes)
+                                .wrapping_add(AV1_MIN_TILE_SIZE_BYTES as usize);
+                        pos += tsb;
+                        if sz > pkt_len - pos {
+                            ops.exec(FrameCmd::RaiseCorrupt(
+                                b"Truncated packet or corrupt tile size\0",
+                            ));
+                        }
+                        sz
+                    } else {
+                        pkt_len - pos
+                    };
+                    ops.set_tile_buffer(r, c, pos, size);
+                    pos += size;
+                }
+                tc += 1;
+            }
+        }
+    }
+
+    fn finish_tile_end(
+        ops: &mut impl FrameOps,
+        large_scale: bool,
+        n_tiles: i32,
+        end_tile: i32,
+        raw_end: Option<usize>,
+    ) {
+        if large_scale {
+            if n_tiles == 1 {
+                ops.exec(FrameCmd::SetResultEndFromReader(0));
+            } else if let Some(off) = raw_end {
+                ops.exec(FrameCmd::SetResultEndOffset(off));
+            } else {
+                ops.exec(FrameCmd::SetResultEndNull);
+            }
+        } else {
+            ops.exec(FrameCmd::SetResultEndFromReader(end_tile));
+        }
+    }
+
+    fn decode_tiles_st_core(ops: &mut impl FrameOps, start_tile: i32, end_tile: i32) {
+        let (
+            tile_cols,
+            tile_rows,
+            large_scale,
+            dec_row,
+            dec_col,
+            inv_order,
+            disable_cdf,
+            ext_dbg,
+            coded_sz,
+        ) = ops.with_pbi(|pbi| {
+            (
+                pbi.common.tiles.cols,
+                pbi.common.tiles.rows,
+                pbi.common.tiles.large_scale != 0,
+                pbi.dec_tile_row,
+                pbi.dec_tile_col,
+                pbi.inv_tile_order != 0,
+                pbi.common.features.disable_cdf_update,
+                pbi.ext_tile_debug,
+                pbi.coded_tile_data_size as usize,
+            )
+        });
+        let n_tiles = tile_cols * tile_rows;
+        let win = compute_tile_decode_window(
+            large_scale,
+            tile_rows,
+            tile_cols,
+            dec_row,
+            dec_col,
+            inv_order,
+            disable_cdf,
+        );
+        if tile_window_is_empty(&win, tile_cols, start_tile, end_tile) {
+            ops.exec(FrameCmd::SetResultEndOffset(0));
+            return;
+        }
+        c_assert!(
+            tile_rows <= 64,
+            c"tile_rows <= MAX_TILE_ROWS",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            2895,
+            c"decode_tiles"
+        );
+        c_assert!(
+            tile_cols <= 64,
+            c"tile_cols <= MAX_TILE_COLS",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            2896,
+            c"decode_tiles"
+        );
+        let raw_end = if large_scale && ext_dbg == 0 {
+            c_assert!(
+                dec_row >= 0 && dec_col >= 0,
+                c"pbi->dec_tile_row >= 0 && pbi->dec_tile_col >= 0",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                2438,
+                c"get_ls_single_tile_buffer"
+            );
+            ops.set_tile_buffer(dec_row, dec_col, 0, coded_sz);
+            Some(coded_sz)
+        } else if large_scale && ext_dbg != 0 {
+            parse_ls_tile_buffers_core(ops)
+        } else {
+            parse_tile_buffers_core(ops, start_tile, end_tile);
+            None
+        };
+        ops.alloc(AllocOp::TileData(n_tiles, false));
+        ops.alloc(AllocOp::SegMask);
+        ops.with_pbi(|pbi| {
+            pbi.td.dcb = pbi.dcb;
+            pbi.td.dcb.corrupted = 0;
+            pbi.td.dcb.mc_buf = pbi.td.mc_buf;
+            pbi.td.dcb.xd.tmp_conv_dst = pbi.td.tmp_conv_dst;
+            pbi.td.dcb.xd.tmp_obmc_bufs = pbi.td.tmp_obmc_bufs;
+        });
+        for tile_row in win.tile_rows_start..win.tile_rows_end {
+            let row = if win.inv_row_order {
+                tile_rows - 1 - tile_row
+            } else {
+                tile_row
+            };
+            for tile_col in win.tile_cols_start..win.tile_cols_end {
+                let col = if win.inv_col_order {
+                    tile_cols - 1 - tile_col
+                } else {
+                    tile_col
+                };
+                let tile_idx = row * tile_cols + col;
+                if tile_idx < start_tile || tile_idx > end_tile {
+                    continue;
+                }
+                ops.exec(FrameCmd::DecodeSingleTileSt {
+                    row,
+                    col,
+                    tile_idx,
+                    allow_update_cdf: win.allow_update_cdf,
+                });
+            }
+        }
+        finish_tile_end(ops, large_scale, n_tiles, end_tile, raw_end);
+    }
+
+    fn decode_tiles_mt_core(ops: &mut impl FrameOps, start_tile: i32, end_tile: i32, row_mt: bool) {
+        let (
+            tile_cols,
+            tile_rows,
+            large_scale,
+            dec_row,
+            dec_col,
+            disable_cdf,
+            max_threads,
+            ext_dbg,
+        ) = ops.with_pbi(|pbi| {
+            (
+                pbi.common.tiles.cols,
+                pbi.common.tiles.rows,
+                pbi.common.tiles.large_scale != 0,
+                pbi.dec_tile_row,
+                pbi.dec_tile_col,
+                pbi.common.features.disable_cdf_update,
+                pbi.max_threads,
+                pbi.ext_tile_debug,
+            )
+        });
+        let n_tiles = tile_cols * tile_rows;
+        let win = compute_tile_decode_window(
+            large_scale,
+            tile_rows,
+            tile_cols,
+            dec_row,
+            dec_col,
+            false,
+            disable_cdf,
+        );
+        let tile_count_tg = end_tile - start_tile + 1;
+        let tile_workers = max_threads.min(tile_count_tg);
+        if tile_window_is_empty(&win, tile_cols, start_tile, end_tile) {
+            ops.exec(FrameCmd::SetResultEndOffset(0));
+            return;
+        }
+        c_assert!(
+            tile_rows <= 64
+                && tile_cols <= 64
+                && tile_count_tg > 0
+                && (if row_mt { max_threads } else { tile_workers }) > 0
+                && start_tile <= end_tile
+                && start_tile >= 0
+                && end_tile < n_tiles,
+            c"valid tile_mt bounds",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            if row_mt { 3881 } else { 3697 },
+            if row_mt {
+                c"decode_tiles_row_mt"
+            } else {
+                c"decode_tiles_mt"
+            }
+        );
+        ops.alloc(AllocOp::MtInit);
+        let raw_end = if large_scale {
+            c_assert!(
+                ext_dbg == 1,
+                c"pbi->ext_tile_debug == 1",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                if row_mt { 3889 } else { 3703 },
+                if row_mt {
+                    c"decode_tiles_row_mt"
+                } else {
+                    c"decode_tiles_mt"
+                }
+            );
+            parse_ls_tile_buffers_core(ops)
+        } else {
+            parse_tile_buffers_core(ops, start_tile, end_tile);
+            None
+        };
+        ops.alloc(AllocOp::TileData(n_tiles, row_mt));
+        ops.alloc(AllocOp::SegMask);
+        let mut max_sb_rows = 0;
+        let mut row_mt_workers = 0;
+        for row in 0..tile_rows {
+            for col in 0..tile_cols {
+                ops.exec(FrameCmd::InitTileInfo(row, col));
+                if row_mt {
+                    let sb_rows = ops.query(FrameQuery::SbRowsInTile(row * tile_cols + col));
+                    max_sb_rows = max_sb_rows.max(sb_rows);
+                    row_mt_workers += max_row_mt_workers_for_sb_rows(sb_rows);
+                }
+            }
+        }
+        let num_workers = if row_mt {
+            ops.alloc(AllocOp::RowMtSync(n_tiles, max_sb_rows));
+            row_mt_workers.min(max_threads)
+        } else {
+            tile_workers
+        };
+        ops.alloc(AllocOp::TileMtQueue {
+            tile_cols,
+            tile_rows,
+            win,
+            start_tile,
+            end_tile,
+        });
+        if row_mt {
+            ops.alloc(AllocOp::CbBuf);
+            ops.alloc(AllocOp::RowMtFrameInit {
+                win,
+                start_tile,
+                end_tile,
+                max_sb_rows,
+            });
+        }
+        ops.exec(FrameCmd::RunWorkers {
+            row_mt,
+            num_workers,
+        });
+        if ops.with_pbi(|pbi| pbi.dcb.corrupted != 0) {
+            ops.exec(FrameCmd::RaiseCorrupt(b"Failed to decode tile data\0"));
+        }
+        finish_tile_end(ops, large_scale, n_tiles, end_tile, raw_end);
+    }
+
+    pub(super) fn decode_tg_tiles_and_wrapup_core(
+        ops: &mut impl FrameOps,
+        start_tile: i32,
+        end_tile: i32,
+        initialize_flag: i32,
+    ) {
+        let tile_count_tg = end_tile - start_tile + 1;
+        ops.with_pbi(|pbi| pbi.dcb.xd.error_info = pbi.common.error);
+        if initialize_flag != 0 {
+            let need_rst = ops.with_pbi(|pbi| {
+                pbi.common.rst_info[0].frame_restoration_type as u32 != RESTORE_NONE as u32
+                    || pbi.common.rst_info[1].frame_restoration_type as u32 != RESTORE_NONE as u32
+                    || pbi.common.rst_info[2].frame_restoration_type as u32 != RESTORE_NONE as u32
+            });
+            if need_rst {
+                ops.alloc(AllocOp::RestorationBuffers);
+            }
+            ops.alloc(AllocOp::MainMcTmpBuf);
+        }
+        let num_planes = ops.query(FrameQuery::NumPlanes);
+        let (max_threads, row_mt, ls_single, total_tiles) = ops.with_pbi(|pbi| {
+            (
+                pbi.max_threads,
+                pbi.row_mt,
+                pbi.common.tiles.large_scale != 0 && pbi.ext_tile_debug == 0,
+                pbi.common.tiles.rows * pbi.common.tiles.cols,
+            )
+        });
+        if max_threads > 1 && !ls_single && row_mt != 0 {
+            decode_tiles_mt_core(ops, start_tile, end_tile, true);
+        } else if max_threads > 1 && tile_count_tg > 1 && !ls_single {
+            decode_tiles_mt_core(ops, start_tile, end_tile, false);
+        } else {
+            decode_tiles_st_core(ops, start_tile, end_tile);
+        }
+        if num_planes < 3 {
+            ops.exec(FrameCmd::NeutralGreyChroma);
+        }
+        if end_tile != total_tiles - 1 {
+            return;
+        }
+        ops.alloc(AllocOp::CdefBuffers);
+        let (allow_intrabc, single_tile_dec, lf0, lf1, do_cdef, do_lr, all_lossless) = ops
+            .with_pbi(|pbi| {
+                let cm = &pbi.common;
+                let do_cdef = pbi.skip_loop_filter == 0
+                    && !cm.features.coded_lossless
+                    && (cm.cdef_info.cdef_bits != 0
+                        || cm.cdef_info.cdef_strengths[0] != 0
+                        || cm.cdef_info.cdef_uv_strengths[0] != 0);
+                let do_lr = cm.rst_info[0].frame_restoration_type as u32 != RESTORE_NONE as u32
+                    || cm.rst_info[1].frame_restoration_type as u32 != RESTORE_NONE as u32
+                    || cm.rst_info[2].frame_restoration_type as u32 != RESTORE_NONE as u32;
+                (
+                    cm.features.allow_intrabc,
+                    cm.tiles.single_tile_decoding,
+                    cm.lf.filter_level[0],
+                    cm.lf.filter_level[1],
+                    do_cdef,
+                    do_lr,
+                    cm.features.all_lossless,
+                )
+            });
+        if !allow_intrabc && single_tile_dec == 0 {
+            if lf0 != 0 || lf1 != 0 {
+                ops.exec(FrameCmd::LoopFilter(num_planes));
+            }
+            let do_superres = ops.query(FrameQuery::SuperresScaled) != 0;
+            let optimized_lr = i32::from(!do_cdef && !do_superres);
+            if optimized_lr == 0 {
+                if do_lr {
+                    ops.exec(FrameCmd::SaveLrBoundary(0));
+                }
+                if do_cdef {
+                    ops.exec(FrameCmd::RunCdef);
+                }
+                if do_superres {
+                    c_assert!(
+                        !all_lossless,
+                        c"!cm->features.all_lossless",
+                        c"upstream/aom/av1/decoder/decodeframe.c",
+                        5253,
+                        c"superres_post_decode"
+                    );
+                    ops.exec(FrameCmd::RunSuperres);
+                }
+                if do_lr {
+                    ops.exec(FrameCmd::SaveLrBoundary(1));
+                    ops.exec(FrameCmd::RunLoopRestoration(optimized_lr));
+                }
+            } else if do_lr {
+                ops.exec(FrameCmd::RunLoopRestoration(optimized_lr));
+            }
+        }
+        let (corrupted, refresh_ctx, ctx_tile_id, alloc_tiles, large_scale) = ops.with_pbi(|pbi| {
+            (
+                pbi.dcb.corrupted,
+                pbi.common.features.refresh_frame_context,
+                pbi.context_update_tile_id,
+                pbi.allocated_tiles,
+                pbi.common.tiles.large_scale,
+            )
+        });
+        if corrupted == 0 {
+            if refresh_ctx as i32 == REFRESH_FRAME_CONTEXT_BACKWARD as i32 {
+                c_assert!(
+                    ctx_tile_id < alloc_tiles,
+                    c"pbi->context_update_tile_id < pbi->allocated_tiles",
+                    c"upstream/aom/av1/decoder/decodeframe.c",
+                    5490,
+                    c"av1_decode_tg_tiles_and_wrapup"
+                );
+                ops.exec(FrameCmd::RefreshFrameContextBackward);
+            }
+        } else {
+            ops.exec(FrameCmd::RaiseCorrupt(
+                b"Decode failed. Frame data is corrupted.\0",
+            ));
+        }
+        if large_scale == 0 {
+            ops.exec(FrameCmd::CopyFrameContextToCur);
+        }
+        ops.exec(FrameCmd::MaybeIncFrameNumber);
+    }
+
+    // ---- Safe MC border fill, subpel planning, inter prediction, OBMC, partition & tile workers (Pass 4C) ----
+
+    #[inline]
+    pub(super) fn fill_mc_border_row<T: Copy>(
+        ref_row: &[T],
+        dst_row: &mut [::core::mem::MaybeUninit<T>],
+        x: i32,
+        left: usize,
+        copy: usize,
+        right: usize,
+    ) {
+        let first = ref_row[0];
+        for slot in &mut dst_row[..left] {
+            slot.write(first);
+        }
+        if copy != 0 {
+            let src_start = (x + left as i32) as usize;
+            for (dst, &src) in dst_row[left..left + copy]
+                .iter_mut()
+                .zip(&ref_row[src_start..src_start + copy])
+            {
+                dst.write(src);
+            }
+        }
+        if right != 0 {
+            let last = ref_row[ref_row.len() - 1];
+            for slot in &mut dst_row[left + copy..left + copy + right] {
+                slot.write(last);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn fill_neutral_grey_row_u16(dst: &mut [::core::mem::MaybeUninit<u16>], val: u16) {
+        for slot in dst {
+            slot.write(val);
+        }
+    }
+
+    #[inline]
+    pub(super) fn fill_neutral_grey_row_u8(dst: &mut [::core::mem::MaybeUninit<u8>]) {
+        for slot in dst {
+            slot.write(1 << 7);
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct SubpelExtendPlan {
+        pub(super) subpel: SubpelParams,
+        pub(super) block: PadBlock,
+        pub(super) orig_x0: i32,
+        pub(super) orig_y0: i32,
+        pub(super) need_extend: bool,
+        pub(super) x_pad: i32,
+        pub(super) y_pad: i32,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan_subpel_and_extend(
+        is_scaled: bool,
+        x_step_q4: i32,
+        y_step_q4: i32,
+        scaled_pos_x: i32,
+        scaled_pos_y: i32,
+        scaled_mv_in: mv32,
+        unscaled_mv_q4: MV,
+        pix_col: i32,
+        pix_row: i32,
+        bw: i32,
+        bh: i32,
+        ssx: i32,
+        ssy: i32,
+        ref_w: i32,
+        ref_h: i32,
+        is_warp: bool,
+        is_intrabc: bool,
+    ) -> SubpelExtendPlan {
+        let mut subpel = SubpelParams {
+            xs: 0,
+            ys: 0,
+            subpel_x: 0,
+            subpel_y: 0,
+            pos_x: 0,
+            pos_y: 0,
+        };
+        let mut block = PadBlock {
+            x0: 0,
+            x1: 0,
+            y0: 0,
+            y1: 0,
+        };
+        let (scaled_mv, subpel_x_mv, subpel_y_mv) = if is_scaled {
+            let top = -(((AOM_BORDER_IN_PIXELS >> ssy) - AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS);
+            let left = -(((AOM_BORDER_IN_PIXELS >> ssx) - AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS);
+            let bottom = (ref_h + AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS;
+            let right = (ref_w + AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS;
+            let pos_y = clamp(scaled_pos_y + SCALE_EXTRA_OFF, top, bottom);
+            let pos_x = clamp(scaled_pos_x + SCALE_EXTRA_OFF, left, right);
+            subpel.subpel_x = pos_x & SCALE_SUBPEL_MASK;
+            subpel.subpel_y = pos_y & SCALE_SUBPEL_MASK;
+            subpel.xs = x_step_q4;
+            subpel.ys = y_step_q4;
+            block.x0 = pos_x >> SCALE_SUBPEL_BITS;
+            block.y0 = pos_y >> SCALE_SUBPEL_BITS;
+            block.x1 = ((pos_x + (bw - 1) * x_step_q4) >> SCALE_SUBPEL_BITS) + 1;
+            block.y1 = ((pos_y + (bh - 1) * y_step_q4) >> SCALE_SUBPEL_BITS) + 1;
+            let smv = mv32 {
+                row: scaled_mv_in.row + SCALE_EXTRA_OFF,
+                col: scaled_mv_in.col + SCALE_EXTRA_OFF,
+            };
+            (
+                smv,
+                smv.col & SCALE_SUBPEL_MASK,
+                smv.row & SCALE_SUBPEL_MASK,
+            )
+        } else {
+            subpel.xs = SCALE_SUBPEL_SHIFTS;
+            subpel.ys = SCALE_SUBPEL_SHIFTS;
+            subpel.subpel_x = (unscaled_mv_q4.col as i32 & SUBPEL_MASK) << SCALE_EXTRA_BITS;
+            subpel.subpel_y = (unscaled_mv_q4.row as i32 & SUBPEL_MASK) << SCALE_EXTRA_BITS;
+            let pos_x = (pix_col << SUBPEL_BITS) + unscaled_mv_q4.col as i32;
+            let pos_y = (pix_row << SUBPEL_BITS) + unscaled_mv_q4.row as i32;
+            block.x0 = pos_x >> SUBPEL_BITS;
+            block.y0 = pos_y >> SUBPEL_BITS;
+            block.x1 = block.x0 + bw;
+            block.y1 = block.y0 + bh;
+            let smv = mv32 {
+                row: unscaled_mv_q4.row as i32,
+                col: unscaled_mv_q4.col as i32,
+            };
+            (smv, smv.col & SUBPEL_MASK, smv.row & SUBPEL_MASK)
+        };
+        let (orig_x0, orig_y0) = (block.x0, block.y0);
+        let (need_extend, x_pad, y_pad) = update_extend_mc_border_params(
+            is_scaled,
+            x_step_q4,
+            y_step_q4,
+            ref_w,
+            ref_h,
+            scaled_mv,
+            &mut block,
+            subpel_x_mv,
+            subpel_y_mv,
+            is_warp,
+            is_intrabc,
+        );
+        SubpelExtendPlan {
+            subpel,
+            block,
+            orig_x0,
+            orig_y0,
+            need_extend,
+            x_pad,
+            y_pad,
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum PredQuery {
+        NumPlanes,
+        IsSub8x8Inter {
+            plane: i32,
+            bsize: BLOCK_SIZE,
+            is_intrabc: i32,
+            build_for_obmc: i32,
+        },
+        SkipU4x4Obmc {
+            bsize: BLOCK_SIZE,
+            plane: i32,
+            dir: i32,
+        },
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct ScaledMvInfo {
+        pub(super) is_scaled: bool,
+        pub(super) x_step_q4: i32,
+        pub(super) y_step_q4: i32,
+        pub(super) spx: i32,
+        pub(super) spy: i32,
+        pub(super) smv: mv32,
+        pub(super) umv: MV,
+        pub(super) pix_col: i32,
+        pub(super) pix_row: i32,
+        pub(super) bw: i32,
+        pub(super) bh: i32,
+        pub(super) ssx: i32,
+        pub(super) ssy: i32,
+        pub(super) pre_w: i32,
+        pub(super) pre_h: i32,
+        pub(super) is_warp: bool,
+        pub(super) is_intrabc: bool,
+    }
+
+    impl Default for ScaledMvInfo {
+        fn default() -> Self {
+            Self {
+                is_scaled: false,
+                x_step_q4: 0,
+                y_step_q4: 0,
+                spx: 0,
+                spy: 0,
+                smv: mv32 { row: 0, col: 0 },
+                umv: MV { row: 0, col: 0 },
+                pix_col: 0,
+                pix_row: 0,
+                bw: 0,
+                bh: 0,
+                ssx: 0,
+                ssy: 0,
+                pre_w: 0,
+                pre_h: 0,
+                is_warp: false,
+                is_intrabc: false,
+            }
+        }
+    }
+
+    pub(super) enum PredCmd<'a> {
+        PrepSub8x8 {
+            plane: i32,
+            row: i32,
+            col: i32,
+            b4_w: i32,
+            b4_h: i32,
+            pre_x: i32,
+            pre_y: i32,
+            use_intrabc: i32,
+            out_mv: &'a mut MV,
+        },
+        Prep8x8Plus {
+            plane: i32,
+            mi: &'a MB_MODE_INFO,
+            ref_idx: i32,
+            is_compound: i32,
+            is_intrabc: i32,
+            build_for_obmc: i32,
+            bw: i32,
+            bh: i32,
+            pre_x: i32,
+            pre_y: i32,
+            out_mv: &'a mut MV,
+        },
+        ScaleAndClampMv(&'a MV, i32, i32, &'a mut ScaledMvInfo),
+        ExtendMcBorder {
+            ref_0: i32,
+            b_w: i32,
+            b_h: i32,
+            x0: i32,
+            y0: i32,
+            left: usize,
+            copy: usize,
+            right: usize,
+            row_off: i32,
+        },
+        RunMakeInterPred {
+            plane: i32,
+            dst_xy: (i32, i32),
+            ref_0: i32,
+            extended: bool,
+            block_x0: i32,
+            block_y0: i32,
+            b_w: i32,
+            pad_off: isize,
+            subpel: &'a mut SubpelParams,
+        },
+        BuildInterIntra(i32, BLOCK_SIZE),
+        SetupPrePlanes(i32, MV_REFERENCE_FRAME, i32, i32, i32),
+        ObmcSetupBufs,
+        ObmcForeach(bool, i32, &'a mut i32),
+        ObmcFinish(BLOCK_SIZE, i32),
+    }
+
+    pub(super) trait PredOps {
+        fn xd_subsampling(&self, plane: i32) -> (i32, i32);
+        fn xd_mi_pos(&self) -> (i32, i32);
+        fn xd_is_chroma_ref(&self) -> bool;
+        fn xd_plane_dims(&self, plane: i32) -> (i32, i32);
+        fn xd_obmc_avail(&self) -> (bool, bool);
+        fn xd_obmc_begin_above(&mut self) -> (i32, i32, i32);
+        fn xd_obmc_end_above(&mut self, far: i32, h: i32, ph: i32);
+        fn xd_obmc_begin_left(&mut self) -> (i32, i32, i32);
+        fn xd_obmc_end_left(&mut self, far: i32, w: i32, pw: i32);
+        fn with_mbmi<R>(&mut self, f: impl FnOnce(&MB_MODE_INFO) -> R) -> R;
+        fn query(&mut self, q: PredQuery) -> i32;
+        fn exec(&mut self, cmd: PredCmd<'_>);
+    }
+
+    fn build_one_inter_predictor_core(
+        ops: &mut impl PredOps,
+        plane: i32,
+        dst_xy: (i32, i32),
+        src_mv: &MV,
+        mi_x: i32,
+        mi_y: i32,
+        ref_0: i32,
+    ) {
+        let mut s = ScaledMvInfo::default();
+        ops.exec(PredCmd::ScaleAndClampMv(src_mv, mi_x, mi_y, &mut s));
+        let mut plan = plan_subpel_and_extend(
+            s.is_scaled,
+            s.x_step_q4,
+            s.y_step_q4,
+            s.spx,
+            s.spy,
+            s.smv,
+            s.umv,
+            s.pix_col,
+            s.pix_row,
+            s.bw,
+            s.bh,
+            s.ssx,
+            s.ssy,
+            s.pre_w,
+            s.pre_h,
+            s.is_warp,
+            s.is_intrabc,
+        );
+        let b_w = plan.block.x1 - plan.block.x0;
+        let pad_off = if plan.need_extend {
+            let b_h = plan.block.y1 - plan.block.y0;
+            let (x0, y0) = (plan.block.x0, plan.block.y0);
+            let (left, copy, right) = mc_border_row_spans(x0, b_w, s.pre_w);
+            let row_off = if y0 >= s.pre_h {
+                s.pre_h - 1
+            } else if y0 > 0 {
+                y0
+            } else {
+                0
+            };
+            ops.exec(PredCmd::ExtendMcBorder {
+                ref_0,
+                b_w,
+                b_h,
+                x0,
+                y0,
+                left,
+                copy,
+                right,
+                row_off,
+            });
+            (plan.y_pad * (AOM_INTERP_EXTEND - 1) * b_w + plan.x_pad * (AOM_INTERP_EXTEND - 1))
+                as isize
+        } else {
+            0
+        };
+        ops.exec(PredCmd::RunMakeInterPred {
+            plane,
+            dst_xy,
+            ref_0,
+            extended: plan.need_extend,
+            block_x0: plan.orig_x0,
+            block_y0: plan.orig_y0,
+            b_w,
+            pad_off,
+            subpel: &mut plan.subpel,
+        });
+    }
+
+    pub(super) fn build_inter_predictors_sub8x8_core(
+        ops: &mut impl PredOps,
+        plane: i32,
+        mi: &MB_MODE_INFO,
+        mi_x: i32,
+        mi_y: i32,
+    ) {
+        let bsize = mi.bsize;
+        let (ss_x, ss_y) = ops.xd_subsampling(plane);
+        let b4_w = block_size_wide[bsize as usize] as i32 >> ss_x;
+        let b4_h = block_size_high[bsize as usize] as i32 >> ss_y;
+        let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
+        let b8_w = block_size_wide[plane_bsize as usize] as i32;
+        let b8_h = block_size_high[plane_bsize as usize] as i32;
+        c_assert!(
+            !mbmi_has_second_ref(mi),
+            c"!is_compound",
+            c"upstream/aom/av1/common/reconinter_template.inc",
+            108,
+            c"build_inter_predictors_sub8x8"
+        );
+        c_assert!(
+            !mbmi_is_intrabc(mi),
+            c"!is_intrabc_block(mi)",
+            c"upstream/aom/av1/common/reconinter_template.inc",
+            109,
+            c"build_inter_predictors_sub8x8"
+        );
+        let row_start = if block_size_high[bsize as usize] == 4 && ss_y != 0 {
+            -1
+        } else {
+            0
+        };
+        let col_start = if block_size_wide[bsize as usize] == 4 && ss_x != 0 {
+            -1
+        } else {
+            0
+        };
+        let pre_x = (mi_x + MI_SIZE * col_start) >> ss_x;
+        let pre_y = (mi_y + MI_SIZE * row_start) >> ss_y;
+        let use_intrabc = mi.use_intrabc() as i32;
+        let mut row = row_start;
+        let mut y = 0;
+        while y < b8_h {
+            let mut col = col_start;
+            let mut x = 0;
+            while x < b8_w {
+                let mut mv = MV { row: 0, col: 0 };
+                ops.exec(PredCmd::PrepSub8x8 {
+                    plane,
+                    row,
+                    col,
+                    b4_w,
+                    b4_h,
+                    pre_x: pre_x + x,
+                    pre_y: pre_y + y,
+                    use_intrabc,
+                    out_mv: &mut mv,
+                });
+                build_one_inter_predictor_core(ops, plane, (x, y), &mv, mi_x + x, mi_y + y, 0);
+                col += 1;
+                x += b4_w;
+            }
+            row += 1;
+            y += b4_h;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_inter_predictors_8x8_and_bigger_core(
+        ops: &mut impl PredOps,
+        plane: i32,
+        mi: &MB_MODE_INFO,
+        build_for_obmc: i32,
+        bw: i32,
+        bh: i32,
+        mi_x: i32,
+        mi_y: i32,
+    ) {
+        let is_compound = i32::from(mbmi_has_second_ref(mi));
+        let is_intrabc = i32::from(mbmi_is_intrabc(mi));
+        c_assert!(
+            is_intrabc == 0 || is_compound == 0,
+            c"IMPLIES(is_intrabc, !is_compound)",
+            c"upstream/aom/av1/common/reconinter_template.inc",
+            175,
+            c"build_inter_predictors_8x8_and_bigger"
+        );
+        let bsize = mi.bsize;
+        let (ss_x, ss_y) = ops.xd_subsampling(plane);
+        let row_start = if block_size_high[bsize as usize] == 4 && ss_y != 0 && build_for_obmc == 0
+        {
+            -1
+        } else {
+            0
+        };
+        let col_start = if block_size_wide[bsize as usize] == 4 && ss_x != 0 && build_for_obmc == 0
+        {
+            -1
+        } else {
+            0
+        };
+        let pre_x = (mi_x + MI_SIZE * col_start) >> ss_x;
+        let pre_y = (mi_y + MI_SIZE * row_start) >> ss_y;
+        for ref_idx in 0..(1 + is_compound) {
+            let mut mv = MV { row: 0, col: 0 };
+            ops.exec(PredCmd::Prep8x8Plus {
+                plane,
+                mi,
+                ref_idx,
+                is_compound,
+                is_intrabc,
+                build_for_obmc,
+                bw,
+                bh,
+                pre_x,
+                pre_y,
+                out_mv: &mut mv,
+            });
+            build_one_inter_predictor_core(ops, plane, (0, 0), &mv, mi_x, mi_y, ref_idx);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dec_build_inter_predictors_core(
+        ops: &mut impl PredOps,
+        plane: i32,
+        mi: &MB_MODE_INFO,
+        build_for_obmc: i32,
+        bw: i32,
+        bh: i32,
+        mi_x: i32,
+        mi_y: i32,
+    ) {
+        let is_intrabc = i32::from(mbmi_is_intrabc(mi));
+        if ops.query(PredQuery::IsSub8x8Inter {
+            plane,
+            bsize: mi.bsize,
+            is_intrabc,
+            build_for_obmc,
+        }) != 0
+        {
+            c_assert!(
+                bw < 8 || bh < 8,
+                c"bw < 8 || bh < 8",
+                c"upstream/aom/av1/common/reconinter_template.inc",
+                249,
+                c"build_inter_predictors"
+            );
+            build_inter_predictors_sub8x8_core(ops, plane, mi, mi_x, mi_y);
+        } else {
+            build_inter_predictors_8x8_and_bigger_core(
+                ops,
+                plane,
+                mi,
+                build_for_obmc,
+                bw,
+                bh,
+                mi_x,
+                mi_y,
+            );
+        }
+    }
+
+    pub(super) fn obmc_pred_planes_core(
+        ops: &mut impl PredOps,
+        backup_mbmi: &MB_MODE_INFO,
+        num_planes: i32,
+        op_mi_size: u8,
+        rel_mi_row: i32,
+        rel_mi_col: i32,
+        is_left: bool,
+    ) {
+        let bsize = ops.with_mbmi(|m| m.bsize);
+        let (mi_row, mi_col) = ops.xd_mi_pos();
+        let (mi_x, mi_y) = if is_left {
+            (
+                mi_col << MI_SIZE_LOG2,
+                (mi_row + rel_mi_row) << MI_SIZE_LOG2,
+            )
+        } else {
+            (
+                (mi_col + rel_mi_col) << MI_SIZE_LOG2,
+                mi_row << MI_SIZE_LOG2,
+            )
+        };
+        let dir = i32::from(is_left);
+        for j in 0..num_planes {
+            let (ss_x, ss_y) = ops.xd_subsampling(j);
+            let (bw, bh) = if is_left {
+                (
+                    clamp(
+                        block_size_wide[bsize as usize] as i32 >> (ss_x + 1),
+                        4,
+                        block_size_wide[BLOCK_64X64 as usize] as i32 >> (ss_x + 1),
+                    ),
+                    ((op_mi_size as i32) << MI_SIZE_LOG2) >> ss_y,
+                )
+            } else {
+                (
+                    (op_mi_size as i32 * MI_SIZE) >> ss_x,
+                    clamp(
+                        block_size_high[bsize as usize] as i32 >> (ss_y + 1),
+                        4,
+                        block_size_high[BLOCK_64X64 as usize] as i32 >> (ss_y + 1),
+                    ),
+                )
+            };
+            if ops.query(PredQuery::SkipU4x4Obmc {
+                bsize,
+                plane: j,
+                dir,
+            }) == 0
+            {
+                dec_build_inter_predictors_core(ops, j, backup_mbmi, 1, bw, bh, mi_x, mi_y);
+            }
+        }
+    }
+
+    pub(super) fn predict_inter_block_core(ops: &mut impl PredOps, bsize: BLOCK_SIZE) {
+        let num_planes = ops.query(PredQuery::NumPlanes);
+        let (mi_row, mi_col) = ops.xd_mi_pos();
+        let is_chroma_ref = ops.xd_is_chroma_ref();
+        let mbmi = ops.with_mbmi(|m| *m);
+        let has_second = i32::from(mbmi_has_second_ref(&mbmi));
+        for ref_0 in 0..(1 + has_second) {
+            let frame = mbmi.ref_frame[ref_0 as usize];
+            if (frame as i32) < LAST_FRAME as i32 {
+                c_assert!(
+                    mbmi_is_intrabc(&mbmi),
+                    c"is_intrabc_block(mbmi)",
+                    c"upstream/aom/av1/decoder/decodeframe.c",
+                    863,
+                    c"predict_inter_block"
+                );
+                c_assert!(
+                    frame as i32 == INTRA_FRAME as i32,
+                    c"frame == INTRA_FRAME",
+                    c"upstream/aom/av1/decoder/decodeframe.c",
+                    864,
+                    c"predict_inter_block"
+                );
+                c_assert!(
+                    ref_0 == 0,
+                    c"ref == 0",
+                    c"upstream/aom/av1/decoder/decodeframe.c",
+                    865,
+                    c"predict_inter_block"
+                );
+            } else {
+                ops.exec(PredCmd::SetupPrePlanes(
+                    ref_0, frame, mi_row, mi_col, num_planes,
+                ));
+            }
+        }
+        for plane in 0..num_planes {
+            if plane != 0 && !is_chroma_ref {
+                break;
+            }
+            let (pw, ph) = ops.xd_plane_dims(plane);
+            dec_build_inter_predictors_core(
+                ops,
+                plane,
+                &mbmi,
+                0,
+                pw,
+                ph,
+                mi_col * MI_SIZE,
+                mi_row * MI_SIZE,
+            );
+            if i32::from(mbmi.ref_frame[0]) > INTRA_FRAME
+                && i32::from(mbmi.ref_frame[1]) == INTRA_FRAME
+                && is_interintra_allowed_bsize(mbmi.bsize) != 0
+                && is_interintra_allowed_mode(mbmi.mode) != 0
+                && interintra_allowed_ref(&mbmi.ref_frame)
+            {
+                ops.exec(PredCmd::BuildInterIntra(plane, bsize));
+            }
+        }
+        if mbmi.motion_mode as i32 == OBMC_CAUSAL as i32 {
+            ops.exec(PredCmd::ObmcSetupBufs);
+            let (up_avail, left_avail) = ops.xd_obmc_avail();
+            if up_avail {
+                let (h, ph, mut far) = ops.xd_obmc_begin_above();
+                let max_nb = max_neighbor_obmc[mi_size_wide_log2[bsize as usize] as usize];
+                ops.exec(PredCmd::ObmcForeach(false, max_nb, &mut far));
+                ops.xd_obmc_end_above(far, h, ph);
+            }
+            if left_avail {
+                let (w, pw, mut far) = ops.xd_obmc_begin_left();
+                let max_nb = max_neighbor_obmc[mi_size_high_log2[bsize as usize] as usize];
+                ops.exec(PredCmd::ObmcForeach(true, max_nb, &mut far));
+                ops.xd_obmc_end_left(far, w, pw);
+            }
+            ops.exec(PredCmd::ObmcFinish(bsize, num_planes));
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct TileFrameInfo {
+        pub(super) num_planes: i32,
+        pub(super) mi_rows: i32,
+        pub(super) mi_cols: i32,
+        pub(super) tile_cols: i32,
+        pub(super) large_scale: bool,
+        pub(super) disable_cdf_update: bool,
+        pub(super) tx_mode: TX_MODE,
+        pub(super) delta_q_present: bool,
+        pub(super) sb_size: BLOCK_SIZE,
+        pub(super) mib_size: i32,
+        pub(super) mib_size_log2: i32,
+        pub(super) bit_depth: aom_bit_depth_t,
+        pub(super) subsampling_x: i32,
+        pub(super) subsampling_y: i32,
+        pub(super) y_dc_delta_q: i32,
+        pub(super) u_dc_delta_q: i32,
+        pub(super) u_ac_delta_q: i32,
+        pub(super) v_dc_delta_q: i32,
+        pub(super) v_ac_delta_q: i32,
+        pub(super) rst_types: [RestorationType; 3],
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum TileQuery {
+        MaxBlockWide(BLOCK_SIZE, i32),
+        MaxBlockHigh(BLOCK_SIZE, i32),
+        GetTxSize(i32),
+        GetVartxMaxTxSize(BLOCK_SIZE, i32),
+        GetTxSizeContext,
+        TxfmPartitionContext(i32, i32, BLOCK_SIZE, TX_SIZE),
+        PartitionPlaneContext(i32, i32, BLOCK_SIZE),
+        GetPartition(i32, i32, BLOCK_SIZE),
+        GetQindex(i32, i32),
+        ReaderHasOverflowed,
+        CheckTrailingBits,
+        ReadCurrentEob(i32),
+        StoreCflRequired,
+        RowMtExit,
+        SbColsInTile(i32),
+        DequeueTileJob,
+    }
+
+    #[derive(Copy, Clone, Default)]
+    pub(super) struct RowMtState {
+        pub(super) started: i32,
+        pub(super) to_dec: i32,
+        pub(super) exit: i32,
+        pub(super) parsed: i32,
+        pub(super) rs: i32,
+        pub(super) re: i32,
+        pub(super) cs: i32,
+        pub(super) ce: i32,
+        pub(super) st: i32,
+        pub(super) et: i32,
+    }
+
+    pub(super) fn init_macroblockd_planes(
+        xd: &mut MACROBLOCKD,
+        num_planes: usize,
+        qp: &CommonQuantParams,
+    ) {
+        for i in 0..num_planes {
+            let src_iq = if xd.plane[i].plane_type as i32 == PLANE_TYPE_Y as i32 {
+                xd.plane[i].seg_dequant_QTX = qp.y_dequant_QTX;
+                &qp.y_iqmatrix
+            } else if i == AOM_PLANE_U as usize {
+                xd.plane[i].seg_dequant_QTX = qp.u_dequant_QTX;
+                &qp.u_iqmatrix
+            } else {
+                xd.plane[i].seg_dequant_QTX = qp.v_dequant_QTX;
+                &qp.v_iqmatrix
+            };
+            for seg in 0..src_iq.len() {
+                for tx in 0..src_iq[seg].len() {
+                    xd.plane[i].seg_iqmatrix[seg][tx] = src_iq[seg][tx].cast_mut();
+                }
+            }
+        }
+    }
+
+    pub(super) enum TileCmd<'a> {
+        SetupBlock {
+            parse: bool,
+            bsize: BLOCK_SIZE,
+            mi_row: i32,
+            mi_col: i32,
+            bw: i32,
+            bh: i32,
+            x_mis: i32,
+            y_mis: i32,
+        },
+        ReadModeInfo(i32, i32),
+        VisitPalette(bool),
+        TxfmPartitionUpdate(i32, i32, TX_SIZE, TX_SIZE),
+        SetTxfmCtxs(TX_SIZE, i32, i32, i32),
+        ResetEntropyContext(BLOCK_SIZE, i32),
+        UpdateExtPartitionContext(i32, i32, BLOCK_SIZE, BLOCK_SIZE, PARTITION_TYPE),
+        LrCorners(i32, i32, i32, BLOCK_SIZE, &'a mut [i32; 4], &'a mut bool),
+        ReadOneLrUnit(i32, i32, i32),
+        ReadCoeffsTxb(i32, i32, i32, TX_SIZE),
+        PredictIntraFacade(i32, i32, i32, TX_SIZE),
+        InvTxBlock(i32, i32, i32, TX_SIZE),
+        CflStoreTx(i32, i32, TX_SIZE, BLOCK_SIZE),
+        PredictInterBlock(BLOCK_SIZE),
+        CflStoreBlock(BLOCK_SIZE, TX_SIZE),
+        SetCbBuffer(bool, usize, isize),
+        InitTileWorker(i32, u8, bool, i32, i32),
+        ResetTileContexts(i32, i32, i32, &'a mut (i32, i32, i32, i32)),
+        ZeroLeftContext,
+        MergeCorrupted(bool),
+        RowMtSyncRead(i32, i32, i32),
+        RowMtSyncWrite(i32, i32, i32, i32),
+        RowMtLock(bool),
+        RowMtCondWait,
+        RowMtCondSignal(bool),
+        RowMtFrameState(&'a mut RowMtState),
+        RowMtTileState(i32, &'a mut [i32; 6]),
+        RowMtAddParseDone(i32, i32),
+        RowMtClaimJob(i32, i32, &'a mut i32),
+        RowMtAdjustWorking(i32, i32),
+        RowMtSetExit,
+        RowMtPrepareDecodeTile(i32, i32, &'a mut (i32, i32, i32, i32)),
+        RaiseCorrupt(&'static [u8]),
+        RaiseInvalidPartition(i32, i32),
+        RaiseInvalidSubsampling(i32, i32),
+    }
+
+    pub(super) trait TileOps {
+        fn frame_info(&self) -> TileFrameInfo;
+        fn plane_subsampling(&self, plane: i32) -> (i32, i32);
+        fn is_chroma_ref(&self) -> bool;
+        fn is_lossless(&self, seg_id: usize) -> bool;
+        fn block_dims(&self) -> (i32, i32);
+        fn current_base_qindex(&self) -> i32;
+        fn set_seg_dequant(&mut self, seg_id: usize, plane: usize, dc: i16, ac: i16);
+        fn advance_cb_offsets(&mut self, tx_size: TX_SIZE, plane: usize);
+        fn set_mi_row(&mut self, mi_row: i32);
+        fn is_corrupted(&self) -> bool;
+        fn with_mbmi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R;
+        fn with_reader_ctx<R>(
+            &mut self,
+            f: impl FnOnce(&mut TileSymbolReader<'_>, &mut FRAME_CONTEXT) -> R,
+        ) -> R;
+        fn query(&mut self, q: TileQuery) -> i32;
+        fn exec(&mut self, cmd: TileCmd<'_>);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_reconstruct_tx_core(
+        ops: &mut impl TileOps,
+        plane: i32,
+        plane_bsize: BLOCK_SIZE,
+        blk_row: i32,
+        blk_col: i32,
+        mut block: i32,
+        tx_size: TX_SIZE,
+        parse_decode_flag: i32,
+        eob_total: &mut i32,
+    ) {
+        let plane_tx_size = if plane != 0 {
+            let bsize = ops.with_mbmi(|m| m.bsize);
+            let (ss_x, ss_y) = ops.plane_subsampling(plane);
+            av1_get_max_uv_txsize(bsize, ss_x, ss_y)
+        } else {
+            let idx = av1_get_txb_size_index(plane_bsize, blk_row, blk_col) as usize;
+            ops.with_mbmi(|m| m.inter_tx_size[idx])
+        };
+        let max_blocks_high = ops.query(TileQuery::MaxBlockHigh(plane_bsize, plane));
+        let max_blocks_wide = ops.query(TileQuery::MaxBlockWide(plane_bsize, plane));
+        if blk_row >= max_blocks_high || blk_col >= max_blocks_wide {
+            return;
+        }
+        if tx_size == plane_tx_size || plane != 0 {
+            if parse_decode_flag & 0x1 != 0 {
+                ops.exec(TileCmd::ReadCoeffsTxb(plane, blk_row, blk_col, tx_size));
+            }
+            if parse_decode_flag & 0x2 != 0 {
+                ops.exec(TileCmd::InvTxBlock(plane, blk_row, blk_col, tx_size));
+            }
+            *eob_total += ops.query(TileQuery::ReadCurrentEob(plane));
+            ops.advance_cb_offsets(tx_size, plane as usize);
+        } else {
+            let sub_txs = sub_tx_size_map[tx_size as usize];
+            c_assert!(
+                !(tx_size as i32 <= TX_4X4 as i32) || sub_txs == tx_size,
+                c"IMPLIES(tx_size <= TX_4X4, sub_txs == tx_size)",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                312,
+                c"decode_reconstruct_tx"
+            );
+            c_assert!(
+                !(tx_size as i32 > TX_4X4 as i32) || (sub_txs as i32) < tx_size as i32,
+                c"IMPLIES(tx_size > TX_4X4, sub_txs < tx_size)",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                313,
+                c"decode_reconstruct_tx"
+            );
+            let bsw = tx_size_wide_unit[sub_txs as usize];
+            let bsh = tx_size_high_unit[sub_txs as usize];
+            let sub_step = bsw * bsh;
+            let row_end = tx_size_high_unit[tx_size as usize].min(max_blocks_high - blk_row);
+            let col_end = tx_size_wide_unit[tx_size as usize].min(max_blocks_wide - blk_col);
+            c_assert!(
+                bsw > 0 && bsh > 0,
+                c"bsw > 0 && bsh > 0",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                322,
+                c"decode_reconstruct_tx"
+            );
+            let mut row = 0;
+            while row < row_end {
+                let mut col = 0;
+                while col < col_end {
+                    decode_reconstruct_tx_core(
+                        ops,
+                        plane,
+                        plane_bsize,
+                        blk_row + row,
+                        blk_col + col,
+                        block,
+                        sub_txs,
+                        parse_decode_flag,
+                        eob_total,
+                    );
+                    block += sub_step;
+                    col += bsw;
+                }
+                row += bsh;
+            }
+        }
+    }
+
+    fn decode_token_recon_block_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+        bsize: BLOCK_SIZE,
+        parse_decode_flag: i32,
+    ) {
+        let (is_inter, skip_txfm) = ops.with_mbmi(|m| (mbmi_is_inter(m), m.skip_txfm));
+        let (ss0_x, ss0_y) = ops.plane_subsampling(0);
+        let is_chroma_ref = ops.is_chroma_ref();
+        if !is_inter {
+            c_assert!(
+                bsize == get_plane_block_size(bsize, ss0_x, ss0_y),
+                c"bsize == get_plane_block_size(bsize, xd->plane[0].subsampling_x, xd->plane[0].subsampling_y)",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                926,
+                c"decode_token_recon_block"
+            );
+            let max_blocks_wide = ops.query(TileQuery::MaxBlockWide(bsize, 0));
+            let max_blocks_high = ops.query(TileQuery::MaxBlockHigh(bsize, 0));
+            let mu_blocks_wide = max_blocks_wide.min(mi_size_wide[BLOCK_64X64 as usize] as i32);
+            let mu_blocks_high = max_blocks_high.min(mi_size_high[BLOCK_64X64 as usize] as i32);
+            let mut row = 0;
+            while row < max_blocks_high {
+                let mut col = 0;
+                while col < max_blocks_wide {
+                    for plane in 0..info.num_planes {
+                        if plane != 0 && !is_chroma_ref {
+                            break;
+                        }
+                        let (ss_x, ss_y) = ops.plane_subsampling(plane);
+                        let tx_size = ops.query(TileQuery::GetTxSize(plane)) as TX_SIZE;
+                        let stepr = tx_size_high_unit[tx_size as usize];
+                        let stepc = tx_size_wide_unit[tx_size as usize];
+                        let unit_height = ((mu_blocks_high + row).min(max_blocks_high)
+                            + ((1 << ss_y) >> 1))
+                            >> ss_y;
+                        let unit_width = ((mu_blocks_wide + col).min(max_blocks_wide)
+                            + ((1 << ss_x) >> 1))
+                            >> ss_x;
+                        let mut blk_row = row >> ss_y;
+                        while blk_row < unit_height {
+                            let mut blk_col = col >> ss_x;
+                            while blk_col < unit_width {
+                                if parse_decode_flag & 0x1 != 0 && skip_txfm == 0 {
+                                    ops.exec(TileCmd::ReadCoeffsTxb(
+                                        plane, blk_row, blk_col, tx_size,
+                                    ));
+                                }
+                                if parse_decode_flag & 0x2 != 0 {
+                                    ops.exec(TileCmd::PredictIntraFacade(
+                                        plane, blk_row, blk_col, tx_size,
+                                    ));
+                                    if skip_txfm == 0
+                                        && ops.query(TileQuery::ReadCurrentEob(plane)) != 0
+                                    {
+                                        ops.exec(TileCmd::InvTxBlock(
+                                            plane, blk_row, blk_col, tx_size,
+                                        ));
+                                    }
+                                    if plane == AOM_PLANE_Y
+                                        && ops.query(TileQuery::StoreCflRequired) != 0
+                                    {
+                                        let bs = ops.with_mbmi(|m| m.bsize);
+                                        ops.exec(TileCmd::CflStoreTx(
+                                            blk_row, blk_col, tx_size, bs,
+                                        ));
+                                    }
+                                }
+                                ops.advance_cb_offsets(tx_size, plane as usize);
+                                blk_col += stepc;
+                            }
+                            blk_row += stepr;
+                        }
+                    }
+                    col += mu_blocks_wide;
+                }
+                row += mu_blocks_high;
+            }
+        } else {
+            if parse_decode_flag & 0x2 != 0 {
+                ops.exec(TileCmd::PredictInterBlock(bsize));
+            }
+            if skip_txfm == 0 {
+                let mut eobtotal = 0;
+                let max_blocks_wide = ops.query(TileQuery::MaxBlockWide(bsize, 0));
+                let max_blocks_high = ops.query(TileQuery::MaxBlockHigh(bsize, 0));
+                c_assert!(
+                    BLOCK_64X64 == get_plane_block_size(BLOCK_64X64, ss0_x, ss0_y),
+                    c"max_unit_bsize == get_plane_block_size(BLOCK_64X64, xd->plane[0].subsampling_x, xd->plane[0].subsampling_y)",
+                    c"upstream/aom/av1/decoder/decodeframe.c",
+                    988,
+                    c"decode_token_recon_block"
+                );
+                let mu_blocks_wide = max_blocks_wide.min(mi_size_wide[BLOCK_64X64 as usize] as i32);
+                let mu_blocks_high = max_blocks_high.min(mi_size_high[BLOCK_64X64 as usize] as i32);
+                let mut row = 0;
+                while row < max_blocks_high {
+                    let mut col = 0;
+                    while col < max_blocks_wide {
+                        for plane in 0..info.num_planes {
+                            if plane != 0 && !is_chroma_ref {
+                                break;
+                            }
+                            let (ss_x, ss_y) = ops.plane_subsampling(plane);
+                            let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
+                            let max_tx_size = ops
+                                .query(TileQuery::GetVartxMaxTxSize(plane_bsize, plane))
+                                as TX_SIZE;
+                            let bh_var_tx = tx_size_high_unit[max_tx_size as usize];
+                            let bw_var_tx = tx_size_wide_unit[max_tx_size as usize];
+                            let step = bw_var_tx * bh_var_tx;
+                            let mut block = 0;
+                            let unit_height = ((mu_blocks_high + row).min(max_blocks_high)
+                                + ((1 << ss_y) >> 1))
+                                >> ss_y;
+                            let unit_width = ((mu_blocks_wide + col).min(max_blocks_wide)
+                                + ((1 << ss_x) >> 1))
+                                >> ss_x;
+                            let mut blk_row = row >> ss_y;
+                            while blk_row < unit_height {
+                                let mut blk_col = col >> ss_x;
+                                while blk_col < unit_width {
+                                    decode_reconstruct_tx_core(
+                                        ops,
+                                        plane,
+                                        plane_bsize,
+                                        blk_row,
+                                        blk_col,
+                                        block,
+                                        max_tx_size,
+                                        parse_decode_flag,
+                                        &mut eobtotal,
+                                    );
+                                    block += step;
+                                    blk_col += bw_var_tx;
+                                }
+                                blk_row += bh_var_tx;
+                            }
+                        }
+                        col += mu_blocks_wide;
+                    }
+                    row += mu_blocks_high;
+                }
+            }
+            if parse_decode_flag & 0x2 != 0 && ops.query(TileQuery::StoreCflRequired) != 0 {
+                let (bs, txs) = ops.with_mbmi(|m| (m.bsize, m.tx_size));
+                ops.exec(TileCmd::CflStoreBlock(bs, txs));
+            }
+        }
+        ops.exec(TileCmd::VisitPalette(false));
+    }
+
+    fn read_tx_size_vartx_core<O: TileOps>(
+        ops: &mut O,
+        bsize: BLOCK_SIZE,
+        tx_size: TX_SIZE,
+        depth: i32,
+        blk_row: i32,
+        blk_col: i32,
+    ) {
+        if blk_row >= ops.query(TileQuery::MaxBlockHigh(bsize, 0))
+            || blk_col >= ops.query(TileQuery::MaxBlockWide(bsize, 0))
+        {
+            return;
+        }
+        c_assert!(
+            tx_size as i32 > TX_4X4 as i32,
+            c"tx_size > TX_4X4",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            1073,
+            c"read_tx_size_vartx"
+        );
+        let mut txs = max_txsize_rect_lookup[bsize as usize];
+        for _ in 0..(MAX_VARTX_DEPTH - 1) {
+            txs = sub_tx_size_map[txs as usize];
+        }
+        let tx_w_log2 = tx_size_wide_log2[txs as usize] - MI_SIZE_LOG2;
+        let tx_h_log2 = tx_size_high_log2[txs as usize] - MI_SIZE_LOG2;
+        let stride_log2 = mi_size_wide_log2[bsize as usize] as i32 - tx_w_log2;
+
+        let commit = |ops: &mut O, final_tx: TX_SIZE, split_tx: TX_SIZE| {
+            ops.with_mbmi(|m| {
+                set_inter_tx_size(
+                    &mut m.inter_tx_size,
+                    stride_log2,
+                    tx_w_log2,
+                    tx_h_log2,
+                    txs,
+                    split_tx,
+                    final_tx,
+                    blk_row,
+                    blk_col,
+                );
+                m.tx_size = final_tx;
+            });
+            ops.exec(TileCmd::TxfmPartitionUpdate(
+                blk_row, blk_col, final_tx, split_tx,
+            ));
+        };
+
+        if depth == MAX_VARTX_DEPTH {
+            commit(ops, tx_size, tx_size);
+            return;
+        }
+        let ctx = ops.query(TileQuery::TxfmPartitionContext(
+            blk_row, blk_col, bsize, tx_size,
+        )) as usize;
+        let is_split =
+            ops.with_reader_ctx(|sr, ec| sr.read_symbol(&mut ec.txfm_partition_cdf[ctx], 2));
+        if is_split != 0 {
+            let sub_txs = sub_tx_size_map[tx_size as usize];
+            let bsw = tx_size_wide_unit[sub_txs as usize];
+            let bsh = tx_size_high_unit[sub_txs as usize];
+            if sub_txs as i32 == TX_4X4 as i32 {
+                commit(ops, sub_txs, tx_size);
+                return;
+            }
+            c_assert!(
+                bsw > 0 && bsh > 0,
+                c"bsw > 0 && bsh > 0",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                1110,
+                c"read_tx_size_vartx"
+            );
+            let mut row = 0;
+            while row < tx_size_high_unit[tx_size as usize] {
+                let mut col = 0;
+                while col < tx_size_wide_unit[tx_size as usize] {
+                    read_tx_size_vartx_core(
+                        ops,
+                        bsize,
+                        sub_txs,
+                        depth + 1,
+                        blk_row + row,
+                        blk_col + col,
+                    );
+                    col += bsw;
+                }
+                row += bsh;
+            }
+        } else {
+            commit(ops, tx_size, tx_size);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_decode_block_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+        mi_row: i32,
+        mi_col: i32,
+        partition: PARTITION_TYPE,
+        bsize: BLOCK_SIZE,
+        parse_decode_flag: i32,
+    ) {
+        let bw = mi_size_wide[bsize as usize] as i32;
+        let bh = mi_size_high[bsize as usize] as i32;
+        let x_mis = bw.min(info.mi_cols - mi_col);
+        let y_mis = bh.min(info.mi_rows - mi_row);
+        c_assert!(
+            x_mis != 0 && y_mis != 0,
+            c"x_mis && y_mis",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            351,
+            c"set_offsets"
+        );
+        ops.exec(TileCmd::SetupBlock {
+            parse: true,
+            bsize,
+            mi_row,
+            mi_col,
+            bw,
+            bh,
+            x_mis,
+            y_mis,
+        });
+        ops.with_mbmi(|m| m.partition = partition);
+        ops.exec(TileCmd::ReadModeInfo(x_mis, y_mis));
+        if bsize as i32 >= BLOCK_8X8 as i32 && (info.subsampling_x != 0 || info.subsampling_y != 0)
+        {
+            let uv_subsize = av1_ss_size_lookup[bsize as usize][info.subsampling_x as usize]
+                [info.subsampling_y as usize];
+            if uv_subsize as i32 == BLOCK_INVALID as i32 {
+                ops.exec(TileCmd::RaiseCorrupt(b"Invalid block size.\0"));
+            }
+        }
+        ops.exec(TileCmd::VisitPalette(true));
+        let (is_inter, is_intrabc, skip_txfm, seg_id) = ops.with_mbmi(|m| {
+            (
+                mbmi_is_inter(m),
+                mbmi_is_intrabc(m),
+                m.skip_txfm,
+                m.segment_id(),
+            )
+        });
+        let inter_block_tx = is_inter || is_intrabc;
+        let lossless = ops.is_lossless(seg_id as usize);
+        if info.tx_mode as i32 == TX_MODE_SELECT as i32
+            && block_signals_txsize(bsize) != 0
+            && skip_txfm == 0
+            && inter_block_tx
+            && !lossless
+        {
+            let max_tx_size = max_txsize_rect_lookup[bsize as usize];
+            let bh_u = tx_size_high_unit[max_tx_size as usize];
+            let bw_u = tx_size_wide_unit[max_tx_size as usize];
+            let mut idy = 0;
+            while idy < bh {
+                let mut idx = 0;
+                while idx < bw {
+                    read_tx_size_vartx_core(ops, bsize, max_tx_size, 0, idy, idx);
+                    idx += bw_u;
+                }
+                idy += bh_u;
+            }
+        } else {
+            let allow_select_inter = skip_txfm == 0;
+            let tx_size_ctx = if !lossless
+                && block_signals_txsize(bsize) != 0
+                && (!inter_block_tx || allow_select_inter)
+                && info.tx_mode as i32 == TX_MODE_SELECT as i32
+            {
+                ops.query(TileQuery::GetTxSizeContext) as usize
+            } else {
+                0
+            };
+            let tx_size = ops.with_reader_ctx(|sr, ec| {
+                read_tx_size_core(
+                    ec,
+                    sr,
+                    bsize,
+                    info.tx_mode,
+                    lossless,
+                    inter_block_tx,
+                    allow_select_inter,
+                    tx_size_ctx,
+                )
+            });
+            ops.with_mbmi(|m| {
+                m.tx_size = tx_size;
+                if inter_block_tx {
+                    m.inter_tx_size.fill(tx_size);
+                }
+            });
+            let (xd_w, xd_h) = ops.block_dims();
+            ops.exec(TileCmd::SetTxfmCtxs(
+                tx_size,
+                xd_w,
+                xd_h,
+                i32::from(skip_txfm != 0 && is_inter),
+            ));
+        }
+        if info.delta_q_present {
+            let cur_base_q = ops.current_base_qindex();
+            for i in 0..MAX_SEGMENTS {
+                let current_qindex = ops.query(TileQuery::GetQindex(i, cur_base_q));
+                for j in 0..info.num_planes {
+                    let (dc_dq, ac_dq) = match j {
+                        0 => (info.y_dc_delta_q, 0),
+                        1 => (info.u_dc_delta_q, info.u_ac_delta_q),
+                        _ => (info.v_dc_delta_q, info.v_ac_delta_q),
+                    };
+                    ops.set_seg_dequant(
+                        i as usize,
+                        j as usize,
+                        av1_dc_quant_QTX(current_qindex, dc_dq, info.bit_depth),
+                        av1_ac_quant_QTX(current_qindex, ac_dq, info.bit_depth),
+                    );
+                }
+            }
+        }
+        if skip_txfm != 0 {
+            ops.exec(TileCmd::ResetEntropyContext(bsize, info.num_planes));
+        }
+        decode_token_recon_block_core(ops, info, bsize, parse_decode_flag);
+    }
+
+    fn decode_block_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+        mi_row: i32,
+        mi_col: i32,
+        bsize: BLOCK_SIZE,
+        parse_decode_flag: i32,
+    ) {
+        let bw = mi_size_wide[bsize as usize] as i32;
+        let bh = mi_size_high[bsize as usize] as i32;
+        ops.exec(TileCmd::SetupBlock {
+            parse: false,
+            bsize,
+            mi_row,
+            mi_col,
+            bw,
+            bh,
+            x_mis: 0,
+            y_mis: 0,
+        });
+        decode_token_recon_block_core(ops, info, bsize, parse_decode_flag);
+    }
+
+    fn visit_block_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+        mi_row: i32,
+        mi_col: i32,
+        partition: PARTITION_TYPE,
+        bsize: BLOCK_SIZE,
+        parse_decode_flag: i32,
+    ) {
+        if parse_decode_flag & 0x1 != 0 {
+            parse_decode_block_core(
+                ops,
+                info,
+                mi_row,
+                mi_col,
+                partition,
+                bsize,
+                parse_decode_flag,
+            );
+        } else {
+            decode_block_core(ops, info, mi_row, mi_col, bsize, parse_decode_flag);
+        }
+    }
+
+    fn decode_partition_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+        mi_row: i32,
+        mi_col: i32,
+        bsize: BLOCK_SIZE,
+        parse_decode_flag: i32,
+    ) {
+        c_assert!(
+            (bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            1299,
+            c"decode_partition"
+        );
+        if mi_row >= info.mi_rows || mi_col >= info.mi_cols {
+            return;
+        }
+        let bw = mi_size_wide[bsize as usize] as i32;
+        let hbs = bw >> 1;
+        let quarter_step = bw / 4;
+        let bsize2 = get_partition_subsize(bsize, PARTITION_SPLIT as PARTITION_TYPE);
+        let has_rows = mi_row + hbs < info.mi_rows;
+        let has_cols = mi_col + hbs < info.mi_cols;
+
+        let partition = if parse_decode_flag & 1 != 0 {
+            for plane in 0..info.num_planes {
+                if info.rst_types[plane as usize] as u32 != RESTORE_NONE as u32 {
+                    let (mut corners, mut has_lr) = ([0; 4], false);
+                    ops.exec(TileCmd::LrCorners(
+                        plane,
+                        mi_row,
+                        mi_col,
+                        bsize,
+                        &mut corners,
+                        &mut has_lr,
+                    ));
+                    if has_lr {
+                        for rrow in corners[2]..corners[3] {
+                            for rcol in corners[0]..corners[1] {
+                                ops.exec(TileCmd::ReadOneLrUnit(plane, rrow, rcol));
+                            }
+                        }
+                    }
+                }
+            }
+            if (bsize as i32) < BLOCK_8X8 as i32 {
+                PARTITION_NONE as PARTITION_TYPE
+            } else {
+                let ctx = ops.query(TileQuery::PartitionPlaneContext(mi_row, mi_col, bsize));
+                ops.with_reader_ctx(|sr, ec| {
+                    read_partition_core(ec, sr, ctx, has_rows, has_cols, bsize)
+                })
+            }
+        } else {
+            ops.query(TileQuery::GetPartition(mi_row, mi_col, bsize)) as PARTITION_TYPE
+        };
+
+        let subsize = get_partition_subsize(bsize, partition);
+        if subsize as i32 == BLOCK_INVALID as i32 {
+            ops.set_mi_row(mi_row);
+            ops.exec(TileCmd::RaiseInvalidPartition(
+                block_size_wide[bsize as usize] as i32,
+                block_size_high[bsize as usize] as i32,
+            ));
+        }
+        let (u_ssx, u_ssy) = ops.plane_subsampling(1);
+        if get_plane_block_size(subsize, u_ssx, u_ssy) as i32 == BLOCK_INVALID as i32 {
+            ops.set_mi_row(mi_row);
+            ops.exec(TileCmd::RaiseInvalidSubsampling(
+                block_size_wide[subsize as usize] as i32,
+                block_size_high[subsize as usize] as i32,
+            ));
+        }
+
+        match partition as u32 {
+            PARTITION_NONE => visit_block_core(
+                ops,
+                info,
+                mi_row,
+                mi_col,
+                partition,
+                subsize,
+                parse_decode_flag,
+            ),
+            PARTITION_HORZ => {
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col,
+                    partition,
+                    subsize,
+                    parse_decode_flag,
+                );
+                if has_rows {
+                    visit_block_core(
+                        ops,
+                        info,
+                        mi_row + hbs,
+                        mi_col,
+                        partition,
+                        subsize,
+                        parse_decode_flag,
+                    );
+                }
+            }
+            PARTITION_VERT => {
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col,
+                    partition,
+                    subsize,
+                    parse_decode_flag,
+                );
+                if has_cols {
+                    visit_block_core(
+                        ops,
+                        info,
+                        mi_row,
+                        mi_col + hbs,
+                        partition,
+                        subsize,
+                        parse_decode_flag,
+                    );
+                }
+            }
+            PARTITION_SPLIT => {
+                decode_partition_core(ops, info, mi_row, mi_col, subsize, parse_decode_flag);
+                decode_partition_core(ops, info, mi_row, mi_col + hbs, subsize, parse_decode_flag);
+                decode_partition_core(ops, info, mi_row + hbs, mi_col, subsize, parse_decode_flag);
+                decode_partition_core(
+                    ops,
+                    info,
+                    mi_row + hbs,
+                    mi_col + hbs,
+                    subsize,
+                    parse_decode_flag,
+                );
+            }
+            PARTITION_HORZ_A => {
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col + hbs,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row + hbs,
+                    mi_col,
+                    partition,
+                    subsize,
+                    parse_decode_flag,
+                );
+            }
+            PARTITION_HORZ_B => {
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col,
+                    partition,
+                    subsize,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row + hbs,
+                    mi_col,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row + hbs,
+                    mi_col + hbs,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+            }
+            PARTITION_VERT_A => {
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row + hbs,
+                    mi_col,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col + hbs,
+                    partition,
+                    subsize,
+                    parse_decode_flag,
+                );
+            }
+            PARTITION_VERT_B => {
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col,
+                    partition,
+                    subsize,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row,
+                    mi_col + hbs,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+                visit_block_core(
+                    ops,
+                    info,
+                    mi_row + hbs,
+                    mi_col + hbs,
+                    partition,
+                    bsize2,
+                    parse_decode_flag,
+                );
+            }
+            PARTITION_HORZ_4 => {
+                for i in 0..4 {
+                    let this_mi_row = mi_row + i * quarter_step;
+                    if i > 0 && this_mi_row >= info.mi_rows {
+                        break;
+                    }
+                    visit_block_core(
+                        ops,
+                        info,
+                        this_mi_row,
+                        mi_col,
+                        partition,
+                        subsize,
+                        parse_decode_flag,
+                    );
+                }
+            }
+            PARTITION_VERT_4 => {
+                for i in 0..4 {
+                    let this_mi_col = mi_col + i * quarter_step;
+                    if i > 0 && this_mi_col >= info.mi_cols {
+                        break;
+                    }
+                    visit_block_core(
+                        ops,
+                        info,
+                        mi_row,
+                        this_mi_col,
+                        partition,
+                        subsize,
+                        parse_decode_flag,
+                    );
+                }
+            }
+            _ => {
+                c_assert!(
+                    false,
+                    c"0 && \"Invalid partition type\"",
+                    c"upstream/aom/av1/decoder/decodeframe.c",
+                    1432,
+                    c"decode_partition"
+                );
+            }
+        }
+        if parse_decode_flag & 1 != 0 {
+            ops.exec(TileCmd::UpdateExtPartitionContext(
+                mi_row, mi_col, subsize, bsize, partition,
+            ));
+        }
+    }
+
+    #[inline]
+    fn cb_buf_offset(info: &TileFrameInfo, mi_row: i32, mi_col: i32) -> isize {
+        let stride = (info.mi_cols >> info.mib_size_log2) + 1;
+        ((mi_row >> info.mib_size_log2) * stride + (mi_col >> info.mib_size_log2)) as isize
+    }
+
+    fn decode_tile_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+        tile_row: i32,
+        tile_col: i32,
+    ) {
+        let mut bounds = (0, 0, 0, 0);
+        ops.exec(TileCmd::ResetTileContexts(
+            tile_row,
+            tile_col,
+            info.num_planes,
+            &mut bounds,
+        ));
+        let (row_start, row_end, col_start, col_end) = bounds;
+        let mut mi_row = row_start;
+        while mi_row < row_end {
+            ops.exec(TileCmd::ZeroLeftContext);
+            let mut mi_col = col_start;
+            while mi_col < col_end {
+                ops.exec(TileCmd::SetCbBuffer(false, info.num_planes as usize, 0));
+                decode_partition_core(ops, info, mi_row, mi_col, info.sb_size, 0x3);
+                if ops.query(TileQuery::ReaderHasOverflowed) != 0 {
+                    ops.exec(TileCmd::MergeCorrupted(true));
+                    return;
+                }
+                mi_col += info.mib_size;
+            }
+            mi_row += info.mib_size;
+        }
+        let corrupted = ops.query(TileQuery::CheckTrailingBits) != 0;
+        ops.exec(TileCmd::MergeCorrupted(corrupted));
+    }
+
+    pub(super) fn decode_tile_st_core(
+        ops: &mut impl TileOps,
+        tile_row: i32,
+        tile_col: i32,
+        tile_idx: i32,
+        allow_update_cdf: u8,
+    ) {
+        let info = ops.frame_info();
+        ops.exec(TileCmd::InitTileWorker(
+            tile_idx,
+            allow_update_cdf,
+            true,
+            tile_row,
+            tile_col,
+        ));
+        decode_tile_core(ops, &info, tile_row, tile_col);
+    }
+
+    pub(super) fn tile_worker_loop_core(ops: &mut impl TileOps) -> i32 {
+        let info = ops.frame_info();
+        let allow_update_cdf = u8::from(!info.large_scale && !info.disable_cdf_update);
+        c_assert!(
+            info.tile_cols > 0,
+            c"cm->tiles.cols > 0",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            3074,
+            c"tile_worker_hook"
+        );
+        while !ops.is_corrupted() {
+            let tile_idx = ops.query(TileQuery::DequeueTileJob);
+            if tile_idx < 0 {
+                break;
+            }
+            let (row, col) = (tile_idx / info.tile_cols, tile_idx % info.tile_cols);
+            ops.exec(TileCmd::InitTileWorker(
+                tile_idx,
+                allow_update_cdf,
+                false,
+                row,
+                col,
+            ));
+            decode_tile_core(ops, &info, row, col);
+        }
+        i32::from(!ops.is_corrupted())
+    }
+
+    pub(super) fn row_mt_signal_exit_core(ops: &mut impl TileOps) {
+        ops.exec(TileCmd::RowMtLock(true));
+        ops.exec(TileCmd::RowMtSetExit);
+        ops.exec(TileCmd::RowMtCondSignal(true));
+        ops.exec(TileCmd::RowMtLock(false));
+    }
+
+    fn row_mt_wait_next_job_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+    ) -> Option<AV1DecRowMTJobInfo> {
+        let sb_mi_size = mi_size_wide[info.sb_size as usize] as i32;
+        ops.exec(TileCmd::RowMtLock(true));
+        let job = loop {
+            let mut st = RowMtState::default();
+            ops.exec(TileCmd::RowMtFrameState(&mut st));
+            if st.started == st.to_dec || st.exit == 1 {
+                break None;
+            }
+            c_assert!(
+                st.parsed >= st.started,
+                c"frame_row_mt_info->mi_rows_parse_done >= frame_row_mt_info->mi_rows_decode_started",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                3153,
+                c"get_next_job_info"
+            );
+            let picked = if st.parsed == st.started {
+                None
+            } else {
+                let mut picker = RowMtPicker::new();
+                for r in st.rs..st.re {
+                    for c in st.cs..st.ce {
+                        let idx = r * info.tile_cols + c;
+                        if idx < st.st || idx > st.et {
+                            continue;
+                        }
+                        let mut ts = [0; 6];
+                        ops.exec(TileCmd::RowMtTileState(idx, &mut ts));
+                        let max_w = max_row_mt_workers_for_sb_rows(ts[5]);
+                        picker.consider(
+                            r,
+                            c,
+                            ts[0],
+                            (ts[1] - ts[2]) * ts[4],
+                            (ts[3] - ts[2]) * ts[4],
+                            max_w,
+                        );
+                    }
+                }
+                picker.finish()
+            };
+            if let Some((br, bc)) = picked {
+                let idx = br * info.tile_cols + bc;
+                let mut mi_row = 0;
+                ops.exec(TileCmd::RowMtClaimJob(idx, sb_mi_size, &mut mi_row));
+                let mut st2 = RowMtState::default();
+                ops.exec(TileCmd::RowMtFrameState(&mut st2));
+                c_assert!(
+                    st2.parsed >= st2.started,
+                    c"frame_row_mt_info->mi_rows_parse_done >= frame_row_mt_info->mi_rows_decode_started",
+                    c"upstream/aom/av1/decoder/decodeframe.c",
+                    3212,
+                    c"get_next_job_info"
+                );
+                if st2.started == st2.to_dec {
+                    ops.exec(TileCmd::RowMtCondSignal(true));
+                }
+                break Some(AV1DecRowMTJobInfo {
+                    tile_row: br,
+                    tile_col: bc,
+                    mi_row,
+                });
+            }
+            ops.exec(TileCmd::RowMtCondWait);
+        };
+        ops.exec(TileCmd::RowMtLock(false));
+        job
+    }
+
+    fn parse_tile_row_mt_core(
+        ops: &mut impl TileOps,
+        info: &TileFrameInfo,
+        tile_row: i32,
+        tile_col: i32,
+        tile_idx: i32,
+    ) {
+        let sb_mi_size = mi_size_wide[info.sb_size as usize] as i32;
+        let mut bounds = (0, 0, 0, 0);
+        ops.exec(TileCmd::ResetTileContexts(
+            tile_row,
+            tile_col,
+            info.num_planes,
+            &mut bounds,
+        ));
+        let (row_start, row_end, col_start, col_end) = bounds;
+        let mut mi_row = row_start;
+        while mi_row < row_end {
+            ops.exec(TileCmd::ZeroLeftContext);
+            let mut mi_col = col_start;
+            while mi_col < col_end {
+                let off = cb_buf_offset(info, mi_row, mi_col);
+                ops.exec(TileCmd::SetCbBuffer(true, info.num_planes as usize, off));
+                decode_partition_core(ops, info, mi_row, mi_col, info.sb_size, 0x1);
+                if ops.query(TileQuery::ReaderHasOverflowed) != 0 {
+                    ops.exec(TileCmd::MergeCorrupted(true));
+                    return;
+                }
+                mi_col += info.mib_size;
+            }
+            ops.exec(TileCmd::RowMtLock(true));
+            let mut st = RowMtState::default();
+            ops.exec(TileCmd::RowMtFrameState(&mut st));
+            c_assert!(
+                st.parsed >= st.started,
+                c"frame_row_mt_info->mi_rows_parse_done >= frame_row_mt_info->mi_rows_decode_started",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                3231,
+                c"signal_parse_sb_row_done"
+            );
+            ops.exec(TileCmd::RowMtAddParseDone(tile_idx, sb_mi_size));
+            ops.exec(TileCmd::RowMtCondSignal(false));
+            ops.exec(TileCmd::RowMtLock(false));
+            mi_row += info.mib_size;
+        }
+        let corrupted = ops.query(TileQuery::CheckTrailingBits) != 0;
+        ops.exec(TileCmd::MergeCorrupted(corrupted));
+    }
+
+    pub(super) fn row_mt_worker_loop_core(ops: &mut impl TileOps) -> i32 {
+        let info = ops.frame_info();
+        let allow_update_cdf = u8::from(!info.large_scale && !info.disable_cdf_update);
+        c_assert!(
+            info.tile_cols > 0,
+            c"cm->tiles.cols > 0",
+            c"upstream/aom/av1/decoder/decodeframe.c",
+            3324,
+            c"row_mt_worker_hook"
+        );
+        while !ops.is_corrupted() {
+            let tile_idx = ops.query(TileQuery::DequeueTileJob);
+            if tile_idx < 0 {
+                break;
+            }
+            let (row, col) = (tile_idx / info.tile_cols, tile_idx % info.tile_cols);
+            ops.exec(TileCmd::InitTileWorker(
+                tile_idx,
+                allow_update_cdf,
+                false,
+                row,
+                col,
+            ));
+            ops.exec(TileCmd::RowMtAdjustWorking(tile_idx, 1));
+            parse_tile_row_mt_core(ops, &info, row, col, tile_idx);
+            ops.exec(TileCmd::RowMtAdjustWorking(tile_idx, -1));
+        }
+        if ops.is_corrupted() {
+            row_mt_signal_exit_core(ops);
+            return 0;
+        }
+        while let Some(next_job) = row_mt_wait_next_job_core(ops, &info) {
+            let tile_idx = next_job.tile_row * info.tile_cols + next_job.tile_col;
+            let mut bounds = (0, 0, 0, 0);
+            ops.exec(TileCmd::RowMtPrepareDecodeTile(
+                next_job.tile_row,
+                next_job.tile_col,
+                &mut bounds,
+            ));
+            let (row_start, _row_end, col_start, col_end) = bounds;
+            let sb_cols_in_tile = ops.query(TileQuery::SbColsInTile(tile_idx));
+            let sb_row_in_tile = (next_job.mi_row - row_start) >> info.mib_size_log2;
+            let mut sb_col_in_tile = 0;
+            let mut mi_col = col_start;
+            while mi_col < col_end {
+                let off = cb_buf_offset(&info, next_job.mi_row, mi_col);
+                ops.exec(TileCmd::SetCbBuffer(true, info.num_planes as usize, off));
+                ops.exec(TileCmd::RowMtSyncRead(
+                    tile_idx,
+                    sb_row_in_tile,
+                    sb_col_in_tile,
+                ));
+                if ops.query(TileQuery::RowMtExit) == 0 {
+                    decode_partition_core(ops, &info, next_job.mi_row, mi_col, info.sb_size, 0x2);
+                }
+                ops.exec(TileCmd::RowMtSyncWrite(
+                    tile_idx,
+                    sb_row_in_tile,
+                    sb_col_in_tile,
+                    sb_cols_in_tile,
+                ));
+                mi_col += info.mib_size;
+                sb_col_in_tile += 1;
+            }
+            ops.exec(TileCmd::RowMtAdjustWorking(tile_idx, -1));
+        }
+        i32::from(!ops.is_corrupted())
+    }
+
+    pub(super) struct RowMtPicker {
+        min_threads_working: i32,
+        max_mis_to_decode: i32,
+        best_row: i32,
+        best_col: i32,
+    }
+
+    impl RowMtPicker {
+        #[inline]
+        pub(super) fn new() -> Self {
+            Self {
+                min_threads_working: i32::MAX,
+                max_mis_to_decode: 0,
+                best_row: -1,
+                best_col: -1,
+            }
+        }
+
+        #[inline]
+        pub(super) fn consider(
+            &mut self,
+            r: i32,
+            c: i32,
+            working: i32,
+            waiting: i32,
+            to_decode: i32,
+            max_workers: i32,
+        ) {
+            c_assert!(
+                to_decode >= waiting,
+                c"num_mis_to_decode >= num_mis_waiting_for_decode",
+                c"upstream/aom/av1/decoder/decodeframe.c",
+                3178,
+                c"get_next_job_info"
+            );
+            if waiting > 0 {
+                if working < self.min_threads_working {
+                    self.min_threads_working = working;
+                    self.max_mis_to_decode = 0;
+                }
+                if working == self.min_threads_working
+                    && to_decode > self.max_mis_to_decode
+                    && working < max_workers
+                {
+                    self.max_mis_to_decode = to_decode;
+                    self.best_row = r;
+                    self.best_col = c;
+                }
+            }
+        }
+
+        #[inline]
+        pub(super) fn finish(&self) -> Option<(i32, i32)> {
+            (self.best_row != -1 && self.best_col != -1).then_some((self.best_row, self.best_col))
+        }
+    }
+}
+
+mod env {
+    use super::core::{self, FrameOps, HeaderOps, TileOps};
+    use super::*;
+    use crate::av1::common::blockd::get_plane_block_size;
+    use crate::av1::common::common_data::{
+        block_size_high, block_size_wide, mi_size_high, mi_size_wide, tx_size_2d, tx_size_high,
+        tx_size_high_log2, tx_size_high_unit, tx_size_wide, tx_size_wide_log2, tx_size_wide_unit,
+    };
+    use crate::platform::{sync_op, SyncOp};
+
+    #[cold]
+    #[inline(never)]
+    fn oob_panic(msg: &'static str) -> ! {
+        panic!("{msg}")
+    }
+
+    #[inline]
+    fn check_sub8x8_mi_bounds(
+        mi_row: i32,
+        mi_col: i32,
+        row: i32,
+        col: i32,
+        mr: i32,
+        mc: i32,
+        st: i32,
+        gsz: i32,
+        b4_w: i32,
+        b4_h: i32,
+    ) -> isize {
+        if !(b4_w > 0
+            && b4_h > 0
+            && b4_w <= MAX_SB_SIZE
+            && b4_h <= MAX_SB_SIZE
+            && st > 0
+            && mr > 0
+            && mc > 0)
+        {
+            oob_panic("PrepSub8x8 invalid block or grid dims");
+        }
+        let abs_r = i64::from(mi_row)
+            .checked_add(i64::from(row))
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 row overflow"));
+        let abs_c = i64::from(mi_col)
+            .checked_add(i64::from(col))
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 col overflow"));
+        let abs_idx = abs_r
+            .checked_mul(i64::from(st))
+            .and_then(|v| v.checked_add(abs_c))
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 grid index overflow"));
+        if !(abs_r >= 0
+            && abs_c >= 0
+            && abs_r < i64::from(mr)
+            && abs_c < i64::from(mc)
+            && abs_idx >= 0
+            && abs_idx < i64::from(gsz))
+        {
+            oob_panic("PrepSub8x8 mi offset out of bounds");
+        }
+        i64::from(row)
+            .checked_mul(i64::from(st))
+            .and_then(|v| v.checked_add(i64::from(col)))
+            .and_then(|v| isize::try_from(v).ok())
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 mi offset overflow"))
+    }
+
+    #[inline]
+    fn check_get_partition_bounds(
+        r: i32,
+        c: i32,
+        bs: BLOCK_SIZE,
+        mi_rows: i32,
+        mi_cols: i32,
+        st: i32,
+        gsz: i32,
+    ) -> isize {
+        if !(r >= 0
+            && c >= 0
+            && r < mi_rows
+            && c < mi_cols
+            && (bs as usize) < BLOCK_SIZES_ALL as usize
+            && st > 0)
+        {
+            oob_panic("GetPartition coords out of bounds");
+        }
+        let (st64, gsz64) = (i64::from(st), i64::from(gsz));
+        let off = i64::from(r)
+            .checked_mul(st64)
+            .and_then(|v| v.checked_add(i64::from(c)))
+            .unwrap_or_else(|| oob_panic("GetPartition offset overflow"));
+        if !(off >= 0 && off < gsz64) {
+            oob_panic("GetPartition index exceeds mi_grid_size");
+        }
+        if (bs as i32) > BLOCK_8X8 as i32 {
+            let bw2 = i64::from(mi_size_wide[bs as usize]) / 2;
+            let bh2 = i64::from(mi_size_high[bs as usize]) / 2;
+            if i64::from(r) + bw2 < i64::from(mi_rows) && i64::from(c) + bh2 < i64::from(mi_cols) {
+                let ok_r = off.checked_add(bw2).is_some_and(|e| e < gsz64);
+                let ok_d = bh2
+                    .checked_mul(st64)
+                    .and_then(|v| off.checked_add(v))
+                    .is_some_and(|e| e < gsz64);
+                if !(ok_r && ok_d) {
+                    oob_panic("GetPartition neighbor exceeds mi_grid_size");
+                }
+            }
+        }
+        isize::try_from(off).unwrap_or_else(|_| oob_panic("GetPartition offset isize overflow"))
+    }
+
+    pub(super) fn decode_mc_ptr(p: *mut u8, hbd: bool) -> *mut ::core::ffi::c_void {
+        if !hbd {
+            p.cast()
+        } else if p.is_null() {
+            ::core::ptr::null_mut()
+        } else {
+            ::core::ptr::with_exposed_provenance_mut::<u16>((p as usize) << 1).cast()
+        }
+    }
+
+    // SAFETY: caller guarantees each `bufs[p]` with positive dimensions points to
+    // `heights[uv]` rows of `widths[uv]` samples at stride `strides[uv]` (tagged for HBD).
+    unsafe fn fill_neutral_grey_planes(
+        hbd: bool,
+        val: u16,
+        only_chroma: i32,
+        heights: [i32; 2],
+        widths: [i32; 2],
+        strides: [i32; 2],
+        bufs: [*mut u8; 3],
+    ) {
+        for p in only_chroma..MAX_MB_PLANE {
+            let uv = usize::from(p > 0);
+            let (h, w_i, s, raw) = (
+                heights[uv],
+                widths[uv],
+                strides[uv] as isize,
+                bufs[p as usize],
+            );
+            if h <= 0 || w_i <= 0 {
+                continue;
+            }
+            assert!(!raw.is_null());
+            let w = w_i as usize;
+            for r in 0..h {
+                if hbd {
+                    let b = ::core::ptr::with_exposed_provenance_mut::<u16>((raw as usize) << 1)
+                        .wrapping_offset(r as isize * s);
+                    core::fill_neutral_grey_row_u16(
+                        ::core::slice::from_raw_parts_mut(b.cast(), w),
+                        val,
+                    );
+                } else {
+                    let b = raw.wrapping_offset(r as isize * s);
+                    core::fill_neutral_grey_row_u8(::core::slice::from_raw_parts_mut(b.cast(), w));
+                }
+            }
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    enum ErrTarget {
+        Any,
+        Cm,
+        Pbi,
+    }
+
+    #[derive(Copy, Clone)]
+    enum HdrFb {
+        Cur,
+        PoolIdx(i32),
+    }
+
+    #[derive(Copy, Clone)]
+    enum RefDecTarget {
+        RefMap(usize),
+        PoolIdx(i32),
+    }
+
+    pub(super) struct HeaderEnv {
+        pbi: *mut AV1Decoder,
+        cm: *mut AV1_COMMON,
+        rb: *mut aom_read_bit_buffer,
+    }
+
+    impl HeaderEnv {
+        // SAFETY: caller guarantees `pbi` and `rb` are valid and exclusively owned on the
+        // main thread during single-threaded frame-header parsing (no tile workers active).
+        #[inline]
+        pub(super) unsafe fn new(pbi: *mut AV1Decoder, rb: *mut aom_read_bit_buffer) -> Self {
+            assert!(!pbi.is_null() && !rb.is_null());
+            Self {
+                pbi,
+                cm: &raw mut (*pbi).common,
+                rb,
+            }
+        }
+
+        fn xd_ptr(&self) -> *mut MACROBLOCKD {
+            self.pbi
+                .wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, dcb.xd))
+                .cast()
+        }
+
+        fn err_ptr(&mut self, target: ErrTarget) -> *mut aom_internal_error_info {
+            let pbi_err = self
+                .pbi
+                .wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, error))
+                .cast();
+            match target {
+                ErrTarget::Pbi => pbi_err,
+                ErrTarget::Cm => self.with_pbi(|p| p.common.error),
+                ErrTarget::Any => {
+                    let cm_err = self.with_pbi(|p| p.common.error);
+                    if !cm_err.is_null() {
+                        cm_err
+                    } else {
+                        pbi_err
+                    }
+                }
+            }
+        }
+
+        fn with_cur_frame<R>(&mut self, f: impl FnOnce(&mut RefCntBuffer) -> R) -> R {
+            // SAFETY: `(*self.cm).cur_frame` is null-checked and exclusively owned during header setup.
+            unsafe {
+                let cf = (*self.cm).cur_frame;
+                assert!(!cf.is_null());
+                f(&mut *cf)
+            }
+        }
+
+        fn resolve_fb(&mut self, target: HdrFb) -> *mut RefCntBuffer {
+            match target {
+                HdrFb::Cur => {
+                    let cf = self.with_pbi(|p| p.common.cur_frame);
+                    assert!(!cf.is_null());
+                    cf
+                }
+                HdrFb::PoolIdx(bi) => {
+                    let pool = self.with_pbi(|p| p.common.buffer_pool);
+                    assert!(!pool.is_null());
+                    // SAFETY: `pool` is non-null; bounds-checks `bi` against `num_frame_bufs`.
+                    unsafe {
+                        assert!(
+                            bi >= 0
+                                && bi < i32::from((*pool).num_frame_bufs)
+                                && !(*pool).frame_bufs.is_null()
+                        );
+                        (*pool).frame_bufs.offset(bi as isize)
+                    }
+                }
+            }
+        }
+
+        fn set_buf_neutral_grey(&mut self, target: HdrFb, only_chroma: i32) {
+            let (hbd, val) = self.with_seq(|s| {
+                (
+                    s.use_highbitdepth != 0,
+                    1u16 << (s.bit_depth as u32).wrapping_sub(1),
+                )
+            });
+            let fb = self.resolve_fb(target);
+            // SAFETY: `fb` is validated by `resolve_fb` and exclusively owned here.
+            unsafe {
+                let b = &(*fb).buf;
+                fill_neutral_grey_planes(
+                    hbd,
+                    val,
+                    only_chroma,
+                    b.c2rust_unnamed_2.crop_heights,
+                    b.c2rust_unnamed_1.crop_widths,
+                    b.c2rust_unnamed_3.strides,
+                    b.c2rust_unnamed_4.buffers,
+                );
+            }
+        }
+
+        fn realloc_fb(&mut self, target: HdrFb, w: i32, h: i32, b: i32) -> bool {
+            let (sx, sy, hbd) =
+                self.with_seq(|s| (s.subsampling_x, s.subsampling_y, s.use_highbitdepth as i32));
+            let align = self.with_pbi(|p| p.common.features.byte_alignment);
+            let mut fail = false;
+            self.ffi(HdrFfi::ReallocFb(
+                target,
+                [w, h, sx, sy, hbd, b, align],
+                &mut fail,
+            ));
+            fail
+        }
+
+        fn ffi(&mut self, op: HdrFfi<'_>) {
+            use super::{
+                aom_internal_error as f_err, aom_realloc_frame_buffer as f_rfb,
+                av1_alloc_above_context_buffers as f_aac, av1_alloc_context_buffers as f_acb,
+                av1_calculate_scaled_superres_size as f_sr, av1_calculate_tile_cols as f_tc,
+                av1_calculate_tile_rows as f_tr, av1_check_trailing_bits as f_tb,
+                av1_enable_segfeature as f_se, av1_free_above_context_buffers as f_fac,
+                av1_get_shear_params as f_sh, av1_init_mi_buffers as f_imi,
+                av1_is_valid_scale as f_vs, av1_reset_loop_filter_delta as f_rlf,
+                av1_set_frame_refs as f_sfr, av1_set_segdata as f_ss,
+                av1_setup_block_planes as f_sbp, av1_setup_scale_factors_for_frame as f_ssf,
+                av1_zero_unused_internal_frame_buffers as f_zuf, decrease_ref_count as f_drc,
+                ensure_mv_buffer as f_emv, get_free_fb as f_gfb,
+                get_primary_ref_frame_buf as f_prf, get_ref_frame_buf as f_rf,
+                get_ref_scale_factors as f_rsf, segfeatures_copy as f_sc,
+            };
+            use HdrFfi as F;
+            let (pbi, cm, xd, rb) = (self.pbi, self.cm, self.xd_ptr(), self.rb);
+            let ep = match op {
+                F::Raise(t, _, _) | F::RaiseDim(t, _, _, _) | F::RaiseFg(t, _, _) => {
+                    self.err_ptr(t)
+                }
+                _ => ::core::ptr::null_mut(),
+            };
+            let fb_p = match op {
+                F::ReallocFb(t, _, _) => self.resolve_fb(t),
+                F::DecRef(RefDecTarget::PoolIdx(bi)) => self.resolve_fb(HdrFb::PoolIdx(bi)),
+                _ => ::core::ptr::null_mut(),
+            };
+            let o = |off| cm.wrapping_byte_add(off);
+            let mp: *mut CommonModeInfoParams =
+                o(::core::mem::offset_of!(AV1_COMMON, mi_params)).cast();
+            let tl: *mut CommonTileParams = o(::core::mem::offset_of!(AV1_COMMON, tiles)).cast();
+            let ac: *mut CommonContexts =
+                o(::core::mem::offset_of!(AV1_COMMON, above_contexts)).cast();
+            let sg: *mut segmentation = o(::core::mem::offset_of!(AV1_COMMON, seg)).cast();
+            let sfi: *mut scale_factors =
+                o(::core::mem::offset_of!(AV1_COMMON, sf_identity)).cast();
+            let cfp: *mut *mut RefCntBuffer =
+                o(::core::mem::offset_of!(AV1_COMMON, cur_frame)).cast();
+            let rri: *mut i32 = o(::core::mem::offset_of!(AV1_COMMON, remapped_ref_idx)).cast();
+            let (ec, eu) = (AOM_CODEC_CORRUPT_FRAME, AOM_CODEC_UNSUP_BITSTREAM);
+            let df = c"Dimensions of %dx%d beyond allowed size of %u.".as_ptr();
+            let ff =
+                c"Invalid film grain reference idx %d. ref_frame_idx = {%d, %d, %d, %d, %d, %d, %d}"
+                    .as_ptr();
+            let (pl, cf, pf, fc, dfc, sp, mr, mc, tr, smb, smi, s_ud) = self.with_pbi(|p| {
+                let c = &p.common;
+                (
+                    c.buffer_pool,
+                    c.cur_frame,
+                    c.prev_frame,
+                    c.fc,
+                    c.default_frame_context,
+                    c.seq_params,
+                    c.mi_params.mi_rows,
+                    c.mi_params.mi_cols,
+                    c.tiles.rows,
+                    c.mi_params.set_mb_mi,
+                    c.mi_params.setup_mi,
+                    c.seg.update_data,
+                )
+            });
+            let (clear_n, id_wh, rf_fb, rf_b, rf_r) = match op {
+                F::ClearSegMap => (
+                    self.with_cur_frame(|c| {
+                        if c.seg_map.is_null() {
+                            0
+                        } else {
+                            assert!(c.mi_rows >= 0 && c.mi_cols >= 0);
+                            (c.mi_rows as usize)
+                                .checked_mul(c.mi_cols as usize)
+                                .expect("overflow")
+                        }
+                    }),
+                    (0, 0),
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                ),
+                F::SetupIdentitySf => (
+                    0,
+                    self.with_cur_frame(|c| {
+                        // SAFETY: reading union field `y_crop_width`/`y_crop_height` on valid `cur_frame`.
+                        unsafe {
+                            (
+                                c.buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+                                c.buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+                            )
+                        }
+                    }),
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                ),
+                F::DecRef(RefDecTarget::RefMap(i)) | F::AssignCurFromRefMap(i) => {
+                    assert!(i < 8);
+                    (
+                        0,
+                        (0, 0),
+                        self.with_pbi(|p| p.common.ref_frame_map[i]),
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null_mut(),
+                    )
+                }
+                F::DecRef(RefDecTarget::PoolIdx(_)) => (
+                    0,
+                    (0, 0),
+                    fb_p,
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                ),
+                F::CopySegToCur => {
+                    assert!(!cf.is_null());
+                    (
+                        0,
+                        (0, 0),
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null_mut(),
+                    )
+                }
+                F::Pool(_) | F::ZeroUnusedIntFb => {
+                    assert!(!pl.is_null());
+                    (
+                        0,
+                        (0, 0),
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null_mut(),
+                    )
+                }
+                F::ReallocFb(..) => {
+                    assert!(!pl.is_null());
+                    (
+                        0,
+                        (0, 0),
+                        ::core::ptr::null_mut(),
+                        fb_p.wrapping_byte_add(::core::mem::offset_of!(RefCntBuffer, buf))
+                            .cast::<YV12_BUFFER_CONFIG>(),
+                        fb_p.wrapping_byte_add(::core::mem::offset_of!(
+                            RefCntBuffer,
+                            raw_frame_buffer
+                        ))
+                        .cast::<aom_codec_frame_buffer_t>(),
+                    )
+                }
+                F::CopyFc(..) => {
+                    assert!(!fc.is_null());
+                    (
+                        0,
+                        (0, 0),
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null_mut(),
+                        ::core::ptr::null_mut(),
+                    )
+                }
+                _ => (
+                    0,
+                    (0, 0),
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                ),
+            };
+            use ::core::ptr::{null_mut, write_bytes};
+            // SAFETY: single-threaded header setup; all targets are validated before deref.
+            unsafe {
+                match op {
+                    F::Raise(_, c, m) => raise_error(ep, c, m),
+                    F::RaiseDim(_, w, h, l) => f_err(ep, ec, df, w, h, l),
+                    F::RaiseFg(_, i, r) => {
+                        f_err(ep, eu, ff, i, r[0], r[1], r[2], r[3], r[4], r[5], r[6])
+                    }
+                    F::Cm(f) => f(cm),
+                    F::Pool(f) => f(pl),
+                    F::Seg(f) => f(sg),
+                    F::DecRef(_) => f_drc(rf_fb, pl),
+                    F::ZeroUnusedIntFb => f_zuf(&raw mut (*pl).int_frame_buffers),
+                    F::AssignCurFromRefMap(_) => assign_frame_buffer_p(cfp, rf_fb),
+                    F::GetFreeFb(out) => *out = f_gfb(cm),
+                    F::ReallocFb(_, a, f) => {
+                        let (cb, pv) = ((*pl).get_fb_cb, (*pl).cb_priv);
+                        let res = f_rfb(
+                            rf_b, a[0], a[1], a[2], a[3], a[4], a[5], a[6], rf_r, cb, pv, false, 0,
+                        );
+                        *f = res != 0;
+                    }
+                    F::AllocCtx(w, h, f) => *f = f_acb(cm, w, h, BLOCK_4X4) != 0,
+                    F::SetMbMi(w, h) => smb.expect("non-null")(mp, w, h, BLOCK_4X4),
+                    F::InitMi => f_imi(mp),
+                    F::EnsureMv => f_emv(cf, cm),
+                    F::Superres(d, w, h) => f_sr(w, h, d),
+                    F::ReadRefDims(rf, out) => {
+                        let p = f_rf(cm, rf);
+                        if !p.is_null() {
+                            let b = &(*p).buf;
+                            let (u1, u2) = (
+                                b.c2rust_unnamed_1.c2rust_unnamed,
+                                b.c2rust_unnamed_2.c2rust_unnamed,
+                            );
+                            *out = Some((
+                                u1.y_crop_width,
+                                u2.y_crop_height,
+                                b.render_width,
+                                b.render_height,
+                            ));
+                        }
+                    }
+                    F::SetFrameRefs(l, g) => f_sfr(cm, rri, l, g),
+                    F::SetupSf(rf, w, h, ok) => {
+                        let (p, sf) = (f_rf(cm, rf), f_rsf(cm, rf));
+                        assert!(!p.is_null());
+                        let (u1, u2) = (
+                            (*p).buf.c2rust_unnamed_1.c2rust_unnamed,
+                            (*p).buf.c2rust_unnamed_2.c2rust_unnamed,
+                        );
+                        f_ssf(sf, u1.y_crop_width, u2.y_crop_height, w, h);
+                        *ok = f_vs(sf) != 0;
+                    }
+                    F::CalcTileCols => f_tc(sp, mr, mc, tl),
+                    F::CalcTileRows => f_tr(sp, mr, tl),
+                    F::ReallocAbove(np, f) => {
+                        f_fac(ac);
+                        *f = f_aac(ac, tr, mc, np) != 0;
+                    }
+                    F::ClearSegMap => {
+                        if clear_n != 0 {
+                            write_bytes((*cf).seg_map, 0, clear_n);
+                        }
+                        write_bytes(sg, 0, 1);
+                        f_sc(&raw mut (*cf).seg, sg);
+                    }
+                    F::CopySegFromPrev => {
+                        let same = !pf.is_null() && mr == (*pf).mi_rows && mc == (*pf).mi_cols;
+                        (*cm).last_frame_seg_map = if same { (*pf).seg_map } else { null_mut() };
+                        if s_ud == 0 && !pf.is_null() {
+                            f_sc(sg, &raw mut (*pf).seg);
+                        }
+                    }
+                    F::CopySegToCur => f_sc(&raw mut (*cf).seg, sg),
+                    F::SegEnable(i, j) => f_se(sg, i, j),
+                    F::SegSet(i, j, v) => f_ss(sg, i, j, v),
+                    F::ResetLfDelta(np) => f_rlf(xd, np),
+                    F::GetShear(p, ok) => *ok = f_sh(p as *mut WarpedMotionParams) != 0,
+                    F::CheckTrail => {
+                        f_tb(pbi, rb);
+                    }
+                    F::SetupIdentitySf => f_ssf(sfi, id_wh.0, id_wh.1, id_wh.0, id_wh.1),
+                    F::SetupMi => smi.expect("non-null")(mp),
+                    F::SetupBlockPlanes(sx, sy, np) => f_sbp(xd, sx, sy, np),
+                    F::CopyFc(d, ok) => {
+                        let src = if d {
+                            dfc
+                        } else {
+                            let p = f_prf(cm);
+                            assert!(!p.is_null());
+                            &raw const (*p).frame_context
+                        };
+                        assert!(!src.is_null());
+                        *fc = *src;
+                        *ok = (*fc).initialized != 0;
+                    }
+                }
+            }
+        }
+    }
+
+    enum HdrFfi<'a> {
+        Raise(ErrTarget, aom_codec_err_t, &'a [u8]),
+        RaiseDim(ErrTarget, i32, i32, u32),
+        RaiseFg(ErrTarget, i32, [i32; 7]),
+        Cm(unsafe extern "C-unwind" fn(*mut AV1_COMMON)),
+        Pool(unsafe extern "C-unwind" fn(*mut BufferPool)),
+        Seg(unsafe extern "C-unwind" fn(*mut segmentation)),
+        DecRef(RefDecTarget),
+        ZeroUnusedIntFb,
+        AssignCurFromRefMap(usize),
+        GetFreeFb(&'a mut i32),
+        ReallocFb(HdrFb, [i32; 7], &'a mut bool),
+        AllocCtx(i32, i32, &'a mut bool),
+        SetMbMi(i32, i32),
+        InitMi,
+        EnsureMv,
+        Superres(i32, &'a mut i32, &'a mut i32),
+        ReadRefDims(MV_REFERENCE_FRAME, &'a mut Option<(i32, i32, i32, i32)>),
+        SetFrameRefs(i32, i32),
+        SetupSf(MV_REFERENCE_FRAME, i32, i32, &'a mut bool),
+        CalcTileCols,
+        CalcTileRows,
+        ReallocAbove(i32, &'a mut bool),
+        ClearSegMap,
+        CopySegFromPrev,
+        CopySegToCur,
+        SegEnable(i32, SEG_LVL_FEATURES),
+        SegSet(i32, SEG_LVL_FEATURES, i32),
+        ResetLfDelta(i32),
+        GetShear(&'a mut WarpedMotionParams, &'a mut bool),
+        CheckTrail,
+        SetupIdentitySf,
+        SetupMi,
+        SetupBlockPlanes(i32, i32, i32),
+        CopyFc(bool, &'a mut bool),
+    }
+
+    impl core::HeaderOps for HeaderEnv {
+        #[inline]
+        fn with_cursor<R>(
+            &mut self,
+            f: impl FnOnce(&mut core::BitCursor<'_, &mut dyn FnMut()>) -> R,
+        ) -> R {
+            // SAFETY: `self.rb` is valid and exclusively owned by `self` for this call.
+            unsafe { with_bit_cursor(self.rb, f) }
+        }
+
+        #[inline]
+        fn with_pbi<R>(&mut self, f: impl FnOnce(&mut AV1Decoder) -> R) -> R {
+            // SAFETY: single-threaded header parsing; `self.pbi` has exclusive access during `f`.
+            unsafe { f(&mut *self.pbi) }
+        }
+
+        #[inline]
+        fn with_seq<R>(&self, f: impl FnOnce(&SequenceHeader) -> R) -> R {
+            // SAFETY: `(*self.cm).seq_params` is valid and immutable during frame-header parsing.
+            unsafe {
+                let s = (*self.cm).seq_params;
+                assert!(!s.is_null());
+                f(&*s)
+            }
+        }
+
+        fn cur_frame_set(&mut self, set: core::CurFrameSet) {
+            use core::CurFrameSet as S;
+            self.with_cur_frame(|cf| match set {
+                S::DefaultLfDeltas => {
+                    av1_set_default_ref_deltas(&mut cf.ref_deltas);
+                    av1_set_default_mode_deltas(&mut cf.mode_deltas);
+                }
+                S::GlobalMotion(gm) => cf.global_motion = gm,
+                S::ResetGlobalMotion => {
+                    for i in (LAST_FRAME as usize)..=(ALTREF_FRAME as usize) {
+                        cf.global_motion[i] = default_warp_params;
+                    }
+                }
+                S::FilmGrain(fg) => cf.film_grain_params = fg,
+                S::ShowableFrame(v) => cf.showable_frame = v,
+                S::FilmGrainPresent(v) => cf.film_grain_params_present = v,
+                S::FrameType(ft) => cf.frame_type = ft,
+                S::BufColorMetadata {
+                    bit_depth,
+                    color_primaries,
+                    transfer_characteristics,
+                    matrix_coefficients,
+                    monochrome,
+                    chroma_sample_position,
+                    color_range,
+                    render_width,
+                    render_height,
+                } => {
+                    cf.buf.bit_depth = bit_depth;
+                    cf.buf.color_primaries = color_primaries;
+                    cf.buf.transfer_characteristics = transfer_characteristics;
+                    cf.buf.matrix_coefficients = matrix_coefficients;
+                    cf.buf.monochrome = monochrome;
+                    cf.buf.chroma_sample_position = chroma_sample_position;
+                    cf.buf.color_range = color_range;
+                    cf.buf.render_width = render_width;
+                    cf.buf.render_height = render_height;
+                }
+            });
+        }
+
+        fn query(&mut self, q: core::HeaderQuery) -> i32 {
+            use core::HeaderQuery as Q;
+            if let Q::RefMapNonNull(i) = q {
+                return self.with_pbi(|p| {
+                    i32::from(
+                        i < p.common.ref_frame_map.len() && !p.common.ref_frame_map[i].is_null(),
+                    )
+                });
+            }
+            const CM_Q: [unsafe extern "C-unwind" fn(*const AV1_COMMON) -> i32; 7] = [
+                av1_num_planes,
+                frame_is_intra_only,
+                frame_is_sframe,
+                av1_superres_scaled,
+                av1_is_min_tile_width_satisfied,
+                frame_might_allow_ref_frame_mvs,
+                frame_might_allow_warped_motion,
+            ];
+            let cm_i = match q {
+                Q::NumPlanes => Some(0),
+                Q::FrameIsIntraOnly => Some(1),
+                Q::FrameIsSframe => Some(2),
+                Q::SuperresScaled => Some(3),
+                Q::IsMinTileWidthSatisfied => Some(4),
+                Q::MightAllowRefFrameMvs => Some(5),
+                Q::MightAllowWarpedMotion => Some(6),
+                _ => None,
+            };
+            let (cm, xd, rb) = (self.cm, self.xd_ptr(), self.rb);
+            if let Some(i) = cm_i {
+                // SAFETY: single-threaded header query with valid `cm`.
+                return unsafe { CM_Q[i](cm) };
+            }
+            if let Q::ValidRefFrameSize(rf, w, h) = q {
+                let mut d = None;
+                self.ffi(HdrFfi::ReadRefDims(rf, &mut d));
+                let (rw, rh, _, _) = d.expect("valid ref frame");
+                return valid_ref_frame_size(rw, rh, w, h);
+            }
+            let seq = if matches!(q, Q::ValidRefFrameImgFmt(_)) {
+                self.with_seq(|s| (s.bit_depth, s.subsampling_x, s.subsampling_y))
+            } else {
+                (0, 0, 0)
+            };
+            let sg: *mut segmentation = cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, seg))
+                .cast();
+            let qp = cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, quant_params))
+                .cast();
+            use super::{
+                aom_rb_bytes_read as f_rb, av1_get_qindex as f_qi, av1_use_qmatrix as f_qm,
+                get_primary_ref_frame_buf as f_prf, get_ref_frame_buf as f_rf,
+                is_coded_lossless as f_cl,
+            };
+            // SAFETY: single-threaded header parsing; raw pointers are validated before deref.
+            unsafe {
+                match q {
+                    Q::IsCodedLossless => f_cl(cm, xd),
+                    Q::PrimaryRefNonNull => {
+                        let p = f_prf(cm);
+                        (*cm).prev_frame = p;
+                        i32::from(!p.is_null())
+                    }
+                    Q::RbBytesRead => f_rb(&*rb) as i32,
+                    Q::GetQindex(sid, bq) => f_qi(sg, sid, bq),
+                    Q::UseQmatrix(sid) => i32::from(f_qm(qp, xd, sid)),
+                    Q::ValidRefFrameImgFmt(rf) => {
+                        let p = f_rf(cm, rf);
+                        assert!(!p.is_null());
+                        let b = &(*p).buf;
+                        let (bd, sx, sy) = (
+                            b.bit_depth as aom_bit_depth_t,
+                            b.subsampling_x,
+                            b.subsampling_y,
+                        );
+                        i32::from(core::valid_ref_frame_img_fmt(
+                            bd, sx, sy, seq.0, seq.1, seq.2,
+                        ))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        fn exec(&mut self, cmd: core::HeaderCmd<'_>) {
+            use core::HeaderCmd as H;
+            use HdrFfi as F;
+            match cmd {
+                H::Raise(c, m) => self.ffi(F::Raise(ErrTarget::Any, c, m)),
+                H::RaiseDimLimit(w, h, l) => self.ffi(F::RaiseDim(ErrTarget::Cm, w, h, l)),
+                H::RaiseInvalidFgRef(i, r) => self.ffi(F::RaiseFg(ErrTarget::Cm, i, r)),
+                H::ResetFrameBuffers => {
+                    self.ffi(F::Pool(lock_buffer_pool));
+                    for i in 0..8 {
+                        self.ffi(F::DecRef(RefDecTarget::RefMap(i)));
+                        self.with_pbi(|p| p.common.ref_frame_map[i] = ::core::ptr::null_mut());
+                    }
+                    let (cur, pool) = self.with_pbi(|p| (p.common.cur_frame, p.common.buffer_pool));
+                    let cur_rc = self.with_cur_frame(|cf| cf.ref_count);
+                    c_assert!(
+                        cur_rc == 1,
+                        c"cm->cur_frame->ref_count == 1",
+                        c"upstream/aom/av1/decoder/decodeframe.c",
+                        4553,
+                        c"reset_frame_buffers"
+                    );
+                    assert!(!pool.is_null());
+                    // SAFETY: pool lock held; resets order hints on unused frame buffers in `pool.frame_bufs`.
+                    unsafe {
+                        for i in 0..((*pool).num_frame_bufs as isize) {
+                            let fb = (*pool).frame_bufs.offset(i);
+                            if !((*fb).ref_count > 0 && fb != cur) {
+                                ((*fb).order_hint, (*fb).ref_order_hints) = (0, [0; 7]);
+                            }
+                        }
+                    }
+                    self.ffi(F::ZeroUnusedIntFb);
+                    self.ffi(F::Pool(unlock_buffer_pool));
+                }
+                H::ResetRefFrameMap => {
+                    for i in 0..8 {
+                        self.ffi(F::DecRef(RefDecTarget::RefMap(i)));
+                        self.with_pbi(|p| p.common.ref_frame_map[i] = ::core::ptr::null_mut());
+                    }
+                }
+                H::ShowExistingFrameSwap(idx) => {
+                    let fts = self.with_pbi(|p| {
+                        assert!(idx < p.common.ref_frame_map.len());
+                        p.common.ref_frame_map[idx]
+                    });
+                    assert!(!fts.is_null());
+                    self.ffi(F::Pool(lock_buffer_pool));
+                    let cur_ok = self.with_cur_frame(|cf| {
+                        cf.ref_count == 1 && cf.raw_frame_buffer.data.is_null()
+                    });
+                    // SAFETY: `fts` is non-null from `ref_frame_map[idx]` under buffer pool lock.
+                    let (rc, ft, oh, sh, fg) = unsafe {
+                        (
+                            (*fts).ref_count,
+                            (*fts).frame_type,
+                            (*fts).order_hint,
+                            (*fts).showable_frame,
+                            (*fts).film_grain_params,
+                        )
+                    };
+                    c_assert!(
+                        rc > 0 && cur_ok,
+                        c"valid show_existing_frame buffer state",
+                        c"upstream/aom/av1/decoder/decodeframe.c",
+                        4639,
+                        c"read_uncompressed_header"
+                    );
+                    self.ffi(F::AssignCurFromRefMap(idx));
+                    let reset = i32::from(ft as i32 == KEY_FRAME as i32);
+                    self.with_pbi(|p| p.reset_decoder_state = reset);
+                    self.ffi(F::Pool(unlock_buffer_pool));
+                    self.with_pbi(|p| {
+                        p.common.lf.filter_level = [0, 0];
+                        p.common.show_frame = 1;
+                        p.common.current_frame.order_hint = oh;
+                        p.common.film_grain_params = fg;
+                    });
+                    if sh == 0 {
+                        self.ffi(F::Raise(
+                            ErrTarget::Pbi,
+                            AOM_CODEC_UNSUP_BITSTREAM,
+                            b"Buffer does not contain a showable frame\0",
+                        ));
+                    }
+                    if reset != 0 {
+                        self.with_cur_frame(|cf| cf.showable_frame = 0);
+                    }
+                }
+                H::AllocErrorResilientRef(ri, oh) => {
+                    let buf = self.with_pbi(|p| {
+                        assert!(ri < p.common.ref_frame_map.len());
+                        p.common.ref_frame_map[ri]
+                    });
+                    let need = if buf.is_null() {
+                        true
+                    } else {
+                        // SAFETY: `buf` is non-null and live in `ref_frame_map`.
+                        let cur_oh = unsafe { (*buf).order_hint };
+                        oh != cur_oh
+                    };
+                    if need {
+                        if !buf.is_null() {
+                            self.ffi(F::Pool(lock_buffer_pool));
+                            self.ffi(F::DecRef(RefDecTarget::RefMap(ri)));
+                            self.ffi(F::Pool(unlock_buffer_pool));
+                            self.with_pbi(|p| p.common.ref_frame_map[ri] = ::core::ptr::null_mut());
+                        }
+                        let mut bi = 0;
+                        self.ffi(F::GetFreeFb(&mut bi));
+                        if bi == INVALID_IDX {
+                            self.ffi(F::Raise(
+                                ErrTarget::Pbi,
+                                AOM_CODEC_MEM_ERROR,
+                                b"Unable to find free frame buffer\0",
+                            ));
+                        }
+                        let new_buf = self.resolve_fb(HdrFb::PoolIdx(bi));
+                        let (mw, mh) = self.with_seq(|s| (s.max_frame_width, s.max_frame_height));
+                        self.ffi(F::Pool(lock_buffer_pool));
+                        let fail =
+                            self.realloc_fb(HdrFb::PoolIdx(bi), mw, mh, AOM_BORDER_IN_PIXELS);
+                        if fail {
+                            self.ffi(F::DecRef(RefDecTarget::PoolIdx(bi)));
+                            self.ffi(F::Pool(unlock_buffer_pool));
+                            self.ffi(F::Raise(
+                                ErrTarget::Pbi,
+                                AOM_CODEC_MEM_ERROR,
+                                b"Failed to allocate frame buffer\0",
+                            ));
+                        }
+                        self.ffi(F::Pool(unlock_buffer_pool));
+                        self.set_buf_neutral_grey(HdrFb::PoolIdx(bi), 0);
+                        self.with_pbi(|p| {
+                            p.valid_for_referencing[ri] = 1;
+                            p.common.ref_frame_map[ri] = new_buf;
+                        });
+                        // SAFETY: `new_buf` is newly allocated and exclusively owned here.
+                        unsafe {
+                            (*new_buf).order_hint = oh;
+                        }
+                    }
+                }
+                H::CalcSuperresSize(w, h, d) => self.ffi(F::Superres(d, w, h)),
+                H::ResizeContextBuffers(w, h) => {
+                    let (cw, ch, cc, cr) = self.with_pbi(|p| {
+                        (
+                            p.common.width,
+                            p.common.height,
+                            p.common.mi_params.mi_cols,
+                            p.common.mi_params.mi_rows,
+                        )
+                    });
+                    if cw != w || ch != h {
+                        if ((w + 3) >> 2) > cc || ((h + 3) >> 2) > cr {
+                            let mut fail = false;
+                            self.ffi(F::AllocCtx(w, h, &mut fail));
+                            if fail {
+                                self.with_pbi(|p| {
+                                    p.common.width = 0;
+                                    p.common.height = 0;
+                                });
+                                self.ffi(F::Raise(
+                                    ErrTarget::Cm,
+                                    AOM_CODEC_MEM_ERROR,
+                                    b"Failed to allocate context buffers\0",
+                                ));
+                            }
+                        } else {
+                            self.ffi(F::SetMbMi(w, h));
+                        }
+                        self.ffi(F::InitMi);
+                        self.with_pbi(|p| {
+                            p.common.width = w;
+                            p.common.height = h;
+                        });
+                    }
+                    self.ffi(F::EnsureMv);
+                    let (fw, fh) = self.with_pbi(|p| (p.common.width, p.common.height));
+                    self.with_cur_frame(|cf| {
+                        cf.width = fw;
+                        cf.height = fh;
+                    });
+                }
+                H::SetupBufferPool => {
+                    let (w, h, rw, rh) = self.with_pbi(|p| {
+                        (
+                            p.common.width,
+                            p.common.height,
+                            p.common.render_width,
+                            p.common.render_height,
+                        )
+                    });
+                    self.ffi(F::Pool(lock_buffer_pool));
+                    let fail = self.realloc_fb(HdrFb::Cur, w, h, AOM_DEC_BORDER_IN_PIXELS);
+                    self.ffi(F::Pool(unlock_buffer_pool));
+                    if fail {
+                        self.ffi(F::Raise(
+                            ErrTarget::Cm,
+                            AOM_CODEC_MEM_ERROR,
+                            b"Failed to allocate frame buffer\0",
+                        ));
+                    }
+                    let s = self.with_seq(|s| *s);
+                    self.with_cur_frame(|cf| {
+                        let b = &mut cf.buf;
+                        b.bit_depth = s.bit_depth as u32;
+                        b.color_primaries = s.color_primaries;
+                        b.transfer_characteristics = s.transfer_characteristics;
+                        b.matrix_coefficients = s.matrix_coefficients;
+                        b.monochrome = s.monochrome;
+                        b.chroma_sample_position = s.chroma_sample_position;
+                        b.color_range = s.color_range as aom_color_range_t;
+                        b.render_width = rw;
+                        b.render_height = rh;
+                    });
+                }
+                H::ReadRefDims(rf, o) => self.ffi(F::ReadRefDims(rf, o)),
+                H::SetFrameRefs(l, g) => self.ffi(F::SetFrameRefs(l, g)),
+                H::SetupScaleFactors(rf, w, h) => {
+                    let mut ok = false;
+                    self.ffi(F::SetupSf(rf, w, h, &mut ok));
+                    if !ok {
+                        self.ffi(F::Raise(
+                            ErrTarget::Pbi,
+                            AOM_CODEC_UNSUP_BITSTREAM,
+                            b"Reference frame has invalid dimensions\0",
+                        ));
+                    }
+                }
+                H::SetupFrameBufRefsAndSignBias => {
+                    self.ffi(F::Cm(av1_setup_frame_buf_refs));
+                    self.ffi(F::Cm(av1_setup_frame_sign_bias));
+                }
+                H::TileLimits => self.ffi(F::Cm(av1_get_tile_limits)),
+                H::CalcTileCols => self.ffi(F::CalcTileCols),
+                H::CalcTileRows => self.ffi(F::CalcTileRows),
+                H::ReallocAboveContexts(np) => {
+                    let mut fail = false;
+                    self.ffi(F::ReallocAbove(np, &mut fail));
+                    if fail {
+                        self.ffi(F::Raise(
+                            ErrTarget::Pbi,
+                            AOM_CODEC_MEM_ERROR,
+                            b"Failed to allocate context buffers\0",
+                        ));
+                    }
+                }
+                H::SetupPastIndependence => self.ffi(F::Cm(av1_setup_past_independence)),
+                H::ClearSegMap => self.ffi(F::ClearSegMap),
+                H::ApplySegFeatures(en, vals) => {
+                    self.ffi(F::Seg(av1_clearall_segfeatures));
+                    for i in 0..8 {
+                        for j in 0..8 {
+                            if en[i][j] {
+                                self.ffi(F::SegEnable(i as i32, j as SEG_LVL_FEATURES));
+                            }
+                            self.ffi(F::SegSet(i as i32, j as SEG_LVL_FEATURES, vals[i][j]));
+                        }
+                    }
+                    self.ffi(F::Seg(av1_calculate_segdata));
+                }
+                H::CopySegFromPrev => self.ffi(F::CopySegFromPrev),
+                H::CopySegToCur => self.ffi(F::CopySegToCur),
+                H::ResetLoopFilterDelta(np) => self.ffi(F::ResetLfDelta(np)),
+                H::CopyPrevLfDeltas => {
+                    let pf = self.with_pbi(|p| p.common.prev_frame);
+                    let prev = if pf.is_null() {
+                        None
+                    } else {
+                        // SAFETY: `prev_frame` is non-null and valid.
+                        let pair = unsafe { ((*pf).ref_deltas, (*pf).mode_deltas) };
+                        Some(pair)
+                    };
+                    self.with_pbi(|p| match prev {
+                        Some((rd, md)) => {
+                            p.common.lf.ref_deltas = rd;
+                            p.common.lf.mode_deltas = md;
+                        }
+                        None => {
+                            av1_set_default_ref_deltas(&mut p.common.lf.ref_deltas);
+                            av1_set_default_mode_deltas(&mut p.common.lf.mode_deltas);
+                        }
+                    });
+                }
+                H::CopyCurLfDeltas => {
+                    let (rd, md) =
+                        self.with_pbi(|p| (p.common.lf.ref_deltas, p.common.lf.mode_deltas));
+                    self.with_cur_frame(|cf| {
+                        cf.ref_deltas = rd;
+                        cf.mode_deltas = md;
+                    });
+                }
+                H::SetupSkipModeAllowed => self.ffi(F::Cm(av1_setup_skip_mode_allowed)),
+                H::ReadPrevGlobalMotion(f, o) => {
+                    let pf = self.with_pbi(|p| p.common.prev_frame);
+                    *o = if !pf.is_null() {
+                        assert!(f < 8);
+                        // SAFETY: `prev_frame` is non-null and `f < 8`.
+                        unsafe { (*pf).global_motion[f] }
+                    } else {
+                        default_warp_params
+                    };
+                }
+                H::GetShearParams(p, ok) => self.ffi(F::GetShear(p, ok)),
+                H::CopyFilmGrainFromRef(ri, seed) => {
+                    let buf = self.with_pbi(|p| {
+                        assert!(ri < p.common.ref_frame_map.len());
+                        p.common.ref_frame_map[ri]
+                    });
+                    if buf.is_null() {
+                        self.ffi(F::Raise(
+                            ErrTarget::Cm,
+                            AOM_CODEC_UNSUP_BITSTREAM,
+                            b"Invalid Film grain reference idx\0",
+                        ));
+                    }
+                    // SAFETY: `buf` is non-null from `ref_frame_map`.
+                    let (pres, fg) =
+                        unsafe { ((*buf).film_grain_params_present, (*buf).film_grain_params) };
+                    if pres == 0 {
+                        self.ffi(F::Raise(
+                            ErrTarget::Cm,
+                            AOM_CODEC_UNSUP_BITSTREAM,
+                            b"Film grain reference parameters not available\0",
+                        ));
+                    }
+                    self.with_pbi(|p| {
+                        p.common.film_grain_params = fg;
+                        p.common.film_grain_params.random_seed = seed;
+                    });
+                }
+                H::CheckTrailingBits => self.ffi(F::CheckTrail),
+                H::FinalizeHeaderSetup(np) => {
+                    let gm = self
+                        .cm
+                        .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, global_motion))
+                        .cast();
+                    let cur_f = self.with_pbi(|p| p.common.cur_frame);
+                    assert!(!cur_f.is_null());
+                    let fb = cur_f
+                        .wrapping_byte_add(::core::mem::offset_of!(RefCntBuffer, buf))
+                        .cast();
+                    self.with_pbi(|p| {
+                        p.dcb.xd.global_motion = gm;
+                        p.dcb.xd.cur_buf = fb;
+                    });
+                    // SAFETY: single-threaded header setup; checks `av1_allow_intrabc`.
+                    let allow_ibc = unsafe { av1_allow_intrabc(self.cm) };
+                    if allow_ibc != 0 {
+                        self.ffi(F::SetupIdentitySf);
+                    }
+                    let (se, rds, mvs, prf) = self.with_pbi(|p| {
+                        (
+                            p.common.show_existing_frame,
+                            p.reset_decoder_state,
+                            p.common.features.allow_ref_frame_mvs,
+                            p.common.features.primary_ref_frame,
+                        )
+                    });
+                    if se != 0 {
+                        if rds != 0 {
+                            let mut init = false;
+                            self.ffi(F::CopyFc(true, &mut init));
+                            if !init {
+                                self.ffi(F::Raise(
+                                    ErrTarget::Pbi,
+                                    AOM_CODEC_CORRUPT_FRAME,
+                                    b"Uninitialized entropy context.\0",
+                                ));
+                            }
+                        }
+                        return;
+                    }
+                    self.ffi(F::SetupMi);
+                    self.ffi(F::Cm(av1_calculate_ref_frame_side));
+                    if mvs {
+                        self.ffi(F::Cm(av1_setup_motion_field));
+                    }
+                    let (sx, sy) = self.with_seq(|s| (s.subsampling_x, s.subsampling_y));
+                    self.ffi(F::SetupBlockPlanes(sx, sy, np));
+                    let mut init = false;
+                    self.ffi(F::CopyFc(prf == PRIMARY_REF_NONE, &mut init));
+                    if !init {
+                        self.ffi(F::Raise(
+                            ErrTarget::Pbi,
+                            AOM_CODEC_CORRUPT_FRAME,
+                            b"Uninitialized entropy context.\0",
+                        ));
+                    }
+                    self.with_pbi(|p| p.dcb.corrupted = 0);
+                }
+            }
+        }
+    }
+
+    pub(super) struct FrameEnv<'a> {
+        pbi: *mut AV1Decoder,
+        cm: *mut AV1_COMMON,
+        data: *const u8,
+        data_end: *const u8,
+        packet: &'a [u8],
+        result_end: *const u8,
+    }
+
+    #[derive(Copy, Clone)]
+    enum FrmSync {
+        JobMutexInit(usize),
+        RowSyncMutexInit(i32, i32),
+        RowSyncCondInit(i32, i32),
+        RowMtMutexInit,
+        RowMtCondInit,
+    }
+
+    enum FrmFfi<'a> {
+        Memalign(usize, usize, bool, &'a mut *mut u8),
+        Calloc(usize, usize, &'a mut *mut u8),
+        Malloc(usize, &'a mut *mut u8),
+        RaiseAlloc(&'a [u8]),
+        AllocRest,
+        AllocRestPlane(usize, i32),
+        FreeMc(Option<i32>),
+        DeallocRowSync(i32),
+        FreeTileData,
+        DeallocJobs,
+        FreeCbBuf,
+        Sync(FrmSync),
+        WorkerOp(i32, u8, &'a mut i32),
+        RunLaunchedWorkers(i32, &'a mut i32),
+        SortJobs(usize),
+        IntrabcDelay(&'a mut i32),
+        AllocCdef(i32),
+        RaiseCorrupt(&'static [u8]),
+        RaiseColOob(i32),
+        RaiseRowOff(i32, i32),
+        InitTileInfo(i32, i32, i32),
+        LoopFilter(i32, i32),
+        SaveLr(i32),
+        RunCdefMt(i32),
+        RunCdefSt,
+        RunSuperres,
+        RunLrMt(i32, i32),
+        RunLrSt(i32),
+        RefreshFc(i32),
+        CopyFcToCur,
+        ReaderEnd(i32, &'a mut *const u8),
+    }
+
+    impl<'a> FrameEnv<'a> {
+        // SAFETY: caller guarantees `pbi` is valid on the main thread (workers idle),
+        // and `data..data_end` (when `data < data_end`) is readable for `'a`.
+        #[inline]
+        pub(super) unsafe fn new(
+            pbi: *mut AV1Decoder,
+            data: *const u8,
+            data_end: *const u8,
+        ) -> Self {
+            assert!(!pbi.is_null());
+            let len = if !data.is_null() && data < data_end {
+                data_end.offset_from(data) as usize
+            } else {
+                0
+            };
+            let packet = if len > 0 {
+                ::core::slice::from_raw_parts(data, len)
+            } else {
+                &[]
+            };
+            Self {
+                pbi,
+                cm: &raw mut (*pbi).common,
+                data,
+                data_end,
+                packet,
+                result_end: data,
+            }
+        }
+
+        #[inline]
+        pub(super) fn result_end(&self) -> *const u8 {
+            self.result_end
+        }
+
+        fn ffi(&mut self, op: FrmFfi<'_>) {
+            use super::{
+                aom_get_worker_interface as f_wi, aom_internal_error as f_err,
+                aom_reader_find_end as f_re, av1_alloc_cdef_buffers as f_acb,
+                av1_alloc_cdef_sync as f_acs, av1_alloc_restoration_buffers as f_arb,
+                av1_alloc_restoration_struct as f_ars, av1_cdef_frame as f_cfs,
+                av1_cdef_frame_mt as f_cfm, av1_dealloc_dec_jobs as f_ddj,
+                av1_dec_free_cb_buf as f_fcb, av1_dec_row_mt_dealloc as f_drm,
+                av1_free_mc_tmp_buf as f_fmc, av1_get_intrabc_extra_top_right_sb_delay as f_ibd,
+                av1_loop_filter_frame_mt as f_lf, av1_loop_restoration_filter_frame as f_lrs,
+                av1_loop_restoration_filter_frame_mt as f_lrm,
+                av1_loop_restoration_save_boundary_lines as f_slr,
+                av1_reset_cdf_symbol_counters as f_rcf, av1_superres_upscale as f_sr,
+                av1_tile_init as f_ti,
+            };
+            use FrmFfi as F;
+            let (pbi, cm) = (self.pbi, self.cm);
+            let off = |o| pbi.wrapping_byte_add(o);
+            let (ep, xd, tmi, lf_s, lr_s, lr_c, cd_s) = (
+                off(::core::mem::offset_of!(AV1Decoder, error)).cast(),
+                off(::core::mem::offset_of!(AV1Decoder, dcb.xd)).cast(),
+                off(::core::mem::offset_of!(AV1Decoder, tile_mt_info)).cast(),
+                off(::core::mem::offset_of!(AV1Decoder, lf_row_sync)).cast(),
+                off(::core::mem::offset_of!(AV1Decoder, lr_row_sync)).cast(),
+                off(::core::mem::offset_of!(AV1Decoder, lr_ctxt)).cast(),
+                off(::core::mem::offset_of!(AV1Decoder, cdef_sync)).cast(),
+            );
+            let td_main: *mut ThreadData = off(::core::mem::offset_of!(AV1Decoder, td)).cast();
+            let cd_wp: *mut *mut AV1CdefWorkerData =
+                off(::core::mem::offset_of!(AV1Decoder, cdef_worker)).cast();
+            let ri0: *mut RestorationInfo = cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, rst_info))
+                .cast();
+            let (cb_mt, cb_st, ec) = (
+                Some(av1_cdef_init_fb_row_mt as _),
+                Some(av1_cdef_init_fb_row as _),
+                AOM_CODEC_CORRUPT_FRAME,
+            );
+            let oob_f = c"tile_col_data_end[%d] is out of bound".as_ptr();
+            let row_f = c"Invalid row offset in tile copy mode: row=%d offset=%d".as_ptr();
+            let (tw, mt, td_p, at, cf, fc, cur_b, pl, cd_w, jq, err_cm, jm, rmm, rmc) = self
+                .with_pbi(|p| {
+                    (
+                        p.tile_workers,
+                        p.max_threads,
+                        p.tile_data,
+                        p.allocated_tiles,
+                        p.common.cur_frame,
+                        p.common.fc,
+                        p.dcb.xd.cur_buf.cast_mut(),
+                        p.common.buffer_pool,
+                        p.cdef_worker,
+                        p.tile_mt_info.job_queue,
+                        p.common.error,
+                        p.tile_mt_info.job_mutex,
+                        p.row_mt_mutex_,
+                        p.row_mt_cond_,
+                    )
+                });
+            let cf_b: *mut YV12_BUFFER_CONFIG = if cf.is_null() {
+                ::core::ptr::null_mut()
+            } else {
+                cf.wrapping_byte_add(::core::mem::offset_of!(RefCntBuffer, buf))
+                    .cast()
+            };
+            let td_i = match op {
+                F::DeallocRowSync(i)
+                | F::Sync(FrmSync::RowSyncMutexInit(i, _) | FrmSync::RowSyncCondInit(i, _))
+                | F::InitTileInfo(i, _, _)
+                | F::RefreshFc(i)
+                | F::ReaderEnd(i, _) => {
+                    assert!(i >= 0 && i < at && !td_p.is_null());
+                    td_p.wrapping_offset(i as isize)
+                }
+                _ => ::core::ptr::null_mut(),
+            };
+            let free_td = match op {
+                F::FreeMc(None) => td_main,
+                F::FreeMc(Some(i)) => self.with_td_mut(Some(i), |t| t as *mut ThreadData),
+                _ => ::core::ptr::null_mut(),
+            };
+            let sync_target = match op {
+                F::Sync(FrmSync::JobMutexInit(i)) => {
+                    assert!(!jm.is_null());
+                    Some(SyncOp::MutexInit(jm.wrapping_add(i), ::core::ptr::null()))
+                }
+                F::Sync(FrmSync::RowSyncMutexInit(i, r)) => {
+                    let (rows, m) = self.with_tile_mut(i, |t| {
+                        (
+                            t.dec_row_mt_sync.allocated_sb_rows,
+                            t.dec_row_mt_sync.mutex_,
+                        )
+                    });
+                    assert!(r >= 0 && r < rows && !m.is_null());
+                    Some(SyncOp::MutexInit(
+                        m.wrapping_offset(r as isize),
+                        ::core::ptr::null(),
+                    ))
+                }
+                F::Sync(FrmSync::RowSyncCondInit(i, r)) => {
+                    let (rows, c) = self.with_tile_mut(i, |t| {
+                        (t.dec_row_mt_sync.allocated_sb_rows, t.dec_row_mt_sync.cond_)
+                    });
+                    assert!(r >= 0 && r < rows && !c.is_null());
+                    Some(SyncOp::CondInit(
+                        c.wrapping_offset(r as isize),
+                        ::core::ptr::null(),
+                    ))
+                }
+                F::Sync(FrmSync::RowMtMutexInit) => {
+                    assert!(!rmm.is_null());
+                    Some(SyncOp::MutexInit(rmm, ::core::ptr::null()))
+                }
+                F::Sync(FrmSync::RowMtCondInit) => {
+                    assert!(!rmc.is_null());
+                    Some(SyncOp::CondInit(rmc, ::core::ptr::null()))
+                }
+                _ => None,
+            };
+            match op {
+                F::RaiseAlloc(_) => assert!(!err_cm.is_null()),
+                F::AllocRestPlane(p, _) => assert!(p < 3),
+                F::WorkerOp(idx, _, _) => assert!(idx >= 0 && idx < mt && !tw.is_null()),
+                F::RunLaunchedWorkers(nw, _) => {
+                    assert!(nw >= 0 && nw <= mt && (nw == 0 || !tw.is_null()))
+                }
+                F::SortJobs(_) => assert!(!jq.is_null()),
+                F::LoopFilter(..) | F::SaveLr(_) | F::RunCdefSt => assert!(!cf_b.is_null()),
+                F::RunSuperres => assert!(!pl.is_null()),
+                F::RunLrMt(..) | F::RunLrSt(_) => assert!(!cur_b.is_null()),
+                F::RefreshFc(_) => assert!(!fc.is_null()),
+                F::CopyFcToCur => assert!(!cf.is_null() && !fc.is_null()),
+                _ => {}
+            }
+            let b_zero = matches!(op, F::Memalign(_, _, true, _));
+            let so_val = sync_target;
+            // SAFETY: main-thread frame orchestration while workers are idle; all targets are
+            // validated above, and `RunLaunchedWorkers` uses only the raw `tw` handle with no
+            // live `&*pbi`/`&mut *pbi` borrows while workers execute.
+            unsafe {
+                match op {
+                    F::Memalign(al, b, _, o) => {
+                        let p = aom_memalign(al, b).cast::<u8>();
+                        if b_zero && !p.is_null() {
+                            ::core::ptr::write_bytes(p, 0, b);
+                        }
+                        *o = p;
+                    }
+                    F::Calloc(n, sz, o) => *o = aom_calloc(n, sz).cast(),
+                    F::Malloc(b, o) => *o = aom_malloc(b).cast(),
+                    F::RaiseAlloc(m) => raise_alloc_error(err_cm, m),
+                    F::AllocRest => f_arb(cm, true),
+                    F::AllocRestPlane(p, ch) => f_ars(cm, ri0.add(p), ch),
+                    F::FreeMc(_) if !free_td.is_null() => f_fmc(free_td),
+                    F::FreeMc(_) => {}
+                    F::DeallocRowSync(_) => f_drm(&raw mut (*td_i).dec_row_mt_sync),
+                    F::FreeTileData => aom_free(td_p.cast()),
+                    F::DeallocJobs => f_ddj(tmi),
+                    F::FreeCbBuf => f_fcb(pbi),
+                    F::Sync(_) => {
+                        sync_op(so_val.unwrap());
+                    }
+                    F::WorkerOp(idx, k, r) => {
+                        let (w, wi) = (tw.offset(idx as isize), &*f_wi());
+                        match k {
+                            1 => *r = wi.reset.unwrap()(w),
+                            2 => *r = wi.sync.unwrap()(w),
+                            _ => wi.init.unwrap()(w),
+                        }
+                    }
+                    F::RunLaunchedWorkers(nw, out) => {
+                        let (wi, mut c) = (&*f_wi(), 0);
+                        for i in (0..nw).rev() {
+                            let f = if i == 0 { wi.execute } else { wi.launch };
+                            f.unwrap()(tw.offset(i as isize));
+                        }
+                        for i in (0..nw).rev() {
+                            c |= i32::from(wi.sync.unwrap()(tw.offset(i as isize)) == 0);
+                        }
+                        *out = c;
+                    }
+                    F::SortJobs(n) => ::core::slice::from_raw_parts_mut(jq, n)
+                        .sort_by(|a, b| (*b.tile_buffer).size.cmp(&(*a.tile_buffer).size)),
+                    F::IntrabcDelay(o) => *o = f_ibd(cm),
+                    F::AllocCdef(nw) => {
+                        f_acb(cm, cd_wp, cd_s, nw, 1);
+                        f_acs(cm, cd_s, nw);
+                    }
+                    F::RaiseCorrupt(m) => raise_error(ep, ec, m),
+                    F::RaiseColOob(c) => f_err(ep, ec, oob_f, c),
+                    F::RaiseRowOff(r, o) => f_err(ep, ec, row_f, r, o),
+                    F::InitTileInfo(_, r, c) => f_ti(&raw mut (*td_i).tile_info, cm, r, c),
+                    F::LoopFilter(np, nw) => f_lf(cf_b, cm, xd, 0, np, 0, tw, nw, lf_s, 0),
+                    F::SaveLr(ac) => f_slr(cf_b, cm, ac),
+                    F::RunCdefMt(nw) => f_cfm(cm, xd, cd_w, tw, cd_s, nw, cb_mt, 0),
+                    F::RunCdefSt => f_cfs(cf_b, cm, xd, cb_st),
+                    F::RunSuperres => f_sr(cm, pl, false),
+                    F::RunLrMt(opt, nw) => f_lrm(cur_b, cm, opt, tw, nw, lr_s, lr_c, 0),
+                    F::RunLrSt(opt) => f_lrs(cur_b, cm, opt, lr_c),
+                    F::RefreshFc(_) => {
+                        *fc = (*td_i).tctx;
+                        f_rcf(&mut *fc);
+                    }
+                    F::CopyFcToCur => (*cf).frame_context = *fc,
+                    F::ReaderEnd(_, o) => *o = f_re(&(*td_i).bit_reader),
+                }
+            }
+        }
+
+        fn worker_op(&mut self, i: i32, k: u8) -> i32 {
+            let mut r = 0;
+            self.ffi(FrmFfi::WorkerOp(i, k, &mut r));
+            r
+        }
+
+        fn alloc_buf<T>(&mut self, align: usize, n: usize, zero: bool, msg: &[u8]) -> *mut T {
+            let sz = ::core::mem::size_of::<T>();
+            let bytes = n.checked_mul(sz).expect("allocation size overflow");
+            let mut p = ::core::ptr::null_mut();
+            if align != 0 {
+                self.ffi(FrmFfi::Memalign(align, bytes, zero, &mut p));
+            } else if zero {
+                self.ffi(FrmFfi::Calloc(n, sz, &mut p));
+            } else {
+                self.ffi(FrmFfi::Malloc(bytes, &mut p));
+            }
+            if p.is_null() {
+                self.ffi(FrmFfi::RaiseAlloc(msg));
+            }
+            p.cast()
+        }
+
+        fn with_td_mut<R>(
+            &mut self,
+            worker: Option<i32>,
+            f: impl FnOnce(&mut ThreadData) -> R,
+        ) -> R {
+            let (max_t, thd) = self.with_pbi(|p| (p.max_threads, p.thread_data));
+            match worker {
+                None => self.with_pbi(|p| f(&mut p.td)),
+                Some(i) => {
+                    assert!(i >= 0 && i < max_t && !thd.is_null());
+                    // SAFETY: `i` is in `0..max_threads` and workers are idle.
+                    unsafe {
+                        let td = (*thd.offset(i as isize)).td;
+                        assert!(!td.is_null());
+                        f(&mut *td)
+                    }
+                }
+            }
+        }
+
+        fn with_tile_mut<R>(&mut self, idx: i32, f: impl FnOnce(&mut TileDataDec) -> R) -> R {
+            let (nt, tp) = self.with_pbi(|p| (p.allocated_tiles, p.tile_data));
+            assert!(idx >= 0 && idx < nt && !tp.is_null());
+            // SAFETY: `idx` is in `0..allocated_tiles` and workers are idle.
+            unsafe { f(&mut *tp.offset(idx as isize)) }
+        }
+
+        fn with_worker_mut<R>(
+            &mut self,
+            i: i32,
+            f: impl FnOnce(&mut AVxWorker, &mut DecWorkerData) -> R,
+        ) -> R {
+            let (max_t, tw, thd) =
+                self.with_pbi(|p| (p.max_threads, p.tile_workers, p.thread_data));
+            assert!(i >= 0 && i < max_t && !tw.is_null() && !thd.is_null());
+            // SAFETY: `i` is in `0..max_threads` and workers are idle or synced.
+            unsafe { f(&mut *tw.offset(i as isize), &mut *thd.offset(i as isize)) }
+        }
+
+        #[cfg(all(test, not(miri)))]
+        pub(super) fn alloc_mc_for_test(&mut self, sz: i32, hbd: i32) {
+            self.alloc_mc_for(None, sz, hbd);
+        }
+
+        fn alloc_mc_for(&mut self, worker: Option<i32>, sz: i32, hbd: i32) {
+            let mc_msg = if hbd != 0 {
+                b"Failed to allocate hbd_mc_buf\0".as_slice()
+            } else {
+                b"Failed to allocate thread_data->mc_buf[ref]\0".as_slice()
+            };
+            self.with_td_mut(worker, |td| {
+                td.mc_buf_use_highbd = hbd;
+            });
+            for r in 0..2 {
+                let raw = self.alloc_buf::<u8>(16, sz as usize, true, mc_msg);
+                let enc = if hbd != 0 {
+                    (raw.expose_provenance() >> 1) as *mut u8
+                } else {
+                    raw
+                };
+                self.with_td_mut(worker, |td| td.mc_buf[r] = enc);
+            }
+            self.with_td_mut(worker, |td| td.mc_buf_size = sz);
+            let tmp = self.alloc_buf(
+                32,
+                1 << 14,
+                false,
+                b"Failed to allocate thread_data->tmp_conv_dst\0",
+            );
+            let sm = self.alloc_buf(
+                16,
+                1 << 15,
+                false,
+                b"Failed to allocate thread_data->seg_mask\0",
+            );
+            self.with_td_mut(worker, |td| {
+                td.tmp_conv_dst = tmp;
+                td.seg_mask = sm;
+            });
+            for i in 0..2 {
+                let ob = self.alloc_buf(
+                    16,
+                    6 << 14,
+                    false,
+                    b"Failed to allocate thread_data->tmp_obmc_bufs[i]\0",
+                );
+                self.with_td_mut(worker, |td| td.tmp_obmc_bufs[i] = ob);
+            }
+        }
+    }
+
+    impl core::FrameOps for FrameEnv<'_> {
+        #[inline]
+        fn packet(&self) -> &[u8] {
+            self.packet
+        }
+
+        #[inline]
+        fn with_pbi<R>(&mut self, f: impl FnOnce(&mut AV1Decoder) -> R) -> R {
+            // SAFETY: main-thread frame orchestration while workers are idle.
+            unsafe { f(&mut *self.pbi) }
+        }
+
+        #[inline]
+        fn set_tile_buffer(&mut self, row: i32, col: i32, off: usize, size: usize) {
+            assert!((0..64).contains(&row) && (0..64).contains(&col) && off <= self.packet.len());
+            let p = if off == 0 {
+                self.data
+            } else {
+                self.data.wrapping_add(off)
+            };
+            self.with_pbi(|pbi| {
+                let e = &mut pbi.tile_buffers[row as usize][col as usize];
+                e.data = p;
+                e.size = size;
+            });
+        }
+
+        #[inline]
+        fn copy_tile_buffer(&mut self, dst_row: i32, src_row: i32, col: i32) {
+            assert!(
+                (0..64).contains(&dst_row) && (0..64).contains(&src_row) && (0..64).contains(&col)
+            );
+            self.with_pbi(|pbi| {
+                pbi.tile_buffers[dst_row as usize][col as usize] =
+                    pbi.tile_buffers[src_row as usize][col as usize]
+            });
+        }
+
+        fn query(&mut self, q: core::FrameQuery) -> i32 {
+            use core::FrameQuery as Q;
+            let ti = if let Q::SbRowsInTile(i) = q {
+                let (nt, tp) = self.with_pbi(|p| (p.allocated_tiles, p.tile_data));
+                assert!(i >= 0 && i < nt && !tp.is_null());
+                tp.wrapping_offset(i as isize)
+                    .wrapping_byte_add(::core::mem::offset_of!(TileDataDec, tile_info))
+                    .cast()
+            } else {
+                ::core::ptr::null()
+            };
+            let (cm, mut w, mut h) = (self.cm, 0, 0);
+            // SAFETY: main-thread queries with valid `cm` and bounds-checked `ti`.
+            unsafe {
+                match q {
+                    Q::NumPlanes => av1_num_planes(cm),
+                    Q::SuperresScaled => av1_superres_scaled(cm),
+                    Q::UniformTileSize => {
+                        if !av1_get_uniform_tile_size(cm, &raw mut w, &raw mut h) {
+                            -1
+                        } else {
+                            i32::from((w.max(h) << MI_SIZE_LOG2) <= 256)
+                        }
+                    }
+                    Q::SbRowsInTile(_) => av1_get_sb_rows_in_tile(cm, ti),
+                }
+            }
+        }
+
+        fn alloc(&mut self, op: core::AllocOp) {
+            use core::AllocOp as A;
+            use FrmFfi as F;
+            let (nw, max_t, alloc_t, alloc_r, td_null, seq_p, mi_r, mi_c, cb_sz, cm_w) = self
+                .with_pbi(|p| {
+                    (
+                        p.num_workers,
+                        p.max_threads,
+                        p.allocated_tiles,
+                        p.allocated_row_mt_sync_rows,
+                        p.tile_data.is_null(),
+                        p.common.seq_params,
+                        p.common.mi_params.mi_rows,
+                        p.common.mi_params.mi_cols,
+                        p.cb_buffer_alloc_size,
+                        p.common.width,
+                    )
+                });
+            assert!(!seq_p.is_null());
+            // SAFETY: `seq_p` is valid and immutable during frame decode.
+            let (hbd, mlog2) =
+                unsafe { ((*seq_p).use_highbitdepth as i32, (*seq_p).mib_size_log2) };
+            let mc_sz = MC_TEMP_BUF_PELS << hbd;
+            let td_main = self
+                .pbi
+                .wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, td))
+                .cast::<ThreadData>();
+            match op {
+                A::RestorationBuffers => {
+                    let np = self.query(core::FrameQuery::NumPlanes);
+                    self.ffi(F::AllocRest);
+                    for p in 0..np {
+                        self.ffi(F::AllocRestPlane(p as usize, i32::from(p > 0)));
+                    }
+                }
+                A::MainMcTmpBuf => {
+                    if self.with_td_mut(None, |td| td.mc_buf_size) != mc_sz {
+                        self.ffi(F::FreeMc(None));
+                        self.alloc_mc_for(None, mc_sz, hbd);
+                    }
+                }
+                A::TileData(nt, ds) => {
+                    if td_null || nt != alloc_t {
+                        if ds && !td_null {
+                            for i in 0..alloc_t {
+                                self.ffi(F::DeallocRowSync(i));
+                            }
+                        }
+                        self.ffi(F::FreeTileData);
+                        self.with_pbi(|p| {
+                            p.tile_data = ::core::ptr::null_mut();
+                            p.allocated_tiles = 0;
+                        });
+                        let np = self.alloc_buf::<TileDataDec>(
+                            32,
+                            nt as usize,
+                            false,
+                            b"Failed to allocate pbi->tile_data\0",
+                        );
+                        self.with_pbi(|p| {
+                            p.tile_data = np;
+                            p.allocated_tiles = nt;
+                            p.allocated_row_mt_sync_rows = 0;
+                        });
+                        for i in 0..nt {
+                            self.with_tile_mut(i, |td| {
+                                td.dec_row_mt_sync = AV1DecRowMTSync {
+                                    mutex_: ::core::ptr::null_mut(),
+                                    cond_: ::core::ptr::null_mut(),
+                                    allocated_sb_rows: 0,
+                                    cur_sb_col: ::core::ptr::null_mut(),
+                                    sync_range: 0,
+                                    mi_rows: 0,
+                                    mi_cols: 0,
+                                    mi_rows_parse_done: 0,
+                                    mi_rows_decode_started: 0,
+                                    num_threads_working: 0,
+                                    intrabc_extra_top_right_sb_delay: 0,
+                                }
+                            });
+                        }
+                    }
+                }
+                A::SegMask => {
+                    if self.with_pbi(|p| p.dcb.xd.seg_mask.is_null()) {
+                        let ptr = self.alloc_buf(
+                            16,
+                            1 << 15,
+                            false,
+                            b"Failed to allocate pbi->dcb.xd.seg_mask\0",
+                        );
+                        self.with_pbi(|p| p.dcb.xd.seg_mask = ptr);
+                    }
+                }
+                A::MtInit => {
+                    if nw == 0 {
+                        let tw = self.alloc_buf::<AVxWorker>(
+                            0,
+                            max_t as usize,
+                            false,
+                            b"Failed to allocate pbi->tile_workers\0",
+                        );
+                        self.with_pbi(|p| p.tile_workers = tw);
+                        let th = self.alloc_buf::<DecWorkerData>(
+                            0,
+                            max_t as usize,
+                            true,
+                            b"Failed to allocate pbi->thread_data\0",
+                        );
+                        self.with_pbi(|p| p.thread_data = th);
+                        for i in 0..max_t {
+                            self.worker_op(i, 0);
+                            self.with_worker_mut(i, |w, _| {
+                                w.thread_name = c"aom tile worker".as_ptr()
+                            });
+                            if i != 0 && self.worker_op(i, 1) == 0 {
+                                self.ffi(F::RaiseCorrupt(b"Tile decoder thread creation failed\0"));
+                            }
+                            self.with_pbi(|p| p.num_workers += 1);
+                            let td = if i != 0 {
+                                self.alloc_buf(32, 1, true, b"Failed to allocate thread_data->td\0")
+                            } else {
+                                td_main
+                            };
+                            self.with_worker_mut(i, |_, d| {
+                                d.td = td;
+                                d.error_info.error_code = AOM_CODEC_OK;
+                                d.error_info.setjmp = 0;
+                            });
+                        }
+                    }
+                    for i in 1..max_t {
+                        if self.with_td_mut(Some(i), |td| td.mc_buf_size) != mc_sz {
+                            self.ffi(F::FreeMc(Some(i)));
+                            self.alloc_mc_for(Some(i), mc_sz, hbd);
+                        }
+                    }
+                }
+                A::TileMtQueue {
+                    tile_cols,
+                    tile_rows,
+                    win,
+                    start_tile,
+                    end_tile,
+                } => {
+                    let need = self.with_pbi(|p| {
+                        p.tile_mt_info.alloc_tile_cols != tile_cols
+                            || p.tile_mt_info.alloc_tile_rows != tile_rows
+                    });
+                    if need {
+                        assert!((1..=64).contains(&tile_rows) && (1..=64).contains(&tile_cols));
+                        self.ffi(F::DeallocJobs);
+                        let nt = (tile_rows as usize)
+                            .checked_mul(tile_cols as usize)
+                            .expect("tile_mt_info count overflow");
+                        self.with_pbi(|p| {
+                            p.tile_mt_info.alloc_tile_rows = tile_rows;
+                            p.tile_mt_info.alloc_tile_cols = tile_cols;
+                        });
+                        let jm: *mut pthread_mutex_t = self.alloc_buf(
+                            0,
+                            nt,
+                            false,
+                            b"Failed to allocate tile_mt_info->job_mutex\0",
+                        );
+                        self.with_pbi(|p| p.tile_mt_info.job_mutex = jm);
+                        for i in 0..nt {
+                            self.ffi(F::Sync(FrmSync::JobMutexInit(i)));
+                        }
+                        let jq = self.alloc_buf(
+                            0,
+                            nt,
+                            false,
+                            b"Failed to allocate tile_mt_info->job_queue\0",
+                        );
+                        self.with_pbi(|p| p.tile_mt_info.job_queue = jq);
+                    }
+                    let (jq, td_p, alloc_tr, alloc_tc, alloc_t) = self.with_pbi(|p| {
+                        p.tile_mt_info.jobs_dequeued = 0;
+                        (
+                            p.tile_mt_info.job_queue,
+                            p.tile_data,
+                            p.tile_mt_info.alloc_tile_rows,
+                            p.tile_mt_info.alloc_tile_cols,
+                            p.allocated_tiles,
+                        )
+                    });
+                    let cap = (alloc_tr.max(0) as usize)
+                        .checked_mul(alloc_tc.max(0) as usize)
+                        .expect("job_queue capacity overflow");
+                    let mut enq = 0usize;
+                    for r in win.tile_rows_start..win.tile_rows_end {
+                        for c in win.tile_cols_start..win.tile_cols_end {
+                            let idx = i64::from(r)
+                                .checked_mul(i64::from(tile_cols))
+                                .and_then(|v| v.checked_add(i64::from(c)))
+                                .and_then(|v| i32::try_from(v).ok())
+                                .expect("tile index overflow");
+                            if idx < start_tile || idx > end_tile {
+                                continue;
+                            }
+                            if !(enq < cap
+                                && !jq.is_null()
+                                && !td_p.is_null()
+                                && (0..64).contains(&r)
+                                && (0..64).contains(&c)
+                                && idx >= 0
+                                && idx < alloc_t)
+                            {
+                                oob_panic("TileMtQueue enqueue out of bounds");
+                            }
+                            let tb_ptr = self
+                                .pbi
+                                .wrapping_byte_add(
+                                    ::core::mem::offset_of!(AV1Decoder, tile_buffers)
+                                        + ((r as usize) * 64 + (c as usize))
+                                            * ::core::mem::size_of::<TileBufferDec>(),
+                                )
+                                .cast();
+                            let td_slot = td_p.wrapping_offset(idx as isize);
+                            // SAFETY: `enq < alloc_tile_rows * alloc_tile_cols` inside `job_queue`.
+                            unsafe {
+                                let sl = jq.add(enq);
+                                (*sl).tile_buffer = tb_ptr;
+                                (*sl).tile_data = td_slot;
+                            }
+                            enq += 1;
+                        }
+                    }
+                    self.with_pbi(|p| p.tile_mt_info.jobs_enqueued = enq as i32);
+                    if enq > 1 {
+                        self.ffi(F::SortJobs(enq));
+                    }
+                }
+                A::RowMtSync(nt, rows) => {
+                    if alloc_r != rows {
+                        let sr = core::get_sync_range(cm_w);
+                        for i in 0..nt {
+                            self.ffi(F::DeallocRowSync(i));
+                            let m: *mut pthread_mutex_t = self.alloc_buf(
+                                0,
+                                rows as usize,
+                                false,
+                                b"Failed to allocate dec_row_mt_sync->mutex_\0",
+                            );
+                            self.with_tile_mut(i, |td| {
+                                td.dec_row_mt_sync.allocated_sb_rows = rows;
+                                td.dec_row_mt_sync.sync_range = sr;
+                                td.dec_row_mt_sync.mutex_ = m;
+                            });
+                            for r in 0..rows {
+                                self.ffi(F::Sync(FrmSync::RowSyncMutexInit(i, r)));
+                            }
+                            let c: *mut pthread_cond_t = self.alloc_buf(
+                                0,
+                                rows as usize,
+                                false,
+                                b"Failed to allocate dec_row_mt_sync->cond_\0",
+                            );
+                            self.with_tile_mut(i, |td| td.dec_row_mt_sync.cond_ = c);
+                            for r in 0..rows {
+                                self.ffi(F::Sync(FrmSync::RowSyncCondInit(i, r)));
+                            }
+                            let sb = self.alloc_buf(
+                                0,
+                                rows as usize,
+                                false,
+                                b"Failed to allocate dec_row_mt_sync->cur_sb_col\0",
+                            );
+                            self.with_tile_mut(i, |td| td.dec_row_mt_sync.cur_sb_col = sb);
+                        }
+                        self.with_pbi(|p| p.allocated_row_mt_sync_rows = rows);
+                    }
+                }
+                A::CbBuf => {
+                    let sz = ((mi_r >> mlog2) + 1) * ((mi_c >> mlog2) + 1);
+                    if cb_sz < sz {
+                        self.ffi(F::FreeCbBuf);
+                        let base = self.alloc_buf(
+                            32,
+                            sz as usize,
+                            true,
+                            b"Failed to allocate pbi->cb_buffer_base\0",
+                        );
+                        self.with_pbi(|p| {
+                            p.cb_buffer_base = base;
+                            p.cb_buffer_alloc_size = sz;
+                        });
+                    }
+                }
+                A::RowMtFrameInit {
+                    win,
+                    start_tile,
+                    end_tile,
+                    max_sb_rows,
+                } => {
+                    let (tc, nm, nc) = self.with_pbi(|p| {
+                        let i = &mut p.frame_row_mt_info;
+                        (
+                            i.tile_rows_start,
+                            i.tile_rows_end,
+                            i.tile_cols_start,
+                            i.tile_cols_end,
+                        ) = (
+                            win.tile_rows_start,
+                            win.tile_rows_end,
+                            win.tile_cols_start,
+                            win.tile_cols_end,
+                        );
+                        (
+                            i.start_tile,
+                            i.end_tile,
+                            i.mi_rows_to_decode,
+                            i.mi_rows_parse_done,
+                            i.mi_rows_decode_started,
+                            i.row_mt_exit,
+                        ) = (start_tile, end_tile, 0, 0, 0, 0);
+                        (
+                            p.common.tiles.cols,
+                            p.row_mt_mutex_.is_null(),
+                            p.row_mt_cond_.is_null(),
+                        )
+                    });
+                    let mut delay = 0;
+                    self.ffi(F::IntrabcDelay(&mut delay));
+                    let (mask, mut tot) = ((1 << mlog2) - 1, 0);
+                    for tr in win.tile_rows_start..win.tile_rows_end {
+                        for c in win.tile_cols_start..win.tile_cols_end {
+                            let idx = tr * tc + c;
+                            if idx < start_tile || idx > end_tile {
+                                continue;
+                            }
+                            let (cur_sb, alloc_sb_rows) = self.with_tile_mut(idx, |td| {
+                                let (ti, s) = (&td.tile_info, &mut td.dec_row_mt_sync);
+                                (
+                                    s.mi_rows_parse_done,
+                                    s.mi_rows_decode_started,
+                                    s.num_threads_working,
+                                    s.intrabc_extra_top_right_sb_delay,
+                                ) = (0, 0, 0, delay);
+                                (s.mi_rows, s.mi_cols) = (
+                                    (ti.mi_row_end - ti.mi_row_start + mask) & !mask,
+                                    (ti.mi_col_end - ti.mi_col_start + mask) & !mask,
+                                );
+                                tot += s.mi_rows;
+                                (s.cur_sb_col, s.allocated_sb_rows)
+                            });
+                            if !(!cur_sb.is_null()
+                                && max_sb_rows >= 0
+                                && max_sb_rows <= alloc_sb_rows)
+                            {
+                                oob_panic("RowMtFrameInit max_sb_rows exceeds allocated_sb_rows");
+                            }
+                            // SAFETY: `cur_sb` has `allocated_sb_rows >= max_sb_rows` writable `i32` slots.
+                            unsafe {
+                                ::core::slice::from_raw_parts_mut(cur_sb, max_sb_rows as usize)
+                            }
+                            .fill(-1);
+                        }
+                    }
+                    self.with_pbi(|p| p.frame_row_mt_info.mi_rows_to_decode = tot);
+                    if nm {
+                        let m =
+                            self.alloc_buf(0, 1, false, b"Failed to allocate pbi->row_mt_mutex_\0");
+                        self.with_pbi(|p| p.row_mt_mutex_ = m);
+                        self.ffi(F::Sync(FrmSync::RowMtMutexInit));
+                    }
+                    if nc {
+                        let c =
+                            self.alloc_buf(0, 1, false, b"Failed to allocate pbi->row_mt_cond_\0");
+                        self.with_pbi(|p| p.row_mt_cond_ = c);
+                        self.ffi(F::Sync(FrmSync::RowMtCondInit));
+                    }
+                }
+                A::CdefBuffers => self.ffi(F::AllocCdef(nw)),
+            }
+        }
+
+        fn exec(&mut self, cmd: core::FrameCmd) {
+            use core::FrameCmd as C;
+            use FrmFfi as F;
+            let (nw, tc, cid, alloc_t) = self.with_pbi(|p| {
+                (
+                    p.num_workers,
+                    p.common.tiles.cols,
+                    p.context_update_tile_id,
+                    p.allocated_tiles,
+                )
+            });
+            match cmd {
+                C::DecodeSingleTileSt {
+                    row,
+                    col,
+                    tile_idx,
+                    allow_update_cdf,
+                } => {
+                    let td_main = self
+                        .pbi
+                        .wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, td))
+                        .cast::<ThreadData>();
+                    // SAFETY: single-threaded decode; `pbi` and `pbi.td` are exclusively owned.
+                    let mut tenv = unsafe {
+                        TileEnv::new(self.pbi, td_main, ::core::ptr::null_mut(), self.data_end)
+                    };
+                    core::decode_tile_st_core(&mut tenv, row, col, tile_idx, allow_update_cdf);
+                    if self.with_pbi(|p| {
+                        p.dcb.corrupted |= p.td.dcb.corrupted;
+                        p.dcb.corrupted != 0
+                    }) {
+                        self.ffi(F::RaiseCorrupt(b"Failed to decode tile data\0"));
+                    }
+                }
+                C::RunWorkers {
+                    row_mt,
+                    num_workers,
+                } => {
+                    let hook: AVxWorkerHook = Some(if row_mt {
+                        row_mt_worker_hook
+                    } else {
+                        tile_worker_hook
+                    });
+                    let (base_dcb, thd_base) = self.with_pbi(|p| (p.dcb, p.thread_data));
+                    let pbi_void = self.pbi.cast();
+                    let end = self.data_end;
+                    for i in 0..num_workers {
+                        self.with_td_mut(Some(i), |td| {
+                            td.dcb = base_dcb;
+                            td.dcb.corrupted = 0;
+                            td.dcb.mc_buf = td.mc_buf;
+                            td.dcb.xd.tmp_conv_dst = td.tmp_conv_dst;
+                            if i != 0 {
+                                td.dcb.xd.seg_mask = td.seg_mask;
+                            }
+                            td.dcb.xd.tmp_obmc_bufs = td.tmp_obmc_bufs;
+                        });
+                        self.worker_op(i, 2);
+                        let d_ptr = thd_base.wrapping_offset(i as isize).cast();
+                        self.with_worker_mut(i, |w, d| {
+                            w.hook = hook;
+                            w.data1 = d_ptr;
+                            w.data2 = pbi_void;
+                            d.data_end = end;
+                            w.had_error = 0;
+                        });
+                    }
+                    let mut c = 0;
+                    self.ffi(F::RunLaunchedWorkers(num_workers, &mut c));
+                    self.with_pbi(|p| p.dcb.corrupted = c);
+                }
+                C::NeutralGreyChroma => {
+                    let (seq_p, cur_buf) =
+                        self.with_pbi(|p| (p.common.seq_params, p.dcb.xd.cur_buf));
+                    assert!(!seq_p.is_null() && !cur_buf.is_null());
+                    // SAFETY: `seq_p` and `cur_buf` are null-checked and valid on the main thread.
+                    unsafe {
+                        let (s, b) = (&*seq_p, &*cur_buf);
+                        fill_neutral_grey_planes(
+                            s.use_highbitdepth != 0,
+                            1u16 << (s.bit_depth as u32).wrapping_sub(1),
+                            1,
+                            b.c2rust_unnamed_2.crop_heights,
+                            b.c2rust_unnamed_1.crop_widths,
+                            b.c2rust_unnamed_3.strides,
+                            b.c2rust_unnamed_4.buffers,
+                        );
+                    }
+                }
+                C::MaybeIncFrameNumber => {
+                    let (show, seq_p) =
+                        self.with_pbi(|p| (p.common.show_frame, p.common.seq_params));
+                    if show != 0 {
+                        assert!(!seq_p.is_null());
+                        // SAFETY: `seq_p` is null-checked and valid during frame wrapup.
+                        let eoh = unsafe { (*seq_p).order_hint_info.enable_order_hint };
+                        if eoh == 0 {
+                            self.with_pbi(|p| {
+                                p.common.current_frame.frame_number =
+                                    p.common.current_frame.frame_number.wrapping_add(1)
+                            });
+                        }
+                    }
+                }
+                C::SetResultEndOffset(off) => {
+                    self.result_end = if off == 0 {
+                        self.data
+                    } else {
+                        self.data.wrapping_add(off)
+                    }
+                }
+                C::SetResultEndNull => self.result_end = ::core::ptr::null(),
+                C::RaiseCorrupt(m) => self.ffi(F::RaiseCorrupt(m)),
+                C::RaiseColOob(c) => self.ffi(F::RaiseColOob(c)),
+                C::RaiseRowOffset(r, o) => self.ffi(F::RaiseRowOff(r, o)),
+                C::InitTileInfo(r, c) => {
+                    let idx = (r as i64)
+                        .checked_mul(tc as i64)
+                        .and_then(|v| v.checked_add(c as i64))
+                        .and_then(|v| i32::try_from(v).ok())
+                        .expect("tile index overflow");
+                    assert!(idx >= 0 && idx < alloc_t);
+                    self.ffi(F::InitTileInfo(idx, r, c));
+                }
+                C::LoopFilter(np) => self.ffi(F::LoopFilter(np, nw)),
+                C::SaveLrBoundary(ac) => self.ffi(F::SaveLr(ac)),
+                C::RunCdef => self.ffi(if nw > 1 {
+                    F::RunCdefMt(nw)
+                } else {
+                    F::RunCdefSt
+                }),
+                C::RunSuperres => self.ffi(F::RunSuperres),
+                C::RunLoopRestoration(opt) => self.ffi(if nw > 1 {
+                    F::RunLrMt(opt, nw)
+                } else {
+                    F::RunLrSt(opt)
+                }),
+                C::RefreshFrameContextBackward => {
+                    assert!(cid >= 0 && cid < alloc_t);
+                    self.ffi(F::RefreshFc(cid));
+                }
+                C::CopyFrameContextToCur => self.ffi(F::CopyFcToCur),
+                C::SetResultEndFromReader(i) => {
+                    assert!(i >= 0 && i < alloc_t);
+                    let mut end = self.result_end;
+                    self.ffi(F::ReaderEnd(i, &mut end));
+                    self.result_end = end;
+                }
+            }
+        }
+    }
+
+    pub(super) struct PredEnv {
+        cm: *const AV1_COMMON,
+        dcb: *mut DecoderCodingBlock,
+        ipp: InterPredParams,
+        obmc: ([*mut u8; 3], [*mut u8; 3]),
+        ipp_ready: bool,
+        obmc_ready: bool,
+        mc_ext_dims: [(i32, i32); 2],
+        intrabc_dims: (i32, i32),
+    }
+
+    enum PredFfi<'a> {
+        PrepSub8x8(i32, i32, i32, [i32; 8], &'a mut MV),
+        InitParams8x8([i32; 8], i32, i32, i32, int_interpfilters),
+        InitComp,
+        DistWtd(&'a MB_MODE_INFO, i32),
+        GlobalMv(&'a MB_MODE_INFO, usize, &'a mut i32),
+        InitWarp(&'a WarpTypesAllowed, i32, &'a MB_MODE_INFO),
+        ScaleMv(
+            &'a MV,
+            [i32; 8],
+            &'a mut (bool, i32, i32, i32, i32, mv32, MV),
+        ),
+        MakeInter(
+            bool,
+            i32,
+            (i32, i32),
+            i32,
+            bool,
+            (i32, i32),
+            i32,
+            isize,
+            &'a mut SubpelParams,
+        ),
+        BuildInterIntra(i32, BLOCK_SIZE, &'a mut BUFFER_SET),
+        SetupPre(i32, MV_REFERENCE_FRAME, i32, i32, i32),
+        ObmcSetup,
+        ObmcForeach(bool, i32, &'a mut build_prediction_ctxt),
+        ObmcFinish(BLOCK_SIZE, i32),
+    }
+
+    impl PredEnv {
+        // SAFETY: caller guarantees `cm` is valid for concurrent read access across tile
+        // workers (only immutable leaf fields and reference frame buffers are read) and
+        // `dcb` is exclusively owned by this worker thread.
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        pub(super) unsafe fn new(cm: *const AV1_COMMON, dcb: *mut DecoderCodingBlock) -> Self {
+            assert!(!cm.is_null() && !dcb.is_null());
+            Self {
+                cm,
+                dcb,
+                ipp: ::core::mem::zeroed(),
+                obmc: ([::core::ptr::null_mut(); 3], [::core::ptr::null_mut(); 3]),
+                ipp_ready: false,
+                obmc_ready: false,
+                mc_ext_dims: [(0, 0); 2],
+                intrabc_dims: (0, 0),
+            }
+        }
+
+        #[inline]
+        fn xd_ptr(&self) -> *mut MACROBLOCKD {
+            self.dcb
+                .wrapping_byte_add(::core::mem::offset_of!(DecoderCodingBlock, xd))
+                .cast()
+        }
+
+        #[inline]
+        fn with_xd<R>(&self, f: impl FnOnce(&MACROBLOCKD) -> R) -> R {
+            // SAFETY: `self.dcb` is exclusively owned by this worker; no alias lives across `f`.
+            unsafe { f(&(*self.dcb).xd) }
+        }
+
+        #[inline]
+        fn with_xd_mut<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R {
+            // SAFETY: `self.dcb` is exclusively owned by this worker; no alias lives across `f`.
+            unsafe { f(&mut (*self.dcb).xd) }
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn ffi(&mut self, op: PredFfi<'_>) {
+            use super::{
+                av1_build_interintra_predictor as f_bii, av1_build_obmc_inter_prediction as f_bo,
+                av1_dist_wtd_comp_weight_assign as f_dw, av1_init_comp_mode as f_ic,
+                av1_init_inter_params as f_ip, av1_init_warp_params as f_iw, av1_is_scaled as f_sc,
+                av1_make_inter_predictor as f_mi, av1_make_masked_inter_predictor as f_mm,
+                av1_scale_mv as f_smv, av1_scaled_x as f_sx, av1_scaled_y as f_sy,
+                av1_setup_dst_planes as f_dp, av1_setup_obmc_dst_bufs as f_ob,
+                av1_setup_pre_planes as f_pp, clamp_mv_to_umv_border_sb as f_cl,
+                foreach_overlappable_nb_above as f_oa, foreach_overlappable_nb_left as f_ol,
+                get_ref_frame_buf as f_rf, get_ref_scale_factors_const as f_rsf,
+                is_cur_buf_hbd as f_hbd, is_global_mv_block as f_gm,
+            };
+            use PredFfi as F;
+            let (cm, dcb, xd) = (self.cm, self.dcb, self.xd_ptr());
+            let ipp: *mut InterPredParams = &raw mut self.ipp;
+            let (o0, o1) = (self.obmc.0.as_mut_ptr(), self.obmc.1.as_mut_ptr());
+            let mut so = [MAX_SB_SIZE; 3];
+            let xpl: *mut macroblockd_plane = xd
+                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, plane))
+                .cast();
+            let fwd: *mut i32 = ipp
+                .wrapping_byte_add(::core::mem::offset_of!(
+                    InterPredParams,
+                    conv_params.fwd_offset
+                ))
+                .cast();
+            let bck: *mut i32 = ipp
+                .wrapping_byte_add(::core::mem::offset_of!(
+                    InterPredParams,
+                    conv_params.bck_offset
+                ))
+                .cast();
+            let udw: *mut i32 = ipp
+                .wrapping_byte_add(::core::mem::offset_of!(
+                    InterPredParams,
+                    conv_params.use_dist_wtd_comp_avg
+                ))
+                .cast();
+            let (cb_l, cb_a) = (
+                Some(dec_build_prediction_by_left_pred as _),
+                Some(dec_build_prediction_by_above_pred as _),
+            );
+            let (mi_row, mi_col, xd_mi, xd_gm) =
+                self.with_xd(|x| (x.mi_row, x.mi_col, x.mi, x.global_motion));
+            let sfi = cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, sf_identity))
+                .cast::<scale_factors>();
+            let init_ptrs = match op {
+                F::InitParams8x8(_, pl, ri, ibc, _) => {
+                    let sf = if ibc != 0 {
+                        sfi
+                    } else {
+                        let p = self.with_xd(|x| x.block_ref_scale_factors[ri as usize]);
+                        assert!(!p.is_null());
+                        p
+                    };
+                    let pre: *const buf_2d = xpl
+                        .wrapping_add(pl as usize)
+                        .wrapping_byte_add(if ibc != 0 {
+                            ::core::mem::offset_of!(macroblockd_plane, dst)
+                        } else {
+                            ::core::mem::offset_of!(macroblockd_plane, pre)
+                                + (ri as usize) * ::core::mem::size_of::<buf_2d>()
+                        })
+                        .cast();
+                    (sf, pre)
+                }
+                F::PrepSub8x8(..) => {
+                    assert!(!xd_mi.is_null());
+                    (::core::ptr::null(), ::core::ptr::null())
+                }
+                F::GlobalMv(_, rf, _) => {
+                    assert!(rf < 8 && !xd_gm.is_null());
+                    (::core::ptr::null(), ::core::ptr::null())
+                }
+                F::ScaleMv(..) => {
+                    assert!(!self.ipp.scale_factors.is_null());
+                    (self.ipp.scale_factors, ::core::ptr::null())
+                }
+                _ => (::core::ptr::null(), ::core::ptr::null()),
+            };
+            let mk_dst = if let F::MakeInter(_, pl, (x, y), _, ext, (bx0, by0), _, _, _) = op {
+                let db = self.with_xd(|d| d.plane[pl as usize].dst);
+                let pb = self.ipp.ref_frame_buf;
+                let dst_off = i64::from(db.stride)
+                    .checked_mul(i64::from(y))
+                    .and_then(|v| v.checked_add(i64::from(x)))
+                    .and_then(|v| isize::try_from(v).ok())
+                    .unwrap_or_else(|| oob_panic("MakeInter dst offset overflow"));
+                let src_ptr = if ext || self.ipp.mode as u32 == WARP_PRED as u32 {
+                    pb.buf0 as *const u8
+                } else {
+                    let src_off = i64::from(by0)
+                        .checked_mul(i64::from(pb.stride))
+                        .and_then(|v| v.checked_add(i64::from(bx0)))
+                        .and_then(|v| isize::try_from(v).ok())
+                        .unwrap_or_else(|| oob_panic("MakeInter src offset overflow"));
+                    pb.buf0.wrapping_offset(src_off) as *const u8
+                };
+                (
+                    db.buf.wrapping_offset(dst_off),
+                    db.stride,
+                    src_ptr,
+                    pb.stride,
+                )
+            } else {
+                (::core::ptr::null_mut(), 0, ::core::ptr::null(), 0)
+            };
+            let (bii_p, bii_s) = if let F::BuildInterIntra(pl, _, ref c) = op {
+                (c.plane[pl as usize], c.stride[pl as usize])
+            } else {
+                (::core::ptr::null_mut(), 0)
+            };
+            let (mk_d, mk_ds, mk_p, mk_ps) = mk_dst;
+            let (sf_i, pre_i) = init_ptrs;
+            let mut pb_tmp = buf_2d {
+                buf: ::core::ptr::null_mut(),
+                buf0: ::core::ptr::null_mut(),
+                width: 0,
+                height: 0,
+                stride: 0,
+            };
+            let mut init_args: Option<(
+                i32,
+                [i32; 8],
+                *const scale_factors,
+                *const buf_2d,
+                int_interpfilters,
+            )> = None;
+            // SAFETY: `xd`/`ipp` are worker-owned; `cm` leaf fields and reference frame buffers are immutable and null-checked above.
+            unsafe {
+                match op {
+                    F::PrepSub8x8(pl, row, col, a, out_mv) => {
+                        let off = check_sub8x8_mi_bounds(
+                            mi_row,
+                            mi_col,
+                            row,
+                            col,
+                            *(&raw const (*cm).mi_params.mi_rows),
+                            *(&raw const (*cm).mi_params.mi_cols),
+                            *(&raw const (*cm).mi_params.mi_stride),
+                            *(&raw const (*cm).mi_params.mi_grid_size),
+                            a[0],
+                            a[1],
+                        );
+                        let m = *xd_mi.offset(off);
+                        assert!(!m.is_null());
+                        let (rf_p, sf) =
+                            (f_rf(cm, (*m).ref_frame[0]), f_rsf(cm, (*m).ref_frame[0]));
+                        assert!(!rf_p.is_null());
+                        let b = &(*rf_p).buf;
+                        let u0 = b.c2rust_unnamed_4.c2rust_unnamed;
+                        pb_tmp.buf0 = if pl == 1 { u0.u_buffer } else { u0.v_buffer };
+                        pb_tmp.width = b.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width;
+                        pb_tmp.height = b.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height;
+                        pb_tmp.stride = b.c2rust_unnamed_3.c2rust_unnamed.uv_stride;
+                        assert!(
+                            !pb_tmp.buf0.is_null()
+                                && pb_tmp.width > 0
+                                && pb_tmp.height > 0
+                                && pb_tmp.stride > 0
+                        );
+                        init_args = Some((pl, a, sf, &raw const pb_tmp, (*m).interp_filters));
+                        *out_mv = (*m).mv[0].as_mv;
+                    }
+                    F::InitParams8x8(a, pl, _, _, fl) => {
+                        init_args = Some((pl, a, sf_i, pre_i, fl));
+                    }
+                    F::InitComp => f_ic(ipp),
+                    F::DistWtd(mi, ic) => {
+                        if (*(&raw const (*cm).seq_params)).is_null()
+                            || (*(&raw const (*cm).cur_frame)).is_null()
+                        {
+                            oob_panic("DistWtd null seq_params or cur_frame");
+                        }
+                        f_dw(cm, mi, fwd, bck, udw, ic);
+                    }
+                    F::GlobalMv(mi, rf, o) => *o = f_gm(mi, (*xd_gm.add(rf)).wmtype),
+                    F::InitWarp(wt, ri, mi) => f_iw(ipp, wt, ri, xd, mi),
+                    F::ScaleMv(mv, a, o) => {
+                        let (sc, cl) = (f_sc(sf_i) != 0, f_cl(xd, mv, a[0], a[1], a[2], a[3]));
+                        let (z, zm) = (mv32 { row: 0, col: 0 }, MV { row: 0, col: 0 });
+                        let (sx, sy) = if sc {
+                            (f_sx(a[4], sf_i), f_sy(a[5], sf_i))
+                        } else {
+                            (0, 0)
+                        };
+                        let (sm, um) = if sc {
+                            (f_smv(&cl, a[6], a[7], sf_i), zm)
+                        } else {
+                            (z, cl)
+                        };
+                        *o = (sc, (*sf_i).x_step_q4, (*sf_i).y_step_q4, sx, sy, sm, um);
+                    }
+                    F::MakeInter(uni, _, _, r0, ext, _, bw, pad, sp) => {
+                        let (src, ss) = if ext {
+                            let mc = (*dcb).mc_buf[r0 as usize];
+                            assert!(!mc.is_null());
+                            (mc.wrapping_offset(pad) as *const u8, bw)
+                        } else {
+                            (mk_p, mk_ps)
+                        };
+                        if uni {
+                            f_mi(src, ss, mk_d, mk_ds, ipp, sp)
+                        } else {
+                            f_mm(src, ss, mk_d, mk_ds, ipp, sp)
+                        }
+                    }
+                    F::BuildInterIntra(pl, bs, c) => f_bii(cm, xd, bii_p, bii_s, c, pl, bs),
+                    F::SetupPre(ri, f, r, c, np) => {
+                        let (rf_p, sf) = (f_rf(cm, f), f_rsf(cm, f));
+                        assert!(!rf_p.is_null());
+                        (*xd).block_ref_scale_factors[ri as usize] = sf;
+                        f_pp(xd, ri, &(*rf_p).buf, r, c, sf, np);
+                    }
+                    F::ObmcSetup => f_ob(xd, o0, o1),
+                    F::ObmcForeach(left, nb, c) => {
+                        let cp = (c as *mut build_prediction_ctxt).cast();
+                        if left {
+                            f_ol(cm, xd, nb, cb_l, cp)
+                        } else {
+                            f_oa(cm, xd, nb, cb_a, cp)
+                        }
+                    }
+                    F::ObmcFinish(bs, np) => {
+                        let cf = *(&raw const (*cm).cur_frame);
+                        assert!(!cf.is_null());
+                        f_dp(xpl, bs, &raw mut (*cf).buf, mi_row, mi_col, 0, np);
+                        f_bo(cm, xd, o0, so.as_mut_ptr(), o1, so.as_mut_ptr());
+                    }
+                }
+                if let Some((pl, a, sf, pre, fl)) = init_args {
+                    let cb = (*xd).cur_buf;
+                    if cb.is_null() {
+                        oob_panic("PredEnv null xd.cur_buf");
+                    }
+                    *ipp = ::core::mem::zeroed();
+                    let h = f_hbd(xd);
+                    f_ip(
+                        ipp, a[0], a[1], a[2], a[3], a[4], a[5], a[6], h, a[7], sf, pre, fl,
+                    );
+                    self.intrabc_dims = if a[7] != 0 {
+                        let u = usize::from(pl > 0);
+                        (
+                            (*(&raw const (*cb).c2rust_unnamed)).widths[u],
+                            (*(&raw const (*cb).c2rust_unnamed_0)).heights[u],
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                }
+            }
+        }
+
+        // SAFETY: caller guarantees `r` points to `p.w` readable samples per row up to row `p.h - 1`,
+        // `d` points to `p.bw * p.bh` writable samples in `dcb.mc_buf`, and `p.left + p.copy + p.right == p.bw`.
+        unsafe fn extend_rows<T: Copy>(mut r: *const T, mut d: *mut T, p: McRowParams) {
+            let mut y0 = p.y0;
+            for _ in 0..p.bh {
+                let src = ::core::slice::from_raw_parts(r, p.w);
+                let dst = ::core::slice::from_raw_parts_mut(d.cast(), p.bw as usize);
+                core::fill_mc_border_row(src, dst, p.x0, p.left, p.copy, p.right);
+                d = d.wrapping_offset(p.bw as isize);
+                y0 += 1;
+                if y0 > 0 && y0 < p.h {
+                    r = r.wrapping_offset(p.s);
+                }
+            }
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    struct McRowParams {
+        w: usize,
+        h: i32,
+        s: isize,
+        bw: i32,
+        bh: i32,
+        x0: i32,
+        y0: i32,
+        left: usize,
+        copy: usize,
+        right: usize,
+    }
+
+    impl core::PredOps for PredEnv {
+        #[inline]
+        fn xd_subsampling(&self, plane: i32) -> (i32, i32) {
+            assert!((0..3).contains(&plane));
+            self.with_xd(|x| {
+                let p = &x.plane[plane as usize];
+                (p.subsampling_x, p.subsampling_y)
+            })
+        }
+
+        #[inline]
+        fn xd_mi_pos(&self) -> (i32, i32) {
+            self.with_xd(|x| (x.mi_row, x.mi_col))
+        }
+
+        #[inline]
+        fn xd_is_chroma_ref(&self) -> bool {
+            self.with_xd(|x| x.is_chroma_ref)
+        }
+
+        #[inline]
+        fn xd_plane_dims(&self, plane: i32) -> (i32, i32) {
+            assert!((0..3).contains(&plane));
+            self.with_xd(|x| {
+                let p = &x.plane[plane as usize];
+                (p.width as i32, p.height as i32)
+            })
+        }
+
+        #[inline]
+        fn xd_obmc_avail(&self) -> (bool, bool) {
+            self.with_xd(|x| (x.up_available, x.left_available))
+        }
+
+        #[inline]
+        fn xd_obmc_begin_above(&mut self) -> (i32, i32, i32) {
+            self.with_xd_mut(|xd| {
+                let h = xd.height as i32 * MI_SIZE;
+                let ph = (h / 2).min(32);
+                xd.mb_to_bottom_edge += (h - ph) * 8;
+                (h, ph, xd.mb_to_right_edge)
+            })
+        }
+
+        #[inline]
+        fn xd_obmc_end_above(&mut self, far: i32, h: i32, ph: i32) {
+            self.with_xd_mut(|xd| {
+                xd.mb_to_left_edge = -(xd.mi_col * (1 << 2) * 8);
+                xd.mb_to_right_edge = far;
+                xd.mb_to_bottom_edge -= (h - ph) * 8;
+            });
+        }
+
+        #[inline]
+        fn xd_obmc_begin_left(&mut self) -> (i32, i32, i32) {
+            self.with_xd_mut(|xd| {
+                let w = xd.width as i32 * MI_SIZE;
+                let pw = (w / 2).min(32);
+                xd.mb_to_right_edge += (w - pw) * 8;
+                (w, pw, xd.mb_to_bottom_edge)
+            })
+        }
+
+        #[inline]
+        fn xd_obmc_end_left(&mut self, far: i32, w: i32, pw: i32) {
+            self.with_xd_mut(|xd| {
+                xd.mb_to_top_edge = -(xd.mi_row * (1 << 2) * 8);
+                xd.mb_to_right_edge -= (w - pw) * 8;
+                xd.mb_to_bottom_edge = far;
+            });
+        }
+
+        #[inline]
+        fn with_mbmi<R>(&mut self, f: impl FnOnce(&MB_MODE_INFO) -> R) -> R {
+            // SAFETY: `*(*self.dcb).xd.mi` is initialized and owned by this worker's block.
+            unsafe {
+                let s = (*self.dcb).xd.mi;
+                assert!(!s.is_null() && !(*s).is_null());
+                f(&**s)
+            }
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn query(&mut self, q: core::PredQuery) -> i32 {
+            use core::PredQuery as Q;
+            let xd = self.xd_ptr();
+            let pl_p = if let Q::SkipU4x4Obmc { plane, .. } = q {
+                assert!((0..3).contains(&plane));
+                xd.wrapping_byte_add(
+                    ::core::mem::offset_of!(MACROBLOCKD, plane)
+                        + (plane as usize) * ::core::mem::size_of::<macroblockd_plane>(),
+                )
+                .cast()
+            } else {
+                ::core::ptr::null()
+            };
+            // SAFETY: passes raw pointers directly with no live `&mut` into `cm` or `xd`.
+            unsafe {
+                match q {
+                    Q::NumPlanes => av1_num_planes(self.cm),
+                    Q::IsSub8x8Inter {
+                        plane: p,
+                        bsize: b,
+                        is_intrabc: i,
+                        build_for_obmc: o,
+                    } => i32::from(is_sub8x8_inter(xd, p, b, i, o)),
+                    Q::SkipU4x4Obmc {
+                        bsize: b, dir: d, ..
+                    } => av1_skip_u4x4_pred_in_obmc(b, pl_p, d),
+                }
+            }
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn exec(&mut self, cmd: core::PredCmd<'_>) {
+            use core::PredCmd as P;
+            use PredFfi as F;
+            match cmd {
+                P::PrepSub8x8 {
+                    plane,
+                    row,
+                    col,
+                    b4_w,
+                    b4_h,
+                    pre_x,
+                    pre_y,
+                    use_intrabc,
+                    out_mv,
+                } => {
+                    if !(1..3).contains(&plane) {
+                        oob_panic("PrepSub8x8 plane out of bounds");
+                    }
+                    let (bd, sx, sy) = self.with_xd(|x| {
+                        (
+                            x.bd,
+                            x.plane[plane as usize].subsampling_x,
+                            x.plane[plane as usize].subsampling_y,
+                        )
+                    });
+                    self.mc_ext_dims[0] = (0, 0);
+                    self.ffi(F::PrepSub8x8(
+                        plane,
+                        row,
+                        col,
+                        [b4_w, b4_h, pre_y, pre_x, sx, sy, bd, use_intrabc],
+                        out_mv,
+                    ));
+                    self.ipp.conv_params =
+                        get_conv_params_no_round(0, plane, ::core::ptr::null_mut(), 0, 0, bd);
+                    self.ipp_ready = true;
+                }
+                P::Prep8x8Plus {
+                    plane,
+                    mi,
+                    ref_idx,
+                    is_compound,
+                    is_intrabc,
+                    build_for_obmc,
+                    bw,
+                    bh,
+                    pre_x,
+                    pre_y,
+                    out_mv,
+                } => {
+                    if !((0..3).contains(&plane) && (0..2).contains(&ref_idx)) {
+                        oob_panic("Prep8x8Plus plane or ref_idx out of bounds");
+                    }
+                    if (is_intrabc != 0) != (mi.use_intrabc() != 0) {
+                        oob_panic("Prep8x8Plus mismatched is_intrabc");
+                    }
+                    self.mc_ext_dims[ref_idx as usize] = (0, 0);
+                    let (bd, sx, sy, tmp_c, smask) = self.with_xd(|x| {
+                        (
+                            x.bd,
+                            x.plane[plane as usize].subsampling_x,
+                            x.plane[plane as usize].subsampling_y,
+                            x.tmp_conv_dst,
+                            x.seg_mask,
+                        )
+                    });
+                    self.ffi(F::InitParams8x8(
+                        [bw, bh, pre_y, pre_x, sx, sy, bd, mi.use_intrabc() as i32],
+                        plane,
+                        ref_idx,
+                        is_intrabc,
+                        mi.interp_filters,
+                    ));
+                    if is_compound != 0 {
+                        self.ffi(F::InitComp);
+                    }
+                    self.ipp.conv_params = get_conv_params_no_round(
+                        ref_idx,
+                        plane,
+                        tmp_c,
+                        MAX_SB_SIZE,
+                        is_compound,
+                        bd,
+                    );
+                    self.ffi(F::DistWtd(mi, is_compound));
+                    if build_for_obmc == 0 {
+                        let mut g_ok = 0;
+                        self.ffi(F::GlobalMv(
+                            mi,
+                            mi.ref_frame[ref_idx as usize] as usize,
+                            &mut g_ok,
+                        ));
+                        let wt = WarpTypesAllowed {
+                            global_warp_allowed: g_ok,
+                            local_warp_allowed: i32::from(
+                                mi.motion_mode as i32 == WARPED_CAUSAL as i32,
+                            ),
+                        };
+                        self.ffi(F::InitWarp(&wt, ref_idx, mi));
+                    }
+                    if is_masked_compound_type(mi.interinter_comp.type_0) != 0 {
+                        self.ipp.sb_type = mi.bsize;
+                        self.ipp.mask_comp = mi.interinter_comp;
+                        if ref_idx == 1 {
+                            self.ipp.conv_params.do_average = 0;
+                            self.ipp.comp_mode = MASK_COMP;
+                        }
+                        self.ipp.mask_comp.seg_mask = smask;
+                    }
+                    self.ipp_ready = true;
+                    // SAFETY: `mi.mv[ref_idx]` is initialized as `as_mv`.
+                    *out_mv = unsafe { mi.mv[ref_idx as usize].as_mv };
+                }
+                P::ScaleAndClampMv(mv, mi_x, mi_y, out) => {
+                    assert!(self.ipp_ready);
+                    let p = self.ipp;
+                    let (bw, bh, sx, sy) = (
+                        p.block_width,
+                        p.block_height,
+                        p.subsampling_x,
+                        p.subsampling_y,
+                    );
+                    let (ox, oy) = (
+                        (p.pix_col << SUBPEL_BITS) + mv.col as i32 * (1 << (1 - sx)),
+                        (p.pix_row << SUBPEL_BITS) + mv.row as i32 * (1 << (1 - sy)),
+                    );
+                    let mut r = (
+                        false,
+                        0,
+                        0,
+                        0,
+                        0,
+                        mv32 { row: 0, col: 0 },
+                        MV { row: 0, col: 0 },
+                    );
+                    self.ffi(F::ScaleMv(mv, [bw, bh, sx, sy, ox, oy, mi_x, mi_y], &mut r));
+                    *out = core::ScaledMvInfo {
+                        is_scaled: r.0,
+                        x_step_q4: r.1,
+                        y_step_q4: r.2,
+                        spx: r.3,
+                        spy: r.4,
+                        smv: r.5,
+                        umv: r.6,
+                        pix_col: p.pix_col,
+                        pix_row: p.pix_row,
+                        bw,
+                        bh,
+                        ssx: sx,
+                        ssy: sy,
+                        pre_w: p.ref_frame_buf.width,
+                        pre_h: p.ref_frame_buf.height,
+                        is_warp: p.mode as u32 == WARP_PRED as u32,
+                        is_intrabc: p.is_intrabc != 0,
+                    };
+                }
+                P::ExtendMcBorder {
+                    ref_0,
+                    b_w,
+                    b_h,
+                    x0,
+                    y0,
+                    left,
+                    copy,
+                    right,
+                    row_off,
+                } => {
+                    assert!(self.ipp_ready && (0..2).contains(&ref_0));
+                    let (pb, hbd) = (self.ipp.ref_frame_buf, self.ipp.use_hbd_buf != 0);
+                    assert!(
+                        b_w >= 0
+                            && b_h >= 0
+                            && pb.width > 0
+                            && pb.height > 0
+                            && row_off == y0.clamp(0, pb.height - 1)
+                            && !pb.buf0.is_null()
+                    );
+                    let sum = left
+                        .checked_add(copy)
+                        .and_then(|v| v.checked_add(right))
+                        .expect("mc border span overflow");
+                    assert_eq!(sum, b_w as usize);
+                    if copy != 0 {
+                        let start = i64::from(x0)
+                            .checked_add(i64::try_from(left).expect("mc border left overflow"))
+                            .expect("mc border start overflow");
+                        assert!(start >= 0);
+                        assert!((start as usize)
+                            .checked_add(copy)
+                            .is_some_and(|e| e <= pb.width as usize));
+                    }
+                    assert!((b_w as u64)
+                        .checked_mul(b_h as u64)
+                        .is_some_and(|n| n <= MC_TEMP_BUF_PELS as u64));
+                    let mp = McRowParams {
+                        w: pb.width as usize,
+                        h: pb.height,
+                        s: pb.stride as isize,
+                        bw: b_w,
+                        bh: b_h,
+                        x0,
+                        y0,
+                        left,
+                        copy,
+                        right,
+                    };
+                    let roff = (row_off as isize) * mp.s;
+                    // SAFETY: `dcb.mc_buf[ref_0]` is owned by this worker; all row/col spans are validated above.
+                    unsafe {
+                        let dm = (*self.dcb).mc_buf[ref_0 as usize];
+                        assert!(!dm.is_null());
+                        if hbd {
+                            let r = ::core::ptr::with_exposed_provenance::<u16>(
+                                (pb.buf0 as usize) << 1,
+                            )
+                            .wrapping_offset(roff);
+                            let d =
+                                ::core::ptr::with_exposed_provenance_mut::<u16>((dm as usize) << 1);
+                            Self::extend_rows(r, d, mp);
+                        } else {
+                            Self::extend_rows(pb.buf0.wrapping_offset(roff), dm, mp);
+                        }
+                    }
+                    self.mc_ext_dims[ref_0 as usize] = (b_w, b_h);
+                }
+                P::RunMakeInterPred {
+                    plane,
+                    dst_xy,
+                    ref_0,
+                    extended,
+                    block_x0,
+                    block_y0,
+                    b_w,
+                    pad_off,
+                    subpel,
+                } => {
+                    if !(self.ipp_ready && (0..3).contains(&plane) && (0..2).contains(&ref_0)) {
+                        oob_panic("RunMakeInterPred unready or bad plane/ref");
+                    }
+                    let (db, pw, ph) = self.with_xd(|d| {
+                        let pd = &d.plane[plane as usize];
+                        (pd.dst, pd.width, pd.height)
+                    });
+                    let (bw, bh) = (self.ipp.block_width, self.ipp.block_height);
+                    let (x, y) = dst_xy;
+                    let dst_ok = !db.buf.is_null()
+                        && db.stride > 0
+                        && x >= 0
+                        && y >= 0
+                        && bw > 0
+                        && bh > 0
+                        && i64::from(x)
+                            .checked_add(i64::from(bw))
+                            .is_some_and(|e| e <= i64::from(db.stride) && e <= i64::from(pw))
+                        && i64::from(y)
+                            .checked_add(i64::from(bh))
+                            .is_some_and(|e| e <= i64::from(ph))
+                        && i64::from(y)
+                            .checked_add(i64::from(bh) - 1)
+                            .and_then(|r| r.checked_mul(i64::from(db.stride)))
+                            .and_then(|v| v.checked_add(i64::from(x) + i64::from(bw)))
+                            .is_some_and(|e| isize::try_from(e).is_ok());
+                    if !dst_ok {
+                        oob_panic("RunMakeInterPred dst bounds invalid");
+                    }
+                    let is_warp = self.ipp.mode as u32 == WARP_PRED as u32;
+                    let need_x_pad = subpel.subpel_x != 0 || subpel.xs != SCALE_SUBPEL_SHIFTS;
+                    let need_y_pad = subpel.subpel_y != 0 || subpel.ys != SCALE_SUBPEL_SHIFTS;
+                    let is_scaled =
+                        subpel.xs != SCALE_SUBPEL_SHIFTS || subpel.ys != SCALE_SUBPEL_SHIFTS;
+                    if extended {
+                        let (ext_w, ext_h) = self.mc_ext_dims[ref_0 as usize];
+                        let ext_len = i64::from(ext_w) * i64::from(ext_h);
+                        let ext_ok = ext_w > 0
+                            && ext_h > 0
+                            && b_w == ext_w
+                            && pad_off >= 0
+                            && (pad_off as i64) < ext_len;
+                        if !ext_ok {
+                            oob_panic("RunMakeInterPred extended mc_buf bounds invalid");
+                        }
+                        let (pad_r, pad_c) = (
+                            pad_off as i64 / i64::from(ext_w),
+                            pad_off as i64 % i64::from(ext_w),
+                        );
+                        let pad_ok = (!need_x_pad || pad_c >= i64::from(AOM_INTERP_EXTEND - 1))
+                            && (!need_y_pad || pad_r >= i64::from(AOM_INTERP_EXTEND - 1))
+                            && (is_scaled
+                                || is_warp
+                                || (pad_c + i64::from(bw) <= i64::from(ext_w)
+                                    && pad_r + i64::from(bh) <= i64::from(ext_h)));
+                        if !pad_ok {
+                            oob_panic("RunMakeInterPred pad_off out of bounds");
+                        }
+                    } else if self.ipp.is_intrabc != 0 {
+                        let pb = self.ipp.ref_frame_buf;
+                        let (aligned_w, aligned_h) = self.intrabc_dims;
+                        let x_extra = i64::from(subpel.subpel_x != 0);
+                        let y_extra = i64::from(subpel.subpel_y != 0);
+                        let src_ok = !pb.buf0.is_null()
+                            && !is_scaled
+                            && !is_warp
+                            && pb.stride > 0
+                            && aligned_w > 0
+                            && aligned_h > 0
+                            && aligned_w <= pb.stride
+                            && block_x0 >= 0
+                            && block_y0 >= 0
+                            && i64::from(block_x0)
+                                .checked_add(i64::from(bw) + x_extra)
+                                .is_some_and(|e| e <= i64::from(aligned_w))
+                            && i64::from(block_y0)
+                                .checked_add(i64::from(bh) + y_extra)
+                                .is_some_and(|e| e <= i64::from(aligned_h))
+                            && i64::from(block_y0)
+                                .checked_add(i64::from(bh) + y_extra - 1)
+                                .and_then(|r| r.checked_mul(i64::from(pb.stride)))
+                                .and_then(|v| {
+                                    v.checked_add(i64::from(block_x0) + i64::from(bw) + x_extra)
+                                })
+                                .is_some_and(|e| isize::try_from(e).is_ok());
+                        if !src_ok {
+                            oob_panic("RunMakeInterPred IntraBC src bounds invalid");
+                        }
+                    } else {
+                        let pb = self.ipp.ref_frame_buf;
+                        let src_ok = !pb.buf0.is_null()
+                            && pb.width > 0
+                            && pb.height > 0
+                            && pb.stride > 0
+                            && (is_warp
+                                || (block_x0 >= 0
+                                    && block_y0 >= 0
+                                    && block_x0 < pb.width
+                                    && block_y0 < pb.height
+                                    && (!need_x_pad || block_x0 >= AOM_INTERP_EXTEND - 1)
+                                    && (!need_y_pad || block_y0 >= AOM_INTERP_EXTEND - 1)));
+                        if !src_ok {
+                            oob_panic("RunMakeInterPred ref_frame_buf src bounds invalid");
+                        }
+                    }
+                    let uni = self.ipp.comp_mode as u32 == UNIFORM_SINGLE as u32
+                        || self.ipp.comp_mode as u32 == UNIFORM_COMP as u32;
+                    self.ffi(F::MakeInter(
+                        uni,
+                        plane,
+                        dst_xy,
+                        ref_0,
+                        extended,
+                        (block_x0, block_y0),
+                        b_w,
+                        pad_off,
+                        subpel,
+                    ));
+                }
+                P::BuildInterIntra(pl, bs) => {
+                    assert!((0..3).contains(&pl));
+                    let mut ctx = self.with_xd(|x| BUFFER_SET {
+                        plane: [x.plane[0].dst.buf, x.plane[1].dst.buf, x.plane[2].dst.buf],
+                        stride: [
+                            x.plane[0].dst.stride,
+                            x.plane[1].dst.stride,
+                            x.plane[2].dst.stride,
+                        ],
+                    });
+                    self.ffi(F::BuildInterIntra(pl, bs, &mut ctx));
+                }
+                P::SetupPrePlanes(ri, f, r, c, np) => {
+                    assert!((0..2).contains(&ri) && (0..=3).contains(&np));
+                    self.ffi(F::SetupPre(ri, f, r, c, np));
+                }
+                P::ObmcSetupBufs => {
+                    self.ffi(F::ObmcSetup);
+                    self.obmc_ready = true;
+                }
+                P::ObmcForeach(left, nb, far) => {
+                    assert!(self.obmc_ready);
+                    let (mut s, mut w, mut h) =
+                        ([MAX_SB_SIZE; 3], [MAX_SB_SIZE; 3], [MAX_SB_SIZE; 3]);
+                    let mut ctxt = build_prediction_ctxt {
+                        cm: self.cm,
+                        tmp_buf: if left {
+                            self.obmc.1.as_mut_ptr()
+                        } else {
+                            self.obmc.0.as_mut_ptr()
+                        },
+                        tmp_width: w.as_mut_ptr(),
+                        tmp_height: h.as_mut_ptr(),
+                        tmp_stride: s.as_mut_ptr(),
+                        mb_to_far_edge: *far,
+                        dcb: self.dcb.cast(),
+                    };
+                    self.ffi(F::ObmcForeach(left, nb, &mut ctxt));
+                    *far = ctxt.mb_to_far_edge;
+                }
+                P::ObmcFinish(bs, np) => {
+                    assert!(self.obmc_ready && (0..=3).contains(&np));
+                    self.ffi(F::ObmcFinish(bs, np));
+                }
+            }
+        }
+    }
+
+    pub(super) struct TileEnv {
+        pbi: *mut AV1Decoder,
+        cm: *mut AV1_COMMON,
+        td: *mut ThreadData,
+        thread_data: *mut DecWorkerData,
+        data_end: *const u8,
+        info: core::TileFrameInfo,
+        above_mi_cols: i32,
+        mi_grid_size: i32,
+        mi_stride: i32,
+        cb_buffer_set: bool,
+        cb_planes: usize,
+    }
+
+    #[derive(Copy, Clone)]
+    enum TileSyncKind {
+        Lock,
+        Unlock,
+        Wait,
+        Signal,
+        Broadcast,
+    }
+
+    #[derive(Copy, Clone)]
+    enum TileSync {
+        RowMt(TileSyncKind),
+        RowSync(i32, i32, TileSyncKind),
+    }
+
+    #[derive(Copy, Clone)]
+    enum TileErr {
+        Xd,
+        Pbi,
+        Worker,
+    }
+
+    enum TileHotFfi {
+        SetMiOffsets(i32, i32),
+        FillMiRow(isize, usize),
+        SetMiPtrs(isize, i32),
+        SetPlaneN4(i32, i32, i32),
+        SetEntropyCtx(i32, i32, i32),
+        SetMiRowCol(i32, i32, i32, i32),
+        SetupDstPlanes(BLOCK_SIZE, i32, i32, i32),
+        ReadModeInfo(i32, i32),
+        TxfmPartUpd(i32, i32, TX_SIZE, TX_SIZE, i64),
+        SetTxfmCtxs(TX_SIZE, i32, i32, i32),
+        ResetEntropyCtx(BLOCK_SIZE, i32),
+        UpdExtPartCtx(i32, i32, BLOCK_SIZE, BLOCK_SIZE, PARTITION_TYPE),
+        ReadCoeffsTxb(i32, i32, i32, TX_SIZE),
+        PredictIntra(i32, i32, i32, TX_SIZE),
+        CflStoreTx(i32, i32, TX_SIZE, BLOCK_SIZE),
+        CflStoreBlock(BLOCK_SIZE, TX_SIZE),
+        InvTx(i32, i32, i32, TX_SIZE, isize, u16, u16),
+    }
+
+    enum TileColdFfi<'a> {
+        Sync(TileSync),
+        CflInit,
+        ReadCurSbCol(i32, i32, &'a mut i32),
+        WriteCurSbCol(i32, i32, i32),
+        VisitPalette(bool),
+        LrCorners(i32, i32, i32, BLOCK_SIZE, &'a mut [i32; 4], &'a mut bool),
+        ResetTileCtx(i32, i32, i32, &'a mut (i32, i32, i32, i32)),
+        ZeroLeftCtx,
+        RowMtTileState(i32, &'a mut [i32; 6]),
+        RowMtAddParseDone(i32, i32),
+        RowMtClaimJob(i32, i32, &'a mut i32),
+        RowMtAdjWorking(i32, i32),
+        RowMtSetExit,
+        Raise(TileErr, aom_codec_err_t, &'a [u8]),
+        RaiseFmt(
+            TileErr,
+            aom_codec_err_t,
+            *const ::core::ffi::c_char,
+            i32,
+            i32,
+        ),
+        RaiseBool(TileErr),
+    }
+
+    fn build_tile_info(
+        num_planes: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+        s: &SequenceHeader,
+        tl: &CommonTileParams,
+        f: &FeatureFlags,
+        qp: &CommonQuantParams,
+        delta_q_present: bool,
+        rst_types: [RestorationType; 3],
+    ) -> core::TileFrameInfo {
+        core::TileFrameInfo {
+            num_planes,
+            mi_rows,
+            mi_cols,
+            tile_cols: tl.cols,
+            large_scale: tl.large_scale != 0,
+            disable_cdf_update: f.disable_cdf_update,
+            tx_mode: f.tx_mode,
+            delta_q_present,
+            sb_size: s.sb_size,
+            mib_size: s.mib_size,
+            mib_size_log2: s.mib_size_log2,
+            bit_depth: s.bit_depth,
+            subsampling_x: s.subsampling_x,
+            subsampling_y: s.subsampling_y,
+            y_dc_delta_q: qp.y_dc_delta_q,
+            u_dc_delta_q: qp.u_dc_delta_q,
+            u_ac_delta_q: qp.u_ac_delta_q,
+            v_dc_delta_q: qp.v_dc_delta_q,
+            v_ac_delta_q: qp.v_ac_delta_q,
+            rst_types,
+        }
+    }
+
+    impl TileEnv {
+        // SAFETY: caller guarantees `pbi` and `(*pbi).common` (with non-null `seq_params`) are
+        // valid for concurrent tile-worker leaf reads and synchronized queue/row-MT accesses;
+        // `td` (and non-null `thread_data`) are exclusively owned by this worker thread; and
+        // `data_end` is the live packet end bound.
+        #[inline]
+        pub(super) unsafe fn new(
+            pbi: *mut AV1Decoder,
+            td: *mut ThreadData,
+            thread_data: *mut DecWorkerData,
+            data_end: *const u8,
+        ) -> Self {
+            assert!(!pbi.is_null() && !td.is_null());
+            let cm = &raw mut (*pbi).common;
+            let s = *(&raw const (*cm).seq_params);
+            assert!(!s.is_null());
+            let (mr, mc, ms, mgs) = (
+                *(&raw const (*cm).mi_params.mi_rows),
+                *(&raw const (*cm).mi_params.mi_cols),
+                *(&raw const (*cm).mi_params.mi_stride),
+                *(&raw const (*cm).mi_params.mi_grid_size),
+            );
+            let above_mi_cols = *(&raw const (*cm).above_contexts.num_mi_cols);
+            let dq = *(&raw const (*cm).delta_q_info.delta_q_present_flag) != 0;
+            let rt =
+                ::core::array::from_fn(|p| *(&raw const (*cm).rst_info[p].frame_restoration_type));
+            let (tl, fl, qp) = (
+                &*(&raw const (*cm).tiles),
+                &*(&raw const (*cm).features),
+                &*(&raw const (*cm).quant_params),
+            );
+            let info = build_tile_info(av1_num_planes(cm), mr, mc, &*s, tl, fl, qp, dq, rt);
+            Self {
+                pbi,
+                cm,
+                td,
+                thread_data,
+                data_end,
+                info,
+                above_mi_cols,
+                mi_grid_size: mgs,
+                mi_stride: ms,
+                cb_buffer_set: false,
+                cb_planes: 0,
+            }
+        }
+
+        #[inline]
+        fn dcb_ptr(&self) -> *mut DecoderCodingBlock {
+            self.td
+                .wrapping_byte_add(::core::mem::offset_of!(ThreadData, dcb))
+                .cast()
+        }
+
+        #[inline]
+        fn xd_ptr(&self) -> *mut MACROBLOCKD {
+            self.td
+                .wrapping_byte_add(::core::mem::offset_of!(ThreadData, dcb.xd))
+                .cast()
+        }
+
+        #[inline]
+        fn with_dcb<R>(&self, f: impl FnOnce(&DecoderCodingBlock) -> R) -> R {
+            // SAFETY: `(*self.td).dcb` is exclusively owned by this worker thread.
+            unsafe { f(&(*self.td).dcb) }
+        }
+
+        #[inline]
+        fn with_dcb_mut<R>(&mut self, f: impl FnOnce(&mut DecoderCodingBlock) -> R) -> R {
+            // SAFETY: `(*self.td).dcb` is exclusively owned by this worker thread.
+            unsafe { f(&mut (*self.td).dcb) }
+        }
+
+        #[inline]
+        fn tile_data_ptr(&self, idx: i32) -> *mut TileDataDec {
+            // SAFETY: reads immutable `allocated_tiles` and `tile_data` leaf fields via raw pointers.
+            let (nt, base) = unsafe {
+                (
+                    *(&raw const (*self.pbi).allocated_tiles),
+                    *(&raw const (*self.pbi).tile_data),
+                )
+            };
+            assert!(idx >= 0 && idx < nt && !base.is_null());
+            base.wrapping_offset(idx as isize)
+        }
+
+        #[inline]
+        fn row_sync_ptrs(
+            &self,
+            idx: i32,
+        ) -> (
+            i32,
+            i32,
+            i32,
+            *mut pthread_mutex_t,
+            *mut pthread_cond_t,
+            *mut i32,
+        ) {
+            let tp = self.tile_data_ptr(idx);
+            // SAFETY: reads immutable sync metadata and buffer pointers of `tile_data[idx].dec_row_mt_sync`.
+            unsafe {
+                let s = &raw const (*tp).dec_row_mt_sync;
+                (
+                    *(&raw const (*s).sync_range),
+                    *(&raw const (*s).intrabc_extra_top_right_sb_delay),
+                    *(&raw const (*s).allocated_sb_rows),
+                    *(&raw const (*s).mutex_),
+                    *(&raw const (*s).cond_),
+                    *(&raw const (*s).cur_sb_col),
+                )
+            }
+        }
+
+        #[inline]
+        fn row_mt_sync_ptrs(&self) -> (*mut pthread_mutex_t, *mut pthread_cond_t) {
+            // SAFETY: reads immutable `row_mt_mutex_` and `row_mt_cond_` leaf pointers via `&raw const`.
+            unsafe {
+                (
+                    *(&raw const (*self.pbi).row_mt_mutex_),
+                    *(&raw const (*self.pbi).row_mt_cond_),
+                )
+            }
+        }
+
+        #[inline]
+        fn row_sync_info(&self, idx: i32) -> (i32, i32, i32) {
+            let (sr, d, rows, _, _, _) = self.row_sync_ptrs(idx);
+            (sr, d, rows)
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn hot_ffi(&mut self, op: TileHotFfi) {
+            use super::{
+                av1_get_tx_type as f_tt, av1_inverse_transform_block as f_itx,
+                av1_predict_intra_block_facade as f_pi, av1_read_coeffs_txb as f_rc,
+                av1_read_mode_info as f_rmi, av1_reset_entropy_context as f_rec,
+                av1_setup_dst_planes as f_dp, cfl_store_block as f_csb, cfl_store_tx as f_cst,
+                set_entropy_context as f_sec, set_mi_offsets as f_smo, set_mi_row_col as f_mrc,
+                set_plane_n4 as f_sn4, set_txfm_ctxs as f_stc, txfm_partition_update as f_tpu,
+                update_ext_partition_context as f_epc,
+            };
+            use TileHotFfi as H;
+            let (pbi, cm, td, dcb, xd) =
+                (self.pbi, self.cm, self.td, self.dcb_ptr(), self.xd_ptr());
+            let mp: *const CommonModeInfoParams = cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, mi_params))
+                .cast();
+            let xtl: *const TileInfo = xd
+                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, tile))
+                .cast();
+            let xpl: *mut macroblockd_plane = xd
+                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, plane))
+                .cast();
+            let (mr, mc) = (self.info.mi_rows, self.info.mi_cols);
+            let inv = if let H::InvTx(pl, _, _, _, doff, cb_o, txb_o) = op {
+                self.with_dcb(|d| {
+                    let p = pl as usize;
+                    let db = d.xd.plane[p].dst;
+                    (
+                        db.buf.wrapping_offset(doff),
+                        db.stride,
+                        d.dqcoeff_block[p].wrapping_offset(cb_o as isize),
+                        d.eob_data[p].wrapping_offset(txb_o as isize),
+                    )
+                })
+            } else {
+                (
+                    ::core::ptr::null_mut(),
+                    0,
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                )
+            };
+            let tpu = if let H::TxfmPartUpd(r, c, _, _, _) = op {
+                self.with_dcb(|d| {
+                    (
+                        d.xd.above_txfm_context.wrapping_offset(c as isize),
+                        d.xd.left_txfm_context.wrapping_offset(r as isize),
+                    )
+                })
+            } else {
+                (::core::ptr::null_mut(), ::core::ptr::null_mut())
+            };
+            // SAFETY: worker-owned `td`/`dcb`/`xd`, disjoint per-tile cells, and immutable `cm` leaf reads.
+            unsafe {
+                match op {
+                    H::SetMiOffsets(r, c) => f_smo(mp, xd, r, c),
+                    H::FillMiRow(o, n) => {
+                        ::core::slice::from_raw_parts_mut((*xd).mi.offset(o), n).fill(*(*xd).mi)
+                    }
+                    H::SetMiPtrs(o, st) => {
+                        ((*xd).mi, (*xd).tx_type_map, (*xd).tx_type_map_stride) = (
+                            (*(&raw const (*mp).mi_grid_base)).offset(o),
+                            (*(&raw const (*mp).tx_type_map)).offset(o),
+                            st,
+                        );
+                    }
+                    H::SetPlaneN4(bw, bh, np) => f_sn4(xd, bw, bh, np),
+                    H::SetEntropyCtx(r, c, np) => f_sec(xd, r, c, np),
+                    H::SetMiRowCol(r, bh, c, bw) => f_mrc(xd, xtl, r, bh, c, bw, mr, mc),
+                    H::SetupDstPlanes(bs, r, c, np) => {
+                        let cf = *(&raw const (*cm).cur_frame);
+                        assert!(!cf.is_null());
+                        f_dp(xpl, bs, &raw mut (*cf).buf, r, c, 0, np);
+                    }
+                    H::ReadModeInfo(xm, ym) => f_rmi(pbi, dcb, (*td).bit_reader, xm, ym),
+                    H::TxfmPartUpd(_, _, f, s, end_c) => {
+                        if end_c > i64::from(self.above_mi_cols) {
+                            oob_panic("TxfmPartUpd exceeds above_contexts.num_mi_cols");
+                        }
+                        f_tpu(tpu.0, tpu.1, f, s);
+                    }
+                    H::SetTxfmCtxs(ts, w, h, sk) => f_stc(ts, w, h, sk, xd),
+                    H::ResetEntropyCtx(bs, np) => f_rec(xd, bs, np),
+                    H::UpdExtPartCtx(r, c, ss, bs, pt) => f_epc(xd, r, c, ss, bs, pt),
+                    H::ReadCoeffsTxb(pl, r, c, ts) => {
+                        if (*td).bit_reader.is_null() || (*xd).mi.is_null() || (*(*xd).mi).is_null()
+                        {
+                            oob_panic("ReadCoeffsTxb null bit_reader or mi");
+                        }
+                        f_rc(cm, dcb, (*td).bit_reader, pl, r, c, ts);
+                    }
+                    H::PredictIntra(pl, r, c, ts) => f_pi(cm, xd, pl, c, r, ts),
+                    H::CflStoreTx(r, c, ts, bs) => f_cst(xd, r, c, ts, bs),
+                    H::CflStoreBlock(bs, ts) => f_csb(xd, bs, ts),
+                    H::InvTx(pl, r, c, ts, _, cb_o, _) => {
+                        if (*xd).mi.is_null() || (*(*xd).mi).is_null() {
+                            oob_panic("InvTx null mi");
+                        }
+                        let (e, red) = (
+                            *inv.3,
+                            *(&raw const (*cm).features.reduced_tx_set_used) as i32,
+                        );
+                        let zn = (e.max_scan_line as usize).checked_add(1).expect("overflow");
+                        if !(cb_o as usize).checked_add(zn).is_some_and(|n| n <= 16384) {
+                            oob_panic("InvTx max_scan_line exceeds dqcoeff_block");
+                        }
+                        let tt = f_tt(xd, get_plane_type(pl), r, c, ts, red);
+                        f_itx(xd, inv.2, pl, tt, ts, inv.0, inv.1, e.eob as i32, red);
+                        ::core::ptr::write_bytes(inv.2, 0, zn);
+                    }
+                }
+            }
+        }
+
+        fn cold_ffi(&mut self, op: TileColdFfi<'_>) {
+            use super::{
+                aom_internal_error as f_err, av1_get_sb_rows_in_tile as f_sbr,
+                av1_loop_restoration_corners_in_sb as f_lrc, av1_reset_loop_filter_delta as f_rlf,
+                av1_reset_loop_restoration as f_rlr, av1_tile_set_col as f_tc,
+                av1_tile_set_row as f_tr, av1_visit_palette as f_vp,
+                av1_zero_above_context as f_zac, av1_zero_left_context as f_zlc, cfl_init as f_ci,
+            };
+            use TileColdFfi as F;
+            let (pbi, cm, td, xd) = (self.pbi, self.cm, self.td, self.xd_ptr());
+            let xcfl: *mut CFL_CTX = xd
+                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, cfl))
+                .cast();
+            let frmt: *mut AV1DecRowMTInfo = pbi
+                .wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, frame_row_mt_info))
+                .cast();
+            let bool_f = c"Failed to allocate bool decoder %d".as_ptr();
+            let (pal_d, pal_o) = (
+                Some(av1_decode_palette_tokens as _),
+                Some(set_color_index_map_offset as _),
+            );
+            let tp_opt = match op {
+                F::Sync(TileSync::RowSync(i, _, _))
+                | F::ReadCurSbCol(i, _, _)
+                | F::WriteCurSbCol(i, _, _)
+                | F::RowMtTileState(i, _)
+                | F::RowMtAddParseDone(i, _)
+                | F::RowMtClaimJob(i, _, _)
+                | F::RowMtAdjWorking(i, _) => self.tile_data_ptr(i),
+                _ => ::core::ptr::null_mut(),
+            };
+            let err_for = |t: TileErr| -> *mut aom_internal_error_info {
+                match t {
+                    TileErr::Xd => self.with_dcb(|d| d.xd.error_info),
+                    TileErr::Pbi => pbi
+                        .wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, error))
+                        .cast(),
+                    TileErr::Worker => {
+                        assert!(!self.thread_data.is_null());
+                        self.thread_data
+                            .wrapping_byte_add(::core::mem::offset_of!(DecWorkerData, error_info))
+                            .cast()
+                    }
+                }
+            };
+            let mk_sync = |m: *mut pthread_mutex_t, c: *mut pthread_cond_t, k: TileSyncKind| match k
+            {
+                TileSyncKind::Lock => {
+                    assert!(!m.is_null());
+                    SyncOp::MutexLock(m)
+                }
+                TileSyncKind::Unlock => {
+                    assert!(!m.is_null());
+                    SyncOp::MutexUnlock(m)
+                }
+                TileSyncKind::Wait => {
+                    assert!(!m.is_null() && !c.is_null());
+                    SyncOp::CondWait(c, m)
+                }
+                TileSyncKind::Signal => {
+                    assert!(!c.is_null());
+                    SyncOp::CondSignal(c)
+                }
+                TileSyncKind::Broadcast => {
+                    assert!(!c.is_null());
+                    SyncOp::CondBroadcast(c)
+                }
+            };
+            let (sync_op_val, sb_col_ptr) = match op {
+                F::Sync(TileSync::RowMt(k)) => {
+                    let (m, c) = self.row_mt_sync_ptrs();
+                    (Some(mk_sync(m, c, k)), ::core::ptr::null_mut())
+                }
+                F::Sync(TileSync::RowSync(i, r, k)) => {
+                    let (_, _, rows, mp, cp, _) = self.row_sync_ptrs(i);
+                    assert!(r >= 0 && r < rows);
+                    let m = if mp.is_null() {
+                        mp
+                    } else {
+                        mp.wrapping_offset(r as isize)
+                    };
+                    let c = if cp.is_null() {
+                        cp
+                    } else {
+                        cp.wrapping_offset(r as isize)
+                    };
+                    (Some(mk_sync(m, c, k)), ::core::ptr::null_mut())
+                }
+                F::ReadCurSbCol(i, r, _) | F::WriteCurSbCol(i, r, _) => {
+                    let (_, _, rows, _, _, p) = self.row_sync_ptrs(i);
+                    assert!(r >= 0 && r < rows && !p.is_null());
+                    (None, p.wrapping_offset(r as isize))
+                }
+                _ => (None, ::core::ptr::null_mut()),
+            };
+            // SAFETY: worker-owned `td`/`xd`, bounds-checked `tp_opt`/`sb_col_ptr`, immutable `cm` leaf reads, and synchronized row-MT ops.
+            unsafe {
+                match op {
+                    F::Sync(_) => {
+                        sync_op(sync_op_val.unwrap());
+                    }
+                    F::CflInit => f_ci(xcfl, *(&raw const (*cm).seq_params)),
+                    F::ReadCurSbCol(_, _, o) => *o = *sb_col_ptr,
+                    F::WriteCurSbCol(_, _, v) => *sb_col_ptr = v,
+                    F::VisitPalette(dec) => {
+                        let br = (*td).bit_reader;
+                        let ms = (*xd).mi;
+                        if (dec && br.is_null()) || ms.is_null() || (*ms).is_null() {
+                            oob_panic("VisitPalette null bit_reader or mi");
+                        }
+                        f_vp(pbi, xd, br, if dec { pal_d } else { pal_o });
+                    }
+                    F::LrCorners(pl, r, c, bs, o, ok) => {
+                        let p = o.as_mut_ptr();
+                        *ok = f_lrc(cm, pl, r, c, bs, p, p.add(1), p.add(2), p.add(3)) != 0;
+                    }
+                    F::ResetTileCtx(tr, tc, np, o) => {
+                        let mut ti: TileInfo = ::core::mem::zeroed();
+                        f_tr(&raw mut ti, cm, tr);
+                        f_tc(&raw mut ti, cm, tc);
+                        f_zac(cm, xd, ti.mi_col_start, ti.mi_col_end, tr);
+                        f_rlf(xd, np);
+                        f_rlr(xd, np);
+                        *o = (
+                            ti.mi_row_start,
+                            ti.mi_row_end,
+                            ti.mi_col_start,
+                            ti.mi_col_end,
+                        );
+                    }
+                    F::ZeroLeftCtx => f_zlc(xd),
+                    F::RowMtTileState(_, o) => {
+                        let s = &raw const (*tp_opt).dec_row_mt_sync;
+                        let r = f_sbr(cm, &raw const (*tp_opt).tile_info);
+                        *o = [
+                            (*s).num_threads_working,
+                            (*s).mi_rows_parse_done,
+                            (*s).mi_rows_decode_started,
+                            (*s).mi_rows,
+                            (*s).mi_cols,
+                            r,
+                        ];
+                    }
+                    F::RowMtAddParseDone(_, sb) => {
+                        *(&raw mut (*tp_opt).dec_row_mt_sync.mi_rows_parse_done) += sb;
+                        *(&raw mut (*frmt).mi_rows_parse_done) += sb;
+                    }
+                    F::RowMtClaimJob(_, sb, o) => {
+                        let s = &raw mut (*tp_opt).dec_row_mt_sync;
+                        *o = (*s).mi_rows_decode_started
+                            + *(&raw const (*tp_opt).tile_info.mi_row_start);
+                        (*s).num_threads_working += 1;
+                        (*s).mi_rows_decode_started += sb;
+                        *(&raw mut (*frmt).mi_rows_decode_started) += sb;
+                    }
+                    F::RowMtAdjWorking(_, d) => {
+                        *(&raw mut (*tp_opt).dec_row_mt_sync.num_threads_working) += d
+                    }
+                    F::RowMtSetExit => *(&raw mut (*frmt).row_mt_exit) = 1,
+                    F::Raise(t, c, m) => raise_error(err_for(t), c, m),
+                    F::RaiseFmt(t, c, f, w, h) => f_err(err_for(t), c, f, w, h),
+                    F::RaiseBool(t) => f_err(err_for(t), AOM_CODEC_MEM_ERROR, bool_f, 1),
+                }
+            }
+        }
+
+        fn init_mbd_from_cm(&mut self) {
+            // SAFETY: reads immutable `quant_params`, `mi_stride`, and `error` via leaf raw pointers.
+            let (np, qp, stride, err) = unsafe {
+                let cm = self.cm;
+                (
+                    self.info.num_planes as usize,
+                    ::core::ptr::read(&raw const (*cm).quant_params),
+                    *(&raw const (*cm).mi_params.mi_stride),
+                    *(&raw const (*cm).error),
+                )
+            };
+            self.with_dcb_mut(|d| {
+                core::init_macroblockd_planes(&mut d.xd, np, &qp);
+                d.xd.mi_stride = stride;
+                d.xd.error_info = err;
+            });
+            self.cold_ffi(TileColdFfi::CflInit);
+        }
+
+        pub(super) fn on_row_mt_unwind(&mut self) {
+            self.with_dcb_mut(|d| d.corrupted = 1);
+            core::row_mt_signal_exit_core(self);
+            let info = self.info;
+            let (tr, tc, mr, mrs) = self.with_dcb(|d| {
+                (
+                    d.xd.tile.tile_row,
+                    d.xd.tile.tile_col,
+                    d.xd.mi_row,
+                    d.xd.tile.mi_row_start,
+                )
+            });
+            let idx = tr * info.tile_cols + tc;
+            let sb_cols = self.query(core::TileQuery::SbColsInTile(idx));
+            let r = (mr - mrs) >> info.mib_size_log2;
+            self.exec(core::TileCmd::RowMtSyncWrite(idx, r, sb_cols - 1, sb_cols));
+        }
+    }
+
+    impl core::TileOps for TileEnv {
+        #[inline]
+        fn frame_info(&self) -> core::TileFrameInfo {
+            self.info
+        }
+
+        #[inline]
+        fn plane_subsampling(&self, plane: i32) -> (i32, i32) {
+            assert!((0..3).contains(&plane));
+            self.with_dcb(|d| {
+                let pd = &d.xd.plane[plane as usize];
+                (pd.subsampling_x, pd.subsampling_y)
+            })
+        }
+
+        #[inline]
+        fn is_chroma_ref(&self) -> bool {
+            self.with_dcb(|d| d.xd.is_chroma_ref)
+        }
+
+        #[inline]
+        fn is_lossless(&self, seg_id: usize) -> bool {
+            assert!(seg_id < MAX_SEGMENTS as usize);
+            self.with_dcb(|d| d.xd.lossless[seg_id] != 0)
+        }
+
+        #[inline]
+        fn block_dims(&self) -> (i32, i32) {
+            self.with_dcb(|d| (d.xd.width as i32, d.xd.height as i32))
+        }
+
+        #[inline]
+        fn current_base_qindex(&self) -> i32 {
+            self.with_dcb(|d| d.xd.current_base_qindex)
+        }
+
+        #[inline]
+        fn set_seg_dequant(&mut self, seg_id: usize, plane: usize, dc: i16, ac: i16) {
+            assert!(seg_id < MAX_SEGMENTS as usize && plane < 3);
+            self.with_dcb_mut(|d| {
+                d.xd.plane[plane].seg_dequant_QTX[seg_id] = [dc, ac];
+            });
+        }
+
+        #[inline]
+        fn advance_cb_offsets(&mut self, tx_size: TX_SIZE, plane: usize) {
+            assert!(plane < 3);
+            self.with_dcb_mut(|d| {
+                core::advance_cb_offsets(&mut d.cb_offset, &mut d.txb_offset, tx_size, plane);
+            });
+        }
+
+        #[inline]
+        fn set_mi_row(&mut self, mi_row: i32) {
+            self.with_dcb_mut(|d| d.xd.mi_row = mi_row);
+        }
+
+        #[inline]
+        fn is_corrupted(&self) -> bool {
+            self.with_dcb(|d| d.corrupted != 0)
+        }
+
+        #[inline]
+        fn with_mbmi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R {
+            // SAFETY: `*(*self.td).dcb.xd.mi` is exclusively owned by this worker for this block.
+            unsafe {
+                let s = (*self.td).dcb.xd.mi;
+                assert!(!s.is_null() && !(*s).is_null());
+                f(&mut **s)
+            }
+        }
+
+        #[inline]
+        fn with_reader_ctx<R>(
+            &mut self,
+            f: impl FnOnce(&mut core::TileSymbolReader<'_>, &mut FRAME_CONTEXT) -> R,
+        ) -> R {
+            // SAFETY: `bit_reader` and `tile_ctx` are exclusively owned by this worker and disjoint.
+            unsafe {
+                let (r, ctx) = ((*self.td).bit_reader, (*self.td).dcb.xd.tile_ctx);
+                assert!(!r.is_null() && !ctx.is_null());
+                let (upd, (ec, buf)) = ((*r).allow_update_cdf != 0, reader_parts(r));
+                f(&mut core::TileSymbolReader::new(ec, buf, upd), &mut *ctx)
+            }
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn query(&mut self, q: core::TileQuery) -> i32 {
+            use core::TileQuery as Q;
+            let (cm, td, xd) = (self.cm, self.td, self.xd_ptr());
+            match q {
+                Q::CheckTrailingBits => {
+                    // SAFETY: `bit_reader` is null-checked and exclusively owned by this worker.
+                    let (buf, tell, ovf) = unsafe {
+                        let rp = (*td).bit_reader;
+                        assert!(!rp.is_null());
+                        let r = &*rp;
+                        let (b, e) = (aom_reader_find_begin(r), aom_reader_find_end(r));
+                        (
+                            if b < e {
+                                ::core::slice::from_raw_parts(b, e.offset_from(b) as usize)
+                            } else {
+                                &[]
+                            },
+                            aom_reader_tell(r),
+                            aom_reader_has_overflowed(r) != 0,
+                        )
+                    };
+                    return if core::check_trailing_bits_after_symbol_coder_slice(buf, tell, ovf) {
+                        0
+                    } else {
+                        -1
+                    };
+                }
+                Q::ReadCurrentEob(p) => {
+                    if !(self.cb_buffer_set && (0..self.cb_planes as i32).contains(&p)) {
+                        oob_panic("ReadCurrentEob before SetCbBuffer or bad plane");
+                    }
+                    let (ep, off) =
+                        self.with_dcb(|d| (d.eob_data[p as usize], d.txb_offset[p as usize]));
+                    if ep.is_null() || !(0..1024).contains(&off) {
+                        oob_panic("ReadCurrentEob null eob_data or oob offset");
+                    }
+                    // SAFETY: `off` is bounds-checked in `0..1024` for `CB_BUFFER::eob_data`.
+                    return unsafe { (*ep.offset(off as isize)).eob as i32 };
+                }
+                Q::RowMtExit => {
+                    self.cold_ffi(TileColdFfi::Sync(TileSync::RowMt(TileSyncKind::Lock)));
+                    // SAFETY: `row_mt_mutex_` is held; reads `row_mt_exit` leaf field.
+                    let v = unsafe { *(&raw const (*self.pbi).frame_row_mt_info.row_mt_exit) };
+                    self.cold_ffi(TileColdFfi::Sync(TileSync::RowMt(TileSyncKind::Unlock)));
+                    return v;
+                }
+                Q::SbColsInTile(i) => {
+                    let tp = self.tile_data_ptr(i);
+                    // SAFETY: `tp` is bounds-checked against `allocated_tiles`.
+                    return unsafe { av1_get_sb_cols_in_tile(cm, &raw const (*tp).tile_info) };
+                }
+                _ => {}
+            }
+            let sg: *mut segmentation = cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, seg))
+                .cast();
+            let tmi: *mut AV1DecTileMT = self
+                .pbi
+                .wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, tile_mt_info))
+                .cast();
+            let (mi_rows, mi_cols) = (self.info.mi_rows, self.info.mi_cols);
+            let (tpc_col, tpc_a, tpc_l) = if let Q::TxfmPartitionContext(r, c, _, _) = q {
+                let (mr, mc, atx, ltx) = self.with_dcb(|d| {
+                    (
+                        d.xd.mi_row,
+                        d.xd.mi_col,
+                        d.xd.above_txfm_context,
+                        d.xd.left_txfm_context,
+                    )
+                });
+                assert!(
+                    !atx.is_null()
+                        && !ltx.is_null()
+                        && r >= 0
+                        && c >= 0
+                        && (mr & MAX_MIB_MASK) as i64 + (r as i64) < MAX_MIB_SIZE as i64
+                );
+                (
+                    mc as i64 + c as i64,
+                    atx.wrapping_offset(c as isize),
+                    ltx.wrapping_offset(r as isize),
+                )
+            } else {
+                (0, ::core::ptr::null_mut(), ::core::ptr::null_mut())
+            };
+            let gp_off = if let Q::GetPartition(r, c, bs) = q {
+                check_get_partition_bounds(
+                    r,
+                    c,
+                    bs,
+                    mi_rows,
+                    mi_cols,
+                    self.mi_stride,
+                    self.mi_grid_size,
+                )
+            } else {
+                0
+            };
+            if let Q::PartitionPlaneContext(r, c, bs) = q {
+                let ap = self.with_dcb(|d| d.xd.above_partition_context);
+                if !(!ap.is_null()
+                    && r >= 0
+                    && c >= 0
+                    && c < self.above_mi_cols
+                    && (bs as usize) < BLOCK_SIZES_ALL as usize)
+                {
+                    oob_panic(
+                        "PartitionPlaneContext out of bounds or null above_partition_context",
+                    );
+                }
+            }
+            use super::{
+                aom_reader_has_overflowed as f_ovf, av1_get_qindex as f_qi,
+                av1_get_tx_size as f_ts, get_partition as f_gp, get_vartx_max_txsize as f_vm,
+                max_block_high as f_mh, max_block_wide as f_mw, partition_plane_context as f_ppc,
+                store_cfl_required as f_cfl, txfm_partition_context as f_tpc,
+            };
+            // SAFETY: reads/queries worker-owned `xd`/`bit_reader`, immutable `cm` leaf fields, or mutex-guarded tile queue.
+            unsafe {
+                match q {
+                    Q::MaxBlockWide(bs, p) => f_mw(xd, bs, p),
+                    Q::MaxBlockHigh(bs, p) => f_mh(xd, bs, p),
+                    Q::GetTxSize(p) => f_ts(p, xd) as i32,
+                    Q::GetVartxMaxTxSize(pb, p) => f_vm(xd, pb, p) as i32,
+                    Q::GetTxSizeContext => get_tx_size_context(xd) as i32,
+                    Q::TxfmPartitionContext(_, _, bs, ts) => {
+                        if tpc_col >= i64::from(self.above_mi_cols) {
+                            oob_panic("TxfmPartitionContext exceeds above_contexts.num_mi_cols");
+                        }
+                        f_tpc(tpc_a, tpc_l, bs, ts) as i32
+                    }
+                    Q::PartitionPlaneContext(r, c, bs) => f_ppc(xd, r, c, bs),
+                    Q::GetPartition(r, c, bs) => {
+                        let base = *(&raw const (*cm).mi_params.mi_grid_base);
+                        if base.is_null() || (*base.offset(gp_off)).is_null() {
+                            oob_panic("GetPartition null mi_grid slot");
+                        }
+                        if (bs as i32) > BLOCK_8X8 as i32 {
+                            let (bw2, bh2) = (
+                                i32::from(mi_size_wide[bs as usize]) / 2,
+                                i32::from(mi_size_high[bs as usize]) / 2,
+                            );
+                            if (r + bw2) < mi_rows
+                                && (c + bh2) < mi_cols
+                                && ((*base.offset(gp_off + bw2 as isize)).is_null()
+                                    || (*base.offset(
+                                        gp_off + (bh2 as isize) * (self.mi_stride as isize),
+                                    ))
+                                    .is_null())
+                            {
+                                oob_panic("GetPartition null neighbor mi_grid slot");
+                            }
+                        }
+                        f_gp(cm, r, c, bs) as i32
+                    }
+                    Q::GetQindex(sid, bq) => f_qi(sg, sid, bq),
+                    Q::ReaderHasOverflowed => {
+                        let rp = (*td).bit_reader;
+                        assert!(!rp.is_null());
+                        f_ovf(&*rp)
+                    }
+                    Q::StoreCflRequired => f_cfl(cm, xd) as i32,
+                    Q::DequeueTileJob => {
+                        let m = *(&raw const (*tmi).job_mutex);
+                        assert!(!m.is_null());
+                        sync_op(SyncOp::MutexLock(m));
+                        let dq = *(&raw const (*tmi).jobs_dequeued);
+                        let i = if dq < *(&raw const (*tmi).jobs_enqueued) {
+                            *(&raw mut (*tmi).jobs_dequeued) = dq + 1;
+                            let jq = *(&raw const (*tmi).job_queue);
+                            (*jq.offset(dq as isize))
+                                .tile_data
+                                .offset_from(*(&raw const (*self.pbi).tile_data))
+                                as i32
+                        } else {
+                            -1
+                        };
+                        sync_op(SyncOp::MutexUnlock(m));
+                        i
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn exec(&mut self, cmd: core::TileCmd<'_>) {
+            use core::TileCmd as C;
+            use TileColdFfi as F;
+            use TileHotFfi as H;
+            let (pbi, cm, td, dcb, xd) =
+                (self.pbi, self.cm, self.td, self.dcb_ptr(), self.xd_ptr());
+            match cmd {
+                C::PredictInterBlock(bs) => {
+                    // SAFETY: `cm` reference buffers are immutable; `dcb` is worker-owned.
+                    let mut penv = unsafe { PredEnv::new(cm, dcb) };
+                    core::predict_inter_block_core(&mut penv, bs);
+                }
+                C::MergeCorrupted(c) => self.with_dcb_mut(|d| d.corrupted |= i32::from(c)),
+                C::RowMtFrameState(out) => {
+                    // SAFETY: caller holds `row_mt_mutex_`; reads `frame_row_mt_info` leaf fields.
+                    let s = unsafe { ::core::ptr::read(&raw const (*pbi).frame_row_mt_info) };
+                    *out = core::RowMtState {
+                        started: s.mi_rows_decode_started,
+                        to_dec: s.mi_rows_to_decode,
+                        exit: s.row_mt_exit,
+                        parsed: s.mi_rows_parse_done,
+                        rs: s.tile_rows_start,
+                        re: s.tile_rows_end,
+                        cs: s.tile_cols_start,
+                        ce: s.tile_cols_end,
+                        st: s.start_tile,
+                        et: s.end_tile,
+                    };
+                }
+                C::ReadOneLrUnit(pl, rr, rc) => {
+                    assert!((0..3).contains(&pl));
+                    let p = pl as usize;
+                    // SAFETY: reads immutable `rst_info[p]` and `features.all_lossless` leaf fields.
+                    let (ui, hu, vu, rt, all_ll) = unsafe {
+                        let rsi = &raw const (*cm).rst_info[p];
+                        (
+                            *(&raw const (*rsi).unit_info),
+                            *(&raw const (*rsi).horz_units),
+                            *(&raw const (*rsi).vert_units),
+                            *(&raw const (*rsi).frame_restoration_type),
+                            *(&raw const (*cm).features.all_lossless),
+                        )
+                    };
+                    assert!(
+                        !ui.is_null()
+                            && hu > 0
+                            && vu > 0
+                            && rr >= 0
+                            && rr < vu
+                            && rc >= 0
+                            && rc < hu
+                    );
+                    let idx = (rr as i64)
+                        .checked_mul(hu as i64)
+                        .and_then(|v| v.checked_add(rc as i64))
+                        .and_then(|v| isize::try_from(v).ok())
+                        .expect("lr unit index overflow");
+                    // SAFETY: `ui[idx]` is bounds-checked and tile-owned; `xd` and `bit_reader` are worker-owned and disjoint.
+                    let (rui, wi, si, tctx, ec, buf, upd) = unsafe {
+                        let (r, tc_p) = ((*td).bit_reader, (*xd).tile_ctx);
+                        assert!(!r.is_null() && !tc_p.is_null());
+                        let (upd, (ec, buf)) = ((*r).allow_update_cdf != 0, reader_parts(r));
+                        (
+                            &mut *ui.offset(idx),
+                            &mut (*xd).wiener_info[p],
+                            &mut (*xd).sgrproj_info[p],
+                            &mut *tc_p,
+                            ec,
+                            buf,
+                            upd,
+                        )
+                    };
+                    core::loop_restoration_read_unit_coeffs(
+                        rt,
+                        all_ll,
+                        pl,
+                        rui,
+                        wi,
+                        si,
+                        tctx,
+                        &mut core::TileSymbolReader::new(ec, buf, upd),
+                    );
+                }
+                C::InitTileWorker(idx, upd, is_st, row, col) => {
+                    assert!((0..64).contains(&row) && (0..64).contains(&col));
+                    let td_p = self.tile_data_ptr(idx);
+                    let err_t = if is_st { TileErr::Pbi } else { TileErr::Worker };
+                    let err_ptr = if is_st {
+                        pbi.wrapping_byte_add(::core::mem::offset_of!(AV1Decoder, error))
+                            .cast::<aom_internal_error_info>()
+                    } else {
+                        assert!(!self.thread_data.is_null());
+                        self.thread_data
+                            .wrapping_byte_add(::core::mem::offset_of!(DecWorkerData, error_info))
+                            .cast::<aom_internal_error_info>()
+                    };
+                    let ac: *mut CommonContexts = cm
+                        .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, above_contexts))
+                        .cast();
+                    let xt: *mut TileInfo = xd
+                        .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, tile))
+                        .cast();
+                    let dq_b: *mut [[tran_low_t; 16384]; 3] = td
+                        .wrapping_byte_add(::core::mem::offset_of!(
+                            ThreadData,
+                            cb_buffer_base.dqcoeff
+                        ))
+                        .cast();
+                    // SAFETY: worker exclusively owns `td` and `tile_data[idx]`; `cm` leaf fields are immutable.
+                    let (bad_len, bad_init) = unsafe {
+                        let bs = ::core::ptr::read(
+                            &raw const (*pbi).tile_buffers[row as usize][col as usize],
+                        );
+                        let br = &raw mut (*td_p).bit_reader;
+                        (*td).bit_reader = br;
+                        ::core::ptr::write_bytes(dq_b, 0, 1);
+                        av1_tile_init(xt, cm, row, col);
+                        (*xd).current_base_qindex = *(&raw const (*cm).quant_params.base_qindex);
+                        let bl =
+                            bs.size == 0 || bs.size > self.data_end.offset_from(bs.data) as usize;
+                        let bi = !bl && aom_reader_init(br, bs.data, bs.size) != 0;
+                        if !bl && !bi {
+                            (*br).allow_update_cdf = upd;
+                            av1_init_above_context(ac, self.info.num_planes, row, xd);
+                            (*td_p).tctx = ::core::ptr::read(*(&raw const (*cm).fc));
+                            (*xd).tile_ctx = &raw mut (*td_p).tctx;
+                        }
+                        (bl, bi)
+                    };
+                    if bad_len {
+                        self.with_dcb_mut(|d| d.xd.mi_row = d.xd.tile.mi_row_start);
+                        self.cold_ffi(F::Raise(
+                            err_t,
+                            AOM_CODEC_CORRUPT_FRAME,
+                            b"Truncated packet or corrupt tile length\0",
+                        ));
+                    }
+                    if bad_init {
+                        self.with_dcb_mut(|d| d.xd.mi_row = d.xd.tile.mi_row_start);
+                        self.cold_ffi(F::RaiseBool(err_t));
+                    }
+                    self.init_mbd_from_cm();
+                    if !is_st {
+                        self.with_dcb_mut(|d| d.xd.error_info = err_ptr);
+                    }
+                }
+                C::RowMtPrepareDecodeTile(tr, tc, out) => {
+                    let td_p = self.tile_data_ptr(tr * self.info.tile_cols + tc);
+                    assert!(!self.thread_data.is_null());
+                    let err = self
+                        .thread_data
+                        .wrapping_byte_add(::core::mem::offset_of!(DecWorkerData, error_info))
+                        .cast::<aom_internal_error_info>();
+                    // SAFETY: `td_p` is bounds-checked and read-only; `xd` is worker-owned.
+                    unsafe {
+                        av1_tile_init(&raw mut (*xd).tile, cm, tr, tc);
+                        let ti = &raw const (*td_p).tile_info;
+                        *out = (
+                            (*ti).mi_row_start,
+                            (*ti).mi_row_end,
+                            (*ti).mi_col_start,
+                            (*ti).mi_col_end,
+                        );
+                    }
+                    self.init_mbd_from_cm();
+                    self.with_dcb_mut(|d| d.xd.error_info = err);
+                }
+                C::SetCbBuffer(shared, np, off) => {
+                    assert!(np <= 3);
+                    let cb_local = td
+                        .wrapping_byte_add(::core::mem::offset_of!(ThreadData, cb_buffer_base))
+                        .cast::<CB_BUFFER>();
+                    let cb = if shared {
+                        // SAFETY: reads immutable `cb_buffer_base` and `cb_buffer_alloc_size` leaf fields.
+                        let (base, alloc_sz) = unsafe {
+                            (
+                                *(&raw const (*pbi).cb_buffer_base),
+                                *(&raw const (*pbi).cb_buffer_alloc_size),
+                            )
+                        };
+                        assert!(!base.is_null() && off >= 0 && (off as i64) < (alloc_sz as i64));
+                        base.wrapping_offset(off)
+                    } else {
+                        cb_local
+                    };
+                    let (mut dq_p, mut eob_p) =
+                        ([::core::ptr::null_mut(); 3], [::core::ptr::null_mut(); 3]);
+                    for p in 0..np {
+                        dq_p[p] = cb
+                            .wrapping_byte_add(
+                                ::core::mem::offset_of!(CB_BUFFER, dqcoeff)
+                                    + p * ::core::mem::size_of::<[tran_low_t; 16384]>(),
+                            )
+                            .cast();
+                        eob_p[p] = cb
+                            .wrapping_byte_add(
+                                ::core::mem::offset_of!(CB_BUFFER, eob_data)
+                                    + p * ::core::mem::size_of::<[eob_info; 1024]>(),
+                            )
+                            .cast();
+                    }
+                    let c0 = cb
+                        .wrapping_byte_add(::core::mem::offset_of!(CB_BUFFER, color_index_map))
+                        .cast();
+                    let c1 = cb
+                        .wrapping_byte_add(
+                            ::core::mem::offset_of!(CB_BUFFER, color_index_map)
+                                + ::core::mem::size_of::<[u8; 16384]>(),
+                        )
+                        .cast();
+                    self.with_dcb_mut(|d| {
+                        for p in 0..np {
+                            (
+                                d.dqcoeff_block[p],
+                                d.eob_data[p],
+                                d.cb_offset[p],
+                                d.txb_offset[p],
+                            ) = (dq_p[p], eob_p[p], 0, 0);
+                        }
+                        (
+                            d.xd.plane[0].color_index_map,
+                            d.xd.plane[1].color_index_map,
+                            d.xd.color_index_map_offset,
+                        ) = (c0, c1, [0; 2]);
+                    });
+                    self.cb_buffer_set = true;
+                    self.cb_planes = np;
+                }
+                C::SetupBlock {
+                    parse,
+                    bsize,
+                    mi_row,
+                    mi_col,
+                    bw,
+                    bh,
+                    x_mis,
+                    y_mis,
+                } => {
+                    let (np, mr, mc, st) = (
+                        self.info.num_planes,
+                        self.info.mi_rows,
+                        self.info.mi_cols,
+                        self.with_dcb(|d| d.xd.mi_stride),
+                    );
+                    // SAFETY: reads immutable `mi_grid_size`, `mi_grid_base`, `tx_type_map`, `cur_frame` leaf fields.
+                    let (grid_sz, mg_null, tt_null, cf_null) = unsafe {
+                        (
+                            *(&raw const (*cm).mi_params.mi_grid_size),
+                            (*(&raw const (*cm).mi_params.mi_grid_base)).is_null(),
+                            (*(&raw const (*cm).mi_params.tx_type_map)).is_null(),
+                            (*(&raw const (*cm).cur_frame)).is_null(),
+                        )
+                    };
+                    assert!(
+                        !mg_null
+                            && !tt_null
+                            && !cf_null
+                            && st > 0
+                            && mi_row >= 0
+                            && mi_col >= 0
+                            && x_mis >= 0
+                            && y_mis >= 0
+                            && (mi_row as i64) < (mr as i64)
+                            && (mi_col as i64) < (mc as i64)
+                            && (mi_row as i64) + (y_mis as i64) <= (mr as i64)
+                            && (mi_col as i64) + (x_mis as i64) <= (mc as i64)
+                    );
+                    let last_idx = ((mi_row as i64) + (y_mis.max(1) as i64 - 1))
+                        .checked_mul(st as i64)
+                        .and_then(|v| v.checked_add((mi_col as i64) + (x_mis.max(1) as i64 - 1)))
+                        .expect("mi_grid index overflow");
+                    assert!(last_idx >= 0 && last_idx < grid_sz as i64);
+                    let base_off = (mi_row as i64 * st as i64 + mi_col as i64) as isize;
+                    if parse {
+                        self.hot_ffi(H::SetMiOffsets(mi_row, mi_col));
+                        self.with_mbmi(|m| m.bsize = bsize);
+                        for y in 0..y_mis {
+                            self.hot_ffi(H::FillMiRow(
+                                (y as i64 * st as i64) as isize,
+                                x_mis as usize,
+                            ));
+                        }
+                        self.hot_ffi(H::SetPlaneN4(bw, bh, np));
+                        self.hot_ffi(H::SetEntropyCtx(mi_row, mi_col, np));
+                    } else {
+                        self.hot_ffi(H::SetMiPtrs(base_off, st));
+                        self.hot_ffi(H::SetPlaneN4(bw, bh, np));
+                    }
+                    self.hot_ffi(H::SetMiRowCol(mi_row, bh, mi_col, bw));
+                    self.hot_ffi(H::SetupDstPlanes(bsize, mi_row, mi_col, np));
+                }
+                C::ReadModeInfo(xm, ym) => self.hot_ffi(H::ReadModeInfo(xm, ym)),
+                C::VisitPalette(dec) => {
+                    if !self.cb_buffer_set {
+                        oob_panic("VisitPalette called before SetCbBuffer");
+                    }
+                    let (c0_ok, c1_ok, off0, off1, ssx1, ssy1) = self.with_dcb(|d| {
+                        (
+                            !d.xd.plane[0].color_index_map.is_null(),
+                            !d.xd.plane[1].color_index_map.is_null(),
+                            d.xd.color_index_map_offset[0] as usize,
+                            d.xd.color_index_map_offset[1] as usize,
+                            d.xd.plane[1].subsampling_x,
+                            d.xd.plane[1].subsampling_y,
+                        )
+                    });
+                    let (bsize, ps) =
+                        self.with_mbmi(|m| (m.bsize, m.palette_mode_info.palette_size));
+                    let ok_bs = (bsize as usize) < BLOCK_SIZES_ALL as usize;
+                    let (bw0, bh0) = if ok_bs {
+                        (
+                            usize::from(block_size_wide[bsize as usize]),
+                            usize::from(block_size_high[bsize as usize]),
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                    let ok0 = ps[0] == 0
+                        || (c0_ok && off0.checked_add(bw0 * bh0).is_some_and(|e| e <= 16384));
+                    let ok1 = ps[1] == 0
+                        || (c1_ok
+                            && (0..=1).contains(&ssx1)
+                            && (0..=1).contains(&ssy1)
+                            && off1
+                                .checked_add((bw0 >> ssx1) * (bh0 >> ssy1))
+                                .is_some_and(|e| e <= 16384));
+                    if !(ok_bs && ok0 && ok1) {
+                        oob_panic("VisitPalette color_index_map bounds invalid");
+                    }
+                    self.cold_ffi(F::VisitPalette(dec));
+                }
+                C::TxfmPartitionUpdate(r, c, ft, st) => {
+                    let (mr, mc, atx, ltx) = self.with_dcb(|d| {
+                        (
+                            d.xd.mi_row,
+                            d.xd.mi_col,
+                            d.xd.above_txfm_context,
+                            d.xd.left_txfm_context,
+                        )
+                    });
+                    assert!(
+                        !atx.is_null()
+                            && !ltx.is_null()
+                            && r >= 0
+                            && c >= 0
+                            && (mr & MAX_MIB_MASK) as i64
+                                + r as i64
+                                + tx_size_high_unit[ft as usize] as i64
+                                <= MAX_MIB_SIZE as i64
+                    );
+                    let end_c = mc as i64 + c as i64 + tx_size_wide_unit[ft as usize] as i64;
+                    self.hot_ffi(H::TxfmPartUpd(r, c, ft, st, end_c));
+                }
+                C::SetTxfmCtxs(ts, w, h, sk) => {
+                    let (mr, mc, atx, ltx) = self.with_dcb(|d| {
+                        (
+                            d.xd.mi_row,
+                            d.xd.mi_col,
+                            d.xd.above_txfm_context,
+                            d.xd.left_txfm_context,
+                        )
+                    });
+                    let ok = (ts as usize) < TX_SIZES_ALL as usize
+                        && w >= 0
+                        && h >= 0
+                        && !atx.is_null()
+                        && !ltx.is_null()
+                        && mc >= 0
+                        && mr >= 0
+                        && i64::from(mc)
+                            .checked_add(i64::from(w))
+                            .is_some_and(|e| e <= i64::from(self.above_mi_cols))
+                        && i64::from(mr & MAX_MIB_MASK)
+                            .checked_add(i64::from(h))
+                            .is_some_and(|e| e <= i64::from(MAX_MIB_SIZE));
+                    if !ok {
+                        oob_panic("SetTxfmCtxs out of bounds or null txfm context");
+                    }
+                    self.hot_ffi(H::SetTxfmCtxs(ts, w, h, sk));
+                }
+                C::ResetEntropyContext(bs, np) => {
+                    if !((bs as usize) < BLOCK_SIZES_ALL as usize && (1..=3).contains(&np)) {
+                        oob_panic("ResetEntropyContext invalid block size or num_planes");
+                    }
+                    let ok = self.with_dcb(|d| {
+                        let (mr, mc) = (d.xd.mi_row, d.xd.mi_col);
+                        if mr < 0 || mc < 0 {
+                            return false;
+                        }
+                        let nplanes = if d.xd.is_chroma_ref { np as usize } else { 1 };
+                        for p in 0..nplanes {
+                            let pd = &d.xd.plane[p];
+                            if pd.above_entropy_context.is_null()
+                                || pd.left_entropy_context.is_null()
+                                || !(0..=1).contains(&pd.subsampling_x)
+                                || !(0..=1).contains(&pd.subsampling_y)
+                            {
+                                return false;
+                            }
+                            let pbs = get_plane_block_size(bs, pd.subsampling_x, pd.subsampling_y);
+                            if (pbs as usize) >= BLOCK_SIZES_ALL as usize {
+                                return false;
+                            }
+                            let tw = i64::from(mi_size_wide[pbs as usize]);
+                            let th = i64::from(mi_size_high[pbs as usize]);
+                            let above_ok = i64::from(mc >> pd.subsampling_x)
+                                .checked_add(tw)
+                                .is_some_and(|e| e <= i64::from(self.above_mi_cols));
+                            let left_ok = i64::from((mr & MAX_MIB_MASK) >> pd.subsampling_y)
+                                .checked_add(th)
+                                .is_some_and(|e| e <= i64::from(MAX_MIB_SIZE));
+                            if !(above_ok && left_ok) {
+                                return false;
+                            }
+                        }
+                        true
+                    });
+                    if !ok {
+                        oob_panic("ResetEntropyContext out of bounds or null entropy context");
+                    }
+                    self.hot_ffi(H::ResetEntropyCtx(bs, np));
+                }
+                C::UpdateExtPartitionContext(r, c, ss, bs, pt) => {
+                    if !((bs as usize) < BLOCK_SIZES_ALL as usize
+                        && (ss as usize) < BLOCK_SIZES_ALL as usize)
+                    {
+                        oob_panic("UpdateExtPartitionContext invalid block size");
+                    }
+                    if (bs as i32) >= BLOCK_8X8 as i32 {
+                        let ap = self.with_dcb(|d| d.xd.above_partition_context);
+                        let (bw, bh) = (
+                            i64::from(mi_size_wide[bs as usize]),
+                            i64::from(mi_size_high[bs as usize]),
+                        );
+                        let hbs = bw / 2;
+                        let ok = !ap.is_null()
+                            && r >= 0
+                            && c >= 0
+                            && i64::from(c)
+                                .checked_add(bw)
+                                .is_some_and(|e| e <= i64::from(self.above_mi_cols))
+                            && i64::from(r & MAX_MIB_MASK) + bh <= i64::from(MAX_MIB_SIZE)
+                            && (!(u32::from(pt) == PARTITION_HORZ_A
+                                || u32::from(pt) == PARTITION_HORZ_B)
+                                || (((i64::from(r) + hbs) & i64::from(MAX_MIB_MASK))
+                                    + i64::from(mi_size_high[ss as usize])
+                                    <= i64::from(MAX_MIB_SIZE)))
+                            && (!(u32::from(pt) == PARTITION_VERT_A
+                                || u32::from(pt) == PARTITION_VERT_B)
+                                || i64::from(c)
+                                    .checked_add(hbs)
+                                    .and_then(|v| {
+                                        v.checked_add(i64::from(mi_size_wide[ss as usize]))
+                                    })
+                                    .is_some_and(|e| e <= i64::from(self.above_mi_cols)));
+                        if !ok {
+                            oob_panic("UpdateExtPartitionContext out of bounds or null context");
+                        }
+                    }
+                    self.hot_ffi(H::UpdExtPartCtx(r, c, ss, bs, pt));
+                }
+                C::LrCorners(pl, r, c, bs, o, ok) => {
+                    self.cold_ffi(F::LrCorners(pl, r, c, bs, o, ok))
+                }
+                C::ReadCoeffsTxb(pl, r, c, ts) => {
+                    if !(self.cb_buffer_set
+                        && (0..self.cb_planes as i32).contains(&pl)
+                        && r >= 0
+                        && c >= 0
+                        && (ts as usize) < TX_SIZES_ALL as usize)
+                    {
+                        oob_panic("ReadCoeffsTxb before SetCbBuffer or invalid args");
+                    }
+                    let p = pl as usize;
+                    let (
+                        mr,
+                        mc,
+                        ssx,
+                        ssy,
+                        ae_ok,
+                        le_ok,
+                        dq_ok,
+                        eb_ok,
+                        tc_ok,
+                        err_ok,
+                        ttm_ok,
+                        ttm_st,
+                        cb_o,
+                        txb_o,
+                    ) = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[p];
+                        (
+                            d.xd.mi_row,
+                            d.xd.mi_col,
+                            pd.subsampling_x,
+                            pd.subsampling_y,
+                            !pd.above_entropy_context.is_null(),
+                            !pd.left_entropy_context.is_null(),
+                            !d.dqcoeff_block[p].is_null(),
+                            !d.eob_data[p].is_null(),
+                            !d.xd.tile_ctx.is_null(),
+                            !d.xd.error_info.is_null(),
+                            !d.xd.tx_type_map.is_null(),
+                            d.xd.tx_type_map_stride,
+                            d.cb_offset[p] as usize,
+                            d.txb_offset[p] as usize,
+                        )
+                    });
+                    let txw_u = i64::from(tx_size_wide_unit[ts as usize]);
+                    let txh_u = i64::from(tx_size_high_unit[ts as usize]);
+                    let txb_len = tx_size_2d[ts as usize] as usize;
+                    let (max_tr, max_tc) = if pl == 0 {
+                        (
+                            i64::from(mr).checked_add(i64::from(r) + txh_u - 1),
+                            i64::from(mc).checked_add(i64::from(c) + txw_u - 1),
+                        )
+                    } else {
+                        (
+                            i64::from(mr).checked_add(i64::from(r) << ssy),
+                            i64::from(mc).checked_add(i64::from(c) << ssx),
+                        )
+                    };
+                    let ttm_in_bounds = ttm_ok
+                        && ttm_st > 0
+                        && ttm_st == self.mi_stride
+                        && mr >= 0
+                        && mc >= 0
+                        && max_tr
+                            .zip(max_tc)
+                            .and_then(|(tr, tc)| {
+                                tr.checked_mul(i64::from(ttm_st))
+                                    .and_then(|v| v.checked_add(tc))
+                            })
+                            .is_some_and(|idx| idx >= 0 && idx < i64::from(self.mi_grid_size));
+                    let ctx_in_bounds = ae_ok
+                        && le_ok
+                        && (0..=1).contains(&ssx)
+                        && (0..=1).contains(&ssy)
+                        && i64::from(mc >> ssx)
+                            .checked_add(i64::from(c))
+                            .and_then(|v| v.checked_add(txw_u))
+                            .is_some_and(|e| e >= 0 && e <= i64::from(self.above_mi_cols))
+                        && i64::from((mr & MAX_MIB_MASK) >> ssy)
+                            .checked_add(i64::from(r))
+                            .and_then(|v| v.checked_add(txh_u))
+                            .is_some_and(|e| e >= 0 && e <= i64::from(MAX_MIB_SIZE));
+                    let ok = dq_ok
+                        && eb_ok
+                        && tc_ok
+                        && err_ok
+                        && ttm_in_bounds
+                        && ctx_in_bounds
+                        && txb_o < 1024
+                        && cb_o.checked_add(txb_len).is_some_and(|e| e <= 16384);
+                    if !ok {
+                        oob_panic("ReadCoeffsTxb state or bounds invalid");
+                    }
+                    self.hot_ffi(H::ReadCoeffsTxb(pl, r, c, ts));
+                }
+                C::PredictIntraFacade(pl, r, c, ts) => self.hot_ffi(H::PredictIntra(pl, r, c, ts)),
+                C::CflStoreTx(r, c, ts, bs) => {
+                    if !(r >= 0
+                        && c >= 0
+                        && (ts as usize) < TX_SIZES_ALL as usize
+                        && (bs as usize) < BLOCK_SIZES_ALL as usize)
+                    {
+                        oob_panic("CflStoreTx invalid args");
+                    }
+                    let txw_u = i64::from(tx_size_wide_unit[ts as usize]);
+                    let txh_u = i64::from(tx_size_high_unit[ts as usize]);
+                    let ok = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[0];
+                        let (db, pw, ph) = (pd.dst, pd.width, pd.height);
+                        let (cfl_sx, cfl_sy) = (d.xd.cfl.subsampling_x, d.xd.cfl.subsampling_y);
+                        if d.xd.cur_buf.is_null()
+                            || db.buf.is_null()
+                            || db.stride <= 0
+                            || !(0..=1).contains(&cfl_sx)
+                            || !(0..=1).contains(&cfl_sy)
+                        {
+                            return false;
+                        }
+                        let doff_ok = i64::from(r)
+                            .checked_mul(i64::from(db.stride))
+                            .and_then(|v| v.checked_add(i64::from(c)))
+                            .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                            .and_then(|v| isize::try_from(v).ok())
+                            .is_some();
+                        let last_row_ok = i64::from(r)
+                            .checked_shl(MI_SIZE_LOG2 as u32)
+                            .and_then(|y| y.checked_add(i64::from(tx_size_high[ts as usize]) - 1))
+                            .and_then(|row| row.checked_mul(i64::from(db.stride)))
+                            .and_then(|off| off.checked_add((i64::from(c) + txw_u) << MI_SIZE_LOG2))
+                            .is_some_and(|e| isize::try_from(e).is_ok());
+                        let dst_ok = doff_ok
+                            && last_row_ok
+                            && i64::from(c)
+                                .checked_add(txw_u)
+                                .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                                .is_some_and(|e| e <= i64::from(pw) && e <= i64::from(db.stride))
+                            && i64::from(r)
+                                .checked_add(txh_u)
+                                .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                                .is_some_and(|e| e <= i64::from(ph));
+                        if !dst_ok {
+                            return false;
+                        }
+                        let (mut adj_r, mut adj_c) = (i64::from(r), i64::from(c));
+                        if block_size_high[bs as usize] == 4 || block_size_wide[bs as usize] == 4 {
+                            if (d.xd.mi_row & 1) != 0 && cfl_sy != 0 {
+                                if r != 0 {
+                                    return false;
+                                }
+                                adj_r += 1;
+                            }
+                            if (d.xd.mi_col & 1) != 0 && cfl_sx != 0 {
+                                if c != 0 {
+                                    return false;
+                                }
+                                adj_c += 1;
+                            }
+                        }
+                        let store_r = adj_r << (MI_SIZE_LOG2 - cfl_sy);
+                        let store_c = adj_c << (MI_SIZE_LOG2 - cfl_sx);
+                        let store_w = i64::from(tx_size_wide[ts as usize]) >> cfl_sx;
+                        let store_h = i64::from(tx_size_high[ts as usize]) >> cfl_sy;
+                        store_r >= 0
+                            && store_c >= 0
+                            && store_r + store_h <= 32
+                            && store_c + store_w <= 32
+                    });
+                    if !ok {
+                        oob_panic("CflStoreTx dst or cfl buffer bounds invalid");
+                    }
+                    self.hot_ffi(H::CflStoreTx(r, c, ts, bs));
+                }
+                C::CflStoreBlock(bs, ts) => {
+                    if !((bs as usize) < BLOCK_SIZES_ALL as usize
+                        && (ts as usize) < TX_SIZES_ALL as usize)
+                    {
+                        oob_panic("CflStoreBlock invalid args");
+                    }
+                    let ok = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[0];
+                        let (db, pw, ph, ssx0, ssy0) = (
+                            pd.dst,
+                            pd.width,
+                            pd.height,
+                            pd.subsampling_x,
+                            pd.subsampling_y,
+                        );
+                        let (cfl_sx, cfl_sy) = (d.xd.cfl.subsampling_x, d.xd.cfl.subsampling_y);
+                        if d.xd.cur_buf.is_null()
+                            || db.buf.is_null()
+                            || db.stride <= 0
+                            || !(0..=1).contains(&ssx0)
+                            || !(0..=1).contains(&ssy0)
+                            || !(0..=1).contains(&cfl_sx)
+                            || !(0..=1).contains(&cfl_sy)
+                        {
+                            return false;
+                        }
+                        let mut max_w_px = i64::from(block_size_wide[bs as usize]);
+                        if d.xd.mb_to_right_edge < 0 {
+                            max_w_px += i64::from(d.xd.mb_to_right_edge >> (3 + ssx0));
+                        }
+                        let mut max_h_px = i64::from(block_size_high[bs as usize]);
+                        if d.xd.mb_to_bottom_edge < 0 {
+                            max_h_px += i64::from(d.xd.mb_to_bottom_edge >> (3 + ssy0));
+                        }
+                        let (max_w_mi, max_h_mi) =
+                            (max_w_px >> MI_SIZE_LOG2, max_h_px >> MI_SIZE_LOG2);
+                        if max_w_mi <= 0 || max_h_mi <= 0 {
+                            return false;
+                        }
+                        let tx_w_mask = (1i64 << tx_size_wide_log2[ts as usize]) - 1;
+                        let tx_h_mask = (1i64 << tx_size_high_log2[ts as usize]) - 1;
+                        let eff_w = ((max_w_mi << MI_SIZE_LOG2) + tx_w_mask) & !tx_w_mask;
+                        let eff_h = ((max_h_mi << MI_SIZE_LOG2) + tx_h_mask) & !tx_h_mask;
+                        let last_row_ok = (eff_h - 1)
+                            .checked_mul(i64::from(db.stride))
+                            .and_then(|off| off.checked_add(eff_w))
+                            .is_some_and(|e| isize::try_from(e).is_ok());
+                        if !(last_row_ok
+                            && eff_w <= i64::from(pw)
+                            && eff_w <= i64::from(db.stride)
+                            && eff_h <= i64::from(ph)
+                            && matches!(eff_w, 4 | 8 | 16 | 32)
+                            && matches!(eff_h, 4 | 8 | 16 | 32)
+                            && eff_w <= 4 * eff_h
+                            && eff_h <= 4 * eff_w)
+                        {
+                            return false;
+                        }
+                        let (mut adj_r, mut adj_c) = (0i64, 0i64);
+                        if block_size_high[bs as usize] == 4 || block_size_wide[bs as usize] == 4 {
+                            if (d.xd.mi_row & 1) != 0 && cfl_sy != 0 {
+                                adj_r = 1;
+                            }
+                            if (d.xd.mi_col & 1) != 0 && cfl_sx != 0 {
+                                adj_c = 1;
+                            }
+                        }
+                        let store_r = adj_r << (MI_SIZE_LOG2 - cfl_sy);
+                        let store_c = adj_c << (MI_SIZE_LOG2 - cfl_sx);
+                        let store_w = eff_w >> cfl_sx;
+                        let store_h = eff_h >> cfl_sy;
+                        store_r + store_h <= 32 && store_c + store_w <= 32
+                    });
+                    if !ok {
+                        oob_panic("CflStoreBlock dst or cfl buffer bounds invalid");
+                    }
+                    self.hot_ffi(H::CflStoreBlock(bs, ts));
+                }
+                C::ResetTileContexts(tr, tc, np, o) => {
+                    self.cold_ffi(F::ResetTileCtx(tr, tc, np, o))
+                }
+                C::ZeroLeftContext => self.cold_ffi(F::ZeroLeftCtx),
+                C::RowMtSyncRead(idx, r, c) => {
+                    let (nsync, d, rows) = self.row_sync_info(idx);
+                    if r != 0 && (c & (nsync - 1)) == 0 {
+                        assert!(r > 0 && r <= rows);
+                        let p = r - 1;
+                        self.cold_ffi(F::Sync(TileSync::RowSync(idx, p, TileSyncKind::Lock)));
+                        loop {
+                            let mut cur = 0;
+                            self.cold_ffi(F::ReadCurSbCol(idx, p, &mut cur));
+                            if c <= cur - nsync - d {
+                                break;
+                            }
+                            self.cold_ffi(F::Sync(TileSync::RowSync(idx, p, TileSyncKind::Wait)));
+                        }
+                        self.cold_ffi(F::Sync(TileSync::RowSync(idx, p, TileSyncKind::Unlock)));
+                    }
+                }
+                C::RowMtSyncWrite(idx, r, c, sc) => {
+                    let (sr, delay, rows) = self.row_sync_info(idx);
+                    if let Some(cur) = core::sync_write_value(c, sc, sr, delay) {
+                        assert!(r >= 0 && r < rows);
+                        self.cold_ffi(F::Sync(TileSync::RowSync(idx, r, TileSyncKind::Lock)));
+                        self.cold_ffi(F::WriteCurSbCol(idx, r, cur));
+                        self.cold_ffi(F::Sync(TileSync::RowSync(idx, r, TileSyncKind::Signal)));
+                        self.cold_ffi(F::Sync(TileSync::RowSync(idx, r, TileSyncKind::Unlock)));
+                    }
+                }
+                C::RowMtLock(lk) => self.cold_ffi(F::Sync(TileSync::RowMt(if lk {
+                    TileSyncKind::Lock
+                } else {
+                    TileSyncKind::Unlock
+                }))),
+                C::RowMtCondWait => self.cold_ffi(F::Sync(TileSync::RowMt(TileSyncKind::Wait))),
+                C::RowMtCondSignal(all) => self.cold_ffi(F::Sync(TileSync::RowMt(if all {
+                    TileSyncKind::Broadcast
+                } else {
+                    TileSyncKind::Signal
+                }))),
+                C::RowMtTileState(idx, o) => self.cold_ffi(F::RowMtTileState(idx, o)),
+                C::RowMtAddParseDone(idx, sb) => self.cold_ffi(F::RowMtAddParseDone(idx, sb)),
+                C::RowMtClaimJob(idx, sb, o) => self.cold_ffi(F::RowMtClaimJob(idx, sb, o)),
+                C::RowMtAdjustWorking(idx, d) => {
+                    self.cold_ffi(F::Sync(TileSync::RowMt(TileSyncKind::Lock)));
+                    self.cold_ffi(F::RowMtAdjWorking(idx, d));
+                    self.cold_ffi(F::Sync(TileSync::RowMt(TileSyncKind::Unlock)));
+                }
+                C::RowMtSetExit => self.cold_ffi(F::RowMtSetExit),
+                C::InvTxBlock(pl, r, c, ts) => {
+                    if !(self.cb_buffer_set
+                        && (0..self.cb_planes as i32).contains(&pl)
+                        && r >= 0
+                        && c >= 0
+                        && (ts as usize) < TX_SIZES_ALL as usize)
+                    {
+                        oob_panic("InvTxBlock before SetCbBuffer or invalid args");
+                    }
+                    let p = pl as usize;
+                    let (
+                        mr,
+                        mc,
+                        ssx,
+                        ssy,
+                        pw,
+                        ph,
+                        db_null,
+                        db_st,
+                        dq_null,
+                        eb_null,
+                        ttm_null,
+                        ttm_st,
+                        cb_o,
+                        txb_o,
+                    ) = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[p];
+                        (
+                            d.xd.mi_row,
+                            d.xd.mi_col,
+                            pd.subsampling_x,
+                            pd.subsampling_y,
+                            pd.width,
+                            pd.height,
+                            pd.dst.buf.is_null(),
+                            pd.dst.stride,
+                            d.dqcoeff_block[p].is_null(),
+                            d.eob_data[p].is_null(),
+                            d.xd.tx_type_map.is_null(),
+                            d.xd.tx_type_map_stride,
+                            d.cb_offset[p],
+                            d.txb_offset[p],
+                        )
+                    });
+                    let txw_u = i64::from(tx_size_wide_unit[ts as usize]);
+                    let txh_u = i64::from(tx_size_high_unit[ts as usize]);
+                    let doff = i64::from(r)
+                        .checked_mul(i64::from(db_st))
+                        .and_then(|v| v.checked_add(i64::from(c)))
+                        .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                        .and_then(|v| isize::try_from(v).ok());
+                    let ttm_ok = !ttm_null
+                        && ttm_st > 0
+                        && ttm_st == self.mi_stride
+                        && mr >= 0
+                        && mc >= 0
+                        && (0..=1).contains(&ssx)
+                        && (0..=1).contains(&ssy)
+                        && i64::from(mr)
+                            .checked_add(i64::from(r) << ssy)
+                            .and_then(|tr| tr.checked_mul(i64::from(ttm_st)))
+                            .and_then(|v| v.checked_add(i64::from(mc) + (i64::from(c) << ssx)))
+                            .is_some_and(|idx| idx >= 0 && idx < i64::from(self.mi_grid_size));
+                    let ok = !db_null
+                        && db_st > 0
+                        && !dq_null
+                        && !eb_null
+                        && ttm_ok
+                        && (0..16384).contains(&cb_o)
+                        && (0..1024).contains(&txb_o)
+                        && i64::from(c)
+                            .checked_add(txw_u)
+                            .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                            .is_some_and(|e| e <= i64::from(pw) && e <= i64::from(db_st))
+                        && i64::from(r)
+                            .checked_add(txh_u)
+                            .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                            .is_some_and(|e| e <= i64::from(ph))
+                        && doff.is_some();
+                    if !ok {
+                        oob_panic("InvTxBlock bounds or state invalid");
+                    }
+                    self.hot_ffi(H::InvTx(pl, r, c, ts, doff.unwrap(), cb_o, txb_o));
+                }
+                C::RaiseCorrupt(m) => {
+                    self.cold_ffi(F::Raise(TileErr::Xd, AOM_CODEC_CORRUPT_FRAME, m))
+                }
+                C::RaiseInvalidPartition(w, h) => self.cold_ffi(F::RaiseFmt(
+                    TileErr::Xd,
+                    AOM_CODEC_CORRUPT_FRAME,
+                    c"Partition is invalid for block size %dx%d".as_ptr(),
+                    w,
+                    h,
+                )),
+                C::RaiseInvalidSubsampling(w, h) => self.cold_ffi(F::RaiseFmt(
+                    TileErr::Xd,
+                    AOM_CODEC_CORRUPT_FRAME,
+                    c"Block size %dx%d invalid with this subsampling mode".as_ptr(),
+                    w,
+                    h,
+                )),
+            }
+        }
+    }
 }
 
 // ---- Narrow `unsafe` shims ----
@@ -2079,11 +10556,7 @@ unsafe fn raise_alloc_error(err: *mut aom_internal_error_info, msg: &[u8]) {
         2530,
         c"alloc_check"
     );
-    aom_internal_error(
-        err,
-        AOM_CODEC_MEM_ERROR,
-        msg.as_ptr().cast::<::core::ffi::c_char>(),
-    );
+    aom_internal_error(err, AOM_CODEC_MEM_ERROR, msg.as_ptr().cast());
 }
 
 // SAFETY: caller guarantees `rb` points to a valid `aom_read_bit_buffer`
@@ -2094,54 +10567,24 @@ unsafe fn with_bit_cursor<R>(
     rb: *mut aom_read_bit_buffer,
     f: impl FnOnce(&mut core::BitCursor<'_, &mut dyn FnMut()>) -> R,
 ) -> R {
-    let rb_ref = &mut *rb;
-    let buf = if rb_ref.bit_buffer < rb_ref.bit_buffer_end {
-        let len = rb_ref.bit_buffer_end.offset_from(rb_ref.bit_buffer) as usize;
-        ::core::slice::from_raw_parts(rb_ref.bit_buffer, len)
+    let rb = &mut *rb;
+    let buf = if rb.bit_buffer < rb.bit_buffer_end {
+        let len = rb.bit_buffer_end.offset_from(rb.bit_buffer) as usize;
+        ::core::slice::from_raw_parts(rb.bit_buffer, len)
     } else {
         &[]
     };
-    let handler = rb_ref.error_handler;
-    let data = rb_ref.error_handler_data;
-    let mut on_error = || {
-        if let Some(cb) = handler {
-            cb(data);
+    let (h, d) = (rb.error_handler, rb.error_handler_data);
+    let mut on_err = || {
+        if let Some(cb) = h {
+            cb(d);
         }
     };
-    let mut cursor = core::BitCursor::new(
+    f(&mut core::BitCursor::new(
         buf,
-        &mut rb_ref.bit_offset,
-        &mut on_error as &mut dyn FnMut(),
-    );
-    f(&mut cursor)
-}
-
-// SAFETY: caller guarantees `cm` and `xd` point to valid initialized structs
-// for the current thread's decoder context.
-#[inline]
-unsafe fn av1_init_macroblockd(cm: *mut AV1_COMMON, xd: *mut MACROBLOCKD) {
-    let num_planes = av1_num_planes(cm) as usize;
-    let qp = &(*cm).quant_params;
-    for i in 0..num_planes {
-        let src_iq = if (*xd).plane[i].plane_type as i32 == PLANE_TYPE_Y as i32 {
-            (*xd).plane[i].seg_dequant_QTX = qp.y_dequant_QTX;
-            &qp.y_iqmatrix
-        } else if i == AOM_PLANE_U as usize {
-            (*xd).plane[i].seg_dequant_QTX = qp.u_dequant_QTX;
-            &qp.u_iqmatrix
-        } else {
-            (*xd).plane[i].seg_dequant_QTX = qp.v_dequant_QTX;
-            &qp.v_iqmatrix
-        };
-        for seg in 0..src_iq.len() {
-            for tx in 0..src_iq[seg].len() {
-                (*xd).plane[i].seg_iqmatrix[seg][tx] = src_iq[seg][tx].cast_mut();
-            }
-        }
-    }
-    (*xd).mi_stride = (*cm).mi_params.mi_stride;
-    (*xd).error_info = (*cm).error;
-    cfl_init(&raw mut (*xd).cfl, (*cm).seq_params);
+        &mut rb.bit_offset,
+        &mut on_err,
+    ))
 }
 
 // SAFETY: caller guarantees `pbi` and `rb` point to valid initialized structs.
@@ -2156,4135 +10599,166 @@ pub unsafe extern "C-unwind" fn av1_check_trailing_bits(
     0
 }
 
-// SAFETY: caller guarantees `seq_params` and `buf` are valid and each plane
-// in `only_chroma..MAX_MB_PLANE` has writable storage for `crop_heights x crop_widths`
-// samples at `strides`.
+// SAFETY: OBMC callback helper; caller guarantees `xd`, `nb`, and `fc` are valid.
 #[inline]
-unsafe fn set_planes_to_neutral_grey(
-    seq_params: *const SequenceHeader,
-    buf: *const YV12_BUFFER_CONFIG,
-    only_chroma: i32,
-) {
-    if (*seq_params).use_highbitdepth != 0 {
-        let val = 1 << ((*seq_params).bit_depth as u32).wrapping_sub(1);
-        for plane in only_chroma..MAX_MB_PLANE {
-            let is_uv = usize::from(plane > 0);
-            let base =
-                (((*buf).c2rust_unnamed_4.buffers[plane as usize] as usize) << 1) as *mut u16;
-            let h = (*buf).c2rust_unnamed_2.crop_heights[is_uv];
-            let w = (*buf).c2rust_unnamed_1.crop_widths[is_uv] as usize;
-            let stride = (*buf).c2rust_unnamed_3.strides[is_uv] as isize;
-            if h > 0 {
-                aom_memset16(base.cast::<::core::ffi::c_void>(), val, w);
-                for row_idx in 1..h {
-                    ::core::ptr::copy_nonoverlapping(
-                        base,
-                        base.offset(row_idx as isize * stride),
-                        w,
-                    );
-                }
-            }
-        }
-    } else {
-        for plane in only_chroma..MAX_MB_PLANE {
-            let is_uv = usize::from(plane > 0);
-            let base = (*buf).c2rust_unnamed_4.buffers[plane as usize];
-            let h = (*buf).c2rust_unnamed_2.crop_heights[is_uv];
-            let w = (*buf).c2rust_unnamed_1.crop_widths[is_uv] as usize;
-            let stride = (*buf).c2rust_unnamed_3.strides[is_uv] as isize;
-            for row_idx in 0..h {
-                ::core::ptr::write_bytes(base.offset(row_idx as isize * stride), 1 << 7, w);
-            }
-        }
-    }
-}
-
-// SAFETY: caller guarantees `start` and `end` lie in the same allocation with `start <= end`.
-#[inline]
-unsafe fn read_is_valid(start: *const u8, len: usize, end: *const u8) -> bool {
-    len != 0 && len <= end.offset_from(start) as usize
-}
-
-// SAFETY: caller guarantees `dcb` and `dst` are valid for the transform block at `plane`.
-#[inline]
-unsafe fn inverse_transform_block(
-    dcb: *mut DecoderCodingBlock,
-    plane: i32,
-    tx_type: TX_TYPE,
-    tx_size: TX_SIZE,
-    dst: *mut u8,
-    stride: i32,
-    reduced_tx_set: i32,
-) {
-    let dqcoeff =
-        (*dcb).dqcoeff_block[plane as usize].offset((*dcb).cb_offset[plane as usize] as isize);
-    let eob_data =
-        (*dcb).eob_data[plane as usize].offset((*dcb).txb_offset[plane as usize] as isize);
-    let scan_line = (*eob_data).max_scan_line;
-    let eob = (*eob_data).eob;
-    av1_inverse_transform_block(
-        &raw mut (*dcb).xd,
-        dqcoeff,
-        plane,
-        tx_type,
-        tx_size,
-        dst,
-        stride,
-        eob as i32,
-        reduced_tx_set,
-    );
-    ::core::ptr::write_bytes(dqcoeff, 0, (scan_line as usize) + 1);
-}
-
-// SAFETY: caller guarantees `cm`, `dcb`, and `r` are valid initialized decoder pointers.
-#[inline]
-unsafe extern "C-unwind" fn read_coeffs_tx_intra_block(
-    cm: *const AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    r: *mut aom_reader,
-    plane: i32,
-    row: i32,
-    col: i32,
-    tx_size: TX_SIZE,
-) {
-    let mbmi = *(*dcb).xd.mi;
-    if (*mbmi).skip_txfm == 0 {
-        av1_read_coeffs_txb(cm, dcb, r, plane, row, col, tx_size);
-    }
-}
-
-#[inline]
-extern "C-unwind" fn decode_block_void(
-    _cm: *const AV1_COMMON,
-    _dcb: *mut DecoderCodingBlock,
-    _r: *mut aom_reader,
-    _plane: i32,
-    _row: i32,
-    _col: i32,
-    _tx_size: TX_SIZE,
-) {
-}
-
-#[inline]
-extern "C-unwind" fn predict_inter_block_void(
-    _cm: *mut AV1_COMMON,
-    _dcb: *mut DecoderCodingBlock,
-    _bsize: BLOCK_SIZE,
-) {
-}
-
-#[inline]
-extern "C-unwind" fn cfl_store_inter_block_void(_cm: *mut AV1_COMMON, _xd: *mut MACROBLOCKD) {}
-
-// SAFETY: caller guarantees `cm`, `dcb`, and `r` are valid for the intra block at `(row, col)`.
-#[inline]
-unsafe extern "C-unwind" fn predict_and_reconstruct_intra_block(
-    cm: *const AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    _r: *mut aom_reader,
-    plane: i32,
-    row: i32,
-    col: i32,
-    tx_size: TX_SIZE,
-) {
-    let xd = &raw mut (*dcb).xd;
-    let mbmi = *(*xd).mi;
-    let plane_type = get_plane_type(plane);
-    av1_predict_intra_block_facade(cm, xd, plane, col, row, tx_size);
-    if (*mbmi).skip_txfm == 0 {
-        let eob_data =
-            (*dcb).eob_data[plane as usize].offset((*dcb).txb_offset[plane as usize] as isize);
-        if (*eob_data).eob != 0 {
-            let reduced_tx_set_used = (*cm).features.reduced_tx_set_used as i32;
-            let tx_type = av1_get_tx_type(xd, plane_type, row, col, tx_size, reduced_tx_set_used);
-            let pd = &raw mut (*xd).plane[plane as usize];
-            let dst = (*pd)
-                .dst
-                .buf
-                .offset(((row * (*pd).dst.stride + col) << MI_SIZE_LOG2) as isize);
-            inverse_transform_block(
-                dcb,
-                plane,
-                tx_type,
-                tx_size,
-                dst,
-                (*pd).dst.stride,
-                reduced_tx_set_used,
-            );
-        }
-    }
-    if plane == AOM_PLANE_Y && store_cfl_required(cm, xd) != 0 {
-        cfl_store_tx(xd, row, col, tx_size, (*mbmi).bsize);
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `dcb`, and `r` are valid for the inter block at `(blk_row, blk_col)`.
-#[inline]
-unsafe extern "C-unwind" fn inverse_transform_inter_block(
-    cm: *const AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    _r: *mut aom_reader,
-    plane: i32,
-    blk_row: i32,
-    blk_col: i32,
-    tx_size: TX_SIZE,
-) {
-    let xd = &raw mut (*dcb).xd;
-    let plane_type = get_plane_type(plane);
-    let pd = &raw const (*xd).plane[plane as usize];
-    let reduced_tx_set_used = (*cm).features.reduced_tx_set_used as i32;
-    let tx_type = av1_get_tx_type(
-        xd,
-        plane_type,
-        blk_row,
-        blk_col,
-        tx_size,
-        reduced_tx_set_used,
-    );
-    let dst = (*pd)
-        .dst
-        .buf
-        .offset(((blk_row * (*pd).dst.stride + blk_col) << MI_SIZE_LOG2) as isize);
-    inverse_transform_block(
-        dcb,
-        plane,
-        tx_type,
-        tx_size,
-        dst,
-        (*pd).dst.stride,
-        reduced_tx_set_used,
-    );
-}
-
-// SAFETY: caller guarantees `cm`, `td`, `r`, `mbmi`, and `eob_total` are valid for this tile worker.
-#[inline]
-unsafe fn decode_reconstruct_tx(
-    cm: *mut AV1_COMMON,
-    td: *mut ThreadData,
-    r: *mut aom_reader,
-    mbmi: *mut MB_MODE_INFO,
-    plane: i32,
-    plane_bsize: BLOCK_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-    mut block: i32,
-    tx_size: TX_SIZE,
-    eob_total: &mut i32,
-) {
-    let dcb = &raw mut (*td).dcb;
-    let xd = &raw mut (*dcb).xd;
-    let pd = &raw const (*xd).plane[plane as usize];
-    let plane_tx_size = if plane != 0 {
-        av1_get_max_uv_txsize((*mbmi).bsize, (*pd).subsampling_x, (*pd).subsampling_y)
-    } else {
-        (*mbmi).inter_tx_size[av1_get_txb_size_index(plane_bsize, blk_row, blk_col) as usize]
-    };
-    let max_blocks_high = max_block_high(xd, plane_bsize, plane);
-    let max_blocks_wide = max_block_wide(xd, plane_bsize, plane);
-    if blk_row >= max_blocks_high || blk_col >= max_blocks_wide {
-        return;
-    }
-    if tx_size == plane_tx_size || plane != 0 {
-        ((*td).read_coeffs_tx_inter_block_visit).expect("non-null function pointer")(
-            cm, dcb, r, plane, blk_row, blk_col, tx_size,
-        );
-        ((*td).inverse_tx_inter_block_visit).expect("non-null function pointer")(
-            cm, dcb, r, plane, blk_row, blk_col, tx_size,
-        );
-        let eob_data =
-            (*dcb).eob_data[plane as usize].offset((*dcb).txb_offset[plane as usize] as isize);
-        *eob_total += (*eob_data).eob as i32;
-        core::advance_cb_offsets(
-            &mut (*dcb).cb_offset,
-            &mut (*dcb).txb_offset,
-            tx_size,
-            plane as usize,
-        );
-    } else {
-        let sub_txs = sub_tx_size_map[tx_size as usize];
-        c_assert!(
-            !(tx_size as i32 <= TX_4X4 as i32) || sub_txs == tx_size,
-            c"IMPLIES(tx_size <= TX_4X4, sub_txs == tx_size)",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            312,
-            c"decode_reconstruct_tx"
-        );
-        c_assert!(
-            !(tx_size as i32 > TX_4X4 as i32) || (sub_txs as i32) < tx_size as i32,
-            c"IMPLIES(tx_size > TX_4X4, sub_txs < tx_size)",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            313,
-            c"decode_reconstruct_tx"
-        );
-        let bsw = tx_size_wide_unit[sub_txs as usize];
-        let bsh = tx_size_high_unit[sub_txs as usize];
-        let sub_step = bsw * bsh;
-        let row_end = tx_size_high_unit[tx_size as usize].min(max_blocks_high - blk_row);
-        let col_end = tx_size_wide_unit[tx_size as usize].min(max_blocks_wide - blk_col);
-        c_assert!(
-            bsw > 0 && bsh > 0,
-            c"bsw > 0 && bsh > 0",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            322,
-            c"decode_reconstruct_tx"
-        );
-        let mut row = 0;
-        while row < row_end {
-            let mut col = 0;
-            while col < col_end {
-                decode_reconstruct_tx(
-                    cm,
-                    td,
-                    r,
-                    mbmi,
-                    plane,
-                    plane_bsize,
-                    blk_row + row,
-                    blk_col + col,
-                    block,
-                    sub_txs,
-                    eob_total,
-                );
-                block += sub_step;
-                col += bsw;
-            }
-            row += bsh;
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `xd` are valid and this tile worker owns
-// the MI grid cells `[mi_row..mi_row + y_mis] x [mi_col..mi_col + x_mis]`.
-#[inline]
-unsafe fn set_offsets(
-    cm: *mut AV1_COMMON,
+unsafe fn obmc_pred_cb(
     xd: *mut MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    mi_row: i32,
-    mi_col: i32,
-    bw: i32,
-    bh: i32,
-    x_mis: i32,
-    y_mis: i32,
+    (r, c, sz, np, left): (i32, i32, u8, i32, bool),
+    nb: *mut MB_MODE_INFO,
+    fc: *mut ::core::ffi::c_void,
 ) {
-    let num_planes = av1_num_planes(cm);
-    let mi_params = &raw const (*cm).mi_params;
-    let tile = &raw const (*xd).tile;
-    set_mi_offsets(mi_params, xd, mi_row, mi_col);
-    (**(*xd).mi).bsize = bsize;
-    c_assert!(
-        x_mis != 0 && y_mis != 0,
-        c"x_mis && y_mis",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        351,
-        c"set_offsets"
-    );
-    let mi0 = *(*xd).mi;
-    for x in 1..x_mis {
-        *(*xd).mi.offset(x as isize) = mi0;
-    }
-    let mi_stride = (*mi_params).mi_stride;
-    for y in 1..y_mis {
-        ::core::ptr::copy_nonoverlapping(
-            (*xd).mi,
-            (*xd).mi.offset((y * mi_stride) as isize),
-            x_mis as usize,
-        );
-    }
-    set_plane_n4(xd, bw, bh, num_planes);
-    set_entropy_context(xd, mi_row, mi_col, num_planes);
-    set_mi_row_col(
-        xd,
-        tile,
-        mi_row,
-        bh,
-        mi_col,
-        bw,
-        (*mi_params).mi_rows,
-        (*mi_params).mi_cols,
-    );
-    av1_setup_dst_planes(
-        (*xd).plane.as_mut_ptr(),
-        bsize,
-        &raw mut (*(*cm).cur_frame).buf,
-        mi_row,
-        mi_col,
-        0,
-        num_planes,
-    );
-}
-
-// SAFETY: caller guarantees `pbi`, `dcb`, and `r` are valid for this tile worker.
-#[inline]
-unsafe fn decode_mbmi_block(
-    pbi: *mut AV1Decoder,
-    dcb: *mut DecoderCodingBlock,
-    mi_row: i32,
-    mi_col: i32,
-    r: *mut aom_reader,
-    partition: PARTITION_TYPE,
-    bsize: BLOCK_SIZE,
-) {
-    let cm = &raw mut (*pbi).common;
-    let seq_params = (*cm).seq_params;
-    let bw = mi_size_wide[bsize as usize] as i32;
-    let bh = mi_size_high[bsize as usize] as i32;
-    let x_mis = bw.min((*cm).mi_params.mi_cols - mi_col);
-    let y_mis = bh.min((*cm).mi_params.mi_rows - mi_row);
-    let xd = &raw mut (*dcb).xd;
-    set_offsets(cm, xd, bsize, mi_row, mi_col, bw, bh, x_mis, y_mis);
-    (**(*xd).mi).partition = partition;
-    av1_read_mode_info(pbi, dcb, r, x_mis, y_mis);
-    if bsize as i32 >= BLOCK_8X8 as i32
-        && ((*seq_params).subsampling_x != 0 || (*seq_params).subsampling_y != 0)
-    {
-        let uv_subsize = av1_ss_size_lookup[bsize as usize][(*seq_params).subsampling_x as usize]
-            [(*seq_params).subsampling_y as usize];
-        if uv_subsize as i32 == BLOCK_INVALID as i32 {
-            aom_internal_error(
-                (*xd).error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Invalid block size.\0"
-                    .as_ptr()
-                    .cast::<::core::ffi::c_char>(),
-            );
-        }
-    }
-}
-
-// SAFETY: caller guarantees `src8` and `dst8` are `CONVERT_TO_BYTEPTR`-encoded
-// pointers to readable reference rows (size `h x w` at `src_stride`) and
-// writable output buffer (size `b_h x b_w` at `dst_stride`).
-#[inline]
-unsafe fn highbd_build_mc_border(
-    src8: *const u8,
-    src_stride: i32,
-    dst8: *mut u8,
-    dst_stride: i32,
-    x: i32,
-    mut y: i32,
-    b_w: i32,
-    mut b_h: i32,
-    w: i32,
-    h: i32,
-) {
-    let src = ((src8 as usize) << 1) as *const u16;
-    let mut dst = ((dst8 as usize) << 1) as *mut u16;
-    let mut ref_row = src
-        .offset(-(x as isize))
-        .offset(-((y * src_stride) as isize));
-    if y >= h {
-        ref_row = ref_row.offset(((h - 1) * src_stride) as isize);
-    } else if y > 0 {
-        ref_row = ref_row.offset((y * src_stride) as isize);
-    }
-    let (left, copy, right) = core::mc_border_row_spans(x, b_w, w);
-    while b_h != 0 {
-        if left != 0 {
-            aom_memset16(dst.cast::<::core::ffi::c_void>(), *ref_row as i32, left);
-        }
-        if copy != 0 {
-            ::core::ptr::copy_nonoverlapping(
-                ref_row.offset(x as isize).add(left),
-                dst.add(left),
-                copy,
-            );
-        }
-        if right != 0 {
-            aom_memset16(
-                dst.add(left + copy).cast::<::core::ffi::c_void>(),
-                *ref_row.offset((w - 1) as isize) as i32,
-                right,
-            );
-        }
-        dst = dst.offset(dst_stride as isize);
-        y += 1;
-        if y > 0 && y < h {
-            ref_row = ref_row.offset(src_stride as isize);
-        }
-        b_h -= 1;
-    }
-}
-
-// SAFETY: caller guarantees `src` points to readable reference rows (size `h x w`
-// at `src_stride` relative to origin `src - x - y * src_stride`) and `dst` points
-// to writable storage of size `b_h x b_w` at `dst_stride`.
-#[inline]
-unsafe fn build_mc_border(
-    src: *const u8,
-    src_stride: i32,
-    mut dst: *mut u8,
-    dst_stride: i32,
-    x: i32,
-    mut y: i32,
-    b_w: i32,
-    mut b_h: i32,
-    w: i32,
-    h: i32,
-) {
-    let mut ref_row = src
-        .offset(-(x as isize))
-        .offset(-((y * src_stride) as isize));
-    if y >= h {
-        ref_row = ref_row.offset(((h - 1) * src_stride) as isize);
-    } else if y > 0 {
-        ref_row = ref_row.offset((y * src_stride) as isize);
-    }
-    let (left, copy, right) = core::mc_border_row_spans(x, b_w, w);
-    while b_h != 0 {
-        if left != 0 {
-            ::core::ptr::write_bytes(dst, *ref_row, left);
-        }
-        if copy != 0 {
-            ::core::ptr::copy_nonoverlapping(
-                ref_row.offset(x as isize).add(left),
-                dst.add(left),
-                copy,
-            );
-        }
-        if right != 0 {
-            ::core::ptr::write_bytes(
-                dst.add(left + copy),
-                *ref_row.offset((w - 1) as isize),
-                right,
-            );
-        }
-        dst = dst.offset(dst_stride as isize);
-        y += 1;
-        if y > 0 && y < h {
-            ref_row = ref_row.offset(src_stride as isize);
-        }
-        b_h -= 1;
-    }
-}
-
-// SAFETY: caller guarantees `src_mv`, `inter_pred_params`, `xd`, and `mc_buf`
-// are valid initialized pointers for this worker's inter prediction.
-#[inline]
-unsafe fn dec_calc_subpel_params_and_extend(
-    src_mv: *const MV,
-    inter_pred_params: *mut InterPredParams,
-    xd: *mut MACROBLOCKD,
-    mi_x: i32,
-    mi_y: i32,
-    ref_0: i32,
-    mc_buf: *mut *mut u8,
-    pre: &mut *mut u8,
-    subpel_params: *mut SubpelParams,
-    src_stride: &mut i32,
-) {
-    let sf = (*inter_pred_params).scale_factors;
-    let pre_buf = &raw mut (*inter_pred_params).ref_frame_buf;
-    let bw = (*inter_pred_params).block_width;
-    let bh = (*inter_pred_params).block_height;
-    let is_scaled = av1_is_scaled(sf) != 0;
-    let mut block = PadBlock {
-        x0: 0,
-        x1: 0,
-        y0: 0,
-        y1: 0,
-    };
-    let mut scaled_mv = mv32 { row: 0, col: 0 };
-    let subpel_x_mv;
-    let subpel_y_mv;
-
-    if is_scaled {
-        let ssx = (*inter_pred_params).subsampling_x;
-        let ssy = (*inter_pred_params).subsampling_y;
-        let orig_pos_y =
-            ((*inter_pred_params).pix_row << SUBPEL_BITS) + (*src_mv).row as i32 * (1 << (1 - ssy));
-        let orig_pos_x =
-            ((*inter_pred_params).pix_col << SUBPEL_BITS) + (*src_mv).col as i32 * (1 << (1 - ssx));
-        let top = -(((AOM_BORDER_IN_PIXELS >> ssy) - AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS);
-        let left = -(((AOM_BORDER_IN_PIXELS >> ssx) - AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS);
-        let bottom = ((*pre_buf).height + AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS;
-        let right = ((*pre_buf).width + AOM_INTERP_EXTEND) << SCALE_SUBPEL_BITS;
-        let pos_y = clamp(av1_scaled_y(orig_pos_y, sf) + SCALE_EXTRA_OFF, top, bottom);
-        let pos_x = clamp(av1_scaled_x(orig_pos_x, sf) + SCALE_EXTRA_OFF, left, right);
-        (*subpel_params).subpel_x = pos_x & SCALE_SUBPEL_MASK;
-        (*subpel_params).subpel_y = pos_y & SCALE_SUBPEL_MASK;
-        (*subpel_params).xs = (*sf).x_step_q4;
-        (*subpel_params).ys = (*sf).y_step_q4;
-        block.x0 = pos_x >> SCALE_SUBPEL_BITS;
-        block.y0 = pos_y >> SCALE_SUBPEL_BITS;
-        block.x1 = ((pos_x + (bw - 1) * (*subpel_params).xs) >> SCALE_SUBPEL_BITS) + 1;
-        block.y1 = ((pos_y + (bh - 1) * (*subpel_params).ys) >> SCALE_SUBPEL_BITS) + 1;
-        let temp_mv = clamp_mv_to_umv_border_sb(xd, src_mv, bw, bh, ssx, ssy);
-        scaled_mv = av1_scale_mv(&raw const temp_mv, mi_x, mi_y, sf);
-        scaled_mv.row += SCALE_EXTRA_OFF;
-        scaled_mv.col += SCALE_EXTRA_OFF;
-        subpel_x_mv = scaled_mv.col & SCALE_SUBPEL_MASK;
-        subpel_y_mv = scaled_mv.row & SCALE_SUBPEL_MASK;
+    let (cx, mut m) = (fc.cast::<build_prediction_ctxt>(), *nb);
+    if left {
+        av1_setup_build_prediction_by_left_pred(xd, r, sz, &raw mut m, cx, np);
     } else {
-        let mv_q4 = clamp_mv_to_umv_border_sb(
-            xd,
-            src_mv,
-            bw,
-            bh,
-            (*inter_pred_params).subsampling_x,
-            (*inter_pred_params).subsampling_y,
-        );
-        (*subpel_params).xs = SCALE_SUBPEL_SHIFTS;
-        (*subpel_params).ys = SCALE_SUBPEL_SHIFTS;
-        (*subpel_params).subpel_x = (mv_q4.col as i32 & SUBPEL_MASK) << SCALE_EXTRA_BITS;
-        (*subpel_params).subpel_y = (mv_q4.row as i32 & SUBPEL_MASK) << SCALE_EXTRA_BITS;
-        let pos_x = ((*inter_pred_params).pix_col << SUBPEL_BITS) + mv_q4.col as i32;
-        let pos_y = ((*inter_pred_params).pix_row << SUBPEL_BITS) + mv_q4.row as i32;
-        block.x0 = pos_x >> SUBPEL_BITS;
-        block.y0 = pos_y >> SUBPEL_BITS;
-        block.x1 = block.x0 + bw;
-        block.y1 = block.y0 + bh;
-        scaled_mv.row = mv_q4.row as i32;
-        scaled_mv.col = mv_q4.col as i32;
-        subpel_x_mv = scaled_mv.col & SUBPEL_MASK;
-        subpel_y_mv = scaled_mv.row & SUBPEL_MASK;
+        av1_setup_build_prediction_by_above_pred(xd, c, sz, &raw mut m, cx, np);
     }
-
-    *pre = (*pre_buf)
-        .buf0
-        .offset((block.y0 * (*pre_buf).stride + block.x0) as isize);
-    *src_stride = (*pre_buf).stride;
-
-    let (need_extend, x_pad, y_pad) = core::update_extend_mc_border_params(
-        is_scaled,
-        (*sf).x_step_q4,
-        (*sf).y_step_q4,
-        (*pre_buf).width,
-        (*pre_buf).height,
-        scaled_mv,
-        &mut block,
-        subpel_x_mv,
-        subpel_y_mv,
-        (*inter_pred_params).mode as u32 == WARP_PRED as u32,
-        (*inter_pred_params).is_intrabc != 0,
-    );
-    if need_extend {
-        let buf_ptr = (*pre_buf)
-            .buf0
-            .offset((block.y0 * (*pre_buf).stride + block.x0) as isize);
-        let b_w = block.x1 - block.x0;
-        let b_h = block.y1 - block.y0;
-        let dst_mc = *mc_buf.offset(ref_0 as isize);
-        if (*inter_pred_params).use_hbd_buf != 0 {
-            highbd_build_mc_border(
-                buf_ptr,
-                (*pre_buf).stride,
-                dst_mc,
-                b_w,
-                block.x0,
-                block.y0,
-                b_w,
-                b_h,
-                (*pre_buf).width,
-                (*pre_buf).height,
-            );
-        } else {
-            build_mc_border(
-                buf_ptr,
-                (*pre_buf).stride,
-                dst_mc,
-                b_w,
-                block.x0,
-                block.y0,
-                b_w,
-                b_h,
-                (*pre_buf).width,
-                (*pre_buf).height,
-            );
-        }
-        *src_stride = b_w;
-        *pre = dst_mc.offset(
-            (y_pad * (AOM_INTERP_EXTEND - 1) * b_w + x_pad * (AOM_INTERP_EXTEND - 1)) as isize,
-        );
-    }
+    let mut env = env::PredEnv::new((*cx).cm, (*cx).dcb.cast());
+    core::obmc_pred_planes_core(&mut env, &m, np, sz, r, c, left);
 }
 
-// SAFETY: caller guarantees `dst`, `src_mv`, `inter_pred_params`, `xd`, and `mc_buf`
-// are valid for the inter-prediction block.
-#[inline]
-unsafe fn build_one_inter_predictor(
-    dst: *mut u8,
-    dst_stride: i32,
-    src_mv: *const MV,
-    inter_pred_params: *mut InterPredParams,
-    xd: *mut MACROBLOCKD,
-    mi_x: i32,
-    mi_y: i32,
-    ref_0: i32,
-    mc_buf: *mut *mut u8,
-) {
-    let mut subpel_params = SubpelParams {
-        xs: 0,
-        ys: 0,
-        subpel_x: 0,
-        subpel_y: 0,
-        pos_x: 0,
-        pos_y: 0,
-    };
-    let mut src = ::core::ptr::null_mut();
-    let mut src_stride = 0;
-    dec_calc_subpel_params_and_extend(
-        src_mv,
-        inter_pred_params,
-        xd,
-        mi_x,
-        mi_y,
-        ref_0,
-        mc_buf,
-        &mut src,
-        &raw mut subpel_params,
-        &mut src_stride,
-    );
-    if (*inter_pred_params).comp_mode as u32 == UNIFORM_SINGLE as u32
-        || (*inter_pred_params).comp_mode as u32 == UNIFORM_COMP as u32
-    {
-        av1_make_inter_predictor(
-            src,
-            src_stride,
-            dst,
-            dst_stride,
-            inter_pred_params,
-            &raw mut subpel_params,
-        );
-    } else {
-        av1_make_masked_inter_predictor(
-            src,
-            src_stride,
-            dst,
-            dst_stride,
-            inter_pred_params,
-            &raw mut subpel_params,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, `mi`, and `mc_buf` are valid for this
-// sub-8x8 chroma block and its neighbor MI entries are initialized.
-#[inline]
-unsafe fn build_inter_predictors_sub8x8(
-    cm: *const AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    plane: i32,
-    mi: *const MB_MODE_INFO,
-    mi_x: i32,
-    mi_y: i32,
-    mc_buf: *mut *mut u8,
-) {
-    let bsize = (*mi).bsize;
-    let pd = &raw mut (*xd).plane[plane as usize];
-    let ss_x = (*pd).subsampling_x;
-    let ss_y = (*pd).subsampling_y;
-    let b4_w = block_size_wide[bsize as usize] as i32 >> ss_x;
-    let b4_h = block_size_high[bsize as usize] as i32 >> ss_y;
-    let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
-    let b8_w = block_size_wide[plane_bsize as usize] as i32;
-    let b8_h = block_size_high[plane_bsize as usize] as i32;
-    let is_compound = has_second_ref(mi);
-    c_assert!(
-        is_compound == 0,
-        c"!is_compound",
-        c"upstream/aom/av1/common/reconinter_template.inc",
-        108,
-        c"build_inter_predictors_sub8x8"
-    );
-    c_assert!(
-        is_intrabc_block(mi) == 0,
-        c"!is_intrabc_block(mi)",
-        c"upstream/aom/av1/common/reconinter_template.inc",
-        109,
-        c"build_inter_predictors_sub8x8"
-    );
-    let row_start = if block_size_high[bsize as usize] == 4 && ss_y != 0 {
-        -1
-    } else {
-        0
-    };
-    let col_start = if block_size_wide[bsize as usize] == 4 && ss_x != 0 {
-        -1
-    } else {
-        0
-    };
-    let pre_x = (mi_x + MI_SIZE * col_start) >> ss_x;
-    let pre_y = (mi_y + MI_SIZE * row_start) >> ss_y;
-    let mut row = row_start;
-    let mut y = 0;
-    while y < b8_h {
-        let mut col = col_start;
-        let mut x = 0;
-        while x < b8_w {
-            let this_mbmi = *(*xd).mi.offset((row * (*xd).mi_stride + col) as isize);
-            let dst = (*pd).dst.buf.offset(((*pd).dst.stride * y + x) as isize);
-            let ref_buf = get_ref_frame_buf(cm, (*this_mbmi).ref_frame[0]);
-            let sf = get_ref_scale_factors_const(cm, (*this_mbmi).ref_frame[0]);
-            let pre_buf = buf_2d {
-                buf: ::core::ptr::null_mut(),
-                buf0: if plane == 1 {
-                    (*ref_buf).buf.c2rust_unnamed_4.c2rust_unnamed.u_buffer
-                } else {
-                    (*ref_buf).buf.c2rust_unnamed_4.c2rust_unnamed.v_buffer
-                },
-                width: (*ref_buf).buf.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
-                height: (*ref_buf)
-                    .buf
-                    .c2rust_unnamed_2
-                    .c2rust_unnamed
-                    .uv_crop_height,
-                stride: (*ref_buf).buf.c2rust_unnamed_3.c2rust_unnamed.uv_stride,
-            };
-            let mv = (*this_mbmi).mv[0].as_mv;
-            let mut inter_pred_params: InterPredParams = ::core::mem::zeroed();
-            av1_init_inter_params(
-                &raw mut inter_pred_params,
-                b4_w,
-                b4_h,
-                pre_y + y,
-                pre_x + x,
-                ss_x,
-                ss_y,
-                (*xd).bd,
-                is_cur_buf_hbd(xd),
-                (*mi).use_intrabc() as i32,
-                sf,
-                &pre_buf,
-                (*this_mbmi).interp_filters,
-            );
-            inter_pred_params.conv_params = get_conv_params_no_round(
-                0,
-                plane,
-                ::core::ptr::null_mut(),
-                0,
-                is_compound,
-                (*xd).bd,
-            );
-            build_one_inter_predictor(
-                dst,
-                (*pd).dst.stride,
-                &mv,
-                &raw mut inter_pred_params,
-                xd,
-                mi_x + x,
-                mi_y + y,
-                0,
-                mc_buf,
-            );
-            col += 1;
-            x += b4_w;
-        }
-        row += 1;
-        y += b4_h;
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `xd`, `mi`, and `mc_buf` are valid for the
-// inter prediction block of size `bw x bh`.
-#[inline]
-unsafe fn build_inter_predictors_8x8_and_bigger(
-    cm: *const AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    plane: i32,
-    mi: *const MB_MODE_INFO,
-    build_for_obmc: i32,
-    bw: i32,
-    bh: i32,
-    mi_x: i32,
-    mi_y: i32,
-    mc_buf: *mut *mut u8,
-) {
-    let is_compound = has_second_ref(mi);
-    let is_intrabc = is_intrabc_block(mi);
-    c_assert!(
-        is_intrabc == 0 || is_compound == 0,
-        c"IMPLIES(is_intrabc, !is_compound)",
-        c"upstream/aom/av1/common/reconinter_template.inc",
-        175,
-        c"build_inter_predictors_8x8_and_bigger"
-    );
-    let pd = &raw mut (*xd).plane[plane as usize];
-    let dst_buf = &raw mut (*pd).dst;
-    let dst = (*dst_buf).buf;
-    let mut is_global = [0i32; 2];
-    for r in 0..(1 + is_compound as usize) {
-        let wm = (*xd).global_motion.offset((*mi).ref_frame[r] as isize);
-        is_global[r] = is_global_mv_block(mi, (*wm).wmtype);
-    }
-    let bsize = (*mi).bsize;
-    let ss_x = (*pd).subsampling_x;
-    let ss_y = (*pd).subsampling_y;
-    let row_start = if block_size_high[bsize as usize] == 4 && ss_y != 0 && build_for_obmc == 0 {
-        -1
-    } else {
-        0
-    };
-    let col_start = if block_size_wide[bsize as usize] == 4 && ss_x != 0 && build_for_obmc == 0 {
-        -1
-    } else {
-        0
-    };
-    let pre_x = (mi_x + MI_SIZE * col_start) >> ss_x;
-    let pre_y = (mi_y + MI_SIZE * row_start) >> ss_y;
-    for ref_1 in 0..(1 + is_compound) {
-        let sf = if is_intrabc != 0 {
-            &(*cm).sf_identity
-        } else {
-            (*xd).block_ref_scale_factors[ref_1 as usize]
-        };
-        let pre_buf = if is_intrabc != 0 {
-            dst_buf
-        } else {
-            &raw mut (*pd).pre[ref_1 as usize]
-        };
-        let mv = (*mi).mv[ref_1 as usize].as_mv;
-        let warp_types = WarpTypesAllowed {
-            global_warp_allowed: is_global[ref_1 as usize],
-            local_warp_allowed: i32::from((*mi).motion_mode as i32 == WARPED_CAUSAL as i32),
-        };
-        let mut inter_pred_params: InterPredParams = ::core::mem::zeroed();
-        av1_init_inter_params(
-            &raw mut inter_pred_params,
-            bw,
-            bh,
-            pre_y,
-            pre_x,
-            ss_x,
-            ss_y,
-            (*xd).bd,
-            is_cur_buf_hbd(xd),
-            (*mi).use_intrabc() as i32,
-            sf,
-            pre_buf,
-            (*mi).interp_filters,
-        );
-        if is_compound != 0 {
-            av1_init_comp_mode(&raw mut inter_pred_params);
-        }
-        inter_pred_params.conv_params = get_conv_params_no_round(
-            ref_1,
-            plane,
-            (*xd).tmp_conv_dst,
-            MAX_SB_SIZE,
-            is_compound,
-            (*xd).bd,
-        );
-        av1_dist_wtd_comp_weight_assign(
-            cm,
-            mi,
-            &raw mut inter_pred_params.conv_params.fwd_offset,
-            &raw mut inter_pred_params.conv_params.bck_offset,
-            &raw mut inter_pred_params.conv_params.use_dist_wtd_comp_avg,
-            is_compound,
-        );
-        if build_for_obmc == 0 {
-            av1_init_warp_params(&raw mut inter_pred_params, &warp_types, ref_1, xd, mi);
-        }
-        if is_masked_compound_type((*mi).interinter_comp.type_0) != 0 {
-            inter_pred_params.sb_type = (*mi).bsize;
-            inter_pred_params.mask_comp = (*mi).interinter_comp;
-            if ref_1 == 1 {
-                inter_pred_params.conv_params.do_average = 0;
-                inter_pred_params.comp_mode = MASK_COMP;
-            }
-            inter_pred_params.mask_comp.seg_mask = (*xd).seg_mask;
-        }
-        build_one_inter_predictor(
-            dst,
-            (*dst_buf).stride,
-            &mv,
-            &raw mut inter_pred_params,
-            xd,
-            mi_x,
-            mi_y,
-            ref_1,
-            mc_buf,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `cm`, `dcb`, and `mi` are valid for inter prediction.
-unsafe fn dec_build_inter_predictors(
-    cm: *const AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    plane: i32,
-    mi: *const MB_MODE_INFO,
-    build_for_obmc: i32,
-    bw: i32,
-    bh: i32,
-    mi_x: i32,
-    mi_y: i32,
-) {
-    let xd = &raw mut (*dcb).xd;
-    let mc_buf = (*dcb).mc_buf.as_mut_ptr();
-    if is_sub8x8_inter(xd, plane, (*mi).bsize, is_intrabc_block(mi), build_for_obmc) {
-        c_assert!(
-            bw < 8 || bh < 8,
-            c"bw < 8 || bh < 8",
-            c"upstream/aom/av1/common/reconinter_template.inc",
-            249,
-            c"build_inter_predictors"
-        );
-        build_inter_predictors_sub8x8(cm, xd, plane, mi, mi_x, mi_y, mc_buf);
-    } else {
-        build_inter_predictors_8x8_and_bigger(
-            cm,
-            xd,
-            plane,
-            mi,
-            build_for_obmc,
-            bw,
-            bh,
-            mi_x,
-            mi_y,
-            mc_buf,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `dcb` are valid for inter prediction of `bsize`.
-#[inline]
-unsafe fn dec_build_inter_predictor(
-    cm: *const AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
-) {
-    let xd = &raw mut (*dcb).xd;
-    let num_planes = av1_num_planes(cm);
-    for plane in 0..num_planes {
-        if plane != 0 && !(*xd).is_chroma_ref {
-            break;
-        }
-        dec_build_inter_predictors(
-            cm,
-            dcb,
-            plane,
-            *(*xd).mi,
-            0,
-            (*xd).plane[plane as usize].width as i32,
-            (*xd).plane[plane as usize].height as i32,
-            mi_col * MI_SIZE,
-            mi_row * MI_SIZE,
-        );
-        if is_interintra_pred(*(*xd).mi) != 0 {
-            let mut ctx = BUFFER_SET {
-                plane: [
-                    (*xd).plane[0].dst.buf,
-                    (*xd).plane[1].dst.buf,
-                    (*xd).plane[2].dst.buf,
-                ],
-                stride: [
-                    (*xd).plane[0].dst.stride,
-                    (*xd).plane[1].dst.stride,
-                    (*xd).plane[2].dst.stride,
-                ],
-            };
-            av1_build_interintra_predictor(
-                cm,
-                xd,
-                (*xd).plane[plane as usize].dst.buf,
-                (*xd).plane[plane as usize].dst.stride,
-                &raw mut ctx,
-                plane,
-                bsize,
-            );
-        }
-    }
-}
-
-// SAFETY: OBMC callback invoked by `foreach_overlappable_nb_above` with valid
-// `xd`, `above_mbmi`, and `fun_ctxt` pointing to `build_prediction_ctxt`.
+// SAFETY: OBMC callback invoked by `foreach_overlappable_nb_above` with valid `xd`, `nb`, and `fc`.
 #[inline]
 unsafe extern "C-unwind" fn dec_build_prediction_by_above_pred(
     xd: *mut MACROBLOCKD,
-    _rel_mi_row: i32,
-    rel_mi_col: i32,
-    op_mi_size: u8,
-    _dir: i32,
-    above_mbmi: *mut MB_MODE_INFO,
-    fun_ctxt: *mut ::core::ffi::c_void,
-    num_planes: i32,
+    _r: i32,
+    c: i32,
+    sz: u8,
+    _d: i32,
+    nb: *mut MB_MODE_INFO,
+    fc: *mut ::core::ffi::c_void,
+    np: i32,
 ) {
-    let ctxt = fun_ctxt.cast::<build_prediction_ctxt>();
-    let mut backup_mbmi = *above_mbmi;
-    av1_setup_build_prediction_by_above_pred(
-        xd,
-        rel_mi_col,
-        op_mi_size,
-        &raw mut backup_mbmi,
-        ctxt,
-        num_planes,
-    );
-    let mi_x = ((*xd).mi_col + rel_mi_col) << MI_SIZE_LOG2;
-    let mi_y = (*xd).mi_row << MI_SIZE_LOG2;
-    let bsize = (**(*xd).mi).bsize;
-    for j in 0..num_planes {
-        let pd = &raw const (*xd).plane[j as usize];
-        let bw = (op_mi_size as i32 * MI_SIZE) >> (*pd).subsampling_x;
-        let bh = clamp(
-            block_size_high[bsize as usize] as i32 >> ((*pd).subsampling_y + 1),
-            4,
-            block_size_high[BLOCK_64X64 as usize] as i32 >> ((*pd).subsampling_y + 1),
-        );
-        if av1_skip_u4x4_pred_in_obmc(bsize, pd, 0) == 0 {
-            dec_build_inter_predictors(
-                (*ctxt).cm,
-                (*ctxt).dcb.cast::<DecoderCodingBlock>(),
-                j,
-                &raw mut backup_mbmi,
-                1,
-                bw,
-                bh,
-                mi_x,
-                mi_y,
-            );
-        }
-    }
+    obmc_pred_cb(xd, (0, c, sz, np, false), nb, fc);
 }
 
-// SAFETY: OBMC callback invoked by `foreach_overlappable_nb_left` with valid
-// `xd`, `left_mbmi`, and `fun_ctxt` pointing to `build_prediction_ctxt`.
+// SAFETY: OBMC callback invoked by `foreach_overlappable_nb_left` with valid `xd`, `nb`, and `fc`.
 #[inline]
 unsafe extern "C-unwind" fn dec_build_prediction_by_left_pred(
     xd: *mut MACROBLOCKD,
-    rel_mi_row: i32,
-    _rel_mi_col: i32,
-    op_mi_size: u8,
-    _dir: i32,
-    left_mbmi: *mut MB_MODE_INFO,
-    fun_ctxt: *mut ::core::ffi::c_void,
-    num_planes: i32,
+    r: i32,
+    _c: i32,
+    sz: u8,
+    _d: i32,
+    nb: *mut MB_MODE_INFO,
+    fc: *mut ::core::ffi::c_void,
+    np: i32,
 ) {
-    let ctxt = fun_ctxt.cast::<build_prediction_ctxt>();
-    let mut backup_mbmi = *left_mbmi;
-    av1_setup_build_prediction_by_left_pred(
-        xd,
-        rel_mi_row,
-        op_mi_size,
-        &raw mut backup_mbmi,
-        ctxt,
-        num_planes,
-    );
-    let mi_x = (*xd).mi_col << MI_SIZE_LOG2;
-    let mi_y = ((*xd).mi_row + rel_mi_row) << MI_SIZE_LOG2;
-    let bsize = (**(*xd).mi).bsize;
-    for j in 0..num_planes {
-        let pd = &raw const (*xd).plane[j as usize];
-        let bw = clamp(
-            block_size_wide[bsize as usize] as i32 >> ((*pd).subsampling_x + 1),
-            4,
-            block_size_wide[BLOCK_64X64 as usize] as i32 >> ((*pd).subsampling_x + 1),
-        );
-        let bh = ((op_mi_size as i32) << MI_SIZE_LOG2) >> (*pd).subsampling_y;
-        if av1_skip_u4x4_pred_in_obmc(bsize, pd, 1) == 0 {
-            dec_build_inter_predictors(
-                (*ctxt).cm,
-                (*ctxt).dcb.cast::<DecoderCodingBlock>(),
-                j,
-                &raw mut backup_mbmi,
-                1,
-                bw,
-                bh,
-                mi_x,
-                mi_y,
-            );
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `dcb` are valid and `(*dcb).xd.tmp_obmc_bufs`
-// are allocated for OBMC blending.
-#[inline]
-unsafe fn dec_build_obmc_inter_predictors_sb(cm: *const AV1_COMMON, dcb: *mut DecoderCodingBlock) {
-    let num_planes = av1_num_planes(cm);
-    let mut dst_buf1 = [::core::ptr::null_mut::<u8>(); 3];
-    let mut dst_buf2 = [::core::ptr::null_mut::<u8>(); 3];
-    let mut dst_stride1 = [MAX_SB_SIZE; 3];
-    let mut dst_stride2 = [MAX_SB_SIZE; 3];
-    let mut dst_width1 = [MAX_SB_SIZE; 3];
-    let mut dst_width2 = [MAX_SB_SIZE; 3];
-    let mut dst_height1 = [MAX_SB_SIZE; 3];
-    let mut dst_height2 = [MAX_SB_SIZE; 3];
-    let xd = &raw mut (*dcb).xd;
-    av1_setup_obmc_dst_bufs(xd, dst_buf1.as_mut_ptr(), dst_buf2.as_mut_ptr());
-
-    let bsize = (**(*xd).mi).bsize;
-    if (*xd).up_available {
-        let this_height = (*xd).height as i32 * MI_SIZE;
-        let pred_height = (this_height / 2).min(32);
-        (*xd).mb_to_bottom_edge += (this_height - pred_height) * 8;
-        let mut ctxt = build_prediction_ctxt {
-            cm,
-            tmp_buf: dst_buf1.as_mut_ptr(),
-            tmp_width: dst_width1.as_mut_ptr(),
-            tmp_height: dst_height1.as_mut_ptr(),
-            tmp_stride: dst_stride1.as_mut_ptr(),
-            mb_to_far_edge: (*xd).mb_to_right_edge,
-            dcb: dcb.cast::<::core::ffi::c_void>(),
-        };
-        foreach_overlappable_nb_above(
-            cm,
-            xd,
-            max_neighbor_obmc[mi_size_wide_log2[bsize as usize] as usize],
-            Some(dec_build_prediction_by_above_pred),
-            (&raw mut ctxt).cast::<::core::ffi::c_void>(),
-        );
-        (*xd).mb_to_left_edge = -((*xd).mi_col * (1 << 2) * 8);
-        (*xd).mb_to_right_edge = ctxt.mb_to_far_edge;
-        (*xd).mb_to_bottom_edge -= (this_height - pred_height) * 8;
-    }
-
-    if (*xd).left_available {
-        let this_width = (*xd).width as i32 * MI_SIZE;
-        let pred_width = (this_width / 2).min(32);
-        (*xd).mb_to_right_edge += (this_width - pred_width) * 8;
-        let mut ctxt = build_prediction_ctxt {
-            cm,
-            tmp_buf: dst_buf2.as_mut_ptr(),
-            tmp_width: dst_width2.as_mut_ptr(),
-            tmp_height: dst_height2.as_mut_ptr(),
-            tmp_stride: dst_stride2.as_mut_ptr(),
-            mb_to_far_edge: (*xd).mb_to_bottom_edge,
-            dcb: dcb.cast::<::core::ffi::c_void>(),
-        };
-        foreach_overlappable_nb_left(
-            cm,
-            xd,
-            max_neighbor_obmc[mi_size_high_log2[bsize as usize] as usize],
-            Some(dec_build_prediction_by_left_pred),
-            (&raw mut ctxt).cast::<::core::ffi::c_void>(),
-        );
-        (*xd).mb_to_top_edge = -((*xd).mi_row * (1 << 2) * 8);
-        (*xd).mb_to_right_edge -= (this_width - pred_width) * 8;
-        (*xd).mb_to_bottom_edge = ctxt.mb_to_far_edge;
-    }
-
-    av1_setup_dst_planes(
-        (*xd).plane.as_mut_ptr(),
-        bsize,
-        &raw mut (*(*cm).cur_frame).buf,
-        (*xd).mi_row,
-        (*xd).mi_col,
-        0,
-        num_planes,
-    );
-    av1_build_obmc_inter_prediction(
-        cm,
-        xd,
-        dst_buf1.as_mut_ptr(),
-        dst_stride1.as_mut_ptr(),
-        dst_buf2.as_mut_ptr(),
-        dst_stride2.as_mut_ptr(),
-    );
-}
-
-// SAFETY: caller guarantees `cm` and `xd` are valid for the current inter block.
-#[inline]
-unsafe extern "C-unwind" fn cfl_store_inter_block(cm: *mut AV1_COMMON, xd: *mut MACROBLOCKD) {
-    let mbmi = *(*xd).mi;
-    if store_cfl_required(cm, xd) != 0 {
-        cfl_store_block(xd, (*mbmi).bsize, (*mbmi).tx_size);
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `dcb` are valid for the current inter block.
-#[inline]
-unsafe extern "C-unwind" fn predict_inter_block(
-    cm: *mut AV1_COMMON,
-    dcb: *mut DecoderCodingBlock,
-    bsize: BLOCK_SIZE,
-) {
-    let xd = &raw mut (*dcb).xd;
-    let mbmi = *(*xd).mi;
-    let num_planes = av1_num_planes(cm);
-    let mi_row = (*xd).mi_row;
-    let mi_col = (*xd).mi_col;
-    for ref_0 in 0..(1 + has_second_ref(mbmi)) {
-        let frame = (*mbmi).ref_frame[ref_0 as usize];
-        if (frame as i32) < LAST_FRAME as i32 {
-            c_assert!(
-                is_intrabc_block(mbmi) != 0,
-                c"is_intrabc_block(mbmi)",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                863,
-                c"predict_inter_block"
-            );
-            c_assert!(
-                frame as i32 == INTRA_FRAME as i32,
-                c"frame == INTRA_FRAME",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                864,
-                c"predict_inter_block"
-            );
-            c_assert!(
-                ref_0 == 0,
-                c"ref == 0",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                865,
-                c"predict_inter_block"
-            );
-        } else {
-            let ref_buf = get_ref_frame_buf(cm, frame);
-            let ref_sf = get_ref_scale_factors_const(cm, frame);
-            (*xd).block_ref_scale_factors[ref_0 as usize] = ref_sf;
-            av1_setup_pre_planes(
-                xd,
-                ref_0,
-                &(*ref_buf).buf,
-                mi_row,
-                mi_col,
-                ref_sf,
-                num_planes,
-            );
-        }
-    }
-    dec_build_inter_predictor(cm, dcb, mi_row, mi_col, bsize);
-    if (*mbmi).motion_mode as i32 == OBMC_CAUSAL as i32 {
-        dec_build_obmc_inter_predictors_sb(cm, dcb);
-    }
+    obmc_pred_cb(xd, (r, 0, sz, np, true), nb, fc);
 }
 
 // SAFETY: palette visitor callback invoked by `av1_visit_palette` with valid `xd`.
 #[inline]
 unsafe extern "C-unwind" fn set_color_index_map_offset(
     xd: *mut MACROBLOCKD,
-    plane: i32,
+    pl: i32,
     _r: *mut aom_reader,
 ) {
-    let mut plane_width = 0;
-    let mut plane_height = 0;
-    let mbmi = *(*xd).mi;
-    av1_get_block_dimensions(
-        (*mbmi).bsize,
-        plane,
-        xd,
-        &raw mut plane_width,
-        &raw mut plane_height,
-        ::core::ptr::null_mut(),
-        ::core::ptr::null_mut(),
-    );
-    (*xd).color_index_map_offset[plane as usize] =
-        ((*xd).color_index_map_offset[plane as usize] as i32 + plane_width * plane_height) as u16;
-}
-
-// SAFETY: caller guarantees `pbi`, `td`, and `r` are valid for this tile worker's block.
-#[inline]
-unsafe fn decode_token_recon_block(
-    pbi: *mut AV1Decoder,
-    td: *mut ThreadData,
-    r: *mut aom_reader,
-    bsize: BLOCK_SIZE,
-) {
-    let cm = &raw mut (*pbi).common;
-    let dcb = &raw mut (*td).dcb;
-    let xd = &raw mut (*dcb).xd;
-    let num_planes = av1_num_planes(cm);
-    let mbmi = *(*xd).mi;
-    if is_inter_block(mbmi) == 0 {
-        c_assert!(
-            bsize == get_plane_block_size(bsize, (*xd).plane[0].subsampling_x, (*xd).plane[0].subsampling_y),
-            c"bsize == get_plane_block_size(bsize, xd->plane[0].subsampling_x, xd->plane[0].subsampling_y)",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            926,
-            c"decode_token_recon_block"
-        );
-        let max_blocks_wide = max_block_wide(xd, bsize, 0);
-        let max_blocks_high = max_block_high(xd, bsize, 0);
-        let mu_blocks_wide = max_blocks_wide.min(mi_size_wide[BLOCK_64X64 as usize] as i32);
-        let mu_blocks_high = max_blocks_high.min(mi_size_high[BLOCK_64X64 as usize] as i32);
-        let mut row = 0;
-        while row < max_blocks_high {
-            let mut col = 0;
-            while col < max_blocks_wide {
-                for plane in 0..num_planes {
-                    if plane != 0 && !(*xd).is_chroma_ref {
-                        break;
-                    }
-                    let pd = &raw const (*xd).plane[plane as usize];
-                    let ss_x = (*pd).subsampling_x;
-                    let ss_y = (*pd).subsampling_y;
-                    let tx_size = av1_get_tx_size(plane, xd);
-                    let stepr = tx_size_high_unit[tx_size as usize];
-                    let stepc = tx_size_wide_unit[tx_size as usize];
-                    let unit_height =
-                        ((mu_blocks_high + row).min(max_blocks_high) + ((1 << ss_y) >> 1)) >> ss_y;
-                    let unit_width =
-                        ((mu_blocks_wide + col).min(max_blocks_wide) + ((1 << ss_x) >> 1)) >> ss_x;
-                    let mut blk_row = row >> ss_y;
-                    while blk_row < unit_height {
-                        let mut blk_col = col >> ss_x;
-                        while blk_col < unit_width {
-                            ((*td).read_coeffs_tx_intra_block_visit)
-                                .expect("non-null function pointer")(
-                                cm, dcb, r, plane, blk_row, blk_col, tx_size,
-                            );
-                            ((*td).predict_and_recon_intra_block_visit)
-                                .expect("non-null function pointer")(
-                                cm, dcb, r, plane, blk_row, blk_col, tx_size,
-                            );
-                            core::advance_cb_offsets(
-                                &mut (*dcb).cb_offset,
-                                &mut (*dcb).txb_offset,
-                                tx_size,
-                                plane as usize,
-                            );
-                            blk_col += stepc;
-                        }
-                        blk_row += stepr;
-                    }
-                }
-                col += mu_blocks_wide;
-            }
-            row += mu_blocks_high;
-        }
-    } else {
-        ((*td).predict_inter_block_visit).expect("non-null function pointer")(cm, dcb, bsize);
-        if (*mbmi).skip_txfm == 0 {
-            let mut eobtotal = 0;
-            let max_blocks_wide = max_block_wide(xd, bsize, 0);
-            let max_blocks_high = max_block_high(xd, bsize, 0);
-            c_assert!(
-                BLOCK_64X64 == get_plane_block_size(BLOCK_64X64, (*xd).plane[0].subsampling_x, (*xd).plane[0].subsampling_y),
-                c"max_unit_bsize == get_plane_block_size(BLOCK_64X64, xd->plane[0].subsampling_x, xd->plane[0].subsampling_y)",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                988,
-                c"decode_token_recon_block"
-            );
-            let mu_blocks_wide = max_blocks_wide.min(mi_size_wide[BLOCK_64X64 as usize] as i32);
-            let mu_blocks_high = max_blocks_high.min(mi_size_high[BLOCK_64X64 as usize] as i32);
-            let mut row = 0;
-            while row < max_blocks_high {
-                let mut col = 0;
-                while col < max_blocks_wide {
-                    for plane in 0..num_planes {
-                        if plane != 0 && !(*xd).is_chroma_ref {
-                            break;
-                        }
-                        let pd = &raw const (*xd).plane[plane as usize];
-                        let ss_x = (*pd).subsampling_x;
-                        let ss_y = (*pd).subsampling_y;
-                        let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
-                        let max_tx_size = get_vartx_max_txsize(xd, plane_bsize, plane);
-                        let bh_var_tx = tx_size_high_unit[max_tx_size as usize];
-                        let bw_var_tx = tx_size_wide_unit[max_tx_size as usize];
-                        let step = bw_var_tx * bh_var_tx;
-                        let mut block = 0;
-                        let unit_height = ((mu_blocks_high + row).min(max_blocks_high)
-                            + ((1 << ss_y) >> 1))
-                            >> ss_y;
-                        let unit_width = ((mu_blocks_wide + col).min(max_blocks_wide)
-                            + ((1 << ss_x) >> 1))
-                            >> ss_x;
-                        let mut blk_row = row >> ss_y;
-                        while blk_row < unit_height {
-                            let mut blk_col = col >> ss_x;
-                            while blk_col < unit_width {
-                                decode_reconstruct_tx(
-                                    cm,
-                                    td,
-                                    r,
-                                    mbmi,
-                                    plane,
-                                    plane_bsize,
-                                    blk_row,
-                                    blk_col,
-                                    block,
-                                    max_tx_size as TX_SIZE,
-                                    &mut eobtotal,
-                                );
-                                block += step;
-                                blk_col += bw_var_tx;
-                            }
-                            blk_row += bh_var_tx;
-                        }
-                    }
-                    col += mu_blocks_wide;
-                }
-                row += mu_blocks_high;
-            }
-        }
-        ((*td).cfl_store_inter_block_visit).expect("non-null function pointer")(cm, xd);
-    }
-    av1_visit_palette(pbi, xd, r, Some(set_color_index_map_offset));
-}
-
-// SAFETY: caller guarantees `xd`, `mbmi`, and `r` are valid for the current block.
-#[inline]
-unsafe fn read_tx_size_vartx(
-    xd: *mut MACROBLOCKD,
-    mbmi: *mut MB_MODE_INFO,
-    tx_size: TX_SIZE,
-    depth: i32,
-    blk_row: i32,
-    blk_col: i32,
-    r: *mut aom_reader,
-) {
-    let bsize = (*mbmi).bsize;
-    if blk_row >= max_block_high(xd, bsize, 0) || blk_col >= max_block_wide(xd, bsize, 0) {
-        return;
-    }
-    c_assert!(
-        tx_size as i32 > TX_4X4 as i32,
-        c"tx_size > TX_4X4",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        1073,
-        c"read_tx_size_vartx"
-    );
-    let mut txs = max_txsize_rect_lookup[bsize as usize];
-    for _ in 0..(MAX_VARTX_DEPTH - 1) {
-        txs = sub_tx_size_map[txs as usize];
-    }
-    let tx_w_log2 = tx_size_wide_log2[txs as usize] - MI_SIZE_LOG2;
-    let tx_h_log2 = tx_size_high_log2[txs as usize] - MI_SIZE_LOG2;
-    let stride_log2 = mi_size_wide_log2[bsize as usize] as i32 - tx_w_log2;
-
-    let commit_tx =
-        |xd: *mut MACROBLOCKD, mbmi: *mut MB_MODE_INFO, final_tx: TX_SIZE, split_tx: TX_SIZE| {
-            core::set_inter_tx_size(
-                &mut (*mbmi).inter_tx_size,
-                stride_log2,
-                tx_w_log2,
-                tx_h_log2,
-                txs,
-                split_tx,
-                final_tx,
-                blk_row,
-                blk_col,
-            );
-            (*mbmi).tx_size = final_tx;
-            txfm_partition_update(
-                (*xd).above_txfm_context.offset(blk_col as isize),
-                (*xd).left_txfm_context.offset(blk_row as isize),
-                final_tx,
-                split_tx,
-            );
-        };
-
-    if depth == MAX_VARTX_DEPTH {
-        commit_tx(xd, mbmi, tx_size, tx_size);
-        return;
-    }
-    let ctx = txfm_partition_context(
-        (*xd).above_txfm_context.offset(blk_col as isize),
-        (*xd).left_txfm_context.offset(blk_row as isize),
-        bsize,
-        tx_size,
-    ) as usize;
-    let is_split = {
-        let allow_update_cdf = (*r).allow_update_cdf != 0;
-        let (ec, buf) = reader_parts(r);
-        let mut reader = core::TileSymbolReader::new(ec, buf, allow_update_cdf);
-        let ec_ctx = &mut *(*xd).tile_ctx;
-        reader.read_symbol(&mut ec_ctx.txfm_partition_cdf[ctx], 2)
-    };
-    if is_split != 0 {
-        let sub_txs = sub_tx_size_map[tx_size as usize];
-        let bsw = tx_size_wide_unit[sub_txs as usize];
-        let bsh = tx_size_high_unit[sub_txs as usize];
-        if sub_txs as i32 == TX_4X4 as i32 {
-            commit_tx(xd, mbmi, sub_txs, tx_size);
-            return;
-        }
-        c_assert!(
-            bsw > 0 && bsh > 0,
-            c"bsw > 0 && bsh > 0",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            1110,
-            c"read_tx_size_vartx"
-        );
-        let mut row = 0;
-        while row < tx_size_high_unit[tx_size as usize] {
-            let mut col = 0;
-            while col < tx_size_wide_unit[tx_size as usize] {
-                read_tx_size_vartx(
-                    xd,
-                    mbmi,
-                    sub_txs,
-                    depth + 1,
-                    blk_row + row,
-                    blk_col + col,
-                    r,
-                );
-                col += bsw;
-            }
-            row += bsh;
-        }
-    } else {
-        commit_tx(xd, mbmi, tx_size, tx_size);
-    }
-}
-
-// SAFETY: block visitor callback invoked during partition decoding with valid
-// `pbi`, `td`, and `r`.
-#[inline]
-unsafe extern "C-unwind" fn parse_decode_block(
-    pbi: *mut AV1Decoder,
-    td: *mut ThreadData,
-    mi_row: i32,
-    mi_col: i32,
-    r: *mut aom_reader,
-    partition: PARTITION_TYPE,
-    bsize: BLOCK_SIZE,
-) {
-    let dcb = &raw mut (*td).dcb;
-    let xd = &raw mut (*dcb).xd;
-    decode_mbmi_block(pbi, dcb, mi_row, mi_col, r, partition, bsize);
-    av1_visit_palette(pbi, xd, r, Some(av1_decode_palette_tokens));
-    let cm = &raw mut (*pbi).common;
-    let num_planes = av1_num_planes(cm);
-    let mbmi = *(*xd).mi;
-    let inter_block_tx = is_inter_block(mbmi) != 0 || is_intrabc_block(mbmi) != 0;
-    if (*cm).features.tx_mode as i32 == TX_MODE_SELECT as i32
-        && block_signals_txsize(bsize) != 0
-        && (*mbmi).skip_txfm == 0
-        && inter_block_tx
-        && (*xd).lossless[(*mbmi).segment_id() as usize] == 0
-    {
-        let max_tx_size = max_txsize_rect_lookup[bsize as usize];
-        let bh = tx_size_high_unit[max_tx_size as usize];
-        let bw = tx_size_wide_unit[max_tx_size as usize];
-        let width = mi_size_wide[bsize as usize] as i32;
-        let height = mi_size_high[bsize as usize] as i32;
-        let mut idy = 0;
-        while idy < height {
-            let mut idx = 0;
-            while idx < width {
-                read_tx_size_vartx(xd, mbmi, max_tx_size, 0, idy, idx, r);
-                idx += bw;
-            }
-            idy += bh;
-        }
-    } else {
-        let lossless = (*xd).lossless[(*mbmi).segment_id() as usize] != 0;
-        let tx_mode = (*cm).features.tx_mode;
-        let allow_select_inter = (*mbmi).skip_txfm == 0;
-        let tx_size_ctx = if !lossless
-            && block_signals_txsize(bsize) != 0
-            && (!inter_block_tx || allow_select_inter)
-            && tx_mode as i32 == TX_MODE_SELECT as i32
-        {
-            get_tx_size_context(xd) as usize
-        } else {
-            0
-        };
-        let tx_size = {
-            let allow_update_cdf = (*r).allow_update_cdf != 0;
-            let (ec, buf) = reader_parts(r);
-            let mut reader = core::TileSymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_tx_size_core(
-                ec_ctx,
-                &mut reader,
-                bsize,
-                tx_mode,
-                lossless,
-                inter_block_tx,
-                allow_select_inter,
-                tx_size_ctx,
-            )
-        };
-        (*mbmi).tx_size = tx_size;
-        if inter_block_tx {
-            (*mbmi).inter_tx_size.fill(tx_size);
-        }
-        set_txfm_ctxs(
-            tx_size,
-            (*xd).width as i32,
-            (*xd).height as i32,
-            i32::from((*mbmi).skip_txfm != 0 && is_inter_block(mbmi) != 0),
-            xd,
-        );
-    }
-    if (*cm).delta_q_info.delta_q_present_flag != 0 {
-        let qp = &(*cm).quant_params;
-        let bd = (*(*cm).seq_params).bit_depth;
-        for i in 0..MAX_SEGMENTS {
-            let current_qindex = av1_get_qindex(&raw mut (*cm).seg, i, (*xd).current_base_qindex);
-            for j in 0..num_planes {
-                let (dc_dq, ac_dq) = if j == 0 {
-                    (qp.y_dc_delta_q, 0)
-                } else if j == 1 {
-                    (qp.u_dc_delta_q, qp.u_ac_delta_q)
-                } else {
-                    (qp.v_dc_delta_q, qp.v_ac_delta_q)
-                };
-                (*xd).plane[j as usize].seg_dequant_QTX[i as usize][0] =
-                    av1_dc_quant_QTX(current_qindex, dc_dq, bd);
-                (*xd).plane[j as usize].seg_dequant_QTX[i as usize][1] =
-                    av1_ac_quant_QTX(current_qindex, ac_dq, bd);
-            }
-        }
-    }
-    if (*mbmi).skip_txfm != 0 {
-        av1_reset_entropy_context(xd, bsize, num_planes);
-    }
-    decode_token_recon_block(pbi, td, r, bsize);
-}
-
-// SAFETY: block visitor callback invoked during row-MT decode phase with valid
-// `pbi`, `td`, and `r`.
-#[inline]
-unsafe extern "C-unwind" fn decode_block(
-    pbi: *mut AV1Decoder,
-    td: *mut ThreadData,
-    mi_row: i32,
-    mi_col: i32,
-    r: *mut aom_reader,
-    _partition: PARTITION_TYPE,
-    bsize: BLOCK_SIZE,
-) {
-    let cm = &raw mut (*pbi).common;
-    let mi_params = &raw const (*cm).mi_params;
-    let xd = &raw mut (*td).dcb.xd;
-    let bw = mi_size_wide[bsize as usize] as i32;
-    let bh = mi_size_high[bsize as usize] as i32;
-    let num_planes = av1_num_planes(cm);
-    let offset = mi_row * (*mi_params).mi_stride + mi_col;
-    (*xd).mi = (*mi_params).mi_grid_base.offset(offset as isize);
-    (*xd).tx_type_map = (*mi_params).tx_type_map.offset(offset as isize);
-    (*xd).tx_type_map_stride = (*mi_params).mi_stride;
-    set_plane_n4(xd, bw, bh, num_planes);
-    set_mi_row_col(
-        xd,
-        &raw const (*xd).tile,
-        mi_row,
-        bh,
-        mi_col,
-        bw,
-        (*mi_params).mi_rows,
-        (*mi_params).mi_cols,
-    );
-    av1_setup_dst_planes(
-        (*xd).plane.as_mut_ptr(),
-        bsize,
-        &raw mut (*(*cm).cur_frame).buf,
-        mi_row,
-        mi_col,
-        0,
-        num_planes,
-    );
-    decode_token_recon_block(pbi, td, r, bsize);
-}
-
-// SAFETY: caller guarantees `pbi`, `td`, and `reader` are valid for this tile
-// worker's superblock at `(mi_row, mi_col)`.
-#[inline]
-unsafe fn decode_partition(
-    pbi: *mut AV1Decoder,
-    td: *mut ThreadData,
-    mi_row: i32,
-    mi_col: i32,
-    reader: *mut aom_reader,
-    bsize: BLOCK_SIZE,
-    parse_decode_flag: i32,
-) {
-    c_assert!(
-        (bsize as i32) < BLOCK_SIZES_ALL as i32,
-        c"bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        1299,
-        c"decode_partition"
-    );
-    let cm = &raw mut (*pbi).common;
-    let xd = &raw mut (*td).dcb.xd;
-    let mi_rows = (*cm).mi_params.mi_rows;
-    let mi_cols = (*cm).mi_params.mi_cols;
-    if mi_row >= mi_rows || mi_col >= mi_cols {
-        return;
-    }
-    let bw = mi_size_wide[bsize as usize] as i32;
-    let hbs = bw >> 1;
-    let quarter_step = bw / 4;
-    let bsize2 = get_partition_subsize(bsize, PARTITION_SPLIT as PARTITION_TYPE);
-    let has_rows = mi_row + hbs < mi_rows;
-    let has_cols = mi_col + hbs < mi_cols;
-
-    static BLOCK_VISIT: [block_visitor_fn_t; 4] = [
-        None,
-        Some(parse_decode_block),
-        Some(decode_block),
-        Some(parse_decode_block),
-    ];
-    let visit = BLOCK_VISIT[parse_decode_flag as usize].expect("non-null function pointer");
-
-    let partition = if parse_decode_flag & 1 != 0 {
-        let num_planes = av1_num_planes(cm);
-        for plane in 0..num_planes {
-            let rsi = &raw const (*cm).rst_info[plane as usize];
-            if (*rsi).frame_restoration_type as u32 != RESTORE_NONE as u32 {
-                let mut rcol0 = 0;
-                let mut rcol1 = 0;
-                let mut rrow0 = 0;
-                let mut rrow1 = 0;
-                if av1_loop_restoration_corners_in_sb(
-                    cm,
-                    plane,
-                    mi_row,
-                    mi_col,
-                    bsize,
-                    &raw mut rcol0,
-                    &raw mut rcol1,
-                    &raw mut rrow0,
-                    &raw mut rrow1,
-                ) != 0
-                {
-                    let rstride = (*rsi).horz_units;
-                    let allow_update_cdf = (*reader).allow_update_cdf != 0;
-                    for rrow in rrow0..rrow1 {
-                        for rcol in rcol0..rcol1 {
-                            let rui =
-                                &mut *(*rsi).unit_info.offset((rcol + rrow * rstride) as isize);
-                            let (ec, buf) = reader_parts(reader);
-                            let mut sr = core::TileSymbolReader::new(ec, buf, allow_update_cdf);
-                            let tile_ctx = &mut *(*xd).tile_ctx;
-                            core::loop_restoration_read_unit_coeffs(
-                                (*rsi).frame_restoration_type,
-                                (*cm).features.all_lossless,
-                                plane,
-                                rui,
-                                &mut (*xd).wiener_info[plane as usize],
-                                &mut (*xd).sgrproj_info[plane as usize],
-                                tile_ctx,
-                                &mut sr,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        if (bsize as i32) < BLOCK_8X8 as i32 {
-            PARTITION_NONE as PARTITION_TYPE
-        } else {
-            let ctx = partition_plane_context(xd, mi_row, mi_col, bsize);
-            let allow_update_cdf = (*reader).allow_update_cdf != 0;
-            let (ec, buf) = reader_parts(reader);
-            let mut sr = core::TileSymbolReader::new(ec, buf, allow_update_cdf);
-            let ec_ctx = &mut *(*xd).tile_ctx;
-            core::read_partition_core(ec_ctx, &mut sr, ctx, has_rows, has_cols, bsize)
-        }
-    } else {
-        get_partition(cm, mi_row, mi_col, bsize)
-    };
-
-    let subsize = get_partition_subsize(bsize, partition);
-    if subsize as i32 == BLOCK_INVALID as i32 {
-        (*xd).mi_row = mi_row;
-        aom_internal_error(
-            (*xd).error_info,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Partition is invalid for block size %dx%d\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-            block_size_wide[bsize as usize] as i32,
-            block_size_high[bsize as usize] as i32,
-        );
-    }
-    let pd_u = &raw const (*xd).plane[1];
-    if get_plane_block_size(subsize, (*pd_u).subsampling_x, (*pd_u).subsampling_y) as i32
-        == BLOCK_INVALID as i32
-    {
-        (*xd).mi_row = mi_row;
-        aom_internal_error(
-            (*xd).error_info,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Block size %dx%d invalid with this subsampling mode\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-            block_size_wide[subsize as usize] as i32,
-            block_size_high[subsize as usize] as i32,
-        );
-    }
-
-    match partition as u32 {
-        PARTITION_NONE => visit(pbi, td, mi_row, mi_col, reader, partition, subsize),
-        PARTITION_HORZ => {
-            visit(pbi, td, mi_row, mi_col, reader, partition, subsize);
-            if has_rows {
-                visit(pbi, td, mi_row + hbs, mi_col, reader, partition, subsize);
-            }
-        }
-        PARTITION_VERT => {
-            visit(pbi, td, mi_row, mi_col, reader, partition, subsize);
-            if has_cols {
-                visit(pbi, td, mi_row, mi_col + hbs, reader, partition, subsize);
-            }
-        }
-        PARTITION_SPLIT => {
-            decode_partition(pbi, td, mi_row, mi_col, reader, subsize, parse_decode_flag);
-            decode_partition(
-                pbi,
-                td,
-                mi_row,
-                mi_col + hbs,
-                reader,
-                subsize,
-                parse_decode_flag,
-            );
-            decode_partition(
-                pbi,
-                td,
-                mi_row + hbs,
-                mi_col,
-                reader,
-                subsize,
-                parse_decode_flag,
-            );
-            decode_partition(
-                pbi,
-                td,
-                mi_row + hbs,
-                mi_col + hbs,
-                reader,
-                subsize,
-                parse_decode_flag,
-            );
-        }
-        PARTITION_HORZ_A => {
-            visit(pbi, td, mi_row, mi_col, reader, partition, bsize2);
-            visit(pbi, td, mi_row, mi_col + hbs, reader, partition, bsize2);
-            visit(pbi, td, mi_row + hbs, mi_col, reader, partition, subsize);
-        }
-        PARTITION_HORZ_B => {
-            visit(pbi, td, mi_row, mi_col, reader, partition, subsize);
-            visit(pbi, td, mi_row + hbs, mi_col, reader, partition, bsize2);
-            visit(
-                pbi,
-                td,
-                mi_row + hbs,
-                mi_col + hbs,
-                reader,
-                partition,
-                bsize2,
-            );
-        }
-        PARTITION_VERT_A => {
-            visit(pbi, td, mi_row, mi_col, reader, partition, bsize2);
-            visit(pbi, td, mi_row + hbs, mi_col, reader, partition, bsize2);
-            visit(pbi, td, mi_row, mi_col + hbs, reader, partition, subsize);
-        }
-        PARTITION_VERT_B => {
-            visit(pbi, td, mi_row, mi_col, reader, partition, subsize);
-            visit(pbi, td, mi_row, mi_col + hbs, reader, partition, bsize2);
-            visit(
-                pbi,
-                td,
-                mi_row + hbs,
-                mi_col + hbs,
-                reader,
-                partition,
-                bsize2,
-            );
-        }
-        PARTITION_HORZ_4 => {
-            for i in 0..4 {
-                let this_mi_row = mi_row + i * quarter_step;
-                if i > 0 && this_mi_row >= mi_rows {
-                    break;
-                }
-                visit(pbi, td, this_mi_row, mi_col, reader, partition, subsize);
-            }
-        }
-        PARTITION_VERT_4 => {
-            for i in 0..4 {
-                let this_mi_col = mi_col + i * quarter_step;
-                if i > 0 && this_mi_col >= mi_cols {
-                    break;
-                }
-                visit(pbi, td, mi_row, this_mi_col, reader, partition, subsize);
-            }
-        }
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Invalid partition type\"",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                1432,
-                c"decode_partition"
-            );
-        }
-    }
-    if parse_decode_flag & 1 != 0 {
-        update_ext_partition_context(xd, mi_row, mi_col, subsize, bsize, partition);
-    }
-}
-
-// SAFETY: caller guarantees `xd`, `data..data_end`, `error_info`, and `r` are valid.
-#[inline]
-unsafe fn setup_bool_decoder(
-    xd: *mut MACROBLOCKD,
-    data: *const u8,
-    data_end: *const u8,
-    read_size: usize,
-    error_info: *mut aom_internal_error_info,
-    r: *mut aom_reader,
-    allow_update_cdf: u8,
-) {
-    if !read_is_valid(data, read_size, data_end) {
-        (*xd).mi_row = (*xd).tile.mi_row_start;
-        aom_internal_error(
-            error_info,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Truncated packet or corrupt tile length\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    if aom_reader_init(r, data, read_size) != 0 {
-        (*xd).mi_row = (*xd).tile.mi_row_start;
-        aom_internal_error(
-            error_info,
-            AOM_CODEC_MEM_ERROR,
-            b"Failed to allocate bool decoder %d\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-            1,
-        );
-    }
-    (*r).allow_update_cdf = allow_update_cdf;
-}
-
-// SAFETY: caller guarantees `cm` and `rb` are valid during single-threaded frame header parsing.
-#[inline]
-unsafe fn setup_segmentation(cm: *mut AV1_COMMON, rb: *mut aom_read_bit_buffer) {
-    let seg = &raw mut (*cm).seg;
-    (*seg).update_map = 0;
-    (*seg).update_data = 0;
-    (*seg).temporal_update = 0;
-    (*seg).enabled = aom_rb_read_bit(rb) as u8;
-    if (*seg).enabled == 0 {
-        if !(*(*cm).cur_frame).seg_map.is_null() {
-            ::core::ptr::write_bytes(
-                (*(*cm).cur_frame).seg_map,
-                0,
-                ((*(*cm).cur_frame).mi_rows * (*(*cm).cur_frame).mi_cols) as usize,
-            );
-        }
-        ::core::ptr::write_bytes(seg, 0, 1);
-        segfeatures_copy(&raw mut (*(*cm).cur_frame).seg, seg);
-        return;
-    }
-    if !(*cm).prev_frame.is_null()
-        && (*cm).mi_params.mi_rows == (*(*cm).prev_frame).mi_rows
-        && (*cm).mi_params.mi_cols == (*(*cm).prev_frame).mi_cols
-    {
-        (*cm).last_frame_seg_map = (*(*cm).prev_frame).seg_map;
-    } else {
-        (*cm).last_frame_seg_map = ::core::ptr::null_mut();
-    }
-    if (*cm).features.primary_ref_frame == PRIMARY_REF_NONE {
-        (*seg).update_map = 1;
-        (*seg).temporal_update = 0;
-        (*seg).update_data = 1;
-    } else {
-        (*seg).update_map = aom_rb_read_bit(rb) as u8;
-        (*seg).temporal_update = if (*seg).update_map != 0 {
-            aom_rb_read_bit(rb) as u8
-        } else {
-            0
-        };
-        (*seg).update_data = aom_rb_read_bit(rb) as u8;
-    }
-    if (*seg).update_data != 0 {
-        av1_clearall_segfeatures(seg);
-        let (enabled, values) = with_bit_cursor(rb, |c| core::read_seg_features(c));
-        for i in 0..(MAX_SEGMENTS as usize) {
-            for j in 0..(SEG_LVL_MAX as usize) {
-                if enabled[i][j] {
-                    av1_enable_segfeature(seg, i as i32, j as SEG_LVL_FEATURES);
-                }
-                av1_set_segdata(seg, i as i32, j as SEG_LVL_FEATURES, values[i][j]);
-            }
-        }
-        av1_calculate_segdata(seg);
-    } else if !(*cm).prev_frame.is_null() {
-        segfeatures_copy(seg, &raw mut (*(*cm).prev_frame).seg);
-    }
-    segfeatures_copy(&raw mut (*(*cm).cur_frame).seg, seg);
-}
-
-// SAFETY: caller guarantees `cm` and `rb` are valid during single-threaded frame header parsing.
-#[inline]
-unsafe fn setup_loopfilter(cm: *mut AV1_COMMON, rb: *mut aom_read_bit_buffer) {
-    let num_planes = av1_num_planes(cm);
-    if (*cm).features.allow_intrabc || (*cm).features.coded_lossless {
-        av1_set_default_ref_deltas(&mut (*(*cm).cur_frame).ref_deltas);
-        av1_set_default_mode_deltas(&mut (*(*cm).cur_frame).mode_deltas);
-        return;
-    }
-    if !(*cm).prev_frame.is_null() {
-        (*cm).lf.ref_deltas = (*(*cm).prev_frame).ref_deltas;
-        (*cm).lf.mode_deltas = (*(*cm).prev_frame).mode_deltas;
-    } else {
-        av1_set_default_ref_deltas(&mut (*cm).lf.ref_deltas);
-        av1_set_default_mode_deltas(&mut (*cm).lf.mode_deltas);
-    }
-    with_bit_cursor(rb, |cursor| {
-        core::read_loopfilter_header(&mut (*cm).lf, num_planes, cursor);
-    });
-    (*(*cm).cur_frame).ref_deltas = (*cm).lf.ref_deltas;
-    (*(*cm).cur_frame).mode_deltas = (*cm).lf.mode_deltas;
-}
-
-// SAFETY: caller guarantees `cm` and `xd` are valid and `(*cm).quant_params.giqmatrix`
-// is initialized.
-#[inline]
-unsafe fn setup_segmentation_dequant(cm: *mut AV1_COMMON, xd: *mut MACROBLOCKD) {
-    let bit_depth = (*(*cm).seq_params).bit_depth;
-    let max_segments = if (*cm).seg.enabled != 0 {
-        MAX_SEGMENTS as usize
-    } else {
-        1
-    };
-    let qp = &raw mut (*cm).quant_params;
-    for i in 0..max_segments {
-        let qindex = (*xd).qindex[i];
-        (*qp).y_dequant_QTX[i][0] = av1_dc_quant_QTX(qindex, (*qp).y_dc_delta_q, bit_depth);
-        (*qp).y_dequant_QTX[i][1] = av1_ac_quant_QTX(qindex, 0, bit_depth);
-        (*qp).u_dequant_QTX[i][0] = av1_dc_quant_QTX(qindex, (*qp).u_dc_delta_q, bit_depth);
-        (*qp).u_dequant_QTX[i][1] = av1_ac_quant_QTX(qindex, (*qp).u_ac_delta_q, bit_depth);
-        (*qp).v_dequant_QTX[i][0] = av1_dc_quant_QTX(qindex, (*qp).v_dc_delta_q, bit_depth);
-        (*qp).v_dequant_QTX[i][1] = av1_ac_quant_QTX(qindex, (*qp).v_ac_delta_q, bit_depth);
-        let use_qm = av1_use_qmatrix(qp, xd, i as i32);
-        let qm_y = if use_qm {
-            (*qp).qmatrix_level_y
-        } else {
-            NUM_QM_LEVELS - 1
-        } as usize;
-        let qm_u = if use_qm {
-            (*qp).qmatrix_level_u
-        } else {
-            NUM_QM_LEVELS - 1
-        } as usize;
-        let qm_v = if use_qm {
-            (*qp).qmatrix_level_v
-        } else {
-            NUM_QM_LEVELS - 1
-        } as usize;
-        for j in 0..(TX_SIZES_ALL as usize) {
-            c_assert!(
-                !(*qp).giqmatrix[qm_y][AOM_PLANE_Y as usize][j].is_null()
-                    || qm_y == (NUM_QM_LEVELS - 1) as usize,
-                c"quant_params->giqmatrix[qmlevel][plane][tx_size] != NULL || qmlevel == NUM_QM_LEVELS - 1",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                1860,
-                c"get_iqmatrix"
-            );
-            (*qp).y_iqmatrix[i][j] = (*qp).giqmatrix[qm_y][AOM_PLANE_Y as usize][j];
-            (*qp).u_iqmatrix[i][j] = (*qp).giqmatrix[qm_u][AOM_PLANE_U as usize][j];
-            (*qp).v_iqmatrix[i][j] = (*qp).giqmatrix[qm_v][AOM_PLANE_V as usize][j];
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `rb` are valid during single-threaded frame header parsing.
-#[inline]
-unsafe fn setup_superres(
-    cm: *mut AV1_COMMON,
-    rb: *mut aom_read_bit_buffer,
-    width: &mut i32,
-    height: &mut i32,
-) {
-    (*cm).superres_upscaled_width = *width;
-    (*cm).superres_upscaled_height = *height;
-    if (*(*cm).seq_params).enable_superres == 0 {
-        return;
-    }
-    if aom_rb_read_bit(rb) != 0 {
-        let denom = aom_rb_read_literal(rb, SUPERRES_SCALE_BITS) + SUPERRES_SCALE_DENOMINATOR_MIN;
-        (*cm).superres_scale_denominator = denom as u8;
-        av1_calculate_scaled_superres_size(width, height, denom);
-    } else {
-        (*cm).superres_scale_denominator = SCALE_NUMERATOR as u8;
-    }
-}
-
-// SAFETY: caller guarantees `cm` is valid with an active `error` `setjmp` target.
-#[inline]
-unsafe fn resize_context_buffers(
-    cm: *mut AV1_COMMON,
-    width: i32,
-    height: i32,
-    frame_size_limit: u32,
-) {
-    if frame_size_limit != 0 && (width as u64).wrapping_mul(height as u64) > frame_size_limit as u64
-    {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Dimensions of %dx%d beyond allowed size of %u.\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-            width,
-            height,
-            frame_size_limit,
-        );
-    }
-    if (*cm).width != width || (*cm).height != height {
-        let new_mi_rows = (height + 3) >> 2;
-        let new_mi_cols = (width + 3) >> 2;
-        if new_mi_cols > (*cm).mi_params.mi_cols || new_mi_rows > (*cm).mi_params.mi_rows {
-            if av1_alloc_context_buffers(cm, width, height, BLOCK_4X4) != 0 {
-                (*cm).width = 0;
-                (*cm).height = 0;
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate context buffers\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                );
-            }
-        } else {
-            ((*cm).mi_params.set_mb_mi).expect("non-null function pointer")(
-                &raw mut (*cm).mi_params,
-                width,
-                height,
-                BLOCK_4X4,
-            );
-        }
-        av1_init_mi_buffers(&raw mut (*cm).mi_params);
-        (*cm).width = width;
-        (*cm).height = height;
-    }
-    ensure_mv_buffer((*cm).cur_frame, cm);
-    (*(*cm).cur_frame).width = (*cm).width;
-    (*(*cm).cur_frame).height = (*cm).height;
-}
-
-// SAFETY: caller guarantees `cm` is valid and `(*cm).cur_frame` / `(*cm).buffer_pool` are live.
-#[inline]
-unsafe fn setup_buffer_pool(cm: *mut AV1_COMMON) {
-    let pool = (*cm).buffer_pool;
-    let seq = (*cm).seq_params;
-    lock_buffer_pool(pool);
-    if aom_realloc_frame_buffer(
-        &raw mut (*(*cm).cur_frame).buf,
-        (*cm).width,
-        (*cm).height,
-        (*seq).subsampling_x,
-        (*seq).subsampling_y,
-        (*seq).use_highbitdepth as i32,
-        AOM_DEC_BORDER_IN_PIXELS,
-        (*cm).features.byte_alignment,
-        &raw mut (*(*cm).cur_frame).raw_frame_buffer,
-        (*pool).get_fb_cb,
-        (*pool).cb_priv,
-        false,
-        0,
-    ) != 0
-    {
-        unlock_buffer_pool(pool);
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_MEM_ERROR,
-            b"Failed to allocate frame buffer\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    unlock_buffer_pool(pool);
-    let buf = &raw mut (*(*cm).cur_frame).buf;
-    (*buf).bit_depth = (*seq).bit_depth as u32;
-    (*buf).color_primaries = (*seq).color_primaries;
-    (*buf).transfer_characteristics = (*seq).transfer_characteristics;
-    (*buf).matrix_coefficients = (*seq).matrix_coefficients;
-    (*buf).monochrome = (*seq).monochrome;
-    (*buf).chroma_sample_position = (*seq).chroma_sample_position;
-    (*buf).color_range = (*seq).color_range as aom_color_range_t;
-    (*buf).render_width = (*cm).render_width;
-    (*buf).render_height = (*cm).render_height;
-}
-
-// SAFETY: caller guarantees `cm` and `rb` are valid during single-threaded header parsing.
-#[inline]
-unsafe fn setup_frame_size(
-    cm: *mut AV1_COMMON,
-    frame_size_override_flag: i32,
-    frame_size_limit: u32,
-    rb: *mut aom_read_bit_buffer,
-) {
-    let seq = (*cm).seq_params;
-    let (mut width, mut height) = if frame_size_override_flag != 0 {
-        let (w, h) = with_bit_cursor(rb, |cursor| {
-            core::read_frame_size(cursor, (*seq).num_bits_width, (*seq).num_bits_height)
-        });
-        if w > (*seq).max_frame_width || h > (*seq).max_frame_height {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Frame dimensions are larger than the maximum values\0"
-                    .as_ptr()
-                    .cast::<::core::ffi::c_char>(),
-            );
-        }
-        (w, h)
-    } else {
-        ((*seq).max_frame_width, (*seq).max_frame_height)
-    };
-    setup_superres(cm, rb, &mut width, &mut height);
-    resize_context_buffers(cm, width, height, frame_size_limit);
-    let (rw, rh) = with_bit_cursor(rb, |cursor| {
-        core::setup_render_size(
-            (*cm).superres_upscaled_width,
-            (*cm).superres_upscaled_height,
-            cursor,
-        )
-    });
-    (*cm).render_width = rw;
-    (*cm).render_height = rh;
-    setup_buffer_pool(cm);
-}
-
-// SAFETY: caller guarantees `cm` and `rb` are valid during single-threaded header parsing.
-#[inline]
-unsafe fn setup_frame_size_with_refs(
-    cm: *mut AV1_COMMON,
-    frame_size_limit: u32,
-    rb: *mut aom_read_bit_buffer,
-) {
-    let mut width = 0;
-    let mut height = 0;
-    let mut found = false;
-    for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
-        if aom_rb_read_bit(rb) != 0 {
-            let ref_buf = get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME);
-            if ref_buf.is_null() {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"Invalid condition: invalid reference buffer\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                );
-            }
-            let buf = &(*ref_buf).buf;
-            width = buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-            height = buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-            (*cm).render_width = buf.render_width;
-            (*cm).render_height = buf.render_height;
-            setup_superres(cm, rb, &mut width, &mut height);
-            resize_context_buffers(cm, width, height, frame_size_limit);
-            found = true;
-            break;
-        }
-    }
-    let seq = (*cm).seq_params;
-    if !found {
-        let (w, h) = with_bit_cursor(rb, |cursor| {
-            core::read_frame_size(cursor, (*seq).num_bits_width, (*seq).num_bits_height)
-        });
-        width = w;
-        height = h;
-        setup_superres(cm, rb, &mut width, &mut height);
-        resize_context_buffers(cm, width, height, frame_size_limit);
-        let (rw, rh) = with_bit_cursor(rb, |cursor| {
-            core::setup_render_size(
-                (*cm).superres_upscaled_width,
-                (*cm).superres_upscaled_height,
-                cursor,
-            )
-        });
-        (*cm).render_width = rw;
-        (*cm).render_height = rh;
-    }
-    if width <= 0 || height <= 0 {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Invalid frame size\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    let mut has_valid_ref = false;
-    for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
-        let rf = get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME);
-        if valid_ref_frame_size(
-            (*rf).buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-            (*rf).buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-            width,
-            height,
-        ) != 0
-        {
-            has_valid_ref = true;
-        }
-    }
-    if !has_valid_ref {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Referenced frame has invalid size\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
-        let rf = get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME);
-        if !core::valid_ref_frame_img_fmt(
-            (*rf).buf.bit_depth as aom_bit_depth_t,
-            (*rf).buf.subsampling_x,
-            (*rf).buf.subsampling_y,
-            (*seq).bit_depth,
-            (*seq).subsampling_x,
-            (*seq).subsampling_y,
-        ) {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Referenced frame has incompatible color format\0"
-                    .as_ptr()
-                    .cast::<::core::ffi::c_char>(),
-            );
-        }
-    }
-    setup_buffer_pool(cm);
+    let (mut w, mut h, n) = (0, 0, ::core::ptr::null_mut());
+    av1_get_block_dimensions((*(*(*xd).mi)).bsize, pl, xd, &raw mut w, &raw mut h, n, n);
+    let o = &mut (*xd).color_index_map_offset[pl as usize];
+    *o = (*o as i32 + w * h) as u16;
 }
 
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON`.
 pub unsafe extern "C-unwind" fn av1_set_single_tile_decoding_mode(cm: *mut AV1_COMMON) {
+    let (t, f) = (&(*cm).tiles, &(*cm).features);
     (*cm).tiles.single_tile_decoding = core::compute_single_tile_decoding_mode(
-        (*cm).tiles.large_scale,
-        (*cm).features.coded_lossless,
-        (*cm).features.all_lossless,
+        t.large_scale,
+        f.coded_lossless,
+        f.all_lossless,
         &(*cm).lf,
         &(*cm).cdef_info,
         &(*cm).rst_info,
     );
 }
 
-// SAFETY: caller guarantees `pbi` and `rb` are valid during single-threaded header parsing.
-#[inline]
-unsafe fn read_tile_info(pbi: *mut AV1Decoder, rb: *mut aom_read_bit_buffer) {
-    let cm = &raw mut (*pbi).common;
-    let seq = (*cm).seq_params;
-    let mib_log2 = (*seq).mib_size_log2;
-    let width_sb = ((*cm).mi_params.mi_cols + (1 << mib_log2) - 1) >> mib_log2;
-    let height_sb = ((*cm).mi_params.mi_rows + (1 << mib_log2) - 1) >> mib_log2;
-    av1_get_tile_limits(cm);
-    with_bit_cursor(rb, |cursor| {
-        core::read_tile_cols_header(&mut (*cm).tiles, width_sb, cursor);
-    });
-    av1_calculate_tile_cols(
-        seq,
-        (*cm).mi_params.mi_rows,
-        (*cm).mi_params.mi_cols,
-        &raw mut (*cm).tiles,
-    );
-    with_bit_cursor(rb, |cursor| {
-        core::read_tile_rows_header(&mut (*cm).tiles, height_sb, cursor);
-    });
-    av1_calculate_tile_rows(seq, (*cm).mi_params.mi_rows, &raw mut (*cm).tiles);
-    match with_bit_cursor(rb, |cursor| {
-        core::read_tile_context_and_size_bytes(&(*cm).tiles, cursor)
-    }) {
-        Ok((ctx_id, tile_sz)) => {
-            (*pbi).context_update_tile_id = ctx_id;
-            if let Some(sz) = tile_sz {
-                (*pbi).tile_size_bytes = sz;
-            }
+// SAFETY: caller guarantees `s` is null or points to a valid `AV1DecRowMTSync` with no active workers.
+pub unsafe extern "C-unwind" fn av1_dec_row_mt_dealloc(s: *mut AV1DecRowMTSync) {
+    use crate::platform::{sync_op, SyncOp};
+    if s.is_null() {
+        return;
+    }
+    let (n, m, c) = ((*s).allocated_sb_rows as isize, (*s).mutex_, (*s).cond_);
+    if !m.is_null() {
+        for i in 0..n {
+            sync_op(SyncOp::MutexDestroy(m.offset(i)));
         }
-        Err(e) => raise_error(&raw mut (*pbi).error, e.code, e.msg),
+        aom_free(m.cast());
     }
-}
-
-// SAFETY: caller guarantees `data..data_end` is readable, `error_info` is valid,
-// and `tile_buffers` points to `[TileBufferDec; 64]` rows covering `row`.
-#[inline]
-unsafe fn get_ls_tile_buffer(
-    data_end: *const u8,
-    error_info: *mut aom_internal_error_info,
-    data: &mut *const u8,
-    tile_buffers: *mut [TileBufferDec; 64],
-    tile_size_bytes: i32,
-    col: i32,
-    row: i32,
-    tile_copy_mode: bool,
-) {
-    if !read_is_valid(*data, tile_size_bytes as usize, data_end) {
-        aom_internal_error(
-            error_info,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Truncated packet or corrupt tile length\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    let hdr = ::core::slice::from_raw_parts(*data, tile_size_bytes as usize);
-    let mut size = core::mem_get_varsize_slice(hdr, tile_size_bytes);
-    let mut copy_size = 0usize;
-    let mut copy_data = ::core::ptr::null();
-    if tile_copy_mode && (size >> (tile_size_bytes * 8 - 1)) == 1 {
-        let offset = ((size >> ((tile_size_bytes - 1) * 8)) & 0x7f) as i32;
-        if offset > row {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Invalid row offset in tile copy mode: row=%d offset=%d\0"
-                    .as_ptr()
-                    .cast::<::core::ffi::c_char>(),
-                row,
-                offset,
-            );
+    if !c.is_null() {
+        for i in 0..n {
+            sync_op(SyncOp::CondDestroy(c.offset(i)));
         }
-        copy_data = (*tile_buffers.offset((row - offset) as isize))[col as usize].data;
-        copy_size = (*tile_buffers.offset((row - offset) as isize))[col as usize].size;
-        size = 0;
-    } else {
-        size = size.wrapping_add(AV1_MIN_TILE_SIZE_BYTES as usize);
+        aom_free(c.cast());
     }
-    *data = (*data).offset(tile_size_bytes as isize);
-    if size > data_end.offset_from(*data) as usize {
-        aom_internal_error(
-            error_info,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Truncated packet or corrupt tile size\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    let dst_entry = &mut (*tile_buffers.offset(row as isize))[col as usize];
-    if size > 0 {
-        dst_entry.data = *data;
-        dst_entry.size = size;
-    } else {
-        dst_entry.data = copy_data;
-        dst_entry.size = copy_size;
-    }
-    *data = (*data).offset(size as isize);
+    aom_free((*s).cur_sb_col.cast());
+    ::core::ptr::write_bytes(s, 0, 1);
 }
 
-// SAFETY: caller guarantees `pbi`, `data..data_end`, and `tile_buffers` are valid.
-unsafe fn get_ls_tile_buffers(
-    pbi: *mut AV1Decoder,
-    mut data: *const u8,
-    data_end: *const u8,
-    tile_buffers: *mut [TileBufferDec; 64],
-) -> *const u8 {
-    let cm = &raw mut (*pbi).common;
-    let tile_cols = (*cm).tiles.cols;
-    let tile_rows = (*cm).tiles.rows;
-    if tile_cols * tile_rows <= 1 {
-        (*tile_buffers)[0].data = data;
-        (*tile_buffers)[0].size = data_end.offset_from(data) as usize;
-        return ::core::ptr::null();
-    }
-    let mut tile_col_data_end = [::core::ptr::null::<u8>(); 64];
-    let data_start = data;
-    let win = core::compute_tile_decode_window(
-        true,
-        tile_rows,
-        tile_cols,
-        (*pbi).dec_tile_row,
-        (*pbi).dec_tile_col,
-        false,
-        false,
-    );
-    let tile_col_size_bytes = (*pbi).tile_col_size_bytes;
-    let tile_size_bytes = (*pbi).tile_size_bytes;
-    let mut tile_width = 0;
-    let mut tile_height = 0;
-    if !av1_get_uniform_tile_size(cm, &raw mut tile_width, &raw mut tile_height) {
-        aom_internal_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Not all the tiles in the tile list have the same size.\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    let tile_copy_mode = (tile_width.max(tile_height) << MI_SIZE_LOG2) <= 256;
-    for c in 0..tile_cols {
-        let is_last = c == tile_cols - 1;
-        let tile_col_size = if !is_last {
-            if tile_col_size_bytes as isize > data_end.offset_from(data) {
-                aom_internal_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"Not enough data to read tile_col_size\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                );
-            }
-            let hdr = ::core::slice::from_raw_parts(data, tile_col_size_bytes as usize);
-            let sz = core::mem_get_varsize_slice(hdr, tile_col_size_bytes);
-            data = data.offset(tile_col_size_bytes as isize);
-            if sz > data_end.offset_from(data) as usize {
-                aom_internal_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"tile_col_data_end[%d] is out of bound\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                    c,
-                );
-            }
-            tile_col_data_end[c as usize] = data.offset(sz as isize);
-            sz
-        } else {
-            tile_col_data_end[c as usize] = data_end;
-            data_end.offset_from(data) as usize
-        };
-        data = data.offset(tile_col_size as isize);
-    }
-    data = data_start;
-    for c in win.tile_cols_start..win.tile_cols_end {
-        let is_last = c == tile_cols - 1;
-        if c > 0 {
-            data = tile_col_data_end[(c - 1) as usize];
-        }
-        if !is_last {
-            data = data.offset(tile_col_size_bytes as isize);
-        }
-        let r_end = if is_last {
-            tile_rows
-        } else {
-            win.tile_rows_end
-        };
-        for r in 0..r_end {
-            get_ls_tile_buffer(
-                tile_col_data_end[c as usize],
-                &raw mut (*pbi).error,
-                &mut data,
-                tile_buffers,
-                tile_size_bytes,
-                c,
-                r,
-                tile_copy_mode,
-            );
-        }
-    }
-    if win.tile_cols_end != tile_cols {
-        let c = tile_cols - 1;
-        data = tile_col_data_end[(c - 1) as usize];
-        for r in 0..tile_rows {
-            get_ls_tile_buffer(
-                tile_col_data_end[c as usize],
-                &raw mut (*pbi).error,
-                &mut data,
-                tile_buffers,
-                tile_size_bytes,
-                c,
-                r,
-                tile_copy_mode,
-            );
-        }
-    }
-    data
-}
-
-// SAFETY: caller guarantees `pbi`, `data..data_end`, and `tile_buffers` are valid.
-#[inline]
-unsafe fn get_tile_buffers(
-    pbi: *mut AV1Decoder,
-    mut data: *const u8,
-    data_end: *const u8,
-    tile_buffers: *mut [TileBufferDec; 64],
-    start_tile: i32,
-    end_tile: i32,
-) {
-    let tile_cols = (*pbi).common.tiles.cols;
-    let tile_rows = (*pbi).common.tiles.rows;
-    let tile_size_bytes = (*pbi).tile_size_bytes;
-    let mut tc = 0;
-    for r in 0..tile_rows {
-        for c in 0..tile_cols {
-            if tc >= start_tile && tc <= end_tile {
-                if data >= data_end {
-                    aom_internal_error(
-                        &raw mut (*pbi).error,
-                        AOM_CODEC_CORRUPT_FRAME,
-                        b"Data ended before all tiles were read.\0"
-                            .as_ptr()
-                            .cast::<::core::ffi::c_char>(),
-                    );
-                }
-                let size = if tc != end_tile {
-                    if !read_is_valid(data, tile_size_bytes as usize, data_end) {
-                        aom_internal_error(
-                            &raw mut (*pbi).error,
-                            AOM_CODEC_CORRUPT_FRAME,
-                            b"Not enough data to read tile size\0"
-                                .as_ptr()
-                                .cast::<::core::ffi::c_char>(),
-                        );
-                    }
-                    let hdr = ::core::slice::from_raw_parts(data, tile_size_bytes as usize);
-                    let sz = core::mem_get_varsize_slice(hdr, tile_size_bytes)
-                        .wrapping_add(AV1_MIN_TILE_SIZE_BYTES as usize);
-                    data = data.offset(tile_size_bytes as isize);
-                    if sz > data_end.offset_from(data) as usize {
-                        aom_internal_error(
-                            &raw mut (*pbi).error,
-                            AOM_CODEC_CORRUPT_FRAME,
-                            b"Truncated packet or corrupt tile size\0"
-                                .as_ptr()
-                                .cast::<::core::ffi::c_char>(),
-                        );
-                    }
-                    sz
-                } else {
-                    data_end.offset_from(data) as usize
-                };
-                let entry = &mut (*tile_buffers.offset(r as isize))[c as usize];
-                entry.data = data;
-                entry.size = size;
-                data = data.offset(size as isize);
-            }
-            tc += 1;
-        }
-    }
-}
-
-// SAFETY: caller guarantees `pbi`, `dcb`, and `cb_buffer_base` cover `(mi_row, mi_col)`.
-#[inline]
-unsafe fn set_cb_buffer(
-    pbi: *mut AV1Decoder,
-    dcb: *mut DecoderCodingBlock,
-    cb_buffer_base: *mut CB_BUFFER,
-    num_planes: i32,
-    mi_row: i32,
-    mi_col: i32,
-) {
-    let cm = &raw const (*pbi).common;
-    let mib_size_log2 = (*(*cm).seq_params).mib_size_log2;
-    let stride = ((*cm).mi_params.mi_cols >> mib_size_log2) + 1;
-    let offset = (mi_row >> mib_size_log2) * stride + (mi_col >> mib_size_log2);
-    let cb_buffer = cb_buffer_base.offset(offset as isize);
-    for plane in 0..(num_planes as usize) {
-        (*dcb).dqcoeff_block[plane] = (*cb_buffer).dqcoeff[plane].as_mut_ptr();
-        (*dcb).eob_data[plane] = (*cb_buffer).eob_data[plane].as_mut_ptr();
-        (*dcb).cb_offset[plane] = 0;
-        (*dcb).txb_offset[plane] = 0;
-    }
-    let xd = &raw mut (*dcb).xd;
-    (*xd).plane[0].color_index_map = (*cb_buffer).color_index_map[0].as_mut_ptr();
-    (*xd).plane[1].color_index_map = (*cb_buffer).color_index_map[1].as_mut_ptr();
-    (*xd).color_index_map_offset = [0; 2];
-}
-
-// SAFETY: caller guarantees `pbi` is valid and no workers are active.
-#[inline]
-unsafe fn decoder_alloc_tile_data(pbi: *mut AV1Decoder, n_tiles: i32) {
-    let err = (*pbi).common.error;
-    aom_free((*pbi).tile_data.cast::<::core::ffi::c_void>());
-    (*pbi).allocated_tiles = 0;
-    (*pbi).tile_data = aom_memalign(
-        32,
-        (n_tiles as usize).wrapping_mul(::core::mem::size_of::<TileDataDec>()),
-    )
-    .cast::<TileDataDec>();
-    if (*pbi).tile_data.is_null() {
-        raise_alloc_error(err, b"Failed to allocate pbi->tile_data\0");
-    }
-    (*pbi).allocated_tiles = n_tiles;
-    for i in 0..n_tiles {
-        ::core::ptr::write_bytes(
-            &raw mut (*(*pbi).tile_data.offset(i as isize)).dec_row_mt_sync,
-            0,
-            1,
-        );
-    }
-    (*pbi).allocated_row_mt_sync_rows = 0;
-}
-
-// SAFETY: caller guarantees `dec_row_mt_sync` and `cm` are valid and no workers
-// are accessing `dec_row_mt_sync`.
-#[inline]
-unsafe fn dec_row_mt_alloc(dec_row_mt_sync: *mut AV1DecRowMTSync, cm: *mut AV1_COMMON, rows: i32) {
-    (*dec_row_mt_sync).allocated_sb_rows = rows;
-    let err = (*cm).error;
-    (*dec_row_mt_sync).mutex_ =
-        aom_malloc(::core::mem::size_of::<pthread_mutex_t>().wrapping_mul(rows as usize))
-            .cast::<pthread_mutex_t>();
-    if (*dec_row_mt_sync).mutex_.is_null() {
-        raise_alloc_error(err, b"Failed to allocate dec_row_mt_sync->mutex_\0");
-    }
-    for i in 0..rows {
-        crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-            (*dec_row_mt_sync).mutex_.offset(i as isize),
-            ::core::ptr::null(),
-        ));
-    }
-    (*dec_row_mt_sync).cond_ =
-        aom_malloc(::core::mem::size_of::<pthread_cond_t>().wrapping_mul(rows as usize))
-            .cast::<pthread_cond_t>();
-    if (*dec_row_mt_sync).cond_.is_null() {
-        raise_alloc_error(err, b"Failed to allocate dec_row_mt_sync->cond_\0");
-    }
-    for i in 0..rows {
-        crate::platform::sync_op(crate::platform::SyncOp::CondInit(
-            (*dec_row_mt_sync).cond_.offset(i as isize),
-            ::core::ptr::null(),
-        ));
-    }
-    (*dec_row_mt_sync).cur_sb_col =
-        aom_malloc(::core::mem::size_of::<i32>().wrapping_mul(rows as usize)).cast::<i32>();
-    if (*dec_row_mt_sync).cur_sb_col.is_null() {
-        raise_alloc_error(err, b"Failed to allocate dec_row_mt_sync->cur_sb_col\0");
-    }
-    (*dec_row_mt_sync).sync_range = core::get_sync_range((*cm).width);
-}
-
-// SAFETY: caller guarantees `dec_row_mt_sync` is null or points to a valid
-// `AV1DecRowMTSync` with no active worker threads holding its locks/condvars.
-pub unsafe extern "C-unwind" fn av1_dec_row_mt_dealloc(dec_row_mt_sync: *mut AV1DecRowMTSync) {
-    if !dec_row_mt_sync.is_null() {
-        let rows = (*dec_row_mt_sync).allocated_sb_rows;
-        if !(*dec_row_mt_sync).mutex_.is_null() {
-            for i in 0..rows {
-                crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
-                    (*dec_row_mt_sync).mutex_.offset(i as isize),
-                ));
-            }
-            aom_free((*dec_row_mt_sync).mutex_.cast::<::core::ffi::c_void>());
-        }
-        if !(*dec_row_mt_sync).cond_.is_null() {
-            for i in 0..rows {
-                crate::platform::sync_op(crate::platform::SyncOp::CondDestroy(
-                    (*dec_row_mt_sync).cond_.offset(i as isize),
-                ));
-            }
-            aom_free((*dec_row_mt_sync).cond_.cast::<::core::ffi::c_void>());
-        }
-        aom_free((*dec_row_mt_sync).cur_sb_col.cast::<::core::ffi::c_void>());
-        ::core::ptr::write_bytes(dec_row_mt_sync, 0, 1);
-    }
-}
-
-// SAFETY: caller guarantees `dec_row_mt_sync` is initialized with `allocated_sb_rows > r`
-// and raw pointers only (no whole-struct borrows across synchronization).
-#[inline]
-unsafe fn sync_read(dec_row_mt_sync: *mut AV1DecRowMTSync, r: i32, c: i32) {
-    let nsync = (*dec_row_mt_sync).sync_range;
-    if r != 0 && (c & (nsync - 1)) == 0 {
-        let prev = (r - 1) as isize;
-        let mutex = (*dec_row_mt_sync).mutex_.offset(prev);
-        let cond = (*dec_row_mt_sync).cond_.offset(prev);
-        let delay = (*dec_row_mt_sync).intrabc_extra_top_right_sb_delay;
-        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(mutex));
-        while c > *(*dec_row_mt_sync).cur_sb_col.offset(prev) - nsync - delay {
-            crate::platform::sync_op(crate::platform::SyncOp::CondWait(cond, mutex));
-        }
-        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(mutex));
-    }
-}
-
-// SAFETY: caller guarantees `dec_row_mt_sync` is initialized with `allocated_sb_rows > r`.
-#[inline]
-unsafe fn sync_write(dec_row_mt_sync: *mut AV1DecRowMTSync, r: i32, c: i32, sb_cols: i32) {
-    let nsync = (*dec_row_mt_sync).sync_range;
-    let delay = (*dec_row_mt_sync).intrabc_extra_top_right_sb_delay;
-    if let Some(cur) = core::sync_write_value(c, sb_cols, nsync, delay) {
-        let idx = r as isize;
-        let mutex = (*dec_row_mt_sync).mutex_.offset(idx);
-        let cond = (*dec_row_mt_sync).cond_.offset(idx);
-        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(mutex));
-        *(*dec_row_mt_sync).cur_sb_col.offset(idx) = cur;
-        crate::platform::sync_op(crate::platform::SyncOp::CondSignal(cond));
-        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(mutex));
-    }
-}
-
-// SAFETY: caller guarantees `pbi` and `xd` are valid during row-MT error unwinding.
-#[inline]
-unsafe fn signal_decoding_done_for_erroneous_row(pbi: *mut AV1Decoder, xd: *const MACROBLOCKD) {
-    let cm = &raw mut (*pbi).common;
-    let tile = &raw const (*xd).tile;
-    let sb_row_in_tile = ((*xd).mi_row - (*tile).mi_row_start) >> (*(*cm).seq_params).mib_size_log2;
-    let sb_cols_in_tile = av1_get_sb_cols_in_tile(cm, tile);
-    let tile_data = (*pbi)
-        .tile_data
-        .offset(((*tile).tile_row * (*cm).tiles.cols + (*tile).tile_col) as isize);
-    sync_write(
-        &raw mut (*tile_data).dec_row_mt_sync,
-        sb_row_in_tile,
-        sb_cols_in_tile - 1,
-        sb_cols_in_tile,
-    );
-}
-
-// SAFETY: caller guarantees `pbi`, `td`, and `tile_info` are valid for this row-MT worker.
-#[inline]
-unsafe fn decode_tile_sb_row(
-    pbi: *mut AV1Decoder,
-    td: *mut ThreadData,
-    tile_info: *const TileInfo,
-    mi_row: i32,
-) {
-    let cm = &raw mut (*pbi).common;
-    let num_planes = av1_num_planes(cm);
-    let tile_data = (*pbi)
-        .tile_data
-        .offset(((*tile_info).tile_row * (*cm).tiles.cols + (*tile_info).tile_col) as isize);
-    let sb_cols_in_tile = av1_get_sb_cols_in_tile(cm, tile_info);
-    let mib_log2 = (*(*cm).seq_params).mib_size_log2;
-    let mib_size = (*(*cm).seq_params).mib_size;
-    let sb_size = (*(*cm).seq_params).sb_size;
-    let sb_row_in_tile = (mi_row - (*tile_info).mi_row_start) >> mib_log2;
-    let mut sb_col_in_tile = 0;
-    let mut mi_col = (*tile_info).mi_col_start;
-    while mi_col < (*tile_info).mi_col_end {
-        set_cb_buffer(
-            pbi,
-            &raw mut (*td).dcb,
-            (*pbi).cb_buffer_base,
-            num_planes,
-            mi_row,
-            mi_col,
-        );
-        sync_read(
-            &raw mut (*tile_data).dec_row_mt_sync,
-            sb_row_in_tile,
-            sb_col_in_tile,
-        );
-        crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-        let row_mt_exit = (*pbi).frame_row_mt_info.row_mt_exit;
-        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-        if row_mt_exit == 0 {
-            decode_partition(pbi, td, mi_row, mi_col, (*td).bit_reader, sb_size, 0x2);
-        }
-        sync_write(
-            &raw mut (*tile_data).dec_row_mt_sync,
-            sb_row_in_tile,
-            sb_col_in_tile,
-            sb_cols_in_tile,
-        );
-        mi_col += mib_size;
-        sb_col_in_tile += 1;
-    }
-}
-
-// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a live buffer.
-unsafe fn check_trailing_bits_after_symbol_coder(r: *mut aom_reader) -> i32 {
-    let reader = &*r;
-    let has_overflowed = aom_reader_has_overflowed(reader) != 0;
-    let nb_bits = aom_reader_tell(reader);
-    let begin = aom_reader_find_begin(reader);
-    let end = aom_reader_find_end(reader);
-    let buf = if begin < end {
-        ::core::slice::from_raw_parts(begin, end.offset_from(begin) as usize)
-    } else {
-        &[]
-    };
-    if core::check_trailing_bits_after_symbol_coder_slice(buf, nb_bits, has_overflowed) {
-        0
-    } else {
-        -1
-    }
-}
-
-// SAFETY: caller guarantees `td` points to a valid `ThreadData` owned by this thread.
-#[inline]
-unsafe fn set_decode_func_pointers(td: *mut ThreadData, parse_decode_flag: i32) {
-    (*td).read_coeffs_tx_intra_block_visit = Some(decode_block_void);
-    (*td).predict_and_recon_intra_block_visit = Some(decode_block_void);
-    (*td).read_coeffs_tx_inter_block_visit = Some(decode_block_void);
-    (*td).inverse_tx_inter_block_visit = Some(decode_block_void);
-    (*td).predict_inter_block_visit = Some(predict_inter_block_void);
-    (*td).cfl_store_inter_block_visit = Some(cfl_store_inter_block_void);
-    if parse_decode_flag & 0x1 != 0 {
-        (*td).read_coeffs_tx_intra_block_visit = Some(read_coeffs_tx_intra_block);
-        (*td).read_coeffs_tx_inter_block_visit = Some(av1_read_coeffs_txb);
-    }
-    if parse_decode_flag & 0x2 != 0 {
-        (*td).predict_and_recon_intra_block_visit = Some(predict_and_reconstruct_intra_block);
-        (*td).inverse_tx_inter_block_visit = Some(inverse_transform_inter_block);
-        (*td).predict_inter_block_visit = Some(predict_inter_block);
-        (*td).cfl_store_inter_block_visit = Some(cfl_store_inter_block);
-    }
-}
-
-// SAFETY: caller guarantees `pbi` and `td` are valid and this worker exclusively
-// owns tile `(tile_row, tile_col)`.
-#[inline]
-unsafe fn decode_tile(pbi: *mut AV1Decoder, td: *mut ThreadData, tile_row: i32, tile_col: i32) {
-    let mut tile_info = TileInfo {
-        mi_row_start: 0,
-        mi_row_end: 0,
-        mi_col_start: 0,
-        mi_col_end: 0,
-        tile_row: 0,
-        tile_col: 0,
-    };
-    let cm = &raw mut (*pbi).common;
-    let num_planes = av1_num_planes(cm);
-    av1_tile_set_row(&raw mut tile_info, cm, tile_row);
-    av1_tile_set_col(&raw mut tile_info, cm, tile_col);
-    let dcb = &raw mut (*td).dcb;
-    let xd = &raw mut (*dcb).xd;
-    av1_zero_above_context(
-        cm,
-        xd,
-        tile_info.mi_col_start,
-        tile_info.mi_col_end,
-        tile_row,
-    );
-    av1_reset_loop_filter_delta(xd, num_planes);
-    av1_reset_loop_restoration(xd, num_planes);
-    let sb_size = (*(*cm).seq_params).sb_size;
-    let mib_size = (*(*cm).seq_params).mib_size;
-    let mut mi_row = tile_info.mi_row_start;
-    while mi_row < tile_info.mi_row_end {
-        av1_zero_left_context(xd);
-        let mut mi_col = tile_info.mi_col_start;
-        while mi_col < tile_info.mi_col_end {
-            set_cb_buffer(pbi, dcb, &raw mut (*td).cb_buffer_base, num_planes, 0, 0);
-            decode_partition(pbi, td, mi_row, mi_col, (*td).bit_reader, sb_size, 0x3);
-            if aom_reader_has_overflowed(&*(*td).bit_reader) != 0 {
-                aom_merge_corrupted_flag(&raw mut (*dcb).corrupted, 1);
-                return;
-            }
-            mi_col += mib_size;
-        }
-        mi_row += mib_size;
-    }
-    let corrupted = i32::from(check_trailing_bits_after_symbol_coder((*td).bit_reader) != 0);
-    aom_merge_corrupted_flag(&raw mut (*dcb).corrupted, corrupted);
-}
-
-// SAFETY: caller guarantees `pbi` is valid and `(*pbi).dcb.xd.seg_mask` can be
-// lazily allocated using `aom_memalign` on the main thread.
-#[inline]
-unsafe fn ensure_seg_mask_allocated(pbi: *mut AV1Decoder) {
-    if (*pbi).dcb.xd.seg_mask.is_null() {
-        (*pbi).dcb.xd.seg_mask = aom_memalign(16, 2 * (1 << 7) * (1 << 7)).cast::<u8>();
-        if (*pbi).dcb.xd.seg_mask.is_null() {
-            raise_alloc_error(
-                (*pbi).common.error,
-                b"Failed to allocate pbi->dcb.xd.seg_mask\0",
-            );
-        }
-    }
-}
-
-// SAFETY: caller guarantees `pbi` and `data..data_end` are valid for single-threaded tile decoding.
-unsafe fn decode_tiles(
-    pbi: *mut AV1Decoder,
-    data: *const u8,
-    data_end: *const u8,
-    start_tile: i32,
-    end_tile: i32,
-) -> *const u8 {
-    let cm = &raw mut (*pbi).common;
-    let td = &raw mut (*pbi).td;
-    let tile_cols = (*cm).tiles.cols;
-    let tile_rows = (*cm).tiles.rows;
-    let n_tiles = tile_cols * tile_rows;
-    let large_scale = (*cm).tiles.large_scale != 0;
-    let win = core::compute_tile_decode_window(
-        large_scale,
-        tile_rows,
-        tile_cols,
-        (*pbi).dec_tile_row,
-        (*pbi).dec_tile_col,
-        (*pbi).inv_tile_order != 0,
-        (*cm).features.disable_cdf_update,
-    );
-    if core::tile_window_is_empty(&win, tile_cols, start_tile, end_tile) {
-        return data;
-    }
-    c_assert!(
-        tile_rows <= 64,
-        c"tile_rows <= MAX_TILE_ROWS",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        2895,
-        c"decode_tiles"
-    );
-    c_assert!(
-        tile_cols <= 64,
-        c"tile_cols <= MAX_TILE_COLS",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        2896,
-        c"decode_tiles"
-    );
-    let tile_buffers = (*pbi).tile_buffers.as_mut_ptr();
-    let mut raw_data_end = ::core::ptr::null();
-    if large_scale && (*pbi).ext_tile_debug == 0 {
-        c_assert!(
-            (*pbi).dec_tile_row >= 0 && (*pbi).dec_tile_col >= 0,
-            c"pbi->dec_tile_row >= 0 && pbi->dec_tile_col >= 0",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            2438,
-            c"get_ls_single_tile_buffer"
-        );
-        let entry =
-            &mut (*tile_buffers.offset((*pbi).dec_tile_row as isize))[(*pbi).dec_tile_col as usize];
-        entry.data = data;
-        entry.size = (*pbi).coded_tile_data_size as usize;
-        raw_data_end = data.offset((*pbi).coded_tile_data_size as isize);
-    } else if large_scale && (*pbi).ext_tile_debug != 0 {
-        raw_data_end = get_ls_tile_buffers(pbi, data, data_end, tile_buffers);
-    } else {
-        get_tile_buffers(pbi, data, data_end, tile_buffers, start_tile, end_tile);
-    }
-    if (*pbi).tile_data.is_null() || n_tiles != (*pbi).allocated_tiles {
-        decoder_alloc_tile_data(pbi, n_tiles);
-    }
-    ensure_seg_mask_allocated(pbi);
-    set_decode_func_pointers(td, 0x3);
-    (*td).dcb = (*pbi).dcb;
-    (*td).dcb.corrupted = 0;
-    (*td).dcb.mc_buf = (*td).mc_buf;
-    (*td).dcb.xd.tmp_conv_dst = (*td).tmp_conv_dst;
-    (*td).dcb.xd.tmp_obmc_bufs = (*td).tmp_obmc_bufs;
-
-    for tile_row in win.tile_rows_start..win.tile_rows_end {
-        let row = if win.inv_row_order {
-            tile_rows - 1 - tile_row
-        } else {
-            tile_row
-        };
-        for tile_col in win.tile_cols_start..win.tile_cols_end {
-            let col = if win.inv_col_order {
-                tile_cols - 1 - tile_col
-            } else {
-                tile_col
-            };
-            let tile_idx = row * tile_cols + col;
-            if tile_idx < start_tile || tile_idx > end_tile {
-                continue;
-            }
-            let tile_data = (*pbi).tile_data.offset(tile_idx as isize);
-            let tile_bs_buf = &(*tile_buffers.offset(row as isize))[col as usize];
-            (*td).bit_reader = &raw mut (*tile_data).bit_reader;
-            ::core::ptr::write_bytes(&raw mut (*td).cb_buffer_base.dqcoeff, 0, 1);
-            av1_tile_init(&raw mut (*td).dcb.xd.tile, cm, row, col);
-            (*td).dcb.xd.current_base_qindex = (*cm).quant_params.base_qindex;
-            setup_bool_decoder(
-                &raw mut (*td).dcb.xd,
-                tile_bs_buf.data,
-                data_end,
-                tile_bs_buf.size,
-                &raw mut (*pbi).error,
-                (*td).bit_reader,
-                win.allow_update_cdf,
-            );
-            av1_init_macroblockd(cm, &raw mut (*td).dcb.xd);
-            av1_init_above_context(
-                &raw mut (*cm).above_contexts,
-                av1_num_planes(cm),
-                row,
-                &raw mut (*td).dcb.xd,
-            );
-            (*tile_data).tctx = *(*cm).fc;
-            (*td).dcb.xd.tile_ctx = &raw mut (*tile_data).tctx;
-            decode_tile(pbi, td, row, col);
-            aom_merge_corrupted_flag(&raw mut (*pbi).dcb.corrupted, (*td).dcb.corrupted);
-            if (*pbi).dcb.corrupted != 0 {
-                aom_internal_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"Failed to decode tile data\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                );
-            }
-        }
-    }
-    if large_scale {
-        if n_tiles == 1 {
-            return aom_reader_find_end(&(*(*pbi).tile_data).bit_reader);
-        }
-        return raw_data_end;
-    }
-    aom_reader_find_end(&(*(*pbi).tile_data.offset(end_tile as isize)).bit_reader)
-}
-
-// SAFETY: caller guarantees `tile_mt_info` has an initialized `job_mutex` and `job_queue`.
-unsafe fn get_dec_job_info(tile_mt_info: *mut AV1DecTileMT) -> *mut TileJobsDec {
-    let mut cur_job_info = ::core::ptr::null_mut();
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
-        (*tile_mt_info).job_mutex,
-    ));
-    if (*tile_mt_info).jobs_dequeued < (*tile_mt_info).jobs_enqueued {
-        cur_job_info = (*tile_mt_info)
-            .job_queue
-            .offset((*tile_mt_info).jobs_dequeued as isize);
-        (*tile_mt_info).jobs_dequeued += 1;
-    }
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
-        (*tile_mt_info).job_mutex,
-    ));
-    cur_job_info
-}
-
-// SAFETY: caller guarantees `pbi`, `thread_data`, `tile_buffer`, and `tile_data`
-// are valid and this worker exclusively owns `thread_data` and `tile_data`.
-#[inline]
-unsafe fn tile_worker_hook_init(
-    pbi: *mut AV1Decoder,
-    thread_data: *mut DecWorkerData,
-    tile_buffer: *const TileBufferDec,
-    tile_data: *mut TileDataDec,
-    allow_update_cdf: u8,
-) {
-    let cm = &raw mut (*pbi).common;
-    let td = (*thread_data).td;
-    let tile_row = (*tile_data).tile_info.tile_row;
-    let tile_col = (*tile_data).tile_info.tile_col;
-    (*td).bit_reader = &raw mut (*tile_data).bit_reader;
-    ::core::ptr::write_bytes(&raw mut (*td).cb_buffer_base.dqcoeff, 0, 1);
-    let xd = &raw mut (*td).dcb.xd;
-    av1_tile_init(&raw mut (*xd).tile, cm, tile_row, tile_col);
-    (*xd).current_base_qindex = (*cm).quant_params.base_qindex;
-    setup_bool_decoder(
-        xd,
-        (*tile_buffer).data,
-        (*thread_data).data_end,
-        (*tile_buffer).size,
-        &raw mut (*thread_data).error_info,
-        (*td).bit_reader,
-        allow_update_cdf,
-    );
-    av1_init_macroblockd(cm, xd);
-    (*xd).error_info = &raw mut (*thread_data).error_info;
-    av1_init_above_context(
-        &raw mut (*cm).above_contexts,
-        av1_num_planes(cm),
-        tile_row,
-        xd,
-    );
-    (*tile_data).tctx = *(*cm).fc;
-    (*xd).tile_ctx = &raw mut (*tile_data).tctx;
-}
-
-// SAFETY: C-ABI worker entry point invoked by `AVxWorker` with `arg1` pointing
-// to this worker's exclusive `DecWorkerData` and `arg2` pointing to shared `AV1Decoder`.
+// SAFETY: C-ABI worker entry point invoked by `AVxWorker` with worker-owned `arg1` and shared `arg2`.
 unsafe extern "C-unwind" fn tile_worker_hook(
-    arg1: *mut ::core::ffi::c_void,
-    arg2: *mut ::core::ffi::c_void,
+    a1: *mut ::core::ffi::c_void,
+    a2: *mut ::core::ffi::c_void,
 ) -> i32 {
-    let thread_data = arg1.cast::<DecWorkerData>();
-    let pbi = arg2.cast::<AV1Decoder>();
-    let cm = &raw mut (*pbi).common;
-    let td = (*thread_data).td;
-    match crate::jump::scope((*thread_data).error_info.jmp.as_mut_ptr().cast(), || {
-        (*thread_data).error_info.setjmp = 1;
-        let allow_update_cdf =
-            u8::from((*cm).tiles.large_scale == 0 && !(*cm).features.disable_cdf_update);
-        set_decode_func_pointers(td, 0x3);
-        c_assert!(
-            (*cm).tiles.cols > 0,
-            c"cm->tiles.cols > 0",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            3074,
-            c"tile_worker_hook"
-        );
-        while (*td).dcb.corrupted == 0 {
-            let cur_job_info = get_dec_job_info(&raw mut (*pbi).tile_mt_info);
-            if cur_job_info.is_null() {
-                break;
-            }
-            let tile_buffer = (*cur_job_info).tile_buffer;
-            let tile_data = (*cur_job_info).tile_data;
-            tile_worker_hook_init(pbi, thread_data, tile_buffer, tile_data, allow_update_cdf);
-            decode_tile(
-                pbi,
-                td,
-                (*tile_data).tile_info.tile_row,
-                (*tile_data).tile_info.tile_col,
-            );
-        }
-        (*thread_data).error_info.setjmp = 0;
-        i32::from((*td).dcb.corrupted == 0)
-    }) {
-        Some(value) => value,
-        None => {
-            (*thread_data).error_info.setjmp = 0;
-            (*(*thread_data).td).dcb.corrupted = 1;
-            0
-        }
-    }
+    let (wd, pbi) = (a1.cast::<DecWorkerData>(), a2.cast::<AV1Decoder>());
+    let mut env = env::TileEnv::new(pbi, (*wd).td, wd, (*wd).data_end);
+    let r = crate::jump::scope((*wd).error_info.jmp.as_mut_ptr().cast(), || {
+        (*wd).error_info.setjmp = 1;
+        core::tile_worker_loop_core(&mut env)
+    });
+    (*wd).error_info.setjmp = 0;
+    r.unwrap_or_else(|| {
+        (*(*wd).td).dcb.corrupted = 1;
+        0
+    })
 }
 
-// SAFETY: caller holds `(*pbi).row_mt_mutex_` and guarantees `pbi` is valid.
-unsafe fn get_next_job_info(
-    pbi: *mut AV1Decoder,
-    next_job_info: &mut AV1DecRowMTJobInfo,
-    end_of_frame: &mut i32,
-) -> i32 {
-    let cm = &raw mut (*pbi).common;
-    let info = &raw mut (*pbi).frame_row_mt_info;
-    let sb_mi_size = mi_size_wide[(*(*cm).seq_params).sb_size as usize] as i32;
-    *next_job_info = AV1DecRowMTJobInfo {
-        tile_row: 0,
-        tile_col: 0,
-        mi_row: 0,
-    };
-    *end_of_frame = i32::from(
-        (*info).mi_rows_decode_started == (*info).mi_rows_to_decode || (*info).row_mt_exit == 1,
-    );
-    if *end_of_frame != 0 {
-        return 1;
-    }
-    c_assert!(
-        (*info).mi_rows_parse_done >= (*info).mi_rows_decode_started,
-        c"frame_row_mt_info->mi_rows_parse_done >= frame_row_mt_info->mi_rows_decode_started",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        3153,
-        c"get_next_job_info"
-    );
-    if (*info).mi_rows_parse_done == (*info).mi_rows_decode_started {
-        return 0;
-    }
-    let tile_cols = (*cm).tiles.cols;
-    let mut min_threads_working = i32::MAX;
-    let mut max_mis_to_decode = 0;
-    let mut best_row = -1;
-    let mut best_col = -1;
-    for r in (*info).tile_rows_start..(*info).tile_rows_end {
-        for c in (*info).tile_cols_start..(*info).tile_cols_end {
-            let idx = r * tile_cols + c;
-            if idx < (*info).start_tile || idx > (*info).end_tile {
-                continue;
-            }
-            let tile_data = (*pbi).tile_data.offset(idx as isize);
-            let sync = &raw const (*tile_data).dec_row_mt_sync;
-            let working = (*sync).num_threads_working;
-            let waiting =
-                ((*sync).mi_rows_parse_done - (*sync).mi_rows_decode_started) * (*sync).mi_cols;
-            let to_decode = ((*sync).mi_rows - (*sync).mi_rows_decode_started) * (*sync).mi_cols;
-            c_assert!(
-                to_decode >= waiting,
-                c"num_mis_to_decode >= num_mis_waiting_for_decode",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                3178,
-                c"get_next_job_info"
-            );
-            if waiting > 0 {
-                if working < min_threads_working {
-                    min_threads_working = working;
-                    max_mis_to_decode = 0;
-                }
-                let max_w = core::max_row_mt_workers_for_sb_rows(av1_get_sb_rows_in_tile(
-                    cm,
-                    &raw const (*tile_data).tile_info,
-                ));
-                if working == min_threads_working
-                    && to_decode > max_mis_to_decode
-                    && working < max_w
-                {
-                    max_mis_to_decode = to_decode;
-                    best_row = r;
-                    best_col = c;
-                }
-            }
-        }
-    }
-    if best_row == -1 || best_col == -1 {
-        return 0;
-    }
-    let tile_data = (*pbi)
-        .tile_data
-        .offset((best_row * tile_cols + best_col) as isize);
-    let sync = &raw mut (*tile_data).dec_row_mt_sync;
-    next_job_info.tile_row = best_row;
-    next_job_info.tile_col = best_col;
-    next_job_info.mi_row = (*sync).mi_rows_decode_started + (*tile_data).tile_info.mi_row_start;
-    (*sync).num_threads_working += 1;
-    (*sync).mi_rows_decode_started += sb_mi_size;
-    (*info).mi_rows_decode_started += sb_mi_size;
-    c_assert!(
-        (*info).mi_rows_parse_done >= (*info).mi_rows_decode_started,
-        c"frame_row_mt_info->mi_rows_parse_done >= frame_row_mt_info->mi_rows_decode_started",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        3212,
-        c"get_next_job_info"
-    );
-    if (*info).mi_rows_decode_started == (*info).mi_rows_to_decode {
-        crate::platform::sync_op(crate::platform::SyncOp::CondBroadcast((*pbi).row_mt_cond_));
-    }
-    1
-}
-
-// SAFETY: caller guarantees `pbi`, `td`, and `tile_data` are valid for this row-MT parse worker.
-#[inline]
-unsafe fn parse_tile_row_mt(
-    pbi: *mut AV1Decoder,
-    td: *mut ThreadData,
-    tile_data: *mut TileDataDec,
-) {
-    let cm = &raw mut (*pbi).common;
-    let sb_size = (*(*cm).seq_params).sb_size;
-    let sb_mi_size = mi_size_wide[sb_size as usize] as i32;
-    let mib_size = (*(*cm).seq_params).mib_size;
-    let num_planes = av1_num_planes(cm);
-    let tile_info = &raw const (*tile_data).tile_info;
-    let dcb = &raw mut (*td).dcb;
-    let xd = &raw mut (*dcb).xd;
-    av1_zero_above_context(
-        cm,
-        xd,
-        (*tile_info).mi_col_start,
-        (*tile_info).mi_col_end,
-        (*tile_info).tile_row,
-    );
-    av1_reset_loop_filter_delta(xd, num_planes);
-    av1_reset_loop_restoration(xd, num_planes);
-    let mut mi_row = (*tile_info).mi_row_start;
-    while mi_row < (*tile_info).mi_row_end {
-        av1_zero_left_context(xd);
-        let mut mi_col = (*tile_info).mi_col_start;
-        while mi_col < (*tile_info).mi_col_end {
-            set_cb_buffer(pbi, dcb, (*pbi).cb_buffer_base, num_planes, mi_row, mi_col);
-            decode_partition(pbi, td, mi_row, mi_col, (*td).bit_reader, sb_size, 0x1);
-            if aom_reader_has_overflowed(&*(*td).bit_reader) != 0 {
-                aom_merge_corrupted_flag(&raw mut (*dcb).corrupted, 1);
-                return;
-            }
-            mi_col += mib_size;
-        }
-        crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-        c_assert!(
-            (*pbi).frame_row_mt_info.mi_rows_parse_done
-                >= (*pbi).frame_row_mt_info.mi_rows_decode_started,
-            c"frame_row_mt_info->mi_rows_parse_done >= frame_row_mt_info->mi_rows_decode_started",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            3231,
-            c"signal_parse_sb_row_done"
-        );
-        (*tile_data).dec_row_mt_sync.mi_rows_parse_done += sb_mi_size;
-        (*pbi).frame_row_mt_info.mi_rows_parse_done += sb_mi_size;
-        crate::platform::sync_op(crate::platform::SyncOp::CondSignal((*pbi).row_mt_cond_));
-        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-        mi_row += mib_size;
-    }
-    let corrupted = i32::from(check_trailing_bits_after_symbol_coder((*td).bit_reader) != 0);
-    aom_merge_corrupted_flag(&raw mut (*dcb).corrupted, corrupted);
-}
-
-// SAFETY: C-ABI worker entry point invoked by `AVxWorker` with `arg1` pointing
-// to this worker's exclusive `DecWorkerData` and `arg2` pointing to shared `AV1Decoder`.
+// SAFETY: C-ABI worker entry point invoked by `AVxWorker` with worker-owned `arg1` and shared `arg2`.
 unsafe extern "C-unwind" fn row_mt_worker_hook(
-    arg1: *mut ::core::ffi::c_void,
-    arg2: *mut ::core::ffi::c_void,
+    a1: *mut ::core::ffi::c_void,
+    a2: *mut ::core::ffi::c_void,
 ) -> i32 {
-    let thread_data = arg1.cast::<DecWorkerData>();
-    let pbi = arg2.cast::<AV1Decoder>();
-    let td = (*thread_data).td;
-    let frame_row_mt_info = &raw mut (*pbi).frame_row_mt_info;
-    (*td).dcb.corrupted = 0;
-    match crate::jump::scope((*thread_data).error_info.jmp.as_mut_ptr().cast(), || {
-        (*thread_data).error_info.setjmp = 1;
-        let cm = &raw mut (*pbi).common;
-        let allow_update_cdf =
-            u8::from((*cm).tiles.large_scale == 0 && !(*cm).features.disable_cdf_update);
-        set_decode_func_pointers(td, 0x1);
-        c_assert!(
-            (*cm).tiles.cols > 0,
-            c"cm->tiles.cols > 0",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            3324,
-            c"row_mt_worker_hook"
-        );
-        while (*td).dcb.corrupted == 0 {
-            let cur_job_info = get_dec_job_info(&raw mut (*pbi).tile_mt_info);
-            if cur_job_info.is_null() {
-                break;
-            }
-            let tile_buffer = (*cur_job_info).tile_buffer;
-            let tile_data = (*cur_job_info).tile_data;
-            tile_worker_hook_init(pbi, thread_data, tile_buffer, tile_data, allow_update_cdf);
-            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-            (*tile_data).dec_row_mt_sync.num_threads_working += 1;
-            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-            parse_tile_row_mt(pbi, td, tile_data);
-            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-            (*tile_data).dec_row_mt_sync.num_threads_working -= 1;
-            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-        }
-        if (*td).dcb.corrupted != 0 {
-            (*thread_data).error_info.setjmp = 0;
-            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-            (*frame_row_mt_info).row_mt_exit = 1;
-            crate::platform::sync_op(crate::platform::SyncOp::CondBroadcast((*pbi).row_mt_cond_));
-            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-            return 0;
-        }
-        set_decode_func_pointers(td, 0x2);
-        loop {
-            let mut next_job = AV1DecRowMTJobInfo {
-                tile_row: 0,
-                tile_col: 0,
-                mi_row: 0,
-            };
-            let mut end_of_frame = 0;
-            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-            while get_next_job_info(pbi, &mut next_job, &mut end_of_frame) == 0 {
-                crate::platform::sync_op(crate::platform::SyncOp::CondWait(
-                    (*pbi).row_mt_cond_,
-                    (*pbi).row_mt_mutex_,
-                ));
-            }
-            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-            if end_of_frame != 0 {
-                break;
-            }
-            let tile_data = (*pbi)
-                .tile_data
-                .offset((next_job.tile_row * (*cm).tiles.cols + next_job.tile_col) as isize);
-            av1_tile_init(
-                &raw mut (*td).dcb.xd.tile,
-                cm,
-                next_job.tile_row,
-                next_job.tile_col,
-            );
-            av1_init_macroblockd(cm, &raw mut (*td).dcb.xd);
-            (*td).dcb.xd.error_info = &raw mut (*thread_data).error_info;
-            decode_tile_sb_row(pbi, td, &raw const (*tile_data).tile_info, next_job.mi_row);
-            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-            (*tile_data).dec_row_mt_sync.num_threads_working -= 1;
-            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-        }
-        (*thread_data).error_info.setjmp = 0;
-        i32::from((*td).dcb.corrupted == 0)
-    }) {
-        Some(value) => value,
-        None => {
-            (*thread_data).error_info.setjmp = 0;
-            (*(*thread_data).td).dcb.corrupted = 1;
-            crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*pbi).row_mt_mutex_));
-            (*frame_row_mt_info).row_mt_exit = 1;
-            crate::platform::sync_op(crate::platform::SyncOp::CondBroadcast((*pbi).row_mt_cond_));
-            crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*pbi).row_mt_mutex_));
-            signal_decoding_done_for_erroneous_row(pbi, &raw const (*(*thread_data).td).dcb.xd);
-            0
-        }
+    let (wd, pbi) = (a1.cast::<DecWorkerData>(), a2.cast::<AV1Decoder>());
+    (*(*wd).td).dcb.corrupted = 0;
+    let mut env = env::TileEnv::new(pbi, (*wd).td, wd, (*wd).data_end);
+    let r = crate::jump::scope((*wd).error_info.jmp.as_mut_ptr().cast(), || {
+        (*wd).error_info.setjmp = 1;
+        core::row_mt_worker_loop_core(&mut env)
+    });
+    (*wd).error_info.setjmp = 0;
+    r.unwrap_or_else(|| {
+        env.on_row_mt_unwind();
+        0
+    })
+}
+
+// SAFETY: caller guarantees `td` is valid and its MC temporary buffers were allocated by `alloc_mc_buf` (or null).
+pub unsafe extern "C-unwind" fn av1_free_mc_tmp_buf(td: *mut ThreadData) {
+    let (hbd, n) = ((*td).mc_buf_use_highbd != 0, ::core::ptr::null_mut());
+    let ptrs = [
+        env::decode_mc_ptr((*td).mc_buf[0], hbd),
+        env::decode_mc_ptr((*td).mc_buf[1], hbd),
+        (*td).tmp_conv_dst.cast(),
+        (*td).seg_mask.cast(),
+        (*td).tmp_obmc_bufs[0].cast(),
+        (*td).tmp_obmc_bufs[1].cast(),
+    ];
+    ((*td).mc_buf, (*td).mc_buf_size, (*td).mc_buf_use_highbd) = ([n; 2], 0, 0);
+    ((*td).tmp_conv_dst, (*td).seg_mask, (*td).tmp_obmc_bufs) = (n.cast(), n, [n; 2]);
+    for p in ptrs {
+        aom_free(p);
     }
 }
 
-// SAFETY: caller guarantees `tile_mt_info` and `cm` are valid and no workers are active.
-#[inline]
-unsafe fn alloc_dec_jobs(
-    tile_mt_info: *mut AV1DecTileMT,
-    cm: *mut AV1_COMMON,
-    tile_rows: i32,
-    tile_cols: i32,
-) {
-    (*tile_mt_info).alloc_tile_rows = tile_rows;
-    (*tile_mt_info).alloc_tile_cols = tile_cols;
-    let num_tiles = tile_rows * tile_cols;
-    let err = (*cm).error;
-    (*tile_mt_info).job_mutex =
-        aom_malloc(::core::mem::size_of::<pthread_mutex_t>().wrapping_mul(num_tiles as usize))
-            .cast::<pthread_mutex_t>();
-    if (*tile_mt_info).job_mutex.is_null() {
-        raise_alloc_error(err, b"Failed to allocate tile_mt_info->job_mutex\0");
-    }
-    for i in 0..num_tiles {
-        crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-            (*tile_mt_info).job_mutex.offset(i as isize),
-            ::core::ptr::null(),
-        ));
-    }
-    (*tile_mt_info).job_queue =
-        aom_malloc(::core::mem::size_of::<TileJobsDec>().wrapping_mul(num_tiles as usize))
-            .cast::<TileJobsDec>();
-    if (*tile_mt_info).job_queue.is_null() {
-        raise_alloc_error(err, b"Failed to allocate tile_mt_info->job_queue\0");
-    }
-}
-
-// SAFETY: caller guarantees `thread_data` is valid and its MC temporary buffers
-// were allocated by `allocate_mc_tmp_buf` (or null).
-pub unsafe extern "C-unwind" fn av1_free_mc_tmp_buf(thread_data: *mut ThreadData) {
-    for ref_0 in 0..2 {
-        let ptr = (*thread_data).mc_buf[ref_0];
-        if (*thread_data).mc_buf_use_highbd != 0 {
-            aom_free((((ptr as usize) << 1) as *mut u16).cast::<::core::ffi::c_void>());
-        } else {
-            aom_free(ptr.cast::<::core::ffi::c_void>());
-        }
-        (*thread_data).mc_buf[ref_0] = ::core::ptr::null_mut();
-    }
-    (*thread_data).mc_buf_size = 0;
-    (*thread_data).mc_buf_use_highbd = 0;
-    aom_free((*thread_data).tmp_conv_dst.cast::<::core::ffi::c_void>());
-    (*thread_data).tmp_conv_dst = ::core::ptr::null_mut();
-    aom_free((*thread_data).seg_mask.cast::<::core::ffi::c_void>());
-    (*thread_data).seg_mask = ::core::ptr::null_mut();
-    for i in 0..2 {
-        aom_free((*thread_data).tmp_obmc_bufs[i].cast::<::core::ffi::c_void>());
-        (*thread_data).tmp_obmc_bufs[i] = ::core::ptr::null_mut();
-    }
-}
-
-// SAFETY: caller guarantees `cm` and `thread_data` are valid and no worker is
-// accessing `thread_data`.
-#[inline]
-unsafe fn allocate_mc_tmp_buf(
-    cm: *mut AV1_COMMON,
-    thread_data: *mut ThreadData,
-    buf_size: i32,
-    use_highbd: i32,
-) {
-    let err = (*cm).error;
-    // Record the pointer representation before storing `mc_buf[0]` so that an
-    // OOM on `ref_0 == 1` still frees `mc_buf[0]` via the matching highbd path.
-    (*thread_data).mc_buf_use_highbd = use_highbd;
-    for ref_0 in 0..2 {
-        if use_highbd != 0 {
-            let hbd_mc_buf = aom_memalign(16, buf_size as usize).cast::<u16>();
-            if hbd_mc_buf.is_null() {
-                raise_alloc_error(err, b"Failed to allocate hbd_mc_buf\0");
-            }
-            ::core::ptr::write_bytes(hbd_mc_buf.cast::<u8>(), 0, buf_size as usize);
-            (*thread_data).mc_buf[ref_0] = (hbd_mc_buf as usize >> 1) as *mut u8;
-        } else {
-            let mc_buf = aom_memalign(16, buf_size as usize).cast::<u8>();
-            if mc_buf.is_null() {
-                raise_alloc_error(err, b"Failed to allocate thread_data->mc_buf[ref]\0");
-            }
-            ::core::ptr::write_bytes(mc_buf, 0, buf_size as usize);
-            (*thread_data).mc_buf[ref_0] = mc_buf;
-        }
-    }
-    (*thread_data).mc_buf_size = buf_size;
-    (*thread_data).tmp_conv_dst = aom_memalign(
-        32,
-        ((1 << 7) * (1 << 7)) * ::core::mem::size_of::<CONV_BUF_TYPE>(),
-    )
-    .cast::<CONV_BUF_TYPE>();
-    if (*thread_data).tmp_conv_dst.is_null() {
-        raise_alloc_error(err, b"Failed to allocate thread_data->tmp_conv_dst\0");
-    }
-    (*thread_data).seg_mask = aom_memalign(16, 2 * (1 << 7) * (1 << 7)).cast::<u8>();
-    if (*thread_data).seg_mask.is_null() {
-        raise_alloc_error(err, b"Failed to allocate thread_data->seg_mask\0");
-    }
-    for i in 0..2 {
-        (*thread_data).tmp_obmc_bufs[i] =
-            aom_memalign(16, 2 * 3 * (1 << 7) * (1 << 7)).cast::<u8>();
-        if (*thread_data).tmp_obmc_bufs[i].is_null() {
-            raise_alloc_error(err, b"Failed to allocate thread_data->tmp_obmc_bufs[i]\0");
-        }
-    }
-}
-
-// SAFETY: caller guarantees `pbi` is valid and all workers are idle or being synced.
-#[inline]
-unsafe fn run_dec_workers(
-    pbi: *mut AV1Decoder,
-    worker_hook: AVxWorkerHook,
-    data_end: *const u8,
-    num_workers: i32,
-) {
-    let winterface = aom_get_worker_interface();
-    for worker_idx in 0..num_workers {
-        let worker = (*pbi).tile_workers.offset(worker_idx as isize);
-        let thread_data = (*pbi).thread_data.offset(worker_idx as isize);
-        let td = (*thread_data).td;
-        (*td).dcb = (*pbi).dcb;
-        (*td).dcb.corrupted = 0;
-        (*td).dcb.mc_buf = (*td).mc_buf;
-        (*td).dcb.xd.tmp_conv_dst = (*td).tmp_conv_dst;
-        if worker_idx != 0 {
-            (*td).dcb.xd.seg_mask = (*td).seg_mask;
-        }
-        (*td).dcb.xd.tmp_obmc_bufs = (*td).tmp_obmc_bufs;
-        ((*winterface).sync).expect("non-null function pointer")(worker);
-        (*worker).hook = worker_hook;
-        (*worker).data1 = thread_data.cast::<::core::ffi::c_void>();
-        (*worker).data2 = pbi.cast::<::core::ffi::c_void>();
-    }
-    for worker_idx in (0..num_workers).rev() {
-        let worker = (*pbi).tile_workers.offset(worker_idx as isize);
-        let thread_data = (*worker).data1.cast::<DecWorkerData>();
-        (*thread_data).data_end = data_end;
-        (*worker).had_error = 0;
-        if worker_idx == 0 {
-            ((*winterface).execute).expect("non-null function pointer")(worker);
-        } else {
-            ((*winterface).launch).expect("non-null function pointer")(worker);
-        }
-    }
-    let mut corrupted = 0;
-    for worker_idx in (0..num_workers).rev() {
-        let worker = (*pbi).tile_workers.offset(worker_idx as isize);
-        let ok = ((*winterface).sync).expect("non-null function pointer")(worker);
-        aom_merge_corrupted_flag(&raw mut corrupted, i32::from(ok == 0));
-    }
-    (*pbi).dcb.corrupted = corrupted;
-}
-
-// SAFETY: caller guarantees `pbi` is valid and no workers are currently running.
-#[inline]
-unsafe fn decode_mt_init(pbi: *mut AV1Decoder) {
-    let cm = &raw mut (*pbi).common;
-    let err = (*cm).error;
-    let winterface = aom_get_worker_interface();
-    if (*pbi).num_workers == 0 {
-        let num_threads = (*pbi).max_threads;
-        (*pbi).tile_workers =
-            aom_malloc((num_threads as usize).wrapping_mul(::core::mem::size_of::<AVxWorker>()))
-                .cast::<AVxWorker>();
-        if (*pbi).tile_workers.is_null() {
-            raise_alloc_error(err, b"Failed to allocate pbi->tile_workers\0");
-        }
-        (*pbi).thread_data = aom_calloc(
-            num_threads as usize,
-            ::core::mem::size_of::<DecWorkerData>(),
-        )
-        .cast::<DecWorkerData>();
-        if (*pbi).thread_data.is_null() {
-            raise_alloc_error(err, b"Failed to allocate pbi->thread_data\0");
-        }
-        for worker_idx in 0..num_threads {
-            let worker = (*pbi).tile_workers.offset(worker_idx as isize);
-            let thread_data = (*pbi).thread_data.offset(worker_idx as isize);
-            ((*winterface).init).expect("non-null function pointer")(worker);
-            (*worker).thread_name = b"aom tile worker\0".as_ptr().cast::<::core::ffi::c_char>();
-            if worker_idx != 0
-                && ((*winterface).reset).expect("non-null function pointer")(worker) == 0
-            {
-                aom_internal_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_ERROR,
-                    b"Tile decoder thread creation failed\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                );
-            }
-            (*pbi).num_workers += 1;
-            if worker_idx != 0 {
-                let td =
-                    aom_memalign(32, ::core::mem::size_of::<ThreadData>()).cast::<ThreadData>();
-                if td.is_null() {
-                    raise_alloc_error(err, b"Failed to allocate thread_data->td\0");
-                }
-                ::core::ptr::write_bytes(td, 0, 1);
-                (*thread_data).td = td;
-            } else {
-                (*thread_data).td = &raw mut (*pbi).td;
-            }
-            (*thread_data).error_info.error_code = AOM_CODEC_OK;
-            (*thread_data).error_info.setjmp = 0;
-        }
-    }
-    let use_highbd = (*(*cm).seq_params).use_highbitdepth as i32;
-    let buf_size = MC_TEMP_BUF_PELS << use_highbd;
-    for worker_idx in 1..(*pbi).max_threads {
-        let td = (*(*pbi).thread_data.offset(worker_idx as isize)).td;
-        if (*td).mc_buf_size != buf_size {
-            av1_free_mc_tmp_buf(td);
-            allocate_mc_tmp_buf(cm, td, buf_size, use_highbd);
-        }
-    }
-}
-
-// SAFETY: caller guarantees `pbi` is valid, `tile_data` and `tile_buffers` cover
-// the requested window, and no workers are running.
-#[inline]
-unsafe fn tile_mt_queue(
-    pbi: *mut AV1Decoder,
-    tile_cols: i32,
-    tile_rows: i32,
-    win: &core::TileDecodeWindow,
-    start_tile: i32,
-    end_tile: i32,
-) {
-    let cm = &raw mut (*pbi).common;
-    let tile_mt_info = &raw mut (*pbi).tile_mt_info;
-    if (*tile_mt_info).alloc_tile_cols != tile_cols || (*tile_mt_info).alloc_tile_rows != tile_rows
-    {
-        av1_dealloc_dec_jobs(tile_mt_info);
-        alloc_dec_jobs(tile_mt_info, cm, tile_rows, tile_cols);
-    }
-    let mut enqueued = 0i32;
-    (*tile_mt_info).jobs_dequeued = 0;
-    for row in win.tile_rows_start..win.tile_rows_end {
-        for col in win.tile_cols_start..win.tile_cols_end {
-            let idx = row * tile_cols + col;
-            if idx < start_tile || idx > end_tile {
-                continue;
-            }
-            let slot = (*tile_mt_info).job_queue.offset(enqueued as isize);
-            (*slot).tile_buffer = &raw mut (*pbi).tile_buffers[row as usize][col as usize];
-            (*slot).tile_data = (*pbi).tile_data.offset(idx as isize);
-            enqueued += 1;
-        }
-    }
-    (*tile_mt_info).jobs_enqueued = enqueued;
-    if enqueued > 1 {
-        let jobs = ::core::slice::from_raw_parts_mut((*tile_mt_info).job_queue, enqueued as usize);
-        jobs.sort_by(|a, b| (*b.tile_buffer).size.cmp(&(*a.tile_buffer).size));
-    }
-}
-
-// SAFETY: caller guarantees `pbi` and `data..data_end` are valid for multi-threaded tile decoding.
-unsafe fn decode_tiles_mt(
-    pbi: *mut AV1Decoder,
-    data: *const u8,
-    data_end: *const u8,
-    start_tile: i32,
-    end_tile: i32,
-) -> *const u8 {
-    let cm = &raw mut (*pbi).common;
-    let tile_cols = (*cm).tiles.cols;
-    let tile_rows = (*cm).tiles.rows;
-    let n_tiles = tile_cols * tile_rows;
-    let large_scale = (*cm).tiles.large_scale != 0;
-    let win = core::compute_tile_decode_window(
-        large_scale,
-        tile_rows,
-        tile_cols,
-        (*pbi).dec_tile_row,
-        (*pbi).dec_tile_col,
-        false,
-        (*cm).features.disable_cdf_update,
-    );
-    let tile_count_tg = end_tile - start_tile + 1;
-    let num_workers = (*pbi).max_threads.min(tile_count_tg);
-    if core::tile_window_is_empty(&win, tile_cols, start_tile, end_tile) {
-        return data;
-    }
-    c_assert!(
-        tile_rows <= 64
-            && tile_cols <= 64
-            && tile_count_tg > 0
-            && num_workers > 0
-            && start_tile <= end_tile
-            && start_tile >= 0
-            && end_tile < n_tiles,
-        c"valid tile_mt bounds",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        3697,
-        c"decode_tiles_mt"
-    );
-    decode_mt_init(pbi);
-    let tile_buffers = (*pbi).tile_buffers.as_mut_ptr();
-    let raw_data_end = if large_scale {
-        c_assert!(
-            (*pbi).ext_tile_debug == 1,
-            c"pbi->ext_tile_debug == 1",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            3703,
-            c"decode_tiles_mt"
-        );
-        get_ls_tile_buffers(pbi, data, data_end, tile_buffers)
-    } else {
-        get_tile_buffers(pbi, data, data_end, tile_buffers, start_tile, end_tile);
-        ::core::ptr::null()
-    };
-    if (*pbi).tile_data.is_null() || n_tiles != (*pbi).allocated_tiles {
-        decoder_alloc_tile_data(pbi, n_tiles);
-    }
-    ensure_seg_mask_allocated(pbi);
-    for row in 0..tile_rows {
-        for col in 0..tile_cols {
-            let td = (*pbi).tile_data.offset((row * tile_cols + col) as isize);
-            av1_tile_init(&raw mut (*td).tile_info, cm, row, col);
-        }
-    }
-    tile_mt_queue(pbi, tile_cols, tile_rows, &win, start_tile, end_tile);
-    run_dec_workers(pbi, Some(tile_worker_hook), data_end, num_workers);
-    if (*pbi).dcb.corrupted != 0 {
-        aom_internal_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Failed to decode tile data\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    if large_scale {
-        if n_tiles == 1 {
-            return aom_reader_find_end(&(*(*pbi).tile_data).bit_reader);
-        }
-        return raw_data_end;
-    }
-    aom_reader_find_end(&(*(*pbi).tile_data.offset(end_tile as isize)).bit_reader)
-}
-
-// SAFETY: caller guarantees `pbi` is valid and no workers are running.
-#[inline]
-unsafe fn dec_alloc_cb_buf(pbi: *mut AV1Decoder) {
-    let cm = &raw mut (*pbi).common;
-    let mib_log2 = (*(*cm).seq_params).mib_size_log2;
-    let size =
-        (((*cm).mi_params.mi_rows >> mib_log2) + 1) * (((*cm).mi_params.mi_cols >> mib_log2) + 1);
-    if (*pbi).cb_buffer_alloc_size < size {
-        av1_dec_free_cb_buf(pbi);
-        let bytes = ::core::mem::size_of::<CB_BUFFER>().wrapping_mul(size as usize);
-        (*pbi).cb_buffer_base = aom_memalign(32, bytes).cast::<CB_BUFFER>();
-        if (*pbi).cb_buffer_base.is_null() {
-            raise_alloc_error((*cm).error, b"Failed to allocate pbi->cb_buffer_base\0");
-        }
-        ::core::ptr::write_bytes((*pbi).cb_buffer_base.cast::<u8>(), 0, bytes);
-        (*pbi).cb_buffer_alloc_size = size;
-    }
-}
-
-// SAFETY: caller guarantees `pbi` is valid, `tile_data` is allocated with
-// `max_sb_rows` sync rows, and no workers are running.
-#[inline]
-unsafe fn row_mt_frame_init(
-    pbi: *mut AV1Decoder,
-    win: &core::TileDecodeWindow,
-    start_tile: i32,
-    end_tile: i32,
-    max_sb_rows: i32,
-) {
-    let cm = &raw mut (*pbi).common;
-    let info = &raw mut (*pbi).frame_row_mt_info;
-    (*info).tile_rows_start = win.tile_rows_start;
-    (*info).tile_rows_end = win.tile_rows_end;
-    (*info).tile_cols_start = win.tile_cols_start;
-    (*info).tile_cols_end = win.tile_cols_end;
-    (*info).start_tile = start_tile;
-    (*info).end_tile = end_tile;
-    (*info).mi_rows_to_decode = 0;
-    (*info).mi_rows_parse_done = 0;
-    (*info).mi_rows_decode_started = 0;
-    (*info).row_mt_exit = 0;
-
-    let tile_cols = (*cm).tiles.cols;
-    let mask = (1 << (*(*cm).seq_params).mib_size_log2) - 1;
-    let intrabc_delay = av1_get_intrabc_extra_top_right_sb_delay(cm);
-    for tile_row in win.tile_rows_start..win.tile_rows_end {
-        for tile_col in win.tile_cols_start..win.tile_cols_end {
-            let idx = tile_row * tile_cols + tile_col;
-            if idx < start_tile || idx > end_tile {
-                continue;
-            }
-            let tile_data = (*pbi).tile_data.offset(idx as isize);
-            let ti = &(*tile_data).tile_info;
-            let sync = &raw mut (*tile_data).dec_row_mt_sync;
-            (*sync).mi_rows_parse_done = 0;
-            (*sync).mi_rows_decode_started = 0;
-            (*sync).num_threads_working = 0;
-            (*sync).mi_rows = (ti.mi_row_end - ti.mi_row_start + mask) & !mask;
-            (*sync).mi_cols = (ti.mi_col_end - ti.mi_col_start + mask) & !mask;
-            (*sync).intrabc_extra_top_right_sb_delay = intrabc_delay;
-            (*info).mi_rows_to_decode += (*sync).mi_rows;
-            ::core::ptr::write_bytes(
-                (*sync).cur_sb_col.cast::<u8>(),
-                0xff,
-                ::core::mem::size_of::<i32>().wrapping_mul(max_sb_rows as usize),
-            );
-        }
-    }
-    if (*pbi).row_mt_mutex_.is_null() {
-        (*pbi).row_mt_mutex_ =
-            aom_malloc(::core::mem::size_of::<pthread_mutex_t>()).cast::<pthread_mutex_t>();
-        if (*pbi).row_mt_mutex_.is_null() {
-            raise_alloc_error((*cm).error, b"Failed to allocate pbi->row_mt_mutex_\0");
-        }
-        crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-            (*pbi).row_mt_mutex_,
-            ::core::ptr::null(),
-        ));
-    }
-    if (*pbi).row_mt_cond_.is_null() {
-        (*pbi).row_mt_cond_ =
-            aom_malloc(::core::mem::size_of::<pthread_cond_t>()).cast::<pthread_cond_t>();
-        if (*pbi).row_mt_cond_.is_null() {
-            raise_alloc_error((*cm).error, b"Failed to allocate pbi->row_mt_cond_\0");
-        }
-        crate::platform::sync_op(crate::platform::SyncOp::CondInit(
-            (*pbi).row_mt_cond_,
-            ::core::ptr::null(),
-        ));
-    }
-}
-
-// SAFETY: caller guarantees `pbi` and `data..data_end` are valid for row-MT tile decoding.
-unsafe fn decode_tiles_row_mt(
-    pbi: *mut AV1Decoder,
-    data: *const u8,
-    data_end: *const u8,
-    start_tile: i32,
-    end_tile: i32,
-) -> *const u8 {
-    let cm = &raw mut (*pbi).common;
-    let tile_cols = (*cm).tiles.cols;
-    let tile_rows = (*cm).tiles.rows;
-    let n_tiles = tile_cols * tile_rows;
-    let large_scale = (*cm).tiles.large_scale != 0;
-    let win = core::compute_tile_decode_window(
-        large_scale,
-        tile_rows,
-        tile_cols,
-        (*pbi).dec_tile_row,
-        (*pbi).dec_tile_col,
-        false,
-        (*cm).features.disable_cdf_update,
-    );
-    let tile_count_tg = end_tile - start_tile + 1;
-    let max_threads = (*pbi).max_threads;
-    if core::tile_window_is_empty(&win, tile_cols, start_tile, end_tile) {
-        return data;
-    }
-    c_assert!(
-        tile_rows <= 64
-            && tile_cols <= 64
-            && tile_count_tg > 0
-            && max_threads > 0
-            && start_tile <= end_tile
-            && start_tile >= 0
-            && end_tile < n_tiles,
-        c"valid row_mt bounds",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        3881,
-        c"decode_tiles_row_mt"
-    );
-    decode_mt_init(pbi);
-    let tile_buffers = (*pbi).tile_buffers.as_mut_ptr();
-    let raw_data_end = if large_scale {
-        c_assert!(
-            (*pbi).ext_tile_debug == 1,
-            c"pbi->ext_tile_debug == 1",
-            c"upstream/aom/av1/decoder/decodeframe.c",
-            3889,
-            c"decode_tiles_row_mt"
-        );
-        get_ls_tile_buffers(pbi, data, data_end, tile_buffers)
-    } else {
-        get_tile_buffers(pbi, data, data_end, tile_buffers, start_tile, end_tile);
-        ::core::ptr::null()
-    };
-    if (*pbi).tile_data.is_null() || n_tiles != (*pbi).allocated_tiles {
-        if !(*pbi).tile_data.is_null() {
-            for i in 0..(*pbi).allocated_tiles {
-                av1_dec_row_mt_dealloc(
-                    &raw mut (*(*pbi).tile_data.offset(i as isize)).dec_row_mt_sync,
-                );
-            }
-        }
-        decoder_alloc_tile_data(pbi, n_tiles);
-    }
-    ensure_seg_mask_allocated(pbi);
-    let mut max_sb_rows = 0;
-    let mut num_workers = 0;
-    for row in 0..tile_rows {
-        for col in 0..tile_cols {
-            let td = (*pbi).tile_data.offset((row * tile_cols + col) as isize);
-            av1_tile_init(&raw mut (*td).tile_info, cm, row, col);
-            let sb_rows = av1_get_sb_rows_in_tile(cm, &raw const (*td).tile_info);
-            max_sb_rows = max_sb_rows.max(sb_rows);
-            num_workers += core::max_row_mt_workers_for_sb_rows(sb_rows);
-        }
-    }
-    num_workers = num_workers.min(max_threads);
-    if (*pbi).allocated_row_mt_sync_rows != max_sb_rows {
-        for i in 0..n_tiles {
-            let sync = &raw mut (*(*pbi).tile_data.offset(i as isize)).dec_row_mt_sync;
-            av1_dec_row_mt_dealloc(sync);
-            dec_row_mt_alloc(sync, cm, max_sb_rows);
-        }
-        (*pbi).allocated_row_mt_sync_rows = max_sb_rows;
-    }
-    tile_mt_queue(pbi, tile_cols, tile_rows, &win, start_tile, end_tile);
-    dec_alloc_cb_buf(pbi);
-    row_mt_frame_init(pbi, &win, start_tile, end_tile, max_sb_rows);
-    run_dec_workers(pbi, Some(row_mt_worker_hook), data_end, num_workers);
-    if (*pbi).dcb.corrupted != 0 {
-        aom_internal_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Failed to decode tile data\0"
-                .as_ptr()
-                .cast::<::core::ffi::c_char>(),
-        );
-    }
-    if large_scale {
-        if n_tiles == 1 {
-            return aom_reader_find_end(&(*(*pbi).tile_data).bit_reader);
-        }
-        return raw_data_end;
-    }
-    aom_reader_find_end(&(*(*pbi).tile_data.offset(end_tile as isize)).bit_reader)
-}
-
-// SAFETY: C-ABI error callback invoked by `aom_read_bit_buffer` when `data`
-// points to an initialized `AV1_COMMON` with an active `error` `setjmp` target.
+// SAFETY: C-ABI error callback invoked by `aom_read_bit_buffer` with `data` pointing to `AV1_COMMON`.
 #[inline]
 unsafe extern "C-unwind" fn error_handler(data: *mut ::core::ffi::c_void) {
-    let cm = data.cast::<AV1_COMMON>();
     aom_internal_error(
-        (*cm).error,
+        (*data.cast::<AV1_COMMON>()).error,
         AOM_CODEC_CORRUPT_FRAME,
-        b"Truncated packet\0".as_ptr().cast::<::core::ffi::c_char>(),
+        c"Truncated packet".as_ptr(),
     );
-}
-
-// SAFETY: caller guarantees `cm` and `rb` are valid during single-threaded header parsing.
-#[inline]
-unsafe fn read_film_grain(cm: *mut AV1_COMMON, rb: *mut aom_read_bit_buffer) {
-    let seq = &*(*cm).seq_params;
-    if seq.film_grain_params_present != 0 && ((*cm).show_frame != 0 || (*cm).showable_frame != 0) {
-        let remapped = (*cm).remapped_ref_idx;
-        let remapped_7 = [
-            remapped[0],
-            remapped[1],
-            remapped[2],
-            remapped[3],
-            remapped[4],
-            remapped[5],
-            remapped[6],
-        ];
-        let res = with_bit_cursor(rb, |cursor| {
-            core::read_film_grain_params_core(
-                &mut (*cm).film_grain_params,
-                seq,
-                (*cm).current_frame.frame_type,
-                &remapped_7,
-                cursor,
-            )
-        });
-        match res {
-            Ok(core::FilmGrainReadResult::Done) => {}
-            Ok(core::FilmGrainReadResult::CopyFromRef {
-                ref_idx,
-                random_seed,
-            }) => {
-                let buf = (*cm).ref_frame_map[ref_idx];
-                if buf.is_null() {
-                    aom_internal_error(
-                        (*cm).error,
-                        AOM_CODEC_UNSUP_BITSTREAM,
-                        b"Invalid Film grain reference idx\0"
-                            .as_ptr()
-                            .cast::<::core::ffi::c_char>(),
-                    );
-                }
-                if (*buf).film_grain_params_present == 0 {
-                    aom_internal_error(
-                        (*cm).error,
-                        AOM_CODEC_UNSUP_BITSTREAM,
-                        b"Film grain reference parameters not available\0"
-                            .as_ptr()
-                            .cast::<::core::ffi::c_char>(),
-                    );
-                }
-                (*cm).film_grain_params = (*buf).film_grain_params;
-                (*cm).film_grain_params.random_seed = random_seed;
-            }
-            Err(core::FilmGrainReadError::Static(e)) => raise_error((*cm).error, e.code, e.msg),
-            Err(core::FilmGrainReadError::InvalidRefIdx {
-                ref_idx,
-                remapped_ref_idx,
-            }) => {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_UNSUP_BITSTREAM,
-                    b"Invalid film grain reference idx %d. ref_frame_idx = {%d, %d, %d, %d, %d, %d, %d}\0"
-                        .as_ptr()
-                        .cast::<::core::ffi::c_char>(),
-                    ref_idx,
-                    remapped_ref_idx[0],
-                    remapped_ref_idx[1],
-                    remapped_ref_idx[2],
-                    remapped_ref_idx[3],
-                    remapped_ref_idx[4],
-                    remapped_ref_idx[5],
-                    remapped_ref_idx[6],
-                );
-            }
-        }
-    } else {
-        (*cm).film_grain_params = core::zeroed_film_grain();
-    }
-    (*cm).film_grain_params.bit_depth = seq.bit_depth as u32;
-    (*(*cm).cur_frame).film_grain_params = (*cm).film_grain_params;
 }
 
 // SAFETY: caller guarantees `rb`, `seq_params`, and `error_info` are valid.
@@ -6348,722 +10822,6 @@ pub unsafe extern "C-unwind" fn av1_read_sequence_header(
     }
 }
 
-// SAFETY: caller guarantees `cm` and `rb` are valid during single-threaded header parsing.
-#[inline]
-unsafe fn read_global_motion(cm: *mut AV1_COMMON, rb: *mut aom_read_bit_buffer) {
-    let allow_hp = (*cm).features.allow_high_precision_mv;
-    for frame in (LAST_FRAME as usize)..=(ALTREF_FRAME as usize) {
-        let ref_params = if !(*cm).prev_frame.is_null() {
-            &(*(*cm).prev_frame).global_motion[frame]
-        } else {
-            &default_warp_params
-        };
-        let mut params = with_bit_cursor(rb, |cursor| {
-            core::read_global_motion_params_core(ref_params, cursor, allow_hp)
-        });
-        if av1_get_shear_params(&raw mut params) == 0 {
-            params.invalid = 1;
-        }
-        (*cm).global_motion[frame] = params;
-    }
-    (*(*cm).cur_frame).global_motion = (*cm).global_motion;
-}
-
-// SAFETY: caller guarantees `cm` is valid and buffer pool is either locked or unused by workers.
-#[inline]
-unsafe fn reset_ref_frame_map(cm: *mut AV1_COMMON) {
-    let pool = (*cm).buffer_pool;
-    for slot in &mut (*cm).ref_frame_map {
-        decrease_ref_count(*slot, pool);
-        *slot = ::core::ptr::null_mut();
-    }
-}
-
-// SAFETY: caller guarantees `pbi` is valid during single-threaded header parsing.
-#[inline]
-unsafe fn update_ref_frame_id(pbi: *mut AV1Decoder) {
-    let flags = (*pbi).common.current_frame.refresh_frame_flags;
-    let cur_id = (*pbi).common.current_frame_id;
-    for i in 0..(REF_FRAMES as usize) {
-        if ((flags >> i) & 1) != 0 {
-            (*pbi).common.ref_frame_id[i] = cur_id;
-            (*pbi).valid_for_referencing[i] = 1;
-        }
-    }
-}
-
-// SAFETY: caller guarantees `cm` is valid with an initialized `buffer_pool`.
-#[inline]
-unsafe fn reset_frame_buffers(cm: *mut AV1_COMMON) {
-    let pool = (*cm).buffer_pool;
-    let frame_bufs = (*pool).frame_bufs;
-    lock_buffer_pool(pool);
-    reset_ref_frame_map(cm);
-    c_assert!(
-        (*(*cm).cur_frame).ref_count == 1,
-        c"cm->cur_frame->ref_count == 1",
-        c"upstream/aom/av1/decoder/decodeframe.c",
-        4553,
-        c"reset_frame_buffers"
-    );
-    for i in 0..((*pool).num_frame_bufs as isize) {
-        let fb = frame_bufs.offset(i);
-        if !((*fb).ref_count > 0 && fb != (*cm).cur_frame) {
-            (*fb).order_hint = 0;
-            (*fb).ref_order_hints = [0; 7];
-        }
-    }
-    av1_zero_unused_internal_frame_buffers(&raw mut (*pool).int_frame_buffers);
-    unlock_buffer_pool(pool);
-}
-
-// SAFETY: caller guarantees `pbi` and `rb` are valid during single-threaded header parsing.
-unsafe fn read_uncompressed_header(pbi: *mut AV1Decoder, rb: *mut aom_read_bit_buffer) -> i32 {
-    let cm = &raw mut (*pbi).common;
-    let seq = (*cm).seq_params;
-    let current_frame = &raw mut (*cm).current_frame;
-    let features = &raw mut (*cm).features;
-    let xd = &raw mut (*pbi).dcb.xd;
-    let pool = (*cm).buffer_pool;
-    let frame_bufs = (*pool).frame_bufs;
-
-    (*pbi).sframe_info.is_s_frame = 0;
-    (*pbi).sframe_info.is_s_frame_at_altref = 0;
-    if (*pbi).sequence_header_ready == 0 {
-        raise_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"No sequence header\0",
-        );
-    }
-
-    if (*seq).reduced_still_picture_hdr != 0 {
-        (*cm).show_existing_frame = 0;
-        (*cm).show_frame = 1;
-        (*current_frame).frame_type = KEY_FRAME as FRAME_TYPE;
-        if (*pbi).sequence_header_changed != 0 {
-            (*pbi).sequence_header_changed = 0;
-            (*pbi).decoding_first_frame = 1;
-            reset_frame_buffers(cm);
-        }
-        (*features).error_resilient_mode = true;
-    } else {
-        (*cm).show_existing_frame = aom_rb_read_bit(rb);
-        (*pbi).reset_decoder_state = 0;
-        if (*cm).show_existing_frame != 0 {
-            if (*pbi).sequence_header_changed != 0 {
-                raise_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"New sequence header starts with a show_existing_frame.\0",
-                );
-            }
-            let existing_idx = aom_rb_read_literal(rb, 3) as usize;
-            let frame_to_show = (*cm).ref_frame_map[existing_idx];
-            if frame_to_show.is_null() {
-                raise_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_UNSUP_BITSTREAM,
-                    b"Buffer does not contain a decoded frame\0",
-                );
-            }
-            if (*seq).decoder_model_info_present_flag != 0
-                && (*seq).timing_info.equal_picture_interval == 0
-            {
-                let len = (*seq).decoder_model_info.frame_presentation_time_length;
-                (*cm).frame_presentation_time =
-                    with_bit_cursor(rb, |cursor| cursor.read_unsigned_literal(len));
-            }
-            if (*seq).frame_id_numbers_present_flag != 0 {
-                let display_id = aom_rb_read_literal(rb, (*seq).frame_id_length);
-                if display_id != (*cm).ref_frame_id[existing_idx]
-                    || (*pbi).valid_for_referencing[existing_idx] == 0
-                {
-                    raise_error(
-                        &raw mut (*pbi).error,
-                        AOM_CODEC_CORRUPT_FRAME,
-                        b"Reference buffer frame ID mismatch\0",
-                    );
-                }
-            }
-            lock_buffer_pool(pool);
-            c_assert!(
-                (*frame_to_show).ref_count > 0
-                    && (*(*cm).cur_frame).ref_count == 1
-                    && (*(*cm).cur_frame).raw_frame_buffer.data.is_null(),
-                c"valid show_existing_frame buffer state",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                4639,
-                c"read_uncompressed_header"
-            );
-            assign_frame_buffer_p(&raw mut (*cm).cur_frame, frame_to_show);
-            (*pbi).reset_decoder_state =
-                i32::from((*frame_to_show).frame_type as i32 == KEY_FRAME as i32);
-            unlock_buffer_pool(pool);
-            (*cm).lf.filter_level = [0, 0];
-            (*cm).show_frame = 1;
-            (*current_frame).order_hint = (*frame_to_show).order_hint;
-            if (*frame_to_show).showable_frame == 0 {
-                raise_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_UNSUP_BITSTREAM,
-                    b"Buffer does not contain a showable frame\0",
-                );
-            }
-            if (*pbi).reset_decoder_state != 0 {
-                (*frame_to_show).showable_frame = 0;
-            }
-            (*cm).film_grain_params = (*frame_to_show).film_grain_params;
-            if (*pbi).reset_decoder_state != 0 {
-                (*current_frame).frame_type = KEY_FRAME as FRAME_TYPE;
-                (*current_frame).refresh_frame_flags = (1 << REF_FRAMES as i32) - 1;
-                (*cm).remapped_ref_idx.fill(INVALID_IDX);
-                if (*pbi).need_resync != 0 {
-                    reset_ref_frame_map(cm);
-                    (*pbi).need_resync = 0;
-                }
-                (*cm).current_frame_id = (*cm).ref_frame_id[existing_idx];
-                update_ref_frame_id(pbi);
-                (*features).refresh_frame_context =
-                    REFRESH_FRAME_CONTEXT_DISABLED as REFRESH_FRAME_CONTEXT_MODE;
-            } else {
-                (*current_frame).refresh_frame_flags = 0;
-            }
-            return 0;
-        }
-        (*current_frame).frame_type = aom_rb_read_literal(rb, 2) as FRAME_TYPE;
-        if (*pbi).sequence_header_changed != 0 {
-            if (*current_frame).frame_type as i32 == KEY_FRAME as i32 {
-                (*pbi).sequence_header_changed = 0;
-                (*pbi).decoding_first_frame = 1;
-                reset_frame_buffers(cm);
-            } else {
-                raise_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"Sequence header has changed without a keyframe.\0",
-                );
-            }
-        }
-        (*cm).show_frame = aom_rb_read_bit(rb);
-        if (*cm).show_frame == 0 {
-            (*pbi).is_arf_frame_present = 1;
-        }
-        if (*cm).show_frame == 0 && (*current_frame).frame_type as i32 == KEY_FRAME as i32 {
-            (*pbi).is_fwd_kf_present = 1;
-        }
-        if (*current_frame).frame_type as i32 == S_FRAME as i32 {
-            (*pbi).sframe_info.is_s_frame = 1;
-            (*pbi).sframe_info.is_s_frame_at_altref = i32::from((*cm).show_frame == 0);
-        }
-        if (*seq).still_picture != 0
-            && ((*current_frame).frame_type as i32 != KEY_FRAME as i32 || (*cm).show_frame == 0)
-        {
-            raise_error(
-                &raw mut (*pbi).error,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Still pictures must be coded as shown keyframes\0",
-            );
-        }
-        (*cm).showable_frame = i32::from((*current_frame).frame_type as i32 != KEY_FRAME as i32);
-        if (*cm).show_frame != 0 {
-            if (*seq).decoder_model_info_present_flag != 0
-                && (*seq).timing_info.equal_picture_interval == 0
-            {
-                let len = (*seq).decoder_model_info.frame_presentation_time_length;
-                (*cm).frame_presentation_time =
-                    with_bit_cursor(rb, |cursor| cursor.read_unsigned_literal(len));
-            }
-        } else {
-            (*cm).showable_frame = aom_rb_read_bit(rb);
-        }
-        (*(*cm).cur_frame).showable_frame = (*cm).showable_frame;
-        (*features).error_resilient_mode = frame_is_sframe(cm) != 0
-            || ((*current_frame).frame_type as i32 == KEY_FRAME as i32 && (*cm).show_frame != 0)
-            || aom_rb_read_bit(rb) != 0;
-    }
-
-    if (*current_frame).frame_type as i32 == KEY_FRAME as i32 && (*cm).show_frame != 0 {
-        (*pbi).valid_for_referencing = [0; 8];
-    }
-    (*features).disable_cdf_update = aom_rb_read_bit(rb) != 0;
-    (*features).allow_screen_content_tools = if (*seq).force_screen_content_tools == 2 {
-        aom_rb_read_bit(rb) != 0
-    } else {
-        (*seq).force_screen_content_tools != 0
-    };
-    (*features).cur_frame_force_integer_mv = if (*features).allow_screen_content_tools {
-        if (*seq).force_integer_mv == 2 {
-            aom_rb_read_bit(rb) != 0
-        } else {
-            (*seq).force_integer_mv != 0
-        }
-    } else {
-        false
-    };
-
-    let mut frame_size_override_flag = 0;
-    (*features).allow_intrabc = false;
-    (*features).primary_ref_frame = PRIMARY_REF_NONE;
-    if (*seq).reduced_still_picture_hdr == 0 {
-        if (*seq).frame_id_numbers_present_flag != 0 {
-            let id_len = (*seq).frame_id_length;
-            let diff_len = (*seq).delta_frame_id_length;
-            let have_prev = (*pbi).decoding_first_frame == 0
-                && !((*current_frame).frame_type as i32 == KEY_FRAME as i32
-                    && (*cm).show_frame != 0);
-            let prev_id = if have_prev { (*cm).current_frame_id } else { 0 };
-            (*cm).current_frame_id = aom_rb_read_literal(rb, id_len);
-            if have_prev && !core::validate_frame_id_delta((*cm).current_frame_id, prev_id, id_len)
-            {
-                raise_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"Invalid value of current_frame_id\0",
-                );
-            }
-            core::invalidate_expired_ref_frame_ids(
-                (*cm).current_frame_id,
-                id_len,
-                diff_len,
-                &(*cm).ref_frame_id,
-                &mut (*pbi).valid_for_referencing,
-            );
-        }
-        frame_size_override_flag = if frame_is_sframe(cm) != 0 {
-            1
-        } else {
-            aom_rb_read_bit(rb)
-        };
-        (*current_frame).order_hint =
-            aom_rb_read_literal(rb, (*seq).order_hint_info.order_hint_bits_minus_1 + 1) as u32;
-        if (*seq).order_hint_info.enable_order_hint != 0 {
-            (*current_frame).frame_number = (*current_frame).order_hint;
-        }
-        if !(*features).error_resilient_mode && frame_is_intra_only(cm) == 0 {
-            (*features).primary_ref_frame = aom_rb_read_literal(rb, PRIMARY_REF_BITS);
-        }
-    }
-
-    if (*seq).decoder_model_info_present_flag != 0 {
-        (*pbi).buffer_removal_time_present = aom_rb_read_bit(rb) != 0;
-        if (*pbi).buffer_removal_time_present {
-            with_bit_cursor(rb, |cursor| {
-                core::read_buffer_removal_times(
-                    &*seq,
-                    (*cm).temporal_layer_id,
-                    (*cm).spatial_layer_id,
-                    &mut (*cm).buffer_removal_times,
-                    cursor,
-                );
-            });
-        }
-    }
-
-    if (*current_frame).frame_type as i32 == KEY_FRAME as i32 {
-        (*current_frame).refresh_frame_flags = if (*cm).show_frame == 0 {
-            aom_rb_read_literal(rb, REF_FRAMES as i32)
-        } else {
-            (1 << REF_FRAMES as i32) - 1
-        };
-        (*cm).remapped_ref_idx.fill(INVALID_IDX);
-        if (*pbi).need_resync != 0 {
-            reset_ref_frame_map(cm);
-            (*pbi).need_resync = 0;
-        }
-    } else if (*current_frame).frame_type as i32 == INTRA_ONLY_FRAME as i32 {
-        (*current_frame).refresh_frame_flags = aom_rb_read_literal(rb, REF_FRAMES as i32);
-        if (*current_frame).refresh_frame_flags == 0xff {
-            raise_error(
-                &raw mut (*pbi).error,
-                AOM_CODEC_UNSUP_BITSTREAM,
-                b"Intra only frames cannot have refresh flags 0xFF\0",
-            );
-        }
-        if (*pbi).need_resync != 0 {
-            reset_ref_frame_map(cm);
-            (*pbi).need_resync = 0;
-        }
-    } else if (*pbi).need_resync != 1 {
-        (*current_frame).refresh_frame_flags = if frame_is_sframe(cm) != 0 {
-            0xff
-        } else {
-            aom_rb_read_literal(rb, REF_FRAMES as i32)
-        };
-    }
-
-    if (frame_is_intra_only(cm) == 0 || (*current_frame).refresh_frame_flags != 0xff)
-        && (*features).error_resilient_mode
-        && (*seq).order_hint_info.enable_order_hint != 0
-    {
-        for ref_idx in 0..(REF_FRAMES as usize) {
-            let order_hint =
-                aom_rb_read_literal(rb, (*seq).order_hint_info.order_hint_bits_minus_1 + 1) as u32;
-            let mut buf = (*cm).ref_frame_map[ref_idx];
-            if buf.is_null() || order_hint != (*buf).order_hint {
-                if !buf.is_null() {
-                    lock_buffer_pool(pool);
-                    decrease_ref_count(buf, pool);
-                    unlock_buffer_pool(pool);
-                    (*cm).ref_frame_map[ref_idx] = ::core::ptr::null_mut();
-                }
-                let buf_idx = get_free_fb(cm);
-                if buf_idx == INVALID_IDX {
-                    raise_error(
-                        &raw mut (*pbi).error,
-                        AOM_CODEC_MEM_ERROR,
-                        b"Unable to find free frame buffer\0",
-                    );
-                }
-                buf = frame_bufs.offset(buf_idx as isize);
-                lock_buffer_pool(pool);
-                if aom_realloc_frame_buffer(
-                    &raw mut (*buf).buf,
-                    (*seq).max_frame_width,
-                    (*seq).max_frame_height,
-                    (*seq).subsampling_x,
-                    (*seq).subsampling_y,
-                    (*seq).use_highbitdepth as i32,
-                    AOM_BORDER_IN_PIXELS,
-                    (*features).byte_alignment,
-                    &raw mut (*buf).raw_frame_buffer,
-                    (*pool).get_fb_cb,
-                    (*pool).cb_priv,
-                    false,
-                    0,
-                ) != 0
-                {
-                    decrease_ref_count(buf, pool);
-                    unlock_buffer_pool(pool);
-                    raise_error(
-                        &raw mut (*pbi).error,
-                        AOM_CODEC_MEM_ERROR,
-                        b"Failed to allocate frame buffer\0",
-                    );
-                }
-                unlock_buffer_pool(pool);
-                set_planes_to_neutral_grey(seq, &raw const (*buf).buf, 0);
-                (*pbi).valid_for_referencing[ref_idx] = 1;
-                (*cm).ref_frame_map[ref_idx] = buf;
-                (*buf).order_hint = order_hint;
-            }
-        }
-    }
-
-    if (*current_frame).frame_type as i32 == KEY_FRAME as i32 {
-        setup_frame_size(cm, frame_size_override_flag, (*pbi).frame_size_limit, rb);
-        if (*features).allow_screen_content_tools && av1_superres_scaled(cm) == 0 {
-            (*features).allow_intrabc = aom_rb_read_bit(rb) != 0;
-        }
-        (*features).allow_ref_frame_mvs = false;
-        (*cm).prev_frame = ::core::ptr::null_mut();
-    } else {
-        (*features).allow_ref_frame_mvs = false;
-        if (*current_frame).frame_type as i32 == INTRA_ONLY_FRAME as i32 {
-            (*(*cm).cur_frame).film_grain_params_present = (*seq).film_grain_params_present;
-            setup_frame_size(cm, frame_size_override_flag, (*pbi).frame_size_limit, rb);
-            if (*features).allow_screen_content_tools && av1_superres_scaled(cm) == 0 {
-                (*features).allow_intrabc = aom_rb_read_bit(rb) != 0;
-            }
-        } else if (*pbi).need_resync != 1 {
-            let short_sig = if (*seq).order_hint_info.enable_order_hint != 0 {
-                aom_rb_read_bit(rb) != 0
-            } else {
-                false
-            };
-            if short_sig {
-                let lst_ref = aom_rb_read_literal(rb, REF_FRAMES_LOG2);
-                let gld_ref = aom_rb_read_literal(rb, REF_FRAMES_LOG2);
-                if (*cm).ref_frame_map[lst_ref as usize].is_null()
-                    || (*cm).ref_frame_map[gld_ref as usize].is_null()
-                {
-                    raise_error(
-                        &raw mut (*pbi).error,
-                        AOM_CODEC_CORRUPT_FRAME,
-                        b"Inter frame requests nonexistent reference\0",
-                    );
-                }
-                av1_set_frame_refs(cm, (*cm).remapped_ref_idx.as_mut_ptr(), lst_ref, gld_ref);
-            }
-            for i in 0..(INTER_REFS_PER_FRAME as usize) {
-                let ref_0 = if !short_sig {
-                    let r_idx = aom_rb_read_literal(rb, REF_FRAMES_LOG2);
-                    if (*cm).ref_frame_map[r_idx as usize].is_null() {
-                        raise_error(
-                            &raw mut (*pbi).error,
-                            AOM_CODEC_CORRUPT_FRAME,
-                            b"Inter frame requests nonexistent reference\0",
-                        );
-                    }
-                    (*cm).remapped_ref_idx[i] = r_idx;
-                    r_idx as usize
-                } else {
-                    (*cm).remapped_ref_idx[i] as usize
-                };
-                if (*pbi).valid_for_referencing[ref_0] == 0 {
-                    raise_error(
-                        &raw mut (*pbi).error,
-                        AOM_CODEC_CORRUPT_FRAME,
-                        b"Reference frame not valid for referencing\0",
-                    );
-                }
-                (*cm).ref_frame_sign_bias[LAST_FRAME as usize + i] = 0;
-                if (*seq).frame_id_numbers_present_flag != 0 {
-                    let id_len = (*seq).frame_id_length;
-                    let delta_m1 = aom_rb_read_literal(rb, (*seq).delta_frame_id_length);
-                    let ref_id =
-                        ((*cm).current_frame_id - (delta_m1 + 1) + (1 << id_len)) % (1 << id_len);
-                    if ref_id != (*cm).ref_frame_id[ref_0] {
-                        raise_error(
-                            &raw mut (*pbi).error,
-                            AOM_CODEC_CORRUPT_FRAME,
-                            b"Reference buffer frame ID mismatch\0",
-                        );
-                    }
-                }
-            }
-            if !(*features).error_resilient_mode && frame_size_override_flag != 0 {
-                setup_frame_size_with_refs(cm, (*pbi).frame_size_limit, rb);
-            } else {
-                setup_frame_size(cm, frame_size_override_flag, (*pbi).frame_size_limit, rb);
-            }
-            (*features).allow_high_precision_mv = if (*features).cur_frame_force_integer_mv {
-                false
-            } else {
-                aom_rb_read_bit(rb) != 0
-            };
-            (*features).interp_filter = with_bit_cursor(rb, |c| core::read_frame_interp_filter(c));
-            (*features).switchable_motion_mode = aom_rb_read_bit(rb) != 0;
-        }
-        (*cm).prev_frame = get_primary_ref_frame_buf(cm);
-        if (*features).primary_ref_frame != PRIMARY_REF_NONE && (*cm).prev_frame.is_null() {
-            raise_error(
-                &raw mut (*pbi).error,
-                AOM_CODEC_CORRUPT_FRAME,
-                b"Reference frame containing this frame's initial frame context is unavailable.\0",
-            );
-        }
-        if (*current_frame).frame_type as i32 != INTRA_ONLY_FRAME as i32 && (*pbi).need_resync != 1
-        {
-            (*features).allow_ref_frame_mvs =
-                frame_might_allow_ref_frame_mvs(cm) != 0 && aom_rb_read_bit(rb) != 0;
-            for i in (LAST_FRAME as i32)..=(ALTREF_FRAME as i32) {
-                let ref_buf = get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME);
-                let ref_sf = get_ref_scale_factors(cm, i as MV_REFERENCE_FRAME);
-                av1_setup_scale_factors_for_frame(
-                    ref_sf,
-                    (*ref_buf).buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-                    (*ref_buf).buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-                    (*cm).width,
-                    (*cm).height,
-                );
-                if av1_is_valid_scale(ref_sf) == 0 {
-                    raise_error(
-                        &raw mut (*pbi).error,
-                        AOM_CODEC_UNSUP_BITSTREAM,
-                        b"Reference frame has invalid dimensions\0",
-                    );
-                }
-            }
-        }
-    }
-
-    av1_setup_frame_buf_refs(cm);
-    av1_setup_frame_sign_bias(cm);
-    (*(*cm).cur_frame).frame_type = (*current_frame).frame_type;
-    update_ref_frame_id(pbi);
-    (*features).refresh_frame_context =
-        if (*seq).reduced_still_picture_hdr == 0 && !(*features).disable_cdf_update {
-            if aom_rb_read_bit(rb) != 0 {
-                REFRESH_FRAME_CONTEXT_DISABLED as REFRESH_FRAME_CONTEXT_MODE
-            } else {
-                REFRESH_FRAME_CONTEXT_BACKWARD as REFRESH_FRAME_CONTEXT_MODE
-            }
-        } else {
-            REFRESH_FRAME_CONTEXT_DISABLED as REFRESH_FRAME_CONTEXT_MODE
-        };
-
-    let cur_buf = &raw mut (*(*cm).cur_frame).buf;
-    (*cur_buf).bit_depth = (*seq).bit_depth as u32;
-    (*cur_buf).color_primaries = (*seq).color_primaries;
-    (*cur_buf).transfer_characteristics = (*seq).transfer_characteristics;
-    (*cur_buf).matrix_coefficients = (*seq).matrix_coefficients;
-    (*cur_buf).monochrome = (*seq).monochrome;
-    (*cur_buf).chroma_sample_position = (*seq).chroma_sample_position;
-    (*cur_buf).color_range = (*seq).color_range as aom_color_range_t;
-    (*cur_buf).render_width = (*cm).render_width;
-    (*cur_buf).render_height = (*cm).render_height;
-
-    if (*pbi).need_resync != 0 {
-        raise_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Keyframe / intra-only frame required to reset decoder state\0",
-        );
-    }
-    if (*features).allow_intrabc {
-        (*cm).lf.filter_level = [0, 0];
-        (*cm).cdef_info.cdef_bits = 0;
-        (*cm).cdef_info.cdef_strengths[0] = 0;
-        (*cm).cdef_info.nb_cdef_strengths = 1;
-        (*cm).cdef_info.cdef_uv_strengths[0] = 0;
-        for r in &mut (*cm).rst_info {
-            r.frame_restoration_type = RESTORE_NONE;
-        }
-    }
-    read_tile_info(pbi, rb);
-    if av1_is_min_tile_width_satisfied(cm) == 0 {
-        raise_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Minimum tile width requirement not satisfied\0",
-        );
-    }
-    let num_planes = av1_num_planes(cm);
-    with_bit_cursor(rb, |cursor| {
-        core::setup_quantization(
-            &mut (*cm).quant_params,
-            num_planes,
-            (*seq).separate_uv_delta_q != 0,
-            cursor,
-        );
-    });
-    (*xd).bd = (*seq).bit_depth as i32;
-    let above_contexts = &raw mut (*cm).above_contexts;
-    if (*above_contexts).num_planes < num_planes
-        || (*above_contexts).num_mi_cols < (*cm).mi_params.mi_cols
-        || (*above_contexts).num_tile_rows < (*cm).tiles.rows
-    {
-        av1_free_above_context_buffers(above_contexts);
-        if av1_alloc_above_context_buffers(
-            above_contexts,
-            (*cm).tiles.rows,
-            (*cm).mi_params.mi_cols,
-            num_planes,
-        ) != 0
-        {
-            raise_error(
-                &raw mut (*pbi).error,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate context buffers\0",
-            );
-        }
-    }
-    if (*features).primary_ref_frame == PRIMARY_REF_NONE {
-        av1_setup_past_independence(cm);
-    }
-    setup_segmentation(cm, rb);
-    let base_qindex = (*cm).quant_params.base_qindex;
-    let need_reset_lf = with_bit_cursor(rb, |cursor| {
-        core::read_delta_q_header(
-            &mut (*cm).delta_q_info,
-            base_qindex,
-            (*features).allow_intrabc,
-            cursor,
-        )
-    });
-    if (*cm).delta_q_info.delta_q_present_flag != 0 {
-        (*xd).current_base_qindex = base_qindex;
-        if need_reset_lf {
-            av1_reset_loop_filter_delta(xd, num_planes);
-        }
-    }
-    (*xd).cur_frame_force_integer_mv = i32::from((*features).cur_frame_force_integer_mv);
-    let qp = &(*cm).quant_params;
-    for i in 0..MAX_SEGMENTS {
-        let qindex = av1_get_qindex(&raw mut (*cm).seg, i, qp.base_qindex);
-        (*xd).lossless[i as usize] = i32::from(
-            qindex == 0
-                && qp.y_dc_delta_q == 0
-                && qp.u_dc_delta_q == 0
-                && qp.u_ac_delta_q == 0
-                && qp.v_dc_delta_q == 0
-                && qp.v_ac_delta_q == 0,
-        );
-        (*xd).qindex[i as usize] = qindex;
-    }
-    (*features).coded_lossless = is_coded_lossless(cm, xd) != 0;
-    (*features).all_lossless = (*features).coded_lossless && av1_superres_scaled(cm) == 0;
-    setup_segmentation_dequant(cm, xd);
-    if (*features).coded_lossless {
-        (*cm).lf.filter_level = [0, 0];
-    }
-    if (*features).coded_lossless || (*seq).enable_cdef == 0 {
-        (*cm).cdef_info.cdef_bits = 0;
-        (*cm).cdef_info.cdef_strengths[0] = 0;
-        (*cm).cdef_info.cdef_uv_strengths[0] = 0;
-    }
-    if (*features).all_lossless || (*seq).enable_restoration == 0 {
-        for r in &mut (*cm).rst_info {
-            r.frame_restoration_type = RESTORE_NONE;
-        }
-    }
-    setup_loopfilter(cm, rb);
-    if !(*features).coded_lossless && (*seq).enable_cdef != 0 {
-        with_bit_cursor(rb, |cursor| {
-            core::setup_cdef(
-                &mut (*cm).cdef_info,
-                num_planes,
-                (*features).allow_intrabc,
-                cursor,
-            );
-        });
-    }
-    if !(*features).all_lossless && (*seq).enable_restoration != 0 {
-        with_bit_cursor(rb, |cursor| {
-            core::decode_restoration_mode(
-                &mut (*cm).rst_info,
-                num_planes,
-                (*features).all_lossless,
-                (*features).allow_intrabc,
-                (*seq).sb_size,
-                (*seq).subsampling_x,
-                (*seq).subsampling_y,
-                cursor,
-            );
-        });
-    }
-    (*features).tx_mode = with_bit_cursor(rb, |cursor| {
-        core::read_tx_mode(cursor, (*features).coded_lossless)
-    });
-    let intra_only = frame_is_intra_only(cm) != 0;
-    (*current_frame).reference_mode = with_bit_cursor(rb, |cursor| {
-        core::read_frame_reference_mode(intra_only, cursor)
-    });
-    av1_setup_skip_mode_allowed(cm);
-    (*current_frame).skip_mode_info.skip_mode_flag =
-        if (*current_frame).skip_mode_info.skip_mode_allowed != 0 {
-            aom_rb_read_bit(rb)
-        } else {
-            0
-        };
-    (*features).allow_warped_motion =
-        frame_might_allow_warped_motion(cm) != 0 && aom_rb_read_bit(rb) != 0;
-    (*features).reduced_tx_set_used = aom_rb_read_bit(rb) != 0;
-    if (*features).allow_ref_frame_mvs && frame_might_allow_ref_frame_mvs(cm) == 0 {
-        raise_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Frame wrongly requests reference frame MVs\0",
-        );
-    }
-    if !intra_only {
-        read_global_motion(cm, rb);
-    }
-    (*(*cm).cur_frame).film_grain_params_present = (*seq).film_grain_params_present;
-    read_film_grain(cm, rb);
-    if (*pbi).ext_tile_debug != 0 && (*cm).tiles.large_scale != 0 {
-        if let Some((col_sz, tile_sz)) = with_bit_cursor(rb, |cursor| {
-            core::read_ext_tile_info_core(&(*cm).tiles, cursor)
-        }) {
-            (*pbi).tile_col_size_bytes = col_sz;
-            (*pbi).tile_size_bytes = tile_sz;
-        }
-        av1_set_single_tile_decoding_mode(cm);
-    }
-    0
-}
-
 // SAFETY: caller guarantees `pbi`, `rb`, and `data..data_end` are valid.
 pub unsafe extern "C-unwind" fn av1_init_read_bit_buffer(
     pbi: *mut AV1Decoder,
@@ -7092,70 +10850,9 @@ pub unsafe extern "C-unwind" fn av1_decode_frame_headers_and_setup(
     rb: *mut aom_read_bit_buffer,
     trailing_bits_present: i32,
 ) -> u32 {
-    let cm = &raw mut (*pbi).common;
-    let num_planes = av1_num_planes(cm);
-    let xd = &raw mut (*pbi).dcb.xd;
-    for i in (LAST_FRAME as usize)..=(ALTREF_FRAME as usize) {
-        (*cm).global_motion[i] = default_warp_params;
-        (*(*cm).cur_frame).global_motion[i] = default_warp_params;
-    }
-    (*xd).global_motion = (&raw mut (*cm).global_motion).cast();
-    read_uncompressed_header(pbi, rb);
-    if trailing_bits_present != 0 {
-        av1_check_trailing_bits(pbi, rb);
-    }
-    if (*cm).tiles.single_tile_decoding == 0
-        && ((*pbi).dec_tile_row >= 0 || (*pbi).dec_tile_col >= 0)
-    {
-        (*pbi).dec_tile_row = -1;
-        (*pbi).dec_tile_col = -1;
-    }
-    let uncomp_hdr_size = aom_rb_bytes_read(&*rb) as u32;
-    let new_fb = &raw mut (*(*cm).cur_frame).buf;
-    (*xd).cur_buf = new_fb;
-    if av1_allow_intrabc(cm) != 0 {
-        let w = (*new_fb).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-        let h = (*new_fb).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-        av1_setup_scale_factors_for_frame(&raw mut (*cm).sf_identity, w, h, w, h);
-    }
-    if (*cm).show_existing_frame != 0 {
-        if (*pbi).reset_decoder_state != 0 {
-            *(*cm).fc = *(*cm).default_frame_context;
-            if (*(*cm).fc).initialized == 0 {
-                raise_error(
-                    &raw mut (*pbi).error,
-                    AOM_CODEC_CORRUPT_FRAME,
-                    b"Uninitialized entropy context.\0",
-                );
-            }
-        }
-        return uncomp_hdr_size;
-    }
-    ((*cm).mi_params.setup_mi).expect("non-null function pointer")(&raw mut (*cm).mi_params);
-    av1_calculate_ref_frame_side(cm);
-    if (*cm).features.allow_ref_frame_mvs {
-        av1_setup_motion_field(cm);
-    }
-    av1_setup_block_planes(
-        xd,
-        (*(*cm).seq_params).subsampling_x,
-        (*(*cm).seq_params).subsampling_y,
-        num_planes,
-    );
-    if (*cm).features.primary_ref_frame == PRIMARY_REF_NONE {
-        *(*cm).fc = *(*cm).default_frame_context;
-    } else {
-        *(*cm).fc = (*get_primary_ref_frame_buf(cm)).frame_context;
-    }
-    if (*(*cm).fc).initialized == 0 {
-        raise_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Uninitialized entropy context.\0",
-        );
-    }
-    (*pbi).dcb.corrupted = 0;
-    uncomp_hdr_size
+    (*pbi).dcb.xd.global_motion = (&raw mut (*pbi).common.global_motion).cast();
+    let mut env = env::HeaderEnv::new(pbi, rb);
+    core::decode_frame_headers_and_setup_core(&mut env, trailing_bits_present)
 }
 
 // SAFETY: caller guarantees `pbi`, `data..data_end`, and `p_data_end` are valid
@@ -7169,187 +10866,9 @@ pub unsafe extern "C-unwind" fn av1_decode_tg_tiles_and_wrapup(
     end_tile: i32,
     initialize_flag: i32,
 ) {
-    let cm = &raw mut (*pbi).common;
-    let tiles = &raw mut (*cm).tiles;
-    let xd = &raw mut (*pbi).dcb.xd;
-    let tile_count_tg = end_tile - start_tile + 1;
-    (*xd).error_info = (*cm).error;
-    if initialize_flag != 0 {
-        if (*cm).rst_info[0].frame_restoration_type as u32 != RESTORE_NONE as u32
-            || (*cm).rst_info[1].frame_restoration_type as u32 != RESTORE_NONE as u32
-            || (*cm).rst_info[2].frame_restoration_type as u32 != RESTORE_NONE as u32
-        {
-            av1_alloc_restoration_buffers(cm, true);
-            for p in 0..av1_num_planes(cm) {
-                av1_alloc_restoration_struct(
-                    cm,
-                    &raw mut (*cm).rst_info[p as usize],
-                    i32::from(p > 0),
-                );
-            }
-        }
-        let use_highbd = (*(*cm).seq_params).use_highbitdepth as i32;
-        let buf_size = MC_TEMP_BUF_PELS << use_highbd;
-        if (*pbi).td.mc_buf_size != buf_size {
-            av1_free_mc_tmp_buf(&raw mut (*pbi).td);
-            allocate_mc_tmp_buf(cm, &raw mut (*pbi).td, buf_size, use_highbd);
-        }
-    }
-    let num_planes = av1_num_planes(cm);
-    let ls_single = (*tiles).large_scale != 0 && (*pbi).ext_tile_debug == 0;
-    *p_data_end = if (*pbi).max_threads > 1 && !ls_single && (*pbi).row_mt != 0 {
-        decode_tiles_row_mt(pbi, data, data_end, start_tile, end_tile)
-    } else if (*pbi).max_threads > 1 && tile_count_tg > 1 && !ls_single {
-        decode_tiles_mt(pbi, data, data_end, start_tile, end_tile)
-    } else {
-        decode_tiles(pbi, data, data_end, start_tile, end_tile)
-    };
-    if num_planes < 3 {
-        set_planes_to_neutral_grey((*cm).seq_params, (*xd).cur_buf, 1);
-    }
-    if end_tile != (*tiles).rows * (*tiles).cols - 1 {
-        return;
-    }
-    av1_alloc_cdef_buffers(
-        cm,
-        &raw mut (*pbi).cdef_worker,
-        &raw mut (*pbi).cdef_sync,
-        (*pbi).num_workers,
-        1,
-    );
-    av1_alloc_cdef_sync(cm, &raw mut (*pbi).cdef_sync, (*pbi).num_workers);
-    if !(*cm).features.allow_intrabc && (*tiles).single_tile_decoding == 0 {
-        if (*cm).lf.filter_level[0] != 0 || (*cm).lf.filter_level[1] != 0 {
-            av1_loop_filter_frame_mt(
-                &raw mut (*(*cm).cur_frame).buf,
-                cm,
-                &raw mut (*pbi).dcb.xd,
-                0,
-                num_planes,
-                0,
-                (*pbi).tile_workers,
-                (*pbi).num_workers,
-                &raw mut (*pbi).lf_row_sync,
-                0,
-            );
-        }
-        let do_cdef = (*pbi).skip_loop_filter == 0
-            && !(*cm).features.coded_lossless
-            && ((*cm).cdef_info.cdef_bits != 0
-                || (*cm).cdef_info.cdef_strengths[0] != 0
-                || (*cm).cdef_info.cdef_uv_strengths[0] != 0);
-        let do_superres = av1_superres_scaled(cm) != 0;
-        let optimized_lr = i32::from(!do_cdef && !do_superres);
-        let do_lr = (*cm).rst_info[0].frame_restoration_type as u32 != RESTORE_NONE as u32
-            || (*cm).rst_info[1].frame_restoration_type as u32 != RESTORE_NONE as u32
-            || (*cm).rst_info[2].frame_restoration_type as u32 != RESTORE_NONE as u32;
-        if optimized_lr == 0 {
-            if do_lr {
-                av1_loop_restoration_save_boundary_lines(&raw mut (*(*cm).cur_frame).buf, cm, 0);
-            }
-            if do_cdef {
-                if (*pbi).num_workers > 1 {
-                    av1_cdef_frame_mt(
-                        cm,
-                        &raw mut (*pbi).dcb.xd,
-                        (*pbi).cdef_worker,
-                        (*pbi).tile_workers,
-                        &raw mut (*pbi).cdef_sync,
-                        (*pbi).num_workers,
-                        Some(av1_cdef_init_fb_row_mt),
-                        0,
-                    );
-                } else {
-                    av1_cdef_frame(
-                        &raw mut (*(*cm).cur_frame).buf,
-                        cm,
-                        &raw mut (*pbi).dcb.xd,
-                        Some(av1_cdef_init_fb_row),
-                    );
-                }
-            }
-            if do_superres {
-                c_assert!(
-                    !(*cm).features.all_lossless,
-                    c"!cm->features.all_lossless",
-                    c"upstream/aom/av1/decoder/decodeframe.c",
-                    5253,
-                    c"superres_post_decode"
-                );
-                av1_superres_upscale(cm, (*cm).buffer_pool, false);
-            }
-            if do_lr {
-                av1_loop_restoration_save_boundary_lines(&raw mut (*(*cm).cur_frame).buf, cm, 1);
-                if (*pbi).num_workers > 1 {
-                    av1_loop_restoration_filter_frame_mt(
-                        (*xd).cur_buf.cast_mut(),
-                        cm,
-                        optimized_lr,
-                        (*pbi).tile_workers,
-                        (*pbi).num_workers,
-                        &raw mut (*pbi).lr_row_sync,
-                        (&raw mut (*pbi).lr_ctxt).cast::<::core::ffi::c_void>(),
-                        0,
-                    );
-                } else {
-                    av1_loop_restoration_filter_frame(
-                        (*xd).cur_buf.cast_mut(),
-                        cm,
-                        optimized_lr,
-                        (&raw mut (*pbi).lr_ctxt).cast::<::core::ffi::c_void>(),
-                    );
-                }
-            }
-        } else if do_lr {
-            if (*pbi).num_workers > 1 {
-                av1_loop_restoration_filter_frame_mt(
-                    (*xd).cur_buf.cast_mut(),
-                    cm,
-                    optimized_lr,
-                    (*pbi).tile_workers,
-                    (*pbi).num_workers,
-                    &raw mut (*pbi).lr_row_sync,
-                    (&raw mut (*pbi).lr_ctxt).cast::<::core::ffi::c_void>(),
-                    0,
-                );
-            } else {
-                av1_loop_restoration_filter_frame(
-                    (*xd).cur_buf.cast_mut(),
-                    cm,
-                    optimized_lr,
-                    (&raw mut (*pbi).lr_ctxt).cast::<::core::ffi::c_void>(),
-                );
-            }
-        }
-    }
-    if (*pbi).dcb.corrupted == 0 {
-        if (*cm).features.refresh_frame_context as i32 == REFRESH_FRAME_CONTEXT_BACKWARD as i32 {
-            c_assert!(
-                (*pbi).context_update_tile_id < (*pbi).allocated_tiles,
-                c"pbi->context_update_tile_id < pbi->allocated_tiles",
-                c"upstream/aom/av1/decoder/decodeframe.c",
-                5490,
-                c"av1_decode_tg_tiles_and_wrapup"
-            );
-            *(*cm).fc = (*(*pbi)
-                .tile_data
-                .offset((*pbi).context_update_tile_id as isize))
-            .tctx;
-            av1_reset_cdf_symbol_counters(&mut *(*cm).fc);
-        }
-    } else {
-        raise_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_CORRUPT_FRAME,
-            b"Decode failed. Frame data is corrupted.\0",
-        );
-    }
-    if (*tiles).large_scale == 0 {
-        (*(*cm).cur_frame).frame_context = *(*cm).fc;
-    }
-    if (*cm).show_frame != 0 && (*(*cm).seq_params).order_hint_info.enable_order_hint == 0 {
-        (*cm).current_frame.frame_number = (*cm).current_frame.frame_number.wrapping_add(1);
-    }
+    let mut env = env::FrameEnv::new(pbi, data, data_end);
+    core::decode_tg_tiles_and_wrapup_core(&mut env, start_tile, end_tile, initialize_flag);
+    *p_data_end = env.result_end();
 }
 
 #[cfg(test)]
@@ -7706,15 +11225,16 @@ mod tests {
         seq.film_grain_params_present = 1;
         let mut cur_frame: Box<RefCntBuffer> = Box::new(unsafe { ::core::mem::zeroed() });
         let mut err_info: Box<aom_internal_error_info> = Box::new(unsafe { ::core::mem::zeroed() });
-        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
-        cm.seq_params = &raw mut seq;
-        cm.cur_frame = &raw mut *cur_frame;
-        cm.error = &raw mut *err_info;
-        cm.show_frame = 1;
-        cm.current_frame.frame_type = INTER_FRAME as FRAME_TYPE;
-        cm.remapped_ref_idx = [0, 1, 2, 3, 4, 5, 7, -1];
+        let mut pbi: Box<crate::av1::decoder::types::AV1Decoder> =
+            Box::new(unsafe { ::core::mem::zeroed() });
+        pbi.common.seq_params = &raw mut seq;
+        pbi.common.cur_frame = &raw mut *cur_frame;
+        pbi.common.error = &raw mut *err_info;
+        pbi.common.show_frame = 1;
+        pbi.common.current_frame.frame_type = INTER_FRAME as FRAME_TYPE;
+        pbi.common.remapped_ref_idx = [0, 1, 2, 3, 4, 5, 7, -1];
 
-        let run_case = |cm: &mut AV1_COMMON,
+        let run_case = |pbi: &mut crate::av1::decoder::types::AV1Decoder,
                         err: &mut aom_internal_error_info,
                         ref_idx: u64|
          -> (aom_codec_err_t, String) {
@@ -7736,7 +11256,8 @@ mod tests {
             let caught = unsafe {
                 crate::jump::scope(err.jmp.as_mut_ptr().cast(), || {
                     err.setjmp = 1;
-                    super::read_film_grain(cm, &raw mut rb);
+                    let mut env = super::env::HeaderEnv::new(&raw mut *pbi, &raw mut rb);
+                    super::core::read_film_grain_core(&mut env);
                     err.setjmp = 0;
                 })
             };
@@ -7750,7 +11271,7 @@ mod tests {
         };
 
         // Case 1: ref_idx = 6 is absent from remapped_ref_idx[0..7].
-        let (code1, detail1) = run_case(&mut cm, &mut err_info, 6);
+        let (code1, detail1) = run_case(&mut pbi, &mut err_info, 6);
         assert_eq!(code1, AOM_CODEC_UNSUP_BITSTREAM);
         assert_eq!(
             detail1,
@@ -7758,7 +11279,7 @@ mod tests {
         );
 
         // Case 2: ref_idx = 2 is present in remapped_ref_idx, but ref_frame_map[2] is null.
-        let (code2, detail2) = run_case(&mut cm, &mut err_info, 2);
+        let (code2, detail2) = run_case(&mut pbi, &mut err_info, 2);
         assert_eq!(code2, AOM_CODEC_UNSUP_BITSTREAM);
         assert_eq!(detail2, "Invalid Film grain reference idx");
     }
@@ -7941,6 +11462,1895 @@ mod tests {
         assert_ne!(
             st_grain[0], st_no_grain[0],
             "film grain test vector should alter luma samples"
+        );
+    }
+
+    #[test]
+    fn mc_border_and_neutral_grey_helpers_8bit_and_hbd() {
+        let src_u8 = [10u8, 20, 30, 40];
+        let mut dst_u8 = [::core::mem::MaybeUninit::<u8>::uninit(); 8];
+        super::core::fill_mc_border_row(&src_u8, &mut dst_u8, -2, 2, 4, 2);
+        let init_u8 = dst_u8.map(|v| unsafe { v.assume_init() });
+        assert_eq!(init_u8, [10, 10, 10, 20, 30, 40, 40, 40]);
+
+        let src_u16 = [100u16, 200, 300];
+        let mut dst_u16 = [::core::mem::MaybeUninit::<u16>::uninit(); 6];
+        super::core::fill_mc_border_row(&src_u16, &mut dst_u16, 0, 1, 2, 3);
+        let init_u16 = dst_u16.map(|v| unsafe { v.assume_init() });
+        assert_eq!(init_u16, [100, 200, 300, 300, 300, 300]);
+
+        let mut g8 = [::core::mem::MaybeUninit::<u8>::uninit(); 5];
+        super::core::fill_neutral_grey_row_u8(&mut g8);
+        assert_eq!(g8.map(|v| unsafe { v.assume_init() }), [128; 5]);
+
+        let mut g10 = [::core::mem::MaybeUninit::<u16>::uninit(); 4];
+        super::core::fill_neutral_grey_row_u16(&mut g10, 512);
+        assert_eq!(g10.map(|v| unsafe { v.assume_init() }), [512; 4]);
+    }
+
+    fn box_zeroed<T>() -> Box<T> {
+        let layout = ::std::alloc::Layout::new::<T>();
+        let ptr = unsafe { ::std::alloc::alloc_zeroed(layout) }.cast::<T>();
+        assert!(!ptr.is_null());
+        unsafe { Box::from_raw(ptr) }
+    }
+
+    #[test]
+    fn tile_env_concurrent_threads_leaf_reads_miri_clean() {
+        #[derive(Copy, Clone)]
+        struct SendPtr<T>(*mut T);
+        // SAFETY: test shares immutable `AV1Decoder`/`AV1_COMMON` leaf fields across worker threads
+        // with disjoint per-worker `ThreadData` instances, matching AV1 multi-threaded tile decode.
+        unsafe impl<T> Send for SendPtr<T> {}
+        unsafe impl<T> Sync for SendPtr<T> {}
+
+        use super::core::{TileCmd, TileOps, TileQuery};
+        use super::{env, AV1Decoder, ThreadData};
+        let mut pbi: Box<AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        seq.sb_size = BLOCK_64X64 as BLOCK_SIZE;
+        seq.mib_size = 16;
+        seq.mib_size_log2 = 4;
+        seq.bit_depth = AOM_BITS_8;
+        seq.subsampling_x = 1;
+        seq.subsampling_y = 1;
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.mi_params.mi_rows = 32;
+        pbi.common.mi_params.mi_cols = 32;
+        pbi.common.tiles.cols = 2;
+        pbi.common.features.tx_mode = TX_MODE_SELECT as TX_MODE;
+
+        let pbi_ptr = SendPtr(&raw mut *pbi);
+        let mut td0: Box<ThreadData> = box_zeroed();
+        let mut td1: Box<ThreadData> = box_zeroed();
+        let tds = [SendPtr(&raw mut *td0), SendPtr(&raw mut *td1)];
+        let dummy = [0u8; 4];
+        let end_ptr = SendPtr(dummy.as_ptr().wrapping_add(dummy.len()).cast_mut());
+
+        ::std::thread::scope(|s| {
+            for (i, &td_p) in tds.iter().enumerate() {
+                s.spawn(move || {
+                    let (SendPtr(pbi_raw), SendPtr(td_raw), SendPtr(end_raw)) =
+                        (pbi_ptr, td_p, end_ptr);
+                    let mut env = unsafe {
+                        env::TileEnv::new(
+                            pbi_raw,
+                            td_raw,
+                            ::core::ptr::null_mut(),
+                            end_raw.cast_const(),
+                        )
+                    };
+                    let info = env.frame_info();
+                    assert_eq!(info.mi_rows, 32);
+                    assert_eq!(info.mi_cols, 32);
+                    assert_eq!(info.tile_cols, 2);
+                    assert_eq!(info.num_planes, 3);
+                    env.exec(TileCmd::SetCbBuffer(false, 3, 0));
+                    env.exec(TileCmd::MergeCorrupted(i != 0));
+                    assert_eq!(env.query(TileQuery::ReadCurrentEob(0)), 0);
+                });
+            }
+        });
+        assert_eq!(td0.dcb.corrupted, 0);
+        assert_eq!(td1.dcb.corrupted, 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_rejects_null_pbi() {
+        let _ = unsafe {
+            super::env::FrameEnv::new(
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            )
+        };
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_rejects_oob_tile_buffer_row() {
+        use super::core::FrameOps;
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let pkt = [0u8; 8];
+        let mut env = unsafe {
+            super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(pkt.len()))
+        };
+        env.set_tile_buffer(64, 0, 0, 4);
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_rejects_oob_tile_buffer_offset() {
+        use super::core::FrameOps;
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let pkt = [0u8; 8];
+        let mut env = unsafe {
+            super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(pkt.len()))
+        };
+        env.set_tile_buffer(0, 0, 9, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_oob_plane_and_tile_idx() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: super::SequenceHeader = unsafe { ::core::mem::zeroed() };
+        pbi.common.seq_params = &raw mut seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        let _ = env.query(TileQuery::ReadCurrentEob(3));
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_null_inputs() {
+        let _ = unsafe { super::env::PredEnv::new(::core::ptr::null(), ::core::ptr::null_mut()) };
+    }
+
+    #[test]
+    #[should_panic]
+    fn header_env_rejects_null_inputs() {
+        let _ =
+            unsafe { super::env::HeaderEnv::new(::core::ptr::null_mut(), ::core::ptr::null_mut()) };
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn alloc_mc_for_preserves_zero_size_on_oom_and_recovers() {
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut err: Box<aom_internal_error_info> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.error = &raw mut *err;
+        let pkt = [0u8; 4];
+
+        let caught_oom = unsafe {
+            crate::jump::scope(err.jmp.as_mut_ptr().cast(), || {
+                err.setjmp = 1;
+                let mut env =
+                    super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4));
+                env.alloc_mc_for_test(-1, 0);
+                err.setjmp = 0;
+            })
+        };
+        err.setjmp = 0;
+        assert!(caught_oom.is_none(), "expected OOM longjmp on huge mc_buf");
+        assert_eq!(err.error_code, AOM_CODEC_MEM_ERROR);
+        assert_eq!(
+            pbi.td.mc_buf_size, 0,
+            "mc_buf_size must stay 0 when mc_buf allocation fails"
+        );
+        assert!(pbi.td.mc_buf[0].is_null());
+
+        // Subsequent allocation on the same decoder state must succeed cleanly.
+        err.error_code = AOM_CODEC_OK;
+        let caught_ok = unsafe {
+            crate::jump::scope(err.jmp.as_mut_ptr().cast(), || {
+                err.setjmp = 1;
+                let mut env =
+                    super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4));
+                env.alloc_mc_for_test(64, 0);
+                err.setjmp = 0;
+            })
+        };
+        err.setjmp = 0;
+        assert!(caught_ok.is_some());
+        assert_eq!(pbi.td.mc_buf_size, 64);
+        assert!(!pbi.td.mc_buf[0].is_null() && !pbi.td.mc_buf[1].is_null());
+        unsafe { super::av1_free_mc_tmp_buf(&raw mut pbi.td) };
+        assert_eq!(pbi.td.mc_buf_size, 0);
+    }
+
+    #[test]
+    fn frame_env_run_workers_multi_worker_miri_clean() {
+        use super::core::{FrameCmd, FrameOps};
+        use crate::platform::{sync_op, SyncOp};
+
+        #[cfg(miri)]
+        struct MiriWorkerGuard(super::AVxWorkerInterface);
+        #[cfg(miri)]
+        impl Drop for MiriWorkerGuard {
+            fn drop(&mut self) {
+                unsafe { crate::aom_util::aom_thread::aom_set_worker_interface(&raw const self.0) };
+            }
+        }
+        #[cfg(miri)]
+        let _miri_guard = {
+            struct SendWorker(*mut super::AVxWorker);
+            unsafe impl Send for SendWorker {}
+            unsafe extern "C-unwind" fn init(w: *mut super::AVxWorker) {
+                (*w).impl_ = ::core::ptr::null_mut();
+                (*w).status_ = 0;
+                (*w).had_error = 0;
+            }
+            unsafe extern "C-unwind" fn reset(w: *mut super::AVxWorker) -> i32 {
+                (*w).status_ = 1;
+                1
+            }
+            unsafe extern "C-unwind" fn execute(w: *mut super::AVxWorker) {
+                if let Some(h) = (*w).hook {
+                    (*w).had_error |= i32::from(h((*w).data1, (*w).data2) == 0);
+                }
+            }
+            unsafe extern "C-unwind" fn launch(w: *mut super::AVxWorker) {
+                let sw = SendWorker(w);
+                let h = ::std::thread::spawn(move || {
+                    let sw = sw;
+                    execute(sw.0);
+                });
+                (*w).impl_ = Box::into_raw(Box::new(h)).cast();
+            }
+            unsafe extern "C-unwind" fn sync(w: *mut super::AVxWorker) -> i32 {
+                let p = (*w).impl_;
+                if !p.is_null() {
+                    (*w).impl_ = ::core::ptr::null_mut();
+                    let h = Box::from_raw(p.cast::<::std::thread::JoinHandle<()>>());
+                    h.join().expect("worker join");
+                }
+                i32::from((*w).had_error == 0)
+            }
+            unsafe extern "C-unwind" fn end(w: *mut super::AVxWorker) {
+                let _ = sync(w);
+            }
+            let saved = unsafe { *super::aom_get_worker_interface() };
+            let custom = super::AVxWorkerInterface {
+                init: Some(init),
+                reset: Some(reset),
+                sync: Some(sync),
+                launch: Some(launch),
+                execute: Some(execute),
+                end: Some(end),
+            };
+            assert_ne!(
+                unsafe { crate::aom_util::aom_thread::aom_set_worker_interface(&raw const custom) },
+                0
+            );
+            MiriWorkerGuard(saved)
+        };
+
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut err: Box<aom_internal_error_info> = box_zeroed();
+        seq.sb_size = BLOCK_64X64 as BLOCK_SIZE;
+        seq.mib_size = 16;
+        seq.mib_size_log2 = 4;
+        seq.bit_depth = AOM_BITS_8;
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.error = &raw mut *err;
+        pbi.common.mi_params.mi_rows = 16;
+        pbi.common.mi_params.mi_cols = 32;
+        pbi.common.tiles.cols = 2;
+        pbi.common.tiles.rows = 1;
+        pbi.common.tiles.row_start_sb[1] = 1;
+        pbi.common.tiles.col_start_sb[1] = 1;
+        pbi.common.tiles.col_start_sb[2] = 2;
+        pbi.max_threads = 2;
+        pbi.num_workers = 2;
+        pbi.allocated_tiles = 2;
+
+        let mut workers: [super::AVxWorker; 2] = unsafe { ::core::mem::zeroed() };
+        let mut wdata: [super::DecWorkerData; 2] = unsafe { ::core::mem::zeroed() };
+        let mut tds: [Box<super::ThreadData>; 2] = [box_zeroed(), box_zeroed()];
+        let tdata: [Box<super::TileDataDec>; 2] = [box_zeroed(), box_zeroed()];
+        let mut tdata_arr = [*tdata[0], *tdata[1]];
+        let mut jobs: [super::TileJobsDec; 2] = unsafe { ::core::mem::zeroed() };
+        let mut job_mutex: super::pthread_mutex_t = unsafe { ::core::mem::zeroed() };
+        let mut row_mt_mutex: super::pthread_mutex_t = unsafe { ::core::mem::zeroed() };
+        let mut row_mt_cond: super::pthread_cond_t = unsafe { ::core::mem::zeroed() };
+        unsafe {
+            sync_op(SyncOp::MutexInit(&raw mut job_mutex, ::core::ptr::null()));
+            sync_op(SyncOp::MutexInit(
+                &raw mut row_mt_mutex,
+                ::core::ptr::null(),
+            ));
+            sync_op(SyncOp::CondInit(&raw mut row_mt_cond, ::core::ptr::null()));
+        }
+
+        let pkt = [0u8; 8];
+        for i in 0..2 {
+            wdata[i].td = &raw mut *tds[i];
+            tdata_arr[i].tile_info.tile_row = 0;
+            tdata_arr[i].tile_info.tile_col = i as i32;
+            pbi.tile_buffers[0][i] = super::TileBufferDec {
+                data: pkt.as_ptr(),
+                size: 0,
+            };
+            jobs[i].tile_data = unsafe { tdata_arr.as_mut_ptr().add(i) };
+            jobs[i].tile_buffer = &raw mut pbi.tile_buffers[0][i];
+        }
+        pbi.tile_workers = workers.as_mut_ptr();
+        pbi.thread_data = wdata.as_mut_ptr();
+        pbi.tile_data = tdata_arr.as_mut_ptr();
+        pbi.tile_mt_info.job_mutex = &raw mut job_mutex;
+        pbi.tile_mt_info.job_queue = jobs.as_mut_ptr();
+        pbi.tile_mt_info.jobs_enqueued = 0;
+        pbi.tile_mt_info.jobs_dequeued = 0;
+        pbi.row_mt_mutex_ = &raw mut row_mt_mutex;
+        pbi.row_mt_cond_ = &raw mut row_mt_cond;
+        pbi.frame_row_mt_info.mi_rows_to_decode = 0;
+        pbi.frame_row_mt_info.row_mt_exit = 1;
+
+        let wi = unsafe { &*super::aom_get_worker_interface() };
+        for i in 0..2 {
+            unsafe {
+                let w = pbi.tile_workers.add(i);
+                (wi.init.unwrap())(w);
+                assert_ne!((wi.reset.unwrap())(w), 0);
+            }
+        }
+
+        let mut env = unsafe {
+            super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(pkt.len()))
+        };
+        // Tile-MT multi-worker launch + sync: concurrent workers read `pbi` and lock `job_mutex`.
+        env.exec(FrameCmd::RunWorkers {
+            row_mt: false,
+            num_workers: 2,
+        });
+        assert_eq!(pbi.dcb.corrupted, 0);
+
+        // Row-MT multi-worker launch + sync: concurrent workers lock `row_mt_mutex_` and read `frame_row_mt_info`.
+        env.exec(FrameCmd::RunWorkers {
+            row_mt: true,
+            num_workers: 2,
+        });
+        assert_eq!(pbi.dcb.corrupted, 0);
+
+        for i in 0..2 {
+            unsafe { (wi.end.unwrap())(pbi.tile_workers.add(i)) };
+        }
+        unsafe {
+            sync_op(SyncOp::CondDestroy(&raw mut row_mt_cond));
+            sync_op(SyncOp::MutexDestroy(&raw mut row_mt_mutex));
+            sync_op(SyncOp::MutexDestroy(&raw mut job_mutex));
+        }
+        let _ = tdata;
+    }
+
+    #[test]
+    #[should_panic]
+    fn header_env_rejects_null_ref_on_valid_ref_img_fmt() {
+        use super::core::{HeaderOps, HeaderQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut rb: aom_read_bit_buffer = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::HeaderEnv::new(&raw mut *pbi, &raw mut rb) };
+        let _ = env.query(HeaderQuery::ValidRefFrameImgFmt(
+            LAST_FRAME as MV_REFERENCE_FRAME,
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn header_env_rejects_null_ref_on_setup_scale_factors() {
+        use super::core::{HeaderCmd, HeaderOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut rb: aom_read_bit_buffer = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::HeaderEnv::new(&raw mut *pbi, &raw mut rb) };
+        env.exec(HeaderCmd::SetupScaleFactors(
+            LAST_FRAME as MV_REFERENCE_FRAME,
+            64,
+            64,
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn header_env_rejects_null_cur_frame_on_copy_seg_to_cur() {
+        use super::core::{HeaderCmd, HeaderOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut rb: aom_read_bit_buffer = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::HeaderEnv::new(&raw mut *pbi, &raw mut rb) };
+        env.exec(HeaderCmd::CopySegToCur);
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_rejects_null_cur_buf_on_neutral_grey_chroma() {
+        use super::core::{FrameCmd, FrameOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let pkt = [0u8; 4];
+        let mut env =
+            unsafe { super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4)) };
+        env.exec(FrameCmd::NeutralGreyChroma);
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_rejects_null_cur_frame_on_copy_fc_to_cur() {
+        use super::core::{FrameCmd, FrameOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let pkt = [0u8; 4];
+        let mut env =
+            unsafe { super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4)) };
+        env.exec(FrameCmd::CopyFrameContextToCur);
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_extend_mc_border_before_prep() {
+        use super::core::{PredCmd, PredOps};
+        let cm: Box<AV1_COMMON> = box_zeroed();
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        env.exec(PredCmd::ExtendMcBorder {
+            ref_0: 0,
+            b_w: 8,
+            b_h: 8,
+            x0: 0,
+            y0: 0,
+            left: 0,
+            copy: 8,
+            right: 0,
+            row_off: 0,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_obmc_finish_before_setup() {
+        use super::core::{PredCmd, PredOps};
+        let cm: Box<AV1_COMMON> = box_zeroed();
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        env.exec(PredCmd::ObmcFinish(BLOCK_8X8 as BLOCK_SIZE, 3));
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_null_ref_on_setup_pre_planes() {
+        use super::core::{PredCmd, PredOps};
+        let cm: Box<AV1_COMMON> = box_zeroed();
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        env.exec(PredCmd::SetupPrePlanes(
+            0,
+            LAST_FRAME as MV_REFERENCE_FRAME,
+            0,
+            0,
+            3,
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_oob_read_one_lr_unit() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::ReadOneLrUnit(0, 0, 0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_null_txfm_context_on_query() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        let _ = env.query(TileQuery::TxfmPartitionContext(
+            0,
+            0,
+            BLOCK_8X8 as BLOCK_SIZE,
+            TX_8X8 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_null_bit_reader_on_overflow_query() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        let _ = env.query(TileQuery::ReaderHasOverflowed);
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_negative_coords_on_setup_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetupBlock {
+            parse: true,
+            bsize: BLOCK_8X8 as BLOCK_SIZE,
+            mi_row: -1,
+            mi_col: 0,
+            bw: 2,
+            bh: 2,
+            x_mis: 2,
+            y_mis: 2,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "GetPartition coords out of bounds")]
+    fn tile_env_rejects_oob_get_partition() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.mi_params.mi_rows = 4;
+        pbi.common.mi_params.mi_cols = 4;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        let _ = env.query(TileQuery::GetPartition(4, 0, BLOCK_8X8 as BLOCK_SIZE));
+    }
+
+    #[test]
+    #[should_panic(expected = "InvTxBlock bounds or state invalid")]
+    fn tile_env_rejects_null_dst_on_inv_tx_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.mi_params.mi_stride = 4;
+        pbi.common.mi_params.mi_grid_size = 16;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut ttm = [0u8; 16];
+        td.dcb.xd.plane[0].dst.buf = ::core::ptr::null_mut();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        td.dcb.xd.tx_type_map = ttm.as_mut_ptr();
+        td.dcb.xd.tx_type_map_stride = 4;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetCbBuffer(false, 1, 0));
+        env.exec(TileCmd::InvTxBlock(0, 0, 0, TX_4X4 as TX_SIZE));
+    }
+
+    #[test]
+    #[should_panic(expected = "GetPartition index exceeds mi_grid_size")]
+    fn tile_env_rejects_get_partition_exceeding_mi_grid_size() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut grid = [&raw mut mbmi; 4];
+        pbi.common.mi_params.mi_rows = 4;
+        pbi.common.mi_params.mi_cols = 4;
+        pbi.common.mi_params.mi_stride = 4;
+        pbi.common.mi_params.mi_grid_size = 4;
+        pbi.common.mi_params.mi_grid_base = grid.as_mut_ptr();
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        // Row 2, col 0 is < mi_rows/mi_cols, but 2*4 + 0 = 8 >= mi_grid_size (4).
+        let _ = env.query(TileQuery::GetPartition(2, 0, BLOCK_8X8 as BLOCK_SIZE));
+    }
+
+    #[test]
+    #[should_panic(expected = "TileMtQueue enqueue out of bounds")]
+    fn frame_env_rejects_tile_mt_queue_window_exceeding_capacity() {
+        use super::core::{AllocOp, FrameOps, TileDecodeWindow};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut jq: [super::TileJobsDec; 1] = [unsafe { ::core::mem::zeroed() }; 1];
+        let mut tiles: [super::TileDataDec; 4] = [unsafe { ::core::mem::zeroed() }; 4];
+        pbi.allocated_tiles = 4;
+        pbi.tile_data = tiles.as_mut_ptr();
+        pbi.tile_mt_info.alloc_tile_rows = 1;
+        pbi.tile_mt_info.alloc_tile_cols = 1;
+        pbi.tile_mt_info.job_queue = jq.as_mut_ptr();
+        let pkt = [0u8; 4];
+        let mut env =
+            unsafe { super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4)) };
+        env.alloc(AllocOp::TileMtQueue {
+            tile_cols: 1,
+            tile_rows: 1,
+            win: TileDecodeWindow {
+                tile_rows_start: 0,
+                tile_rows_end: 2,
+                tile_cols_start: 0,
+                tile_cols_end: 1,
+                inv_col_order: false,
+                inv_row_order: false,
+                allow_update_cdf: 0,
+            },
+            start_tile: 0,
+            end_tile: 3,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "RowMtFrameInit max_sb_rows exceeds allocated_sb_rows")]
+    fn frame_env_rejects_row_mt_frame_init_exceeding_allocated_sb_rows() {
+        use super::core::{AllocOp, FrameOps, TileDecodeWindow};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        seq.mib_size_log2 = 4;
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.tiles.cols = 1;
+        let mut cur_sb = [0i32; 2];
+        let mut tile: super::TileDataDec = unsafe { ::core::mem::zeroed() };
+        tile.dec_row_mt_sync.cur_sb_col = cur_sb.as_mut_ptr();
+        tile.dec_row_mt_sync.allocated_sb_rows = 2;
+        pbi.allocated_tiles = 1;
+        pbi.tile_data = &raw mut tile;
+        let pkt = [0u8; 4];
+        let mut env =
+            unsafe { super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4)) };
+        env.alloc(AllocOp::RowMtFrameInit {
+            win: TileDecodeWindow {
+                tile_rows_start: 0,
+                tile_rows_end: 1,
+                tile_cols_start: 0,
+                tile_cols_end: 1,
+                inv_col_order: false,
+                inv_row_order: false,
+                allow_update_cdf: 0,
+            },
+            start_tile: 0,
+            end_tile: 0,
+            max_sb_rows: 4,
+        });
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "PartitionPlaneContext out of bounds or null above_partition_context"
+    )]
+    fn tile_env_rejects_oob_partition_plane_context() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above_part = [0 as PARTITION_CONTEXT; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.above_partition_context = above_part.as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        let _ = env.query(TileQuery::PartitionPlaneContext(
+            0,
+            4,
+            BLOCK_8X8 as BLOCK_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "UpdateExtPartitionContext out of bounds or null context")]
+    fn tile_env_rejects_oob_update_ext_partition_context() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above_part = [0 as PARTITION_CONTEXT; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.above_partition_context = above_part.as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::UpdateExtPartitionContext(
+            0,
+            3,
+            BLOCK_8X8 as BLOCK_SIZE,
+            BLOCK_8X8 as BLOCK_SIZE,
+            PARTITION_NONE as PARTITION_TYPE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "SetTxfmCtxs out of bounds or null txfm context")]
+    fn tile_env_rejects_oob_set_txfm_ctxs() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above_txfm = [0u8; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.mi_col = 3;
+        td.dcb.xd.above_txfm_context = above_txfm.as_mut_ptr();
+        td.dcb.xd.left_txfm_context = td.dcb.xd.left_txfm_context_buffer.as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetTxfmCtxs(TX_8X8 as TX_SIZE, 2, 2, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "ReadCoeffsTxb before SetCbBuffer or invalid args")]
+    fn tile_env_rejects_read_coeffs_txb_before_set_cb_buffer() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::ReadCoeffsTxb(0, 0, 0, TX_4X4 as TX_SIZE));
+    }
+
+    #[test]
+    #[should_panic(expected = "VisitPalette called before SetCbBuffer")]
+    fn tile_env_rejects_visit_palette_before_set_cb_buffer() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::VisitPalette(false));
+    }
+
+    #[test]
+    #[should_panic(expected = "InvTxBlock bounds or state invalid")]
+    fn tile_env_rejects_oob_inv_tx_block_after_set_cb_buffer() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.mi_params.mi_stride = 4;
+        pbi.common.mi_params.mi_grid_size = 16;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut dst = [0u8; 64];
+        let mut ttm = [0u8; 16];
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 4;
+        td.dcb.xd.plane[0].height = 4;
+        td.dcb.xd.tx_type_map = ttm.as_mut_ptr();
+        td.dcb.xd.tx_type_map_stride = 4;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetCbBuffer(false, 1, 0));
+        // TX_8X8 (8px) exceeds plane[0].width (4px).
+        env.exec(TileCmd::InvTxBlock(0, 0, 0, TX_8X8 as TX_SIZE));
+    }
+
+    #[test]
+    #[should_panic(expected = "PrepSub8x8 mi offset out of bounds")]
+    fn pred_env_rejects_oob_prep_sub8x8() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        cm.mi_params.mi_rows = 4;
+        cm.mi_params.mi_cols = 4;
+        cm.mi_params.mi_stride = 4;
+        cm.mi_params.mi_grid_size = 16;
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        dcb.xd.mi = &raw mut mi_slot;
+        dcb.xd.mi_row = 0;
+        dcb.xd.mi_col = 0;
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        // row = -1 from mi_row = 0 is out of bounds of mi_grid.
+        env.exec(PredCmd::PrepSub8x8 {
+            plane: 1,
+            row: -1,
+            col: 0,
+            b4_w: 4,
+            b4_h: 4,
+            pre_x: 0,
+            pre_y: 0,
+            use_intrabc: 0,
+            out_mv: &mut mv,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "PredEnv null xd.cur_buf")]
+    fn pred_env_rejects_null_cur_buf_on_prep8x8plus() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "RunMakeInterPred ref_frame_buf src bounds invalid")]
+    fn pred_env_rejects_oob_run_make_inter_pred_unextended_src() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut dst = [0u8; 64];
+        let mut src = [0u8; 64];
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 8;
+        dcb.xd.plane[0].dst.width = 8;
+        dcb.xd.plane[0].dst.height = 8;
+        dcb.xd.plane[0].width = 8;
+        dcb.xd.plane[0].height = 8;
+        dcb.xd.plane[0].pre[0].buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].buf = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].width = 8;
+        dcb.xd.plane[0].pre[0].height = 8;
+        dcb.xd.plane[0].pre[0].stride = 8;
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 100,
+            block_y0: 0,
+            b_w: 8,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "RunMakeInterPred extended mc_buf bounds invalid")]
+    fn pred_env_rejects_run_make_inter_pred_extended_without_extend_border() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut dst = [0u8; 64];
+        let mut src = [0u8; 64];
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 8;
+        dcb.xd.plane[0].width = 8;
+        dcb.xd.plane[0].height = 8;
+        dcb.xd.plane[0].pre[0].buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].width = 8;
+        dcb.xd.plane[0].pre[0].height = 8;
+        dcb.xd.plane[0].pre[0].stride = 8;
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: true,
+            block_x0: 0,
+            block_y0: 0,
+            b_w: 8,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "RunMakeInterPred dst bounds invalid")]
+    fn pred_env_rejects_oob_run_make_inter_pred_dst() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut dst = [0u8; 64];
+        let mut src = [0u8; 64];
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 8;
+        dcb.xd.plane[0].width = 8;
+        dcb.xd.plane[0].height = 8;
+        dcb.xd.plane[0].pre[0].buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].width = 8;
+        dcb.xd.plane[0].pre[0].height = 8;
+        dcb.xd.plane[0].pre[0].stride = 8;
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (4, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 0,
+            block_y0: 0,
+            b_w: 8,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
+    }
+
+    #[test]
+    fn tile_env_set_cb_buffer_palette_plane1_offset_is_16384() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetCbBuffer(false, 3, 0));
+        let p0 = td.dcb.xd.plane[0].color_index_map;
+        let p1 = td.dcb.xd.plane[1].color_index_map;
+        assert_eq!(p0, td.cb_buffer_base.color_index_map[0].as_mut_ptr());
+        assert_eq!(p1, td.cb_buffer_base.color_index_map[1].as_mut_ptr());
+        assert_eq!(unsafe { p1.offset_from(p0) }, 16384);
+    }
+
+    #[test]
+    #[should_panic(expected = "VisitPalette color_index_map bounds invalid")]
+    fn tile_env_rejects_visit_palette_exceeding_16384() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mbmi.bsize = BLOCK_64X64 as BLOCK_SIZE;
+        mbmi.palette_mode_info.palette_size[0] = 2;
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        td.dcb.xd.mi = &raw mut mi_slot;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetCbBuffer(false, 3, 0));
+        // Set offset so offset + 64*64 (4096) > 16384.
+        td.dcb.xd.color_index_map_offset[0] = 12289;
+        env.exec(TileCmd::VisitPalette(false));
+    }
+
+    #[test]
+    #[should_panic(expected = "ResetEntropyContext out of bounds or null entropy context")]
+    fn tile_env_rejects_oob_reset_entropy_context() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above = [0 as ENTROPY_CONTEXT; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.mi_col = 3;
+        td.dcb.xd.mi_row = 0;
+        td.dcb.xd.plane[0].above_entropy_context = above.as_mut_ptr();
+        td.dcb.xd.plane[0].left_entropy_context = td.dcb.xd.left_entropy_context[0].as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        // BLOCK_8X8 needs 2 MI cols from mi_col = 3 -> end 5 > above_mi_cols (4).
+        env.exec(TileCmd::ResetEntropyContext(BLOCK_8X8 as BLOCK_SIZE, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "ResetEntropyContext out of bounds or null entropy context")]
+    fn tile_env_rejects_null_above_on_reset_entropy_context() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.plane[0].above_entropy_context = ::core::ptr::null_mut();
+        td.dcb.xd.plane[0].left_entropy_context = td.dcb.xd.left_entropy_context[0].as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::ResetEntropyContext(BLOCK_4X4 as BLOCK_SIZE, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreTx dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_oob_cfl_store_tx() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 4;
+        td.dcb.xd.plane[0].height = 4;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        // TX_8X8 (8px) exceeds plane[0].width (4px).
+        env.exec(TileCmd::CflStoreTx(
+            0,
+            0,
+            TX_8X8 as TX_SIZE,
+            BLOCK_8X8 as BLOCK_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreTx dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_null_dst_on_cfl_store_tx() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = ::core::ptr::null_mut();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreTx(
+            0,
+            0,
+            TX_4X4 as TX_SIZE,
+            BLOCK_8X8 as BLOCK_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_oob_block_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_32X32 as BLOCK_SIZE,
+            TX_32X32 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_oob_tx_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_8X8 as BLOCK_SIZE,
+            TX_32X32 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    fn tile_env_accepts_valid_cfl_store_block_miri_clean() {
+        use super::core::{TileCmd, TileOps};
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [42u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_8X8 as BLOCK_SIZE,
+            TX_8X8 as TX_SIZE,
+        ));
+        assert_eq!(td.dcb.xd.cfl.buf_width, 8);
+        assert_eq!(td.dcb.xd.cfl.buf_height, 8);
+        assert_eq!(td.dcb.xd.cfl.recon_buf_q3[0], 42 << 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_non_pow2_width_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 16 * 8];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.mb_to_right_edge = -32;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 16;
+        td.dcb.xd.plane[0].width = 16;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_16X8 as BLOCK_SIZE,
+            TX_4X4 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_non_pow2_height_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 8 * 16];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.mb_to_bottom_edge = -32;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 16;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_8X16 as BLOCK_SIZE,
+            TX_4X4 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "RunMakeInterPred IntraBC src bounds invalid")]
+    fn pred_env_rejects_oob_intrabc_2tap_src() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        cur_buf.c2rust_unnamed = yv12_buffer_config_widths { widths: [136, 0] };
+        cur_buf.c2rust_unnamed_0 = yv12_buffer_config_heights { heights: [16, 0] };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut buf = vec![0u8; 136 * 16];
+        dcb.xd.plane[0].dst.buf0 = buf.as_mut_ptr();
+        dcb.xd.plane[0].dst.buf = buf.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 136;
+        dcb.xd.plane[0].dst.width = 131;
+        dcb.xd.plane[0].dst.height = 16;
+        dcb.xd.plane[0].width = 4;
+        dcb.xd.plane[0].height = 4;
+        dcb.xd.bd = 8;
+        let mut mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mi.set_use_intrabc(1);
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 1,
+            build_for_obmc: 1,
+            bw: 4,
+            bh: 4,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        sp.subpel_x = 1 << (SCALE_SUBPEL_BITS - 1);
+        // x0 = 132, bw = 4, subpel_x != 0 needs 132 + 4 + 1 = 137 > aligned_w (136).
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 132,
+            block_y0: 0,
+            b_w: 4,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
+    }
+
+    #[test]
+    fn pred_env_accepts_intrabc_zero_margin_and_aligned_width_miri_clean() {
+        use super::core::{PredCmd, PredOps};
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        cur_buf.c2rust_unnamed = yv12_buffer_config_widths { widths: [136, 0] };
+        cur_buf.c2rust_unnamed_0 = yv12_buffer_config_heights { heights: [16, 0] };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut src = vec![0u8; 136 * 16];
+        for (i, px) in src.iter_mut().enumerate() {
+            *px = ((i * 7 + 13) & 0xff) as u8;
+        }
+        let mut dst = [0u8; 136 * 4];
+        dcb.xd.plane[0].dst.buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 136;
+        dcb.xd.plane[0].dst.width = 131;
+        dcb.xd.plane[0].dst.height = 16;
+        dcb.xd.plane[0].width = 4;
+        dcb.xd.plane[0].height = 4;
+        dcb.xd.bd = 8;
+        let mut mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mi.set_use_intrabc(1);
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 1,
+            build_for_obmc: 1,
+            bw: 4,
+            bh: 4,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        // Case 1: 2-tap subpel at origin (x0 = 0, y0 = 0) with zero negative border margin.
+        let mut sp_sub: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp_sub.xs = SCALE_SUBPEL_SHIFTS;
+        sp_sub.ys = SCALE_SUBPEL_SHIFTS;
+        sp_sub.subpel_x = 1 << (SCALE_SUBPEL_BITS - 1);
+        sp_sub.subpel_y = 1 << (SCALE_SUBPEL_BITS - 1);
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 0,
+            block_y0: 0,
+            b_w: 4,
+            pad_off: 0,
+            subpel: &mut sp_sub,
+        });
+        // Case 2: aligned-width source past crop width (x0 = 132 in a 131-px crop / 136-px aligned plane).
+        let mut sp_int: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp_int.xs = SCALE_SUBPEL_SHIFTS;
+        sp_int.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 132,
+            block_y0: 0,
+            b_w: 4,
+            pad_off: 0,
+            subpel: &mut sp_int,
+        });
+        for r in 0..4 {
+            assert_eq!(
+                &dst[r * 136..r * 136 + 4],
+                &src[r * 136 + 132..r * 136 + 136]
+            );
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn intrabc_420_odd_offset_near_origin_decodes_bit_exact() {
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, Usage,
+        };
+
+        let (w, h) = (128usize, 128usize);
+        let (cw, ch) = (w / 2, h / 2);
+        let mut y = vec![128u8; w * h];
+        let mut u = vec![128u8; cw * ch];
+        let mut v = vec![128u8; cw * ch];
+        // Build a sharp high-contrast top-left 64x64 motif starting at (0, 0), then replicate
+        // it at odd luma offsets (+65, 0) and (+1, +65) so 4:2:0 IntraBC copies from x0/y0 in 0..=2
+        // with chroma half-pel subpixel shifts.
+        let motif = |r: usize, c: usize| -> u8 {
+            let v0 = ((r * 37 + c * 73) ^ ((r >> 1) * 29) ^ ((c >> 2) * 53)) & 0xff;
+            if ((r + c) & 3) == 0 {
+                v0 as u8
+            } else {
+                (255 - v0) as u8
+            }
+        };
+        for r in 0..64 {
+            for c in 0..64 {
+                let p = motif(r, c);
+                y[r * w + c] = p;
+                if c + 65 < w {
+                    y[r * w + (c + 65)] = p;
+                }
+                if r + 65 < h && c + 1 < w {
+                    y[(r + 65) * w + (c + 1)] = p;
+                }
+            }
+        }
+        for r in 0..32 {
+            for c in 0..32 {
+                let pu = (40 + ((r * 19 + c * 31) & 0x7f)) as u8;
+                let pv = (90 + ((r * 23 + c * 17) & 0x7f)) as u8;
+                u[r * cw + c] = pu;
+                v[r * cw + c] = pv;
+                if c + 32 < cw {
+                    u[r * cw + (c + 32)] = pu;
+                    v[r * cw + (c + 32)] = pv;
+                }
+                if r + 32 < ch {
+                    u[(r + 32) * cw + c] = pu;
+                    v[(r + 32) * cw + c] = pv;
+                }
+            }
+        }
+
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default encode config");
+        cfg.set_size(w as u32, h as u32)
+            .set_threads(1)
+            .set_bit_depth(8);
+        let mut enc = Encoder::open(&cfg).expect("open encoder");
+        enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
+        enc.set_control(EncoderControl::TuneContent(1)).unwrap(); // AOM_CONTENT_SCREEN
+        enc.set_control(EncoderControl::EnableIntrabc(true))
+            .unwrap();
+        enc.set_control(EncoderControl::EnablePalette(false))
+            .unwrap();
+        enc.set_control(EncoderControl::Lossless(true)).unwrap();
+
+        let frame = Frame::from_u8(
+            w as u32,
+            h as u32,
+            PixelFormat::I420,
+            [&y, &u, &v],
+            [w, cw, cw],
+        )
+        .expect("build frame");
+        let mut obu = Vec::new();
+        {
+            let mut pkts = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        {
+            let mut pkts = enc.flush(1, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        assert!(!obu.is_empty());
+
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .expect("open decoder");
+        dec.decode(&obu).expect("decode odd-offset 4:2:0 IntraBC");
+        let pic = dec.next_picture().unwrap().expect("decoded picture");
+        for (p_idx, expected) in [(&y, w, h), (&u, cw, ch), (&v, cw, ch)]
+            .into_iter()
+            .enumerate()
+        {
+            let plane = pic.plane(p_idx).unwrap();
+            let mut actual = Vec::with_capacity(expected.1 * expected.2);
+            for row in 0..expected.2 {
+                actual.extend_from_slice(plane.row(row));
+            }
+            assert_eq!(&actual, expected.0, "plane {p_idx} must decode losslessly");
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn intrabc_444_non_aligned_131px_width_decodes_bit_exact() {
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, Usage,
+        };
+
+        let (w, h) = (131usize, 131usize);
+        let mut y = vec![0u8; w * h];
+        let mut u = vec![0u8; w * h];
+        let mut v = vec![0u8; w * h];
+        // Populate rows 0..64 with a detailed screen pattern and repeat into rows 64..128
+        // (including right-edge columns up to 131 so IntraBC exercises the aligned 136-px plane).
+        for r in 0..64 {
+            for c in 0..w {
+                let py = (((r * 41 + c * 67) ^ ((r >> 1) * 19)) & 0xff) as u8;
+                let pu = (((r * 29 + c * 53) ^ ((c >> 1) * 37)) & 0xff) as u8;
+                let pv = (((r * 59 + c * 17) ^ ((r + c) * 13)) & 0xff) as u8;
+                y[r * w + c] = py;
+                u[r * w + c] = pu;
+                v[r * w + c] = pv;
+                if r + 64 < h {
+                    y[(r + 64) * w + c] = py;
+                    u[(r + 64) * w + c] = pu;
+                    v[(r + 64) * w + c] = pv;
+                }
+            }
+        }
+        for r in 128..h {
+            for c in 0..w {
+                y[r * w + c] = y[(r - 64) * w + c];
+                u[r * w + c] = u[(r - 64) * w + c];
+                v[r * w + c] = v[(r - 64) * w + c];
+            }
+        }
+
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default encode config");
+        cfg.set_size(w as u32, h as u32)
+            .set_profile(1)
+            .set_threads(1)
+            .set_bit_depth(8);
+        let mut enc = Encoder::open(&cfg).expect("open encoder");
+        enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
+        enc.set_control(EncoderControl::TuneContent(1)).unwrap(); // AOM_CONTENT_SCREEN
+        enc.set_control(EncoderControl::EnableIntrabc(true))
+            .unwrap();
+        enc.set_control(EncoderControl::EnablePalette(false))
+            .unwrap();
+        enc.set_control(EncoderControl::Lossless(true)).unwrap();
+
+        let frame = Frame::from_u8(
+            w as u32,
+            h as u32,
+            PixelFormat::I444,
+            [&y, &u, &v],
+            [w, w, w],
+        )
+        .expect("build frame");
+        let mut obu = Vec::new();
+        {
+            let mut pkts = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        {
+            let mut pkts = enc.flush(1, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        assert!(!obu.is_empty());
+
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .expect("open decoder");
+        dec.decode(&obu).expect("decode 131px 4:4:4 IntraBC");
+        let pic = dec.next_picture().unwrap().expect("decoded picture");
+        for (p_idx, expected) in [&y, &u, &v].into_iter().enumerate() {
+            let plane = pic.plane(p_idx).unwrap();
+            let mut actual = Vec::with_capacity(w * h);
+            for row in 0..h {
+                actual.extend_from_slice(plane.row(row));
+            }
+            assert_eq!(&actual, expected, "plane {p_idx} must decode losslessly");
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn palette_444_screen_content_matches_1_vs_4_threads() {
+        use crate::{
+            DecodeConfig, Decoder, DecoderControl, EncodeConfig, EncodeFlags, Encoder,
+            EncoderControl, Frame, Packet, PixelFormat, SuperblockSize, Usage,
+        };
+
+        let (w, h) = (256usize, 256usize);
+        let y_pal = [16u8, 84, 152, 220, 48, 192];
+        let u_pal = [32u8, 96, 160, 224, 64, 192];
+        let v_pal = [224u8, 160, 96, 32, 192, 64];
+        let mut y = vec![0u8; w * h];
+        let mut u = vec![0u8; w * h];
+        let mut v = vec![0u8; w * h];
+        // Crisp 6-color synthetic screen-content pattern across luma and both chroma planes
+        // to trigger luma + chroma palette mode across 4:4:4 blocks and multiple tiles.
+        for r in 0..h {
+            for c in 0..w {
+                let idx = ((r / 3 + c / 5) ^ ((r & 1) * 2) ^ ((c & 1) * 3)) % y_pal.len();
+                y[r * w + c] = y_pal[idx];
+                u[r * w + c] = u_pal[(idx + 1) % u_pal.len()];
+                v[r * w + c] = v_pal[(idx + 2) % v_pal.len()];
+            }
+        }
+
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default encode config");
+        cfg.set_size(w as u32, h as u32)
+            .set_profile(1)
+            .set_threads(1)
+            .set_bit_depth(8);
+        let mut enc = Encoder::open(&cfg).expect("open encoder");
+        enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
+        enc.set_control(EncoderControl::TuneContent(1)).unwrap(); // AOM_CONTENT_SCREEN
+        enc.set_control(EncoderControl::SuperblockSize(SuperblockSize::Size128x128))
+            .unwrap();
+        enc.set_control(EncoderControl::EnablePalette(true))
+            .unwrap();
+        enc.set_control(EncoderControl::EnableIntrabc(false))
+            .unwrap();
+        enc.set_control(EncoderControl::TileColumns(1)).unwrap();
+        enc.set_control(EncoderControl::TileRows(1)).unwrap();
+        enc.set_control(EncoderControl::Lossless(true)).unwrap();
+
+        let frame = Frame::from_u8(
+            w as u32,
+            h as u32,
+            PixelFormat::I444,
+            [&y, &u, &v],
+            [w, w, w],
+        )
+        .expect("build frame");
+        let mut obu = Vec::new();
+        {
+            let mut pkts = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        {
+            let mut pkts = enc.flush(1, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        assert!(!obu.is_empty());
+
+        let decode_planes = |threads: u32, row_mt: bool| -> Vec<Vec<u8>> {
+            let mut dec = Decoder::open(DecodeConfig {
+                threads,
+                allow_lowbitdepth: true,
+            })
+            .expect("open decoder");
+            dec.set_control(DecoderControl::RowMt(row_mt)).unwrap();
+            dec.decode(&obu).expect("decode 4:4:4 palette stream");
+            let pic = dec.next_picture().unwrap().expect("decoded picture");
+            (0..3)
+                .map(|p| {
+                    let plane = pic.plane(p).unwrap();
+                    let mut out = Vec::with_capacity(w * h);
+                    for row in 0..h {
+                        out.extend_from_slice(plane.row(row));
+                    }
+                    out
+                })
+                .collect()
+        };
+
+        let st = decode_planes(1, false);
+        let mt_tile = decode_planes(4, false);
+        let mt_row = decode_planes(4, true);
+        assert_eq!(st, vec![y, u, v], "1-thread 4:4:4 palette must be lossless");
+        assert_eq!(
+            st, mt_tile,
+            "4-thread tile-MT 4:4:4 palette must match 1-thread bit-identically"
+        );
+        assert_eq!(
+            st, mt_row,
+            "4-thread row-MT 4:4:4 palette must match 1-thread bit-identically"
+        );
+    }
+
+    #[test]
+    fn plan_subpel_and_extend_preserves_unpadded_origin_on_interior_subpel_mv() {
+        let plan = super::core::plan_subpel_and_extend(
+            false,
+            super::SCALE_SUBPEL_SHIFTS,
+            super::SCALE_SUBPEL_SHIFTS,
+            0,
+            0,
+            super::mv32 { row: 0, col: 0 },
+            super::MV { row: 4, col: 8 },
+            16,
+            16,
+            8,
+            8,
+            0,
+            0,
+            64,
+            64,
+            false,
+            false,
+        );
+        assert!(!plan.need_extend);
+        assert_eq!((plan.orig_x0, plan.orig_y0), (16, 16));
+        assert_eq!(
+            (plan.block.x0, plan.block.y0),
+            (
+                16 - (super::AOM_INTERP_EXTEND - 1),
+                16 - (super::AOM_INTERP_EXTEND - 1)
+            )
         );
     }
 }
