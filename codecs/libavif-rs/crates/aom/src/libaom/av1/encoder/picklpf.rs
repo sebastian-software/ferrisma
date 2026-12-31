@@ -466,6 +466,25 @@ fn update_min_ref_levels(m: &mut [i32; 2], fl: [i32; 2]) {
     }
 }
 
+#[inline]
+fn assert_yv12_plane_ready(
+    src_non_null: bool,
+    dst_non_null: bool,
+    src_dims: (i32, i32),
+    dst_dims: (i32, i32),
+    src_hbd: i32,
+    dst_hbd: i32,
+) {
+    assert!(
+        src_non_null
+            && dst_non_null
+            && dst_dims.0 >= src_dims.0
+            && dst_dims.1 >= src_dims.1
+            && src_hbd == dst_hbd,
+        "LpfEnv: unallocated or mismatched frame buffer plane"
+    );
+}
+
 mod env {
     use core::marker::PhantomData;
 
@@ -474,6 +493,7 @@ mod env {
     pub(super) struct LpfEnv<'a> {
         sd: *const YV12_BUFFER_CONFIG,
         cpi: *mut AV1_COMP,
+        last_uf_ready: bool,
         _marker: PhantomData<&'a mut AV1_COMP>,
     }
 
@@ -551,8 +571,26 @@ mod env {
                 LpfOut::I64(aom_get_sse_plane(sd, cb, p, hbd))
             }
             LpfOp::CopyCurToLast(p) => {
-                let cb = &raw const (**(&raw const (*cm).cur_frame)).buf;
-                select_yv12_copy_plane(p)(cb, &raw mut (*cpi).last_frame_uf, 0);
+                let (cb, uf) = (
+                    &raw const (**(&raw const (*cm).cur_frame)).buf,
+                    &raw mut (*cpi).last_frame_uf,
+                );
+                let (pi, uv) = (p as usize, usize::from(p > 0));
+                assert_yv12_plane_ready(
+                    !(*(&raw const (*cb).c2rust_unnamed_4.buffers[pi])).is_null(),
+                    !(*(&raw const (*uf).c2rust_unnamed_4.buffers[pi])).is_null(),
+                    (
+                        *(&raw const (*cb).c2rust_unnamed.widths[uv]),
+                        *(&raw const (*cb).c2rust_unnamed_0.heights[uv]),
+                    ),
+                    (
+                        *(&raw const (*uf).c2rust_unnamed.widths[uv]),
+                        *(&raw const (*uf).c2rust_unnamed_0.heights[uv]),
+                    ),
+                    *(&raw const (*cb).flags) & YV12_FLAG_HIGHBITDEPTH,
+                    *(&raw const (*uf).flags) & YV12_FLAG_HIGHBITDEPTH,
+                );
+                select_yv12_copy_plane(p)(cb, uf, 0);
                 LpfOut::None
             }
             LpfOp::TryFilter {
@@ -561,16 +599,34 @@ mod env {
                 plane,
                 dir,
             } => {
+                let (cb, uf) = (
+                    &raw mut (**(&raw const (*cm).cur_frame)).buf,
+                    &raw const (*cpi).last_frame_uf,
+                );
+                let (pi, uv) = (plane as usize, usize::from(plane > 0));
+                assert_yv12_plane_ready(
+                    !(*(&raw const (*uf).c2rust_unnamed_4.buffers[pi])).is_null(),
+                    !(*(&raw const (*cb).c2rust_unnamed_4.buffers[pi])).is_null(),
+                    (
+                        *(&raw const (*uf).c2rust_unnamed.widths[uv]),
+                        *(&raw const (*uf).c2rust_unnamed_0.heights[uv]),
+                    ),
+                    (
+                        *(&raw const (*cb).c2rust_unnamed.widths[uv]),
+                        *(&raw const (*cb).c2rust_unnamed_0.heights[uv]),
+                    ),
+                    *(&raw const (*uf).flags) & YV12_FLAG_HIGHBITDEPTH,
+                    *(&raw const (*cb).flags) & YV12_FLAG_HIGHBITDEPTH,
+                );
                 apply_trial_filter_level(&mut *lf, plane, dir, filt_level);
                 let (mt, xd) = (&raw mut (*cpi).mt_info, &raw mut (*cpi).td.mb.e_mbd);
                 let opt = is_inter_tx_size_search_level_one(&raw mut (*cpi).sf.tx_sf);
-                let cb = &raw mut (**(&raw const (*cm).cur_frame)).buf;
                 let wk = *(&raw const (*mt).workers);
                 let nw = *(&raw const (*mt).num_mod_workers[MOD_LPF as usize]);
                 let rs = &raw mut (*mt).lf_row_sync;
                 av1_loop_filter_frame_mt(cb, cm, xd, plane, plane + 1, partial, wk, nw, rs, opt);
                 let err = aom_get_sse_plane(sd, cb, plane, hbd);
-                select_yv12_copy_plane(plane)(&raw const (*cpi).last_frame_uf, cb, 0);
+                select_yv12_copy_plane(plane)(uf, cb, 0);
                 LpfOut::I64(err)
             }
             LpfOp::Finalize { levels, backup } => {
@@ -602,23 +658,33 @@ mod env {
             Self {
                 sd,
                 cpi,
+                last_uf_ready: false,
                 _marker: PhantomData,
             }
         }
 
         pub(super) fn exec(&mut self, op: LpfOp) -> LpfOut {
+            let is_realloc = matches!(op, LpfOp::ReallocLastUf);
             match &op {
-                LpfOp::GetSse(p) | LpfOp::CopyCurToLast(p) => {
-                    assert!((0..=2).contains(p), "plane OOB")
+                LpfOp::GetSse(p) => assert!((0..=2).contains(p), "plane OOB"),
+                LpfOp::CopyCurToLast(p) => {
+                    assert!((0..=2).contains(p), "plane OOB");
+                    assert!(self.last_uf_ready, "LpfEnv: last_frame_uf not allocated");
                 }
                 LpfOp::TryFilter { plane, dir, .. } => {
                     assert!((0..=2).contains(plane), "plane OOB");
                     assert!((0..=2).contains(dir), "dir OOB");
+                    assert!(self.last_uf_ready, "LpfEnv: last_frame_uf not allocated");
                 }
                 _ => {}
             }
-            // SAFETY: `self.sd`/`self.cpi` satisfy `new` preconditions; plane/dir checked above.
-            unsafe { exec_raw(self.sd, self.cpi, op) }
+            // SAFETY: `self.sd`/`self.cpi` satisfy `new` preconditions; plane/dir
+            // and `last_uf_ready` preconditions are checked above.
+            let out = unsafe { exec_raw(self.sd, self.cpi, op) };
+            if is_realloc {
+                self.last_uf_ready = true;
+            }
+            out
         }
     }
 }
@@ -1008,6 +1074,29 @@ mod tests {
             partial: 0,
             plane: 0,
             dir: 3,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "LpfEnv: last_frame_uf not allocated")]
+    fn lpf_env_rejects_copy_before_realloc_last_uf() {
+        let sd = core::mem::MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed();
+        let mut cpi = Box::<AV1_COMP>::new_uninit();
+        let mut e = unsafe { env::LpfEnv::new(sd.as_ptr(), cpi.as_mut_ptr()) };
+        let _ = e.exec(LpfOp::CopyCurToLast(0));
+    }
+
+    #[test]
+    #[should_panic(expected = "LpfEnv: last_frame_uf not allocated")]
+    fn lpf_env_rejects_try_filter_before_realloc_last_uf() {
+        let sd = core::mem::MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed();
+        let mut cpi = Box::<AV1_COMP>::new_uninit();
+        let mut e = unsafe { env::LpfEnv::new(sd.as_ptr(), cpi.as_mut_ptr()) };
+        let _ = e.exec(LpfOp::TryFilter {
+            filt_level: 0,
+            partial: 0,
+            plane: 0,
+            dir: 0,
         });
     }
 }

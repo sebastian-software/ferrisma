@@ -376,19 +376,15 @@ mod safe {
         }
     }
 
-    pub(super) fn combine_block_hash_plane(
+    pub(super) fn combine_block_hash_plane<'a>(
         table: &[[u32; 256]; 8],
-        src: &[u32],
-        dst: &mut [MaybeUninit<u32>],
-        pw: usize,
-        ss: usize,
-        xl: usize,
         yl: usize,
+        ss: usize,
+        mut src_row: impl FnMut(usize) -> &'a [u32],
+        mut dst_row: impl FnMut(usize) -> &'a mut [MaybeUninit<u32>],
     ) {
         for y in 0..yl {
-            let s0 = &src[y * pw..y * pw + xl + ss];
-            let s1 = &src[(y + ss) * pw..(y + ss) * pw + xl + ss];
-            combine_block_hash_row(table, s0, s1, ss, &mut dst[y * pw..y * pw + xl]);
+            combine_block_hash_row(table, src_row(y), src_row(y + ss), ss, dst_row(y));
         }
     }
 
@@ -558,9 +554,9 @@ pub unsafe extern "C-unwind" fn av1_generate_block_hash_value(
         return;
     };
     let tbl = &*(&raw const (*intrabc_hash_info).crc_calculator.table);
-    let src = core::slice::from_raw_parts(src_pic_block_hash, (yl - 1 + ss) * pw + xl + ss);
-    let dst = core::slice::from_raw_parts_mut(dst_pic_block_hash.cast(), (yl - 1) * pw + xl);
-    safe::combine_block_hash_plane(tbl, src, dst, pw, ss, xl, yl);
+    let sr = |y| core::slice::from_raw_parts(src_pic_block_hash.add(y * pw), xl + ss);
+    let dr = |y| core::slice::from_raw_parts_mut(dst_pic_block_hash.add(y * pw).cast(), xl);
+    safe::combine_block_hash_plane(tbl, yl, ss, sr, dr);
 }
 
 // SAFETY: caller guarantees `p_hash_table` has an allocated `p_lookup_table`,
@@ -741,10 +737,11 @@ mod tests {
     #[test]
     fn add_to_hash_map_handles_uninit_aom_malloc_trailing_entries() {
         // Mirrors `encodeframe.rs`: `pic_block_hash` is allocated via `aom_malloc`
-        // so entries outside `[0..y_end) x [0..x_end)` remain uninitialized.
-        let pic_w = 8i32;
-        let pic_h = 8i32;
-        let mut img = [0u8; 64];
+        // so entries outside `[0..y_end) x [0..x_end)` remain uninitialized across
+        // every pyramid level (2x2 -> 4x4 -> 8x8).
+        let pic_w = 16i32;
+        let pic_h = 16i32;
+        let mut img = [0u8; 256];
         for (i, px) in img.iter_mut().enumerate() {
             *px = (i as u8).wrapping_mul(17).wrapping_add(3);
         }
@@ -766,10 +763,12 @@ mod tests {
             let bytes = (pic_w * pic_h) as usize * core::mem::size_of::<u32>();
             let hash_2x2 = aom_malloc(bytes) as *mut u32;
             let hash_4x4 = aom_malloc(bytes) as *mut u32;
-            assert!(!hash_2x2.is_null() && !hash_4x4.is_null());
+            let hash_8x8 = aom_malloc(bytes) as *mut u32;
+            assert!(!hash_2x2.is_null() && !hash_4x4.is_null() && !hash_8x8.is_null());
 
             av1_generate_block_2x2_hash_value(&raw const pic, hash_2x2);
             av1_generate_block_hash_value(&raw mut info, &raw const pic, 4, hash_2x2, hash_4x4);
+            av1_generate_block_hash_value(&raw mut info, &raw const pic, 8, hash_4x4, hash_8x8);
             assert!(av1_add_to_hash_map_by_row_with_precal_data(
                 &raw mut info.intrabc_hash_table,
                 hash_4x4,
@@ -777,11 +776,19 @@ mod tests {
                 pic_h,
                 4,
             ));
+            assert!(av1_add_to_hash_map_by_row_with_precal_data(
+                &raw mut info.intrabc_hash_table,
+                hash_8x8,
+                pic_w,
+                pic_h,
+                8,
+            ));
 
             let h0 = hash_4x4.read();
             let h1 = h0 & ((1 << kSrcBits) - 1);
             assert!(av1_hash_table_count(&raw const info.intrabc_hash_table, h1) >= 1);
 
+            aom_free(hash_8x8.cast());
             aom_free(hash_4x4.cast());
             aom_free(hash_2x2.cast());
             av1_hash_table_destroy(&raw mut info.intrabc_hash_table);

@@ -55,222 +55,12 @@ pub(crate) mod core_impl {
         }
     }
 
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn model_rd_from_sse(
-        simple_model_rd_from_var: bool,
-        plane_bsize: BLOCK_SIZE,
-        sse: i64,
-        dequant_ac: i16,
-        is_hbd: bool,
-        bd: i32,
-        mut lapndz: impl FnMut(i64, u32, u32) -> (i32, i64),
-    ) -> (i32, i64) {
-        let shift = dequant_shift(is_hbd, bd);
-        let quantizer = i32::from(dequant_ac) >> shift;
-        let (rate, mut dist) = if simple_model_rd_from_var {
-            let rate = if quantizer < 120 {
-                let raw = (sse * i64::from(280 - quantizer)) >> (16 - 9);
-                raw.min(i32::MAX as i64) as i32
-            } else {
-                0
-            };
-            c_assert!(
-                rate >= 0,
-                c"*rate >= 0",
-                c"upstream/aom/av1/encoder/model_rd.h",
-                150,
-                c"model_rd_from_sse"
-            );
-            let dist = (sse * i64::from(quantizer)) >> 8;
-            (rate, dist)
-        } else {
-            lapndz(
-                sse,
-                num_pels_log2_lookup[plane_bsize as usize] as u32,
-                quantizer as u32,
-            )
-        };
-        dist <<= 4;
-        (rate, dist)
-    }
-
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn model_rd_with_curvfit(
-        plane_bsize: BLOCK_SIZE,
-        sse: i64,
-        num_samples: i32,
-        dequant_ac: i16,
-        is_hbd: bool,
-        bd: i32,
-        rdmult: i32,
-        mut curvfit: impl FnMut(BLOCK_SIZE, f64, f64) -> [f64; 2],
-    ) -> (i32, i64) {
-        let shift = dequant_shift(is_hbd, bd);
-        let qstep = (i32::from(dequant_ac) >> shift).max(1);
-        if sse == 0 {
-            return (0, 0);
-        }
-        let sse_norm = sse as f64 / num_samples as f64;
-        let qstepsqr = qstep as f64 * qstep as f64;
-        let xqr = (sse_norm / qstepsqr).log2();
-        let rate_dist_f = curvfit(plane_bsize, sse_norm, xqr);
-        let dist_f = rate_dist_f[1] * sse_norm;
-        let rate_prod = rate_dist_f[0] * num_samples as f64;
-        let mut rate_i = ((if 0.0f64 > rate_prod {
-            0.0f64
-        } else {
-            rate_prod
-        }) + 0.5f64) as i32;
-        let dist_prod = dist_f * num_samples as f64;
-        let mut dist_i = ((if 0.0f64 > dist_prod {
-            0.0f64
-        } else {
-            dist_prod
-        }) + 0.5f64) as i64;
-        if rate_i == 0 {
-            dist_i = sse << 4;
-        } else if (((i64::from(rate_i) * i64::from(rdmult) + ((1 << 9) >> 1) as i64) >> 9)
-            + dist_i * (1 << RDDIV_BITS) as i64)
-            >= (((0i64 * i64::from(rdmult) + ((1 << 9) >> 1) as i64) >> 9)
-                + (sse << 4) * (1 << RDDIV_BITS) as i64)
-        {
-            rate_i = 0;
-            dist_i = sse << 4;
-        }
-        (rate_i, dist_i)
-    }
-
     pub(crate) struct ModelRdSbSummary {
         pub rate_sum: i32,
         pub dist_sum: i64,
         pub skip_txfm_sb: u8,
         pub skip_sse_sb: i64,
         pub luma_pred_sse: Option<u32>,
-    }
-
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn model_rd_for_sb(
-        bsize: BLOCK_SIZE,
-        is_chroma_ref: bool,
-        plane_from: i32,
-        plane_to: i32,
-        mut eval_plane: impl FnMut(i32) -> (i64, i32, i64),
-        mut on_plane_result: impl FnMut(i32, i32, i64, i64),
-    ) -> ModelRdSbSummary {
-        let mut rate_sum: i64 = 0;
-        let mut dist_sum: i64 = 0;
-        let mut total_sse: i64 = 0;
-        let mut luma_pred_sse = None;
-        c_assert!(
-            (bsize as i32) < BLOCK_SIZES_ALL as i32,
-            c"bsize < BLOCK_SIZES_ALL",
-            c"upstream/aom/av1/encoder/model_rd.h",
-            219,
-            c"model_rd_for_sb"
-        );
-        for plane in plane_from..=plane_to {
-            if plane != 0 && !is_chroma_ref {
-                break;
-            }
-            let (sse, rate, dist) = eval_plane(plane);
-            if plane == 0 {
-                luma_pred_sse = Some(clamp_pred_sse(sse));
-            }
-            total_sse += sse;
-            rate_sum += i64::from(rate);
-            dist_sum += dist;
-            on_plane_result(plane, rate, sse, dist);
-            c_assert!(
-                rate_sum >= 0,
-                c"rate_sum >= 0",
-                c"upstream/aom/av1/encoder/model_rd.h",
-                246,
-                c"model_rd_for_sb"
-            );
-        }
-        ModelRdSbSummary {
-            rate_sum: rate_sum.min(i32::MAX as i64) as i32,
-            dist_sum,
-            skip_txfm_sb: u8::from(total_sse == 0),
-            skip_sse_sb: total_sse << 4,
-            luma_pred_sse,
-        }
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    #[inline]
-    pub(crate) fn model_rd_for_sb_with_curvfit(
-        is_chroma_ref: bool,
-        plane_from: i32,
-        plane_to: i32,
-        mut eval_plane: impl FnMut(i32) -> (i64, i32, i64),
-        mut on_plane_result: impl FnMut(i32, i32, i64, i64),
-    ) -> ModelRdSbSummary {
-        let mut rate_sum: i64 = 0;
-        let mut dist_sum: i64 = 0;
-        let mut total_sse: i64 = 0;
-        let mut luma_pred_sse = None;
-        for plane in plane_from..=plane_to {
-            if plane != 0 && !is_chroma_ref {
-                break;
-            }
-            let (sse, rate, dist) = eval_plane(plane);
-            if plane == 0 {
-                luma_pred_sse = Some(clamp_pred_sse(sse));
-            }
-            total_sse += sse;
-            rate_sum += i64::from(rate);
-            dist_sum += dist;
-            on_plane_result(plane, rate, sse, dist);
-        }
-        ModelRdSbSummary {
-            rate_sum: rate_sum as i32,
-            dist_sum,
-            skip_txfm_sb: u8::from(rate_sum == 0),
-            skip_sse_sb: total_sse << 4,
-            luma_pred_sse,
-        }
-    }
-
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn pixel_dist_visible_only(
-        txb_rows: i32,
-        txb_cols: i32,
-        visible_rows: i32,
-        visible_cols: i32,
-        is_hbd: bool,
-        bd: i32,
-        mut eval_full_vf: impl FnMut() -> u32,
-        mut eval_highbd_even: impl FnMut(i32, i32) -> u64,
-        mut eval_highbd_odd: impl FnMut(i32, i32) -> u64,
-        mut eval_lowbd_even: impl FnMut(i32, i32) -> u32,
-        mut eval_lowbd_odd: impl FnMut(i32, i32) -> u32,
-    ) -> u32 {
-        if visible_rows == 0 || visible_cols == 0 {
-            return 0;
-        }
-        if txb_rows == visible_rows && txb_cols == visible_cols {
-            return eval_full_vf();
-        }
-        let even_4x4 = visible_rows % 4 == 0 && visible_cols % 4 == 0;
-        if is_hbd {
-            let sse64 = if even_4x4 {
-                eval_highbd_even(visible_cols, visible_rows)
-            } else {
-                eval_highbd_odd(visible_cols, visible_rows)
-            };
-            return scale_highbd_visible_sse(sse64, bd);
-        }
-        if even_4x4 {
-            eval_lowbd_even(visible_cols, visible_rows)
-        } else {
-            eval_lowbd_odd(visible_cols, visible_rows)
-        }
     }
 
     #[inline]
@@ -495,7 +285,7 @@ pub(crate) mod core_impl {
         }
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub(crate) enum VisibleDistPlan {
         Zero,
         FullVf,
@@ -776,149 +566,114 @@ mod tests {
     #[test]
     fn model_rd_from_sse_simple_and_lapndz_paths() {
         assert_eq!(
-            core_impl::model_rd_from_sse(
-                true,
-                BLOCK_4X4 as BLOCK_SIZE,
-                0,
-                64,
-                false,
-                8,
-                |_, _, _| (0, 0)
-            ),
-            (0, 0)
+            core_impl::prep_model_rd_from_sse(true, BLOCK_4X4 as BLOCK_SIZE, 0, 64, false, 8),
+            Ok((0, 0))
         );
-        let (rate_s, dist_s) = core_impl::model_rd_from_sse(
-            true,
-            BLOCK_4X4 as BLOCK_SIZE,
-            4096,
-            64,
-            false,
-            8,
-            |_, _, _| unreachable!(),
-        );
+        let (rate_s, dist_s) =
+            core_impl::prep_model_rd_from_sse(true, BLOCK_4X4 as BLOCK_SIZE, 4096, 64, false, 8)
+                .expect("simple path returns Ok");
         assert!(rate_s > 0);
         assert!(dist_s > 0);
 
-        let (rate_l, dist_l) = core_impl::model_rd_from_sse(
-            false,
-            BLOCK_8X8 as BLOCK_SIZE,
-            4096,
-            64,
-            false,
-            8,
-            |sse, n_log2, qstep| {
-                assert_eq!(sse, 4096);
-                assert_eq!(n_log2, 6);
-                assert_eq!(qstep, 8);
-                (120, 300)
-            },
-        );
-        assert_eq!((rate_l, dist_l), (120, 300 << 4));
+        let (n_log2, qstep) =
+            core_impl::prep_model_rd_from_sse(false, BLOCK_8X8 as BLOCK_SIZE, 4096, 64, false, 8)
+                .expect_err("lapndz path returns Err((n_log2, qstep))");
+        assert_eq!(n_log2, 6);
+        assert_eq!(qstep, 8);
     }
 
     #[test]
     fn model_rd_with_curvfit_zero_and_positive_sse() {
-        let (r0, d0) = core_impl::model_rd_with_curvfit(
-            BLOCK_8X8 as BLOCK_SIZE,
-            0,
-            64,
-            64,
-            false,
-            8,
-            100,
-            |_, _, _| unreachable!("should not evaluate curve on zero SSE"),
-        );
-        assert_eq!((r0, d0), (0, 0));
+        assert_eq!(core_impl::prep_curvfit(0, 64, 64, false, 8), None);
 
         // Curve returns worse RD than skipping -> falls back to rate=0, dist=sse<<4
-        let (r_skip, d_skip) = core_impl::model_rd_with_curvfit(
-            BLOCK_8X8 as BLOCK_SIZE,
-            1000,
-            64,
-            64,
-            false,
-            8,
-            100,
-            |_, _, _| [1000.0, 20.0],
-        );
+        let (sn_skip, xqr_skip) =
+            core_impl::prep_curvfit(1000, 64, 64, false, 8).expect("positive SSE");
+        assert!(xqr_skip.is_finite());
+        let (r_skip, d_skip) = core_impl::finish_curvfit(1000, 64, 100, sn_skip, [1000.0, 20.0]);
         assert_eq!((r_skip, d_skip), (0, 1000 << 4));
 
         // Curve returns low rate and small distortion -> accepts modeled estimate
-        let (r_est, d_est) = core_impl::model_rd_with_curvfit(
-            BLOCK_8X8 as BLOCK_SIZE,
-            10000,
-            64,
-            64,
-            false,
-            8,
-            10,
-            |_, _, _| [0.5, 0.1],
-        );
+        let (sn_est, _) = core_impl::prep_curvfit(10000, 64, 64, false, 8).expect("positive SSE");
+        let (r_est, d_est) = core_impl::finish_curvfit(10000, 64, 10, sn_est, [0.5, 0.1]);
         assert!(r_est > 0);
         assert!(d_est < (10000 << 4));
+
+        let (mut r_out, mut d_out) = (-1, -1);
+        core_impl::write_opt_pair(Some(&mut r_out), Some(&mut d_out), r_est, d_est);
+        assert_eq!((r_out, d_out), (r_est, d_est));
     }
 
     #[test]
     fn model_rd_for_sb_and_pixel_dist_visible_only_dispatch() {
         let mut reported = Vec::new();
-        let sum = core_impl::model_rd_for_sb(
+        let (mut rate_sum, mut dist_sum, mut skip_txfm, mut skip_sse) = (0, 0, 0, 0);
+        let luma_sse = core_impl::run_sb_planes(
             BLOCK_16X16 as BLOCK_SIZE,
             true,
             0,
             2,
-            |p| ((p as i64 + 1) * 100, (p + 1) * 50, (p as i64 + 1) * 1600),
-            |p, r, s, d| reported.push((p, r, s, d)),
+            false,
+            &mut rate_sum,
+            &mut dist_sum,
+            Some(&mut skip_txfm),
+            Some(&mut skip_sse),
+            |p| {
+                let (s, r, d) = ((p as i64 + 1) * 100, (p + 1) * 50, (p as i64 + 1) * 1600);
+                reported.push((p, r, s, d));
+                (s, r, d)
+            },
         );
         assert_eq!(reported.len(), 3);
-        assert_eq!(sum.rate_sum, 50 + 100 + 150);
-        assert_eq!(sum.dist_sum, 1600 + 3200 + 4800);
-        assert_eq!(sum.skip_txfm_sb, 0);
-        assert_eq!(sum.skip_sse_sb, (100 + 200 + 300) << 4);
-        assert_eq!(sum.luma_pred_sse, Some(100));
+        assert_eq!(rate_sum, 50 + 100 + 150);
+        assert_eq!(dist_sum, 1600 + 3200 + 4800);
+        assert_eq!(skip_txfm, 0);
+        assert_eq!(skip_sse, (100 + 200 + 300) << 4);
+        assert_eq!(luma_sse, Some(100));
 
-        let d_full = core_impl::pixel_dist_visible_only(
-            8,
-            8,
-            8,
-            8,
+        // Curvfit mode skips when rate_sum == 0 and stops after plane 0 when !is_chroma_ref.
+        let mut planes_seen = Vec::new();
+        let _ = core_impl::run_sb_planes(
+            BLOCK_16X16 as BLOCK_SIZE,
             false,
-            8,
-            || 777,
-            |_, _| unreachable!(),
-            |_, _| unreachable!(),
-            |_, _| unreachable!(),
-            |_, _| unreachable!(),
-        );
-        assert_eq!(d_full, 777);
-
-        let d_odd = core_impl::pixel_dist_visible_only(
-            8,
-            8,
-            6,
-            5,
-            false,
-            8,
-            || unreachable!(),
-            |_, _| unreachable!(),
-            |_, _| unreachable!(),
-            |_, _| unreachable!(),
-            |w, h| (w * h) as u32,
-        );
-        assert_eq!(d_odd, 30);
-
-        let d_hbd = core_impl::pixel_dist_visible_only(
-            8,
-            8,
-            4,
-            8,
+            0,
+            2,
             true,
-            10,
-            || unreachable!(),
-            |w, h| ((w * h) as u64) << 4,
-            |_, _| unreachable!(),
-            |_, _| unreachable!(),
-            |_, _| unreachable!(),
+            &mut rate_sum,
+            &mut dist_sum,
+            Some(&mut skip_txfm),
+            Some(&mut skip_sse),
+            |p| {
+                planes_seen.push(p);
+                (200, 0, 200 << 4)
+            },
         );
-        assert_eq!(d_hbd, 32);
+        assert_eq!(planes_seen, vec![0]);
+        assert_eq!(skip_txfm, 1);
+
+        assert_eq!(
+            core_impl::plane_bsize_dims(BLOCK_16X16 as BLOCK_SIZE, 1, 1, true),
+            (BLOCK_8X8 as BLOCK_SIZE, 8, 8)
+        );
+
+        use core_impl::VisibleDistPlan::*;
+        assert_eq!(core_impl::classify_visible_dist(8, 8, 0, 8, false), Zero);
+        assert_eq!(core_impl::classify_visible_dist(8, 8, 8, 8, false), FullVf);
+        assert_eq!(
+            core_impl::classify_visible_dist(8, 8, 4, 8, true),
+            HighbdEven
+        );
+        assert_eq!(
+            core_impl::classify_visible_dist(8, 8, 6, 5, true),
+            HighbdOdd
+        );
+        assert_eq!(
+            core_impl::classify_visible_dist(8, 8, 4, 8, false),
+            LowbdEven
+        );
+        assert_eq!(
+            core_impl::classify_visible_dist(8, 8, 6, 5, false),
+            LowbdOdd
+        );
     }
 }

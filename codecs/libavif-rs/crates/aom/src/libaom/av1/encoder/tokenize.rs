@@ -27,12 +27,12 @@ pub(crate) mod core_impl {
 
     use crate::aom_dsp::prob::update_cdf_slice;
     use crate::av1::common::blockd::{
-        av1_get_adjusted_tx_size, av1_get_max_uv_txsize, av1_get_txb_size_index,
+        av1_get_adjusted_tx_size, av1_get_max_uv_txsize, av1_get_txb_size_index, block_dimensions,
         get_plane_block_size,
     };
     use crate::av1::common::common_data::{
-        block_size_high, block_size_wide, max_txsize_rect_lookup, mi_size_high, mi_size_wide,
-        sub_tx_size_map, tx_size_high_unit, tx_size_wide_unit, txsize_to_bsize,
+        max_txsize_rect_lookup, mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high_unit,
+        tx_size_wide_unit, txsize_to_bsize,
     };
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
@@ -488,42 +488,13 @@ pub(crate) mod core_impl {
             inter_tx_size,
         }
     }
-    pub(super) fn color_map_dims_from_edges(
+    pub(super) fn color_map_dims_from_xd(
         bsize: BLOCK_SIZE,
         plane: i32,
-        mb_to_bottom: i32,
-        mb_to_right: i32,
-        ss_x: i32,
-        ss_y: i32,
+        xd: &MACROBLOCKD,
     ) -> (usize, usize, usize, usize) {
-        c_assert!(
-            !(plane == PLANE_TYPE_Y as i32) || ss_x == 0,
-            c"IMPLIES(plane == PLANE_TYPE_Y, pd->subsampling_x == 0)",
-            c"upstream/aom/av1/common/blockd.h",
-            1531,
-            c"av1_get_block_dimensions"
-        );
-        c_assert!(
-            !(plane == PLANE_TYPE_Y as i32) || ss_y == 0,
-            c"IMPLIES(plane == PLANE_TYPE_Y, pd->subsampling_y == 0)",
-            c"upstream/aom/av1/common/blockd.h",
-            1532,
-            c"av1_get_block_dimensions"
-        );
-        let bh = i32::from(block_size_high[bsize as usize]);
-        let bw = i32::from(block_size_wide[bsize as usize]);
-        let rows = (if mb_to_bottom >= 0 {
-            bh
-        } else {
-            (mb_to_bottom >> 3) + bh
-        }) >> ss_y;
-        let cols = (if mb_to_right >= 0 {
-            bw
-        } else {
-            (mb_to_right >> 3) + bw
-        }) >> ss_x;
-        let pw = bw >> ss_x;
-        color_map_dims(rows, cols, pw)
+        let dims = block_dimensions(bsize, plane, xd);
+        color_map_dims(dims.rows_within_bounds, dims.cols_within_bounds, dims.width)
     }
 
     pub(super) fn run_sb_vartx_planes(
@@ -601,11 +572,7 @@ pub unsafe extern "C-unwind" fn av1_cost_color_map(
     }
     let (xd, p) = (&raw const (*x).e_mbd, plane as usize);
     let n = (*(&raw const (**(*(&raw const (*xd).mi))).palette_mode_info.palette_size))[p] as usize;
-    let mb = *(&raw const (*xd).mb_to_bottom_edge);
-    let mr = *(&raw const (*xd).mb_to_right_edge);
-    let sx = *(&raw const (*xd).plane[p].subsampling_x);
-    let sy = *(&raw const (*xd).plane[p].subsampling_y);
-    let (rows, cols, st, len) = core_impl::color_map_dims_from_edges(bsize, plane, mb, mr, sx, sy);
+    let (rows, cols, st, len) = core_impl::color_map_dims_from_xd(bsize, plane, &*xd);
     let map = core::slice::from_raw_parts(*(&raw const (*xd).plane[p].color_index_map), len);
     let mc = &raw const (*x).mode_costs;
     let cost: &[[[i32; 8]; 5]] = if plane != 0 {
@@ -636,11 +603,7 @@ pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
     }
     let (xd, p) = (&raw const (*x).e_mbd, plane as usize);
     let n = (*(&raw const (**(*(&raw const (*xd).mi))).palette_mode_info.palette_size))[p] as usize;
-    let mb = *(&raw const (*xd).mb_to_bottom_edge);
-    let mr = *(&raw const (*xd).mb_to_right_edge);
-    let sx = *(&raw const (*xd).plane[p].subsampling_x);
-    let sy = *(&raw const (*xd).plane[p].subsampling_y);
-    let (rows, cols, st, len) = core_impl::color_map_dims_from_edges(bsize, plane, mb, mr, sx, sy);
+    let (rows, cols, st, len) = core_impl::color_map_dims_from_xd(bsize, plane, &*xd);
     let map = core::slice::from_raw_parts(*(&raw const (*xd).plane[p].color_index_map), len);
     let toks = core::slice::from_raw_parts_mut((*t).cast(), rows * cols);
     let tc = *(&raw const (*xd).tile_ctx);
@@ -841,5 +804,223 @@ mod tests {
     #[should_panic(expected = "non-negative plane_width")]
     fn color_map_dims_rejects_negative_width() {
         let _ = core_impl::color_map_dims(4, 4, -4);
+    }
+
+    #[test]
+    fn color_map_dims_matches_av1_get_block_dimensions_for_all_block_sizes() {
+        use crate::av1::common::blockd::av1_get_block_dimensions;
+        use crate::av1::common::common_data::{block_size_high, block_size_wide};
+
+        // SAFETY: `MACROBLOCKD` is a C POD struct where all-zeros is valid.
+        let mut xd: MACROBLOCKD = unsafe { MaybeUninit::zeroed().assume_init() };
+        for (ss_x, ss_y) in [(0, 0), (1, 0), (1, 1)] {
+            xd.plane[0].subsampling_x = 0;
+            xd.plane[0].subsampling_y = 0;
+            xd.plane[1].subsampling_x = ss_x;
+            xd.plane[1].subsampling_y = ss_y;
+            for bs_idx in 0..(BLOCK_SIZES_ALL as usize) {
+                let bsize = bs_idx as BLOCK_SIZE;
+                let bw = i32::from(block_size_wide[bs_idx]);
+                let bh = i32::from(block_size_high[bs_idx]);
+                // Check interior (unclipped) and partial edge-clipped positions.
+                let edges = [
+                    (64, 64),
+                    (if bh > 4 { -(4 << 3) } else { 0 }, 64),
+                    (64, if bw > 4 { -(4 << 3) } else { 0 }),
+                ];
+                for (mb_bottom, mb_right) in edges {
+                    xd.mb_to_bottom_edge = mb_bottom;
+                    xd.mb_to_right_edge = mb_right;
+                    for plane in [0, 1] {
+                        let (mut w, mut h, mut r, mut c) = (0, 0, 0, 0);
+                        // SAFETY: `xd` is initialized and all out pointers are valid.
+                        unsafe {
+                            av1_get_block_dimensions(
+                                bsize,
+                                plane,
+                                &raw const xd,
+                                &raw mut w,
+                                &raw mut h,
+                                &raw mut r,
+                                &raw mut c,
+                            );
+                        }
+                        let (rows, cols, stride, len) =
+                            core_impl::color_map_dims_from_xd(bsize, plane, &xd);
+                        assert_eq!(
+                            rows, r as usize,
+                            "rows mismatch bs={bs_idx} p={plane} ss=({ss_x},{ss_y})"
+                        );
+                        assert_eq!(
+                            cols, c as usize,
+                            "cols mismatch bs={bs_idx} p={plane} ss=({ss_x},{ss_y})"
+                        );
+                        assert_eq!(
+                            stride, w as usize,
+                            "stride mismatch bs={bs_idx} p={plane} ss=({ss_x},{ss_y})"
+                        );
+                        assert_eq!(
+                            len,
+                            if rows > 0 && cols > 0 {
+                                (rows - 1) * stride + cols
+                            } else {
+                                0
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        // Explicitly verify sub-8x8 4:2:0 chroma expansion (4x16 -> cols=4, 16x4 -> rows=4).
+        xd.mb_to_bottom_edge = 64;
+        xd.mb_to_right_edge = 64;
+        xd.plane[1].subsampling_x = 1;
+        xd.plane[1].subsampling_y = 1;
+        assert_eq!(
+            core_impl::color_map_dims_from_xd(BLOCK_4X16, 1, &xd),
+            (8, 4, 4, 32)
+        );
+        assert_eq!(
+            core_impl::color_map_dims_from_xd(BLOCK_16X4, 1, &xd),
+            (4, 8, 8, 32)
+        );
+    }
+
+    #[cfg(all(not(miri), feature = "encode"))]
+    #[test]
+    fn allintra_420_speed4_screen_content_8_and_10bit_roundtrip() {
+        use crate::{
+            EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame, Packet, PixelFormat, Usage,
+        };
+
+        let (w, h, cw, ch) = (128usize, 128usize, 64usize, 64usize);
+        for bit_depth in [8u32, 10u32] {
+            let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default all-intra");
+            cfg.set_size(w as u32, h as u32)
+                .set_profile(0)
+                .set_bit_depth(bit_depth)
+                .set_input_bit_depth(bit_depth)
+                .set_lag_in_frames(0)
+                .set_threads(1);
+
+            let mut enc = Encoder::open(&cfg).expect("open all-intra encoder");
+            enc.set_control(EncoderControl::TuneContent(AOM_CONTENT_SCREEN as i32))
+                .expect("set screen content");
+            enc.set_control(EncoderControl::CpuUsed(4))
+                .expect("set cpu-used=4");
+
+            // Sharp narrow 4x16 / 16x4 synthetic UI bars in Y, U, and V
+            // to trigger 4:2:0 sub-8x8 chroma palette color-map tokenization.
+            let max_val = (1u16 << bit_depth) - 1;
+            let mut packets_out: Vec<Vec<u8>> = Vec::new();
+            if bit_depth == 8 {
+                let mut y = vec![0u8; w * h];
+                let mut u = vec![0u8; cw * ch];
+                let mut v = vec![0u8; cw * ch];
+                for r in 0..h {
+                    for c in 0..w {
+                        let pat = ((c / 4) ^ (r / 16)) & 3;
+                        y[r * w + c] = ((pat as u16) * (max_val / 3)).min(max_val) as u8;
+                    }
+                }
+                for r in 0..ch {
+                    for c in 0..cw {
+                        let pu = ((c / 2) + (r / 8)) & 3;
+                        let pv = ((r / 2) + (c / 8)) & 3;
+                        u[r * cw + c] = ((pu as u16) * (max_val / 3)).min(max_val) as u8;
+                        v[r * cw + c] = ((pv as u16) * (max_val / 3)).min(max_val) as u8;
+                    }
+                }
+                let frame = Frame::from_u8(
+                    w as u32,
+                    h as u32,
+                    PixelFormat::I420,
+                    [&y, &u, &v],
+                    [w, cw, cw],
+                )
+                .expect("build 8-bit frame");
+                let mut pkts = enc
+                    .encode(&frame, 0, 1, EncodeFlags::FORCE_KEYFRAME)
+                    .expect("encode 8-bit screen content");
+                while let Some(pkt) = pkts.next_packet() {
+                    if let Packet::Frame(fp) = pkt {
+                        packets_out.push(fp.data.to_vec());
+                    }
+                }
+            } else {
+                let mut y = vec![0u16; w * h];
+                let mut u = vec![0u16; cw * ch];
+                let mut v = vec![0u16; cw * ch];
+                for r in 0..h {
+                    for c in 0..w {
+                        let pat = ((c / 4) ^ (r / 16)) & 3;
+                        y[r * w + c] = ((pat as u16) * (max_val / 3)).min(max_val);
+                    }
+                }
+                for r in 0..ch {
+                    for c in 0..cw {
+                        let pu = ((c / 2) + (r / 8)) & 3;
+                        let pv = ((r / 2) + (c / 8)) & 3;
+                        u[r * cw + c] = ((pu as u16) * (max_val / 3)).min(max_val);
+                        v[r * cw + c] = ((pv as u16) * (max_val / 3)).min(max_val);
+                    }
+                }
+                let frame = Frame::from_u16(
+                    w as u32,
+                    h as u32,
+                    PixelFormat::I420,
+                    [&y, &u, &v],
+                    [w, cw, cw],
+                )
+                .expect("build 10-bit frame");
+                let mut pkts = enc
+                    .encode(&frame, 0, 1, EncodeFlags::FORCE_KEYFRAME)
+                    .expect("encode 10-bit screen content");
+                while let Some(pkt) = pkts.next_packet() {
+                    if let Packet::Frame(fp) = pkt {
+                        packets_out.push(fp.data.to_vec());
+                    }
+                }
+            }
+            loop {
+                let mut emitted = 0usize;
+                {
+                    let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).expect("flush encoder");
+                    while let Some(pkt) = pkts.next_packet() {
+                        if let Packet::Frame(fp) = pkt {
+                            packets_out.push(fp.data.to_vec());
+                            emitted += 1;
+                        }
+                    }
+                }
+                if emitted == 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                packets_out.len(),
+                1,
+                "expected 1 AV1 frame packet for bit_depth={bit_depth}"
+            );
+            assert!(!packets_out[0].is_empty());
+
+            #[cfg(feature = "decode")]
+            {
+                use crate::{DecodeConfig, Decoder};
+                let mut dec = Decoder::open(DecodeConfig {
+                    threads: 1,
+                    allow_lowbitdepth: true,
+                })
+                .expect("open decoder");
+                dec.decode(&packets_out[0]).expect("decode frame");
+                let pic = dec
+                    .next_picture()
+                    .expect("next picture")
+                    .expect("decoded picture");
+                assert_eq!(pic.width(), w as u32);
+                assert_eq!(pic.height(), h as u32);
+                assert_eq!(pic.bit_depth(), bit_depth);
+            }
+        }
     }
 }

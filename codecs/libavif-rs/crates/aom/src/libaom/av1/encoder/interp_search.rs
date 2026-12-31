@@ -1030,6 +1030,7 @@ mod env {
     pub(super) struct RawInterpBackend<'a> {
         x: *mut MACROBLOCK,
         cpi: *const AV1_COMP,
+        bsize: BLOCK_SIZE,
         orig_dst: *const BUFFER_SET,
         dst_bufs: [*const BUFFER_SET; 2],
         stats: &'a mut [INTERPOLATION_FILTER_STATS; 128],
@@ -1039,13 +1040,15 @@ mod env {
 
     impl<'a> RawInterpBackend<'a> {
         // SAFETY: caller guarantees `x`, `cpi`, `tmp_dst`, `orig_dst`, and
-        // `stats` are valid for `'a`, `x` and `stats` are exclusively mutable,
-        // and `cpi`'s read-only fields (`common`, `sf`, `ppi`, `oxcf`,
-        // `interp_search_flags`, `gf_frame_index`) do not alias `x`.
+        // `stats` are valid for `'a` and sized for `bsize`, `x` and `stats`
+        // are exclusively mutable, and `cpi`'s read-only fields (`common`,
+        // `sf`, `ppi`, `oxcf`, `interp_search_flags`, `gf_frame_index`) do not
+        // alias `x`.
         #[inline]
         pub(super) unsafe fn new(
             x: *mut MACROBLOCK,
             cpi: *const AV1_COMP,
+            bsize: BLOCK_SIZE,
             tmp_dst: *const BUFFER_SET,
             orig_dst: *const BUFFER_SET,
             stats: &'a mut [INTERPOLATION_FILTER_STATS; 128],
@@ -1055,10 +1058,15 @@ mod env {
                 !x.is_null() && !cpi.is_null() && !tmp_dst.is_null() && !orig_dst.is_null(),
                 "RawInterpBackend: null pointer"
             );
+            assert!(
+                (bsize as usize) < BLOCK_SIZES_ALL as usize,
+                "RawInterpBackend: bsize OOB"
+            );
             let dst_bufs = [tmp_dst, orig_dst];
             Self {
                 x,
                 cpi,
+                bsize,
                 orig_dst,
                 dst_bufs,
                 stats,
@@ -1116,7 +1124,7 @@ mod env {
             is_skip_build_pred: i32,
         ) -> RD_STATS {
             assert!(
-                (bsize as usize) < BLOCK_SIZES_ALL as usize
+                bsize == self.bsize
                     && (0..MAX_MB_PLANE).contains(&plane_from)
                     && (plane_from..MAX_MB_PLANE).contains(&plane_to),
                 "eval_model_rd args OOB"
@@ -1132,7 +1140,7 @@ mod env {
             let (n32, n64) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
             let (rt, dt) = (&raw mut t.rate, &raw mut t.dist);
             let (sk, ss) = (&raw mut t.skip_txfm, &raw mut t.sse);
-            // SAFETY: bounds checked above; `self.cpi`, `self.x`, and `self.orig_dst` are valid per `new`.
+            // SAFETY: `bsize == self.bsize` and plane bounds checked above; `self.cpi`, `self.x`, and `self.orig_dst` are valid for `self.bsize` per `new`.
             unsafe {
                 let (cm, xd) = (&raw const (*self.cpi).common, &raw mut (*self.x).e_mbd);
                 let (r, c) = (*(&raw const (*xd).mi_row), *(&raw const (*xd).mi_col));
@@ -1148,9 +1156,9 @@ mod env {
 
         #[inline]
         fn build_inter_predictor_y(&mut self, bsize: BLOCK_SIZE) {
-            assert!((bsize as usize) < BLOCK_SIZES_ALL as usize, "bsize OOB");
+            assert!(bsize == self.bsize, "bsize mismatch");
             let y = AOM_PLANE_Y;
-            // SAFETY: `bsize` checked above; `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid.
+            // SAFETY: `bsize == self.bsize` checked above; `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid for `self.bsize` per `new`.
             unsafe {
                 let (cm, xd) = (&raw const (*self.cpi).common, &raw mut (*self.x).e_mbd);
                 let (r, c) = (*(&raw const (*xd).mi_row), *(&raw const (*xd).mi_col));
@@ -1176,12 +1184,15 @@ mod env {
         #[inline]
         fn is_ref_scaled(&self, ref_frame: MV_REFERENCE_FRAME) -> bool {
             assert!(
-                (0..REF_FRAMES).contains(&(ref_frame as i32)),
+                (LAST_FRAME..=ALTREF_FRAME).contains(&(ref_frame as i32)),
                 "ref_frame OOB"
             );
-            // SAFETY: `ref_frame` is in `0..REF_FRAMES`; `self.cpi->common` is valid.
+            // SAFETY: `ref_frame` is checked to be in `LAST_FRAME..=ALTREF_FRAME`
+            // (excluding `INTRA_FRAME`), `self.cpi->common` is valid per `new`,
+            // and the returned `scale_factors` pointer is asserted non-null before deref.
             unsafe {
                 let sf = get_ref_scale_factors_const(&raw const (*self.cpi).common, ref_frame);
+                assert!(!sf.is_null(), "is_ref_scaled: null scale factors");
                 av1_is_scaled(sf) != 0
             }
         }
@@ -1351,7 +1362,7 @@ pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     let cfg = build_search_config(bs, ints, af, [df, ns], fl, isf, nb, ut, mrd_min, rb);
     let st = &mut *(&raw mut (*args).interp_filter_stats);
     let smp = *(&raw const (*cpi).sf.rt_sf.use_simple_rd_model) != 0;
-    let mut b = env::RawInterpBackend::new(x, cpi, tmp_dst, orig_dst, st, smp);
+    let mut b = env::RawInterpBackend::new(x, cpi, bs, tmp_dst, orig_dst, st, smp);
     let idx = *(&raw const (*args).interp_filter_stats_idx);
     let (r, sr, sb) = (&mut *rd, &mut *switchable_rate, &mut *skip_build_pred);
     let out = core::interpolation_filter_search(&mut b, &cfg, &mi, r, sr, sb, idx);
@@ -1563,7 +1574,15 @@ mod tests {
         stats: &'a mut [INTERPOLATION_FILTER_STATS; 128],
     ) -> super::env::RawInterpBackend<'a> {
         unsafe {
-            super::env::RawInterpBackend::new(x.as_mut_ptr(), cpi.as_ptr(), tmp, orig, stats, false)
+            super::env::RawInterpBackend::new(
+                x.as_mut_ptr(),
+                cpi.as_ptr(),
+                BLOCK_16X16,
+                tmp,
+                orig,
+                stats,
+                false,
+            )
         }
     }
 
@@ -1576,6 +1595,7 @@ mod tests {
             super::env::RawInterpBackend::new(
                 ::core::ptr::null_mut(),
                 ::core::ptr::null(),
+                BLOCK_16X16,
                 &tmp,
                 &tmp,
                 &mut stats,
@@ -1648,6 +1668,39 @@ mod tests {
         let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
         let b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
         let _ = b.is_ref_scaled(REF_FRAMES as MV_REFERENCE_FRAME);
+    }
+
+    #[test]
+    #[should_panic(expected = "ref_frame OOB")]
+    fn raw_interp_backend_rejects_intra_ref_frame() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.is_ref_scaled(INTRA_FRAME as MV_REFERENCE_FRAME);
+    }
+
+    #[test]
+    #[should_panic(expected = "eval_model_rd args OOB")]
+    fn raw_interp_backend_rejects_eval_bsize_mismatch() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let mut b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.eval_model_rd(BLOCK_32X32, 0, 0, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "bsize mismatch")]
+    fn raw_interp_backend_rejects_build_pred_bsize_mismatch() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let mut b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        b.build_inter_predictor_y(BLOCK_32X32);
     }
 
     #[test]
