@@ -209,7 +209,9 @@ fn highbd_upsample_intra_edge_neon_core(
     p_m1: u16,
     bd: i32,
 ) -> ([uint16x8x2_t; 2], usize) {
+    const MAX_UPSAMPLE_SZ: usize = 16;
     let sz = src.len();
+    debug_assert!(sz <= MAX_UPSAMPLE_SZ);
     let mut edge = [0u16; 24];
     edge[0] = p_m1;
     edge[1] = p_m1;

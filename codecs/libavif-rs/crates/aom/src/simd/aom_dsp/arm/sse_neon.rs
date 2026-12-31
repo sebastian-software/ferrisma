@@ -18,8 +18,7 @@
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::{
-    for_each_row_pair, for_each_row_pair_dyn, for_each_row_pair_x2, ld_u8_4x2_at, ld_u8x16,
-    ld_u8x4_x2, ld_u8x8_at, load_u8x8, plane_span,
+    ld_u8_4x2_plane, ld_u8x16, ld_u8x4_x2, load_u8x8, row_arr, row_arr_at, Plane2D,
 };
 
 #[inline]
@@ -48,57 +47,53 @@ fn sse_4x2_neon(s: uint8x8_t, r: uint8x8_t, sse: &mut uint32x4_t) {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn sse_wxh_slice(
-    src: &[u8],
-    ss: usize,
-    ref_: &[u8],
-    rs: usize,
-    width: i32,
-    height: i32,
-) -> u32 {
+fn sse_wxh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, width: i32, height: i32) -> u32 {
     let mut sse: uint32x4_t = vdupq_n_u32(0);
+    let h = height as usize;
     if (width & 0x07) != 0 && ((width & 0x07) < 5) {
-        let mut row: usize = 0;
-        let mut i: i32 = height;
-        loop {
+        for row in (0..h).step_by(2) {
             let mut j: i32 = 0;
             loop {
-                let (so, ro) = (row * ss + j as usize, row * rs + j as usize);
-                sse_8x1_neon(ld_u8x8_at(src, so), ld_u8x8_at(ref_, ro), &mut sse);
-                sse_8x1_neon(ld_u8x8_at(src, so + ss), ld_u8x8_at(ref_, ro + rs), &mut sse);
+                let c = j as usize;
+                sse_8x1_neon(
+                    load_u8x8(row_arr_at(&src, row, c)),
+                    load_u8x8(row_arr_at(&ref_, row, c)),
+                    &mut sse,
+                );
+                sse_8x1_neon(
+                    load_u8x8(row_arr_at(&src, row + 1, c)),
+                    load_u8x8(row_arr_at(&ref_, row + 1, c)),
+                    &mut sse,
+                );
                 j += 8;
                 if !(j + 4 < width) {
                     break;
                 }
             }
-            let (so, ro) = (row * ss + j as usize, row * rs + j as usize);
+            let c = j as usize;
             sse_4x2_neon(
-                ld_u8_4x2_at(src, so, so + ss),
-                ld_u8_4x2_at(ref_, ro, ro + rs),
+                ld_u8_4x2_plane(&src, row, row + 1, c),
+                ld_u8_4x2_plane(&ref_, row, row + 1, c),
                 &mut sse,
             );
-            row += 2;
-            i -= 2;
-            if i == 0 {
-                break;
-            }
         }
     } else {
-        let rw = ((width + 7) & !7) as usize;
-        for_each_row_pair_dyn(src, ss, ref_, rs, rw, height as usize, |sr, rr| {
+        for y in 0..h {
+            let (sr, rr) = (src.row(y), ref_.row(y));
             for (sc, rc) in sr.as_chunks::<8>().0.iter().zip(rr.as_chunks::<8>().0.iter()) {
                 sse_8x1_neon(load_u8x8(sc), load_u8x8(rc), &mut sse);
             }
-        });
+        }
     }
     vaddvq_u32(sse)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn sse_wide_slice<const W: usize>(src: &[u8], ss: usize, ref_: &[u8], rs: usize, height: usize) -> u32 {
+fn sse_wide_plane<const W: usize>(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
-    for_each_row_pair::<u8, u8, W>(src, ss, ref_, rs, height, |sr, rr| {
+    for y in 0..height {
+        let (sr, rr) = (row_arr::<u8, W>(&src, y), row_arr::<u8, W>(&ref_, y));
         for (sc, rc) in sr.as_chunks::<32>().0.iter().zip(rr.as_chunks::<32>().0.iter()) {
             let (s0, s1) = sc.split_first_chunk::<16>().unwrap();
             let s1: &[u8; 16] = s1.try_into().unwrap();
@@ -107,38 +102,46 @@ fn sse_wide_slice<const W: usize>(src: &[u8], ss: usize, ref_: &[u8], rs: usize,
             sse_16x1_neon(ld_u8x16(s0), ld_u8x16(r0), &mut sse[0]);
             sse_16x1_neon(ld_u8x16(s1), ld_u8x16(r1), &mut sse[1]);
         }
-    });
+    }
     vaddvq_u32(vaddq_u32(sse[0], sse[1]))
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn sse_16xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, height: usize) -> u32 {
+fn sse_16xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
-    for_each_row_pair_x2::<u8, u8, 16>(src, ss, ref_, rs, height, |s0, s1, r0, r1| {
-        sse_16x1_neon(ld_u8x16(s0), ld_u8x16(r0), &mut sse[0]);
-        sse_16x1_neon(ld_u8x16(s1), ld_u8x16(r1), &mut sse[1]);
-    });
+    for y in (0..height).step_by(2) {
+        sse_16x1_neon(ld_u8x16(row_arr(&src, y)), ld_u8x16(row_arr(&ref_, y)), &mut sse[0]);
+        sse_16x1_neon(
+            ld_u8x16(row_arr(&src, y + 1)),
+            ld_u8x16(row_arr(&ref_, y + 1)),
+            &mut sse[1],
+        );
+    }
     vaddvq_u32(vaddq_u32(sse[0], sse[1]))
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn sse_8xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, height: usize) -> u32 {
+fn sse_8xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
     let mut sse: uint32x4_t = vdupq_n_u32(0);
-    for_each_row_pair::<u8, u8, 8>(src, ss, ref_, rs, height, |sr, rr| {
-        sse_8x1_neon(load_u8x8(sr), load_u8x8(rr), &mut sse);
-    });
+    for y in 0..height {
+        sse_8x1_neon(load_u8x8(row_arr(&src, y)), load_u8x8(row_arr(&ref_, y)), &mut sse);
+    }
     vaddvq_u32(sse)
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn sse_4xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, height: usize) -> u32 {
+fn sse_4xh_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, height: usize) -> u32 {
     let mut sse: uint32x4_t = vdupq_n_u32(0);
-    for_each_row_pair_x2::<u8, u8, 4>(src, ss, ref_, rs, height, |s0, s1, r0, r1| {
-        sse_4x2_neon(ld_u8x4_x2(s0, s1), ld_u8x4_x2(r0, r1), &mut sse);
-    });
+    for y in (0..height).step_by(2) {
+        sse_4x2_neon(
+            ld_u8x4_x2(row_arr(&src, y), row_arr(&src, y + 1)),
+            ld_u8x4_x2(row_arr(&ref_, y), row_arr(&ref_, y + 1)),
+            &mut sse,
+        );
+    }
     vaddvq_u32(sse)
 }
 
@@ -154,23 +157,16 @@ fn sse_row_width(width: i32) -> usize {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn sse_slice(
-    src: &[u8],
-    ss: usize,
-    ref_: &[u8],
-    rs: usize,
-    width: i32,
-    height: i32,
-) -> i64 {
+fn sse_plane(src: Plane2D<'_, u8>, ref_: Plane2D<'_, u8>, width: i32, height: i32) -> i64 {
     let h = height as usize;
     let res = match width {
-        4 => sse_4xh_slice(src, ss, ref_, rs, h),
-        8 => sse_8xh_slice(src, ss, ref_, rs, h),
-        16 => sse_16xh_slice(src, ss, ref_, rs, h),
-        32 => sse_wide_slice::<32>(src, ss, ref_, rs, h),
-        64 => sse_wide_slice::<64>(src, ss, ref_, rs, h),
-        128 => sse_wide_slice::<128>(src, ss, ref_, rs, h),
-        _ => sse_wxh_slice(src, ss, ref_, rs, width, height),
+        4 => sse_4xh_plane(src, ref_, h),
+        8 => sse_8xh_plane(src, ref_, h),
+        16 => sse_16xh_plane(src, ref_, h),
+        32 => sse_wide_plane::<32>(src, ref_, h),
+        64 => sse_wide_plane::<64>(src, ref_, h),
+        128 => sse_wide_plane::<128>(src, ref_, h),
+        _ => sse_wxh_plane(src, ref_, width, height),
     };
     res as i64
 }
@@ -187,8 +183,8 @@ pub unsafe extern "C-unwind" fn aom_sse_neon(
     width: i32,
     height: i32,
 ) -> i64 {
-    let (ss, rs, h, rw) = (src_stride as usize, ref_stride as usize, height as usize, sse_row_width(width));
-    let src_s = core::slice::from_raw_parts(src, plane_span(h, ss, rw));
-    let ref_s = core::slice::from_raw_parts(ref_, plane_span(h, rs, rw));
-    sse_slice(src_s, ss, ref_s, rs, width, height)
+    let (h, rw) = (height as usize, sse_row_width(width));
+    let src_p = Plane2D::from_raw(src, src_stride as isize, rw, h);
+    let ref_p = Plane2D::from_raw(ref_, ref_stride as isize, rw, h);
+    sse_plane(src_p, ref_p, width, height)
 }

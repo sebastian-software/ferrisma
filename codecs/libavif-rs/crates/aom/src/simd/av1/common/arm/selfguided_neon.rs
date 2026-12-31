@@ -23,7 +23,7 @@ use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::restoration::{
     av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1,
 };
-use crate::simd::aom_dsp__arm__mem_neon::{strided_row_off, strided_slice_bounds};
+use crate::simd::aom_dsp__arm__mem_neon::{Plane2D, Plane2DMut};
 use crate::simd::av1__common__arm__cfl_neon::{load_s16x4, load_u16x4};
 use crate::simd::av1__common__arm__highbd_reconintra_neon::{load_u16x8, store_u16x8_to_array};
 use crate::simd::av1__common__arm__reconintra_neon::{load_u8x8, store_u8x8_uninit};
@@ -1875,19 +1875,15 @@ fn apply_sgr_combine_row_u16(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn load_dgd16_u8_slice(
-    src: &[u8],
-    sr0: usize,
-    stride: isize,
-    width: usize,
+fn load_dgd16_u8_plane(
+    src: Plane2D<'_, u8>,
     height: usize,
     dgd16: &mut [[[u16; 8]; DGD_COLS8]; DGD_ROWS],
 ) {
-    let (w_ext, h_ext) = (width + 2 * SGRPROJ_BORDER_HORZ as usize, height + 2 * SGRPROJ_BORDER_VERT as usize);
-    let w_blocks8 = (w_ext + 7) >> 3;
+    let h_ext = height + 2 * SGRPROJ_BORDER_VERT as usize;
+    let w_blocks8 = (src.width() + 7) >> 3;
     for row in 0..h_ext {
-        let off = strided_row_off(sr0, row, stride);
-        copy_u8_to_u16_row(&src[off..off + w_ext], &mut dgd16[row]);
+        copy_u8_to_u16_row(src.row(row), &mut dgd16[row]);
     }
     let zero_end = (h_ext + 11).min(DGD_ROWS);
     for row in h_ext..zero_end {
@@ -1897,19 +1893,15 @@ fn load_dgd16_u8_slice(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn load_dgd16_u16_slice(
-    src: &[u16],
-    sr0: usize,
-    stride: isize,
-    width: usize,
+fn load_dgd16_u16_plane(
+    src: Plane2D<'_, u16>,
     height: usize,
     dgd16: &mut [[[u16; 8]; DGD_COLS8]; DGD_ROWS],
 ) {
-    let (w_ext, h_ext) = (width + 2 * SGRPROJ_BORDER_HORZ as usize, height + 2 * SGRPROJ_BORDER_VERT as usize);
-    let w_blocks8 = (w_ext + 7) >> 3;
+    let h_ext = height + 2 * SGRPROJ_BORDER_VERT as usize;
+    let w_blocks8 = (src.width() + 7) >> 3;
     for row in 0..h_ext {
-        let off = strided_row_off(sr0, row, stride);
-        copy_u16_to_dgd_row(&src[off..off + w_ext], &mut dgd16[row]);
+        copy_u16_to_dgd_row(src.row(row), &mut dgd16[row]);
     }
     let zero_end = (h_ext + 11).min(DGD_ROWS);
     for row in h_ext..zero_end {
@@ -1925,21 +1917,19 @@ fn selfguided_restoration_run(
     h: usize,
     bit_depth: i32,
     params: &sgr_params_type,
-    mut flt0: Option<(&mut [MaybeUninit<i32>], usize, isize)>,
-    mut flt1: Option<(&mut [MaybeUninit<i32>], usize, isize)>,
+    mut flt0: Option<Plane2DMut<'_, MaybeUninit<i32>>>,
+    mut flt1: Option<Plane2DMut<'_, MaybeUninit<i32>>>,
 ) {
-    if let Some((f0, r0, fs)) = flt0.as_mut() {
+    if let Some(f0) = flt0.as_mut() {
         restoration_fast_prepare(scratch, w, h, bit_depth, params);
         for row in 0..h {
-            let off = strided_row_off(*r0, row, *fs);
-            final_filter_fast_row(scratch, row, &mut f0[off..off + w]);
+            final_filter_fast_row(scratch, row, f0.row_mut(row));
         }
     }
-    if let Some((f1, r1, fs)) = flt1.as_mut() {
+    if let Some(f1) = flt1.as_mut() {
         restoration_full_prepare(scratch, w, h, bit_depth, params);
         for row in 0..h {
-            let off = strided_row_off(*r1, row, *fs);
-            final_filter_row(scratch, row, &mut f1[off..off + w]);
+            final_filter_row(scratch, row, f1.row_mut(row));
         }
     }
 }
@@ -1965,16 +1955,15 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_neon(
     highbd: i32,
 ) -> i32 {
     if width <= 0 || height <= 0 { return 0; }
+    debug_assert!(width <= RESTORATION_PROC_UNIT_SIZE && height <= RESTORATION_PROC_UNIT_SIZE);
     let (w, h, s, fs, params) = (width as usize, height as usize, stride as isize, flt_stride as isize, &av1_sgr_params[sgr_params_idx as usize]);
-    let (so, sr0, slen) = strided_slice_bounds(h + 6, s, w + 6);
-    let (fo, fr0, flen) = strided_slice_bounds(h, fs, w);
-    let b_off = -3 * s - 3 + so;
+    let b_off = -3 * s - 3;
     SGR_SCRATCH.with(|cell| {
         let (scratch, _) = &mut **cell.borrow_mut();
-        if highbd != 0 { load_dgd16_u16_slice(core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(dat8).offset(b_off), slen), sr0, s, w, h, &mut scratch.dgd16); }
-        else { load_dgd16_u8_slice(core::slice::from_raw_parts(dat8.offset(b_off), slen), sr0, s, w, h, &mut scratch.dgd16); }
-        let f0 = (params.r[0] > 0).then(|| (core::slice::from_raw_parts_mut(flt0.offset(fo).cast(), flen), fr0, fs));
-        let f1 = (params.r[1] > 0).then(|| (core::slice::from_raw_parts_mut(flt1.offset(fo).cast(), flen), fr0, fs));
+        if highbd != 0 { load_dgd16_u16_plane(Plane2D::from_raw(CONVERT_TO_SHORTPTR(dat8).offset(b_off), s, w + 6, h + 6), h, &mut scratch.dgd16); }
+        else { load_dgd16_u8_plane(Plane2D::from_raw(dat8.offset(b_off), s, w + 6, h + 6), h, &mut scratch.dgd16); }
+        let f0 = (params.r[0] > 0).then(|| Plane2DMut::from_raw(flt0.cast(), fs, w, h));
+        let f1 = (params.r[1] > 0).then(|| Plane2DMut::from_raw(flt1.cast(), fs, w, h));
         selfguided_restoration_run(scratch, w, h, bit_depth, params, f0, f1);
     });
     0
@@ -2007,12 +1996,10 @@ fn apply_sgr_prepare_flts(
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-fn apply_sgr_combine_u8_slice(
+fn apply_sgr_combine_u8_plane(
     scratch: &SgrScratch,
     flts: &SgrFltScratch,
-    dst: &mut [MaybeUninit<u8>],
-    dr0: usize,
-    ds: isize,
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     w: usize,
     h: usize,
     params: &sgr_params_type,
@@ -2020,12 +2007,11 @@ fn apply_sgr_combine_u8_slice(
 ) {
     let (has_r0, has_r1) = (params.r[0] > 0, params.r[1] > 0);
     for row in 0..h {
-        let off = strided_row_off(dr0, row, ds);
         apply_sgr_combine_row_u8(
             &scratch.dgd16[SGRPROJ_BORDER_VERT as usize + row],
             if has_r0 { &flts.flt0[row][..w] } else { &[] },
             if has_r1 { &flts.flt1[row][..w] } else { &[] },
-            &mut dst[off..off + w],
+            dst.row_mut(row),
             has_r0,
             has_r1,
             xq,
@@ -2036,12 +2022,10 @@ fn apply_sgr_combine_u8_slice(
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-fn apply_sgr_combine_u16_slice(
+fn apply_sgr_combine_u16_plane(
     scratch: &SgrScratch,
     flts: &SgrFltScratch,
-    dst: &mut [MaybeUninit<u16>],
-    dr0: usize,
-    ds: isize,
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     w: usize,
     h: usize,
     params: &sgr_params_type,
@@ -2050,12 +2034,11 @@ fn apply_sgr_combine_u16_slice(
 ) {
     let (has_r0, has_r1) = (params.r[0] > 0, params.r[1] > 0);
     for row in 0..h {
-        let off = strided_row_off(dr0, row, ds);
         apply_sgr_combine_row_u16(
             &scratch.dgd16[SGRPROJ_BORDER_VERT as usize + row],
             if has_r0 { &flts.flt0[row][..w] } else { &[] },
             if has_r1 { &flts.flt1[row][..w] } else { &[] },
-            &mut dst[off..off + w],
+            dst.row_mut(row),
             has_r0,
             has_r1,
             xq,
@@ -2085,18 +2068,19 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_neon(
     highbd: i32,
 ) -> i32 {
     if width <= 0 || height <= 0 { return 0; }
+    debug_assert!((width * height) as usize <= RESTORATION_UNITPELS_MAX);
     let (w, h, s, ds, params) = (width as usize, height as usize, stride as isize, dst_stride as isize, &av1_sgr_params[eps as usize]);
+    debug_assert!(!(params.r[0] == 0 && params.r[1] == 0));
     let mut xq = [0i32; 2];
     av1_decode_xq(xqd, xq.as_mut_ptr(), params as *const _);
-    let ((so, sr0, slen), (doff, dr0, dlen)) = (strided_slice_bounds(h + 6, s, w + 6), strided_slice_bounds(h, ds, w));
-    let b_off = -3 * s - 3 + so;
+    let b_off = -3 * s - 3;
     SGR_SCRATCH.with(|cell| {
         let (scratch, flts) = &mut **cell.borrow_mut();
-        if highbd != 0 { load_dgd16_u16_slice(core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(dat8).offset(b_off), slen), sr0, s, w, h, &mut scratch.dgd16); }
-        else { load_dgd16_u8_slice(core::slice::from_raw_parts(dat8.offset(b_off), slen), sr0, s, w, h, &mut scratch.dgd16); }
+        if highbd != 0 { load_dgd16_u16_plane(Plane2D::from_raw(CONVERT_TO_SHORTPTR(dat8).offset(b_off), s, w + 6, h + 6), h, &mut scratch.dgd16); }
+        else { load_dgd16_u8_plane(Plane2D::from_raw(dat8.offset(b_off), s, w + 6, h + 6), h, &mut scratch.dgd16); }
         apply_sgr_prepare_flts(scratch, flts, w, h, bit_depth, params);
-        if highbd != 0 { apply_sgr_combine_u16_slice(scratch, flts, core::slice::from_raw_parts_mut(CONVERT_TO_SHORTPTR(dst8).offset(doff).cast(), dlen), dr0, ds, w, h, params, xq, bit_depth); }
-        else { apply_sgr_combine_u8_slice(scratch, flts, core::slice::from_raw_parts_mut(dst8.offset(doff).cast(), dlen), dr0, ds, w, h, params, xq); }
+        if highbd != 0 { apply_sgr_combine_u16_plane(scratch, flts, Plane2DMut::from_raw(CONVERT_TO_SHORTPTR(dst8).cast(), ds, w, h), w, h, params, xq, bit_depth); }
+        else { apply_sgr_combine_u8_plane(scratch, flts, Plane2DMut::from_raw(dst8.cast(), ds, w, h), w, h, params, xq); }
     });
     0
 }

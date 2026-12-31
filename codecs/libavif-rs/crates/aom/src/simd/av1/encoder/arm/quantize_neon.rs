@@ -88,6 +88,7 @@ fn quantize_fp_neon_impl(
     dequant: &[i16; 8],
     iscan: &[i16],
 ) -> u16 {
+    debug_assert!(coeff.len() >= 16 && coeff.len() % 8 == 0);
     let v_zero: int16x8_t = vdupq_n_s16(0);
     let mut v_quant: int16x8_t = load_s16x8(quant);
     let mut v_dequant: int16x8_t = load_s16x8(dequant);
@@ -241,6 +242,7 @@ fn quantize_lp_neon_impl(
     dequant: &[i16; 8],
     iscan: &[i16],
 ) -> u16 {
+    debug_assert!(coeff.len() >= 16 && coeff.len() % 8 == 0);
     let v_zero: int16x8_t = vdupq_n_s16(0);
     let mut v_quant: int16x8_t = load_s16x8(quant);
     let mut v_dequant: int16x8_t = load_s16x8(dequant);

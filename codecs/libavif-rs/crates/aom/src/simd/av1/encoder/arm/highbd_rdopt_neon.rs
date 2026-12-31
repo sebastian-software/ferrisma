@@ -22,6 +22,7 @@ fn highbd_block_error_neon_impl(
     dqcoeff: &[tran_low_t],
     bd: i32,
 ) -> (i64, i64) {
+    debug_assert!(coeff.len() >= 16 && coeff.len() % 16 == 0);
     let mut err_u64 = vdupq_n_u64(0);
     let mut ssz_s64 = vdupq_n_s64(0);
 

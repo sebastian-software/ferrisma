@@ -25,32 +25,30 @@ use core::arch::aarch64::*;
 
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::simd::aom_dsp__arm__mem_neon::{
-    for_each_row_pair, for_each_row_pair_x2, ld_u16_4x2_at, ld_u16x4, ld_u16x8, plane_span,
+    ld_u16_4x2_plane, ld_u16x4, ld_u16x8, row_arr, Plane2D,
 };
 
 // Process a block of width 4 two rows at a time.
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_variance_4xh_slice(
-    src: &[u16],
-    ss: usize,
-    ref_: &[u16],
-    rs: usize,
+fn highbd_variance_4xh_plane(
+    src: Plane2D<'_, u16>,
+    ref_: Plane2D<'_, u16>,
     h: usize,
 ) -> (u64, i64) {
     let mut sum_s16: int16x8_t = vdupq_n_s16(0);
     let mut sse_s32: int32x4_t = vdupq_n_s32(0);
 
-    for_each_row_pair_x2::<u16, u16, 4>(src, ss, ref_, rs, h, |s0, s1, r0, r1| {
-        let s = vcombine_u16(ld_u16x4(s0), ld_u16x4(s1));
-        let r = vcombine_u16(ld_u16x4(r0), ld_u16x4(r1));
+    for y in (0..h).step_by(2) {
+        let s = vcombine_u16(ld_u16x4(row_arr(&src, y)), ld_u16x4(row_arr(&src, y + 1)));
+        let r = vcombine_u16(ld_u16x4(row_arr(&ref_, y)), ld_u16x4(row_arr(&ref_, y + 1)));
 
         let diff: int16x8_t = vreinterpretq_s16_u16(vsubq_u16(s, r));
         sum_s16 = vaddq_s16(sum_s16, diff);
 
         sse_s32 = vmlal_s16(sse_s32, vget_low_s16(diff), vget_low_s16(diff));
         sse_s32 = vmlal_s16(sse_s32, vget_high_s16(diff), vget_high_s16(diff));
-    });
+    }
 
     (vaddvq_s32(sse_s32) as u64, vaddlvq_s16(sum_s16) as i64)
 }
@@ -60,17 +58,16 @@ fn highbd_variance_4xh_slice(
 // 4286582784 for a 128x128 block).
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_variance_large_slice<const W: usize>(
-    src: &[u16],
-    ss: usize,
-    ref_: &[u16],
-    rs: usize,
+fn highbd_variance_large_plane<const W: usize>(
+    src: Plane2D<'_, u16>,
+    ref_: Plane2D<'_, u16>,
     h: usize,
 ) -> (u64, i64) {
     let mut sum_s32: int32x4_t = vdupq_n_s32(0);
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
 
-    for_each_row_pair::<u16, u16, W>(src, ss, ref_, rs, h, |sr, rr| {
+    for y in 0..h {
+        let (sr, rr) = (row_arr::<u16, W>(&src, y), row_arr::<u16, W>(&ref_, y));
         for (sc, rc) in sr.as_chunks::<8>().0.iter().zip(rr.as_chunks::<8>().0.iter()) {
             let diff: int16x8_t = vreinterpretq_s16_u16(vsubq_u16(ld_u16x8(sc), ld_u16x8(rc)));
             sum_s32 = vpadalq_s16(sum_s32, diff);
@@ -78,7 +75,7 @@ fn highbd_variance_large_slice<const W: usize>(
             sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff), vget_low_s16(diff));
             sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff), vget_high_s16(diff));
         }
-    });
+    }
 
     (
         vaddlvq_u32(vaddq_u32(
@@ -100,11 +97,9 @@ fn highbd_variance_large_slice<const W: usize>(
 // accumulation into 64-bit elements.
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_variance_xlarge_slice<const W: usize>(
-    src: &[u16],
-    ss: usize,
-    ref_: &[u16],
-    rs: usize,
+fn highbd_variance_xlarge_plane<const W: usize>(
+    src: Plane2D<'_, u16>,
+    ref_: Plane2D<'_, u16>,
     h: usize,
 ) -> (u64, i64) {
     let mut sum_s32: int32x4_t = vdupq_n_s32(0);
@@ -119,23 +114,17 @@ fn highbd_variance_xlarge_slice<const W: usize>(
     while rem > 0 {
         let chunk_h = rem.min(h_limit);
         let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
-        for_each_row_pair::<u16, u16, W>(
-            &src[row_off * ss..],
-            ss,
-            &ref_[row_off * rs..],
-            rs,
-            chunk_h,
-            |sr, rr| {
-                for (sc, rc) in sr.as_chunks::<8>().0.iter().zip(rr.as_chunks::<8>().0.iter()) {
-                    let diff: int16x8_t =
-                        vreinterpretq_s16_u16(vsubq_u16(ld_u16x8(sc), ld_u16x8(rc)));
-                    sum_s32 = vpadalq_s16(sum_s32, diff);
+        for y in row_off..row_off + chunk_h {
+            let (sr, rr) = (row_arr::<u16, W>(&src, y), row_arr::<u16, W>(&ref_, y));
+            for (sc, rc) in sr.as_chunks::<8>().0.iter().zip(rr.as_chunks::<8>().0.iter()) {
+                let diff: int16x8_t =
+                    vreinterpretq_s16_u16(vsubq_u16(ld_u16x8(sc), ld_u16x8(rc)));
+                sum_s32 = vpadalq_s16(sum_s32, diff);
 
-                    sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff), vget_low_s16(diff));
-                    sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff), vget_high_s16(diff));
-                }
-            },
-        );
+                sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff), vget_low_s16(diff));
+                sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff), vget_high_s16(diff));
+            }
+        }
 
         sse_s64 = vpadalq_s32(sse_s64, sse_s32[0]);
         sse_s64 = vpadalq_s32(sse_s64, sse_s32[1]);
@@ -165,18 +154,16 @@ fn highbd_variance_finish<const BD_SHIFT: i32, const W: usize, const H: usize>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_variance_slice<const XLARGE: bool, const BD_SHIFT: i32, const W: usize, const H: usize>(
-    src: &[u16],
-    ss: usize,
-    ref_: &[u16],
-    rs: usize,
+fn highbd_variance_plane<const XLARGE: bool, const BD_SHIFT: i32, const W: usize, const H: usize>(
+    src: Plane2D<'_, u16>,
+    ref_: Plane2D<'_, u16>,
 ) -> (u32, u32) {
     let (sse_long, sum_long) = if W == 4 {
-        highbd_variance_4xh_slice(src, ss, ref_, rs, H)
+        highbd_variance_4xh_plane(src, ref_, H)
     } else if XLARGE {
-        highbd_variance_xlarge_slice::<W>(src, ss, ref_, rs, H)
+        highbd_variance_xlarge_plane::<W>(src, ref_, H)
     } else {
-        highbd_variance_large_slice::<W>(src, ss, ref_, rs, H)
+        highbd_variance_large_plane::<W>(src, ref_, H)
     };
     highbd_variance_finish::<BD_SHIFT, W, H>(sse_long, sum_long)
 }
@@ -195,9 +182,8 @@ macro_rules! hbd_variance_wxh_neon {
             ref_stride: i32,
             sse: *mut u32,
         ) -> u32 {
-            let (ss, rs) = (src_stride as usize, ref_stride as usize);
-            let (s_s, r_s) = (core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(src_ptr), plane_span($h, ss, $w)), core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(ref_ptr), plane_span($h, rs, $w)));
-            let (sse_out, var) = highbd_variance_slice::<$xlarge, $bd_shift, $w, $h>(s_s, ss, r_s, rs);
+            let (s_p, r_p) = (Plane2D::from_raw(CONVERT_TO_SHORTPTR(src_ptr), src_stride as isize, $w, $h), Plane2D::from_raw(CONVERT_TO_SHORTPTR(ref_ptr), ref_stride as isize, $w, $h));
+            let (sse_out, var) = highbd_variance_plane::<$xlarge, $bd_shift, $w, $h>(s_p, r_p);
             *sse = sse_out;
             var
         }
@@ -289,22 +275,21 @@ hbd_variance_wxh_12_neon!(aom_highbd_12_variance64x16_neon, false, 64, 16);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_mse_wxh_slice<const W: usize>(
-    src: &[u16],
-    ss: usize,
-    ref_: &[u16],
-    rs: usize,
+fn highbd_mse_wxh_plane<const W: usize>(
+    src: Plane2D<'_, u16>,
+    ref_: Plane2D<'_, u16>,
     h: usize,
 ) -> u32 {
     let mut sse_u32: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
 
-    for_each_row_pair::<u16, u16, W>(src, ss, ref_, rs, h, |sr, rr| {
+    for y in 0..h {
+        let (sr, rr) = (row_arr::<u16, W>(&src, y), row_arr::<u16, W>(&ref_, y));
         for (sc, rc) in sr.as_chunks::<8>().0.iter().zip(rr.as_chunks::<8>().0.iter()) {
             let diff: uint16x8_t = vabdq_u16(ld_u16x8(sc), ld_u16x8(rc));
             sse_u32[0] = vmlal_u16(sse_u32[0], vget_low_u16(diff), vget_low_u16(diff));
             sse_u32[1] = vmlal_u16(sse_u32[1], vget_high_u16(diff), vget_high_u16(diff));
         }
-    });
+    }
 
     vaddvq_u32(vaddq_u32(sse_u32[0], sse_u32[1]))
 }
@@ -316,13 +301,11 @@ fn highbd_mse_round<const SHIFT: i32>(val: u32) -> u32 {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_mse_slice<const SHIFT: i32, const W: usize, const H: usize>(
-    src: &[u16],
-    ss: usize,
-    ref_: &[u16],
-    rs: usize,
+fn highbd_mse_plane<const SHIFT: i32, const W: usize, const H: usize>(
+    src: Plane2D<'_, u16>,
+    ref_: Plane2D<'_, u16>,
 ) -> u32 {
-    highbd_mse_round::<SHIFT>(highbd_mse_wxh_slice::<W>(src, ss, ref_, rs, H))
+    highbd_mse_round::<SHIFT>(highbd_mse_wxh_plane::<W>(src, ref_, H))
 }
 
 macro_rules! highbd_mse_entry {
@@ -337,8 +320,7 @@ macro_rules! highbd_mse_entry {
             ref_stride: i32,
             sse: *mut u32,
         ) -> u32 {
-            let (ss, rs) = (src_stride as usize, ref_stride as usize);
-            let res = highbd_mse_slice::<$shift, $w, $h>(core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(src_ptr), plane_span($h, ss, $w)), ss, core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(ref_ptr), plane_span($h, rs, $w)), rs);
+            let res = highbd_mse_plane::<$shift, $w, $h>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(src_ptr), src_stride as isize, $w, $h), Plane2D::from_raw(CONVERT_TO_SHORTPTR(ref_ptr), ref_stride as isize, $w, $h));
             *sse = res;
             res
         }
@@ -443,26 +425,24 @@ fn mse_wxh_16bit_highbd_impl(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse_wxh_16bit_highbd_slice(
-    dst: &[u16],
-    ds: usize,
-    src: &[u16],
-    ss: usize,
+fn mse_wxh_16bit_highbd_plane(
+    dst: Plane2D<'_, u16>,
+    src: Plane2D<'_, u16>,
     w: i32,
     h: i32,
 ) -> u64 {
     let hu = h as usize;
     if w == 8 {
         let mut sum: uint64x2_t = vdupq_n_u64(0);
-        for_each_row_pair_x2::<u16, u16, 8>(src, ss, dst, ds, hu, |s0, s1, d0, d1| {
+        for y in (0..hu).step_by(2) {
             sum = mse_accumulate_u16_8x2(
                 sum,
-                ld_u16x8(s0),
-                ld_u16x8(s1),
-                ld_u16x8(d0),
-                ld_u16x8(d1),
+                ld_u16x8(row_arr(&src, y)),
+                ld_u16x8(row_arr(&src, y + 1)),
+                ld_u16x8(row_arr(&dst, y)),
+                ld_u16x8(row_arr(&dst, y + 1)),
             );
-        });
+        }
         vaddvq_u64(sum)
     } else {
         mse_wxh_16bit_highbd_impl(
@@ -472,10 +452,10 @@ fn mse_wxh_16bit_highbd_slice(
             |r| {
                 let r = r as usize;
                 (
-                    ld_u16_4x2_at(src, r * ss, ss),
-                    ld_u16_4x2_at(src, (r + 2) * ss, ss),
-                    ld_u16_4x2_at(dst, r * ds, ds),
-                    ld_u16_4x2_at(dst, (r + 2) * ds, ds),
+                    ld_u16_4x2_plane(&src, r, r + 1, 0),
+                    ld_u16_4x2_plane(&src, r + 2, r + 3, 0),
+                    ld_u16_4x2_plane(&dst, r, r + 1, 0),
+                    ld_u16_4x2_plane(&dst, r + 2, r + 3, 0),
                 )
             },
         )
@@ -492,7 +472,7 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_highbd_neon(
     w: i32,
     h: i32,
 ) -> u64 {
-    let (ds, ss, wu, hu) = (dstride as usize, sstride as usize, w as usize, h as usize);
-    let (d_s, s_s) = (core::slice::from_raw_parts(dst, plane_span(hu, ds, wu)), core::slice::from_raw_parts(src, plane_span(hu, ss, wu)));
-    mse_wxh_16bit_highbd_slice(d_s, ds, s_s, ss, w, h)
+    let (wu, hu) = (w as usize, h as usize);
+    let (d_p, s_p) = (Plane2D::from_raw(dst, dstride as isize, wu, hu), Plane2D::from_raw(src, sstride as isize, wu, hu));
+    mse_wxh_16bit_highbd_plane(d_p, s_p, w, h)
 }

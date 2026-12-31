@@ -70,6 +70,7 @@ fn highbd_quantize_fp_neon_impl(
     iscan: &[i16],
     log_scale: i32,
 ) -> u16 {
+    debug_assert!(coeff.len() >= 16 && coeff.len() % 8 == 0);
     let v_quant = load_s16x4(quant);
     let v_dequant = load_s16x4(dequant);
     let v_zero = vdup_n_s16(0);

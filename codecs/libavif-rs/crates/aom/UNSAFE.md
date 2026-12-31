@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 81.49 % |
-| Function-body lines | 275,533 |
-| Safe function-body lines | 224,533 |
-| `unsafe` function-body lines | 51,000 |
+| Safe share of function-body lines | 81.48 % |
+| Function-body lines | 275,205 |
+| Safe function-body lines | 224,261 |
+| `unsafe` function-body lines | 50,944 |
 | `unsafe` regions | 3,959 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
@@ -4179,17 +4179,17 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 1 | 0 | 81 | 3 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 2 | 0 | 226 | 6 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 1 | 0 | 116 | 4 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | 14 | 0 | 1,091 | 36 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | 4 | 0 | 562 | 18 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | 14 | 0 | 1,094 | 23 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | 4 | 0 | 562 | 12 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_quantize_neon.rs` | 2 | 0 | 278 | 17 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_sse_neon.rs` | 1 | 0 | 127 | 4 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_variance_neon.rs` | 3 | 0 | 148 | 12 | SIMD kernel |
-| `simd/aom_dsp/arm/intrapred_neon.rs` | 14 | 0 | 1,363 | 37 | SIMD kernel |
-| `simd/aom_dsp/arm/loopfilter_neon.rs` | 6 | 0 | 541 | 32 | SIMD kernel |
-| `simd/aom_dsp/arm/sse_neon.rs` | 1 | 0 | 90 | 4 | SIMD kernel |
-| `simd/aom_dsp/arm/subtract_neon.rs` | 2 | 0 | 128 | 10 | SIMD kernel |
-| `simd/aom_dsp/arm/sum_squares_neon.rs` | 5 | 0 | 563 | 14 | SIMD kernel |
-| `simd/aom_dsp/arm/variance_neon.rs` | 6 | 0 | 238 | 21 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_sse_neon.rs` | 1 | 0 | 126 | 4 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | 3 | 0 | 144 | 10 | SIMD kernel |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | 14 | 0 | 1,372 | 24 | SIMD kernel |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | 6 | 0 | 500 | 23 | SIMD kernel |
+| `simd/aom_dsp/arm/sse_neon.rs` | 1 | 0 | 101 | 4 | SIMD kernel |
+| `simd/aom_dsp/arm/subtract_neon.rs` | 2 | 0 | 110 | 10 | SIMD kernel |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | 5 | 0 | 551 | 10 | SIMD kernel |
+| `simd/aom_dsp/arm/variance_neon.rs` | 6 | 0 | 246 | 17 | SIMD kernel |
 | `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 3 | 0 | 44 | 3 | SIMD kernel |
 | `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 4 | 0 | 3 | 4 | SIMD kernel |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | 8 | 0 | 514 | 45 | SIMD kernel |
@@ -4234,16 +4234,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 0 | 154 | 63 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 26 | 0 | 511 | 113 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 34 | 0 | 580 | 164 | SIMD kernel |
-| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 2 | 0 | 3,231 | 11 | SIMD kernel |
-| `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 0 | 17 | 3 | SIMD kernel |
-| `simd/av1/common/arm/cdef_block_neon.rs` | 5 | 0 | 600 | 19 | SIMD kernel |
-| `simd/av1/common/arm/cfl_neon.rs` | 8 | 0 | 356 | 21 | SIMD kernel |
-| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | 5 | 0 | 3,734 | 29 | SIMD kernel |
-| `simd/av1/common/arm/highbd_reconintra_neon.rs` | 2 | 0 | 140 | 7 | SIMD kernel |
-| `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | 1 | 0 | 261 | 11 | SIMD kernel |
-| `simd/av1/common/arm/reconintra_neon.rs` | 3 | 0 | 296 | 13 | SIMD kernel |
-| `simd/av1/common/arm/selfguided_neon.rs` | 2 | 0 | 1,371 | 29 | SIMD kernel |
-| `simd/av1/common/arm/wiener_convolve_neon.rs` | 1 | 0 | 254 | 10 | SIMD kernel |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 2 | 0 | 3,201 | 10 | SIMD kernel |
+| `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 0 | 18 | 3 | SIMD kernel |
+| `simd/av1/common/arm/cdef_block_neon.rs` | 5 | 0 | 588 | 19 | SIMD kernel |
+| `simd/av1/common/arm/cfl_neon.rs` | 8 | 0 | 354 | 20 | SIMD kernel |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | 5 | 0 | 3,710 | 26 | SIMD kernel |
+| `simd/av1/common/arm/highbd_reconintra_neon.rs` | 2 | 0 | 141 | 7 | SIMD kernel |
+| `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | 1 | 0 | 260 | 11 | SIMD kernel |
+| `simd/av1/common/arm/reconintra_neon.rs` | 3 | 0 | 292 | 12 | SIMD kernel |
+| `simd/av1/common/arm/selfguided_neon.rs` | 2 | 0 | 1,365 | 29 | SIMD kernel |
+| `simd/av1/common/arm/wiener_convolve_neon.rs` | 1 | 0 | 253 | 11 | SIMD kernel |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | 30 | 0 | 2,549 | 200 | SIMD kernel |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 47 | 0 | 4,326 | 236 | SIMD kernel |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | 22 | 0 | 140 | 42 | SIMD kernel |
@@ -4264,16 +4264,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/selfguided_sse4.rs` | 4 | 0 | 463 | 102 | SIMD kernel |
 | `simd/av1/common/x86/wiener_convolve_avx2.rs` | 1 | 0 | 309 | 12 | SIMD kernel |
 | `simd/av1/common/x86/wiener_convolve_sse2.rs` | 1 | 0 | 156 | 11 | SIMD kernel |
-| `simd/av1/encoder/arm/av1_error_neon.rs` | 2 | 0 | 41 | 6 | SIMD kernel |
+| `simd/av1/encoder/arm/av1_error_neon.rs` | 2 | 0 | 43 | 6 | SIMD kernel |
 | `simd/av1/encoder/arm/av1_fwd_txfm2d_neon.rs` | 1 | 0 | 2,022 | 15 | SIMD kernel |
-| `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | 1 | 0 | 79 | 6 | SIMD kernel |
+| `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | 1 | 0 | 80 | 6 | SIMD kernel |
 | `simd/av1/encoder/arm/cnn_neon.rs` | 1 | 0 | 420 | 18 | SIMD kernel |
 | `simd/av1/encoder/arm/encodetxb_neon.rs` | 2 | 0 | 375 | 14 | SIMD kernel |
 | `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | 1 | 0 | 1,662 | 4 | SIMD kernel |
-| `simd/av1/encoder/arm/highbd_rdopt_neon.rs` | 1 | 0 | 18 | 4 | SIMD kernel |
+| `simd/av1/encoder/arm/highbd_rdopt_neon.rs` | 1 | 0 | 19 | 4 | SIMD kernel |
 | `simd/av1/encoder/arm/hybrid_fwd_txfm_neon.rs` | 1 | 0 | 38 | 4 | SIMD kernel |
 | `simd/av1/encoder/arm/ml_neon.rs` | 1 | 0 | 285 | 17 | SIMD kernel |
-| `simd/av1/encoder/arm/quantize_neon.rs` | 4 | 0 | 792 | 43 | SIMD kernel |
+| `simd/av1/encoder/arm/quantize_neon.rs` | 4 | 0 | 794 | 43 | SIMD kernel |
 | `simd/av1/encoder/arm/rdopt_neon.rs` | 1 | 0 | 345 | 3 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | 3 | 0 | 881 | 32 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | 31 | 0 | 4,190 | 280 | SIMD kernel |
@@ -4338,7 +4338,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast_9.rs` | 124 | yes |
 | `libaom/third_party/fastfeat/nonmax.rs` | 107 | yes |
 | `libaom/types.rs` | 18 | yes |
-| `simd/aom_dsp/arm/mem_neon.rs` | 302 | yes |
+| `simd/aom_dsp/arm/mem_neon.rs` | 147 | yes |
 | `simd/aom_dsp/arm/sum_neon.rs` | 71 | yes |
 | `simd/aom_dsp/arm/transpose_neon.rs` | 521 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | yes |

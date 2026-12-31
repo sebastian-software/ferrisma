@@ -20,7 +20,7 @@
 #![allow(clippy::all)]
 
 use crate::simd::aom_dsp__arm__mem_neon::{
-    array_mut, array_ref, plane_span, strided_row_off, strided_slice_bounds,
+    array_mut, array_ref, plane_span, row_arr, row_mut_arr, Plane2D, Plane2DMut,
 };
 use crate::simd::av1__common__arm__highbd_reconintra_neon::{load_u16x8, store_u16x8_to_array};
 use crate::simd::av1__common__arm__reconintra_neon::{
@@ -171,14 +171,12 @@ fn subsample_420_lbd_row<const W: usize>(
 #[inline]
 #[target_feature(enable = "neon")]
 fn cfl_luma_subsampling_420_lbd_slice<const W: usize, const H: usize>(
-    input: &[u8],
-    sr0: usize,
-    stride: isize,
+    input: Plane2D<'_, u8>,
     pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
     for r in 0..(H >> 1) {
-        let top = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r, stride));
-        let bot = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r + 1, stride));
+        let top = row_arr::<_, W>(&input, 2 * r);
+        let bot = row_arr::<_, W>(&input, 2 * r + 1);
         let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_420_lbd_row::<W>(top, bot, out);
     }
@@ -205,13 +203,11 @@ fn subsample_422_lbd_row<const W: usize>(top: &[u8; W], out: &mut [MaybeUninit<u
 #[inline]
 #[target_feature(enable = "neon")]
 fn cfl_luma_subsampling_422_lbd_slice<const W: usize, const H: usize>(
-    input: &[u8],
-    sr0: usize,
-    stride: isize,
+    input: Plane2D<'_, u8>,
     pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
     for r in 0..H {
-        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let top = row_arr::<_, W>(&input, r);
         let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_422_lbd_row::<W>(top, out);
     }
@@ -245,13 +241,11 @@ fn subsample_444_lbd_row<const W: usize>(top: &[u8; W], out: &mut [MaybeUninit<u
 #[inline]
 #[target_feature(enable = "neon")]
 fn cfl_luma_subsampling_444_lbd_slice<const W: usize, const H: usize>(
-    input: &[u8],
-    sr0: usize,
-    stride: isize,
+    input: Plane2D<'_, u8>,
     pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
     for r in 0..H {
-        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let top = row_arr::<_, W>(&input, r);
         let out = array_mut::<_, W>(pred_buf_q3, r * CFL_BUF_LINE);
         subsample_444_lbd_row::<W>(top, out);
     }
@@ -306,14 +300,12 @@ fn subsample_420_hbd_row<const W: usize>(
 #[inline]
 #[target_feature(enable = "neon")]
 fn cfl_luma_subsampling_420_hbd_slice<const W: usize, const H: usize>(
-    input: &[u16],
-    sr0: usize,
-    stride: isize,
+    input: Plane2D<'_, u16>,
     pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
     for r in 0..(H >> 1) {
-        let top = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r, stride));
-        let bot = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r + 1, stride));
+        let top = row_arr::<_, W>(&input, 2 * r);
+        let bot = row_arr::<_, W>(&input, 2 * r + 1);
         let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_420_hbd_row::<W>(top, bot, out);
     }
@@ -349,13 +341,11 @@ fn subsample_422_hbd_row<const W: usize>(top: &[u16; W], out: &mut [MaybeUninit<
 #[inline]
 #[target_feature(enable = "neon")]
 fn cfl_luma_subsampling_422_hbd_slice<const W: usize, const H: usize>(
-    input: &[u16],
-    sr0: usize,
-    stride: isize,
+    input: Plane2D<'_, u16>,
     pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
     for r in 0..H {
-        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let top = row_arr::<_, W>(&input, r);
         let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_422_hbd_row::<W>(top, out);
     }
@@ -378,13 +368,11 @@ fn subsample_444_hbd_row<const W: usize>(top: &[u16; W], out: &mut [MaybeUninit<
 #[inline]
 #[target_feature(enable = "neon")]
 fn cfl_luma_subsampling_444_hbd_slice<const W: usize, const H: usize>(
-    input: &[u16],
-    sr0: usize,
-    stride: isize,
+    input: Plane2D<'_, u16>,
     pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
     for r in 0..H {
-        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let top = row_arr::<_, W>(&input, r);
         let out = array_mut::<_, W>(pred_buf_q3, r * CFL_BUF_LINE);
         subsample_444_hbd_row::<W>(top, out);
     }
@@ -402,9 +390,8 @@ macro_rules! cfl_subsample {
             input_stride: i32,
             output_q3: *mut u16,
         ) {
-            let (so, sr0, slen) = strided_slice_bounds($h, input_stride as isize, $w);
             $inner::<$w, $h>(
-                core::slice::from_raw_parts(cfl_type.offset(so), slen), sr0, input_stride as isize,
+                Plane2D::from_raw(cfl_type, input_stride as isize, $w, $h),
                 core::slice::from_raw_parts_mut(output_q3.cast(), plane_span($out_h, CFL_BUF_LINE, $out_w)),
             );
         }
@@ -753,11 +740,9 @@ fn predict_lbd_row<const W: usize>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn cfl_predict_lbd_slice<const W: usize, const H: usize>(
+fn cfl_predict_lbd_plane<const W: usize, const H: usize>(
     pred_buf_q3: &[i16],
-    dst: &mut [MaybeUninit<u8>],
-    dr0: usize,
-    stride: isize,
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     dc_val: u8,
     alpha_q3: i32,
 ) {
@@ -766,8 +751,7 @@ fn cfl_predict_lbd_slice<const W: usize, const H: usize>(
     let dc = vdupq_n_s16(dc_val as i16);
     for j in 0..H {
         let ac_row = array_ref::<_, W>(pred_buf_q3, j * CFL_BUF_LINE);
-        let dst_row = array_mut::<_, W>(dst, strided_row_off(dr0, j, stride));
-        predict_lbd_row::<W>(ac_row, dst_row, alpha_sign, abs_alpha_q12, dc);
+        predict_lbd_row::<W>(ac_row, row_mut_arr(&mut dst, j), alpha_sign, abs_alpha_q12, dc);
     }
 }
 
@@ -782,10 +766,10 @@ macro_rules! cfl_predict_lbd {
             dst_stride: i32,
             alpha_q3: i32,
         ) {
-            let (dc_val, (doff, dr0, dlen)) = (*dst, strided_slice_bounds($h, dst_stride as isize, $w));
-            cfl_predict_lbd_slice::<$w, $h>(
+            let dc_val = *dst;
+            cfl_predict_lbd_plane::<$w, $h>(
                 core::slice::from_raw_parts(pred_buf_q3, plane_span($h, CFL_BUF_LINE, $w)),
-                core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, dst_stride as isize, dc_val, alpha_q3,
+                Plane2DMut::from_raw(dst.cast(), dst_stride as isize, $w, $h), dc_val, alpha_q3,
             );
         }
     };
@@ -859,11 +843,9 @@ fn predict_hbd_row<const W: usize>(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn cfl_predict_hbd_slice<const W: usize, const H: usize>(
+fn cfl_predict_hbd_plane<const W: usize, const H: usize>(
     pred_buf_q3: &[i16],
-    dst: &mut [MaybeUninit<u16>],
-    dr0: usize,
-    stride: isize,
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     dc_val: u16,
     alpha_q3: i32,
     bd: i32,
@@ -875,8 +857,7 @@ fn cfl_predict_hbd_slice<const W: usize, const H: usize>(
     let max_16x8 = vdupq_n_s16(max as i16);
     for j in 0..H {
         let ac_row = array_ref::<_, W>(pred_buf_q3, j * CFL_BUF_LINE);
-        let dst_row = array_mut::<_, W>(dst, strided_row_off(dr0, j, stride));
-        predict_hbd_row::<W>(ac_row, dst_row, alpha_sign, abs_alpha_q12, dc, max_16x8);
+        predict_hbd_row::<W>(ac_row, row_mut_arr(&mut dst, j), alpha_sign, abs_alpha_q12, dc, max_16x8);
     }
 }
 
@@ -892,10 +873,10 @@ macro_rules! cfl_predict_hbd {
             alpha_q3: i32,
             bd: i32,
         ) {
-            let (dc_val, (doff, dr0, dlen)) = (*dst, strided_slice_bounds($h, dst_stride as isize, $w));
-            cfl_predict_hbd_slice::<$w, $h>(
+            let dc_val = *dst;
+            cfl_predict_hbd_plane::<$w, $h>(
                 core::slice::from_raw_parts(pred_buf_q3, plane_span($h, CFL_BUF_LINE, $w)),
-                core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, dst_stride as isize, dc_val, alpha_q3, bd,
+                Plane2DMut::from_raw(dst.cast(), dst_stride as isize, $w, $h), dc_val, alpha_q3, bd,
             );
         }
     };
@@ -929,4 +910,115 @@ static CFL_PREDICT_HBD_TABLE: [cfl_predict_hbd_fn; TX_SIZES_ALL] = [
 // SAFETY: pure static table lookup; RTCD signature requires `unsafe`.
 pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_neon(tx_size: TX_SIZE) -> cfl_predict_hbd_fn {
     CFL_PREDICT_HBD_TABLE[tx_size as usize % TX_SIZES_ALL]
+}
+
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    fn miri_concurrent_neighbor_cfl_luma_subsampling_444_lbd() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut luma = vec![0u8; STRIDE * H];
+        for y in 0..H {
+            for x in 0..4 {
+                luma[y * STRIDE + x] = (y * 4 + x + 1) as u8;
+            }
+        }
+        let mut out_q3 = vec![0u16; CFL_BUF_LINE * H];
+        let base = luma.as_mut_ptr();
+        let p0 = SendMutPtr(base);
+        // SAFETY: `4 < STRIDE`, disjoint neighbor columns `[4..16)`.
+        let p1 = SendMutPtr(unsafe { base.add(4) });
+        let out_ptr = SendMutPtr(out_q3.as_mut_ptr());
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let (p, o) = (p0, out_ptr);
+            b0.wait();
+            // SAFETY: thread reads columns `[0..4)` of `luma` and writes `out_q3`.
+            unsafe {
+                cfl_subsample_lbd_444_4x4_neon(p.0 as *const u8, STRIDE as i32, o.0);
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            for y in 0..H {
+                for x in 0..12 {
+                    // SAFETY: `[4..16)` is disjoint from thread 0's `[0..4)`.
+                    unsafe {
+                        *p.0.add(y * STRIDE + x) = 0xCC;
+                    }
+                }
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            for x in 0..4 {
+                assert_eq!(out_q3[y * CFL_BUF_LINE + x], ((y * 4 + x + 1) as u16) << 3);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(miri))] // Miri does not implement `llvm.aarch64.neon.sqrdmulh.v4i16` (`vqrdmulh_s16`).
+    fn concurrent_neighbor_cfl_predict_lbd() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut chroma = vec![100u8; STRIDE * H];
+        for y in 0..H {
+            for x in 4..8 {
+                chroma[y * STRIDE + x] = 150;
+            }
+        }
+        let ac = vec![0i16; CFL_BUF_LINE * H];
+        let base = chroma.as_mut_ptr();
+        let p0 = SendMutPtr(base);
+        // SAFETY: `4 < STRIDE`, disjoint neighbor columns `[4..8)`.
+        let p1 = SendMutPtr(unsafe { base.add(4) });
+        let ac0 = SendMutPtr(ac.as_ptr() as *mut i16);
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let (p, a) = (p0, ac0);
+            b0.wait();
+            // SAFETY: thread owns columns `[0..4)` of `chroma`.
+            unsafe {
+                cfl_predict_lbd_4x4_neon(a.0 as *const i16, p.0, STRIDE as i32, 4);
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let (p, a) = (p1, ac0);
+            b1.wait();
+            // SAFETY: thread owns columns `[4..8)` of `chroma`.
+            unsafe {
+                cfl_predict_lbd_4x4_neon(a.0 as *const i16, p.0, STRIDE as i32, -4);
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&chroma[y * STRIDE..y * STRIDE + 4], &[100; 4]);
+            assert_eq!(&chroma[y * STRIDE + 4..y * STRIDE + 8], &[150; 4]);
+        }
+    }
 }

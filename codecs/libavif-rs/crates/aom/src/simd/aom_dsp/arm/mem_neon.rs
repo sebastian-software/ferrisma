@@ -16,6 +16,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
 
+pub(crate) use crate::aom_dsp::aom_convolve::Plane2DMut;
+pub(crate) use crate::aom_dsp::variance::Plane2D;
 pub(crate) use crate::simd::av1__encoder__arm__txfm_neon::{
     array_mut, array_ref, load_s16x4, load_s16x8, load_s32x4, load_u8x16, load_u8x8,
     store_s16q_to_tran_low_uninit, store_s16x8, store_s32x4,
@@ -57,251 +59,207 @@ pub(crate) fn strided_slice_bounds(h: usize, stride: isize, w: usize) -> (isize,
     }
 }
 
+/// Returns a fixed-width reference to row `y` at column `0` of `plane`.
+#[inline(always)]
+pub(crate) fn row_arr<'a, T, const W: usize>(plane: &Plane2D<'a, T>, y: usize) -> &'a [T; W] {
+    array_ref(plane.row(y), 0)
+}
+
+/// Returns a fixed-width reference to row `y` at column `col` of `plane`.
+#[inline(always)]
+pub(crate) fn row_arr_at<'a, T, const W: usize>(
+    plane: &Plane2D<'a, T>,
+    y: usize,
+    col: usize,
+) -> &'a [T; W] {
+    array_ref(plane.row(y), col)
+}
+
+/// Returns a fixed-width mutable reference to row `y` at column `0` of `plane`.
+#[inline(always)]
+pub(crate) fn row_mut_arr<'a, T, const W: usize>(
+    plane: &'a mut Plane2DMut<'_, T>,
+    y: usize,
+) -> &'a mut [T; W] {
+    array_mut(plane.row_mut(y), 0)
+}
+
+/// Returns a fixed-width mutable reference to row `y` at column `col` of `plane`.
+#[inline(always)]
+pub(crate) fn row_mut_arr_at<'a, T, const W: usize>(
+    plane: &'a mut Plane2DMut<'_, T>,
+    y: usize,
+    col: usize,
+) -> &'a mut [T; W] {
+    array_mut(plane.row_mut(y), col)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8_4x2_plane(
+    s: &Plane2D<'_, u8>,
+    row0: usize,
+    row1: usize,
+    col: usize,
+) -> uint8x8_t {
+    ld_u8x4_x2(row_arr_at(s, row0, col), row_arr_at(s, row1, col))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16_4x2_plane(
+    s: &Plane2D<'_, u16>,
+    row0: usize,
+    row1: usize,
+    col: usize,
+) -> uint16x8_t {
+    vcombine_u16(
+        ld_u16x4(row_arr_at(s, row0, col)),
+        ld_u16x4(row_arr_at(s, row1, col)),
+    )
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8_4x2_plane_mut(
+    s: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    row1: usize,
+    col: usize,
+) -> uint8x8_t {
+    let a = *row_mut_arr_at::<u8, 4>(s, row0, col);
+    let b = *row_mut_arr_at::<u8, 4>(s, row1, col);
+    ld_u8x4_x2(&a, &b)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_x2_plane_mut(
+    s: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    row1: usize,
+    col: usize,
+    v: uint8x8_t,
+) {
+    let bytes = vget_lane_u64::<0>(vreinterpret_u64_u8(v)).to_ne_bytes();
+    row_mut_arr_at::<u8, 4>(s, row0, col).copy_from_slice(&bytes[..4]);
+    row_mut_arr_at::<u8, 4>(s, row1, col).copy_from_slice(&bytes[4..]);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_x2_uninit_plane(
+    dst: &mut Plane2DMut<'_, MaybeUninit<u8>>,
+    row0: usize,
+    v: uint8x8_t,
+) {
+    st_u8x4_uninit(row_mut_arr(dst, row0), v);
+    st_u8x4_hi_uninit(row_mut_arr(dst, row0 + 1), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_x4_uninit_plane(
+    dst: &mut Plane2DMut<'_, MaybeUninit<u8>>,
+    row0: usize,
+    v: uint8x16_t,
+) {
+    st_u8x4_x2_uninit_plane(dst, row0, vget_low_u8(v));
+    st_u8x4_x2_uninit_plane(dst, row0 + 2, vget_high_u8(v));
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8_8x4_plane(s: &mut Plane2DMut<'_, u8>, row0: usize, col: usize) -> [uint8x8_t; 4] {
+    core::array::from_fn(|r| load_u8x8(row_mut_arr_at(s, row0 + r, col)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8_8x4_plane(
+    s: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    col: usize,
+    v: [uint8x8_t; 4],
+) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u8x8(row_mut_arr_at(s, row0 + r, col), row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8_16x4_plane(
+    s: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    col: usize,
+) -> [uint8x16_t; 4] {
+    core::array::from_fn(|r| ld_u8x16(row_mut_arr_at(s, row0 + r, col)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8_16x4_plane(
+    s: &mut Plane2DMut<'_, u8>,
+    row0: usize,
+    col: usize,
+    v: [uint8x16_t; 4],
+) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u8x16(row_mut_arr_at(s, row0 + r, col), row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16_4xn_plane<const N: usize>(
+    s: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    col: usize,
+) -> [uint16x4_t; N] {
+    core::array::from_fn(|r| ld_u16x4(row_mut_arr_at(s, row0 + r, col)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16_4xn_plane<const N: usize>(
+    s: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    col: usize,
+    v: [uint16x4_t; N],
+) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u16x4(row_mut_arr_at(s, row0 + r, col), row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16_8x4_plane(
+    s: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    col: usize,
+) -> [uint16x8_t; 4] {
+    core::array::from_fn(|r| ld_u16x8(row_mut_arr_at(s, row0 + r, col)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16_8x4_plane(
+    s: &mut Plane2DMut<'_, u16>,
+    row0: usize,
+    col: usize,
+    v: [uint16x8_t; 4],
+) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u16x8(row_mut_arr_at(s, row0 + r, col), row);
+    }
+}
+
 /// Computes the flat slice offset for `row` given `first_row` and signed `stride`.
 #[inline(always)]
 pub(crate) fn strided_row_off(first_row: usize, row: usize, stride: isize) -> usize {
     (first_row as isize + row as isize * stride) as usize
-}
-
-/// Iterates `rows` mutable rows of fixed width `W` separated by `stride` elements.
-/// Uses `chunks_exact_mut(stride)` when `stride >= W` so LLVM elides inner-loop
-/// bounds checks, falling back to indexed access when `stride < W`.
-#[inline(always)]
-pub(crate) fn for_each_row_mut<T, const W: usize>(
-    dst: &mut [T],
-    stride: usize,
-    rows: usize,
-    mut f: impl FnMut(&mut [T; W]),
-) {
-    if rows == 0 {
-        return;
-    }
-    if stride >= W {
-        let (head, tail) = dst.split_at_mut((rows - 1) * stride);
-        for row in head.chunks_exact_mut(stride) {
-            f(row.first_chunk_mut::<W>().unwrap());
-        }
-        f(tail.first_chunk_mut::<W>().unwrap());
-    } else {
-        for r in 0..rows {
-            f(array_mut(dst, r * stride));
-        }
-    }
-}
-
-/// Indexed mutable counterpart to [`for_each_row_mut`] passing `(row_idx, row)`.
-#[inline(always)]
-pub(crate) fn for_each_row_mut_idx<T, const W: usize>(
-    dst: &mut [T],
-    stride: usize,
-    rows: usize,
-    mut f: impl FnMut(usize, &mut [T; W]),
-) {
-    if rows == 0 {
-        return;
-    }
-    if stride >= W {
-        let (head, tail) = dst.split_at_mut((rows - 1) * stride);
-        for (r, row) in head.chunks_exact_mut(stride).enumerate() {
-            f(r, row.first_chunk_mut::<W>().unwrap());
-        }
-        f(rows - 1, tail.first_chunk_mut::<W>().unwrap());
-    } else {
-        for r in 0..rows {
-            f(r, array_mut(dst, r * stride));
-        }
-    }
-}
-
-/// Iterates `rows` paired rows of fixed width `W` separated by `sa`/`sb`.
-#[inline(always)]
-pub(crate) fn for_each_row_pair<A, B, const W: usize>(
-    a: &[A],
-    sa: usize,
-    b: &[B],
-    sb: usize,
-    rows: usize,
-    mut f: impl FnMut(&[A; W], &[B; W]),
-) {
-    if rows == 0 {
-        return;
-    }
-    if sa >= W && sb >= W {
-        let (ah, at) = a.split_at((rows - 1) * sa);
-        let (bh, bt) = b.split_at((rows - 1) * sb);
-        for (ra, rb) in ah.chunks_exact(sa).zip(bh.chunks_exact(sb)) {
-            f(ra.first_chunk::<W>().unwrap(), rb.first_chunk::<W>().unwrap());
-        }
-        f(at.first_chunk::<W>().unwrap(), bt.first_chunk::<W>().unwrap());
-    } else {
-        for r in 0..rows {
-            f(array_ref(a, r * sa), array_ref(b, r * sb));
-        }
-    }
-}
-
-/// Iterates `rows` (must be even) paired rows 2 rows at a time.
-#[inline(always)]
-pub(crate) fn for_each_row_pair_x2<A, B, const W: usize>(
-    a: &[A],
-    sa: usize,
-    b: &[B],
-    sb: usize,
-    rows: usize,
-    mut f: impl FnMut(&[A; W], &[A; W], &[B; W], &[B; W]),
-) {
-    debug_assert!(rows % 2 == 0);
-    if rows == 0 {
-        return;
-    }
-    let pairs = rows / 2;
-    if sa >= W && sb >= W {
-        let (a2, b2) = (2 * sa, 2 * sb);
-        let (ah, at) = a.split_at((pairs - 1) * a2);
-        let (bh, bt) = b.split_at((pairs - 1) * b2);
-        for (pa, pb) in ah.chunks_exact(a2).zip(bh.chunks_exact(b2)) {
-            let (a0, a1) = pa.split_at(sa);
-            let (b0, b1) = pb.split_at(sb);
-            f(
-                a0.first_chunk::<W>().unwrap(),
-                a1.first_chunk::<W>().unwrap(),
-                b0.first_chunk::<W>().unwrap(),
-                b1.first_chunk::<W>().unwrap(),
-            );
-        }
-        let (a0, a1) = at.split_at(sa);
-        let (b0, b1) = bt.split_at(sb);
-        f(
-            a0.first_chunk::<W>().unwrap(),
-            a1.first_chunk::<W>().unwrap(),
-            b0.first_chunk::<W>().unwrap(),
-            b1.first_chunk::<W>().unwrap(),
-        );
-    } else {
-        let mut r = 0;
-        while r < rows {
-            f(
-                array_ref(a, r * sa),
-                array_ref(a, (r + 1) * sa),
-                array_ref(b, r * sb),
-                array_ref(b, (r + 1) * sb),
-            );
-            r += 2;
-        }
-    }
-}
-
-/// Iterates `rows` dynamic-width paired rows of length `width` separated by `sa`/`sb`.
-#[inline(always)]
-pub(crate) fn for_each_row_pair_dyn<A, B>(
-    a: &[A],
-    sa: usize,
-    b: &[B],
-    sb: usize,
-    width: usize,
-    rows: usize,
-    mut f: impl FnMut(&[A], &[B]),
-) {
-    if rows == 0 {
-        return;
-    }
-    if sa >= width && sb >= width {
-        let (ah, at) = a.split_at((rows - 1) * sa);
-        let (bh, bt) = b.split_at((rows - 1) * sb);
-        for (ra, rb) in ah.chunks_exact(sa).zip(bh.chunks_exact(sb)) {
-            f(&ra[..width], &rb[..width]);
-        }
-        f(&at[..width], &bt[..width]);
-    } else {
-        for r in 0..rows {
-            f(&a[r * sa..r * sa + width], &b[r * sb..r * sb + width]);
-        }
-    }
-}
-
-/// Iterates `rows` fixed-width triples `(dst, src, pred)` of length `W`.
-#[inline(always)]
-pub(crate) fn for_each_row_triple<A, B, C, const W: usize>(
-    dst: &mut [A],
-    sd: usize,
-    src: &[B],
-    ss: usize,
-    pred: &[C],
-    sp: usize,
-    rows: usize,
-    mut f: impl FnMut(&mut [A; W], &[B; W], &[C; W]),
-) {
-    if rows == 0 {
-        return;
-    }
-    if sd >= W && ss >= W && sp >= W {
-        let (dh, dt) = dst.split_at_mut((rows - 1) * sd);
-        let (sh, st) = src.split_at((rows - 1) * ss);
-        let (ph, pt) = pred.split_at((rows - 1) * sp);
-        for ((rd, rs), rp) in dh
-            .chunks_exact_mut(sd)
-            .zip(sh.chunks_exact(ss))
-            .zip(ph.chunks_exact(sp))
-        {
-            f(
-                rd.first_chunk_mut::<W>().unwrap(),
-                rs.first_chunk::<W>().unwrap(),
-                rp.first_chunk::<W>().unwrap(),
-            );
-        }
-        f(
-            dt.first_chunk_mut::<W>().unwrap(),
-            st.first_chunk::<W>().unwrap(),
-            pt.first_chunk::<W>().unwrap(),
-        );
-    } else {
-        for r in 0..rows {
-            f(
-                array_mut(dst, r * sd),
-                array_ref(src, r * ss),
-                array_ref(pred, r * sp),
-            );
-        }
-    }
-}
-
-/// Iterates `rows` dynamic-width triples `(dst, src, pred)` of length `width`.
-#[inline(always)]
-pub(crate) fn for_each_row_triple_dyn<A, B, C>(
-    dst: &mut [A],
-    sd: usize,
-    src: &[B],
-    ss: usize,
-    pred: &[C],
-    sp: usize,
-    width: usize,
-    rows: usize,
-    mut f: impl FnMut(&mut [A], &[B], &[C]),
-) {
-    if rows == 0 {
-        return;
-    }
-    if sd >= width && ss >= width && sp >= width {
-        let (dh, dt) = dst.split_at_mut((rows - 1) * sd);
-        let (sh, st) = src.split_at((rows - 1) * ss);
-        let (ph, pt) = pred.split_at((rows - 1) * sp);
-        for ((rd, rs), rp) in dh
-            .chunks_exact_mut(sd)
-            .zip(sh.chunks_exact(ss))
-            .zip(ph.chunks_exact(sp))
-        {
-            f(&mut rd[..width], &rs[..width], &rp[..width]);
-        }
-        f(&mut dt[..width], &st[..width], &pt[..width]);
-    } else {
-        for r in 0..rows {
-            f(
-                &mut dst[r * sd..r * sd + width],
-                &src[r * ss..r * ss + width],
-                &pred[r * sp..r * sp + width],
-            );
-        }
-    }
 }
 
 #[inline]
@@ -322,18 +280,6 @@ pub(crate) fn ld_u8x4_x2(lo: &[u8; 4], hi: &[u8; 4]) -> uint8x8_t {
 #[target_feature(enable = "neon")]
 pub(crate) fn ld_u8x16(s: &[u8; 16]) -> uint8x16_t {
     load_u8x16(s)
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x4(dst: &mut [u8; 4], v: uint8x8_t) {
-    *dst = vget_lane_u32::<0>(vreinterpret_u32_u8(v)).to_ne_bytes();
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x4_hi(dst: &mut [u8; 4], v: uint8x8_t) {
-    *dst = vget_lane_u32::<1>(vreinterpret_u32_u8(v)).to_ne_bytes();
 }
 
 #[inline]
@@ -503,12 +449,6 @@ pub(crate) fn ld_u8x16_at(s: &[u8], off: usize) -> uint8x16_t {
 
 #[inline]
 #[target_feature(enable = "neon")]
-pub(crate) fn ld_u8_4x2_at(s: &[u8], off0: usize, off1: usize) -> uint8x8_t {
-    ld_u8x4_x2(array_ref(s, off0), array_ref(s, off1))
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
 pub(crate) fn ld_u16x4_at(s: &[u16], off: usize) -> uint16x4_t {
     ld_u16x4(array_ref(s, off))
 }
@@ -517,12 +457,6 @@ pub(crate) fn ld_u16x4_at(s: &[u16], off: usize) -> uint16x4_t {
 #[target_feature(enable = "neon")]
 pub(crate) fn ld_u16x8_at(s: &[u16], off: usize) -> uint16x8_t {
     ld_u16x8(array_ref(s, off))
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn ld_u16_4x2_at(s: &[u16], off: usize, stride: usize) -> uint16x8_t {
-    vcombine_u16(ld_u16x4_at(s, off), ld_u16x4_at(s, off + stride))
 }
 
 #[inline]
@@ -545,69 +479,8 @@ pub(crate) fn ld_s32x4_at(s: &[i32], off: usize) -> int32x4_t {
 
 #[inline]
 #[target_feature(enable = "neon")]
-pub(crate) fn st_u8x4_x2_at(s: &mut [u8], off0: usize, off1: usize, v: uint8x8_t) {
-    st_u8x4(array_mut(s, off0), v);
-    st_u8x4_hi(array_mut(s, off1), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x8_at(s: &mut [u8], off: usize, v: uint8x8_t) {
-    st_u8x8(array_mut(s, off), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x16_at(s: &mut [u8], off: usize, v: uint8x16_t) {
-    st_u8x16(array_mut(s, off), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x4_uninit_at(s: &mut [MaybeUninit<u8>], off: usize, v: uint8x8_t) {
-    st_u8x4_uninit(array_mut(s, off), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x4_x2_uninit_at(
-    s: &mut [MaybeUninit<u8>],
-    off0: usize,
-    off1: usize,
-    v: uint8x8_t,
-) {
-    st_u8x4_uninit(array_mut(s, off0), v);
-    st_u8x4_hi_uninit(array_mut(s, off1), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
 pub(crate) fn st_u8x8_uninit_at(s: &mut [MaybeUninit<u8>], off: usize, v: uint8x8_t) {
     st_u8x8_uninit(array_mut(s, off), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x16_uninit_at(s: &mut [MaybeUninit<u8>], off: usize, v: uint8x16_t) {
-    st_u8x16_uninit(array_mut(s, off), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u16x4_at(s: &mut [u16], off: usize, v: uint16x4_t) {
-    st_u16x4(array_mut(s, off), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u16x8_at(s: &mut [u16], off: usize, v: uint16x8_t) {
-    st_u16x8(array_mut(s, off), v);
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u16x4_uninit_at(s: &mut [MaybeUninit<u16>], off: usize, v: uint16x4_t) {
-    st_u16x4_uninit(array_mut(s, off), v);
 }
 
 #[inline]
@@ -640,73 +513,6 @@ pub(crate) fn st_s32x4_uninit_at(s: &mut [MaybeUninit<i32>], off: usize, v: int3
     store_s32x4(array_mut(s, off), v);
 }
 
-// Strided multi-row slice helpers (supporting both positive and negative strides).
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn ld_u8_8x4_slice(s: &[u8], off: usize, stride: isize) -> [uint8x8_t; 4] {
-    core::array::from_fn(|r| ld_u8x8_at(s, strided_row_off(off, r, stride)))
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8_8x4_slice(s: &mut [u8], off: usize, stride: isize, v: [uint8x8_t; 4]) {
-    for (r, &row) in v.iter().enumerate() {
-        st_u8x8_at(s, strided_row_off(off, r, stride), row);
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn ld_u8_16x4_slice(s: &[u8], off: usize, stride: isize) -> [uint8x16_t; 4] {
-    core::array::from_fn(|r| ld_u8x16_at(s, strided_row_off(off, r, stride)))
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8_16x4_slice(s: &mut [u8], off: usize, stride: isize, v: [uint8x16_t; 4]) {
-    for (r, &row) in v.iter().enumerate() {
-        st_u8x16_at(s, strided_row_off(off, r, stride), row);
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn ld_u16_4xn_slice<const N: usize>(
-    s: &[u16],
-    off: usize,
-    stride: isize,
-) -> [uint16x4_t; N] {
-    core::array::from_fn(|r| ld_u16x4_at(s, strided_row_off(off, r, stride)))
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u16_4xn_slice<const N: usize>(
-    s: &mut [u16],
-    off: usize,
-    stride: isize,
-    v: [uint16x4_t; N],
-) {
-    for (r, &row) in v.iter().enumerate() {
-        st_u16x4_at(s, strided_row_off(off, r, stride), row);
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn ld_u16_8x4_slice(s: &[u16], off: usize, stride: isize) -> [uint16x8_t; 4] {
-    core::array::from_fn(|r| ld_u16x8_at(s, strided_row_off(off, r, stride)))
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u16_8x4_slice(s: &mut [u16], off: usize, stride: isize, v: [uint16x8_t; 4]) {
-    for (r, &row) in v.iter().enumerate() {
-        st_u16x8_at(s, strided_row_off(off, r, stride), row);
-    }
-}
-
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn ld2_u8_at(s: &[u8], off: usize) -> uint8x8x2_t {
@@ -731,22 +537,6 @@ pub(crate) fn ld2q_u16_at(s: &[u16], off: usize) -> uint16x8x2_t {
 #[target_feature(enable = "neon")]
 pub(crate) fn ld1q_u16_x2_at(s: &[u16], off: usize) -> uint16x8x2_t {
     uint16x8x2_t(ld_u16x8_at(s, off), ld_u16x8_at(s, off + 8))
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-pub(crate) fn st_u8x4_x4_uninit_at(
-    s: &mut [MaybeUninit<u8>],
-    off: usize,
-    stride: usize,
-    v: uint8x16_t,
-) {
-    let lo = vget_low_u8(v);
-    let hi = vget_high_u8(v);
-    st_u8x4_uninit_at(s, off, lo);
-    st_u8x4_hi_uninit(array_mut(s, off + stride), lo);
-    st_u8x4_uninit_at(s, off + 2 * stride, hi);
-    st_u8x4_hi_uninit(array_mut(s, off + 3 * stride), hi);
 }
 
 #[cfg(test)]
@@ -833,42 +623,5 @@ mod tests {
     fn array_mut_uninit_u16x8_panics_on_short_slice() {
         let mut buf = [MaybeUninit::<u16>::uninit(); 7];
         let _ = array_mut::<MaybeUninit<u16>, 8>(&mut buf, 0);
-    }
-
-    #[test]
-    fn for_each_row_helpers_cover_strided_zero_and_overlap() {
-        let src: [u8; 20] = core::array::from_fn(|i| i as u8);
-        let mut dst = [0u8; 16];
-        for_each_row_mut_idx::<u8, 4>(&mut dst, 6, 3, |r, row| row.fill(r as u8 + 1));
-        assert_eq!(&dst[0..4], &[1, 1, 1, 1]);
-        assert_eq!(&dst[6..10], &[2, 2, 2, 2]);
-        assert_eq!(&dst[12..16], &[3, 3, 3, 3]);
-
-        // Stride < W fallback and rows == 0 no-op.
-        let mut sum = 0u32;
-        for_each_row_pair::<u8, u8, 4>(&src, 2, &dst, 2, 3, |a, b| sum += (a[0] + b[0]) as u32);
-        assert_eq!(sum, (0 + 1) + (2 + 1) + (4 + 0));
-        for_each_row_mut::<u8, 4>(&mut [], 4, 0, |_| panic!("should not run"));
-
-        // Pair_x2 and triple helpers.
-        let mut pair_acc = 0u32;
-        for_each_row_pair_x2::<u8, u8, 4>(&src, 4, &dst, 4, 4, |a0, a1, b0, b1| {
-            pair_acc += (a0[0] + a1[0] + b0[0] + b1[0]) as u32;
-        });
-        assert!(pair_acc > 0);
-
-        let mut out = [0u16; 12];
-        for_each_row_triple::<u16, u8, u8, 4>(&mut out, 4, &src, 4, &dst, 4, 3, |d, s, p| {
-            for i in 0..4 {
-                d[i] = s[i] as u16 + p[i] as u16;
-            }
-        });
-        assert_eq!(out[0], 1);
-    }
-
-    #[test]
-    #[should_panic]
-    fn for_each_row_panics_on_short_slice() {
-        for_each_row_pair::<u8, u8, 4>(&[0u8; 9], 4, &[0u8; 12], 4, 3, |_, _| {});
     }
 }

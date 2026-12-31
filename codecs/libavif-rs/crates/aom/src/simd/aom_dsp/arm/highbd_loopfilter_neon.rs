@@ -363,36 +363,33 @@ fn highbd_lpf_4_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_horizontal_4_slice(
-    buf: &mut [u16],
-    first_row: usize,
+fn highbd_lpf_horizontal_4_plane(
+    buf: &mut Plane2DMut<'_, u16>,
     col: usize,
-    pitch: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src = ld_u16_4xn_slice::<4>(buf, first_row + col, pitch);
+    let src = ld_u16_4xn_plane::<4>(buf, 0, col);
     if let Some(out) = highbd_lpf_4_core(src, blimit, limit, thresh, bd) {
-        st_u16_4xn_slice(buf, first_row + col, pitch, out);
+        st_u16_4xn_plane(buf, 0, col, out);
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_vertical_4_slice(
-    buf: &mut [u16],
-    first_row: usize,
-    pitch: isize,
+fn highbd_lpf_vertical_4_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src = ld_u16_4xn_slice::<4>(buf, first_row, pitch);
+    let src = ld_u16_4xn_plane::<4>(buf, row0, 0);
     if let Some(out) = highbd_lpf_vertical_4_core(src, blimit, limit, thresh, bd) {
-        st_u16_4xn_slice(buf, first_row, pitch, out);
+        st_u16_4xn_plane(buf, row0, 0, out);
     }
 }
 
@@ -509,19 +506,17 @@ fn highbd_lpf_6_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_horizontal_6_slice(
-    buf: &mut [u16],
-    first_row: usize,
+fn highbd_lpf_horizontal_6_plane(
+    buf: &mut Plane2DMut<'_, u16>,
     col: usize,
-    pitch: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src = ld_u16_4xn_slice::<6>(buf, first_row + col, pitch);
+    let src = ld_u16_4xn_plane::<6>(buf, 0, col);
     if let Some(out) = highbd_lpf_6_core(src, blimit, limit, thresh, bd) {
-        st_u16_4xn_slice(buf, strided_row_off(first_row, 1, pitch) + col, pitch, out);
+        st_u16_4xn_plane(buf, 1, col, out);
     }
 }
 
@@ -550,18 +545,17 @@ fn highbd_lpf_vertical_6_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_vertical_6_slice(
-    buf: &mut [u16],
-    first_row: usize,
-    pitch: isize,
+fn highbd_lpf_vertical_6_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src_raw = ld_u16_8x4_slice(buf, first_row, pitch);
+    let src_raw = ld_u16_8x4_plane(buf, row0, 0);
     if let Some(out) = highbd_lpf_vertical_6_core(src_raw, blimit, limit, thresh, bd) {
-        st_u16_4xn_slice(buf, first_row + 1, pitch, out);
+        st_u16_4xn_plane(buf, row0, 1, out);
     }
 }
 
@@ -700,19 +694,17 @@ fn highbd_lpf_horizontal_8_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_horizontal_8_slice(
-    buf: &mut [u16],
-    first_row: usize,
+fn highbd_lpf_horizontal_8_plane(
+    buf: &mut Plane2DMut<'_, u16>,
     col: usize,
-    pitch: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src = ld_u16_4xn_slice::<8>(buf, first_row + col, pitch);
+    let src = ld_u16_4xn_plane::<8>(buf, 0, col);
     if let Some(out) = highbd_lpf_horizontal_8_core(src, blimit, limit, thresh, bd) {
-        st_u16_4xn_slice(buf, strided_row_off(first_row, 1, pitch) + col, pitch, out);
+        st_u16_4xn_plane(buf, 1, col, out);
     }
 }
 
@@ -746,18 +738,17 @@ fn highbd_lpf_vertical_8_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_vertical_8_slice(
-    buf: &mut [u16],
-    first_row: usize,
-    pitch: isize,
+fn highbd_lpf_vertical_8_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src = ld_u16_8x4_slice(buf, first_row, pitch);
+    let src = ld_u16_8x4_plane(buf, row0, 0);
     if let Some(out) = highbd_lpf_vertical_8_core(src, blimit, limit, thresh, bd) {
-        st_u16_8x4_slice(buf, first_row, pitch, out);
+        st_u16_8x4_plane(buf, row0, 0, out);
     }
 }
 
@@ -963,19 +954,17 @@ fn highbd_lpf_horizontal_14_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_horizontal_14_slice(
-    buf: &mut [u16],
-    first_row: usize,
+fn highbd_lpf_horizontal_14_plane(
+    buf: &mut Plane2DMut<'_, u16>,
     col: usize,
-    pitch: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src = ld_u16_4xn_slice::<14>(buf, first_row + col, pitch);
+    let src = ld_u16_4xn_plane::<14>(buf, 0, col);
     if let Some(out) = highbd_lpf_horizontal_14_core(src, blimit, limit, thresh, bd) {
-        st_u16_4xn_slice(buf, strided_row_off(first_row, 1, pitch) + col, pitch, out);
+        st_u16_4xn_plane(buf, 1, col, out);
     }
 }
 
@@ -1035,26 +1024,25 @@ fn highbd_lpf_vertical_14_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_vertical_14_slice(
-    buf: &mut [u16],
-    first_row: usize,
-    pitch: isize,
+fn highbd_lpf_vertical_14_plane(
+    buf: &mut Plane2DMut<'_, u16>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
     bd: i32,
 ) {
-    let src_p = ld_u16_8x4_slice(buf, first_row, pitch);
-    let src_q = ld_u16_8x4_slice(buf, first_row + 8, pitch);
+    let src_p = ld_u16_8x4_plane(buf, row0, 0);
+    let src_q = ld_u16_8x4_plane(buf, row0, 8);
     if let Some((out_p, out_q)) = highbd_lpf_vertical_14_core(src_p, src_q, blimit, limit, thresh, bd)
     {
-        st_u16_8x4_slice(buf, first_row, pitch, out_p);
-        st_u16_8x4_slice(buf, first_row + 8, pitch, out_q);
+        st_u16_8x4_plane(buf, row0, 0, out_p);
+        st_u16_8x4_plane(buf, row0, 8, out_q);
     }
 }
 
 macro_rules! highbd_lpf_horizontal_entries {
-    ($single:ident, $dual:ident, $half:literal, $slice_fn:ident) => {
+    ($single:ident, $dual:ident, $half:literal, $plane_fn:ident) => {
         // SAFETY: caller guarantees `s` allows reading/writing 4 `u16` elements
         // across rows `[-$half, +$half)` separated by `pitch`, and `blimit`,
         // `limit`, and `thresh` each point to 1 readable `u8`.
@@ -1067,9 +1055,8 @@ macro_rules! highbd_lpf_horizontal_entries {
             bd: i32,
         ) {
             let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(2 * $half, p, 4);
-            let buf = core::slice::from_raw_parts_mut(s.offset(-$half * p + base), len);
-            $slice_fn(buf, first, 0, p, *blimit, *limit, *thresh, bd);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 4, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh, bd);
         }
 
         // SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal
@@ -1087,16 +1074,15 @@ macro_rules! highbd_lpf_horizontal_entries {
             bd: i32,
         ) {
             let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(2 * $half, p, 8);
-            let buf = core::slice::from_raw_parts_mut(s.offset(-$half * p + base), len);
-            $slice_fn(buf, first, 0, p, *blimit0, *limit0, *thresh0, bd);
-            $slice_fn(buf, first, 4, p, *blimit1, *limit1, *thresh1, bd);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 8, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0, bd);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1, bd);
         }
     };
 }
 
 macro_rules! highbd_lpf_vertical_entries {
-    ($single:ident, $dual:ident, $neg_off:literal, $width:literal, $slice_fn:ident) => {
+    ($single:ident, $dual:ident, $neg_off:literal, $width:literal, $plane_fn:ident) => {
         // SAFETY: caller guarantees `s` allows reading/writing 4 rows spanning
         // `[-$neg_off, -$neg_off + $width)` `u16` elements around each row
         // origin separated by `pitch`, and `blimit`, `limit`, and `thresh`
@@ -1109,10 +1095,8 @@ macro_rules! highbd_lpf_vertical_entries {
             thresh: *const u8,
             bd: i32,
         ) {
-            let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(4, p, $width);
-            let buf = core::slice::from_raw_parts_mut(s.offset(base - $neg_off), len);
-            $slice_fn(buf, first, p, *blimit, *limit, *thresh, bd);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 4);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh, bd);
         }
 
         // SAFETY: caller guarantees `s` allows two consecutive 4-row vertical
@@ -1129,20 +1113,18 @@ macro_rules! highbd_lpf_vertical_entries {
             thresh1: *const u8,
             bd: i32,
         ) {
-            let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(8, p, $width);
-            let buf = core::slice::from_raw_parts_mut(s.offset(base - $neg_off), len);
-            $slice_fn(buf, first, p, *blimit0, *limit0, *thresh0, bd);
-            $slice_fn(buf, strided_row_off(first, 4, p), p, *blimit1, *limit1, *thresh1, bd);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 8);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0, bd);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1, bd);
         }
     };
 }
 
-highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_4_neon, aom_highbd_lpf_horizontal_4_dual_neon, 2, highbd_lpf_horizontal_4_slice);
-highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_4_neon, aom_highbd_lpf_vertical_4_dual_neon, 2, 4, highbd_lpf_vertical_4_slice);
-highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_6_neon, aom_highbd_lpf_horizontal_6_dual_neon, 3, highbd_lpf_horizontal_6_slice);
-highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_6_neon, aom_highbd_lpf_vertical_6_dual_neon, 3, 8, highbd_lpf_vertical_6_slice);
-highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_8_neon, aom_highbd_lpf_horizontal_8_dual_neon, 4, highbd_lpf_horizontal_8_slice);
-highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_8_neon, aom_highbd_lpf_vertical_8_dual_neon, 4, 8, highbd_lpf_vertical_8_slice);
-highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_14_neon, aom_highbd_lpf_horizontal_14_dual_neon, 7, highbd_lpf_horizontal_14_slice);
-highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_14_neon, aom_highbd_lpf_vertical_14_dual_neon, 8, 16, highbd_lpf_vertical_14_slice);
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_4_neon, aom_highbd_lpf_horizontal_4_dual_neon, 2, highbd_lpf_horizontal_4_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_4_neon, aom_highbd_lpf_vertical_4_dual_neon, 2, 4, highbd_lpf_vertical_4_plane);
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_6_neon, aom_highbd_lpf_horizontal_6_dual_neon, 3, highbd_lpf_horizontal_6_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_6_neon, aom_highbd_lpf_vertical_6_dual_neon, 3, 8, highbd_lpf_vertical_6_plane);
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_8_neon, aom_highbd_lpf_horizontal_8_dual_neon, 4, highbd_lpf_horizontal_8_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_8_neon, aom_highbd_lpf_vertical_8_dual_neon, 4, 8, highbd_lpf_vertical_8_plane);
+highbd_lpf_horizontal_entries!(aom_highbd_lpf_horizontal_14_neon, aom_highbd_lpf_horizontal_14_dual_neon, 7, highbd_lpf_horizontal_14_plane);
+highbd_lpf_vertical_entries!(aom_highbd_lpf_vertical_14_neon, aom_highbd_lpf_vertical_14_dual_neon, 8, 16, highbd_lpf_vertical_14_plane);

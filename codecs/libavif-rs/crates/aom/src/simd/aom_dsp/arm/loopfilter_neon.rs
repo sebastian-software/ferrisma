@@ -642,187 +642,134 @@ fn lpf_vertical_14_core(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_vertical_14_slice(
-    buf: &mut [u8],
-    first_row: usize,
-    stride: isize,
+fn lpf_vertical_14_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let rows = ld_u8_16x4_slice(buf, first_row, stride);
+    let rows = ld_u8_16x4_plane(buf, row0, 0);
     let out = lpf_vertical_14_core(rows, blimit, limit, thresh);
-    st_u8_16x4_slice(buf, first_row, stride, out);
+    st_u8_16x4_plane(buf, row0, 0, out);
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_vertical_8_slice(
-    buf: &mut [u8],
-    first_row: usize,
-    stride: isize,
+fn lpf_vertical_8_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let rows = ld_u8_8x4_slice(buf, first_row, stride);
+    let rows = ld_u8_8x4_plane(buf, row0, 0);
     let out = lpf_vertical_8_core(rows, blimit, limit, thresh);
-    st_u8_8x4_slice(buf, first_row, stride, out);
+    st_u8_8x4_plane(buf, row0, 0, out);
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_vertical_6_slice(
-    buf: &mut [u8],
-    first_row: usize,
-    stride: isize,
+fn lpf_vertical_6_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let rows = ld_u8_8x4_slice(buf, first_row, stride);
+    let rows = ld_u8_8x4_plane(buf, row0, 0);
     let out = lpf_vertical_6_core(rows, blimit, limit, thresh);
-    st_u8_8x4_slice(buf, first_row, stride, out);
+    st_u8_8x4_plane(buf, row0, 0, out);
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_vertical_4_slice(
-    buf: &mut [u8],
-    first_row: usize,
-    stride: isize,
+fn lpf_vertical_4_plane(
+    buf: &mut Plane2DMut<'_, u8>,
+    row0: usize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let r0 = first_row;
-    let r1 = strided_row_off(first_row, 1, stride);
-    let r2 = strided_row_off(first_row, 2, stride);
-    let r3 = strided_row_off(first_row, 3, stride);
-    let rows = [ld_u8_4x2_at(buf, r0, r1), ld_u8_4x2_at(buf, r2, r3)];
+    let rows = [
+        ld_u8_4x2_plane_mut(buf, row0, row0 + 1, 0),
+        ld_u8_4x2_plane_mut(buf, row0 + 2, row0 + 3, 0),
+    ];
     let out = lpf_vertical_4_core(rows, blimit, limit, thresh);
-    st_u8x4_x2_at(buf, r0, r2, out[0]);
-    st_u8x4_x2_at(buf, r1, r3, out[1]);
+    st_u8x4_x2_plane_mut(buf, row0, row0 + 2, 0, out[0]);
+    st_u8x4_x2_plane_mut(buf, row0 + 1, row0 + 3, 0, out[1]);
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_horizontal_14_slice(
-    buf: &mut [u8],
-    first_row: usize,
+fn lpf_horizontal_14_plane(
+    buf: &mut Plane2DMut<'_, u8>,
     col: usize,
-    stride: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let mut p: [uint8x8_t; 7] = core::array::from_fn(|k| {
-        ld_u8_4x2_at(
-            buf,
-            strided_row_off(first_row, 6 - k, stride) + col,
-            strided_row_off(first_row, 7 + k, stride) + col,
-        )
-    });
+    let mut p: [uint8x8_t; 7] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 6 - k, 7 + k, col));
     lpf_14_neon::<1>(&mut p, blimit, limit, thresh);
     for (k, &v) in p[..6].iter().enumerate() {
-        st_u8x4_x2_at(
-            buf,
-            strided_row_off(first_row, 6 - k, stride) + col,
-            strided_row_off(first_row, 7 + k, stride) + col,
-            v,
-        );
+        st_u8x4_x2_plane_mut(buf, 6 - k, 7 + k, col, v);
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_horizontal_8_slice(
-    buf: &mut [u8],
-    first_row: usize,
+fn lpf_horizontal_8_plane(
+    buf: &mut Plane2DMut<'_, u8>,
     col: usize,
-    stride: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let mut p: [uint8x8_t; 4] = core::array::from_fn(|k| {
-        ld_u8_4x2_at(
-            buf,
-            strided_row_off(first_row, 3 - k, stride) + col,
-            strided_row_off(first_row, 4 + k, stride) + col,
-        )
-    });
+    let mut p: [uint8x8_t; 4] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 3 - k, 4 + k, col));
     lpf_8_neon(&mut p, blimit, limit, thresh);
     for (k, &v) in p.iter().enumerate() {
-        st_u8x4_x2_at(
-            buf,
-            strided_row_off(first_row, 3 - k, stride) + col,
-            strided_row_off(first_row, 4 + k, stride) + col,
-            v,
-        );
+        st_u8x4_x2_plane_mut(buf, 3 - k, 4 + k, col, v);
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_horizontal_6_slice(
-    buf: &mut [u8],
-    first_row: usize,
+fn lpf_horizontal_6_plane(
+    buf: &mut Plane2DMut<'_, u8>,
     col: usize,
-    stride: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let mut p: [uint8x8_t; 3] = core::array::from_fn(|k| {
-        ld_u8_4x2_at(
-            buf,
-            strided_row_off(first_row, 2 - k, stride) + col,
-            strided_row_off(first_row, 3 + k, stride) + col,
-        )
-    });
+    let mut p: [uint8x8_t; 3] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 2 - k, 3 + k, col));
     lpf_6_neon(&mut p, blimit, limit, thresh);
     for (k, &v) in p.iter().enumerate() {
-        st_u8x4_x2_at(
-            buf,
-            strided_row_off(first_row, 2 - k, stride) + col,
-            strided_row_off(first_row, 3 + k, stride) + col,
-            v,
-        );
+        st_u8x4_x2_plane_mut(buf, 2 - k, 3 + k, col, v);
     }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_horizontal_4_slice(
-    buf: &mut [u8],
-    first_row: usize,
+fn lpf_horizontal_4_plane(
+    buf: &mut Plane2DMut<'_, u8>,
     col: usize,
-    stride: isize,
     blimit: u8,
     limit: u8,
     thresh: u8,
 ) {
-    let mut p: [uint8x8_t; 2] = core::array::from_fn(|k| {
-        ld_u8_4x2_at(
-            buf,
-            strided_row_off(first_row, 1 - k, stride) + col,
-            strided_row_off(first_row, 2 + k, stride) + col,
-        )
-    });
+    let mut p: [uint8x8_t; 2] =
+        core::array::from_fn(|k| ld_u8_4x2_plane_mut(buf, 1 - k, 2 + k, col));
     lpf_4_neon(&mut p, blimit, limit, thresh);
     for (k, &v) in p.iter().enumerate() {
-        st_u8x4_x2_at(
-            buf,
-            strided_row_off(first_row, 1 - k, stride) + col,
-            strided_row_off(first_row, 2 + k, stride) + col,
-            v,
-        );
+        st_u8x4_x2_plane_mut(buf, 1 - k, 2 + k, col, v);
     }
 }
 
 macro_rules! lpf_vertical_entries {
-    ($single:ident, $dual:ident, $quad:ident, $neg_off:literal, $width:literal, $slice_fn:ident) => {
+    ($single:ident, $dual:ident, $quad:ident, $neg_off:literal, $width:literal, $plane_fn:ident) => {
         // SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
         // `[-$neg_off, -$neg_off + $width)` bytes around each row origin separated by
         // `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`.
@@ -833,10 +780,8 @@ macro_rules! lpf_vertical_entries {
             limit: *const u8,
             thresh: *const u8,
         ) {
-            let s = stride as isize;
-            let (base, first, len) = strided_slice_bounds(4, s, $width);
-            let buf = core::slice::from_raw_parts_mut(src.offset(base - $neg_off), len);
-            $slice_fn(buf, first, s, *blimit, *limit, *thresh);
+            let mut buf = Plane2DMut::from_raw(src.offset(-$neg_off), stride as isize, $width, 4);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh);
         }
 
         // SAFETY: caller guarantees `s` allows two consecutive 4-row vertical filter
@@ -851,11 +796,9 @@ macro_rules! lpf_vertical_entries {
             limit1: *const u8,
             thresh1: *const u8,
         ) {
-            let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(8, p, $width);
-            let buf = core::slice::from_raw_parts_mut(s.offset(base - $neg_off), len);
-            $slice_fn(buf, first, p, *blimit0, *limit0, *thresh0);
-            $slice_fn(buf, strided_row_off(first, 4, p), p, *blimit1, *limit1, *thresh1);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 8);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1);
         }
 
         // SAFETY: caller guarantees `s` allows 16 rows spanning `[-$neg_off, -$neg_off + $width)`
@@ -867,19 +810,17 @@ macro_rules! lpf_vertical_entries {
             limit: *const u8,
             thresh: *const u8,
         ) {
-            let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(16, p, $width);
-            let buf = core::slice::from_raw_parts_mut(s.offset(base - $neg_off), len);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$neg_off), pitch as isize, $width, 16);
             let (b, l, t) = (*blimit, *limit, *thresh);
             for k in 0..4 {
-                $slice_fn(buf, strided_row_off(first, k * 4, p), p, b, l, t);
+                $plane_fn(&mut buf, k * 4, b, l, t);
             }
         }
     };
 }
 
 macro_rules! lpf_horizontal_entries {
-    ($single:ident, $dual:ident, $quad:ident, $half:literal, $slice_fn:ident) => {
+    ($single:ident, $dual:ident, $quad:ident, $half:literal, $plane_fn:ident) => {
         // SAFETY: caller guarantees `src` allows reading/writing 4 bytes across rows
         // `[-$half, +$half)` separated by `stride`, and `blimit`, `limit`, and `thresh`
         // each point to 1 readable `u8`.
@@ -891,9 +832,8 @@ macro_rules! lpf_horizontal_entries {
             thresh: *const u8,
         ) {
             let s = stride as isize;
-            let (base, first, len) = strided_slice_bounds(2 * $half, s, 4);
-            let buf = core::slice::from_raw_parts_mut(src.offset(-$half * s + base), len);
-            $slice_fn(buf, first, 0, s, *blimit, *limit, *thresh);
+            let mut buf = Plane2DMut::from_raw(src.offset(-$half * s), s, 4, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit, *limit, *thresh);
         }
 
         // SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal filter
@@ -909,10 +849,9 @@ macro_rules! lpf_horizontal_entries {
             thresh1: *const u8,
         ) {
             let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(2 * $half, p, 8);
-            let buf = core::slice::from_raw_parts_mut(s.offset(-$half * p + base), len);
-            $slice_fn(buf, first, 0, p, *blimit0, *limit0, *thresh0);
-            $slice_fn(buf, first, 4, p, *blimit1, *limit1, *thresh1);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 8, 2 * $half);
+            $plane_fn(&mut buf, 0, *blimit0, *limit0, *thresh0);
+            $plane_fn(&mut buf, 4, *blimit1, *limit1, *thresh1);
         }
 
         // SAFETY: caller guarantees `s` allows 16 columns across rows `[-$half, +$half)`
@@ -925,24 +864,23 @@ macro_rules! lpf_horizontal_entries {
             thresh: *const u8,
         ) {
             let p = pitch as isize;
-            let (base, first, len) = strided_slice_bounds(2 * $half, p, 16);
-            let buf = core::slice::from_raw_parts_mut(s.offset(-$half * p + base), len);
+            let mut buf = Plane2DMut::from_raw(s.offset(-$half * p), p, 16, 2 * $half);
             let (b, l, t) = (*blimit, *limit, *thresh);
             for k in 0..4 {
-                $slice_fn(buf, first, k * 4, p, b, l, t);
+                $plane_fn(&mut buf, k * 4, b, l, t);
             }
         }
     };
 }
 
-lpf_vertical_entries!(aom_lpf_vertical_14_neon, aom_lpf_vertical_14_dual_neon, aom_lpf_vertical_14_quad_neon, 8, 16, lpf_vertical_14_slice);
-lpf_vertical_entries!(aom_lpf_vertical_8_neon, aom_lpf_vertical_8_dual_neon, aom_lpf_vertical_8_quad_neon, 4, 8, lpf_vertical_8_slice);
-lpf_vertical_entries!(aom_lpf_vertical_6_neon, aom_lpf_vertical_6_dual_neon, aom_lpf_vertical_6_quad_neon, 4, 8, lpf_vertical_6_slice);
-lpf_vertical_entries!(aom_lpf_vertical_4_neon, aom_lpf_vertical_4_dual_neon, aom_lpf_vertical_4_quad_neon, 2, 4, lpf_vertical_4_slice);
-lpf_horizontal_entries!(aom_lpf_horizontal_14_neon, aom_lpf_horizontal_14_dual_neon, aom_lpf_horizontal_14_quad_neon, 7, lpf_horizontal_14_slice);
-lpf_horizontal_entries!(aom_lpf_horizontal_8_neon, aom_lpf_horizontal_8_dual_neon, aom_lpf_horizontal_8_quad_neon, 4, lpf_horizontal_8_slice);
-lpf_horizontal_entries!(aom_lpf_horizontal_6_neon, aom_lpf_horizontal_6_dual_neon, aom_lpf_horizontal_6_quad_neon, 3, lpf_horizontal_6_slice);
-lpf_horizontal_entries!(aom_lpf_horizontal_4_neon, aom_lpf_horizontal_4_dual_neon, aom_lpf_horizontal_4_quad_neon, 2, lpf_horizontal_4_slice);
+lpf_vertical_entries!(aom_lpf_vertical_14_neon, aom_lpf_vertical_14_dual_neon, aom_lpf_vertical_14_quad_neon, 8, 16, lpf_vertical_14_plane);
+lpf_vertical_entries!(aom_lpf_vertical_8_neon, aom_lpf_vertical_8_dual_neon, aom_lpf_vertical_8_quad_neon, 4, 8, lpf_vertical_8_plane);
+lpf_vertical_entries!(aom_lpf_vertical_6_neon, aom_lpf_vertical_6_dual_neon, aom_lpf_vertical_6_quad_neon, 4, 8, lpf_vertical_6_plane);
+lpf_vertical_entries!(aom_lpf_vertical_4_neon, aom_lpf_vertical_4_dual_neon, aom_lpf_vertical_4_quad_neon, 2, 4, lpf_vertical_4_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_14_neon, aom_lpf_horizontal_14_dual_neon, aom_lpf_horizontal_14_quad_neon, 7, lpf_horizontal_14_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_8_neon, aom_lpf_horizontal_8_dual_neon, aom_lpf_horizontal_8_quad_neon, 4, lpf_horizontal_8_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_6_neon, aom_lpf_horizontal_6_dual_neon, aom_lpf_horizontal_6_quad_neon, 3, lpf_horizontal_6_plane);
+lpf_horizontal_entries!(aom_lpf_horizontal_4_neon, aom_lpf_horizontal_4_dual_neon, aom_lpf_horizontal_4_quad_neon, 2, lpf_horizontal_4_plane);
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -1070,6 +1008,108 @@ fn lpf_vertical_4_core(
     ];
     transpose_u8_4x4(&mut out);
     out
+}
+
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    #[cfg(not(miri))] // Miri does not implement `llvm.aarch64.neon.uabd.v8i8` (`vabd_u8`).
+    fn concurrent_neighbor_lpf_vertical_4() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut frame = vec![100u8; STRIDE * H];
+        let base = frame.as_mut_ptr();
+        // Vertical 4 filter at `src` touches columns `[-2, +2)`.
+        // Thread 0 owns `[0..4)` (origin at col 2); Thread 1 owns `[4..8)` (origin at col 6).
+        // SAFETY: `2` and `6` are within the allocation with disjoint `[-2, +2)` windows.
+        let p0 = SendMutPtr(unsafe { base.add(2) });
+        let p1 = SendMutPtr(unsafe { base.add(6) });
+        let (blimit, limit, thresh) = (10u8, 5u8, 2u8);
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: thread owns columns `[0..4)` across `0..4`.
+            unsafe {
+                aom_lpf_vertical_4_neon(p.0, STRIDE as i32, &blimit, &limit, &thresh);
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: thread owns columns `[4..8)` across `0..4`.
+            unsafe {
+                aom_lpf_vertical_4_neon(p.0, STRIDE as i32, &blimit, &limit, &thresh);
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&frame[y * STRIDE..y * STRIDE + 8], &[100; 8]);
+        }
+    }
+
+    #[test]
+    fn miri_concurrent_neighbor_lpf_plane_row_access() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut frame = vec![100u8; STRIDE * H];
+        let base = frame.as_mut_ptr();
+        // Vertical 4 filter shifts `src` back by 2 and creates a `4x4` `Plane2DMut`.
+        // Thread 0 owns `[0..4)`; Thread 1 owns `[4..8)`.
+        // SAFETY: `2` and `6` have disjoint `[-2, +2)` windows within `frame`.
+        let p0 = SendMutPtr(unsafe { base.add(2) });
+        let p1 = SendMutPtr(unsafe { base.add(6) });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: mirrors `aom_lpf_vertical_4_neon`'s `Plane2DMut` entry over `[0..4)`.
+            let mut plane = unsafe { Plane2DMut::from_raw(p.0.offset(-2), STRIDE as isize, 4, 4) };
+            for y in 0..4 {
+                for px in plane.row_mut(y) {
+                    *px = px.wrapping_add(1);
+                }
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: mirrors `aom_lpf_vertical_4_neon`'s `Plane2DMut` entry over `[4..8)`.
+            let mut plane = unsafe { Plane2DMut::from_raw(p.0.offset(-2), STRIDE as isize, 4, 4) };
+            for y in 0..4 {
+                for px in plane.row_mut(y) {
+                    *px = px.wrapping_sub(1);
+                }
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&frame[y * STRIDE..y * STRIDE + 4], &[101; 4]);
+            assert_eq!(&frame[y * STRIDE + 4..y * STRIDE + 8], &[99; 4]);
+        }
+    }
 }
 
 

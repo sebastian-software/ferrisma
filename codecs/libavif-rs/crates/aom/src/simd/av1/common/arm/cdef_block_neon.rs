@@ -22,9 +22,8 @@ use crate::aom_dsp::aom_dsp_common::AOMMAX;
 use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::cdef_block::{cdef_dir, cdef_pri_taps, cdef_sec_taps};
 use crate::simd::aom_dsp__arm__mem_neon::{
-    array_mut, array_ref, ld_u16x4, ld_u16x4_at, ld_u16x8, ld_u16x8_at, plane_span,
-    st_u16x4_uninit_at, st_u16x8_uninit_at, st_u8x4_x2_uninit_at, st_u8x8_uninit_at,
-    strided_row_off, strided_slice_bounds,
+    array_ref, ld_u16x4, ld_u16x4_at, ld_u16x8, ld_u16x8_at, plane_span, row_arr, row_mut_arr,
+    st_u16x4_uninit, st_u16x8_uninit, st_u8x4_x2_uninit_plane, st_u8x8_uninit, Plane2D, Plane2DMut,
 };
 use crate::simd::av1__common__arm__cfl_neon::{
     load_u16x4, load_u8x16, store_u16x4_uninit, store_u16x8_uninit,
@@ -73,27 +72,19 @@ fn cdef_copy_rect8_8bit_to_16bit_row(dst_row: &mut [MaybeUninit<u16>], src_row: 
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn cdef_copy_rect8_8bit_to_16bit_slice(
-    dst: &mut [MaybeUninit<u16>],
-    dr0: usize,
-    ds: isize,
-    src: &[u8],
-    sr0: usize,
-    ss: isize,
+fn cdef_copy_rect8_8bit_to_16bit_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
+    src: Plane2D<'_, u8>,
     w: usize,
     h: usize,
 ) {
     if w == 8 {
         for r in 0..h {
-            let so = strided_row_off(sr0, r, ss);
-            let doff = strided_row_off(dr0, r, ds);
-            cdef_copy_rect8_8bit_to_16bit_w8_row(array_mut(dst, doff), array_ref(src, so));
+            cdef_copy_rect8_8bit_to_16bit_w8_row(row_mut_arr(&mut dst, r), row_arr(&src, r));
         }
     } else {
         for r in 0..h {
-            let so = strided_row_off(sr0, r, ss);
-            let doff = strided_row_off(dr0, r, ds);
-            cdef_copy_rect8_8bit_to_16bit_row(&mut dst[doff..doff + w], &src[so..so + w]);
+            cdef_copy_rect8_8bit_to_16bit_row(dst.row_mut(r), src.row(r));
         }
     }
 }
@@ -111,9 +102,8 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_neon(
     height: i32,
 ) {
     if width <= 0 || height <= 0 { return; }
-    let (w, h, ss, ds) = (width as usize, height as usize, sstride as isize, dstride as isize);
-    let ((so, sr0, slen), (doff, dr0, dlen)) = (strided_slice_bounds(h, ss, w), strided_slice_bounds(h, ds, w));
-    cdef_copy_rect8_8bit_to_16bit_slice(core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, ds, core::slice::from_raw_parts(src.offset(so), slen), sr0, ss, w, h);
+    let (w, h) = (width as usize, height as usize);
+    cdef_copy_rect8_8bit_to_16bit_plane(Plane2DMut::from_raw(dst.cast(), dstride as isize, w, h), Plane2D::from_raw(src, sstride as isize, w, h), w, h);
 }
 
 #[inline]
@@ -142,27 +132,19 @@ fn cdef_copy_rect8_16bit_to_16bit_row(dst_row: &mut [MaybeUninit<u16>], src_row:
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn cdef_copy_rect8_16bit_to_16bit_slice(
-    dst: &mut [MaybeUninit<u16>],
-    dr0: usize,
-    ds: isize,
-    src: &[u16],
-    sr0: usize,
-    ss: isize,
+fn cdef_copy_rect8_16bit_to_16bit_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
+    src: Plane2D<'_, u16>,
     w: usize,
     h: usize,
 ) {
     if w == 8 {
         for r in 0..h {
-            let so = strided_row_off(sr0, r, ss);
-            let doff = strided_row_off(dr0, r, ds);
-            cdef_copy_rect8_16bit_to_16bit_w8_row(array_mut(dst, doff), array_ref(src, so));
+            cdef_copy_rect8_16bit_to_16bit_w8_row(row_mut_arr(&mut dst, r), row_arr(&src, r));
         }
     } else {
         for r in 0..h {
-            let so = strided_row_off(sr0, r, ss);
-            let doff = strided_row_off(dr0, r, ds);
-            cdef_copy_rect8_16bit_to_16bit_row(&mut dst[doff..doff + w], &src[so..so + w]);
+            cdef_copy_rect8_16bit_to_16bit_row(dst.row_mut(r), src.row(r));
         }
     }
 }
@@ -182,9 +164,8 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_neon(
     height: i32,
 ) {
     if width <= 0 || height <= 0 { return; }
-    let (w, h, ss, ds) = (width as usize, height as usize, sstride as isize, dstride as isize);
-    let ((so, sr0, slen), (doff, dr0, dlen)) = (strided_slice_bounds(h, ss, w), strided_slice_bounds(h, ds, w));
-    cdef_copy_rect8_16bit_to_16bit_slice(core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, ds, core::slice::from_raw_parts(src.offset(so), slen), sr0, ss, w, h);
+    let (w, h) = (width as usize, height as usize);
+    cdef_copy_rect8_16bit_to_16bit_plane(Plane2DMut::from_raw(dst.cast(), dstride as isize, w, h), Plane2D::from_raw(src, sstride as isize, w, h), w, h);
 }
 
 #[inline]
@@ -507,9 +488,8 @@ fn cdef_find_dir_core(rows: [uint16x8_t; 8], coeff_shift: i32) -> (i32, i32) {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn cdef_find_dir_slice(img: &[u16], sr0: usize, stride: isize, coeff_shift: i32) -> (i32, i32) {
-    let rows: [uint16x8_t; 8] =
-        core::array::from_fn(|i| ld_u16x8_at(img, strided_row_off(sr0, i, stride)));
+fn cdef_find_dir_plane(img: Plane2D<'_, u16>, coeff_shift: i32) -> (i32, i32) {
+    let rows: [uint16x8_t; 8] = core::array::from_fn(|i| ld_u16x8(row_arr(&img, i)));
     cdef_find_dir_core(rows, coeff_shift)
 }
 
@@ -522,8 +502,7 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_neon(
     var: *mut i32,
     coeff_shift: i32,
 ) -> i32 {
-    let (so, sr0, slen) = strided_slice_bounds(8, stride as isize, 8);
-    let (best_dir, out_var) = cdef_find_dir_slice(core::slice::from_raw_parts(img.offset(so), slen), sr0, stride as isize, coeff_shift);
+    let (best_dir, out_var) = cdef_find_dir_plane(Plane2D::from_raw(img, stride as isize, 8, 8), coeff_shift);
     *var = out_var;
     best_dir
 }
@@ -914,16 +893,14 @@ fn cdef_filter_dispatch_16<const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-fn cdef_filter_block_slice<
+fn cdef_filter_block_plane<
     const HIGHBD: bool,
     const ENABLE_PRI: bool,
     const ENABLE_SEC: bool,
     const W8: bool,
 >(
-    dst8: &mut [MaybeUninit<u8>],
-    dst16: &mut [MaybeUninit<u16>],
-    dr0: usize,
-    ds: isize,
+    mut dst8: Plane2DMut<'_, MaybeUninit<u8>>,
+    mut dst16: Plane2DMut<'_, MaybeUninit<u16>>,
     in_slice: &[u16],
     in_origin: usize,
     pri_strength: i32,
@@ -1028,23 +1005,20 @@ fn cdef_filter_block_slice<
             };
             (s, pri, sec)
         };
-        let d0 = strided_row_off(dr0, r, ds);
         if HIGHBD {
             let out = cdef_filter_dispatch_16::<ENABLE_PRI, ENABLE_SEC>(s, &pri, &sec, &cfg);
             if W8 {
-                st_u16x8_uninit_at(dst16, d0, out);
+                st_u16x8_uninit(row_mut_arr(&mut dst16, r), out);
             } else {
-                let d1 = strided_row_off(dr0, r + 1, ds);
-                st_u16x4_uninit_at(dst16, d0, vget_low_u16(out));
-                st_u16x4_uninit_at(dst16, d1, vget_high_u16(out));
+                st_u16x4_uninit(row_mut_arr(&mut dst16, r), vget_low_u16(out));
+                st_u16x4_uninit(row_mut_arr(&mut dst16, r + 1), vget_high_u16(out));
             }
         } else {
             let out = cdef_filter_dispatch_8::<ENABLE_PRI, ENABLE_SEC>(s, &pri, &sec, &cfg);
             if W8 {
-                st_u8x8_uninit_at(dst8, d0, out);
+                st_u8x8_uninit(row_mut_arr(&mut dst8, r), out);
             } else {
-                let d1 = strided_row_off(dr0, r + 1, ds);
-                st_u8x4_x2_uninit_at(dst8, d0, d1, out);
+                st_u8x4_x2_uninit_plane(&mut dst8, r, out);
             }
         }
         r += step_h;
@@ -1055,10 +1029,8 @@ fn cdef_filter_block_slice<
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
 fn cdef_filter_block_dispatch<const HIGHBD: bool, const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
-    dst8: &mut [MaybeUninit<u8>],
-    dst16: &mut [MaybeUninit<u16>],
-    dr0: usize,
-    ds: isize,
+    dst8: Plane2DMut<'_, MaybeUninit<u8>>,
+    dst16: Plane2DMut<'_, MaybeUninit<u16>>,
     in_slice: &[u16],
     in_origin: usize,
     pri_strength: i32,
@@ -1071,12 +1043,12 @@ fn cdef_filter_block_dispatch<const HIGHBD: bool, const ENABLE_PRI: bool, const 
     block_height: usize,
 ) {
     if block_width == 8 {
-        cdef_filter_block_slice::<HIGHBD, ENABLE_PRI, ENABLE_SEC, true>(
-            dst8, dst16, dr0, ds, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
+        cdef_filter_block_plane::<HIGHBD, ENABLE_PRI, ENABLE_SEC, true>(
+            dst8, dst16, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
         );
     } else {
-        cdef_filter_block_slice::<HIGHBD, ENABLE_PRI, ENABLE_SEC, false>(
-            dst8, dst16, dr0, ds, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
+        cdef_filter_block_plane::<HIGHBD, ENABLE_PRI, ENABLE_SEC, false>(
+            dst8, dst16, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
         );
     }
 }
@@ -1095,9 +1067,12 @@ macro_rules! cdef_filter_entry {
         ) {
             let (bw, bh, ds, border) = (block_width as usize, block_height as usize, dstride as isize, if $pri || $sec { 2usize } else { 0 });
             let in_s = core::slice::from_raw_parts(in_.offset(-(border as isize * CDEF_BSTRIDE + border as isize)), plane_span(bh + 2 * border, CDEF_BSTRIDE as usize, bw + 2 * border));
-            let (doff, dr0, dlen) = strided_slice_bounds(bh, ds, bw);
-            let (d8, d16) = if $highbd { (&mut [][..], core::slice::from_raw_parts_mut((dest as *mut u16).offset(doff).cast(), dlen)) } else { (core::slice::from_raw_parts_mut((dest as *mut u8).offset(doff).cast(), dlen), &mut [][..]) };
-            cdef_filter_block_dispatch::<$highbd, $pri, $sec>(d8, d16, dr0, ds, in_s, border * CDEF_BSTRIDE as usize + border, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, bw, bh);
+            let (d8, d16) = if $highbd {
+                (Plane2DMut::from_raw(core::ptr::NonNull::dangling().as_ptr(), 0, 0, 0), Plane2DMut::from_raw((dest as *mut u16).cast(), ds, bw, bh))
+            } else {
+                (Plane2DMut::from_raw((dest as *mut u8).cast(), ds, bw, bh), Plane2DMut::from_raw(core::ptr::NonNull::dangling().as_ptr(), 0, 0, 0))
+            };
+            cdef_filter_block_dispatch::<$highbd, $pri, $sec>(d8, d16, in_s, border * CDEF_BSTRIDE as usize + border, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, bw, bh);
         }
     };
 }
@@ -1110,3 +1085,78 @@ cdef_filter_entry!(cdef_filter_16_0_neon, true, true, true);
 cdef_filter_entry!(cdef_filter_16_1_neon, true, true, false);
 cdef_filter_entry!(cdef_filter_16_2_neon, true, false, true);
 cdef_filter_entry!(cdef_filter_16_3_neon, true, false, false);
+
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    fn miri_concurrent_neighbor_cdef_copy_rect8_8bit_to_16bit_neon() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut src = vec![0u8; STRIDE * H];
+        for y in 0..H {
+            for x in 0..8 {
+                src[y * STRIDE + x] = (y * 16 + x + 1) as u8;
+            }
+        }
+        let mut dst = vec![0u16; STRIDE * H];
+        let src_base = src.as_mut_ptr();
+        let dst_base = dst.as_mut_ptr();
+        let s0 = SendMutPtr(src_base);
+        let d0 = SendMutPtr(dst_base);
+        // SAFETY: `8 < STRIDE`, disjoint neighbor columns `[8..16)`.
+        let s1 = SendMutPtr(unsafe { src_base.add(8) });
+        let d1 = SendMutPtr(unsafe { dst_base.add(8) });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let (s, d) = (s0, d0);
+            b0.wait();
+            // SAFETY: thread owns columns `[0..8)` of both `src` and `dst`.
+            unsafe {
+                cdef_copy_rect8_8bit_to_16bit_neon(
+                    d.0,
+                    STRIDE as i32,
+                    s.0 as *const u8,
+                    STRIDE as i32,
+                    8,
+                    H as i32,
+                );
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let (s, d) = (s1, d1);
+            b1.wait();
+            // Concurrently mutate neighbor columns `[8..16)` on both `src` and `dst`.
+            for y in 0..H {
+                for x in 0..8 {
+                    // SAFETY: `[8..16)` is disjoint from thread 0's `[0..8)`.
+                    unsafe {
+                        *s.0.add(y * STRIDE + x) = 0xEE;
+                        *d.0.add(y * STRIDE + x) = 0xBEEF;
+                    }
+                }
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            for x in 0..8 {
+                assert_eq!(dst[y * STRIDE + x], (y * 16 + x + 1) as u16);
+                assert_eq!(dst[y * STRIDE + 8 + x], 0xBEEF);
+            }
+        }
+    }
+}

@@ -22,15 +22,13 @@ use crate::types::WienerConvolveParams;
 use core::arch::aarch64::*;
 use core::mem::MaybeUninit;
 
-use crate::simd::aom_dsp__arm__mem_neon::{
-    st_u16x8_uninit_at, strided_row_off, strided_slice_bounds,
-};
+use crate::simd::aom_dsp__arm__mem_neon::{row_mut_arr_at, st_u16x8_uninit, Plane2D, Plane2DMut};
 use crate::simd::av1__common__arm__cfl_neon::load_u16x4;
 use crate::simd::av1__common__arm__highbd_reconintra_neon::store_u16x8_to_array;
 use crate::simd::av1__common__arm__wiener_convolve_neon::{
-    WIENER_IM_COLS8, WIENER_IM_ROWS, WienerVert5State, WienerVert7State, get_wiener_filter_taps,
-    load_im_s16x8, load_wiener_filter_s16x4, wiener_vert_5tap_init, wiener_vert_7tap_init,
-    with_wiener_im_buf,
+    MAX_SB_SIZE, WIENER_IM_COLS8, WIENER_IM_ROWS, WienerVert5State, WienerVert7State,
+    get_wiener_filter_taps, load_im_s16x8, load_wiener_filter_s16x4, wiener_vert_5tap_init,
+    wiener_vert_7tap_init, with_wiener_im_buf,
 };
 
 // aom_dsp/aom_filter.h
@@ -562,10 +560,7 @@ fn highbd_wiener_vert_7tap_x1(
 #[target_feature(enable = "neon")]
 fn highbd_wiener_horiz_pass(
     im: &mut [[[u16; 8]; WIENER_IM_COLS8]; WIENER_IM_ROWS],
-    src: &[u16],
-    sr0: usize,
-    src_stride: isize,
-    src_row_w: usize,
+    src: Plane2D<'_, u16>,
     im_h: usize,
     cols8: usize,
     is_12: bool,
@@ -573,8 +568,7 @@ fn highbd_wiener_horiz_pass(
 ) {
     let is_5h = s.x_taps == WIENER_WIN_REDUCED;
     for (row, dst_row) in im[..im_h].iter_mut().enumerate() {
-        let roff = strided_row_off(sr0, row, src_stride);
-        highbd_wiener_horiz_row(is_12, is_5h, &src[roff..roff + src_row_w], &mut dst_row[..cols8], s);
+        highbd_wiener_horiz_row(is_12, is_5h, src.row(row), &mut dst_row[..cols8], s);
     }
 }
 
@@ -582,9 +576,7 @@ fn highbd_wiener_horiz_pass(
 #[target_feature(enable = "neon")]
 fn highbd_wiener_vert_pass(
     im: &[[[u16; 8]; WIENER_IM_COLS8]; WIENER_IM_ROWS],
-    dst: &mut [MaybeUninit<u16>],
-    dr0: usize,
-    dst_stride: isize,
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     hu: usize,
     cols8: usize,
     is_12: bool,
@@ -598,13 +590,13 @@ fn highbd_wiener_vert_pass(
             for r4 in rows4 {
                 let out = highbd_wiener_vert_5tap_x4(is_12, &mut st, r4, col, s);
                 for (k, &v) in out.iter().enumerate() {
-                    st_u16x8_uninit_at(dst, strided_row_off(dr0, r + k, dst_stride) + (col << 3), v);
+                    st_u16x8_uninit(row_mut_arr_at(&mut dst, r + k, col << 3), v);
                 }
                 r += 4;
             }
             for r1 in rows1 {
                 let d0 = highbd_wiener_vert_5tap_x1(is_12, &mut st, r1, col, s);
-                st_u16x8_uninit_at(dst, strided_row_off(dr0, r, dst_stride) + (col << 3), d0);
+                st_u16x8_uninit(row_mut_arr_at(&mut dst, r, col << 3), d0);
                 r += 1;
             }
         }
@@ -616,13 +608,13 @@ fn highbd_wiener_vert_pass(
             for r4 in rows4 {
                 let out = highbd_wiener_vert_7tap_x4(is_12, &mut st, r4, col, s);
                 for (k, &v) in out.iter().enumerate() {
-                    st_u16x8_uninit_at(dst, strided_row_off(dr0, r + k, dst_stride) + (col << 3), v);
+                    st_u16x8_uninit(row_mut_arr_at(&mut dst, r + k, col << 3), v);
                 }
                 r += 4;
             }
             for r1 in rows1 {
                 let d0 = highbd_wiener_vert_7tap_x1(is_12, &mut st, r1, col, s);
-                st_u16x8_uninit_at(dst, strided_row_off(dr0, r, dst_stride) + (col << 3), d0);
+                st_u16x8_uninit(row_mut_arr_at(&mut dst, r, col << 3), d0);
                 r += 1;
             }
         }
@@ -646,23 +638,23 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_neon(
     dst8: *mut u8,
     dst_stride: isize,
     x_filter: *const i16,
-    _x_step_q4: i32,
+    x_step_q4: i32,
     y_filter: *const i16,
-    _y_step_q4: i32,
+    y_step_q4: i32,
     w: i32,
     h: i32,
     conv_params: *const WienerConvolveParams,
     bd: i32,
 ) {
+    debug_assert!(w % 8 == 0 && (w as usize) <= MAX_SB_SIZE && (h as usize) <= MAX_SB_SIZE);
+    debug_assert!(x_step_q4 == 16 && y_step_q4 == 16);
     let s = highbd_wiener_setup(&*x_filter.cast(), &*y_filter.cast(), (*conv_params).round_0, (*conv_params).round_1, bd);
     let (wu, hu, cols8, is_12) = (w as usize, h as usize, (w as usize) >> 3, bd == 12);
     let (im_h, src_w) = ((h + s.y_taps - 1) as usize, wu + (s.x_taps - 1) as usize);
-    let (so, sr0, slen) = strided_slice_bounds(im_h, src_stride, src_w);
-    let (doff, dr0, dlen) = strided_slice_bounds(hu, dst_stride, wu);
-    let src_ptr = CONVERT_TO_SHORTPTR(src8).offset(-(s.x_taps as isize / 2) - (s.y_taps as isize / 2) * src_stride + so);
-    let dst_ptr = CONVERT_TO_SHORTPTR(dst8).offset(doff);
+    let src_ptr = CONVERT_TO_SHORTPTR(src8).offset(-(s.x_taps as isize / 2) - (s.y_taps as isize / 2) * src_stride);
+    let dst_ptr = CONVERT_TO_SHORTPTR(dst8);
     with_wiener_im_buf(|im| {
-        highbd_wiener_horiz_pass(&mut im.0, core::slice::from_raw_parts(src_ptr, slen), sr0, src_stride, src_w, im_h, cols8, is_12, &s);
-        highbd_wiener_vert_pass(&im.0, core::slice::from_raw_parts_mut(dst_ptr.cast(), dlen), dr0, dst_stride, hu, cols8, is_12, &s);
+        highbd_wiener_horiz_pass(&mut im.0, Plane2D::from_raw(src_ptr, src_stride, src_w, im_h), im_h, cols8, is_12, &s);
+        highbd_wiener_vert_pass(&im.0, Plane2DMut::from_raw(dst_ptr.cast(), dst_stride, wu, hu), hu, cols8, is_12, &s);
     });
 }

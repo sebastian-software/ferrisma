@@ -31,6 +31,7 @@ pub(crate) fn load_s32x4(s: &[i32; 4]) -> int32x4_t {
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn round_shift_array_slice(arr: &mut [i32], bit: i32) {
+    debug_assert!(arr.len() % 4 == 0);
     if bit == 0 {
         return;
     }

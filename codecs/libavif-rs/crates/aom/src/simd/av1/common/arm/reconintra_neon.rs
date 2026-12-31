@@ -21,9 +21,7 @@ use core::arch::aarch64::*;
 use core::mem::MaybeUninit;
 
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
-use crate::simd::aom_dsp__arm__mem_neon::{
-    array_mut, st_u8x8_uninit_at, strided_row_off, strided_slice_bounds,
-};
+use crate::simd::aom_dsp__arm__mem_neon::{row_mut_arr, st_u8x8_uninit_at, Plane2DMut};
 
 const FILTER_INTRA_SCALE_BITS: i32 = 4;
 const FILTER_INTRA_MODES: usize = 5;
@@ -322,16 +320,15 @@ fn filter_intra_wide_row_pair(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn filter_intra_predictor_slice(
-    dst: &mut [MaybeUninit<u8>],
-    dr0: usize,
-    stride: isize,
+fn filter_intra_predictor_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
     width: usize,
     above: &[u8],
     top_left_init: u8,
     left: &[u8],
     mode: i32,
 ) {
+    debug_assert!(width <= 32 && left.len() <= 32);
     let f = load_filter_intra_taps(mode as usize);
     let left_pairs = left.as_chunks::<2>().0;
     if left_pairs.is_empty() {
@@ -341,25 +338,21 @@ fn filter_intra_predictor_slice(
     if width == 4 {
         let mut prev = load_u8x4_dup(above[..4].try_into().unwrap());
         for (p_idx, &[l0, l1]) in left_pairs.iter().enumerate() {
-            let o0 = strided_row_off(dr0, 2 * p_idx, stride);
-            let o1 = strided_row_off(dr0, 2 * p_idx + 1, stride);
             let mut d0 = [MaybeUninit::uninit(); 4];
             let mut d1 = [MaybeUninit::uninit(); 4];
             prev = filter_intra_4x2(prev, &mut d0, &mut d1, top_left, l0, l1, f);
-            array_mut::<_, 4>(dst, o0).copy_from_slice(&d0);
-            array_mut::<_, 4>(dst, o1).copy_from_slice(&d1);
+            row_mut_arr::<_, 4>(&mut dst, 2 * p_idx).copy_from_slice(&d0);
+            row_mut_arr::<_, 4>(&mut dst, 2 * p_idx + 1).copy_from_slice(&d1);
             top_left = l1;
         }
     } else if width == 8 {
         let mut prev = load_u8x8(above[..8].try_into().unwrap());
         for (p_idx, &[l0, l1]) in left_pairs.iter().enumerate() {
-            let o0 = strided_row_off(dr0, 2 * p_idx, stride);
-            let o1 = strided_row_off(dr0, 2 * p_idx + 1, stride);
             let mut d0 = [MaybeUninit::uninit(); 8];
             let mut d1 = [MaybeUninit::uninit(); 8];
             prev = filter_intra_8x2(prev, &mut d0, &mut d1, top_left, l0, l1, f);
-            array_mut::<_, 8>(dst, o0).copy_from_slice(&d0);
-            array_mut::<_, 8>(dst, o1).copy_from_slice(&d1);
+            row_mut_arr::<_, 8>(&mut dst, 2 * p_idx).copy_from_slice(&d0);
+            row_mut_arr::<_, 8>(&mut dst, 2 * p_idx + 1).copy_from_slice(&d1);
             top_left = l1;
         }
     } else {
@@ -367,8 +360,6 @@ fn filter_intra_predictor_slice(
         let mut next_buf = [0u8; 32];
         prev_buf[..width].copy_from_slice(&above[..width]);
         for (p_idx, &[l0, l1]) in left_pairs.iter().enumerate() {
-            let o0 = strided_row_off(dr0, 2 * p_idx, stride);
-            let o1 = strided_row_off(dr0, 2 * p_idx + 1, stride);
             let mut row0 = [MaybeUninit::uninit(); 32];
             let mut row1 = [MaybeUninit::uninit(); 32];
             filter_intra_wide_row_pair(
@@ -381,8 +372,8 @@ fn filter_intra_predictor_slice(
                 l1,
                 f,
             );
-            dst[o0..o0 + width].copy_from_slice(&row0[..width]);
-            dst[o1..o1 + width].copy_from_slice(&row1[..width]);
+            dst.row_mut(2 * p_idx).copy_from_slice(&row0[..width]);
+            dst.row_mut(2 * p_idx + 1).copy_from_slice(&row1[..width]);
             prev_buf[..width].copy_from_slice(&next_buf[..width]);
             top_left = l1;
         }
@@ -404,9 +395,8 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_neon(
     mode: i32,
 ) {
     let (w, h) = (tx_size_wide[tx_size as usize] as usize, tx_size_high[tx_size as usize] as usize);
-    let (doff, dr0, dlen) = strided_slice_bounds(h, stride, w);
-    filter_intra_predictor_slice(
-        core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, stride, w,
+    filter_intra_predictor_plane(
+        Plane2DMut::from_raw(dst.cast(), stride, w, h), w,
         core::slice::from_raw_parts(above, w), *above.offset(-1), core::slice::from_raw_parts(left, h), mode,
     );
 }
@@ -534,7 +524,9 @@ fn upsample_intra_edge_step_vec(s0: uint8x8_t, next: uint8x8_t) -> uint8x8x2_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn upsample_intra_edge_neon_core(src: &[u8], p_m1: u8) -> ([uint8x8x2_t; 2], usize) {
+    const MAX_UPSAMPLE_SZ: usize = 16;
     let sz = src.len();
+    debug_assert!(sz <= MAX_UPSAMPLE_SZ);
     let mut edge = [0u8; 24];
     edge[0] = p_m1;
     edge[1] = p_m1;

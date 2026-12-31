@@ -29,9 +29,8 @@ use core::mem::MaybeUninit;
 use crate::simd::aom_dsp__arm__highbd_loopfilter_neon::{transpose_u16_4x4, transpose_u16_4x8};
 use crate::simd::aom_dsp__arm__intrapred_neon::{load_u8x16_arr, load_u8x8_arr};
 use crate::simd::aom_dsp__arm__mem_neon::{
-    for_each_row_mut, for_each_row_mut_idx, ld1q_u16_x2_at, ld2_u16_at, ld2q_u16_at,
-    ld_u16x4_at, ld_u16x8_at, plane_span, st_u16x4_uninit, st_u16x4_uninit_at, st_u16x8_uninit,
-    st_u16x8_uninit_at,
+    ld1q_u16_x2_at, ld2_u16_at, ld2q_u16_at, ld_u16x4_at, ld_u16x8_at, row_mut_arr, row_mut_arr_at,
+    st_u16x4_uninit, st_u16x8_uninit, Plane2DMut,
 };
 
 // Transcribed from upstream/aom/aom_dsp/intrapred_common.h.
@@ -144,26 +143,26 @@ fn load_s16x8_arr(a: &[i16; 8]) -> int16x8_t {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dc_store_x4_slice<const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dc_store_x4_plane<const H: usize>(
+    dst: &mut Plane2DMut<'_, MaybeUninit<u16>>,
     dc: uint16x4_t,
 ) {
-    for_each_row_mut::<MaybeUninit<u16>, 4>(dst, stride, H, |row| st_u16x4_uninit(row, dc));
+    for y in 0..H {
+        st_u16x4_uninit(row_mut_arr(dst, y), dc);
+    }
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dc_store_x8_slice<const W: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dc_store_x8_plane<const W: usize, const H: usize>(
+    dst: &mut Plane2DMut<'_, MaybeUninit<u16>>,
     dc: uint16x8_t,
 ) {
-    for_each_row_mut::<MaybeUninit<u16>, W>(dst, stride, H, |row| {
-        for c in row.as_chunks_mut::<8>().0 {
+    for y in 0..H {
+        for c in row_mut_arr::<_, W>(dst, y).as_chunks_mut::<8>().0 {
             st_u16x8_uninit(c, dc);
         }
-    });
+    }
 }
 
 #[inline]
@@ -280,20 +279,19 @@ fn highbd_dc_load_sum_slice<const N: usize>(s: &[u16]) -> uint32x4_t {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dc_square_slice<const N: usize, const SHIFT: i32>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dc_square_plane<const N: usize, const SHIFT: i32>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16],
     left: &[u16],
 ) {
     if N == 4 {
-        highbd_dc_store_x4_slice::<4>(dst, stride, highbd_dc_4x4(ld_u16x4_at(above, 0), ld_u16x4_at(left, 0)));
+        highbd_dc_store_x4_plane::<4>(&mut dst, highbd_dc_4x4(ld_u16x4_at(above, 0), ld_u16x4_at(left, 0)));
     } else {
         let dc = highbd_dc_square::<SHIFT>(
             highbd_dc_load_partial_sum_slice::<N>(above),
             highbd_dc_load_partial_sum_slice::<N>(left),
         );
-        highbd_dc_store_x8_slice::<N, N>(dst, stride, dc);
+        highbd_dc_store_x8_plane::<N, N>(&mut dst, dc);
     }
 }
 
@@ -309,8 +307,7 @@ macro_rules! highbd_dc_predictor {
             left: *const u16,
             _bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_dc_square_slice::<$n, $shift>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($n, s, $n)), s, core::slice::from_raw_parts(above, $n), core::slice::from_raw_parts(left, $n));
+            highbd_dc_square_plane::<$n, $shift>(Plane2DMut::from_raw(dst.cast(), stride, $n, $n), core::slice::from_raw_parts(above, $n), core::slice::from_raw_parts(left, $n));
         }
     };
 }
@@ -368,18 +365,17 @@ fn highbd_dc_rect_x8(
 // #define HIGHBD_DC_PREDICTOR_RECT(w, h, q, shift, mult)
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dc_rect_slice<const W: usize, const H: usize, const SHIFT: i32, const MULT: u32>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dc_rect_plane<const W: usize, const H: usize, const SHIFT: i32, const MULT: u32>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16],
     left: &[u16],
 ) {
     let a = highbd_dc_load_partial_sum_slice::<W>(above);
     let l = highbd_dc_load_partial_sum_slice::<H>(left);
     if W == 4 {
-        highbd_dc_store_x4_slice::<H>(dst, stride, highbd_dc_rect_x4(a, l, 4, H as i32, SHIFT, MULT));
+        highbd_dc_store_x4_plane::<H>(&mut dst, highbd_dc_rect_x4(a, l, 4, H as i32, SHIFT, MULT));
     } else {
-        highbd_dc_store_x8_slice::<W, H>(dst, stride, highbd_dc_rect_x8(a, l, W as i32, H as i32, SHIFT, MULT));
+        highbd_dc_store_x8_plane::<W, H>(&mut dst, highbd_dc_rect_x8(a, l, W as i32, H as i32, SHIFT, MULT));
     }
 }
 
@@ -394,8 +390,7 @@ macro_rules! highbd_dc_predictor_rect {
             left: *const u16,
             _bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_dc_rect_slice::<$w, $h, $shift, $mult>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, core::slice::from_raw_parts(above, $w), core::slice::from_raw_parts(left, $h));
+            highbd_dc_rect_plane::<$w, $h, $shift, $mult>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(above, $w), core::slice::from_raw_parts(left, $h));
         }
     };
 }
@@ -420,16 +415,15 @@ highbd_dc_predictor_rect!(aom_highbd_dc_predictor_64x32_neon, 64, 32, 5, HIGHBD_
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dc_128_slice<const W: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dc_128_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     bd: i32,
 ) {
     let val = (0x80 << (bd - 8)) as u16;
     if W == 4 {
-        highbd_dc_store_x4_slice::<H>(dst, stride, vdup_n_u16(val));
+        highbd_dc_store_x4_plane::<H>(&mut dst, vdup_n_u16(val));
     } else {
-        highbd_dc_store_x8_slice::<W, H>(dst, stride, vdupq_n_u16(val));
+        highbd_dc_store_x8_plane::<W, H>(&mut dst, vdupq_n_u16(val));
     }
 }
 
@@ -440,8 +434,7 @@ macro_rules! highbd_dc_predictor_128 {
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16, stride: isize, _above: *const u16, _left: *const u16, bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_dc_128_slice::<$w, $h>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, bd);
+            highbd_dc_128_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), bd);
         }
     };
 }
@@ -471,16 +464,15 @@ highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_64x64_neon, 64, 64);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dc_single_slice<const W: usize, const H: usize, const N: usize, const SHIFT: i32>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dc_single_plane<const W: usize, const H: usize, const N: usize, const SHIFT: i32>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     edge: &[u16],
 ) {
     let sum = highbd_dc_load_sum_slice::<N>(edge);
     if W == 4 {
-        highbd_dc_store_x4_slice::<H>(dst, stride, highbd_dc_from_sum_x4::<SHIFT>(sum));
+        highbd_dc_store_x4_plane::<H>(&mut dst, highbd_dc_from_sum_x4::<SHIFT>(sum));
     } else {
-        highbd_dc_store_x8_slice::<W, H>(dst, stride, highbd_dc_from_sum_x8::<SHIFT>(sum));
+        highbd_dc_store_x8_plane::<W, H>(&mut dst, highbd_dc_from_sum_x8::<SHIFT>(sum));
     }
 }
 
@@ -492,8 +484,7 @@ macro_rules! dc_predictor_left {
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16, stride: isize, _above: *const u16, left: *const u16, _bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_dc_single_slice::<$w, $h, $h, $shift>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, core::slice::from_raw_parts(left, $h));
+            highbd_dc_single_plane::<$w, $h, $h, $shift>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(left, $h));
         }
     };
 }
@@ -529,8 +520,7 @@ macro_rules! dc_predictor_top {
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16, stride: isize, above: *const u16, _left: *const u16, _bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_dc_single_slice::<$w, $h, $w, $shift>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, core::slice::from_raw_parts(above, $w));
+            highbd_dc_single_plane::<$w, $h, $w, $shift>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(above, $w));
         }
     };
 }
@@ -560,21 +550,22 @@ dc_predictor_top!(aom_highbd_dc_top_predictor_64x64_neon, 64, 64, 6);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_v_slice<const W: usize, const N: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_v_plane<const W: usize, const N: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16],
 ) {
     if W == 4 {
         let row = ld_u16x4_at(above, 0);
-        for_each_row_mut::<MaybeUninit<u16>, 4>(dst, stride, H, |r| st_u16x4_uninit(r, row));
+        for y in 0..H {
+            st_u16x4_uninit(row_mut_arr(&mut dst, y), row);
+        }
     } else {
         let row: [uint16x8_t; N] = core::array::from_fn(|i| ld_u16x8_at(above, i * 8));
-        for_each_row_mut::<MaybeUninit<u16>, W>(dst, stride, H, |r| {
-            for (dst_c, &v) in r.as_chunks_mut::<8>().0.iter_mut().zip(row.iter()) {
+        for y in 0..H {
+            for (dst_c, &v) in row_mut_arr::<_, W>(&mut dst, y).as_chunks_mut::<8>().0.iter_mut().zip(row.iter()) {
                 st_u16x8_uninit(dst_c, v);
             }
-        });
+        }
     }
 }
 
@@ -589,8 +580,7 @@ macro_rules! highbd_v_nxm {
             _left: *const u16,
             _bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_v_slice::<$w, { ($w + 7) / 8 }, $h>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, core::slice::from_raw_parts(above, $w));
+            highbd_v_plane::<$w, { ($w + 7) / 8 }, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(above, $w));
         }
     };
 }
@@ -620,23 +610,22 @@ highbd_v_nxm!(aom_highbd_v_predictor_64x64_neon, 64, 64);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_h_slice<const W: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_h_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     left: &[u16],
 ) {
     let left_arr: &[u16; H] = left[..H].try_into().unwrap();
     if W == 4 {
-        for_each_row_mut_idx::<MaybeUninit<u16>, 4>(dst, stride, H, |r, row| {
-            st_u16x4_uninit(row, vdup_n_u16(left_arr[r]));
-        });
+        for r in 0..H {
+            st_u16x4_uninit(row_mut_arr(&mut dst, r), vdup_n_u16(left_arr[r]));
+        }
     } else {
-        for_each_row_mut_idx::<MaybeUninit<u16>, W>(dst, stride, H, |r, row| {
+        for r in 0..H {
             let v = vdupq_n_u16(left_arr[r]);
-            for c in row.as_chunks_mut::<8>().0 {
+            for c in row_mut_arr::<_, W>(&mut dst, r).as_chunks_mut::<8>().0 {
                 st_u16x8_uninit(c, v);
             }
-        });
+        }
     }
 }
 
@@ -651,8 +640,7 @@ macro_rules! highbd_h_nxm {
             left: *const u16,
             _bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_h_slice::<$w, $h>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, core::slice::from_raw_parts(left, $h));
+            highbd_h_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), core::slice::from_raw_parts(left, $h));
         }
     };
 }
@@ -716,9 +704,8 @@ fn paeth_vec(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_paeth_slice<const W: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_paeth_plane<const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     top_left_val: u16,
     above: &[u16; W],
     left_column: &[u16; H],
@@ -727,21 +714,22 @@ fn highbd_paeth_slice<const W: usize, const H: usize>(
     let top_left_x2 = vdupq_n_u16((top_left_val as i32 + top_left_val as i32) as u16);
     if W == 4 {
         let top = vcombine_u16(ld_u16x4_at(above, 0), vdup_n_u16(0));
-        for_each_row_mut_idx::<MaybeUninit<u16>, 4>(dst, stride, H, |y, row| {
+        for y in 0..H {
             let left = vdupq_n_u16(left_column[y]);
             let top_dist = vabdq_u16(left, top_left);
             let result = paeth_vec(top, left, top_left, top_left_x2, top_dist);
-            st_u16x4_uninit(row, vget_low_u16(result));
-        });
+            st_u16x4_uninit(row_mut_arr(&mut dst, y), vget_low_u16(result));
+        }
     } else {
-        for_each_row_mut_idx::<MaybeUninit<u16>, W>(dst, stride, H, |y, row| {
+        for y in 0..H {
             let left = vdupq_n_u16(left_column[y]);
             let top_dist = vabdq_u16(left, top_left);
+            let row = row_mut_arr::<_, W>(&mut dst, y);
             for (ac, dc) in above.as_chunks::<8>().0.iter().zip(row.as_chunks_mut::<8>().0.iter_mut()) {
                 let result = paeth_vec(load_u16x8_arr(ac), left, top_left, top_left_x2, top_dist);
                 st_u16x8_uninit(dc, result);
             }
-        });
+        }
     }
 }
 
@@ -757,8 +745,7 @@ macro_rules! highbd_paeth_nxm {
             left: *const u16,
             _bd: i32,
         ) {
-            let s = stride as usize;
-            highbd_paeth_slice::<$w, $h>(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, *above.offset(-1), &*above.cast(), &*left.cast());
+            highbd_paeth_plane::<$w, $h>(Plane2DMut::from_raw(dst.cast(), stride, $w, $h), *above.offset(-1), &*above.cast(), &*left.cast());
         }
     };
 }
@@ -1062,40 +1049,37 @@ fn highbd_smooth_h_wide_core<const N: usize, const W_QUADS: usize, const H: usiz
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_4xh_slice<const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_4xh_plane<const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16; 4],
     left: &[u16; H],
     wy: &[u16; H],
 ) {
     highbd_smooth_4xh_core(ld_u16x4_at(above, 0), above[3], left, wy, |y, pred| {
-        st_u16x4_uninit_at(dst, y * stride, pred);
+        st_u16x4_uninit(row_mut_arr(&mut dst, y), pred);
     });
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_8xh_slice<const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_8xh_plane<const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16; 8],
     left: &[u16; H],
     wy: &[u16; H],
 ) {
     let top_vals = uint16x4x2_t(ld_u16x4_at(above, 0), ld_u16x4_at(above, 4));
     highbd_smooth_8xh_core(top_vals, above[7], left, wy, |y, lo, hi| {
-        let row = y * stride;
-        st_u16x4_uninit_at(dst, row, lo);
-        st_u16x4_uninit_at(dst, row + 4, hi);
+        let (c, _) = row_mut_arr::<_, 8>(&mut dst, y).as_chunks_mut::<4>();
+        st_u16x4_uninit(&mut c[0], lo);
+        st_u16x4_uninit(&mut c[1], hi);
     });
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_wide_slice<const N: usize, const WQ: usize, const W: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_wide_plane<const N: usize, const WQ: usize, const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16; W],
     left: &[u16; H],
     wx: &[[u16; 4]; WQ],
@@ -1108,9 +1092,9 @@ fn highbd_smooth_wide_slice<const N: usize, const WQ: usize, const W: usize, con
         wy,
         |x| uint16x4x2_t(ld_u16x4_at(above, x), ld_u16x4_at(above, x + 4)),
         |y, x, lo, hi| {
-            let off = y * stride + x;
-            st_u16x4_uninit_at(dst, off, lo);
-            st_u16x4_uninit_at(dst, off + 4, hi);
+            let (c, _) = row_mut_arr_at::<_, 8>(&mut dst, y, x).as_chunks_mut::<4>();
+            st_u16x4_uninit(&mut c[0], lo);
+            st_u16x4_uninit(&mut c[1], hi);
         },
     );
 }
@@ -1127,27 +1111,26 @@ macro_rules! highbd_smooth_entry {
             left: *const u16,
             _bd: i32,
         ) {
-            let s = y_stride as usize;
-            $call(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, &*above.cast(), &*left.cast());
+            $call(Plane2DMut::from_raw(dst.cast(), y_stride, $w, $h), &*above.cast(), &*left.cast());
         }
     };
 }
 
 macro_rules! highbd_smooth_4xh_entry {
     ($name:ident, $h:literal, $wy:ident) => {
-        highbd_smooth_entry!($name, 4, $h, |d, s, a, l| highbd_smooth_4xh_slice::<$h>(d, s, a, l, &$wy));
+        highbd_smooth_entry!($name, 4, $h, |d, a, l| highbd_smooth_4xh_plane::<$h>(d, a, l, &$wy));
     };
 }
 
 macro_rules! highbd_smooth_8xh_entry {
     ($name:ident, $h:literal, $wy:ident) => {
-        highbd_smooth_entry!($name, 8, $h, |d, s, a, l| highbd_smooth_8xh_slice::<$h>(d, s, a, l, &$wy));
+        highbd_smooth_entry!($name, 8, $h, |d, a, l| highbd_smooth_8xh_plane::<$h>(d, a, l, &$wy));
     };
 }
 
 macro_rules! highbd_smooth_wide_entry {
     ($name:ident, $n:literal, $w_quads:literal, $w:literal, $wx:ident, $h:literal, $wy:ident) => {
-        highbd_smooth_entry!($name, $w, $h, |d, s, a, l| highbd_smooth_wide_slice::<$n, $w_quads, $w, $h>(d, s, a, l, &$wx, &$wy));
+        highbd_smooth_entry!($name, $w, $h, |d, a, l| highbd_smooth_wide_plane::<$n, $w_quads, $w, $h>(d, a, l, &$wx, &$wy));
     };
 }
 
@@ -1174,39 +1157,36 @@ highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_64x64_neon, 8, 16, 64, SMO
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_v_4xh_slice<const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_v_4xh_plane<const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16; 4],
     bl: u16,
     wy: &[u16; H],
 ) {
     highbd_smooth_v_4xh_core(ld_u16x4_at(above, 0), bl, wy, |y, pred| {
-        st_u16x4_uninit_at(dst, y * stride, pred);
+        st_u16x4_uninit(row_mut_arr(&mut dst, y), pred);
     });
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_v_8xh_slice<const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_v_8xh_plane<const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16; 8],
     bl: u16,
     wy: &[u16; H],
 ) {
     highbd_smooth_v_8xh_core(ld_u16x4_at(above, 0), ld_u16x4_at(above, 4), bl, wy, |y, lo, hi| {
-        let row = y * stride;
-        st_u16x4_uninit_at(dst, row, lo);
-        st_u16x4_uninit_at(dst, row + 4, hi);
+        let (c, _) = row_mut_arr::<_, 8>(&mut dst, y).as_chunks_mut::<4>();
+        st_u16x4_uninit(&mut c[0], lo);
+        st_u16x4_uninit(&mut c[1], hi);
     });
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_v_wide_slice<const N: usize, const W: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_v_wide_plane<const N: usize, const W: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16; W],
     bl: u16,
     wy: &[u16; H],
@@ -1214,9 +1194,9 @@ fn highbd_smooth_v_wide_slice<const N: usize, const W: usize, const H: usize>(
     let top_vals: [uint16x4x2_t; N] =
         core::array::from_fn(|i| uint16x4x2_t(ld_u16x4_at(above, i * 8), ld_u16x4_at(above, i * 8 + 4)));
     highbd_smooth_v_wide_core::<N, H>(top_vals, bl, wy, |y, x, lo, hi| {
-        let off = y * stride + x;
-        st_u16x4_uninit_at(dst, off, lo);
-        st_u16x4_uninit_at(dst, off + 4, hi);
+        let (c, _) = row_mut_arr_at::<_, 8>(&mut dst, y, x).as_chunks_mut::<4>();
+        st_u16x4_uninit(&mut c[0], lo);
+        st_u16x4_uninit(&mut c[1], hi);
     });
 }
 
@@ -1231,33 +1211,32 @@ macro_rules! highbd_smooth_v_entry {
             left: *const u16,
             _bd: i32,
         ) {
-            let s = y_stride as usize;
-            $call(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, &*above.cast(), *left.add($h - 1));
+            $call(Plane2DMut::from_raw(dst.cast(), y_stride, $w, $h), &*above.cast(), *left.add($h - 1));
         }
     };
 }
 
 macro_rules! highbd_smooth_v_4xh_entry {
     ($name:ident, $h:literal, $wy:ident) => {
-        highbd_smooth_v_entry!($name, 4, $h, |d, s, a, bl| highbd_smooth_v_4xh_slice::<$h>(d, s, a, bl, &$wy));
+        highbd_smooth_v_entry!($name, 4, $h, |d, a, bl| highbd_smooth_v_4xh_plane::<$h>(d, a, bl, &$wy));
     };
 }
 
 macro_rules! highbd_smooth_v_8xh_entry {
     ($name:ident, $h:literal, $wy:ident) => {
-        highbd_smooth_v_entry!($name, 8, $h, |d, s, a, bl| highbd_smooth_v_8xh_slice::<$h>(d, s, a, bl, &$wy));
+        highbd_smooth_v_entry!($name, 8, $h, |d, a, bl| highbd_smooth_v_8xh_plane::<$h>(d, a, bl, &$wy));
     };
 }
 
 macro_rules! highbd_smooth_v_wide_entry {
     ($name:ident, 2, $h:literal, $wy:ident) => {
-        highbd_smooth_v_entry!($name, 16, $h, |d, s, a, bl| highbd_smooth_v_wide_slice::<2, 16, $h>(d, s, a, bl, &$wy));
+        highbd_smooth_v_entry!($name, 16, $h, |d, a, bl| highbd_smooth_v_wide_plane::<2, 16, $h>(d, a, bl, &$wy));
     };
     ($name:ident, 4, $h:literal, $wy:ident) => {
-        highbd_smooth_v_entry!($name, 32, $h, |d, s, a, bl| highbd_smooth_v_wide_slice::<4, 32, $h>(d, s, a, bl, &$wy));
+        highbd_smooth_v_entry!($name, 32, $h, |d, a, bl| highbd_smooth_v_wide_plane::<4, 32, $h>(d, a, bl, &$wy));
     };
     ($name:ident, 8, $h:literal, $wy:ident) => {
-        highbd_smooth_v_entry!($name, 64, $h, |d, s, a, bl| highbd_smooth_v_wide_slice::<8, 64, $h>(d, s, a, bl, &$wy));
+        highbd_smooth_v_entry!($name, 64, $h, |d, a, bl| highbd_smooth_v_wide_plane::<8, 64, $h>(d, a, bl, &$wy));
     };
 }
 
@@ -1284,45 +1263,42 @@ highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_64x64_neon, 8, 64, SMO
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_h_4xh_slice<const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_h_4xh_plane<const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     tr: u16,
     left: &[u16; H],
 ) {
     highbd_smooth_h_4xh_core(tr, left, |y, pred| {
-        st_u16x4_uninit_at(dst, y * stride, pred);
+        st_u16x4_uninit(row_mut_arr(&mut dst, y), pred);
     });
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_h_8xh_slice<const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_h_8xh_plane<const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     tr: u16,
     left: &[u16; H],
 ) {
     highbd_smooth_h_8xh_core(tr, left, |y, lo, hi| {
-        let row = y * stride;
-        st_u16x4_uninit_at(dst, row, lo);
-        st_u16x4_uninit_at(dst, row + 4, hi);
+        let (c, _) = row_mut_arr::<_, 8>(&mut dst, y).as_chunks_mut::<4>();
+        st_u16x4_uninit(&mut c[0], lo);
+        st_u16x4_uninit(&mut c[1], hi);
     });
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_smooth_h_wide_slice<const N: usize, const WQ: usize, const H: usize>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_smooth_h_wide_plane<const N: usize, const WQ: usize, const H: usize>(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     tr: u16,
     left: &[u16; H],
     wx: &[[u16; 4]; WQ],
 ) {
     highbd_smooth_h_wide_core::<N, WQ, H>(tr, left, wx, |y, x, lo, hi| {
-        let off = y * stride + x;
-        st_u16x4_uninit_at(dst, off, lo);
-        st_u16x4_uninit_at(dst, off + 4, hi);
+        let (c, _) = row_mut_arr_at::<_, 8>(&mut dst, y, x).as_chunks_mut::<4>();
+        st_u16x4_uninit(&mut c[0], lo);
+        st_u16x4_uninit(&mut c[1], hi);
     });
 }
 
@@ -1338,27 +1314,26 @@ macro_rules! highbd_smooth_h_entry {
             left: *const u16,
             _bd: i32,
         ) {
-            let s = y_stride as usize;
-            $call(core::slice::from_raw_parts_mut(dst.cast(), plane_span($h, s, $w)), s, *above.add($w - 1), &*left.cast());
+            $call(Plane2DMut::from_raw(dst.cast(), y_stride, $w, $h), *above.add($w - 1), &*left.cast());
         }
     };
 }
 
 macro_rules! highbd_smooth_h_4xh_entry {
     ($name:ident, $h:literal) => {
-        highbd_smooth_h_entry!($name, 4, $h, |d, s, tr, l| highbd_smooth_h_4xh_slice::<$h>(d, s, tr, l));
+        highbd_smooth_h_entry!($name, 4, $h, |d, tr, l| highbd_smooth_h_4xh_plane::<$h>(d, tr, l));
     };
 }
 
 macro_rules! highbd_smooth_h_8xh_entry {
     ($name:ident, $h:literal) => {
-        highbd_smooth_h_entry!($name, 8, $h, |d, s, tr, l| highbd_smooth_h_8xh_slice::<$h>(d, s, tr, l));
+        highbd_smooth_h_entry!($name, 8, $h, |d, tr, l| highbd_smooth_h_8xh_plane::<$h>(d, tr, l));
     };
 }
 
 macro_rules! highbd_smooth_h_wide_entry {
     ($name:ident, $n:literal, $w_quads:literal, $w:literal, $wx:ident, $h:literal) => {
-        highbd_smooth_h_entry!($name, $w, $h, |d, s, tr, l| highbd_smooth_h_wide_slice::<$n, $w_quads, $h>(d, s, tr, l, &$wx));
+        highbd_smooth_h_entry!($name, $w, $h, |d, tr, l| highbd_smooth_h_wide_plane::<$n, $w_quads, $h>(d, tr, l, &$wx));
     };
 }
 
@@ -1435,8 +1410,7 @@ fn zn_shuffle_masked(src: uint16x8_t, shuffle_idx: i32) -> uint16x8_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn highbd_dr_prediction_z1_upsample0_core(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+    dst: &mut Plane2DMut<'_, MaybeUninit<u16>>,
     bw: i32,
     bh: i32,
     dx: i32,
@@ -1456,8 +1430,7 @@ fn highbd_dr_prediction_z1_upsample0_core(
         let base = x >> 6;
         if base >= max_base_x {
             for rr in r..bh {
-                let row = rr as usize * stride;
-                dst[row..row + bw as usize].fill(MaybeUninit::new(above_max));
+                dst.row_mut(rr as usize).fill(MaybeUninit::new(above_max));
             }
             return;
         }
@@ -1474,7 +1447,7 @@ fn highbd_dr_prediction_z1_upsample0_core(
             let val = highbd_dr_z1_apply_shift_x4(a0, a1, shift);
             let cmp = vcgt_s16(vdup_n_s16((max_base_x - base) as i16), iota1x4);
             let res = vbsl_u16(cmp, val, vdup_n_u16(above_max));
-            st_u16x4_uninit_at(dst, r as usize * stride, res);
+            st_u16x4_uninit(row_mut_arr(dst, r as usize), res);
         } else {
             let mut c = 0;
             loop {
@@ -1498,7 +1471,7 @@ fn highbd_dr_prediction_z1_upsample0_core(
                     }
                 }
 
-                st_u16x8_uninit_at(dst, r as usize * stride + c as usize, highbd_dr_z1_apply_shift_x8(a0, a1, shift));
+                st_u16x8_uninit(row_mut_arr_at(dst, r as usize, c as usize), highbd_dr_z1_apply_shift_x8(a0, a1, shift));
                 c += 8;
                 if c >= bw {
                     break;
@@ -1517,8 +1490,7 @@ fn highbd_dr_prediction_z1_upsample0_core(
 #[inline]
 #[target_feature(enable = "neon")]
 fn highbd_dr_prediction_z1_upsample1_core(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+    dst: &mut Plane2DMut<'_, MaybeUninit<u16>>,
     bw: i32,
     bh: i32,
     dx: i32,
@@ -1539,8 +1511,7 @@ fn highbd_dr_prediction_z1_upsample1_core(
         let base = x >> 5;
         if base >= max_base_x {
             for rr in r..bh {
-                let row = rr as usize * stride;
-                dst[row..row + bw as usize].fill(MaybeUninit::new(above_max));
+                dst.row_mut(rr as usize).fill(MaybeUninit::new(above_max));
             }
             return;
         }
@@ -1556,7 +1527,7 @@ fn highbd_dr_prediction_z1_upsample1_core(
             let val = highbd_dr_z1_apply_shift_x4(a01.0, a01.1, shift);
             let cmp = vcgt_s16(vdup_n_s16((max_base_x - base) as i16), iota2x4);
             let res = vbsl_u16(cmp, val, vdup_n_u16(above_max));
-            st_u16x4_uninit_at(dst, r as usize * stride, res);
+            st_u16x4_uninit(row_mut_arr(dst, r as usize), res);
         } else {
             let mut c = 0;
             loop {
@@ -1564,7 +1535,7 @@ fn highbd_dr_prediction_z1_upsample1_core(
                 let val = highbd_dr_z1_apply_shift_x8(a01.0, a01.1, shift);
                 let cmp = vcgtq_s16(vdupq_n_s16((max_base_x - base - 2 * c) as i16), iota2x8);
                 let res = vbslq_u16(cmp, val, vdupq_n_u16(above_max));
-                st_u16x8_uninit_at(dst, r as usize * stride + c as usize, res);
+                st_u16x8_uninit(row_mut_arr_at(dst, r as usize, c as usize), res);
                 c += 8;
                 if c >= bw {
                     break;
@@ -1593,9 +1564,8 @@ fn highbd_dr_z1_above_len(bw: i32, bh: i32, upsample_above: i32) -> usize {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dr_prediction_z1_slice(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dr_prediction_z1_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     bw: i32,
     bh: i32,
     above: &[u16],
@@ -1603,9 +1573,9 @@ fn highbd_dr_prediction_z1_slice(
     dx: i32,
 ) {
     if upsample_above != 0 {
-        highbd_dr_prediction_z1_upsample1_core(dst, stride, bw, bh, dx, above);
+        highbd_dr_prediction_z1_upsample1_core(&mut dst, bw, bh, dx, above);
     } else {
-        highbd_dr_prediction_z1_upsample0_core(dst, stride, bw, bh, dx, above);
+        highbd_dr_prediction_z1_upsample0_core(&mut dst, bw, bh, dx, above);
     }
 }
 
@@ -1627,10 +1597,9 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_neon(
     _bd: i32,
 ) {
     debug_assert!(dy == 1);
-    let s = stride as usize;
-    let d = core::slice::from_raw_parts_mut(dst.cast(), plane_span(bh as usize, s, bw as usize));
+    let d = Plane2DMut::from_raw(dst.cast(), stride, bw as usize, bh as usize);
     let a = core::slice::from_raw_parts(above, highbd_dr_z1_above_len(bw, bh, upsample_above));
-    highbd_dr_prediction_z1_slice(d, s, bw, bh, a, upsample_above, dx);
+    highbd_dr_prediction_z1_plane(d, bw, bh, a, upsample_above, dx);
 }
 
 // -----------------------------------------------------------------------------
@@ -2104,8 +2073,7 @@ fn highbd_dr_prediction_z2_small_x8_core<const BH: i32>(
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
 fn highbd_dr_prediction_z2_wxh_core<const BW: i32, const BH: i32>(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+    dst: &mut Plane2DMut<'_, MaybeUninit<u16>>,
     above: &[u16],
     ab: isize,
     left: &[u16],
@@ -2128,7 +2096,7 @@ fn highbd_dr_prediction_z2_wxh_core<const BW: i32, const BH: i32>(
         let (a0, a1) = (load_a4(-1), load_a4(0));
         for r in 0..BH {
             let out = highbd_dr_prediction_z2_step_x4(a0, a1, dx, dy, r, 0, &mut load_a4, &mut load_left_pair);
-            st_u16x4_uninit_at(dst, r as usize * stride, out);
+            st_u16x4_uninit(row_mut_arr(dst, r as usize), out);
         }
     } else {
         let mut load_a8 = |o: isize| ld_u16x8_at(above, (o - ab) as usize);
@@ -2137,7 +2105,7 @@ fn highbd_dr_prediction_z2_wxh_core<const BW: i32, const BH: i32>(
             let mut c = 0;
             while c < BW {
                 let out = highbd_dr_prediction_z2_step_x8(a0, a1, dx, dy, r, c, &mut load_a8, &mut load_left_pair);
-                st_u16x8_uninit_at(dst, r as usize * stride + c as usize, out);
+                st_u16x8_uninit(row_mut_arr_at(dst, r as usize, c as usize), out);
                 c += 8;
             }
         }
@@ -2163,9 +2131,8 @@ fn highbd_dr_z2_spans(
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-fn highbd_dr_prediction_z2_slice(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dr_prediction_z2_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     bw: i32,
     bh: i32,
     above: &[u16],
@@ -2198,7 +2165,7 @@ fn highbd_dr_prediction_z2_slice(
                         highbd_dr_prediction_z2_tbl_left_x4_from_x8(ld0, idx, base, n),
                         highbd_dr_prediction_z2_tbl_left_x4_from_x8(ld1, idx, base, n),
                     ),
-                    |r, v| st_u16x4_uninit_at(dst, r as usize * stride, v),
+                    |r, v| st_u16x4_uninit(row_mut_arr(&mut dst, r as usize), v),
                 );
             }
             (4, 8) => {
@@ -2213,7 +2180,7 @@ fn highbd_dr_prediction_z2_slice(
                         highbd_dr_prediction_z2_tbl_left_x4_from_x16(ld0, idx, base, n),
                         highbd_dr_prediction_z2_tbl_left_x4_from_x16(ld1, idx, base, n),
                     ),
-                    |r, v| st_u16x4_uninit_at(dst, r as usize * stride, v),
+                    |r, v| st_u16x4_uninit(row_mut_arr(&mut dst, r as usize), v),
                 );
             }
             (8, 4) => {
@@ -2228,7 +2195,7 @@ fn highbd_dr_prediction_z2_slice(
                         highbd_dr_prediction_z2_tbl_left_x8_from_x8(ld0, idx, base, n),
                         highbd_dr_prediction_z2_tbl_left_x8_from_x8(ld1, idx, base, n),
                     ),
-                    |r, v| st_u16x8_uninit_at(dst, r as usize * stride, v),
+                    |r, v| st_u16x8_uninit(row_mut_arr(&mut dst, r as usize), v),
                 );
             }
             (8, 8) => {
@@ -2243,28 +2210,28 @@ fn highbd_dr_prediction_z2_slice(
                         highbd_dr_prediction_z2_tbl_left_x8_from_x16(ld0, idx, base, n),
                         highbd_dr_prediction_z2_tbl_left_x8_from_x16(ld1, idx, base, n),
                     ),
-                    |r, v| st_u16x8_uninit_at(dst, r as usize * stride, v),
+                    |r, v| st_u16x8_uninit(row_mut_arr(&mut dst, r as usize), v),
                 );
             }
             _ => unreachable!("unsupported small Z2 block dimensions ({bw}x{bh})"),
         }
     } else {
         match (bw, bh) {
-            (4, 16) => highbd_dr_prediction_z2_wxh_core::<4, 16>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (8, 16) => highbd_dr_prediction_z2_wxh_core::<8, 16>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (8, 32) => highbd_dr_prediction_z2_wxh_core::<8, 32>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (16, 4) => highbd_dr_prediction_z2_wxh_core::<16, 4>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (16, 8) => highbd_dr_prediction_z2_wxh_core::<16, 8>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (16, 16) => highbd_dr_prediction_z2_wxh_core::<16, 16>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (16, 32) => highbd_dr_prediction_z2_wxh_core::<16, 32>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (16, 64) => highbd_dr_prediction_z2_wxh_core::<16, 64>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (32, 8) => highbd_dr_prediction_z2_wxh_core::<32, 8>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (32, 16) => highbd_dr_prediction_z2_wxh_core::<32, 16>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (32, 32) => highbd_dr_prediction_z2_wxh_core::<32, 32>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (32, 64) => highbd_dr_prediction_z2_wxh_core::<32, 64>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (64, 16) => highbd_dr_prediction_z2_wxh_core::<64, 16>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (64, 32) => highbd_dr_prediction_z2_wxh_core::<64, 32>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
-            (64, 64) => highbd_dr_prediction_z2_wxh_core::<64, 64>(dst, stride, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (4, 16) => highbd_dr_prediction_z2_wxh_core::<4, 16>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (8, 16) => highbd_dr_prediction_z2_wxh_core::<8, 16>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (8, 32) => highbd_dr_prediction_z2_wxh_core::<8, 32>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (16, 4) => highbd_dr_prediction_z2_wxh_core::<16, 4>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (16, 8) => highbd_dr_prediction_z2_wxh_core::<16, 8>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (16, 16) => highbd_dr_prediction_z2_wxh_core::<16, 16>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (16, 32) => highbd_dr_prediction_z2_wxh_core::<16, 32>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (16, 64) => highbd_dr_prediction_z2_wxh_core::<16, 64>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (32, 8) => highbd_dr_prediction_z2_wxh_core::<32, 8>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (32, 16) => highbd_dr_prediction_z2_wxh_core::<32, 16>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (32, 32) => highbd_dr_prediction_z2_wxh_core::<32, 32>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (32, 64) => highbd_dr_prediction_z2_wxh_core::<32, 64>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (64, 16) => highbd_dr_prediction_z2_wxh_core::<64, 16>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (64, 32) => highbd_dr_prediction_z2_wxh_core::<64, 32>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
+            (64, 64) => highbd_dr_prediction_z2_wxh_core::<64, 64>(&mut dst, above, ab, left, lb, upsample_above, upsample_left, dx, dy),
             _ => unreachable!("unsupported Z2 block dimensions ({bw}x{bh})"),
         }
     }
@@ -2294,10 +2261,10 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_neon(
     dy: i32,
     _bd: i32,
 ) {
-    let (s, (ab, alen, lb, llen)) = (stride as usize, highbd_dr_z2_spans(bw, bh, upsample_above, upsample_left));
-    let d = core::slice::from_raw_parts_mut(dst.cast(), plane_span(bh as usize, s, bw as usize));
+    let (ab, alen, lb, llen) = highbd_dr_z2_spans(bw, bh, upsample_above, upsample_left);
+    let d = Plane2DMut::from_raw(dst.cast(), stride, bw as usize, bh as usize);
     let (a, l) = (core::slice::from_raw_parts(above.offset(ab), alen), core::slice::from_raw_parts(left.offset(lb), llen));
-    highbd_dr_prediction_z2_slice(d, s, bw, bh, a, ab, l, lb, upsample_above, upsample_left, dx, dy);
+    highbd_dr_prediction_z2_plane(d, bw, bh, a, ab, l, lb, upsample_above, upsample_left, dx, dy);
 }
 
 // -----------------------------------------------------------------------------
@@ -2625,9 +2592,8 @@ fn highbd_dr_z3_left_len(bw: i32, bh: i32, upsample_left: i32, dy: i32) -> usize
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_dr_prediction_z3_slice(
-    dst: &mut [MaybeUninit<u16>],
-    stride: usize,
+fn highbd_dr_prediction_z3_plane(
+    mut dst: Plane2DMut<'_, MaybeUninit<u16>>,
     bw: i32,
     bh: i32,
     left: &[u16],
@@ -2645,7 +2611,7 @@ fn highbd_dr_prediction_z3_slice(
         |o| ld_u16x8_at(left, o as usize),
         |o| ld2_u16_at(left, o as usize),
         |o| ld2q_u16_at(left, o as usize),
-        |r, c, v| st_u16x4_uninit_at(dst, r as usize * stride + c as usize, v),
+        |r, c, v| st_u16x4_uninit(row_mut_arr_at(&mut dst, r as usize, c as usize), v),
     );
 }
 
@@ -2667,8 +2633,72 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_neon(
     _bd: i32,
 ) {
     debug_assert!(bw % 4 == 0 && bh % 4 == 0 && dx == 1 && dy > 0);
-    let s = stride as usize;
-    let d = core::slice::from_raw_parts_mut(dst.cast(), plane_span(bh as usize, s, bw as usize));
+    let d = Plane2DMut::from_raw(dst.cast(), stride, bw as usize, bh as usize);
     let l = core::slice::from_raw_parts(left, highbd_dr_z3_left_len(bw, bh, upsample_left, dy));
-    highbd_dr_prediction_z3_slice(d, s, bw, bh, l, upsample_left, dy);
+    highbd_dr_prediction_z3_plane(d, bw, bh, l, upsample_left, dy);
+}
+
+#[cfg(test)]
+mod concurrent_plane_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[derive(Clone, Copy)]
+    struct SendMutPtr<T>(*mut T);
+    // SAFETY: test threads access strictly disjoint column ranges of the shared buffer.
+    unsafe impl<T> Send for SendMutPtr<T> {}
+
+    #[test]
+    fn miri_concurrent_neighbor_highbd_v_and_h_predictor() {
+        const STRIDE: usize = 16;
+        const H: usize = 4;
+        let mut plane = vec![0u16; STRIDE * H];
+        let above = [101u16, 202, 303, 404];
+        let left = [505u16, 606, 707, 808];
+        let base = plane.as_mut_ptr();
+        let p0 = SendMutPtr(base);
+        // SAFETY: `4 < STRIDE`, so `[4..8)` is in-bounds and disjoint from `[0..4)`.
+        let p1 = SendMutPtr(unsafe { base.add(4) });
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b0 = barrier.clone();
+        let t0 = std::thread::spawn(move || {
+            let p = p0;
+            b0.wait();
+            // SAFETY: thread exclusively writes columns `[0..4)` across `0..4`.
+            unsafe {
+                aom_highbd_v_predictor_4x4_neon(
+                    p.0,
+                    STRIDE as isize,
+                    above.as_ptr(),
+                    core::ptr::null(),
+                    10,
+                );
+            }
+        });
+
+        let b1 = barrier;
+        let t1 = std::thread::spawn(move || {
+            let p = p1;
+            b1.wait();
+            // SAFETY: thread exclusively writes columns `[4..8)` across `0..4`.
+            unsafe {
+                aom_highbd_h_predictor_4x4_neon(
+                    p.0,
+                    STRIDE as isize,
+                    core::ptr::null(),
+                    left.as_ptr(),
+                    10,
+                );
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        for y in 0..H {
+            assert_eq!(&plane[y * STRIDE..y * STRIDE + 4], &above);
+            assert_eq!(&plane[y * STRIDE + 4..y * STRIDE + 8], &[left[y]; 4]);
+        }
+    }
 }
