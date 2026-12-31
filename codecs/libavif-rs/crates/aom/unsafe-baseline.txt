@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 144408 116005
+lines 149473 111057
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -200,23 +200,23 @@ module libaom/third_party/fastfeat/nonmax.rs 0 0 forbid
 module libaom/third_party/vector/vector.rs 10 0
 module libaom/types.rs 0 0 forbid
 module platform.rs 5 0
-module simd/aom_dsp/arm/blk_sse_sum_neon.rs 4 4
-module simd/aom_dsp/arm/hadamard_neon.rs 8 7
-module simd/aom_dsp/arm/highbd_hadamard_neon.rs 5 5
-module simd/aom_dsp/arm/highbd_intrapred_neon.rs 93 93
-module simd/aom_dsp/arm/highbd_loopfilter_neon.rs 34 34
-module simd/aom_dsp/arm/highbd_quantize_neon.rs 14 14
-module simd/aom_dsp/arm/highbd_sse_neon.rs 10 10
-module simd/aom_dsp/arm/highbd_variance_neon.rs 20 20
-module simd/aom_dsp/arm/intrapred_neon.rs 166 166
-module simd/aom_dsp/arm/loopfilter_neon.rs 39 39
+module simd/aom_dsp/arm/blk_sse_sum_neon.rs 1 0
+module simd/aom_dsp/arm/hadamard_neon.rs 8 0
+module simd/aom_dsp/arm/highbd_hadamard_neon.rs 3 0
+module simd/aom_dsp/arm/highbd_intrapred_neon.rs 34 0
+module simd/aom_dsp/arm/highbd_loopfilter_neon.rs 16 0
+module simd/aom_dsp/arm/highbd_quantize_neon.rs 4 0
+module simd/aom_dsp/arm/highbd_sse_neon.rs 1 0
+module simd/aom_dsp/arm/highbd_variance_neon.rs 5 0
+module simd/aom_dsp/arm/intrapred_neon.rs 22 0
+module simd/aom_dsp/arm/loopfilter_neon.rs 24 0
 module simd/aom_dsp/arm/mem_neon.rs 107 107
-module simd/aom_dsp/arm/sse_neon.rs 11 11
-module simd/aom_dsp/arm/subtract_neon.rs 2 2
+module simd/aom_dsp/arm/sse_neon.rs 1 0
+module simd/aom_dsp/arm/subtract_neon.rs 2 0
 module simd/aom_dsp/arm/sum_neon.rs 25 25
-module simd/aom_dsp/arm/sum_squares_neon.rs 18 18
+module simd/aom_dsp/arm/sum_squares_neon.rs 5 0
 module simd/aom_dsp/arm/transpose_neon.rs 44 44
-module simd/aom_dsp/arm/variance_neon.rs 17 17
+module simd/aom_dsp/arm/variance_neon.rs 8 0
 module simd/aom_dsp/simd/v128_intrinsics_x86.rs 3 0
 module simd/aom_dsp/simd/v256_intrinsics_v128.rs 0 0 forbid
 module simd/aom_dsp/simd/v256_intrinsics_x86.rs 0 0 forbid
