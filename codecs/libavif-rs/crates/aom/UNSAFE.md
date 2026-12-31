@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 28.35 % |
-| Function-body lines | 271,701 |
-| Safe function-body lines | 77,044 |
+| Function-body lines | 271,700 |
+| Safe function-body lines | 77,043 |
 | `unsafe` function-body lines | 194,657 |
 | `unsafe` regions | 5,697 |
 | Regions without a `SAFETY:` comment | 2,844 |
@@ -3150,7 +3150,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/cfl_avx2.rs` | 58 | 58 | 0 | 475 | SIMD kernel |
 | `simd/av1/common/x86/cfl_sse2.rs` | 17 | 17 | 0 | 130 | SIMD kernel |
 | `simd/av1/common/x86/cfl_ssse3.rs` | 133 | 133 | 0 | 649 | SIMD kernel |
-| `simd/av1/common/x86/filterintra_sse4.rs` | 2 | 0 | 31 | 187 | SIMD kernel |
+| `simd/av1/common/x86/filterintra_sse4.rs` | 2 | 0 | 30 | 187 | SIMD kernel |
 | `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 43 | 43 | 26 | 6,712 | SIMD kernel |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 68 | 68 | 45 | 8,416 | SIMD kernel |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | 5 | 0 | 16 | 79 | SIMD kernel |

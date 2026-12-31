@@ -34,10 +34,9 @@ const DUPLICATE_FIRST_HALF: i32 = 0x44;
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn pack_taps_pair(a: &[i8; 8], b: &[i8; 8]) -> __m128i {
-    _mm_setr_epi8(
-        a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], b[0], b[1], b[2], b[3], b[4], b[5], b[6],
-        b[7],
-    )
+    let lo = i64::from_le_bytes(a.map(|x| x as u8));
+    let hi = i64::from_le_bytes(b.map(|x| x as u8));
+    _mm_set_epi64x(hi, lo)
 }
 
 #[inline]

@@ -18,7 +18,6 @@
 // only in highbd_intrapred_asm_sse2.asm and are not translated (ADR 0058).
 //
 // Translation notes:
-// - `(void)x;` becomes `let _ = x;`.
 // - Store helpers take `dst: *mut u16` directly and index rows by `stride`.
 // - `(int16_t)` arguments of `_mm_set1_epi16` become `as i16`.
 use core::arch::x86_64::*;

@@ -326,7 +326,7 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
     (non_zero_count, non_zero_count_prescan_add_zero, zbins)
 }
 
-#[inline]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn finalize_adaptive_eob_avx2(
     coeff: &[tran_low_t],
