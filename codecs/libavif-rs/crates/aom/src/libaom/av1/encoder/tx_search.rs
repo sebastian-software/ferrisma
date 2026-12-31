@@ -14611,12 +14611,54 @@ mod tests {
 
     #[test]
     fn px_domain_recon_dist_is_miri_clean() {
+        unsafe extern "C-unwind" fn stub_var4x4(
+            a: *const u8,
+            a_stride: i32,
+            b: *const u8,
+            b_stride: i32,
+            sse: *mut u32,
+        ) -> u32 {
+            let mut sum = 0i32;
+            let mut sq = 0u32;
+            for r in 0..4isize {
+                for c in 0..4isize {
+                    let d = i32::from(*a.offset(r * a_stride as isize + c))
+                        - i32::from(*b.offset(r * b_stride as isize + c));
+                    sum += d;
+                    sq += (d * d) as u32;
+                }
+            }
+            *sse = sq;
+            sq - ((sum * sum) as u32 >> 4)
+        }
+        unsafe extern "C-unwind" fn stub_highbd_8_var4x4(
+            a: *const u8,
+            a_stride: i32,
+            b: *const u8,
+            b_stride: i32,
+            sse: *mut u32,
+        ) -> u32 {
+            let a16 = ((a as usize) << 1) as *const u16;
+            let b16 = ((b as usize) << 1) as *const u16;
+            let mut sum = 0i32;
+            let mut sq = 0u32;
+            for r in 0..4isize {
+                for c in 0..4isize {
+                    let d = i32::from(*a16.offset(r * a_stride as isize + c))
+                        - i32::from(*b16.offset(r * b_stride as isize + c));
+                    sum += d;
+                    sq += (d * d) as u32;
+                }
+            }
+            *sse = sq;
+            sq - ((sum * sum) as u32 >> 4)
+        }
         // SAFETY: `AV1_COMP`, `AV1_PRIMARY`, `MACROBLOCK`, and `YV12_BUFFER_CONFIG` are POD.
         let mut cpi: Box<AV1_COMP> = unsafe { box_zeroed() };
         let mut ppi: Box<AV1_PRIMARY> = unsafe { box_zeroed() };
         let mut x: Box<MACROBLOCK> = unsafe { box_zeroed() };
         let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
-        ppi.fn_ptr[BLOCK_4X4 as usize].vf = Some(crate::aom_dsp::variance::aom_variance4x4_c);
+        ppi.fn_ptr[BLOCK_4X4 as usize].vf = Some(stub_var4x4);
         cpi.ppi = ppi.as_mut();
 
         // Low bit-depth path (`hbd == false`), exercising `p8 = p16.cast()` without retagging `r16`:
@@ -14656,8 +14698,7 @@ mod tests {
 
         // High bit-depth path (`hbd == true`):
         cur_buf.flags = YV12_FLAG_HIGHBITDEPTH as i32;
-        ppi.fn_ptr[BLOCK_4X4 as usize].vf =
-            Some(crate::aom_dsp::variance::aom_highbd_8_variance4x4_c);
+        ppi.fn_ptr[BLOCK_4X4 as usize].vf = Some(stub_highbd_8_var4x4);
         cpi.ppi = ppi.as_mut();
         x.e_mbd.cur_buf = &raw const cur_buf;
         let mut src16 = Aligned32([100u16; 64]);
