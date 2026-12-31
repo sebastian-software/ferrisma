@@ -75,19 +75,16 @@ enum Txfm1dKind {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_rows_8x8_avx2(input: *const i16, stride: i32) -> [__m128i; 8] {
-    // SAFETY: caller guarantees `input` is 16-byte aligned at every row `r * stride`
-    // (`0..8`) and each row has at least 8 initialized `i16` values.
-    let s = stride as isize;
+fn load_rows_8x8_core_avx2(mut load_row: impl FnMut(isize) -> __m128i) -> [__m128i; 8] {
     [
-        _mm_load_si128(input as *const __m128i),
-        _mm_load_si128(input.offset(s) as *const __m128i),
-        _mm_load_si128(input.offset(2 * s) as *const __m128i),
-        _mm_load_si128(input.offset(3 * s) as *const __m128i),
-        _mm_load_si128(input.offset(4 * s) as *const __m128i),
-        _mm_load_si128(input.offset(5 * s) as *const __m128i),
-        _mm_load_si128(input.offset(6 * s) as *const __m128i),
-        _mm_load_si128(input.offset(7 * s) as *const __m128i),
+        load_row(0),
+        load_row(1),
+        load_row(2),
+        load_row(3),
+        load_row(4),
+        load_row(5),
+        load_row(6),
+        load_row(7),
     ]
 }
 
@@ -131,22 +128,18 @@ fn col_txfm_8x8_rounding(in_: &mut [__m256i], shift: i32) {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_rows_16xn_avx2<const H: usize>(
-    input: *const i16,
-    stride: i32,
+fn load_rows_16xn_core_avx2<const H: usize>(
     flipud: i32,
+    mut load_row: impl FnMut(isize) -> __m256i,
 ) -> [__m256i; H] {
-    // SAFETY: caller guarantees `input` has `H` rows spaced by `stride`, each with at
-    // least 16 initialized `i16` values.
     let mut out1 = [_mm256_setzero_si256(); H];
     if flipud == 0 {
         for i in 0..H {
-            out1[i] = _mm256_loadu_si256(input.offset((i as i32 * stride) as isize) as *const __m256i);
+            out1[i] = load_row(i as isize);
         }
     } else {
         for i in 0..H {
-            out1[H - 1 - i] =
-                _mm256_loadu_si256(input.offset((i as i32 * stride) as isize) as *const __m256i);
+            out1[H - 1 - i] = load_row(i as isize);
         }
     }
     out1
@@ -255,12 +248,9 @@ fn btf_round_shift_32_avx2(v: __m256i, bit: i32) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn store_buffer_avx2(in_: &[__m256i], mut out: *mut i32, stride: i32) {
-    // SAFETY: caller guarantees `out` is 32-byte aligned at every row `i * stride`
-    // (`0..in_.len()`) and each row has at least 8 writable `i32` slots.
-    for &v in in_ {
-        _mm256_store_si256(out as *mut __m256i, v);
-        out = out.offset(stride as isize);
+fn store_buffer_core_avx2(in_: &[__m256i], mut store_row: impl FnMut(isize, __m256i)) {
+    for (i, &v) in in_.iter().enumerate() {
+        store_row(i as isize, v);
     }
 }
 
@@ -686,23 +676,38 @@ fn fwd_txfm2d_8x8_safe_avx2(
     Some(out)
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fwd_txfm2d_8x8_entry_avx2(
+    tx_type: TX_TYPE,
+    shifts: [i32; 2],
+    load_row: impl FnMut(isize) -> __m128i,
+    store_row: impl FnMut(isize, __m256i),
+) {
+    let rows = load_rows_8x8_core_avx2(load_row);
+    if let Some(out) = fwd_txfm2d_8x8_safe_avx2(rows, tx_type, shifts[0], shifts[1]) {
+        store_buffer_core_avx2(&out, store_row);
+    }
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_avx2(
     input: *const i16,
     coeff: *mut i32,
     stride: i32,
     tx_type: TX_TYPE,
-    bd: i32,
+    _bd: i32,
 ) {
     // SAFETY: caller guarantees `input` has 8 rows of 8 initialized `i16` values (each
     // row 16-byte aligned, spaced by `stride`), and `coeff` is 32-byte aligned with 64
     // writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_8X8]` points to a static `[i8; 3]`.
-    let _ = bd;
     let shift = av1_fwd_txfm_shift_ls[TX_8X8 as usize];
-    let rows = load_rows_8x8_avx2(input, stride);
-    if let Some(out) = fwd_txfm2d_8x8_safe_avx2(rows, tx_type, *shift.add(0) as i32, *shift.add(1) as i32) {
-        store_buffer_avx2(&out, coeff, 8);
-    }
+    fwd_txfm2d_8x8_entry_avx2(
+        tx_type,
+        [*shift.add(0) as i32, *shift.add(1) as i32],
+        |r| _mm_load_si128(input.offset(r * stride as isize) as *const __m128i),
+        |i, v| _mm256_store_si256(coeff.offset(i * 8) as *mut __m256i, v),
+    );
 }
 
 #[inline]
@@ -1381,24 +1386,38 @@ fn fwd_txfm2d_8x16_safe_avx2(
     out
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fwd_txfm2d_8x16_entry_avx2(
+    tx_type: TX_TYPE,
+    shifts: [i32; 3],
+    mut load_row: impl FnMut(isize) -> __m128i,
+    store_row: impl FnMut(isize, __m256i),
+) {
+    let top = load_rows_8x8_core_avx2(&mut load_row);
+    let bot = load_rows_8x8_core_avx2(|r| load_row(r + 8));
+    let out = fwd_txfm2d_8x16_safe_avx2(top, bot, tx_type, shifts);
+    store_buffer_core_avx2(&out, store_row);
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_avx2(
     input: *const i16,
     coeff: *mut i32,
     stride: i32,
     tx_type: TX_TYPE,
-    bd: i32,
+    _bd: i32,
 ) {
     // SAFETY: caller guarantees `input` has 16 rows of 8 initialized `i16` values (each
     // row 16-byte aligned, spaced by `stride`), and `coeff` is 32-byte aligned with 128
     // writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_8X16]` points to a static `[i8; 3]`.
-    let _ = bd;
     let shift = av1_fwd_txfm_shift_ls[TX_8X16 as usize];
-    let shifts = [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32];
-    let top = load_rows_8x8_avx2(input, stride);
-    let bot = load_rows_8x8_avx2(input.offset((8 * stride) as isize), stride);
-    let out = fwd_txfm2d_8x16_safe_avx2(top, bot, tx_type, shifts);
-    store_buffer_avx2(&out, coeff, 8);
+    fwd_txfm2d_8x16_entry_avx2(
+        tx_type,
+        [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32],
+        |r| _mm_load_si128(input.offset(r * stride as isize) as *const __m128i),
+        |i, v| _mm256_store_si256(coeff.offset(i * 8) as *mut __m256i, v),
+    );
 }
 
 static col_highbd_txfm8x8_arr: [Option<Txfm1dKind>; TX_TYPES] = [
@@ -1465,24 +1484,38 @@ fn fwd_txfm2d_16x8_safe_avx2(
     out
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fwd_txfm2d_16x8_entry_avx2(
+    tx_type: TX_TYPE,
+    shifts: [i32; 3],
+    load_row: impl FnMut(isize) -> __m256i,
+    store_row: impl FnMut(isize, __m256i),
+) {
+    let (ud_flip, lr_flip) = flip_cfg(tx_type);
+    let raw = load_rows_16xn_core_avx2::<8>(ud_flip, load_row);
+    let out = fwd_txfm2d_16x8_safe_avx2(&raw, tx_type, shifts, lr_flip);
+    store_buffer_core_avx2(&out, store_row);
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_avx2(
     input: *const i16,
     coeff: *mut i32,
     stride: i32,
     tx_type: TX_TYPE,
-    bd: i32,
+    _bd: i32,
 ) {
     // SAFETY: caller guarantees `input` has 8 rows of 16 initialized `i16` values spaced
     // by `stride`, and `coeff` is 32-byte aligned with 128 writable `i32` slots.
     // `av1_fwd_txfm_shift_ls[TX_16X8]` points to a static `[i8; 3]`.
-    let _ = bd;
     let shift = av1_fwd_txfm_shift_ls[TX_16X8 as usize];
-    let shifts = [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32];
-    let (ud_flip, lr_flip) = flip_cfg(tx_type);
-    let raw = load_rows_16xn_avx2::<8>(input, stride, ud_flip);
-    let out = fwd_txfm2d_16x8_safe_avx2(&raw, tx_type, shifts, lr_flip);
-    store_buffer_avx2(&out, coeff, 8);
+    fwd_txfm2d_16x8_entry_avx2(
+        tx_type,
+        [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32],
+        |r| _mm256_loadu_si256(input.offset(r * stride as isize) as *const __m256i),
+        |i, v| _mm256_store_si256(coeff.offset(i * 8) as *mut __m256i, v),
+    );
 }
 
 #[inline]
@@ -1511,28 +1544,42 @@ fn fwd_txfm2d_16x16_safe_avx2(
     out
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fwd_txfm2d_16x16_entry_avx2(
+    tx_type: TX_TYPE,
+    shifts: [i32; 3],
+    load_row: impl FnMut(isize) -> __m256i,
+    store_row: impl FnMut(isize, __m256i),
+) {
+    if (tx_type as usize) >= TX_TYPES {
+        debug_assert!(false);
+        return;
+    }
+    let (ud_flip, lr_flip) = flip_cfg(tx_type);
+    let raw = load_rows_16xn_core_avx2::<16>(ud_flip, load_row);
+    let out = fwd_txfm2d_16x16_safe_avx2(&raw, tx_type, shifts, lr_flip);
+    store_buffer_core_avx2(&out, store_row);
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_avx2(
     input: *const i16,
     coeff: *mut i32,
     stride: i32,
     tx_type: TX_TYPE,
-    bd: i32,
+    _bd: i32,
 ) {
     // SAFETY: caller guarantees `input` has 16 rows of 16 initialized `i16` values spaced
     // by `stride`, and `coeff` is 32-byte aligned with 256 writable `i32` slots.
     // `av1_fwd_txfm_shift_ls[TX_16X16]` points to a static `[i8; 3]`.
-    let _ = bd;
-    if (tx_type as usize) >= TX_TYPES {
-        debug_assert!(false);
-        return;
-    }
     let shift = av1_fwd_txfm_shift_ls[TX_16X16 as usize];
-    let shifts = [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32];
-    let (ud_flip, lr_flip) = flip_cfg(tx_type);
-    let raw = load_rows_16xn_avx2::<16>(input, stride, ud_flip);
-    let out = fwd_txfm2d_16x16_safe_avx2(&raw, tx_type, shifts, lr_flip);
-    store_buffer_avx2(&out, coeff, 8);
+    fwd_txfm2d_16x16_entry_avx2(
+        tx_type,
+        [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32],
+        |r| _mm256_loadu_si256(input.offset(r * stride as isize) as *const __m256i),
+        |i, v| _mm256_store_si256(coeff.offset(i * 8) as *mut __m256i, v),
+    );
 }
 
 #[inline]
@@ -1951,27 +1998,42 @@ fn fwd_txfm2d_32x32_safe_avx2(
     buf1
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fwd_txfm2d_32x32_entry_avx2(
+    tx_type: TX_TYPE,
+    shifts: [i32; 3],
+    mut load_strip_row: impl FnMut(isize, isize) -> __m256i,
+    store_row: impl FnMut(isize, __m256i),
+) {
+    let mut buf0 = [_mm256_setzero_si256(); 128];
+    for i in 0..2usize {
+        let col_off = (i << 4) as isize;
+        let strip = load_rows_16xn_core_avx2::<32>(0, |r| load_strip_row(col_off, r));
+        unpack_rows_16xn_avx2(&strip, &mut buf0, i << 1, 4, 0);
+    }
+    let buf1 = fwd_txfm2d_32x32_safe_avx2(&mut buf0, tx_type, shifts);
+    store_buffer_core_avx2(&buf1, store_row);
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_avx2(
     input: *const i16,
     output: *mut i32,
     stride: i32,
     tx_type: TX_TYPE,
-    bd: i32,
+    _bd: i32,
 ) {
     // SAFETY: caller guarantees `input` has 32 rows of 32 initialized `i16` values spaced
     // by `stride`, and `output` is 32-byte aligned with 1024 writable `i32` slots.
     // `av1_fwd_txfm_shift_ls[TX_32X32]` points to a static `[i8; 3]`.
-    let _ = bd;
     let shift = av1_fwd_txfm_shift_ls[TX_32X32 as usize];
-    let shifts = [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32];
-    let mut buf0 = [_mm256_setzero_si256(); 128];
-    for i in 0..2usize {
-        let strip = load_rows_16xn_avx2::<32>(input.offset((i << 4) as isize), stride, 0);
-        unpack_rows_16xn_avx2(&strip, &mut buf0, i << 1, 4, 0);
-    }
-    let buf1 = fwd_txfm2d_32x32_safe_avx2(&mut buf0, tx_type, shifts);
-    store_buffer_avx2(&buf1, output, 8);
+    fwd_txfm2d_32x32_entry_avx2(
+        tx_type,
+        [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32],
+        |col, r| _mm256_loadu_si256(input.offset(r * stride as isize + col) as *const __m256i),
+        |i, v| _mm256_store_si256(output.offset(i * 8) as *mut __m256i, v),
+    );
 }
 
 #[inline]
@@ -2992,27 +3054,42 @@ fn fwd_txfm2d_64x64_safe_avx2(buf0: &mut [__m256i; 512], shifts: [i32; 3]) {
     }
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fwd_txfm2d_64x64_entry_avx2(
+    tx_type: TX_TYPE,
+    shifts: [i32; 3],
+    mut load_strip_row: impl FnMut(isize, isize) -> __m256i,
+    store_row: impl FnMut(isize, __m256i),
+) {
+    debug_assert!(tx_type == DCT_DCT);
+    let mut buf0 = [_mm256_setzero_si256(); 512];
+    for i in 0..4usize {
+        let col_off = (i << 4) as isize;
+        let strip = load_rows_16xn_core_avx2::<64>(0, |r| load_strip_row(col_off, r));
+        unpack_rows_16xn_avx2(&strip, &mut buf0, i << 1, 8, 0);
+    }
+    fwd_txfm2d_64x64_safe_avx2(&mut buf0, shifts);
+    store_buffer_core_avx2(&buf0[..128], store_row);
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_avx2(
     input: *const i16,
     output: *mut i32,
     stride: i32,
     tx_type: TX_TYPE,
-    bd: i32,
+    _bd: i32,
 ) {
     // SAFETY: caller guarantees `input` has 64 rows of 64 initialized `i16` values spaced
     // by `stride`, and `output` is 32-byte aligned with 1024 writable `i32` slots (the
     // top-left 32x32 coefficients). `av1_fwd_txfm_shift_ls[TX_64X64]` points to a static
     // `[i8; 3]`.
-    let _ = (bd, tx_type);
-    debug_assert!(tx_type == DCT_DCT);
     let shift = av1_fwd_txfm_shift_ls[TX_64X64 as usize];
-    let shifts = [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32];
-    let mut buf0 = [_mm256_setzero_si256(); 512];
-    for i in 0..4usize {
-        let strip = load_rows_16xn_avx2::<64>(input.offset((i << 4) as isize), stride, 0);
-        unpack_rows_16xn_avx2(&strip, &mut buf0, i << 1, 8, 0);
-    }
-    fwd_txfm2d_64x64_safe_avx2(&mut buf0, shifts);
-    store_buffer_avx2(&buf0[..128], output, 8);
+    fwd_txfm2d_64x64_entry_avx2(
+        tx_type,
+        [*shift.add(0) as i32, *shift.add(1) as i32, *shift.add(2) as i32],
+        |col, r| _mm256_loadu_si256(input.offset(r * stride as isize + col) as *const __m256i),
+        |i, v| _mm256_store_si256(output.offset(i * 8) as *mut __m256i, v),
+    );
 }
