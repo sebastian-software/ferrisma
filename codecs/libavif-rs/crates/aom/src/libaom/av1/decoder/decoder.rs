@@ -12,15 +12,14 @@
 // Ported from upstream/aom/av1/decoder/decoder.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+#[cfg(test)]
 use ::core::ffi::c_void;
 use ::core::mem::size_of;
 use ::core::ptr;
 
 use crate::aom::aom_codec::{aom_internal_error, aom_set_error};
 use crate::aom::aom_image::aom_img_metadata_array_free;
-use crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd;
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
-use crate::aom_scale::aom_scale_rtcd::aom_scale_rtcd;
 use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
 use crate::aom_scale::generic::yv12extend::aom_yv12_copy_frame_c;
 use crate::aom_util::aom_thread::aom_get_worker_interface;
@@ -30,24 +29,25 @@ use crate::av1::common::av1_common_int::{
     unlock_buffer_pool,
 };
 use crate::av1::common::av1_loopfilter::av1_loop_filter_init;
-use crate::av1::common::av1_rtcd::av1_rtcd;
 use crate::av1::common::blockd::is_inter_block;
 use crate::av1::common::quant_common::av1_qm_init;
-use crate::av1::common::reconinter::av1_init_wedge_masks;
-use crate::av1::common::reconintra::av1_init_intra_predictors;
-use crate::av1::common::restoration::av1_loop_restoration_precal;
 use crate::av1::common::thread_common::{av1_loop_filter_dealloc, av1_loop_restoration_dealloc};
 use crate::av1::decoder::decodeframe::{av1_dec_row_mt_dealloc, av1_free_mc_tmp_buf};
 use crate::av1::decoder::obu::aom_decode_frame_from_obus;
 use crate::av1::decoder::types::*;
 use crate::av1::encoder::encoder_utils::equal_dimensions_and_border;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
 mod core {
+    use crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd;
+    use crate::aom_scale::aom_scale_rtcd::aom_scale_rtcd;
     use crate::av1::common::av1_common_int::calc_mi_size;
+    use crate::av1::common::av1_rtcd::av1_rtcd;
     use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
+    use crate::av1::common::reconinter::av1_init_wedge_masks;
+    use crate::av1::common::reconintra::av1_init_intra_predictors;
+    use crate::av1::common::restoration::av1_loop_restoration_precal;
     use crate::platform::c_assert;
     use crate::types::*;
 
@@ -77,6 +77,173 @@ mod core {
         Overflow,
         ReplaceFirst,
         SetFirst,
+    }
+
+    pub(super) struct DecPbi<'a> {
+        pub(super) error_code: &'a mut aom_codec_err_t,
+        pub(super) decoding_first_frame: &'a mut i32,
+        pub(super) meta: PbiMeta,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct PbiMeta {
+        pub(super) camera_frame_header_ready: i32,
+        pub(super) output_all_layers: i32,
+        pub(super) num_output_frames: usize,
+        pub(super) num_workers: i32,
+        pub(super) allocated_tiles: i32,
+        pub(super) has_thread_data: bool,
+        pub(super) has_tile_workers: bool,
+        pub(super) has_tile_data: bool,
+        pub(super) refresh_frame_flags: i32,
+        pub(super) show_existing_frame: i32,
+        pub(super) show_frame: i32,
+        pub(super) seg_enabled: u8,
+        pub(super) mi_rows: i32,
+        pub(super) mi_cols: i32,
+        pub(super) prev_frame_dims: Option<(i32, i32)>,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) const fn make_pbi_meta(
+        camera_frame_header_ready: i32,
+        output_all_layers: i32,
+        num_output_frames: usize,
+        num_workers: i32,
+        allocated_tiles: i32,
+        has_thread_data: bool,
+        has_tile_workers: bool,
+        has_tile_data: bool,
+        refresh_frame_flags: i32,
+        show_existing_frame: i32,
+        show_frame: i32,
+        seg_enabled: u8,
+        mi_rows: i32,
+        mi_cols: i32,
+        prev_frame_dims: Option<(i32, i32)>,
+    ) -> PbiMeta {
+        PbiMeta {
+            camera_frame_header_ready,
+            output_all_layers,
+            num_output_frames,
+            num_workers,
+            allocated_tiles,
+            has_thread_data,
+            has_tile_workers,
+            has_tile_data,
+            refresh_frame_flags,
+            show_existing_frame,
+            show_frame,
+            seg_enabled,
+            mi_rows,
+            mi_cols,
+            prev_frame_dims,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum RefKind {
+        Check,
+        CopyToSd,
+        CopyFromSd,
+        BindExternal,
+    }
+
+    pub(super) const DECODER_C: &::core::ffi::CStr = c"upstream/aom/av1/decoder/decoder.c";
+
+    pub(super) enum DecOp<'a> {
+        WithPbi(&'a mut dyn FnMut(DecPbi<'_>)),
+        AllocFc(bool),
+        InitCreated,
+        RemovePre,
+        FreeWorkerTd(usize),
+        EndTileWorker(usize),
+        DeallocTileRowMt(usize),
+        RemoveFinal(i32),
+        PoolLock(bool),
+        RefreshRef(usize),
+        CurFrame {
+            corrupt: bool,
+            lock: bool,
+            clear: bool,
+        },
+        StoreOut {
+            slot: usize,
+            replace: bool,
+        },
+        FinishFrameBuffers {
+            clear_remapped: bool,
+        },
+        SetLastFrameSegMap {
+            reuse_prev: bool,
+        },
+        ClearSetjmp,
+        PrepRecv(bool),
+        DecodeObus,
+        SyncWorkers,
+        RefOp(i32, RefKind),
+        CopyNewToSd,
+        ErrMsg(&'static ::core::ffi::CStr, bool),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum DecOut {
+        Unit,
+        Bool(bool),
+        I32(i32),
+        Err(aom_codec_err_t),
+        RefCheck {
+            found: bool,
+            dims_equal: bool,
+            border_equal: bool,
+        },
+    }
+
+    pub(super) fn alloc_fc_err_msg(
+        default_ctx: bool,
+    ) -> (&'static ::core::ffi::CStr, &'static ::core::ffi::CStr, i32) {
+        if default_ctx {
+            (
+                c"Failed to allocate cm->default_frame_context at %s:%d",
+                c"Failed to allocate cm->default_frame_context",
+                114,
+            )
+        } else {
+            (
+                c"Failed to allocate cm->fc at %s:%d",
+                c"Failed to allocate cm->fc",
+                111,
+            )
+        }
+    }
+
+    pub(super) fn assert_worker_idx(idx: usize, limit: i32, min_idx: usize) {
+        assert!(idx >= min_idx && i64::try_from(idx).is_ok_and(|i| i < i64::from(limit)));
+    }
+
+    pub(super) fn init_created_pbi_fields(
+        cm: &mut AV1_COMMON,
+        seq: &mut SequenceHeader,
+        pool: *mut BufferPool,
+        free_mi: Option<unsafe extern "C-unwind" fn(*mut CommonModeInfoParams)>,
+        setup_mi: Option<unsafe extern "C-unwind" fn(*mut CommonModeInfoParams)>,
+        set_mb_mi: Option<
+            unsafe extern "C-unwind" fn(*mut CommonModeInfoParams, i32, i32, BLOCK_SIZE),
+        >,
+    ) {
+        cm.ref_frame_map = [::core::ptr::null_mut(); REF_FRAMES as usize];
+        cm.current_frame.frame_number = 0;
+        cm.buffer_pool = pool;
+        seq.bit_depth = AOM_BITS_8;
+        cm.mi_params.free_mi = free_mi;
+        cm.mi_params.setup_mi = setup_mi;
+        cm.mi_params.set_mb_mi = set_mb_mi;
+    }
+
+    pub(super) fn clear_remapped_ref_idx(cm: &mut AV1_COMMON) {
+        for i in 0..INTER_REFS_PER_FRAME as usize {
+            cm.remapped_ref_idx[i] = INVALID_IDX;
+        }
     }
 
     pub(super) fn compute_dec_mb_mi(width: i32, height: i32) -> DecMbMiLayout {
@@ -110,8 +277,36 @@ mod core {
     }
 
     #[inline]
+    pub(super) fn apply_dec_mb_mi(mi_params: &mut CommonModeInfoParams, width: i32, height: i32) {
+        let layout = compute_dec_mb_mi(width, height);
+        mi_params.mi_cols = layout.mi_cols;
+        mi_params.mi_rows = layout.mi_rows;
+        mi_params.mi_stride = layout.mi_stride;
+        mi_params.mb_cols = layout.mb_cols;
+        mi_params.mb_rows = layout.mb_rows;
+        mi_params.MBs = layout.mbs;
+        mi_params.mi_alloc_bsize = layout.mi_alloc_bsize;
+        mi_params.mi_alloc_stride = layout.mi_alloc_stride;
+    }
+
+    #[inline]
+    pub(super) fn clear_mi_fields(mi_params: &mut CommonModeInfoParams) {
+        mi_params.mi_alloc = ::core::ptr::null_mut();
+        mi_params.mi_alloc_size = 0;
+        mi_params.mi_grid_base = ::core::ptr::null_mut();
+        mi_params.mi_grid_size = 0;
+        mi_params.tx_type_map = ::core::ptr::null_mut();
+    }
+
+    #[inline]
     pub(super) fn dec_mi_grid_count(mi_stride: i32, mi_rows: i32) -> usize {
-        (mi_stride * calc_mi_size(mi_rows)) as usize
+        if mi_stride <= 0 || mi_rows <= 0 {
+            return 0;
+        }
+        i64::from(mi_stride)
+            .checked_mul(i64::from(calc_mi_size(mi_rows)))
+            .and_then(|n| usize::try_from(n).ok())
+            .expect("mi_grid_count overflow")
     }
 
     #[inline]
@@ -245,6 +440,655 @@ mod core {
     pub(super) const fn last_output_frame_index(num_output_frames: usize) -> Option<usize> {
         num_output_frames.checked_sub(1)
     }
+
+    fn with_pbi<R>(op: &mut impl FnMut(DecOp<'_>) -> DecOut, f: impl FnOnce(DecPbi<'_>) -> R) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        let mut cb = |p: DecPbi<'_>| {
+            out = Some(f.take().expect("called once")(p));
+        };
+        op(DecOp::WithPbi(&mut cb));
+        out.expect("WithPbi must invoke closure")
+    }
+
+    pub(super) fn decoder_create_body(mut op: impl FnMut(DecOp<'_>) -> DecOut) {
+        op(DecOp::AllocFc(false));
+        op(DecOp::AllocFc(true));
+        av1_rtcd();
+        aom_dsp_rtcd();
+        aom_scale_rtcd();
+        av1_init_intra_predictors();
+        av1_init_wedge_masks();
+        op(DecOp::InitCreated);
+        av1_loop_restoration_precal();
+    }
+
+    pub(super) fn decoder_remove_body(mut op: impl FnMut(DecOp<'_>) -> DecOut) {
+        let m = with_pbi(&mut op, |p| p.meta);
+        op(DecOp::RemovePre);
+        if m.has_thread_data && m.num_workers > 1 {
+            for worker_idx in 1..m.num_workers as usize {
+                op(DecOp::FreeWorkerTd(worker_idx));
+            }
+        }
+        if m.has_tile_workers && m.num_workers > 0 {
+            for i in 0..m.num_workers as usize {
+                op(DecOp::EndTileWorker(i));
+            }
+        }
+        if m.has_tile_data && m.allocated_tiles > 0 {
+            for i in 0..m.allocated_tiles as usize {
+                op(DecOp::DeallocTileRowMt(i));
+            }
+        }
+        op(DecOp::RemoveFinal(m.num_workers));
+    }
+
+    pub(super) fn copy_reference_dec_body(
+        idx: i32,
+        mut op: impl FnMut(DecOp<'_>) -> DecOut,
+    ) -> aom_codec_err_t {
+        let DecOut::RefCheck {
+            found, dims_equal, ..
+        } = op(DecOp::RefOp(idx, RefKind::Check))
+        else {
+            unreachable!();
+        };
+        if !found {
+            let DecOut::Err(code) = op(DecOp::ErrMsg(c"No reference frame", false)) else {
+                unreachable!();
+            };
+            return code;
+        }
+        if !dims_equal {
+            let DecOut::Err(code) = op(DecOp::ErrMsg(c"Incorrect buffer dimensions", false)) else {
+                unreachable!();
+            };
+            return code;
+        }
+        op(DecOp::RefOp(idx, RefKind::CopyToSd));
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn set_reference_dec_body(
+        idx: i32,
+        use_external_ref: i32,
+        setjmp_armed: bool,
+        mut op: impl FnMut(DecOp<'_>) -> DecOut,
+    ) -> aom_codec_err_t {
+        c_assert!(
+            setjmp_armed,
+            c"cm->error->setjmp",
+            c"upstream/aom/av1/decoder/decoder.c",
+            299,
+            c"av1_set_reference_dec"
+        );
+        let DecOut::RefCheck {
+            found,
+            dims_equal,
+            border_equal,
+        } = op(DecOp::RefOp(idx, RefKind::Check))
+        else {
+            unreachable!();
+        };
+        if !found {
+            op(DecOp::ErrMsg(c"No reference frame", true));
+        }
+        if use_external_ref == 0 {
+            if !dims_equal {
+                op(DecOp::ErrMsg(c"Incorrect buffer dimensions", true));
+            }
+            op(DecOp::RefOp(idx, RefKind::CopyFromSd));
+        } else {
+            if !border_equal {
+                op(DecOp::ErrMsg(c"Incorrect buffer dimensions", true));
+            }
+            op(DecOp::RefOp(idx, RefKind::BindExternal));
+        }
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn copy_new_frame_dec_body(
+        border_equal: bool,
+        mut op: impl FnMut(DecOp<'_>) -> DecOut,
+    ) -> aom_codec_err_t {
+        if !border_equal {
+            let DecOut::Err(code) = op(DecOp::ErrMsg(c"Incorrect buffer dimensions", false)) else {
+                unreachable!();
+            };
+            return code;
+        }
+        op(DecOp::CopyNewToSd);
+        AOM_CODEC_OK
+    }
+
+    fn update_frame_buffers_body(frame_decoded: i32, op: &mut impl FnMut(DecOp<'_>) -> DecOut) {
+        let (cam_ready, refresh_flags, show_or_existing, output_all, num_out) = with_pbi(op, |p| {
+            (
+                p.meta.camera_frame_header_ready != 0,
+                p.meta.refresh_frame_flags,
+                p.meta.show_existing_frame != 0 || p.meta.show_frame != 0,
+                p.meta.output_all_layers != 0,
+                p.meta.num_output_frames,
+            )
+        });
+        if frame_decoded != 0 {
+            op(DecOp::PoolLock(true));
+            if !cam_ready {
+                let (slots, count) = refresh_frame_slots(refresh_flags);
+                for &ref_index in &slots[..count] {
+                    op(DecOp::RefreshRef(ref_index));
+                }
+            }
+            if show_or_existing {
+                match plan_output_frame_slot(output_all, num_out) {
+                    OutputFrameSlot::Overflow => {
+                        op(DecOp::CurFrame {
+                            corrupt: true,
+                            lock: false,
+                            clear: false,
+                        });
+                        with_pbi(op, |p| *p.error_code = AOM_CODEC_UNSUP_BITSTREAM);
+                    }
+                    OutputFrameSlot::Append(slot) => {
+                        op(DecOp::StoreOut {
+                            slot,
+                            replace: false,
+                        });
+                    }
+                    OutputFrameSlot::ReplaceFirst => {
+                        op(DecOp::StoreOut {
+                            slot: 0,
+                            replace: true,
+                        });
+                    }
+                    OutputFrameSlot::SetFirst => {
+                        op(DecOp::StoreOut {
+                            slot: 0,
+                            replace: false,
+                        });
+                    }
+                }
+            } else {
+                op(DecOp::CurFrame {
+                    corrupt: false,
+                    lock: false,
+                    clear: false,
+                });
+            }
+            op(DecOp::PoolLock(false));
+        } else {
+            op(DecOp::PoolLock(true));
+            op(DecOp::CurFrame {
+                corrupt: false,
+                lock: false,
+                clear: false,
+            });
+            op(DecOp::PoolLock(false));
+        }
+        op(DecOp::FinishFrameBuffers {
+            clear_remapped: !cam_ready,
+        });
+    }
+
+    pub(super) fn receive_compressed_data_scoped(op: &mut impl FnMut(DecOp<'_>) -> DecOut) -> i32 {
+        let DecOut::I32(frame_decoded) = op(DecOp::DecodeObus) else {
+            unreachable!();
+        };
+        if frame_decoded < 0 {
+            let code = with_pbi(op, |p| *p.error_code);
+            c_assert!(
+                code != AOM_CODEC_OK,
+                c"pbi->error.error_code != AOM_CODEC_OK",
+                c"upstream/aom/av1/decoder/decoder.c",
+                483,
+                c"av1_receive_compressed_data"
+            );
+            op(DecOp::CurFrame {
+                corrupt: true,
+                lock: true,
+                clear: true,
+            });
+            op(DecOp::ClearSetjmp);
+            return 1;
+        }
+        update_frame_buffers_body(frame_decoded, op);
+        let (code, meta) = with_pbi(op, |p| {
+            if frame_decoded != 0 {
+                *p.decoding_first_frame = 0;
+            }
+            (*p.error_code, p.meta)
+        });
+        if code != AOM_CODEC_OK {
+            op(DecOp::ClearSetjmp);
+            return 1;
+        }
+        if meta.show_existing_frame == 0 && meta.seg_enabled != 0 {
+            let (has_prev, pr, pc) = match meta.prev_frame_dims {
+                Some((r, c)) => (true, r, c),
+                None => (false, 0, 0),
+            };
+            let reuse_prev = should_reuse_prev_seg_map(
+                meta.show_existing_frame,
+                meta.seg_enabled,
+                has_prev,
+                meta.mi_rows,
+                meta.mi_cols,
+                pr,
+                pc,
+            );
+            op(DecOp::SetLastFrameSegMap { reuse_prev });
+        }
+        op(DecOp::ClearSetjmp);
+        0
+    }
+
+    pub(super) fn receive_compressed_data_on_jump(mut op: impl FnMut(DecOp<'_>) -> DecOut) -> i32 {
+        op(DecOp::SyncWorkers);
+        op(DecOp::ClearSetjmp);
+        op(DecOp::CurFrame {
+            corrupt: true,
+            lock: true,
+            clear: true,
+        });
+        -1
+    }
+}
+
+struct DecState {
+    pbi: *mut AV1Decoder,
+    cm: *mut AV1_COMMON,
+    pool: *mut BufferPool,
+    sd: *mut YV12_BUFFER_CONFIG,
+    new_frame: *mut YV12_BUFFER_CONFIG,
+    size: usize,
+    psource: *mut *const u8,
+    pool_locked: bool,
+}
+
+impl DecState {
+    const fn empty() -> Self {
+        Self {
+            pbi: ptr::null_mut(),
+            cm: ptr::null_mut(),
+            pool: ptr::null_mut(),
+            sd: ptr::null_mut(),
+            new_frame: ptr::null_mut(),
+            size: 0,
+            psource: ptr::null_mut(),
+            pool_locked: false,
+        }
+    }
+
+    const fn pbi(pbi: *mut AV1Decoder) -> Self {
+        Self {
+            pbi,
+            ..Self::empty()
+        }
+    }
+
+    const fn pbi_pool(pbi: *mut AV1Decoder, pool: *mut BufferPool) -> Self {
+        Self {
+            pbi,
+            pool,
+            ..Self::empty()
+        }
+    }
+
+    const fn pbi_sd(pbi: *mut AV1Decoder, sd: *mut YV12_BUFFER_CONFIG) -> Self {
+        Self {
+            pbi,
+            sd,
+            ..Self::empty()
+        }
+    }
+
+    const fn cm_sd(
+        cm: *mut AV1_COMMON,
+        new_frame: *mut YV12_BUFFER_CONFIG,
+        sd: *mut YV12_BUFFER_CONFIG,
+    ) -> Self {
+        Self {
+            cm,
+            new_frame,
+            sd,
+            ..Self::empty()
+        }
+    }
+
+    const fn receive(pbi: *mut AV1Decoder, size: usize, psource: *mut *const u8) -> Self {
+        Self {
+            pbi,
+            size,
+            psource,
+            ..Self::empty()
+        }
+    }
+}
+
+// SAFETY: caller guarantees the populated pointers in `st` are valid and
+// exclusively accessible for the active decoder entry point; every variant
+// checks nullable pointers and array bounds before dereference and holds no
+// whole-struct `&mut *pbi` borrow across FFI or worker calls.
+unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
+    use core::{DecOp as O, DecOut as R, DecPbi, RefKind as K};
+    let p = st.pbi;
+    let cm = if !st.cm.is_null() {
+        st.cm
+    } else if !p.is_null() {
+        &raw mut (*p).common
+    } else {
+        ptr::null_mut()
+    };
+    match op {
+        O::WithPbi(f) => {
+            assert!(!p.is_null());
+            let prev = (*cm).prev_frame.as_ref().map(|x| (x.mi_rows, x.mi_cols));
+            let meta = core::make_pbi_meta(
+                (*p).camera_frame_header_ready,
+                (*p).output_all_layers,
+                (*p).num_output_frames,
+                (*p).num_workers,
+                (*p).allocated_tiles,
+                !(*p).thread_data.is_null(),
+                !(*p).tile_workers.is_null(),
+                !(*p).tile_data.is_null(),
+                (*cm).current_frame.refresh_frame_flags,
+                (*cm).show_existing_frame,
+                (*cm).show_frame,
+                (*cm).seg.enabled,
+                (*cm).mi_params.mi_rows,
+                (*cm).mi_params.mi_cols,
+                prev,
+            );
+            f(DecPbi {
+                error_code: &mut *(&raw mut (*p).error.error_code),
+                decoding_first_frame: &mut *(&raw mut (*p).decoding_first_frame),
+                meta,
+            });
+            R::Unit
+        }
+        O::AllocFc(def) => {
+            assert!(!cm.is_null() && !(*cm).error.is_null() && (*(*cm).error).setjmp != 0);
+            let fc = aom_memalign(32, size_of::<FRAME_CONTEXT>()).cast::<FRAME_CONTEXT>();
+            if fc.is_null() {
+                let (dbg, rel, line) = core::alloc_fc_err_msg(def);
+                if cfg!(debug_assertions) {
+                    aom_internal_error(
+                        (*cm).error,
+                        AOM_CODEC_MEM_ERROR,
+                        dbg.as_ptr(),
+                        core::DECODER_C.as_ptr(),
+                        line,
+                    );
+                } else {
+                    aom_internal_error((*cm).error, AOM_CODEC_MEM_ERROR, rel.as_ptr());
+                }
+            }
+            ptr::write_bytes(fc.cast::<u8>(), 0, size_of::<FRAME_CONTEXT>());
+            if def {
+                (*cm).default_frame_context = fc;
+            } else {
+                (*cm).fc = fc;
+            }
+            R::Unit
+        }
+        O::InitCreated => {
+            assert!(!p.is_null());
+            (
+                (*p).need_resync,
+                (*p).decoding_first_frame,
+                (*p).error.setjmp,
+            ) = (1, 1, 0);
+            core::init_created_pbi_fields(
+                &mut *(&raw mut (*p).common),
+                &mut *(&raw mut (*p).seq_params),
+                st.pool,
+                Some(dec_free_mi),
+                Some(dec_setup_mi),
+                Some(dec_set_mb_mi),
+            );
+            av1_loop_filter_init(cm);
+            av1_qm_init(&raw mut (*cm).quant_params, av1_num_planes(cm));
+            ((*aom_get_worker_interface()).init).expect("non-null")(&raw mut (*p).lf_worker);
+            (*p).lf_worker.thread_name = c"aom lf worker".as_ptr();
+            R::Unit
+        }
+        O::RemovePre => {
+            assert!(!p.is_null());
+            aom_free_frame_buffer(&raw mut (*p).tile_list_outbuf);
+            ((*aom_get_worker_interface()).end).expect("non-null")(&raw mut (*p).lf_worker);
+            aom_free((*p).lf_worker.data1);
+            (*p).lf_worker.data1 = ptr::null_mut();
+            R::Unit
+        }
+        O::FreeWorkerTd(i) => {
+            assert!(!p.is_null() && !(*p).thread_data.is_null());
+            core::assert_worker_idx(i, (*p).num_workers, 1);
+            let td = (*(*p).thread_data.add(i)).td;
+            if !td.is_null() {
+                av1_free_mc_tmp_buf(td);
+                aom_free(td.cast());
+                (*(*p).thread_data.add(i)).td = ptr::null_mut();
+            }
+            R::Unit
+        }
+        O::EndTileWorker(i) => {
+            assert!(!p.is_null() && !(*p).tile_workers.is_null());
+            core::assert_worker_idx(i, (*p).num_workers, 0);
+            ((*aom_get_worker_interface()).end).expect("non-null")((*p).tile_workers.add(i));
+            R::Unit
+        }
+        O::DeallocTileRowMt(i) => {
+            assert!(!p.is_null() && !(*p).tile_data.is_null());
+            core::assert_worker_idx(i, (*p).allocated_tiles, 0);
+            av1_dec_row_mt_dealloc(&raw mut (*(*p).tile_data.add(i)).dec_row_mt_sync);
+            R::Unit
+        }
+        O::RemoveFinal(nw) => {
+            assert!(!p.is_null());
+            if !(*p).row_mt_mutex_.is_null() {
+                crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*p).row_mt_mutex_));
+                aom_free((*p).row_mt_mutex_.cast());
+            }
+            if !(*p).row_mt_cond_.is_null() {
+                crate::platform::sync_op(crate::platform::SyncOp::CondDestroy((*p).row_mt_cond_));
+                aom_free((*p).row_mt_cond_.cast());
+            }
+            for ptr in [
+                (*p).thread_data.cast(),
+                (*p).dcb.xd.seg_mask.cast(),
+                (*p).tile_data.cast(),
+                (*p).tile_workers.cast(),
+            ] {
+                aom_free(ptr);
+            }
+            if nw > 0 {
+                av1_loop_filter_dealloc(&raw mut (*p).lf_row_sync);
+                av1_loop_restoration_dealloc(&raw mut (*p).lr_row_sync);
+                av1_dealloc_dec_jobs(&raw mut (*p).tile_mt_info);
+            }
+            av1_dec_free_cb_buf(p);
+            av1_free_mc_tmp_buf(&raw mut (*p).td);
+            aom_img_metadata_array_free((*p).metadata);
+            av1_remove_common(cm);
+            aom_free(p.cast());
+            (st.pbi, st.cm) = (ptr::null_mut(), ptr::null_mut());
+            R::Unit
+        }
+        O::PoolLock(lock) => {
+            assert!(
+                !cm.is_null() && !(*cm).buffer_pool.is_null(),
+                "buffer_pool must be non-null"
+            );
+            if lock {
+                assert!(!st.pool_locked, "pool must not already be locked");
+                lock_buffer_pool((*cm).buffer_pool);
+                st.pool_locked = true;
+            } else {
+                assert!(st.pool_locked, "pool must be locked");
+                unlock_buffer_pool((*cm).buffer_pool);
+                st.pool_locked = false;
+            }
+            R::Unit
+        }
+        O::RefreshRef(i) => {
+            assert!(!cm.is_null() && i < REF_FRAMES as usize && !(*cm).cur_frame.is_null());
+            decrease_ref_count((*cm).ref_frame_map[i], (*cm).buffer_pool);
+            (*cm).ref_frame_map[i] = (*cm).cur_frame;
+            (*(*cm).cur_frame).ref_count += 1;
+            R::Unit
+        }
+        O::CurFrame {
+            corrupt,
+            lock,
+            clear,
+        } => {
+            assert!(!cm.is_null());
+            if !clear || !(*cm).cur_frame.is_null() {
+                if corrupt {
+                    (*(*cm).cur_frame.as_mut().expect("cf")).buf.corrupted = 1;
+                }
+                if lock {
+                    assert!(!(*cm).buffer_pool.is_null(), "buffer_pool must be non-null");
+                    assert!(!st.pool_locked, "pool must not already be locked");
+                    lock_buffer_pool((*cm).buffer_pool);
+                }
+                decrease_ref_count((*cm).cur_frame, (*cm).buffer_pool);
+                if lock {
+                    unlock_buffer_pool((*cm).buffer_pool);
+                }
+                if clear {
+                    (*cm).cur_frame = ptr::null_mut();
+                }
+            }
+            R::Unit
+        }
+        O::StoreOut { slot, replace } => {
+            assert!(!p.is_null() && slot < MAX_NUM_SPATIAL_LAYERS as usize);
+            if replace {
+                decrease_ref_count((*p).output_frames[slot], (*cm).buffer_pool);
+            }
+            ((*p).output_frames[slot], (*p).num_output_frames) = ((*cm).cur_frame, slot + 1);
+            R::Unit
+        }
+        O::FinishFrameBuffers { clear_remapped } => {
+            assert!(!cm.is_null());
+            (*cm).cur_frame = ptr::null_mut();
+            if clear_remapped {
+                core::clear_remapped_ref_idx(&mut *cm);
+            }
+            R::Unit
+        }
+        O::SetLastFrameSegMap { reuse_prev } => {
+            assert!(!cm.is_null());
+            (*cm).last_frame_seg_map = if reuse_prev {
+                (*cm)
+                    .prev_frame
+                    .as_ref()
+                    .map_or(ptr::null_mut(), |x| x.seg_map)
+            } else {
+                ptr::null_mut()
+            };
+            R::Unit
+        }
+        O::ClearSetjmp => {
+            assert!(!p.is_null());
+            (*p).error.setjmp = 0;
+            R::Unit
+        }
+        O::PrepRecv(empty) => {
+            assert!(!p.is_null());
+            ((*p).error.error_code, (*p).error.has_detail) = (AOM_CODEC_OK, 0);
+            if empty {
+                if let Some(r) = get_ref_frame_buf(cm, LAST_FRAME as MV_REFERENCE_FRAME).as_mut() {
+                    r.buf.corrupted = 1;
+                }
+            }
+            let ok = !assign_cur_frame_new_fb(cm).is_null();
+            if !ok {
+                (*p).error.error_code = AOM_CODEC_MEM_ERROR;
+            }
+            R::Bool(ok)
+        }
+        O::DecodeObus => {
+            assert!(!p.is_null() && !st.psource.is_null());
+            let src = *st.psource;
+            (*p).error.setjmp = 1;
+            R::I32(aom_decode_frame_from_obus(
+                p,
+                src,
+                src.add(st.size),
+                st.psource,
+            ))
+        }
+        O::SyncWorkers => {
+            assert!(!p.is_null());
+            let sync = ((*aom_get_worker_interface()).sync).expect("non-null");
+            sync(&raw mut (*p).lf_worker);
+            if !(*p).tile_workers.is_null() && (*p).num_workers > 0 {
+                for i in 0..(*p).num_workers as usize {
+                    sync((*p).tile_workers.add(i));
+                }
+            }
+            R::Unit
+        }
+        O::RefOp(idx, kind) => {
+            assert!(!cm.is_null() && !st.sd.is_null());
+            let r = get_ref_frame(cm, idx);
+            let dims = |b: *const YV12_BUFFER_CONFIG| core::PlaneDims {
+                y_width: (*b).c2rust_unnamed.c2rust_unnamed.y_width,
+                y_height: (*b).c2rust_unnamed_0.c2rust_unnamed.y_height,
+                uv_width: (*b).c2rust_unnamed.c2rust_unnamed.uv_width,
+                uv_height: (*b).c2rust_unnamed_0.c2rust_unnamed.uv_height,
+            };
+            match kind {
+                K::Check => R::RefCheck {
+                    found: !r.is_null(),
+                    dims_equal: !r.is_null() && core::equal_plane_dimensions(dims(r), dims(st.sd)),
+                    border_equal: !r.is_null() && equal_dimensions_and_border(r, st.sd) != 0,
+                },
+                K::CopyToSd | K::CopyFromSd => {
+                    assert!(!r.is_null());
+                    let (s, d) = if kind == K::CopyToSd {
+                        (r, st.sd)
+                    } else {
+                        (st.sd, r)
+                    };
+                    aom_yv12_copy_frame_c(s, d, av1_num_planes(cm));
+                    R::Unit
+                }
+                K::BindExternal => {
+                    assert!(!r.is_null());
+                    let b = (*r).c2rust_unnamed_4.c2rust_unnamed;
+                    (*r).store_buf_adr = [b.y_buffer, b.u_buffer, b.v_buffer];
+                    (*r).c2rust_unnamed_4.c2rust_unnamed = (*st.sd).c2rust_unnamed_4.c2rust_unnamed;
+                    (*r).use_external_reference_buffers = 1;
+                    R::Unit
+                }
+            }
+        }
+        O::CopyNewToSd => {
+            assert!(!cm.is_null() && !st.new_frame.is_null() && !st.sd.is_null());
+            aom_yv12_copy_frame_c(st.new_frame, st.sd, av1_num_planes(cm));
+            R::Unit
+        }
+        O::ErrMsg(msg, raise) => {
+            let err = if !p.is_null() {
+                &raw mut (*p).error
+            } else {
+                assert!(!cm.is_null());
+                (*cm).error
+            };
+            if raise {
+                aom_internal_error(err, AOM_CODEC_ERROR, msg.as_ptr());
+                R::Unit
+            } else {
+                aom_set_error(err, AOM_CODEC_ERROR, msg.as_ptr());
+                R::Err((*err).error_code)
+            }
+        }
+    }
 }
 
 // SAFETY: caller guarantees `buf` is null or points to a live `RefCntBuffer`
@@ -256,17 +1100,13 @@ pub(crate) unsafe extern "C-unwind" fn decrease_ref_count(
     buf: *mut RefCntBuffer,
     pool: *mut BufferPool,
 ) {
-    if !buf.is_null() {
-        let mut ref_count = (*buf).ref_count;
-        let has_raw_data = !(*buf).raw_frame_buffer.data.is_null();
-        let should_release = core::decrement_ref_count(&mut ref_count, has_raw_data);
-        (*buf).ref_count = ref_count;
-        if should_release {
-            ((*pool).release_fb_cb).expect("non-null function pointer")(
+    if let Some(b) = buf.as_mut() {
+        if core::decrement_ref_count(&mut b.ref_count, !b.raw_frame_buffer.data.is_null()) {
+            ((*pool).release_fb_cb).expect("non-null")(
                 (*pool).cb_priv,
-                &raw mut (*buf).raw_frame_buffer,
+                &raw mut b.raw_frame_buffer,
             );
-            core::clear_raw_frame_buffer(&mut (*buf).raw_frame_buffer);
+            core::clear_raw_frame_buffer(&mut b.raw_frame_buffer);
         }
     }
 }
@@ -278,24 +1118,16 @@ unsafe extern "C-unwind" fn dec_set_mb_mi(
     height: i32,
     _min_partition_size: BLOCK_SIZE,
 ) {
-    let layout = core::compute_dec_mb_mi(width, height);
-    (*mi_params).mi_cols = layout.mi_cols;
-    (*mi_params).mi_rows = layout.mi_rows;
-    (*mi_params).mi_stride = layout.mi_stride;
-    (*mi_params).mb_cols = layout.mb_cols;
-    (*mi_params).mb_rows = layout.mb_rows;
-    (*mi_params).MBs = layout.mbs;
-    (*mi_params).mi_alloc_bsize = layout.mi_alloc_bsize;
-    (*mi_params).mi_alloc_stride = layout.mi_alloc_stride;
+    core::apply_dec_mb_mi(&mut *mi_params, width, height);
 }
 
 // SAFETY: caller guarantees `mi_params` points to a valid `CommonModeInfoParams`
 // whose `mi_grid_base` buffer has room for `mi_stride * calc_mi_size(mi_rows)`
 // pointers.
 unsafe extern "C-unwind" fn dec_setup_mi(mi_params: *mut CommonModeInfoParams) {
-    let count = core::dec_mi_grid_count((*mi_params).mi_stride, (*mi_params).mi_rows);
-    if count > 0 && !(*mi_params).mi_grid_base.is_null() {
-        ptr::write_bytes((*mi_params).mi_grid_base, 0, count);
+    let n = core::dec_mi_grid_count((*mi_params).mi_stride, (*mi_params).mi_rows);
+    if n > 0 && !(*mi_params).mi_grid_base.is_null() {
+        ptr::write_bytes((*mi_params).mi_grid_base, 0, n);
     }
 }
 
@@ -303,14 +1135,10 @@ unsafe extern "C-unwind" fn dec_setup_mi(mi_params: *mut CommonModeInfoParams) {
 // whose `mi_alloc`, `mi_grid_base`, and `tx_type_map` pointers are null or
 // owned `aom_memalign`/`aom_malloc`/`aom_calloc` allocations.
 unsafe extern "C-unwind" fn dec_free_mi(mi_params: *mut CommonModeInfoParams) {
-    aom_free((*mi_params).mi_alloc.cast::<c_void>());
-    (*mi_params).mi_alloc = ptr::null_mut();
-    (*mi_params).mi_alloc_size = 0;
-    aom_free((*mi_params).mi_grid_base.cast::<c_void>());
-    (*mi_params).mi_grid_base = ptr::null_mut();
-    (*mi_params).mi_grid_size = 0;
-    aom_free((*mi_params).tx_type_map.cast::<c_void>());
-    (*mi_params).tx_type_map = ptr::null_mut();
+    aom_free((*mi_params).mi_alloc.cast());
+    aom_free((*mi_params).mi_grid_base.cast());
+    aom_free((*mi_params).tx_type_map.cast());
+    core::clear_mi_fields(&mut *mi_params);
 }
 
 // SAFETY: caller guarantees `pool` is null or points to a live `BufferPool`
@@ -321,98 +1149,20 @@ pub unsafe extern "C-unwind" fn av1_decoder_create(pool: *mut BufferPool) -> *mu
         return ptr::null_mut();
     }
     ptr::write_bytes(pbi.cast::<u8>(), 0, size_of::<AV1Decoder>());
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    (*cm).seq_params = &raw mut (*pbi).seq_params;
-    (*cm).error = &raw mut (*pbi).error;
-    match crate::jump::scope((&raw mut (*pbi).error.jmp).cast(), || {
+    (*pbi).common.seq_params = &raw mut (*pbi).seq_params;
+    (*pbi).common.error = &raw mut (*pbi).error;
+    let mut st = DecState::pbi_pool(pbi, pool);
+    if crate::jump::scope((&raw mut (*pbi).error.jmp).cast(), || {
         (*pbi).error.setjmp = 1;
-        c_assert!(
-            (*(*cm).error).setjmp != 0,
-            c"((cm)->error)->setjmp",
-            c"upstream/aom/av1/decoder/decoder.c",
-            111,
-            c"av1_decoder_create"
-        );
-        (*cm).fc = aom_memalign(32, size_of::<FRAME_CONTEXT>()).cast::<FRAME_CONTEXT>();
-        if (*cm).fc.is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate cm->fc at %s:%d".as_ptr(),
-                    c"upstream/aom/av1/decoder/decoder.c".as_ptr(),
-                    111,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate cm->fc".as_ptr(),
-                );
-            }
-        }
-        c_assert!(
-            (*(*cm).error).setjmp != 0,
-            c"((cm)->error)->setjmp",
-            c"upstream/aom/av1/decoder/decoder.c",
-            114,
-            c"av1_decoder_create"
-        );
-        (*cm).default_frame_context =
-            aom_memalign(32, size_of::<FRAME_CONTEXT>()).cast::<FRAME_CONTEXT>();
-        if (*cm).default_frame_context.is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate cm->default_frame_context at %s:%d".as_ptr(),
-                    c"upstream/aom/av1/decoder/decoder.c".as_ptr(),
-                    114,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Failed to allocate cm->default_frame_context".as_ptr(),
-                );
-            }
-        }
-        ptr::write_bytes((*cm).fc.cast::<u8>(), 0, size_of::<FRAME_CONTEXT>());
-        ptr::write_bytes(
-            (*cm).default_frame_context.cast::<u8>(),
-            0,
-            size_of::<FRAME_CONTEXT>(),
-        );
-        (*pbi).need_resync = 1;
-        av1_rtcd();
-        aom_dsp_rtcd();
-        aom_scale_rtcd();
-        av1_init_intra_predictors();
-        av1_init_wedge_masks();
-        (*cm).ref_frame_map = [ptr::null_mut(); REF_FRAMES as usize];
-        (*cm).current_frame.frame_number = 0;
-        (*pbi).decoding_first_frame = 1;
-        (*pbi).common.buffer_pool = pool;
-        (*(*cm).seq_params).bit_depth = AOM_BITS_8;
-        (*cm).mi_params.free_mi = Some(dec_free_mi);
-        (*cm).mi_params.setup_mi = Some(dec_setup_mi);
-        (*cm).mi_params.set_mb_mi = Some(dec_set_mb_mi);
-        av1_loop_filter_init(cm);
-        av1_qm_init(&raw mut (*cm).quant_params, av1_num_planes(cm));
-        av1_loop_restoration_precal();
-        (*pbi).error.setjmp = 0;
-        ((*aom_get_worker_interface()).init).expect("non-null function pointer")(
-            &raw mut (*pbi).lf_worker,
-        );
-        (*pbi).lf_worker.thread_name = c"aom lf worker".as_ptr();
+        core::decoder_create_body(|op| dec_op(&mut st, op));
+    })
+    .is_some()
+    {
         pbi
-    }) {
-        Some(value) => value,
-        None => {
-            (*pbi).error.setjmp = 0;
-            av1_decoder_remove(pbi);
-            ptr::null_mut()
-        }
+    } else {
+        (*pbi).error.setjmp = 0;
+        av1_decoder_remove(pbi);
+        ptr::null_mut()
     }
 }
 
@@ -425,9 +1175,9 @@ pub unsafe extern "C-unwind" fn av1_dealloc_dec_jobs(tile_mt_info: *mut AV1DecTi
             crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
                 (*tile_mt_info).job_mutex,
             ));
-            aom_free((*tile_mt_info).job_mutex.cast::<c_void>());
+            aom_free((*tile_mt_info).job_mutex.cast());
         }
-        aom_free((*tile_mt_info).job_queue.cast::<c_void>());
+        aom_free((*tile_mt_info).job_queue.cast());
         ptr::write_bytes(tile_mt_info.cast::<u8>(), 0, size_of::<AV1DecTileMTData>());
     }
 }
@@ -435,7 +1185,7 @@ pub unsafe extern "C-unwind" fn av1_dealloc_dec_jobs(tile_mt_info: *mut AV1DecTi
 // SAFETY: caller guarantees `pbi` points to a valid `AV1Decoder` whose
 // `cb_buffer_base` is null or an owned `aom_memalign`/`aom_malloc` allocation.
 pub unsafe extern "C-unwind" fn av1_dec_free_cb_buf(pbi: *mut AV1Decoder) {
-    aom_free((*pbi).cb_buffer_base.cast::<c_void>());
+    aom_free((*pbi).cb_buffer_base.cast());
     (*pbi).cb_buffer_base = ptr::null_mut();
     (*pbi).cb_buffer_alloc_size = 0;
 }
@@ -443,57 +1193,10 @@ pub unsafe extern "C-unwind" fn av1_dec_free_cb_buf(pbi: *mut AV1Decoder) {
 // SAFETY: caller guarantees `pbi` is null or an exclusively owned `AV1Decoder`
 // allocated by `av1_decoder_create`, with all external references finished.
 pub unsafe extern "C-unwind" fn av1_decoder_remove(pbi: *mut AV1Decoder) {
-    if pbi.is_null() {
-        return;
+    if !pbi.is_null() {
+        let mut st = DecState::pbi(pbi);
+        core::decoder_remove_body(|op| dec_op(&mut st, op));
     }
-    let winterface = aom_get_worker_interface();
-    aom_free_frame_buffer(&raw mut (*pbi).tile_list_outbuf);
-    ((*winterface).end).expect("non-null function pointer")(&raw mut (*pbi).lf_worker);
-    aom_free((*pbi).lf_worker.data1);
-    let num_workers = (*pbi).num_workers;
-    if !(*pbi).thread_data.is_null() {
-        for worker_idx in 1..num_workers {
-            let thread_data = (*pbi).thread_data.add(worker_idx as usize);
-            if !(*thread_data).td.is_null() {
-                av1_free_mc_tmp_buf((*thread_data).td);
-                aom_free((*thread_data).td.cast::<c_void>());
-            }
-        }
-        aom_free((*pbi).thread_data.cast::<c_void>());
-    }
-    aom_free((*pbi).dcb.xd.seg_mask.cast::<c_void>());
-    if !(*pbi).tile_workers.is_null() {
-        for i in 0..num_workers {
-            let worker = (*pbi).tile_workers.add(i as usize);
-            ((*winterface).end).expect("non-null function pointer")(worker);
-        }
-    }
-    if !(*pbi).row_mt_mutex_.is_null() {
-        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*pbi).row_mt_mutex_));
-        aom_free((*pbi).row_mt_mutex_.cast::<c_void>());
-    }
-    if !(*pbi).row_mt_cond_.is_null() {
-        crate::platform::sync_op(crate::platform::SyncOp::CondDestroy((*pbi).row_mt_cond_));
-        aom_free((*pbi).row_mt_cond_.cast::<c_void>());
-    }
-    if !(*pbi).tile_data.is_null() {
-        for i in 0..(*pbi).allocated_tiles {
-            let tile_data = (*pbi).tile_data.add(i as usize);
-            av1_dec_row_mt_dealloc(&raw mut (*tile_data).dec_row_mt_sync);
-        }
-    }
-    aom_free((*pbi).tile_data.cast::<c_void>());
-    aom_free((*pbi).tile_workers.cast::<c_void>());
-    if num_workers > 0 {
-        av1_loop_filter_dealloc(&raw mut (*pbi).lf_row_sync);
-        av1_loop_restoration_dealloc(&raw mut (*pbi).lr_row_sync);
-        av1_dealloc_dec_jobs(&raw mut (*pbi).tile_mt_info);
-    }
-    av1_dec_free_cb_buf(pbi);
-    av1_free_mc_tmp_buf(&raw mut (*pbi).td);
-    aom_img_metadata_array_free((*pbi).metadata);
-    av1_remove_common(&raw mut (*pbi).common);
-    aom_free(pbi.cast::<c_void>());
 }
 
 // SAFETY: caller guarantees `pbi`, `xd`, and `r` are valid, `(*xd).mi` points
@@ -506,13 +1209,14 @@ pub unsafe extern "C-unwind" fn av1_visit_palette(
     visit: palette_visitor_fn_t,
 ) {
     let mbmi = *(*xd).mi;
-    let is_inter = is_inter_block(mbmi) != 0;
-    let num_planes = av1_num_planes(&raw mut (*pbi).common);
-    let palette_sizes = (*mbmi).palette_mode_info.palette_size;
-    let (planes, count) =
-        core::palette_planes_to_visit(is_inter, num_planes, (*xd).is_chroma_ref, palette_sizes);
+    let (planes, count) = core::palette_planes_to_visit(
+        is_inter_block(mbmi) != 0,
+        av1_num_planes(&raw mut (*pbi).common),
+        (*xd).is_chroma_ref,
+        (*mbmi).palette_mode_info.palette_size,
+    );
     for &plane in &planes[..count] {
-        visit.expect("non-null function pointer")(xd, plane, r);
+        visit.expect("non-null")(xd, plane, r);
     }
 }
 
@@ -524,39 +1228,8 @@ pub unsafe extern "C-unwind" fn av1_copy_reference_dec(
     idx: i32,
     sd: *mut YV12_BUFFER_CONFIG,
 ) -> aom_codec_err_t {
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    let num_planes = av1_num_planes(cm);
-    let cfg: *const YV12_BUFFER_CONFIG = get_ref_frame(cm, idx);
-    if cfg.is_null() {
-        aom_set_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_ERROR,
-            c"No reference frame".as_ptr(),
-        );
-        return (*pbi).error.error_code;
-    }
-    let cfg_dims = core::PlaneDims {
-        y_width: (*cfg).c2rust_unnamed.c2rust_unnamed.y_width,
-        y_height: (*cfg).c2rust_unnamed_0.c2rust_unnamed.y_height,
-        uv_width: (*cfg).c2rust_unnamed.c2rust_unnamed.uv_width,
-        uv_height: (*cfg).c2rust_unnamed_0.c2rust_unnamed.uv_height,
-    };
-    let sd_dims = core::PlaneDims {
-        y_width: (*sd).c2rust_unnamed.c2rust_unnamed.y_width,
-        y_height: (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height,
-        uv_width: (*sd).c2rust_unnamed.c2rust_unnamed.uv_width,
-        uv_height: (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height,
-    };
-    if !core::equal_plane_dimensions(cfg_dims, sd_dims) {
-        aom_set_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_ERROR,
-            c"Incorrect buffer dimensions".as_ptr(),
-        );
-        return (*pbi).error.error_code;
-    }
-    aom_yv12_copy_frame_c(cfg, sd, num_planes);
-    AOM_CODEC_OK
+    let mut st = DecState::pbi_sd(pbi, sd);
+    core::copy_reference_dec_body(idx, |op| dec_op(&mut st, op))
 }
 
 // SAFETY: caller guarantees `cm` is a valid `AV1_COMMON` with `(*(*cm).error).setjmp != 0`,
@@ -568,59 +1241,10 @@ pub unsafe extern "C-unwind" fn av1_set_reference_dec(
     use_external_ref: i32,
     sd: *mut YV12_BUFFER_CONFIG,
 ) -> aom_codec_err_t {
-    let num_planes = av1_num_planes(cm);
-    c_assert!(
-        (*(*cm).error).setjmp != 0,
-        c"cm->error->setjmp",
-        c"upstream/aom/av1/decoder/decoder.c",
-        299,
-        c"av1_set_reference_dec"
-    );
-    let ref_buf: *mut YV12_BUFFER_CONFIG = get_ref_frame(cm, idx);
-    if ref_buf.is_null() {
-        aom_internal_error((*cm).error, AOM_CODEC_ERROR, c"No reference frame".as_ptr());
-    }
-    if use_external_ref == 0 {
-        let ref_dims = core::PlaneDims {
-            y_width: (*ref_buf).c2rust_unnamed.c2rust_unnamed.y_width,
-            y_height: (*ref_buf).c2rust_unnamed_0.c2rust_unnamed.y_height,
-            uv_width: (*ref_buf).c2rust_unnamed.c2rust_unnamed.uv_width,
-            uv_height: (*ref_buf).c2rust_unnamed_0.c2rust_unnamed.uv_height,
-        };
-        let sd_dims = core::PlaneDims {
-            y_width: (*sd).c2rust_unnamed.c2rust_unnamed.y_width,
-            y_height: (*sd).c2rust_unnamed_0.c2rust_unnamed.y_height,
-            uv_width: (*sd).c2rust_unnamed.c2rust_unnamed.uv_width,
-            uv_height: (*sd).c2rust_unnamed_0.c2rust_unnamed.uv_height,
-        };
-        if !core::equal_plane_dimensions(ref_dims, sd_dims) {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_ERROR,
-                c"Incorrect buffer dimensions".as_ptr(),
-            );
-        }
-        aom_yv12_copy_frame_c(sd, ref_buf, num_planes);
-    } else {
-        if equal_dimensions_and_border(ref_buf, sd) == 0 {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_ERROR,
-                c"Incorrect buffer dimensions".as_ptr(),
-            );
-        }
-        (*ref_buf).store_buf_adr[0] = (*ref_buf).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-        (*ref_buf).store_buf_adr[1] = (*ref_buf).c2rust_unnamed_4.c2rust_unnamed.u_buffer;
-        (*ref_buf).store_buf_adr[2] = (*ref_buf).c2rust_unnamed_4.c2rust_unnamed.v_buffer;
-        (*ref_buf).c2rust_unnamed_4.c2rust_unnamed.y_buffer =
-            (*sd).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-        (*ref_buf).c2rust_unnamed_4.c2rust_unnamed.u_buffer =
-            (*sd).c2rust_unnamed_4.c2rust_unnamed.u_buffer;
-        (*ref_buf).c2rust_unnamed_4.c2rust_unnamed.v_buffer =
-            (*sd).c2rust_unnamed_4.c2rust_unnamed.v_buffer;
-        (*ref_buf).use_external_reference_buffers = 1;
-    }
-    AOM_CODEC_OK
+    let mut st = DecState::cm_sd(cm, ptr::null_mut(), sd);
+    core::set_reference_dec_body(idx, use_external_ref, (*(*cm).error).setjmp != 0, |op| {
+        dec_op(&mut st, op)
+    })
 }
 
 // SAFETY: caller guarantees `cm`, `new_frame`, and `sd` point to valid
@@ -630,74 +1254,10 @@ pub unsafe extern "C-unwind" fn av1_copy_new_frame_dec(
     new_frame: *mut YV12_BUFFER_CONFIG,
     sd: *mut YV12_BUFFER_CONFIG,
 ) -> aom_codec_err_t {
-    let num_planes = av1_num_planes(cm);
-    if equal_dimensions_and_border(new_frame, sd) == 0 {
-        aom_set_error(
-            (*cm).error,
-            AOM_CODEC_ERROR,
-            c"Incorrect buffer dimensions".as_ptr(),
-        );
-        return (*(*cm).error).error_code;
-    }
-    aom_yv12_copy_frame_c(new_frame, sd, num_planes);
-    AOM_CODEC_OK
-}
-
-// SAFETY: caller guarantees `pbi` is a valid `AV1Decoder` whose `common.cur_frame`
-// is an active reference-counted frame buffer in `common.buffer_pool`.
-unsafe fn update_frame_buffers(pbi: *mut AV1Decoder, frame_decoded: i32) {
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    let pool: *mut BufferPool = (*cm).buffer_pool;
-    if frame_decoded != 0 {
-        lock_buffer_pool(pool);
-        if (*pbi).camera_frame_header_ready == 0 {
-            let (slots, count) = core::refresh_frame_slots((*cm).current_frame.refresh_frame_flags);
-            for &ref_index in &slots[..count] {
-                decrease_ref_count((*cm).ref_frame_map[ref_index], pool);
-                (*cm).ref_frame_map[ref_index] = (*cm).cur_frame;
-                (*(*cm).cur_frame).ref_count += 1;
-            }
-        }
-        if (*cm).show_existing_frame != 0 || (*cm).show_frame != 0 {
-            match core::plan_output_frame_slot(
-                (*pbi).output_all_layers != 0,
-                (*pbi).num_output_frames,
-            ) {
-                core::OutputFrameSlot::Overflow => {
-                    (*(*cm).cur_frame).buf.corrupted = 1;
-                    decrease_ref_count((*cm).cur_frame, pool);
-                    (*pbi).error.error_code = AOM_CODEC_UNSUP_BITSTREAM;
-                }
-                core::OutputFrameSlot::Append(slot) => {
-                    (*pbi).output_frames[slot] = (*cm).cur_frame;
-                    (*pbi).num_output_frames = slot + 1;
-                }
-                core::OutputFrameSlot::ReplaceFirst => {
-                    decrease_ref_count((*pbi).output_frames[0], pool);
-                    (*pbi).output_frames[0] = (*cm).cur_frame;
-                    (*pbi).num_output_frames = 1;
-                }
-                core::OutputFrameSlot::SetFirst => {
-                    (*pbi).output_frames[0] = (*cm).cur_frame;
-                    (*pbi).num_output_frames = 1;
-                }
-            }
-        } else {
-            decrease_ref_count((*cm).cur_frame, pool);
-        }
-        unlock_buffer_pool(pool);
-    } else {
-        lock_buffer_pool(pool);
-        decrease_ref_count((*cm).cur_frame, pool);
-        unlock_buffer_pool(pool);
-    }
-    (*cm).cur_frame = ptr::null_mut();
-    if (*pbi).camera_frame_header_ready == 0 {
-        let remapped = (&raw mut (*cm).remapped_ref_idx).cast::<i32>();
-        for i in 0..INTER_REFS_PER_FRAME as usize {
-            remapped.add(i).write(INVALID_IDX);
-        }
-    }
+    let mut st = DecState::cm_sd(cm, new_frame, sd);
+    core::copy_new_frame_dec_body(equal_dimensions_and_border(new_frame, sd) != 0, |op| {
+        dec_op(&mut st, op)
+    })
 }
 
 // SAFETY: caller guarantees `pbi` is an initialized `AV1Decoder`, `psource` is
@@ -708,93 +1268,14 @@ pub unsafe extern "C-unwind" fn av1_receive_compressed_data(
     size: usize,
     psource: *mut *const u8,
 ) -> i32 {
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    let source: *const u8 = *psource;
-    (*pbi).error.error_code = AOM_CODEC_OK;
-    (*pbi).error.has_detail = 0;
-    if size == 0 {
-        let ref_buf: *mut RefCntBuffer = get_ref_frame_buf(cm, LAST_FRAME as MV_REFERENCE_FRAME);
-        if !ref_buf.is_null() {
-            (*ref_buf).buf.corrupted = 1;
-        }
-    }
-    if assign_cur_frame_new_fb(cm).is_null() {
-        (*pbi).error.error_code = AOM_CODEC_MEM_ERROR;
+    let mut st = DecState::receive(pbi, size, psource);
+    if dec_op(&mut st, core::DecOp::PrepRecv(size == 0)) != core::DecOut::Bool(true) {
         return 1;
     }
-    let release_cur = || {
-        let pool: *mut BufferPool = (*cm).buffer_pool;
-        if !(*cm).cur_frame.is_null() {
-            (*(*cm).cur_frame).buf.corrupted = 1;
-            lock_buffer_pool(pool);
-            decrease_ref_count((*cm).cur_frame, pool);
-            unlock_buffer_pool(pool);
-            (*cm).cur_frame = ptr::null_mut();
-        }
-    };
-    match crate::jump::scope((&raw mut (*pbi).error.jmp).cast(), || {
-        (*pbi).error.setjmp = 1;
-        let frame_decoded: i32 = aom_decode_frame_from_obus(pbi, source, source.add(size), psource);
-        if frame_decoded < 0 {
-            c_assert!(
-                (*pbi).error.error_code != AOM_CODEC_OK,
-                c"pbi->error.error_code != AOM_CODEC_OK",
-                c"upstream/aom/av1/decoder/decoder.c",
-                483,
-                c"av1_receive_compressed_data"
-            );
-            release_cur();
-            (*pbi).error.setjmp = 0;
-            return 1;
-        }
-        update_frame_buffers(pbi, frame_decoded);
-        if frame_decoded != 0 {
-            (*pbi).decoding_first_frame = 0;
-        }
-        if (*pbi).error.error_code != AOM_CODEC_OK {
-            (*pbi).error.setjmp = 0;
-            return 1;
-        }
-        if (*cm).show_existing_frame == 0 && (*cm).seg.enabled != 0 {
-            let prev = (*cm).prev_frame;
-            let (prev_rows, prev_cols) = if !prev.is_null() {
-                ((*prev).mi_rows, (*prev).mi_cols)
-            } else {
-                (0, 0)
-            };
-            if core::should_reuse_prev_seg_map(
-                (*cm).show_existing_frame,
-                (*cm).seg.enabled,
-                !prev.is_null(),
-                (*cm).mi_params.mi_rows,
-                (*cm).mi_params.mi_cols,
-                prev_rows,
-                prev_cols,
-            ) {
-                (*cm).last_frame_seg_map = (*prev).seg_map;
-            } else {
-                (*cm).last_frame_seg_map = ptr::null_mut();
-            }
-        }
-        (*pbi).error.setjmp = 0;
-        0
-    }) {
-        Some(value) => value,
-        None => {
-            let winterface = aom_get_worker_interface();
-            (*pbi).error.setjmp = 0;
-            ((*winterface).sync).expect("non-null function pointer")(&raw mut (*pbi).lf_worker);
-            if !(*pbi).tile_workers.is_null() {
-                for i in 0..(*pbi).num_workers {
-                    ((*winterface).sync).expect("non-null function pointer")(
-                        (*pbi).tile_workers.add(i as usize),
-                    );
-                }
-            }
-            release_cur();
-            -1
-        }
-    }
+    crate::jump::scope((&raw mut (*pbi).error.jmp).cast(), || {
+        core::receive_compressed_data_scoped(&mut |op| dec_op(&mut st, op))
+    })
+    .unwrap_or_else(|| core::receive_compressed_data_on_jump(|op| dec_op(&mut st, op)))
 }
 
 // SAFETY: caller guarantees `pbi` is an initialized `AV1Decoder` whose
@@ -933,6 +1414,178 @@ mod tests {
             assert_eq!(buf.raw_frame_buffer.size, 0);
             assert_eq!(released, 1);
             decrease_ref_count(ptr::null_mut(), &raw mut pool);
+        }
+    }
+
+    fn boxed_zeroed<T>() -> Box<T> {
+        let layout = ::std::alloc::Layout::new::<T>();
+        // SAFETY: `T` is a plain C struct valid when all-zero; `layout` is non-zero sized.
+        unsafe {
+            let ptr = ::std::alloc::alloc_zeroed(layout).cast::<T>();
+            assert!(!ptr.is_null());
+            Box::from_raw(ptr)
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn dec_op_rejects_out_of_bounds_ref_slot() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut st = DecState {
+            pbi: &raw mut *pbi,
+            ..DecState::empty()
+        };
+        // SAFETY: `st.pbi` is valid; `REF_FRAMES` is out of bounds and must panic before indexing.
+        unsafe {
+            let _ = dec_op(&mut st, core::DecOp::RefreshRef(REF_FRAMES as usize));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn dec_op_rejects_out_of_bounds_output_slot() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut st = DecState {
+            pbi: &raw mut *pbi,
+            ..DecState::empty()
+        };
+        // SAFETY: `st.pbi` is valid; `MAX_NUM_SPATIAL_LAYERS` is out of bounds and must panic.
+        unsafe {
+            let _ = dec_op(
+                &mut st,
+                core::DecOp::StoreOut {
+                    slot: MAX_NUM_SPATIAL_LAYERS as usize,
+                    replace: false,
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn dec_mi_grid_count_handles_nonpositive_inputs() {
+        assert_eq!(core::dec_mi_grid_count(0, 16), 0);
+        assert_eq!(core::dec_mi_grid_count(16, 0), 0);
+        assert_eq!(core::dec_mi_grid_count(-4, 16), 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn dec_worker_idx_rejects_usize_max_under_overflow_checks_off() {
+        core::assert_worker_idx(usize::MAX, i32::MAX, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn dec_worker_idx_rejects_zero_when_min_is_one() {
+        core::assert_worker_idx(0, 4, 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn dec_op_rejects_double_remove_final() {
+        let pbi = aom_memalign(32, size_of::<AV1Decoder>()).cast::<AV1Decoder>();
+        assert!(!pbi.is_null());
+        let mut st = DecState::pbi(pbi);
+        // SAFETY: `pbi` is a freshly allocated 32-byte-aligned zeroed
+        // `AV1Decoder` owned by `st`; the first `RemoveFinal(0)` frees it and
+        // clears `st.pbi` to null so the second call must panic instead of
+        // double-freeing.
+        unsafe {
+            ptr::write_bytes(pbi.cast::<u8>(), 0, size_of::<AV1Decoder>());
+            let _ = dec_op(&mut st, core::DecOp::RemoveFinal(0));
+            assert!(st.pbi.is_null());
+            let _ = dec_op(&mut st, core::DecOp::RemoveFinal(0));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "buffer_pool must be non-null")]
+    fn dec_op_rejects_pool_lock_with_null_buffer_pool() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut st = DecState::pbi(&raw mut *pbi);
+        // SAFETY: `pbi` is valid; `common.buffer_pool` is null and must panic before locking.
+        unsafe {
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(true));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must be locked")]
+    fn dec_op_rejects_pool_unlock_without_lock() {
+        struct MutexGuard(*mut BufferPool, bool);
+        impl Drop for MutexGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `pool` initialized with `MutexInit`.
+                unsafe {
+                    if self.1 {
+                        unlock_buffer_pool(self.0);
+                    }
+                    crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
+                        &raw mut (*self.0).pool_mutex,
+                    ));
+                }
+            }
+        }
+        let mut pool: Box<BufferPool> = boxed_zeroed();
+        let pool_ptr = &raw mut *pool;
+        // SAFETY: `pool_ptr` is exclusively owned and live for the test.
+        unsafe {
+            assert_eq!(
+                crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+                    &raw mut (*pool_ptr).pool_mutex,
+                    ptr::null::<crate::platform::pthread_mutexattr_t>(),
+                )),
+                0
+            );
+        }
+        let _guard = MutexGuard(pool_ptr, false);
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        pbi.common.buffer_pool = pool_ptr;
+        let mut st = DecState::pbi(&raw mut *pbi);
+        // SAFETY: `pbi` and `pool` are valid; unlocking without locking must panic.
+        unsafe {
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(false));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must not already be locked")]
+    fn dec_op_rejects_double_pool_lock() {
+        struct MutexGuard(*mut BufferPool, bool);
+        impl Drop for MutexGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `pool` initialized with `MutexInit`.
+                unsafe {
+                    if self.1 {
+                        unlock_buffer_pool(self.0);
+                    }
+                    crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
+                        &raw mut (*self.0).pool_mutex,
+                    ));
+                }
+            }
+        }
+        let mut pool: Box<BufferPool> = boxed_zeroed();
+        let pool_ptr = &raw mut *pool;
+        // SAFETY: `pool_ptr` is exclusively owned and live for the test.
+        unsafe {
+            assert_eq!(
+                crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+                    &raw mut (*pool_ptr).pool_mutex,
+                    ptr::null::<crate::platform::pthread_mutexattr_t>(),
+                )),
+                0
+            );
+        }
+        let mut guard = MutexGuard(pool_ptr, false);
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        pbi.common.buffer_pool = pool_ptr;
+        let mut st = DecState::pbi(&raw mut *pbi);
+        // SAFETY: `pbi` and `pool` are valid; second `PoolLock(true)` must panic before re-locking.
+        unsafe {
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(true));
+            guard.1 = true;
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(true));
         }
     }
 }
