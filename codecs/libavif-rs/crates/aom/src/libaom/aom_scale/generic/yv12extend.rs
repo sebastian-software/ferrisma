@@ -278,6 +278,26 @@ mod env {
                     assert_eq!(self.is_hbd(), src.is_hbd());
                     let (sbuf, soff) = src.checked_row_span(plane, src_row, src_col, width);
                     let (dbuf, doff) = self.checked_row_span(plane, dst_row, dst_col, width);
+                    let hbd = self.is_hbd();
+                    let scale = if hbd { 2i128 } else { 1i128 };
+                    let s_base = if hbd {
+                        CONVERT_TO_SHORTPTR(sbuf).addr() as i128
+                    } else {
+                        sbuf.addr() as i128
+                    };
+                    let d_base = if hbd {
+                        CONVERT_TO_SHORTPTR(dbuf).addr() as i128
+                    } else {
+                        dbuf.addr() as i128
+                    };
+                    let s_start = s_base + (soff as i128) * scale;
+                    let s_end = s_start + (width as i128) * scale;
+                    let d_start = d_base + (doff as i128) * scale;
+                    let d_end = d_start + (width as i128) * scale;
+                    assert!(
+                        s_end <= d_start || d_end <= s_start,
+                        "CopyRectRow src and dst spans overlap"
+                    );
                     ValidatedOp::CopyRow {
                         sbuf,
                         soff,
@@ -1112,5 +1132,60 @@ mod tests {
             left: 1,
             right: 1,
         });
+    }
+
+    #[test]
+    #[should_panic]
+    fn ybf_handle_rejects_overlapping_copy_rect_row_same_buf() {
+        // Probe A6 (8-bit): overlapping CopyRectRow across two handles on the same buffer must panic.
+        let mut buf = [0u8; 32];
+        let mut cfg = zeroed_ybf();
+        cfg.c2rust_unnamed.c2rust_unnamed.y_width = 8;
+        cfg.c2rust_unnamed_0.c2rust_unnamed.y_height = 4;
+        cfg.c2rust_unnamed_3.c2rust_unnamed.y_stride = 8;
+        cfg.c2rust_unnamed_4.c2rust_unnamed.y_buffer = buf.as_mut_ptr();
+        let src = unsafe { env::YbfHandle::new(&raw const cfg) };
+        let mut dst = unsafe { env::YbfHandle::new(&raw const cfg) };
+        dst.run_plane_op(env::PlaneOp::CopyRectRow {
+            src: &src,
+            plane: 0,
+            src_row: 0,
+            src_col: 0,
+            dst_row: 0,
+            dst_col: 2,
+            width: 4,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn ybf_handle_rejects_overlapping_copy_rect_row_hbd() {
+        // Probe A6 (HBD): overlapping CopyRectRow across two handles on the same HBD buffer must panic.
+        let mut fb = zeroed_ybf();
+        unsafe {
+            assert_eq!(
+                aom_alloc_frame_buffer(&raw mut fb, 16, 16, 1, 1, 1, 32, 32, false, 0),
+                0
+            );
+        }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let src = unsafe { env::YbfHandle::new(&raw const fb) };
+            let mut dst = unsafe { env::YbfHandle::new(&raw const fb) };
+            dst.run_plane_op(env::PlaneOp::CopyRectRow {
+                src: &src,
+                plane: 0,
+                src_row: 0,
+                src_col: 1,
+                dst_row: 0,
+                dst_col: 3,
+                width: 4,
+            });
+        }));
+        unsafe {
+            assert_eq!(aom_free_frame_buffer(&raw mut fb), 0);
+        }
+        if let Err(err) = res {
+            std::panic::resume_unwind(err);
+        }
     }
 }

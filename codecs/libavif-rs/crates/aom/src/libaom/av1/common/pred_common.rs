@@ -596,34 +596,6 @@ mod core {
         });
         a + l
     }
-
-    #[cfg(test)]
-    #[inline]
-    pub(super) fn tx_size_context(
-        mbmi: &MB_MODE_INFO,
-        above: Option<(&MB_MODE_INFO, u8)>,
-        left: Option<(&MB_MODE_INFO, u8)>,
-    ) -> i32 {
-        let max_tx_size = max_txsize_rect_lookup[mbmi.bsize as usize];
-        let max_tx_wide = tx_size_wide[max_tx_size as usize];
-        let max_tx_high = tx_size_high[max_tx_size as usize];
-
-        let above_ctx = above.map(|(a_mi, txfm_ctx)| {
-            if is_inter(a_mi) {
-                i32::from(i32::from(block_size_wide[a_mi.bsize as usize]) >= max_tx_wide)
-            } else {
-                i32::from(i32::from(txfm_ctx) >= max_tx_wide)
-            }
-        });
-        let left_ctx = left.map(|(l_mi, txfm_ctx)| {
-            if is_inter(l_mi) {
-                i32::from(i32::from(block_size_high[l_mi.bsize as usize]) >= max_tx_high)
-            } else {
-                i32::from(i32::from(txfm_ctx) >= max_tx_high)
-            }
-        });
-        above_ctx.unwrap_or(0) + left_ctx.unwrap_or(0)
-    }
 }
 
 // SAFETY: caller guarantees `xd` is valid and `xd.mi` points to a valid `MB_MODE_INFO` pointer;
@@ -1285,21 +1257,22 @@ mod tests {
         // brf (1) < arf2 (2) -> 0
         assert_eq!(core::pred_context_brf_or_arf2(&counts), 0);
 
-        let mut mbmi = zero_mbmi();
-        mbmi.bsize = BLOCK_16X16;
-        let mut above = zero_mbmi();
-        above.ref_frame = [LAST_FRAME as i8, NONE_FRAME as i8];
-        above.bsize = BLOCK_16X16; // inter block width 16 >= max_tx_wide 16 -> 1
-        let mut left = zero_mbmi();
-        left.ref_frame = [INTRA_FRAME as i8, NONE_FRAME as i8];
         assert_eq!(
-            core::tx_size_context(&mbmi, Some((&above, 4)), Some((&left, 16))),
+            core::tx_size_context_vals(
+                BLOCK_16X16,
+                Some((true, BLOCK_16X16, 4)),
+                Some((false, BLOCK_4X4, 16)),
+            ),
             2
         );
         assert_eq!(
-            core::tx_size_context(&mbmi, Some((&above, 4)), Some((&left, 8))),
+            core::tx_size_context_vals(
+                BLOCK_16X16,
+                Some((true, BLOCK_16X16, 4)),
+                Some((false, BLOCK_4X4, 8)),
+            ),
             1
         );
-        assert_eq!(core::tx_size_context(&mbmi, None, None), 0);
+        assert_eq!(core::tx_size_context_vals(BLOCK_16X16, None, None), 0);
     }
 }

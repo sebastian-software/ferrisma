@@ -120,6 +120,7 @@ mod env {
     use core::mem::size_of;
     use core::ptr;
 
+    #[cfg(all(not(miri), debug_assertions))]
     use crate::aom::aom_codec::aom_internal_error;
     use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
     use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
@@ -130,57 +131,58 @@ mod env {
 
     use super::{CdefBufferSizes, RESTORATION_TMPBUF_ELEMS};
 
-    pub(super) enum AllocKind {
+    enum AllocKind {
         M(usize),
         A(usize, usize),
         C(usize, usize),
     }
 
     #[derive(Clone, Copy)]
-    pub(super) struct OomSpec {
+    #[allow(dead_code)]
+    struct OomSpec {
         dbg: &'static CStr,
         rel: &'static CStr,
         line: u32,
         func: &'static CStr,
     }
 
-    pub(super) const OOM_LINEBUF: OomSpec = OomSpec {
+    const OOM_LINEBUF: OomSpec = OomSpec {
         dbg: c"Failed to allocate linebuf[plane] at %s:%d",
         rel: c"Failed to allocate linebuf[plane]",
         line: 154,
         func: c"alloc_cdef_linebuf",
     };
-    pub(super) const OOM_SRCBUF: OomSpec = OomSpec {
+    const OOM_SRCBUF: OomSpec = OomSpec {
         dbg: c"Failed to allocate *srcbuf at %s:%d",
         rel: c"Failed to allocate *srcbuf",
         line: 163,
         func: c"alloc_cdef_bufs",
     };
-    pub(super) const OOM_COLBUF: OomSpec = OomSpec {
+    const OOM_COLBUF: OomSpec = OomSpec {
         dbg: c"Failed to allocate colbuf[plane] at %s:%d",
         rel: c"Failed to allocate colbuf[plane]",
         line: 168,
         func: c"alloc_cdef_bufs",
     };
-    pub(super) const OOM_ROWMT: OomSpec = OomSpec {
+    const OOM_ROWMT: OomSpec = OomSpec {
         dbg: c"Failed to allocate *cdef_row_mt at %s:%d",
         rel: c"Failed to allocate *cdef_row_mt",
         line: 178,
         func: c"alloc_cdef_row_sync",
     };
-    pub(super) const OOM_MUTEX: OomSpec = OomSpec {
+    const OOM_MUTEX: OomSpec = OomSpec {
         dbg: c"Failed to allocate (*cdef_row_mt)[row_idx].row_mutex_ at %s:%d",
         rel: c"Failed to allocate (*cdef_row_mt)[row_idx].row_mutex_",
         line: 182,
         func: c"alloc_cdef_row_sync",
     };
-    pub(super) const OOM_COND: OomSpec = OomSpec {
+    const OOM_COND: OomSpec = OomSpec {
         dbg: c"Failed to allocate (*cdef_row_mt)[row_idx].row_cond_ at %s:%d",
         rel: c"Failed to allocate (*cdef_row_mt)[row_idx].row_cond_",
         line: 186,
         func: c"alloc_cdef_row_sync",
     };
-    pub(super) const OOM_WORKER: OomSpec = OomSpec {
+    const OOM_WORKER: OomSpec = OomSpec {
         dbg: c"Failed to allocate *cdef_worker at %s:%d",
         rel: c"Failed to allocate *cdef_worker",
         line: 285,
@@ -236,12 +238,17 @@ mod env {
             AllocKind::C(n, sz) => aom_calloc(n, sz),
         };
         if p.is_null() {
-            let f = c"upstream/aom/av1/common/alloccommon.c".as_ptr();
-            if cfg!(debug_assertions) {
+            #[cfg(all(not(miri), debug_assertions))]
+            {
+                let f = c"upstream/aom/av1/common/alloccommon.c".as_ptr();
                 aom_internal_error(err, AOM_CODEC_MEM_ERROR, s.dbg.as_ptr(), f, s.line);
-            } else {
-                aom_internal_error(err, AOM_CODEC_MEM_ERROR, s.rel.as_ptr());
             }
+            #[cfg(any(miri, not(debug_assertions)))]
+            crate::aom::aom_codec::aom_internal_error_static(
+                err,
+                AOM_CODEC_MEM_ERROR,
+                Some(s.rel.to_bytes()),
+            );
         }
         p
     }
@@ -272,7 +279,11 @@ mod env {
 
     pub(super) enum CdefOp {
         Free(CdefSlot),
-        Alloc(CdefSlot, AllocKind, OomSpec),
+        AllocLinebuf(usize, usize),
+        AllocSrc(Option<usize>, usize),
+        AllocCol(Option<usize>, usize, usize),
+        AllocWorkers(usize),
+        AllocRowSync(usize),
         FreeRowSyncSlot(usize),
         InitRowSyncSlot(usize),
         CommitSizes(CdefBufferSizes, i32),
@@ -307,7 +318,11 @@ mod env {
 
         // SAFETY: caller guarantees `cm`, `cw`, and `cs` are non-null, aligned,
         // exclusively owned for `'a`, and contain only null or libaom-allocated
-        // CDEF buffers/sync objects; when `with_seq`, `seq_params` and `error` are non-null/valid.
+        // CDEF buffers/sync objects; whenever `*cw` is non-null, it points to at
+        // least `(*cm).cdef_info.allocated_num_workers.max(0)` `AV1CdefWorkerData`
+        // entries; whenever `(*cs).cdef_row_mt` is non-null, it points to at least
+        // `(*cm).cdef_info.allocated_mi_rows.max(0)` `AV1CdefRowSync` entries; when
+        // `with_seq`, `seq_params` and `error` are non-null/valid.
         #[inline]
         pub(super) unsafe fn new(
             cm: *mut AV1_COMMON,
@@ -371,7 +386,7 @@ mod env {
 
         pub(super) fn exec(&mut self, op: CdefOp) -> bool {
             let mut cap_upd: Option<(bool, usize)> = None;
-            match &op {
+            let alloc_spec: Option<(CdefSlot, AllocKind, OomSpec)> = match &op {
                 CdefOp::Free(s) => {
                     self.check_slot(*s);
                     if matches!(s, CdefSlot::Workers) {
@@ -380,27 +395,72 @@ mod env {
                     if matches!(s, CdefSlot::RowSync) {
                         cap_upd = Some((false, 0));
                     }
+                    None
                 }
-                CdefOp::Alloc(s, k, _) => {
+                CdefOp::AllocLinebuf(p, sz) => {
                     assert!(self.state.is_some(), "alloc requires seq/error state");
-                    self.check_slot(*s);
-                    if let (CdefSlot::Workers, AllocKind::C(n, _)) = (s, k) {
-                        cap_upd = Some((true, *n));
-                    }
-                    if let (CdefSlot::RowSync, AllocKind::C(n, _)) = (s, k) {
-                        cap_upd = Some((false, *n));
-                    }
+                    let s = CdefSlot::Line(*p);
+                    self.check_slot(s);
+                    Some((s, AllocKind::M(*sz), OOM_LINEBUF))
                 }
-                CdefOp::FreeRowSyncSlot(r) => assert!(*r < self.row_sync_cap),
+                CdefOp::AllocSrc(w, sz) => {
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
+                    let s = CdefSlot::Src(*w);
+                    self.check_slot(s);
+                    Some((s, AllocKind::A(16, *sz), OOM_SRCBUF))
+                }
+                CdefOp::AllocCol(w, p, sz) => {
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
+                    let s = CdefSlot::Col(*w, *p);
+                    self.check_slot(s);
+                    Some((s, AllocKind::M(*sz), OOM_COLBUF))
+                }
+                CdefOp::AllocWorkers(n) => {
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
+                    assert!(i32::try_from(*n).is_ok(), "worker count overflow");
+                    cap_upd = Some((true, *n));
+                    Some((
+                        CdefSlot::Workers,
+                        AllocKind::C(*n, size_of::<AV1CdefWorkerData>()),
+                        OOM_WORKER,
+                    ))
+                }
+                CdefOp::AllocRowSync(n) => {
+                    assert!(self.state.is_some(), "alloc requires seq/error state");
+                    assert!(i32::try_from(*n).is_ok(), "row sync count overflow");
+                    cap_upd = Some((false, *n));
+                    Some((
+                        CdefSlot::RowSync,
+                        AllocKind::C(*n, size_of::<AV1CdefRowSync>()),
+                        OOM_ROWMT,
+                    ))
+                }
+                CdefOp::FreeRowSyncSlot(r) => {
+                    assert!(*r < self.row_sync_cap);
+                    None
+                }
                 CdefOp::InitRowSyncSlot(r) => {
                     assert!(self.state.is_some() && *r < self.row_sync_cap);
+                    None
                 }
-                CdefOp::CommitSizes(_, _) => {}
-            }
-            // SAFETY: all slot/worker/row bounds and `error` non-null invariants were checked
-            // above; freed pointers are nulled immediately and allocated pointers are stored
-            // before any subsequent fallible allocation.
-            let was_null = unsafe {
+                CdefOp::CommitSizes(s, nw) => {
+                    assert!(s.num_mi_rows >= 0 && *nw >= 0);
+                    assert!(
+                        self.worker_cap == 0 || (*nw as usize) <= self.worker_cap,
+                        "CommitSizes worker count exceeds live allocation"
+                    );
+                    assert!(
+                        self.row_sync_cap == 0 || (s.num_mi_rows as usize) <= self.row_sync_cap,
+                        "CommitSizes row count exceeds live allocation"
+                    );
+                    None
+                }
+            };
+            // SAFETY: all slot/worker/row bounds, element sizes, and `error` non-null
+            // invariants were established above; freed pointers are nulled immediately,
+            // allocated pointers are stored before any subsequent fallible allocation,
+            // and `worker_cap`/`row_sync_cap` grow only when the returned pointer is non-null.
+            let ok = unsafe {
                 let (ci, err, cw, cs) = (
                     &mut (*self.cm).cdef_info,
                     (*self.cm).error,
@@ -418,76 +478,98 @@ mod env {
                         CdefSlot::RowSync => (&raw mut (*cs).cdef_row_mt).cast(),
                     }
                 };
-                match op {
-                    CdefOp::Free(s) => {
-                        let p = slot(s);
-                        (aom_free(*p), *p = ptr::null_mut());
-                        true
+                if let Some((s, k, oom)) = alloc_spec {
+                    let p = slot(s);
+                    let was_null = (*p).is_null();
+                    if was_null {
+                        *p = alloc_or_oom(err, k, oom);
                     }
-                    CdefOp::Alloc(s, k, oom) => {
-                        let p = slot(s);
-                        let n = (*p).is_null();
-                        if n {
-                            *p = alloc_or_oom(err, k, oom);
+                    let allocated = was_null && !(*p).is_null();
+                    if allocated {
+                        if let Some((is_w, n)) = cap_upd {
+                            if is_w {
+                                ci.allocated_num_workers = n as i32;
+                            } else {
+                                ci.allocated_mi_rows = n as i32;
+                            }
                         }
-                        n
                     }
-                    CdefOp::FreeRowSyncSlot(r) => {
-                        let e = &mut *(*cs).cdef_row_mt.add(r);
-                        if !e.row_mutex_.is_null() {
-                            sync_op(SyncOp::MutexDestroy(e.row_mutex_));
+                    allocated
+                } else {
+                    match op {
+                        CdefOp::Free(s) => {
+                            let p = slot(s);
+                            (aom_free(*p), *p = ptr::null_mut());
+                            if matches!(s, CdefSlot::Workers) {
+                                ci.allocated_num_workers = 0;
+                            }
+                            if matches!(s, CdefSlot::RowSync) {
+                                ci.allocated_mi_rows = 0;
+                            }
+                            true
+                        }
+                        CdefOp::FreeRowSyncSlot(r) => {
+                            let e = &mut *(*cs).cdef_row_mt.add(r);
+                            if !e.row_mutex_.is_null() {
+                                sync_op(SyncOp::MutexDestroy(e.row_mutex_));
+                                (
+                                    aom_free(e.row_mutex_.cast()),
+                                    e.row_mutex_ = ptr::null_mut(),
+                                );
+                            }
+                            if !e.row_cond_.is_null() {
+                                sync_op(SyncOp::CondDestroy(e.row_cond_));
+                                (aom_free(e.row_cond_.cast()), e.row_cond_ = ptr::null_mut());
+                            }
+                            false
+                        }
+                        CdefOp::InitRowSyncSlot(r) => {
+                            let e = &mut *(*cs).cdef_row_mt.add(r);
+                            if e.row_mutex_.is_null() {
+                                e.row_mutex_ = alloc_or_oom(
+                                    err,
+                                    AllocKind::M(size_of::<pthread_mutex_t>()),
+                                    OOM_MUTEX,
+                                )
+                                .cast();
+                                if !e.row_mutex_.is_null() {
+                                    sync_op(SyncOp::MutexInit(e.row_mutex_, ptr::null()));
+                                }
+                            }
+                            if e.row_cond_.is_null() {
+                                e.row_cond_ = alloc_or_oom(
+                                    err,
+                                    AllocKind::M(size_of::<pthread_cond_t>()),
+                                    OOM_COND,
+                                )
+                                .cast();
+                                if !e.row_cond_.is_null() {
+                                    sync_op(SyncOp::CondInit(e.row_cond_, ptr::null()));
+                                }
+                            }
+                            false
+                        }
+                        CdefOp::CommitSizes(s, nw) => {
                             (
-                                aom_free(e.row_mutex_.cast()),
-                                e.row_mutex_ = ptr::null_mut(),
+                                ci.allocated_srcbuf_size,
+                                ci.allocated_colbuf_size,
+                                ci.allocated_linebuf_size,
+                                ci.allocated_mi_rows,
+                                ci.allocated_num_workers,
+                            ) = (
+                                s.srcbuf_size,
+                                s.colbuf_size,
+                                s.linebuf_size,
+                                s.num_mi_rows,
+                                nw,
                             );
+                            false
                         }
-                        if !e.row_cond_.is_null() {
-                            sync_op(SyncOp::CondDestroy(e.row_cond_));
-                            (aom_free(e.row_cond_.cast()), e.row_cond_ = ptr::null_mut());
-                        }
-                        false
-                    }
-                    CdefOp::InitRowSyncSlot(r) => {
-                        let e = &mut *(*cs).cdef_row_mt.add(r);
-                        if e.row_mutex_.is_null() {
-                            e.row_mutex_ = alloc_or_oom(
-                                err,
-                                AllocKind::M(size_of::<pthread_mutex_t>()),
-                                OOM_MUTEX,
-                            )
-                            .cast();
-                            sync_op(SyncOp::MutexInit(e.row_mutex_, ptr::null()));
-                        }
-                        if e.row_cond_.is_null() {
-                            e.row_cond_ = alloc_or_oom(
-                                err,
-                                AllocKind::M(size_of::<pthread_cond_t>()),
-                                OOM_COND,
-                            )
-                            .cast();
-                            sync_op(SyncOp::CondInit(e.row_cond_, ptr::null()));
-                        }
-                        false
-                    }
-                    CdefOp::CommitSizes(s, nw) => {
-                        (
-                            ci.allocated_srcbuf_size,
-                            ci.allocated_colbuf_size,
-                            ci.allocated_linebuf_size,
-                            ci.allocated_mi_rows,
-                            ci.allocated_num_workers,
-                        ) = (
-                            s.srcbuf_size,
-                            s.colbuf_size,
-                            s.linebuf_size,
-                            s.num_mi_rows,
-                            nw,
-                        );
-                        false
+                        _ => unreachable!(),
                     }
                 }
             };
-            if was_null {
+            if ok {
                 if let Some((is_w, n)) = cap_upd {
                     if is_w {
                         self.worker_cap = n;
@@ -496,7 +578,7 @@ mod env {
                     }
                 }
             }
-            was_null
+            ok
         }
     }
 
@@ -747,14 +829,7 @@ mod env {
 
 #[forbid(unsafe_code)]
 mod core_impl {
-    use core::mem::size_of;
-
-    use crate::types::{AV1CdefRowSync, AV1CdefWorkerData};
-
-    use super::env::{
-        AboveCtxEnv, AboveOp, AllocKind, CdefEnv, CdefOp, CdefSlot, RstEnv, RstOp, OOM_COLBUF,
-        OOM_LINEBUF, OOM_ROWMT, OOM_SRCBUF, OOM_WORKER,
-    };
+    use super::env::{AboveCtxEnv, AboveOp, CdefEnv, CdefOp, CdefSlot, RstEnv, RstOp};
     use super::{
         align_above_context_mi_cols, compute_cdef_buffer_sizes, restoration_stripe_boundary_layout,
     };
@@ -777,17 +852,9 @@ mod core_impl {
         col_sz: [usize; 3],
         num_planes: usize,
     ) {
-        env.exec(CdefOp::Alloc(
-            CdefSlot::Src(worker),
-            AllocKind::A(16, src_sz),
-            OOM_SRCBUF,
-        ));
+        env.exec(CdefOp::AllocSrc(worker, src_sz));
         for p in 0..num_planes {
-            env.exec(CdefOp::Alloc(
-                CdefSlot::Col(worker, p),
-                AllocKind::M(col_sz[p]),
-                OOM_COLBUF,
-            ));
+            env.exec(CdefOp::AllocCol(worker, p, col_sz[p]));
         }
     }
 
@@ -856,31 +923,19 @@ mod core_impl {
         let planes = st.num_planes as usize;
         alloc_cdef_bufs(env, None, sizes.srcbuf_size, sizes.colbuf_size, planes);
         for p in 0..planes {
-            env.exec(CdefOp::Alloc(
-                CdefSlot::Line(p),
-                AllocKind::M(sizes.linebuf_size[p]),
-                OOM_LINEBUF,
-            ));
+            env.exec(CdefOp::AllocLinebuf(p, sizes.linebuf_size[p]));
         }
         if num_workers < 2 {
             return;
         }
         if init_worker {
-            env.exec(CdefOp::Alloc(
-                CdefSlot::Workers,
-                AllocKind::C(num_workers as usize, size_of::<AV1CdefWorkerData>()),
-                OOM_WORKER,
-            ));
+            env.exec(CdefOp::AllocWorkers(num_workers as usize));
             for idx in (1..num_workers as usize).rev() {
                 alloc_cdef_bufs(env, Some(idx), sizes.srcbuf_size, sizes.colbuf_size, planes);
             }
         }
         let rows = sizes.num_mi_rows.max(0) as usize;
-        if env.exec(CdefOp::Alloc(
-            CdefSlot::RowSync,
-            AllocKind::C(rows, size_of::<AV1CdefRowSync>()),
-            OOM_ROWMT,
-        )) {
+        if env.exec(CdefOp::AllocRowSync(rows)) {
             for r in 0..rows {
                 env.exec(CdefOp::InitRowSyncSlot(r));
             }
@@ -1288,11 +1343,104 @@ mod tests {
         let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
         let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
         let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, false) };
-        let _ = e.exec(env::CdefOp::Alloc(
-            env::CdefSlot::Line(0),
-            env::AllocKind::M(16),
-            env::OOM_LINEBUF,
-        ));
+        let _ = e.exec(env::CdefOp::AllocLinebuf(0, 16));
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_env_alloc_workers_bounds_and_rejects_oob_slot() {
+        // Probe A5: CdefEnv computes exact AV1CdefWorkerData element size itself
+        // and enforces `idx < worker_cap` on every worker slot access.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.error = &raw mut err;
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        assert!(e.exec(env::CdefOp::AllocWorkers(2)));
+        assert!(e.exec(env::CdefOp::AllocSrc(Some(1), 64)));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = e.exec(env::CdefOp::Free(env::CdefSlot::Src(Some(2))));
+        }));
+        e.exec(env::CdefOp::Free(env::CdefSlot::Src(Some(1))));
+        e.exec(env::CdefOp::Free(env::CdefSlot::Workers));
+        if let Err(err) = res {
+            std::panic::resume_unwind(err);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_env_rejects_commit_sizes_exceeding_worker_cap() {
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.error = &raw mut err;
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        assert!(e.exec(env::CdefOp::AllocWorkers(2)));
+        let sizes = CdefBufferSizes {
+            num_mi_rows: 1,
+            srcbuf_size: 0,
+            linebuf_size: [0; 3],
+            colbuf_size: [0; 3],
+        };
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = e.exec(env::CdefOp::CommitSizes(sizes, 4));
+        }));
+        e.exec(env::CdefOp::Free(env::CdefSlot::Workers));
+        if let Err(err) = res {
+            std::panic::resume_unwind(err);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_env_oom_leaves_worker_cap_zero() {
+        // Probe A7: failed AllocWorkers (OOM) must leave worker_cap == 0 so
+        // subsequent Free(Src(Some(3))) panics cleanly instead of dereferencing null.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.error = &raw mut err;
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        let jmp = (&raw mut err.jmp).cast();
+        let jumped = crate::jump::scope(jmp, || {
+            let _ = e.exec(env::CdefOp::AllocWorkers(1_000_000_000));
+        });
+        assert!(jumped.is_none());
+        assert!(cw.is_null());
+        let _ = e.exec(env::CdefOp::Free(env::CdefSlot::Src(Some(3))));
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    #[should_panic]
+    fn cdef_env_oom_no_setjmp_leaves_worker_cap_zero() {
+        // Probe A7 (release, setjmp == 0): non-unwinding OOM returns false and
+        // leaves worker_cap == 0 so Free(Src(Some(3))) panics instead of SIGSEGV.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 0;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.error = &raw mut err;
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        assert!(!e.exec(env::CdefOp::AllocWorkers(1_000_000_000)));
+        assert!(cw.is_null());
+        let _ = e.exec(env::CdefOp::Free(env::CdefSlot::Src(Some(3))));
     }
 
     #[test]

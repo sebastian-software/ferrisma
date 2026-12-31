@@ -679,15 +679,6 @@ pub unsafe extern "C-unwind" fn aom_get_v_sse_part(
     C::psse(&V::new(a), &V::new(b), 2, h, w, v, ht, false)
 }
 
-// SAFETY: caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG`
-// buffers with matching UV crop dimensions.
-pub unsafe extern "C-unwind" fn aom_get_v_sse(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-) -> i64 {
-    C::fsse(&V::new(a), &V::new(b), 2, false)
-}
-
 // SAFETY: caller guarantees `a` points to a valid high-bitdepth `YV12_BUFFER_CONFIG`
 // whose Y plane covers `[h..h+w] x [v..v+ht]`.
 pub unsafe extern "C-unwind" fn aom_highbd_get_y_var(
@@ -760,15 +751,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse_part(
 }
 
 // SAFETY: caller guarantees `a` and `b` point to valid high-bitdepth
-// `YV12_BUFFER_CONFIG` buffers with matching UV crop dimensions.
-pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-) -> i64 {
-    C::fsse(&V::new(a), &V::new(b), 1, true)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid high-bitdepth
 // `YV12_BUFFER_CONFIG` buffers whose V planes cover `[h..h+w] x [v..v+ht]`.
 pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse_part(
     a: *const YV12_BUFFER_CONFIG,
@@ -779,15 +761,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse_part(
     ht: i32,
 ) -> i64 {
     C::psse(&V::new(a), &V::new(b), 2, h, w, v, ht, true)
-}
-
-// SAFETY: caller guarantees `a` and `b` point to valid high-bitdepth
-// `YV12_BUFFER_CONFIG` buffers with matching UV crop dimensions.
-pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-) -> i64 {
-    C::fsse(&V::new(a), &V::new(b), 2, true)
 }
 
 // SAFETY: caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG`
