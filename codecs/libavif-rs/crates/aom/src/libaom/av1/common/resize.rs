@@ -739,8 +739,9 @@ fn resize_multistep_slice<T: ResizePixel>(input: &[T], output: &mut [T], otmp: &
 
 mod raw_resize {
     use super::*;
+    use core::marker::PhantomData;
 
-    pub(super) struct PlaneIo<T: ResizePixel> {
+    pub(super) struct PlaneIo<'a, T: ResizePixel> {
         src: *const T,
         src_stride: isize,
         src_w: usize,
@@ -752,6 +753,7 @@ mod raw_resize {
         left_border: usize,
         right_border: usize,
         bit_depth: i32,
+        _marker: PhantomData<&'a mut ()>,
     }
 
     pub(super) enum PlaneOp<'a, T> {
@@ -781,7 +783,7 @@ mod raw_resize {
         },
     }
 
-    impl<T: ResizePixel> PlaneIo<T> {
+    impl<'env, T: ResizePixel> PlaneIo<'env, T> {
         // SAFETY: caller guarantees `src` covers `src.3` readable rows of `src.2` elements at
         // `src.1` stride (plus `borders.0`/`borders.1` readable border elements), `dst` covers
         // `dst.3` writable (possibly uninitialized) rows of `dst.2` elements at `dst.1` stride,
@@ -825,6 +827,7 @@ mod raw_resize {
                 left_border: borders.0,
                 right_border: borders.1,
                 bit_depth: bd,
+                _marker: PhantomData,
             }
         }
 
@@ -838,9 +841,8 @@ mod raw_resize {
             match &op {
                 PlaneOp::ReadRow { y, col_off, len } => {
                     assert!(*y < self.src_h && (*len == 0 || !self.src.is_null()));
-                    let end = col_off
-                        .checked_add(*len as isize)
-                        .expect("col_off overflow");
+                    let len_i = isize::try_from(*len).expect("len overflow");
+                    let end = col_off.checked_add(len_i).expect("col_off overflow");
                     assert!(
                         *col_off >= -(self.left_border as isize)
                             && end <= (self.src_w + self.right_border) as isize
@@ -872,14 +874,14 @@ mod raw_resize {
                     let last_qn =
                         i64::from(*x0_qn) + ((self.dst_w - 1) as i64) * i64::from(*x_step_qn);
                     assert!(last_qn <= i64::from(i32::MAX));
-                    let half = (UPSCALE_NORMATIVE_TAPS / 2) as isize;
-                    let min_rel = (*x0_qn >> RS_SCALE_SUBPEL_BITS) as isize - half;
-                    let end_rel = ((last_qn as i32) >> RS_SCALE_SUBPEL_BITS) as isize + half;
+                    let half = (UPSCALE_NORMATIVE_TAPS / 2) as i64;
+                    let min_rel = i64::from(*x0_qn >> RS_SCALE_SUBPEL_BITS) - half;
+                    let end_rel = i64::from((last_qn as i32) >> RS_SCALE_SUBPEL_BITS) + half;
                     assert!(
                         self.left_border >= half as usize
                             && self.right_border >= half as usize
-                            && min_rel >= -(self.left_border as isize)
-                            && end_rel <= (self.src_w + self.right_border) as isize
+                            && min_rel >= -(self.left_border as i64)
+                            && end_rel <= (self.src_w + self.right_border) as i64
                     );
                 }
                 PlaneOp::ConvolveRow {
@@ -890,17 +892,20 @@ mod raw_resize {
                     x_step_qn,
                 } => {
                     assert!(
-                        !self.dst.is_null() && *y < self.dst_h && self.dst_w > 0 && *x_step_qn > 0
+                        !self.dst.is_null()
+                            && *y < self.dst_h
+                            && self.dst_w > 0
+                            && *x_step_qn > 0
+                            && *left_pad <= padded.len()
                     );
                     let last_qn =
                         i64::from(*x0_qn) + ((self.dst_w - 1) as i64) * i64::from(*x_step_qn);
                     assert!(last_qn <= i64::from(i32::MAX));
-                    let half = (UPSCALE_NORMATIVE_TAPS / 2) as isize;
-                    let min_idx = (*left_pad as isize) + (*x0_qn >> RS_SCALE_SUBPEL_BITS) as isize
-                        - (half - 1);
-                    let end_idx = (*left_pad as isize)
-                        + ((last_qn as i32) >> RS_SCALE_SUBPEL_BITS) as isize
-                        + (half + 1);
+                    let half = (UPSCALE_NORMATIVE_TAPS / 2) as i64;
+                    let lp64 = i64::try_from(*left_pad).expect("left_pad overflow");
+                    let min_idx = lp64 + i64::from(*x0_qn >> RS_SCALE_SUBPEL_BITS) - (half - 1);
+                    let end_idx =
+                        lp64 + i64::from((last_qn as i32) >> RS_SCALE_SUBPEL_BITS) + (half + 1);
                     assert!(min_idx >= 0 && (end_idx as usize) <= padded.len());
                 }
             }
@@ -938,9 +943,9 @@ mod raw_resize {
             let (x0, xs) = ca;
             let (cs, ch) = if is_all { (ssi, dh) } else { (0, 1) };
             use PlaneOp::*;
-            // SAFETY: non-null pointers, row/column/border bounds, matching `src_h == dst_h`,
-            // positive `x_step_qn`, tap reach across `0..dst_w`, and `self.bit_depth` were all
-            // validated above against the dimensions established by `PlaneIo::new`.
+            // SAFETY: non-null pointers, overflow-checked row/column/border bounds, matching
+            // `src_h == dst_h`, positive `x_step_qn`, tap reach across `0..dst_w`, `left_pad`
+            // within `padded`, and `self.bit_depth` were validated above against `PlaneIo::new`.
             unsafe {
                 match op {
                     ReadRow { .. } => out = Some(core::slice::from_raw_parts(s.offset(ro), rw)),
@@ -980,8 +985,11 @@ mod raw_resize {
         rows_dst: *mut u8,
         rows_dst_stride: i32,
         rows_count: i32,
+        rows_src_limit: i32,
+        rows_dst_limit: i32,
         plane_count: usize,
         dst_is_highbd: bool,
+        src_border: i32,
         copy_buf_allocated: bool,
         copy_buf: YV12_BUFFER_CONFIG,
         meta: FrameMeta,
@@ -1044,12 +1052,12 @@ mod raw_resize {
         InternalError(&'static core::ffi::CStr),
     }
 
-    pub(super) enum FrameRes {
+    pub(super) enum FrameRes<'a> {
         Unit,
         Int(i32),
         Pair(i32, i32),
-        Plane8(PlaneIo<u8>, i32, i32, i32, i32),
-        Plane16(PlaneIo<u16>, i32, i32, i32, i32),
+        Plane8(PlaneIo<'a, u8>, i32, i32, i32, i32),
+        Plane16(PlaneIo<'a, u16>, i32, i32, i32, i32),
     }
 
     fn extract_meta(
@@ -1087,12 +1095,12 @@ mod raw_resize {
         m
     }
 
-    type YBufGeom = ([i32; 2], [i32; 2], [i32; 2], [*mut u8; 3]);
+    type YBufGeom = ([i32; 2], [i32; 2], [i32; 2], [*mut u8; 3], i32);
 
     macro_rules! ybuf_g {
         ($p:expr) => {
             if $p.is_null() {
-                (([0; 2], [0; 2], [0; 2], [nm(); 3]), false, false)
+                (([0; 2], [0; 2], [0; 2], [nm(); 3], 0), false, false)
             } else {
                 let r = &*$p;
                 (
@@ -1101,6 +1109,7 @@ mod raw_resize {
                         r.c2rust_unnamed_2.crop_heights,
                         r.c2rust_unnamed_3.strides,
                         r.c2rust_unnamed_4.buffers,
+                        r.border,
                     ),
                     !r.metadata.is_null(),
                     (r.flags & YV12_FLAG_HIGHBITDEPTH) != 0,
@@ -1126,7 +1135,7 @@ mod raw_resize {
                 *mut YV12_BUFFER_CONFIG,
                 *mut BufferPool,
             ),
-            rows: (*const u8, i32, *mut u8, i32, i32),
+            rows: (*const u8, i32, *mut u8, i32, i32, i32),
             plane_count: usize,
             bd_override: Option<i32>,
             cr: Option<&AV1_COMMON>,
@@ -1148,6 +1157,14 @@ mod raw_resize {
                 meta.bit_depth = if hb { bd_override.unwrap_or(8) } else { 8 };
                 meta.use_hbd = i32::from(hb);
             }
+            let (rows_src_limit, rows_dst_limit) = if let Some(c) = cr {
+                let ss_x = i32::from(rows.5 > 0 && meta.ss_x != 0);
+                let src_mi_w = c.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x);
+                let dst_up_w = (meta.sr_width + ((1 << ss_x) >> 1)) >> ss_x;
+                (src_mi_w.min(rows.1).max(0), dst_up_w.min(rows.3).max(0))
+            } else {
+                (0, 0)
+            };
             Self {
                 cm: ptrs.0,
                 src: ptrs.1,
@@ -1158,8 +1175,11 @@ mod raw_resize {
                 rows_dst: rows.2,
                 rows_dst_stride: rows.3,
                 rows_count: rows.4,
+                rows_src_limit,
+                rows_dst_limit,
                 plane_count: plane_count.min(3),
                 dst_is_highbd: dst_hb,
+                src_border: sg.4,
                 copy_buf_allocated: false,
                 copy_buf: zeroed_yv12_buffer(),
                 meta,
@@ -1175,7 +1195,7 @@ mod raw_resize {
         }
 
         fn update_dst_geom(&mut self, dg: (YBufGeom, bool, bool)) {
-            (self.dst_cw, self.dst_ch, self.dst_st, self.dst_bufs) = dg.0;
+            (self.dst_cw, self.dst_ch, self.dst_st, self.dst_bufs, _) = dg.0;
             self.dst_is_highbd = dg.2;
         }
 
@@ -1189,7 +1209,7 @@ mod raw_resize {
                 *mut YV12_BUFFER_CONFIG,
                 *mut BufferPool,
             ),
-            rows: (*const u8, i32, *mut u8, i32, i32),
+            rows: (*const u8, i32, *mut u8, i32, i32, i32),
             plane_count: usize,
             bd_override: Option<i32>,
         ) -> Self {
@@ -1240,7 +1260,7 @@ mod raw_resize {
         }
 
         #[inline]
-        pub(super) fn nonnorm_plane(&self, plane: usize) -> FrameRes {
+        pub(super) fn nonnorm_plane(&mut self, plane: usize) -> FrameRes<'_> {
             assert!(!self.src.is_null() && !self.dst.is_null() && plane < self.plane_count);
             let is_hbd = self.meta.src_is_highbd;
             assert!(self.dst_is_highbd == is_hbd);
@@ -1289,22 +1309,29 @@ mod raw_resize {
         }
 
         #[inline]
-        pub(super) fn upscale_tile(&self, j: UpscaleTileJob) -> FrameRes {
-            assert!(
-                !self.rows_src.is_null()
-                    && !self.rows_dst.is_null()
-                    && self.rows_count >= 0
-                    && j.downscaled_x0 >= 0
-                    && j.src_width >= 0
-                    && j.upscaled_x0 >= 0
-                    && j.dst_width >= 0
-            );
-            let hbd = self.meta.use_hbd != 0;
+        pub(super) fn upscale_tile(&mut self, j: UpscaleTileJob) -> FrameRes<'_> {
             let bdr = (UPSCALE_NORMATIVE_TAPS / 2 + 1) as usize;
             let (lb, rb) = (
                 if j.pad_left == 0 { bdr } else { 0 },
                 if j.pad_right == 0 { bdr } else { 0 },
             );
+            assert!(
+                !self.rows_src.is_null()
+                    && !self.rows_dst.is_null()
+                    && self.rows_count >= 0
+                    && (j.pad_left == 0 || j.pad_left == 1)
+                    && (j.pad_right == 0 || j.pad_right == 1)
+                    && j.downscaled_x0 >= 0
+                    && j.src_width >= 0
+                    && j.upscaled_x0 >= 0
+                    && j.dst_width >= 0
+                    && i64::from(j.downscaled_x0) - lb as i64 >= 0
+                    && i64::from(j.downscaled_x0) + i64::from(j.src_width) + rb as i64
+                        <= i64::from(self.rows_src_limit)
+                    && i64::from(j.upscaled_x0) + i64::from(j.dst_width)
+                        <= i64::from(self.rows_dst_limit)
+            );
+            let hbd = self.meta.use_hbd != 0;
             let (sw, dw, rh) = (
                 j.src_width as usize,
                 j.dst_width as usize,
@@ -1347,7 +1374,7 @@ mod raw_resize {
             }
         }
 
-        pub(super) fn ffi(&mut self, op: FrameFfi) -> FrameRes {
+        pub(super) fn ffi(&mut self, op: FrameFfi) -> FrameRes<'static> {
             match &op {
                 FrameFfi::ScaleTile(call, f) => {
                     assert!(
@@ -1360,20 +1387,42 @@ mod raw_resize {
                             && !self.src_bufs[call.plane].is_null()
                             && !self.dst_bufs[call.plane].is_null()
                             && call.w > 0
+                            && call.w <= 64
                             && call.h > 0
+                            && call.h <= 64
                             && call.src_x >= 0
                             && call.src_y >= 0
                             && call.dst_x >= 0
                             && call.dst_y >= 0
                             && call.x_step_q4 > 0
+                            && call.x_step_q4 <= 64
                             && call.y_step_q4 > 0
+                            && call.y_step_q4 <= 64
                             && (0..16).contains(&call.subpixel_x)
                             && (0..16).contains(&call.subpixel_y)
                     );
                     let u = usize::from(call.plane > 0);
+                    let bdr = i64::from(self.src_border);
+                    let x_q4_end = i64::from(call.subpixel_x)
+                        + i64::from(call.w - 1) * i64::from(call.x_step_q4);
+                    let y_q4_end = i64::from(call.subpixel_y)
+                        + i64::from(call.h - 1) * i64::from(call.y_step_q4);
+                    let min_src_x = i64::from(call.src_x) + i64::from(call.subpixel_x >> 4) - 3;
+                    let max_src_x = i64::from(call.src_x) + (x_q4_end >> 4) + 5;
+                    let im_h = (y_q4_end >> 4) + 8;
+                    let min_src_y = i64::from(call.src_y) - 3;
+                    let max_src_y = min_src_y + im_h;
                     assert!(
-                        call.dst_x + call.w <= self.dst_cw[u]
-                            && call.dst_y + call.h <= self.dst_ch[u]
+                        i64::from(call.dst_x) + i64::from(call.w) <= i64::from(self.dst_cw[u])
+                            && i64::from(call.dst_y) + i64::from(call.h)
+                                <= i64::from(self.dst_ch[u])
+                            && x_q4_end <= i64::from(i32::MAX)
+                            && y_q4_end <= i64::from(i32::MAX)
+                            && im_h <= 135
+                            && min_src_x >= -bdr
+                            && max_src_x <= i64::from(self.src_cw[u]) + bdr
+                            && min_src_y >= -bdr
+                            && max_src_y <= i64::from(self.src_ch[u]) + bdr
                     );
                 }
                 FrameFfi::ExtendBorders(n) => {
@@ -1455,8 +1504,10 @@ mod raw_resize {
             let mut res = FrameRes::Unit;
             use FrameFfi::*;
             use FrameRes::*;
-            // SAFETY: required `cm`/`src`/`dst`/`pool`/plane pointers, dimensions, tile/plane
-            // indices, filter index, and `copy_buf` allocation state were validated above.
+            // SAFETY: required `cm`/`src`/`dst`/`pool`/plane pointers, overflow-checked source and
+            // destination extents (including tap borders for `ScaleTile`), tile/plane/filter indices,
+            // and `copy_buf` allocation state were validated above; `CopyFrameToCopyBuf` and
+            // `UpscaleCurFramePlane` also assert matching `cur_frame` and `copy_buf` geometry below.
             unsafe {
                 match op {
                     ScaleTile(..) => {
@@ -1497,7 +1548,22 @@ mod raw_resize {
                         res = Int(rc);
                     }
                     CopyFrameToCopyBuf(n) => {
-                        copy_fr(&raw mut (*(*cm).cur_frame).buf, cp, n);
+                        assert!(!(*cm).cur_frame.is_null());
+                        let src_bc = &raw mut (*(*cm).cur_frame).buf;
+                        assert!(
+                            (*src_bc).c2rust_unnamed.c2rust_unnamed.y_width
+                                == (*cp).c2rust_unnamed.c2rust_unnamed.y_width
+                                && (*src_bc).c2rust_unnamed_0.c2rust_unnamed.y_height
+                                    == (*cp).c2rust_unnamed_0.c2rust_unnamed.y_height
+                                && ((*src_bc).flags & YV12_FLAG_HIGHBITDEPTH)
+                                    == ((*cp).flags & YV12_FLAG_HIGHBITDEPTH)
+                                && (n <= 1
+                                    || ((*src_bc).c2rust_unnamed.c2rust_unnamed.uv_width
+                                        == (*cp).c2rust_unnamed.c2rust_unnamed.uv_width
+                                        && (*src_bc).c2rust_unnamed_0.c2rust_unnamed.uv_height
+                                            == (*cp).c2rust_unnamed_0.c2rust_unnamed.uv_height))
+                        );
+                        copy_fr(src_bc, cp, n);
                         res = ybuf_c0!(cp);
                     }
                     SuperresRealloc(_, true) => {
@@ -1531,13 +1597,24 @@ mod raw_resize {
                         };
                     }
                     UpscaleCurFramePlane(i) => {
+                        assert!(!(*cm).cur_frame.is_null());
                         let (u, fts, cpr) =
                             (usize::from(i > 0), &raw const (*(*cm).cur_frame).buf, cp);
+                        let (sb, db) = (
+                            (*cpr).c2rust_unnamed_4.buffers[i as usize],
+                            (*fts).c2rust_unnamed_4.buffers[i as usize],
+                        );
+                        assert!(
+                            !sb.is_null()
+                                && !db.is_null()
+                                && (*cpr).c2rust_unnamed_2.crop_heights[u]
+                                    <= (*fts).c2rust_unnamed_2.crop_heights[u]
+                        );
                         up_rows(
                             cm,
-                            (*cpr).c2rust_unnamed_4.buffers[i as usize],
+                            sb,
                             (*cpr).c2rust_unnamed_3.strides[u],
-                            (*fts).c2rust_unnamed_4.buffers[i as usize],
+                            db,
                             (*fts).c2rust_unnamed_3.strides[u],
                             i,
                             (*cpr).c2rust_unnamed_2.crop_heights[u],
@@ -1559,7 +1636,7 @@ mod raw_resize {
 }
 
 fn resize_plane_to_half_safe(
-    io: &mut raw_resize::PlaneIo<u8>,
+    io: &mut raw_resize::PlaneIo<'_, u8>,
     height: i32,
     width: i32,
     height2: i32,
@@ -1607,7 +1684,7 @@ fn resize_plane_to_half_safe(
 }
 
 fn resize_vert_dir_safe(
-    io: &mut raw_resize::PlaneIo<u8>,
+    io: &mut raw_resize::PlaneIo<'_, u8>,
     height: i32,
     height2: i32,
     width2: i32,
@@ -1646,7 +1723,7 @@ fn resize_vert_dir_safe(
     true
 }
 
-fn resize_horz_dir_safe(io: &mut raw_resize::PlaneIo<u8>, height: i32, filtered_length: i32) {
+fn resize_horz_dir_safe(io: &mut raw_resize::PlaneIo<'_, u8>, height: i32, filtered_length: i32) {
     if height <= 0 || filtered_length <= 0 {
         return;
     }
@@ -1706,7 +1783,7 @@ fn down2_symeven_init_slice<T: ResizePixel>(
 }
 
 fn resize_plane_safe<T: ResizePixel>(
-    io: &mut raw_resize::PlaneIo<T>,
+    io: &mut raw_resize::PlaneIo<'_, T>,
     height: i32,
     width: i32,
     height2: i32,
@@ -1781,7 +1858,7 @@ fn resize_plane_safe<T: ResizePixel>(
 
 #[allow(clippy::too_many_arguments)]
 fn upscale_normative_rect_safe<T: ResizePixel>(
-    io: &mut raw_resize::PlaneIo<T>,
+    io: &mut raw_resize::PlaneIo<'_, T>,
     height: i32,
     width: i32,
     height2: i32,
@@ -2324,7 +2401,7 @@ pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_c(
 ) {
     let mut io = raw_resize::FrameIo::new(
         (nm(), src, dst, nm()),
-        (np(), 0, nm(), 0, 0),
+        (np(), 0, nm(), 0, 0, 0),
         np_c as _,
         None,
     );
@@ -2341,7 +2418,7 @@ pub unsafe extern "C-unwind" fn av1_resize_and_extend_frame_nonnormative(
 ) -> bool {
     let mut io = raw_resize::FrameIo::new(
         (nm(), src, dst, nm()),
-        (np(), 0, nm(), 0, 0),
+        (np(), 0, nm(), 0, 0, 0),
         np_c as _,
         Some(bd),
     );
@@ -2360,8 +2437,12 @@ pub unsafe extern "C-unwind" fn av1_upscale_normative_rows(
     p: i32,
     r: i32,
 ) {
-    let mut io =
-        raw_resize::FrameIo::new((cm as *mut _, np(), nm(), nm()), (s, ss, d, ds, r), 3, None);
+    let mut io = raw_resize::FrameIo::new(
+        (cm as *mut _, np(), nm(), nm()),
+        (s, ss, d, ds, r, p),
+        3,
+        None,
+    );
     upscale_normative_rows_safe(&mut io, p);
 }
 
@@ -2378,7 +2459,7 @@ pub unsafe extern "C-unwind" fn av1_realloc_and_scale_if_required(
     bdr: i32,
     ap: bool,
 ) -> *mut YV12_BUFFER_CONFIG {
-    let mut io = raw_resize::FrameIo::new((cm, un, sc, nm()), (np(), 0, nm(), 0, 0), 3, None);
+    let mut io = raw_resize::FrameIo::new((cm, un, sc, nm()), (np(), 0, nm(), 0, 0, 0), 3, None);
     if realloc_and_scale_safe(&mut io, f, ph, opt, psnr, bdr, ap) {
         sc
     } else {
@@ -2501,7 +2582,7 @@ pub unsafe extern "C-unwind" fn av1_superres_upscale(
     alloc_pyramid: bool,
 ) {
     let ptrs = (cm, core::ptr::null(), core::ptr::null_mut(), pool);
-    let z_r = (core::ptr::null(), 0, core::ptr::null_mut(), 0, 0);
+    let z_r = (core::ptr::null(), 0, core::ptr::null_mut(), 0, 0, 0);
     let mut io = raw_resize::FrameIo::new(ptrs, z_r, 3, None);
     superres_upscale_safe(&mut io, alloc_pyramid);
 }
@@ -2764,7 +2845,7 @@ mod tests {
     fn frame_io_rejects_null_cm_in_tile_col_range() {
         // SAFETY: null `cm` must panic before dereferencing in `TileColRange`.
         let mut io = unsafe {
-            raw_resize::FrameIo::new((nm(), np(), nm(), nm()), (np(), 0, nm(), 0, 0), 3, None)
+            raw_resize::FrameIo::new((nm(), np(), nm(), nm()), (np(), 0, nm(), 0, 0, 0), 3, None)
         };
         let _ = io.ffi(raw_resize::FrameFfi::TileColRange(0));
     }
@@ -2773,9 +2854,190 @@ mod tests {
     #[should_panic]
     fn frame_io_nonnorm_plane_rejects_null_src() {
         // SAFETY: null `src`/`dst` must panic inside `nonnorm_plane`.
-        let io = unsafe {
-            raw_resize::FrameIo::new((nm(), np(), nm(), nm()), (np(), 0, nm(), 0, 0), 3, None)
+        let mut io = unsafe {
+            raw_resize::FrameIo::new((nm(), np(), nm(), nm()), (np(), 0, nm(), 0, 0, 0), 3, None)
         };
         let _ = io.nonnorm_plane(0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn plane_io_read_row_rejects_usize_max_len_wraparound() {
+        let src = [0u8; 16];
+        let mut dst = [0u8; 16];
+        // SAFETY: `src` and `dst` cover 4x4 bytes at stride 4.
+        let mut io = unsafe {
+            raw_resize::PlaneIo::<u8>::new(
+                (src.as_ptr(), 4, 4, 4),
+                (dst.as_mut_ptr(), 4, 4, 4),
+                (0, 0),
+                8,
+            )
+        };
+        let _ = io.exec(raw_resize::PlaneOp::ReadRow {
+            y: 0,
+            col_off: 1,
+            len: usize::MAX,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_io_scale_tile_rejects_i32_max_dst_x_wraparound() {
+        // SAFETY: zeroed POD `YV12_BUFFER_CONFIG` buffers with 8x8 active area.
+        unsafe {
+            let mut src_px = [0u8; 32 * 32];
+            let mut dst_px = [0u8; 16 * 16];
+            let mut src = zeroed_yv12_buffer();
+            let mut dst = zeroed_yv12_buffer();
+            src.c2rust_unnamed_1.crop_widths = [8, 4];
+            src.c2rust_unnamed_2.crop_heights = [8, 4];
+            src.c2rust_unnamed_3.strides = [32, 16];
+            src.c2rust_unnamed_4.buffers[0] = src_px.as_mut_ptr().add(8 * 32 + 8);
+            src.border = 8;
+            dst.c2rust_unnamed_1.crop_widths = [8, 4];
+            dst.c2rust_unnamed_2.crop_heights = [8, 4];
+            dst.c2rust_unnamed_3.strides = [16, 8];
+            dst.c2rust_unnamed_4.buffers[0] = dst_px.as_mut_ptr();
+            let mut io = raw_resize::FrameIo::new(
+                (nm(), &raw const src, &raw mut dst, nm()),
+                (np(), 0, nm(), 0, 0, 0),
+                1,
+                None,
+            );
+            let _ = io.ffi(raw_resize::FrameFfi::ScaleTile(
+                ScaleTileCall {
+                    plane: 0,
+                    src_x: 0,
+                    src_y: 0,
+                    dst_x: i32::MAX,
+                    dst_y: 0,
+                    subpixel_x: 0,
+                    x_step_q4: 16,
+                    subpixel_y: 0,
+                    y_step_q4: 16,
+                    w: 4,
+                    h: 4,
+                },
+                BILINEAR,
+            ));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_io_scale_tile_rejects_oob_src_extent() {
+        // SAFETY: zeroed POD `YV12_BUFFER_CONFIG` buffers with 8x8 active area and border 4.
+        unsafe {
+            let mut src_px = [0u8; 32 * 32];
+            let mut dst_px = [0u8; 16 * 16];
+            let mut src = zeroed_yv12_buffer();
+            let mut dst = zeroed_yv12_buffer();
+            src.c2rust_unnamed_1.crop_widths = [8, 4];
+            src.c2rust_unnamed_2.crop_heights = [8, 4];
+            src.c2rust_unnamed_3.strides = [32, 16];
+            src.c2rust_unnamed_4.buffers[0] = src_px.as_mut_ptr().add(8 * 32 + 8);
+            src.border = 4;
+            dst.c2rust_unnamed_1.crop_widths = [8, 4];
+            dst.c2rust_unnamed_2.crop_heights = [8, 4];
+            dst.c2rust_unnamed_3.strides = [16, 8];
+            dst.c2rust_unnamed_4.buffers[0] = dst_px.as_mut_ptr();
+            let mut io = raw_resize::FrameIo::new(
+                (nm(), &raw const src, &raw mut dst, nm()),
+                (np(), 0, nm(), 0, 0, 0),
+                1,
+                None,
+            );
+            // `src_x = 12` with `w = 8` reads past `src_cw[0] + border = 12`.
+            let _ = io.ffi(raw_resize::FrameFfi::ScaleTile(
+                ScaleTileCall {
+                    plane: 0,
+                    src_x: 12,
+                    src_y: 0,
+                    dst_x: 0,
+                    dst_y: 0,
+                    subpixel_x: 0,
+                    x_step_q4: 16,
+                    subpixel_y: 0,
+                    y_step_q4: 16,
+                    w: 8,
+                    h: 4,
+                },
+                BILINEAR,
+            ));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_io_upscale_tile_rejects_oob_job_rect() {
+        // SAFETY: zeroed POD `AV1_COMMON`/`SequenceHeader` with 8x4 source and 16x4 upscaled row.
+        unsafe {
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            let mut seq: SequenceHeader = core::mem::zeroed();
+            seq.bit_depth = AOM_BITS_8;
+            cm.seq_params = &raw mut seq;
+            cm.width = 8;
+            cm.mi_params.mi_cols = 2;
+            cm.superres_upscaled_width = 16;
+            let src = [0u8; 4 * 8];
+            let mut dst = [0u8; 4 * 16];
+            let mut io = raw_resize::FrameIo::new(
+                (&raw mut *cm, np(), nm(), nm()),
+                (src.as_ptr(), 8, dst.as_mut_ptr(), 16, 4, 0),
+                1,
+                None,
+            );
+            // `dst_width = 32` exceeds stored `rows_dst_limit = 16`.
+            let _ = io.upscale_tile(UpscaleTileJob {
+                downscaled_x0: 0,
+                src_width: 8,
+                upscaled_x0: 0,
+                dst_width: 32,
+                x_step_qn: 1 << RS_SCALE_SUBPEL_BITS,
+                x0_qn: 0,
+                pad_left: 1,
+                pad_right: 1,
+            });
+        }
+    }
+
+    #[test]
+    fn frame_io_nonnorm_plane_lifetime_ties_to_frame_io() {
+        // SAFETY: valid 4x4 source/destination buffers with exclusive `PlaneIo<'_>` borrow.
+        unsafe {
+            let mut src_px = [10u8; 16];
+            let mut dst_px = [0u8; 16];
+            let mut src = zeroed_yv12_buffer();
+            let mut dst = zeroed_yv12_buffer();
+            src.c2rust_unnamed_1.crop_widths = [4, 2];
+            src.c2rust_unnamed_2.crop_heights = [4, 2];
+            src.c2rust_unnamed_3.strides = [4, 2];
+            src.c2rust_unnamed_4.buffers[0] = src_px.as_mut_ptr();
+            dst.c2rust_unnamed_1.crop_widths = [4, 2];
+            dst.c2rust_unnamed_2.crop_heights = [4, 2];
+            dst.c2rust_unnamed_3.strides = [4, 2];
+            dst.c2rust_unnamed_4.buffers[0] = dst_px.as_mut_ptr();
+            let mut io = raw_resize::FrameIo::new(
+                (nm(), &raw const src, &raw mut dst, nm()),
+                (np(), 0, nm(), 0, 0, 0),
+                1,
+                None,
+            );
+            {
+                let raw_resize::FrameRes::Plane8(mut pio, ..) = io.nonnorm_plane(0) else {
+                    unreachable!()
+                };
+                let row = pio
+                    .exec(raw_resize::PlaneOp::ReadRow {
+                        y: 0,
+                        col_off: 0,
+                        len: 4,
+                    })
+                    .expect("row");
+                assert_eq!(row, &[10u8; 4]);
+            }
+            assert_eq!(io.plane_dims(0).src_w, 4);
+        }
     }
 }

@@ -1107,20 +1107,28 @@ mod raw_lpf {
                 _ => panic!("invalid LPF filter type"),
             };
             let hlen = i32::from(filter_length) / 2;
+            let (y64, x64, span64, hlen64) =
+                (i64::from(y), i64::from(x), i64::from(span), i64::from(hlen));
+            let (yl, xl) = (i64::from(self.y_mi_limit), i64::from(self.x_mi_limit));
+            let (rs, cs, ms) = (
+                i64::from(self.mi_row_start),
+                i64::from(self.mi_col_start),
+                i64::from(MI_SIZE),
+            );
             assert!(y >= 0 && x >= 0 && level <= MAX_LOOP_FILTER as usize);
             if is_vert {
                 assert!(
-                    y + span <= self.y_mi_limit
-                        && x < self.x_mi_limit
-                        && (self.mi_col_start + x) * MI_SIZE >= hlen
-                        && (self.x_mi_limit - x) * MI_SIZE >= hlen
+                    y64 + span64 <= yl
+                        && x64 < xl
+                        && (cs + x64) * ms >= hlen64
+                        && (xl - x64) * ms >= hlen64
                 );
             } else {
                 assert!(
-                    x + span <= self.x_mi_limit
-                        && y < self.y_mi_limit
-                        && (self.mi_row_start + y) * MI_SIZE >= hlen
-                        && (self.y_mi_limit - y) * MI_SIZE >= hlen
+                    x64 + span64 <= xl
+                        && y64 < yl
+                        && (rs + y64) * ms >= hlen64
+                        && (yl - y64) * ms >= hlen64
                 );
             }
             let base = if use_v { self.v_base } else { self.u_base };
@@ -2164,5 +2172,40 @@ mod tests {
         };
         // `y = 3` with `USE_DUAL` (`span = 2`) exceeds `y_mi_limit = 4`.
         env.apply_lpf(true, false, 3, 2, 4, 10, USE_DUAL as USE_FILTER_TYPE);
+    }
+
+    #[test]
+    #[should_panic]
+    fn lpf_plane_env_rejects_i32_max_wraparound_in_apply_lpf() {
+        aom_dsp_rtcd();
+        // SAFETY: `AV1_COMMON`, `SequenceHeader`, and `MACROBLOCKD_PLANE` are POD.
+        let mut cm: Box<AV1_COMMON> = unsafe { Box::new_zeroed().assume_init() };
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        seq.bit_depth = AOM_BITS_8;
+        cm.seq_params = &raw mut seq;
+        cm.mi_params.mi_rows = 4;
+        cm.mi_params.mi_cols = 4;
+        cm.mi_params.mi_stride = 4;
+        let mut grid = [core::ptr::null_mut::<MB_MODE_INFO>(); 16];
+        cm.mi_params.mi_grid_base = grid.as_mut_ptr();
+        let mut buf = [0u8; 16 * 16];
+        let mut plane: MACROBLOCKD_PLANE = unsafe { core::mem::zeroed() };
+        plane.dst.buf = buf.as_mut_ptr();
+        plane.dst.stride = 16;
+        plane.dst.width = 16;
+        plane.dst.height = 16;
+        // SAFETY: `cm` and `plane` point to initialized test structs.
+        let mut env = unsafe {
+            raw_lpf::LpfPlaneEnv::new(
+                &raw const *cm,
+                core::ptr::null(),
+                &raw const plane,
+                false,
+                0,
+                0,
+            )
+        };
+        // `y = i32::MAX` must not wrap `y + span` negative in release (`overflow-checks = false`).
+        env.apply_lpf(true, false, i32::MAX, 2, 4, 10, USE_DUAL as USE_FILTER_TYPE);
     }
 }

@@ -1174,6 +1174,7 @@ unsafe fn cdef_row_mt_sync_read(cdef_sync: *mut AV1CdefSync, row: i32) {
         (nm(), nm(), nm(), nm()),
         0,
         4,
+        None,
         false,
     )
     .mt_op(raw_mt::CdefMtOp::RowSync(row, false));
@@ -1186,6 +1187,7 @@ unsafe fn cdef_row_mt_sync_write(cdef_sync: *mut AV1CdefSync, row: i32) {
         (nm(), nm(), nm(), nm()),
         0,
         4,
+        None,
         false,
     )
     .mt_op(raw_mt::CdefMtOp::RowSync(row, true));
@@ -1272,6 +1274,7 @@ unsafe fn get_cdef_row_next_job(cdef_sync: *mut AV1CdefSync, nvfb: i32) -> Optio
         ),
         0,
         0,
+        None,
         false,
     );
     match env.mt_op(raw_mt::CdefMtOp::DequeueRow(nvfb)) {
@@ -1298,7 +1301,6 @@ mod raw_mt {
     };
     use core::cell::Cell;
     use core::marker::PhantomData;
-    use core::mem::MaybeUninit;
     use core::slice::from_raw_parts_mut as srm;
 
     macro_rules! opt_slice {
@@ -1404,6 +1406,10 @@ mod raw_mt {
     pub(super) enum LfMtOp<'a> {
         RollbackAndReport(core_impl::MemErr),
         DeallocSync,
+        ReadInitMeta(i32),
+        ReadFrameMeta(i32, i32),
+        PrepareQueue(i32, i32, i32, [i32; core_impl::MAX_PLANES], i32, i32),
+        BindWorkers(i32),
         ReadRowMeta,
         ReadMiDims,
         Sync(i32, i32, Option<i32>, i32),
@@ -1439,6 +1445,8 @@ mod raw_mt {
         Bool(bool),
         JmpTarget(*mut c_void),
         Job(Option<AV1LfMTInfo>),
+        InitMeta(i32, i32, i32, i32, i32),
+        FrameMeta([i32; core_impl::MAX_PLANES], i32),
         RowMeta(i32, BLOCK_SIZE),
         MiDims(i32, i32),
         SubEnv(LfMtEnv<'a>),
@@ -1484,6 +1492,10 @@ mod raw_mt {
             num_workers: i32,
         ) -> Result<(), core_impl::MemErr> {
             assert!(self.2.st_only && !self.1 .0.is_null());
+            self.2.sync_rows.set(0);
+            self.2.sync_workers.set(0);
+            self.2.sync_q_cap.set(0);
+            self.2.deallocated.set(true);
             self.exec_mt_op(LfInternalOp::SetRows(rows));
             let res = core_impl::sequence_lf_alloc(
                 |j| {
@@ -1543,92 +1555,6 @@ mod raw_mt {
         }
 
         #[inline]
-        pub(super) fn with_st<R>(
-            &mut self,
-            f: impl FnOnce(
-                Option<(i32, i32, i32)>,
-                Option<(&mut bool, &mut i32, &mut i32)>,
-                Option<&AV1_COMMON>,
-                Option<&[macroblockd_plane; core_impl::MAX_PLANES]>,
-                &mut [AVxWorker],
-                &mut [LFWorkerData],
-                [&mut [MaybeUninit<i32>]; core_impl::MAX_PLANES],
-                &mut [MaybeUninit<AV1LfMTInfo>],
-                (
-                    *mut YV12_BUFFER_CONFIG,
-                    *mut AV1Common,
-                    *mut MACROBLOCKD,
-                    *mut c_void,
-                ),
-            ) -> R,
-        ) -> R {
-            assert!(self.2.st_only);
-            let ((fr, c, _, x), (l, _, _, w, _)) = (self.0, self.1);
-            let live_ls = !l.is_null() && !self.2.deallocated.get();
-            let (wcap, nw, sr, sq) = (
-                self.2.workers_cap,
-                if live_ls {
-                    self.2.sync_workers.get()
-                } else {
-                    0
-                },
-                if live_ls { self.2.sync_rows.get() } else { 0 },
-                if live_ls { self.2.sync_q_cap.get() } else { 0 },
-            );
-            // SAFETY: `self.2.st_only` was asserted above, guaranteeing exclusive single-threaded
-            // setup/init access per `LfMtEnv::new`; all slice lengths come from private tracked
-            // capacities and disjoint scalar fields of `AV1LfSync` are projected via `&raw mut`.
-            let (ls_meta, ls_mut, cm, xdp, wk, ld, cols, q) = unsafe {
-                let (ls_meta, ls_mut) = if live_ls {
-                    (
-                        Some((rf!(l, sync_range), rf!(l, rows), rf!(l, num_workers))),
-                        Some((
-                            &mut *(&raw mut (*l).lf_mt_exit),
-                            &mut *(&raw mut (*l).jobs_enqueued),
-                            &mut *(&raw mut (*l).jobs_dequeued),
-                        )),
-                    )
-                } else {
-                    (None, None)
-                };
-                let (cm, xdp) = (
-                    (!c.is_null()).then(|| &*c),
-                    (!x.is_null()).then(|| &*(&raw const (*x).plane)),
-                );
-                let wk = opt_slice!(w, wcap);
-                let ld = if live_ls {
-                    opt_slice!(rf!(l, lfdata), nw)
-                } else {
-                    &mut []
-                };
-                let cols = core::array::from_fn(|p| {
-                    if live_ls {
-                        opt_slice!(rf!(l, cur_sb_col[p]), sr)
-                    } else {
-                        &mut []
-                    }
-                });
-                let q = if live_ls {
-                    opt_slice!(rf!(l, job_queue), sq)
-                } else {
-                    &mut []
-                };
-                (ls_meta, ls_mut, cm, xdp, wk, ld, cols, q)
-            };
-            f(
-                ls_meta,
-                ls_mut,
-                cm,
-                xdp,
-                wk,
-                ld,
-                cols,
-                q,
-                (fr as *mut _, c as *mut _, x, l.cast()),
-            )
-        }
-
-        #[inline]
         pub(super) fn mt_op<'b>(&'b self, op: LfMtOp<'b>) -> LfRes<'b> {
             self.exec_mt_op(LfInternalOp::Public(op))
         }
@@ -1641,6 +1567,25 @@ mod raw_mt {
                         assert!(self.2.st_only && !cm.is_null() && !ls.is_null())
                     }
                     LfMtOp::DeallocSync => assert!(self.2.st_only),
+                    LfMtOp::ReadInitMeta(_) => {
+                        assert!(self.2.st_only && !cm.is_null() && !ls.is_null())
+                    }
+                    LfMtOp::ReadFrameMeta(..) => assert!(self.2.st_only && !cm.is_null()),
+                    LfMtOp::PrepareQueue(..) => {
+                        assert!(self.2.st_only && !ls.is_null() && !self.2.deallocated.get())
+                    }
+                    LfMtOp::BindWorkers(n) => assert!(
+                        self.2.st_only
+                            && !fr.is_null()
+                            && !cm.is_null()
+                            && !xd.is_null()
+                            && !ls.is_null()
+                            && !wk.is_null()
+                            && !self.2.deallocated.get()
+                            && *n >= 0
+                            && (*n as usize) <= self.2.workers_cap
+                            && (*n as usize) <= self.2.sync_workers.get()
+                    ),
                     LfMtOp::ReadRowMeta | LfMtOp::ReadMiDims => assert!(!cm.is_null()),
                     LfMtOp::Sync(_, _, _, p) => {
                         assert!((0..core_impl::MAX_PLANES as i32).contains(p));
@@ -1653,15 +1598,19 @@ mod raw_mt {
                             assert!(!self.2.deallocated.get());
                         }
                     }
-                    LfMtOp::FilterCol(_, _, _, p, n, opt, ..) => {
+                    LfMtOp::FilterCol(_, mr, mc, p, n, opt, _, hl, sbs) => {
                         assert!(
                             !fr.is_null()
                                 && !cm.is_null()
                                 && !pl.is_null()
                                 && !xd.is_null()
+                                && *mr >= 0
+                                && *mc >= 0
                                 && (0..core_impl::MAX_PLANES as i32).contains(p)
                                 && *n > 0
                                 && *p + *n <= core_impl::MAX_PLANES as i32
+                                && (0..=MAX_MIB_SIZE_LOG2).contains(hl)
+                                && (*sbs as usize) < BLOCK_SIZES_ALL as usize
                                 && (*opt == 0 || (!pb.is_null() && !tb.is_null()))
                         );
                     }
@@ -1685,13 +1634,14 @@ mod raw_mt {
                 },
                 _ => assert!(self.2.st_only && !ls.is_null()),
             }
-            let sync_rows = self.2.sync_rows.get();
+            let (sync_rows, sync_q_cap) = (self.2.sync_rows.get(), self.2.sync_q_cap.get());
             let mut res = LfRes::Unit;
             use LfInternalOp as I;
             use LfMtOp::*;
             use LfRes::*;
-            // SAFETY: required pointers, single-threaded flags, liveness, plane indices, and
-            // worker/sync capacities are validated above; all MT paths use field-level raw projections.
+            // SAFETY: required pointers, single-threaded flags, liveness, plane/unit bounds, and
+            // private worker/sync/queue capacities are validated above; all MT paths use field-level
+            // raw projections only and worker hook/data bindings stay private to `raw_mt`.
             unsafe {
                 match op {
                     I::SetRows(r) => wf!(ls, rows, r),
@@ -1720,6 +1670,55 @@ mod raw_mt {
                         self.2.sync_workers.set(0);
                         self.2.sync_q_cap.set(0);
                         self.2.deallocated.set(true);
+                    }
+                    I::Public(ReadInitMeta(hl)) => {
+                        let sb_rows = core_impl::ceil_pow2(rf!(cm, mi_params.mi_rows), hl);
+                        res = InitMeta(
+                            sb_rows,
+                            rf!(cm, width),
+                            rf!(ls, sync_range),
+                            rf!(ls, rows),
+                            rf!(ls, num_workers),
+                        );
+                    }
+                    I::Public(ReadFrameMeta(ps, pe)) => {
+                        let planes = core_impl::compute_planes_to_loop_filter(&(*cm).lf, ps, pe);
+                        res = FrameMeta(planes, rf!(cm, mi_params.mi_rows));
+                    }
+                    I::Public(PrepareQueue(sb_rows, s_row, e_row, planes, opt, uh)) => {
+                        wf!(ls, lf_mt_exit, false);
+                        if sb_rows > 0 {
+                            for p in 0..core_impl::MAX_PLANES {
+                                core_impl::reset_sb_col_progress(opt_slice!(
+                                    rf!(ls, cur_sb_col[p]),
+                                    sync_rows
+                                ));
+                            }
+                        }
+                        let q = opt_slice!(rf!(ls, job_queue), sync_q_cap);
+                        let enq = core_impl::fill_lf_job_queue(q, s_row, e_row, &planes, opt, uh);
+                        wf!(ls, jobs_enqueued, enq);
+                        wf!(ls, jobs_dequeued, 0);
+                    }
+                    I::Public(BindWorkers(nw)) => {
+                        let n = nw as usize;
+                        let lfdata = rf!(ls, lfdata);
+                        assert!(n == 0 || !lfdata.is_null());
+                        let xdp = &*(&raw const (*xd).plane);
+                        let ld_s: &mut [LFWorkerData] = opt_slice!(lfdata, n);
+                        let wk_s: &mut [AVxWorker] = opt_slice!(wk, n);
+                        for i in (0..n).rev() {
+                            core_impl::reset_lf_worker_data(
+                                &mut ld_s[i],
+                                fr as *mut _,
+                                cm,
+                                xd,
+                                xdp,
+                            );
+                            wk_s[i].hook = Some(loop_filter_row_worker);
+                            wk_s[i].data1 = ls.cast();
+                            wk_s[i].data2 = (&raw mut ld_s[i]).cast();
+                        }
                     }
                     I::Public(ReadRowMeta) => {
                         let s = rf!(cm, seq_params);
@@ -1771,9 +1770,24 @@ mod raw_mt {
                     }
                     I::Public(WorkerSetJmp(f)) => (*ld).error_info.setjmp = f,
                     I::Public(WorkerDequeue) => {
-                        assert!(!rf!(ls, job_mutex).is_null());
-                        let p = get_lf_job_info(ls);
-                        res = Job((!p.is_null()).then(|| p.read()));
+                        let (jm, jq) = (rf!(ls, job_mutex), rf!(ls, job_queue));
+                        assert!(!jm.is_null());
+                        let item = lk!(jm, {
+                            let (ex, mut dq, eq) = (
+                                rf!(ls, lf_mt_exit),
+                                rf!(ls, jobs_dequeued),
+                                rf!(ls, jobs_enqueued),
+                            );
+                            match core_impl::try_dequeue_job_index(ex, &mut dq, eq) {
+                                Some(i) if i < sync_q_cap && !jq.is_null() => {
+                                    wf!(ls, jobs_dequeued, dq);
+                                    Ok(Some(jq.add(i).read()))
+                                }
+                                Some(_) => Err(()),
+                                None => Ok(None),
+                            }
+                        });
+                        res = Job(item.expect("LF job queue index out of bounds"));
                     }
                     I::Public(WorkerRowEnv) => {
                         let w = &mut *ld;
@@ -1869,6 +1883,15 @@ mod raw_mt {
     pub(super) enum LrMtOp {
         RollbackAndReport(core_impl::MemErr),
         DeallocSync,
+        ReadFrameHead,
+        ReadPlanMeta(i32, i32),
+        PrepareAndBind(
+            i32,
+            i32,
+            i32,
+            i32,
+            [core_impl::LrPlanePlan; core_impl::MAX_PLANES],
+        ),
         WorkerJmpTarget,
         WorkerSetJmp(i32),
         DequeueJob,
@@ -1887,6 +1910,7 @@ mod raw_mt {
         SetJobMutex(*mut c_void),
         SetWorkerData(*mut c_void, i32),
         SetWorkerBufs(usize, *mut i32, *mut c_void),
+        SetWorkerFromCm(usize),
         SetCurSbCol(usize, *mut c_void),
         SetJobQueue(*mut c_void),
         SetSyncRange(i32),
@@ -1896,6 +1920,13 @@ mod raw_mt {
         Unit,
         JmpTarget(*mut c_void),
         Job(Option<AV1LrMTInfo>),
+        FrameHead(bool, i32),
+        PlanMeta(
+            i32,
+            i32,
+            bool,
+            [core_impl::LrPlanePlan; core_impl::MAX_PLANES],
+        ),
         AbortPlans([Option<(i32, i32, i32)>; core_impl::MAX_PLANES]),
     }
 
@@ -1939,6 +1970,11 @@ mod raw_mt {
             width: i32,
         ) -> Result<(), core_impl::MemErr> {
             assert!(self.1.st_only && !self.0 .2.is_null());
+            self.1.sync_rows.set(0);
+            self.1.sync_workers.set(0);
+            self.1.sync_planes.set(0);
+            self.1.sync_q_cap.set(0);
+            self.1.deallocated.set(true);
             self.exec_mt_op(LrInternalOp::SetDims(num_rows_lr, num_planes));
             let res = core_impl::sequence_lr_alloc(
                 num_planes,
@@ -1976,12 +2012,7 @@ mod raw_mt {
                 |_| true,
                 || true,
             );
-            let res = res.and_then(|()| {
-                let (cm_tmp, cm_rlbs) = self.with_st(|_, _, cm_info, _, _, _, _, _, _| {
-                    cm_info
-                        .map(|(c, _, _)| (c.rst_tmpbuf, c.rlbs.cast()))
-                        .unwrap_or((nm(), nm()))
-                });
+            let out = res.and_then(|()| {
                 for idx in 0..num_workers.max(0) as usize {
                     if idx < (num_workers - 1) as usize {
                         let Some(tb) =
@@ -1997,7 +2028,7 @@ mod raw_mt {
                         };
                         self.exec_mt_op(LrInternalOp::SetWorkerBufs(idx, tb.cast(), rl));
                     } else {
-                        self.exec_mt_op(LrInternalOp::SetWorkerBufs(idx, cm_tmp, cm_rlbs));
+                        self.exec_mt_op(LrInternalOp::SetWorkerFromCm(idx));
                     }
                 }
                 for j in 0..num_planes.clamp(0, core_impl::MAX_PLANES as i32) as usize {
@@ -2029,95 +2060,10 @@ mod raw_mt {
                 self.1.deallocated.set(false);
                 Ok(())
             });
-            res
-        }
-
-        #[inline]
-        pub(super) fn with_st<R>(
-            &mut self,
-            f: impl FnOnce(
-                (i32, i32, i32, i32),
-                (&mut bool, &mut i32, &mut i32),
-                Option<(&AV1_COMMON, Option<&SequenceHeader>, i32)>,
-                Option<&AV1LrStruct>,
-                &mut [AVxWorker],
-                &mut [LRWorkerData],
-                [&mut [MaybeUninit<i32>]; core_impl::MAX_PLANES],
-                &mut [MaybeUninit<AV1LrMTInfo>],
-                (*mut c_void, *mut c_void),
-            ) -> R,
-        ) -> R {
-            let (fr_c, l, lc_p, w) = (self.0 .1, self.0 .2, self.0 .3, self.0 .4);
-            assert!(self.1.st_only && !l.is_null());
-            let live_ls = !self.1.deallocated.get();
-            let (wcap, nw, nr, np_u, sq) = (
-                self.1.workers_cap,
-                if live_ls {
-                    self.1.sync_workers.get()
-                } else {
-                    0
-                },
-                if live_ls { self.1.sync_rows.get() } else { 0 },
-                if live_ls { self.1.sync_planes.get() } else { 0 },
-                if live_ls { self.1.sync_q_cap.get() } else { 0 },
-            );
-            // SAFETY: `self.1.st_only` and `!l.is_null()` were asserted above, guaranteeing
-            // exclusive single-threaded setup access per `LrMtEnv::new`; all slice lengths come
-            // from private tracked capacities and disjoint scalar fields are projected via `&raw mut`.
-            let (ls_meta, ls_mut, cm_r, sq_r, np_v, lc, wk, wd, cols, q) = unsafe {
-                let ls_meta = (
-                    rf!(l, sync_range),
-                    rf!(l, rows),
-                    rf!(l, num_workers),
-                    rf!(l, num_planes),
-                );
-                let ls_mut = (
-                    &mut *(&raw mut (*l).lr_mt_exit),
-                    &mut *(&raw mut (*l).jobs_enqueued),
-                    &mut *(&raw mut (*l).jobs_dequeued),
-                );
-                let cm_r = (!fr_c.is_null()).then(|| &*fr_c);
-                let sq_r = cm_r.and_then(|r| (!r.seq_params.is_null()).then(|| &*r.seq_params));
-                let np_v = if sq_r.is_some() {
-                    av1_num_planes(fr_c) as i32
-                } else {
-                    0
-                };
-                let (lc, wk, wd) = (
-                    (!lc_p.is_null()).then(|| &*lc_p),
-                    opt_slice!(w, wcap),
-                    if live_ls {
-                        opt_slice!(rf!(l, lrworkerdata), nw)
-                    } else {
-                        &mut []
-                    },
-                );
-                let cols = core::array::from_fn(|p| {
-                    if live_ls && p < np_u {
-                        opt_slice!(rf!(l, cur_sb_col[p]), nr)
-                    } else {
-                        &mut []
-                    }
-                });
-                let q = if live_ls {
-                    opt_slice!(rf!(l, job_queue), sq)
-                } else {
-                    &mut []
-                };
-                (ls_meta, ls_mut, cm_r, sq_r, np_v, lc, wk, wd, cols, q)
-            };
-            let cm_info = cm_r.map(|cm| (cm, sq_r, np_v));
-            f(
-                ls_meta,
-                ls_mut,
-                cm_info,
-                lc,
-                wk,
-                wd,
-                cols,
-                q,
-                (l.cast(), lc_p.cast()),
-            )
+            if out.is_err() {
+                self.1.sync_workers.set(0);
+            }
+            out
         }
 
         #[inline]
@@ -2133,6 +2079,28 @@ mod raw_mt {
                         assert!(self.1.st_only && !cm.is_null() && !ls.is_null())
                     }
                     LrMtOp::DeallocSync => assert!(self.1.st_only),
+                    LrMtOp::ReadFrameHead => {
+                        assert!(self.1.st_only && !cm.is_null() && !ls.is_null())
+                    }
+                    LrMtOp::ReadPlanMeta(np_v, _) => assert!(
+                        self.1.st_only
+                            && !cm.is_null()
+                            && !ls.is_null()
+                            && !lc.is_null()
+                            && (0..=core_impl::MAX_PLANES as i32).contains(np_v)
+                    ),
+                    LrMtOp::PrepareAndBind(_, np_v, nw, _, _) => assert!(
+                        self.1.st_only
+                            && !ls.is_null()
+                            && !lc.is_null()
+                            && !self.1.deallocated.get()
+                            && *np_v >= 0
+                            && (*np_v as usize) <= self.1.sync_planes.get()
+                            && *nw >= 0
+                            && (*nw as usize) <= self.1.workers_cap
+                            && (*nw as usize) <= self.1.sync_workers.get()
+                            && (*nw == 0 || !wk.is_null())
+                    ),
                     LrMtOp::WorkerJmpTarget | LrMtOp::WorkerSetJmp(_) => assert!(!wd.is_null()),
                     LrMtOp::DequeueJob => assert!(!ls.is_null() && !self.1.deallocated.get()),
                     LrMtOp::WorkerRunJob(j) => assert!(
@@ -2140,7 +2108,11 @@ mod raw_mt {
                             && !lc.is_null()
                             && !wd.is_null()
                             && !self.1.deallocated.get()
-                            && (0..core_impl::MAX_PLANES as i32).contains(&j.plane)
+                            && j.plane >= 0
+                            && (j.plane as usize) < self.1.sync_planes.get()
+                            && j.lr_unit_row >= 0
+                            && (j.lr_unit_row as usize) < self.1.sync_rows.get()
+                            && (j.sync_mode == 0 || j.sync_mode == 1)
                     ),
                     LrMtOp::AbortMarkAndPlans => {
                         assert!(!ls.is_null() && !lc.is_null() && !self.1.deallocated.get())
@@ -2205,12 +2177,14 @@ mod raw_mt {
             };
             let (jp, jr, jvs, jve) = lr_j;
             let copy_fn = COPY_FUNS[jp.clamp(0, 2) as usize].unwrap();
+            let (sync_rows, sync_q_cap) = (self.1.sync_rows.get(), self.1.sync_q_cap.get());
             let mut res = LrRes::Unit;
             use LrInternalOp as I;
             use LrMtOp::*;
             use LrRes::*;
-            // SAFETY: required pointers, single-threaded flags, liveness, plane indices, and
-            // worker/sync capacities are validated above; all MT paths use field-level raw projections.
+            // SAFETY: required pointers, single-threaded flags, liveness, plane/row bounds, and
+            // private worker/sync/queue capacities are validated above; all MT paths use field-level
+            // raw projections only and worker hook/data bindings stay private to `raw_mt`.
             unsafe {
                 match op {
                     I::SetDims(nr, npl) => {
@@ -2223,8 +2197,19 @@ mod raw_mt {
                     I::SetWorkerData(p, nw) => {
                         wf!(ls, lrworkerdata, p.cast());
                         wf!(ls, num_workers, nw);
+                        self.1.sync_workers.set(nw.max(0) as usize);
                     }
                     I::SetWorkerBufs(idx, tb, rl) => {
+                        let w = rf!(ls, lrworkerdata).add(idx);
+                        (&raw mut (*w).rst_tmpbuf).write(tb);
+                        (&raw mut (*w).rlbs).write(rl);
+                    }
+                    I::SetWorkerFromCm(idx) => {
+                        let (tb, rl) = if cm.is_null() {
+                            (nm(), nm())
+                        } else {
+                            (rf!(cm, rst_tmpbuf), rf!(cm, rlbs).cast())
+                        };
                         let w = rf!(ls, lrworkerdata).add(idx);
                         (&raw mut (*w).rst_tmpbuf).write(tb);
                         (&raw mut (*w).rlbs).write(rl);
@@ -2242,29 +2227,124 @@ mod raw_mt {
                         self.1.deallocated.set(true);
                         report_mem_error(err, e);
                     }
+                    I::Public(ReadFrameHead) => {
+                        let np_v = if rf!(cm, seq_params).is_null() {
+                            0
+                        } else {
+                            av1_num_planes(cm) as i32
+                        };
+                        res = FrameHead(rf!(cm, features.all_lossless), np_v);
+                    }
+                    I::Public(ReadPlanMeta(np_v, nw)) => {
+                        let seq = rf!(cm, seq_params);
+                        assert!(!seq.is_null());
+                        let ss_y_flag = rf!(seq, subsampling_y) != 0;
+                        let (mut nr, mut plans) = (
+                            0i32,
+                            [core_impl::LrPlanePlan::INACTIVE; core_impl::MAX_PLANES],
+                        );
+                        for p in 0..np_v as usize {
+                            let rsi = &(*cm).rst_info[p];
+                            if rsi.frame_restoration_type == RESTORE_NONE {
+                                continue;
+                            }
+                            let ph = (*lc).ctxt[p].plane_h;
+                            nr = nr.max(av1_lr_count_units(rsi.restoration_unit_size, ph));
+                            plans[p] = core_impl::LrPlanePlan {
+                                active: true,
+                                vert_units: rsi.vert_units,
+                                unit_size: rsi.restoration_unit_size,
+                                plane_h: ph,
+                                ss_y: i32::from(p > 0 && ss_y_flag),
+                            };
+                        }
+                        let needs = core_impl::lr_sync_needs_realloc(
+                            rf!(ls, sync_range),
+                            rf!(ls, rows),
+                            rf!(ls, num_workers),
+                            rf!(ls, num_planes),
+                            nr,
+                            nw,
+                            np_v,
+                        );
+                        res = PlanMeta(nr, rf!(cm, width), needs, plans);
+                    }
+                    I::Public(PrepareAndBind(nr, np_v, nw, ext_bdr, plans)) => {
+                        wf!(ls, lr_mt_exit, false);
+                        if nr > 0 {
+                            for p in 0..np_v as usize {
+                                core_impl::reset_sb_col_progress(opt_slice!(
+                                    rf!(ls, cur_sb_col[p]),
+                                    sync_rows
+                                ));
+                            }
+                        }
+                        let q = opt_slice!(rf!(ls, job_queue), sync_q_cap);
+                        let enq = core_impl::fill_lr_job_queue(&plans[..np_v as usize], q);
+                        wf!(ls, jobs_enqueued, enq);
+                        wf!(ls, jobs_dequeued, 0);
+                        let n = nw as usize;
+                        let wd_p = rf!(ls, lrworkerdata);
+                        assert!(n == 0 || !wd_p.is_null());
+                        let wd_s: &mut [LRWorkerData] = opt_slice!(wd_p, n);
+                        let wk_s: &mut [AVxWorker] = opt_slice!(wk, n);
+                        for i in (0..n).rev() {
+                            wd_s[i].lr_ctxt = lc.cast();
+                            wd_s[i].do_extend_border = ext_bdr;
+                            wk_s[i].hook = Some(loop_restoration_row_worker);
+                            wk_s[i].data1 = ls.cast();
+                            wk_s[i].data2 = (&raw mut wd_s[i]).cast();
+                        }
+                    }
                     I::Public(WorkerJmpTarget) => {
                         res = JmpTarget((&raw mut (*wd).error_info.jmp).cast())
                     }
                     I::Public(WorkerSetJmp(f)) => (*wd).error_info.setjmp = f,
                     I::Public(DequeueJob) => {
-                        let jm = rf!(ls, job_mutex);
+                        let (jm, jq) = (rf!(ls, job_mutex), rf!(ls, job_queue));
                         assert!(!jm.is_null());
-                        res = Job(lk!(jm, {
+                        let item = lk!(jm, {
                             let (ex, mut dq, eq) = (
                                 rf!(ls, lr_mt_exit),
                                 rf!(ls, jobs_dequeued),
                                 rf!(ls, jobs_enqueued),
                             );
-                            core_impl::try_dequeue_job_index(ex, &mut dq, eq).map(|i| {
-                                wf!(ls, jobs_dequeued, dq);
-                                rf!(ls, job_queue).add(i).read()
-                            })
-                        }));
+                            match core_impl::try_dequeue_job_index(ex, &mut dq, eq) {
+                                Some(i) if i < sync_q_cap && !jq.is_null() => {
+                                    wf!(ls, jobs_dequeued, dq);
+                                    Ok(Some(jq.add(i).read()))
+                                }
+                                Some(_) => Err(()),
+                                None => Ok(None),
+                            }
+                        });
+                        res = Job(item.expect("LR job queue index out of bounds"));
                     }
                     I::Public(WorkerRunJob(_)) => {
                         let (w, pc) = (&mut *wd, &raw mut (*lc).ctxt[jp as usize]);
-                        let (pw, rsi, on) = (rf!(pc, plane_w), rf!(pc, rsi), rf!(lc, on_rest_unit));
-                        assert!(!rsi.is_null());
+                        let (pw, ph, rsi, on) = (
+                            rf!(pc, plane_w),
+                            rf!(pc, plane_h),
+                            rf!(pc, rsi),
+                            rf!(lc, on_rest_unit),
+                        );
+                        let (dst, f) = (rf!(lc, dst), rf!(lc, frame));
+                        assert!(!rsi.is_null() && on.is_some() && !dst.is_null() && !f.is_null());
+                        let u = usize::from(jp > 0);
+                        assert!(
+                            jr < (*rsi).vert_units
+                                && lim.v_start >= 0
+                                && lim.v_start <= lim.v_end
+                                && lim.v_end <= ph
+                                && jvs >= 0
+                                && jvs <= jve
+                                && jve <= ph
+                                && jve <= rf!(dst, c2rust_unnamed_2.crop_heights[u])
+                                && jve <= rf!(f, c2rust_unnamed_2.crop_heights[u])
+                                && pw >= 0
+                                && pw <= rf!(dst, c2rust_unnamed_1.crop_widths[u])
+                                && pw <= rf!(f, c2rust_unnamed_1.crop_widths[u])
+                        );
                         let (us, hu, vu, tb, rl, ei) = (
                             (*rsi).restoration_unit_size,
                             (*rsi).horz_units,
@@ -2290,7 +2370,6 @@ mod raw_mt {
                             ls,
                             ei,
                         );
-                        let (dst, f) = (rf!(lc, dst), rf!(lc, frame));
                         copy_fn(dst, f, 0, pw, jvs, jve);
                         if w.do_extend_border != 0 {
                             ext_row(f, jp, jvs, jve);
@@ -2355,10 +2434,13 @@ mod raw_mt {
         st_only: bool,
         workers_cap: usize,
         row_cap: usize,
+        linebuf_elems: [usize; core_impl::MAX_PLANES],
+        init_fn: cdef_init_fb_row_t,
     }
     pub(super) struct CdefMtEnv(CdefA, CdefB, CdefCaps);
 
     pub(super) enum CdefMtOp {
+        PrepareAndBind(i32, i32),
         WorkerMeta,
         WorkerSetJmp(i32),
         DequeueRow(i32),
@@ -2375,6 +2457,7 @@ mod raw_mt {
 
     pub(super) enum CdefRes {
         Unit,
+        NumPlanes(i32),
         Row(Option<i32>),
         WorkerMeta(i32, i32, bool, *mut c_void),
         InitFbMeta(
@@ -2390,16 +2473,24 @@ mod raw_mt {
     impl CdefMtEnv {
         // SAFETY: caller guarantees any non-null pointers in `a` and `b` satisfy the corresponding
         // CDEF MT entrypoint contract, `workers_cap` does not exceed `a.3`/`b.0` length, `row_cap`
-        // does not exceed `(*a.2).cdef_row_mt` length when non-null, and `st_only` is `true` only
-        // when no worker threads concurrently access `a`/`b`.
+        // does not exceed `(*a.2).cdef_row_mt` length when non-null, `init_fn` is a valid CDEF row
+        // init callback when `st_only` is `true`, and `st_only` is `true` only with no concurrent workers.
         #[inline]
         pub(super) unsafe fn new(
             a: CdefA,
             b: CdefB,
             workers_cap: usize,
             row_cap: usize,
+            init_fn: cdef_init_fb_row_t,
             st_only: bool,
         ) -> Self {
+            let linebuf_elems = if a.0.is_null() {
+                [0; core_impl::MAX_PLANES]
+            } else {
+                core::array::from_fn(|p| {
+                    rf!(a.0, cdef_info.allocated_linebuf_size[p]) / size_of::<u16>()
+                })
+            };
             Self(
                 a,
                 b,
@@ -2407,54 +2498,34 @@ mod raw_mt {
                     st_only,
                     workers_cap,
                     row_cap,
+                    linebuf_elems,
+                    init_fn,
                 },
             )
-        }
-
-        #[inline]
-        pub(super) fn with_st<R>(
-            &mut self,
-            f: impl FnOnce(
-                &AV1_COMMON,
-                i32,
-                (&mut i32, &mut i32, &mut i32, &mut bool),
-                &mut [AVxWorker],
-                &mut [AV1CdefWorkerData],
-                (*mut AV1_COMMON, *mut MACROBLOCKD, *mut c_void),
-            ) -> R,
-        ) -> R {
-            let ((c, x, s, cw_p), (w, _, _, _)) = (self.0, self.1);
-            assert!(self.2.st_only && !c.is_null() && !s.is_null());
-            let wcap = self.2.workers_cap;
-            // SAFETY: `self.2.st_only`, `!c.is_null()`, and `!s.is_null()` were asserted above,
-            // guaranteeing exclusive single-threaded setup access per `CdefMtEnv::new`; worker
-            // slice lengths come from `self.2.workers_cap` and scalar fields are disjoint.
-            let (cm, np_c, cs_mut, wk, cw) = unsafe {
-                (
-                    &*c,
-                    av1_num_planes(c) as i32,
-                    (
-                        &mut *(&raw mut (*s).end_of_frame),
-                        &mut *(&raw mut (*s).fbr),
-                        &mut *(&raw mut (*s).fbc),
-                        &mut *(&raw mut (*s).cdef_mt_exit),
-                    ),
-                    opt_slice!(w, wcap),
-                    opt_slice!(cw_p, wcap),
-                )
-            };
-            f(cm, np_c, cs_mut, wk, cw, (c, x, s.cast()))
         }
 
         pub(super) fn mt_op(&self, op: CdefMtOp) -> CdefRes {
             let ((cm, xd, cs, cw), (wk, fi, lb, src)) = (self.0, self.1);
             match &op {
+                CdefMtOp::PrepareAndBind(nw, _) => assert!(
+                    self.2.st_only
+                        && !cm.is_null()
+                        && !cs.is_null()
+                        && *nw >= 0
+                        && (*nw as usize) <= self.2.workers_cap
+                        && (*nw == 0 || (!wk.is_null() && !cw.is_null()))
+                ),
                 CdefMtOp::WorkerMeta | CdefMtOp::WorkerSetJmp(_) => assert!(!cw.is_null()),
                 CdefMtOp::DequeueRow(_) | CdefMtOp::AbortMark => assert!(!cs.is_null()),
-                CdefMtOp::WorkerRunRow(_) => assert!(!cw.is_null() && !cs.is_null()),
-                CdefMtOp::WorkerExtendPlane(_, p) => {
-                    assert!(!cw.is_null() && (0..core_impl::MAX_PLANES as i32).contains(p))
-                }
+                CdefMtOp::WorkerRunRow(fbr) => assert!(
+                    !cw.is_null() && !cs.is_null() && *fbr >= 0 && (*fbr as usize) < self.2.row_cap
+                ),
+                CdefMtOp::WorkerExtendPlane(fbr, p) => assert!(
+                    !cw.is_null()
+                        && *fbr >= 0
+                        && (*fbr as usize) < self.2.row_cap
+                        && (0..core_impl::MAX_PLANES as i32).contains(p)
+                ),
                 CdefMtOp::RowSync(r, wr) => {
                     assert!(!cs.is_null());
                     if *wr || *r != 0 {
@@ -2464,12 +2535,37 @@ mod raw_mt {
                 }
                 CdefMtOp::InitFbMeta => assert!(!cm.is_null() && !xd.is_null()),
                 CdefMtOp::InitFbWriteInfo(..) => assert!(!fi.is_null()),
-                CdefMtOp::InitFbPlane(p, _, copy) => assert!(
-                    *p < core_impl::MAX_PLANES
-                        && !fi.is_null()
-                        && !lb.is_null()
-                        && (!*copy || (!cm.is_null() && !xd.is_null()))
-                ),
+                CdefMtOp::InitFbPlane(p, o, copy) => {
+                    assert!(
+                        *p < core_impl::MAX_PLANES
+                            && !fi.is_null()
+                            && !lb.is_null()
+                            && (!*copy || (!cm.is_null() && !xd.is_null()))
+                            && o.stride >= 0
+                    );
+                    let row_elems = (CDEF_VBORDER as usize)
+                        .checked_mul(o.stride as usize)
+                        .expect("cdef linebuf stride overflow");
+                    let cap = self.2.linebuf_elems[*p];
+                    assert!(
+                        o.fb_top_offset
+                            .checked_add(row_elems)
+                            .is_some_and(|e| e <= cap)
+                            && o.fb_bot_offset
+                                .checked_add(row_elems)
+                                .is_some_and(|e| e <= cap)
+                    );
+                    if *copy {
+                        assert!(
+                            o.top_copy_dst_offset
+                                .checked_add(row_elems)
+                                .is_some_and(|e| e <= cap)
+                                && o.bot_copy_dst_offset
+                                    .checked_add(row_elems)
+                                    .is_some_and(|e| e <= cap)
+                        );
+                    }
+                }
                 CdefMtOp::SetupDstPlanes(n) => assert!(
                     self.2.st_only
                         && !cm.is_null()
@@ -2502,12 +2598,45 @@ mod raw_mt {
                 CdefMtOp::RowSync(r, wr) => (if *wr { *r } else { *r - 1 }) as isize,
                 _ => 0,
             };
+            let init_fn = self.2.init_fn;
             use CdefMtOp::*;
             use CdefRes as R;
-            // SAFETY: required pointers, single-threaded flags, row/plane bounds, and worker
-            // capacities are validated above; all MT paths use field-level raw projections.
+            // SAFETY: required pointers, single-threaded flags, row/plane/linebuf bounds, and
+            // private worker capacities are validated above; all MT paths use field-level raw
+            // projections only and worker hook/data bindings stay private to `raw_mt`.
             unsafe {
                 match op {
+                    PrepareAndBind(nw, ext_bdr) => {
+                        let np_c = av1_num_planes(cm) as i32;
+                        core_impl::reset_cdef_sync_scalars(
+                            &mut *(&raw mut (*cs).end_of_frame),
+                            &mut *(&raw mut (*cs).fbr),
+                            &mut *(&raw mut (*cs).fbc),
+                            &mut *(&raw mut (*cs).cdef_mt_exit),
+                        );
+                        if nw > 0 {
+                            let n = nw as usize;
+                            let cw_s: &mut [AV1CdefWorkerData] = opt_slice!(cw, n);
+                            let wk_s: &mut [AVxWorker] = opt_slice!(wk, n);
+                            cw_s[0].srcbuf = (*cm).cdef_info.srcbuf;
+                            for p in 0..np_c as usize {
+                                cw_s[0].colbuf[p] = (*cm).cdef_info.colbuf[p];
+                            }
+                            for i in (0..n).rev() {
+                                cw_s[i].cm = cm;
+                                cw_s[i].xd = xd;
+                                cw_s[i].cdef_init_fb_row_fn = init_fn;
+                                cw_s[i].do_extend_border = ext_bdr;
+                                for p in 0..np_c as usize {
+                                    cw_s[i].linebuf[p] = (*cm).cdef_info.linebuf[p];
+                                }
+                                wk_s[i].hook = Some(cdef_sb_row_worker_hook);
+                                wk_s[i].data1 = cs.cast();
+                                wk_s[i].data2 = (&raw mut cw_s[i]).cast();
+                            }
+                        }
+                        res = R::NumPlanes(np_c);
+                    }
                     WorkerMeta => {
                         let w = &mut *cw;
                         assert!(!w.cm.is_null());
@@ -2661,36 +2790,23 @@ fn loop_filter_frame_mt_init_safe(
     lpf_opt_level: i32,
     num_mis_in_lpf_unit_height_log2: i32,
 ) {
-    let (sb_rows, width, needs_realloc) = env.with_st(|ls_meta, _, cm, _, _, _, _, _, _| {
-        let (sync_range, ls_rows, ls_workers) = ls_meta.expect("lf_sync");
-        let cm = cm.expect("cm");
-        let sb_rows = core_impl::ceil_pow2(cm.mi_params.mi_rows, num_mis_in_lpf_unit_height_log2);
-        let needs =
-            core_impl::lf_sync_needs_realloc(sync_range, ls_rows, ls_workers, sb_rows, num_workers);
-        (sb_rows, cm.width, needs)
-    });
-    if needs_realloc {
+    let raw_mt::LfRes::InitMeta(sb_rows, width, sync_range, ls_rows, ls_workers) = env.mt_op(
+        raw_mt::LfMtOp::ReadInitMeta(num_mis_in_lpf_unit_height_log2),
+    ) else {
+        unreachable!()
+    };
+    if core_impl::lf_sync_needs_realloc(sync_range, ls_rows, ls_workers, sb_rows, num_workers) {
         env.mt_op(raw_mt::LfMtOp::DeallocSync);
         loop_filter_alloc_safe(env, sb_rows, width, num_workers);
     }
-    env.with_st(|_, ls_mut, _, _, _, _, mut cols, q, _| {
-        let (lf_mt_exit, jobs_enqueued, jobs_dequeued) = ls_mut.expect("lf_sync");
-        *lf_mt_exit = false;
-        if sb_rows > 0 {
-            for col in &mut cols {
-                core_impl::reset_sb_col_progress(col);
-            }
-        }
-        *jobs_enqueued = core_impl::fill_lf_job_queue(
-            q,
-            start_mi_row,
-            end_mi_row,
-            &planes,
-            lpf_opt_level,
-            1 << num_mis_in_lpf_unit_height_log2,
-        );
-        *jobs_dequeued = 0;
-    });
+    env.mt_op(raw_mt::LfMtOp::PrepareQueue(
+        sb_rows,
+        start_mi_row,
+        end_mi_row,
+        planes,
+        lpf_opt_level,
+        1 << num_mis_in_lpf_unit_height_log2,
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2798,13 +2914,11 @@ fn loop_filter_frame_mt_safe(
     num_workers: i32,
     lpf_opt_level: i32,
 ) {
-    let (planes, mi_rows) = env.with_st(|_, _, cm, _, _, _, _, _, _| {
-        let cm = cm.expect("cm");
-        (
-            core_impl::compute_planes_to_loop_filter(&cm.lf, plane_start, plane_end),
-            cm.mi_params.mi_rows,
-        )
-    });
+    let raw_mt::LfRes::FrameMeta(planes, mi_rows) =
+        env.mt_op(raw_mt::LfMtOp::ReadFrameMeta(plane_start, plane_end))
+    else {
+        unreachable!()
+    };
     if !core_impl::should_loop_filter_planes(&planes, plane_start, plane_end) {
         return;
     }
@@ -2820,15 +2934,7 @@ fn loop_filter_frame_mt_safe(
             lpf_opt_level,
             MAX_MIB_SIZE_LOG2,
         );
-        env.with_st(|_, _, _, xdp, wk, ld, _, _, (fr, cm, xd, ls_p)| {
-            let xdp = xdp.expect("xd");
-            for i in (0..num_workers as usize).rev() {
-                core_impl::reset_lf_worker_data(&mut ld[i], fr, cm, xd, xdp);
-                wk[i].hook = Some(loop_filter_row_worker);
-                wk[i].data1 = ls_p;
-                wk[i].data2 = (&raw mut ld[i]).cast();
-            }
-        });
+        env.mt_op(raw_mt::LfMtOp::BindWorkers(num_workers));
         env.mt_op(raw_mt::LfMtOp::DispatchMt(num_workers));
     } else {
         let mut pbuf = [AV1_DEBLOCKING_PARAMETERS {
@@ -2926,10 +3032,11 @@ fn loop_restoration_filter_frame_mt_safe(
     num_workers: i32,
     do_extend_border: i32,
 ) {
-    let (all_lossless, num_planes) = env.with_st(|_, _, cm_info, _, _, _, _, _, _| {
-        let (cm, _, np) = cm_info.expect("cm");
-        (cm.features.all_lossless, np)
-    });
+    let raw_mt::LrRes::FrameHead(all_lossless, num_planes) =
+        env.mt_op(raw_mt::LrMtOp::ReadFrameHead)
+    else {
+        unreachable!()
+    };
     c_assert!(
         !all_lossless,
         c"!cm->features.all_lossless",
@@ -2938,64 +3045,22 @@ fn loop_restoration_filter_frame_mt_safe(
         c"av1_loop_restoration_filter_frame_mt"
     );
     env.mt_op(raw_mt::LrMtOp::FrameInit(optimized_lr, num_planes));
-    let (num_rows_lr, width, needs_realloc, plans) = env.with_st(
-        |(sync_range, ls_rows, ls_workers, ls_planes), _, cm_info, lc, _, _, _, _, _| {
-            let ((cm, seq, _), lc) = (cm_info.expect("cm"), lc.expect("lc"));
-            let seq = seq.expect("seq_params");
-            let (mut nr, mut plans) = (
-                0i32,
-                [core_impl::LrPlanePlan::INACTIVE; core_impl::MAX_PLANES],
-            );
-            for p in 0..num_planes as usize {
-                let rsi = &cm.rst_info[p];
-                if rsi.frame_restoration_type == RESTORE_NONE {
-                    continue;
-                }
-                let ph = lc.ctxt[p].plane_h;
-                nr = nr.max(av1_lr_count_units(rsi.restoration_unit_size, ph));
-                plans[p] = core_impl::LrPlanePlan {
-                    active: true,
-                    vert_units: rsi.vert_units,
-                    unit_size: rsi.restoration_unit_size,
-                    plane_h: ph,
-                    ss_y: i32::from(p > 0 && seq.subsampling_y != 0),
-                };
-            }
-            let needs = core_impl::lr_sync_needs_realloc(
-                sync_range,
-                ls_rows,
-                ls_workers,
-                ls_planes,
-                nr,
-                num_workers,
-                num_planes,
-            );
-            (nr, cm.width, needs, plans)
-        },
-    );
+    let raw_mt::LrRes::PlanMeta(num_rows_lr, width, needs_realloc, plans) =
+        env.mt_op(raw_mt::LrMtOp::ReadPlanMeta(num_planes, num_workers))
+    else {
+        unreachable!()
+    };
     if needs_realloc {
         env.mt_op(raw_mt::LrMtOp::DeallocSync);
         loop_restoration_alloc_safe(env, num_workers, num_rows_lr, num_planes, width);
     }
-    env.with_st(
-        |_, (lr_mt_exit, jobs_enqueued, jobs_dequeued), _, _, wk, wd, mut cols, q, (ls_p, lc_p)| {
-            *lr_mt_exit = false;
-            if num_rows_lr > 0 {
-                for col in &mut cols[..num_planes as usize] {
-                    core_impl::reset_sb_col_progress(col);
-                }
-            }
-            *jobs_enqueued = core_impl::fill_lr_job_queue(&plans[..num_planes as usize], q);
-            *jobs_dequeued = 0;
-            for i in (0..num_workers.max(0) as usize).rev() {
-                wd[i].lr_ctxt = lc_p;
-                wd[i].do_extend_border = do_extend_border;
-                wk[i].hook = Some(loop_restoration_row_worker);
-                wk[i].data1 = ls_p;
-                wk[i].data2 = (&raw mut wd[i]).cast();
-            }
-        },
-    );
+    env.mt_op(raw_mt::LrMtOp::PrepareAndBind(
+        num_rows_lr,
+        num_planes,
+        num_workers,
+        do_extend_border,
+        plans,
+    ));
     if num_workers > 0 {
         env.mt_op(raw_mt::LrMtOp::DispatchWorkers(num_workers));
     }
@@ -3059,36 +3124,13 @@ fn cdef_init_fb_row_mt_safe(env: &mut raw_mt::CdefMtEnv, fbr: i32) {
     env.mt_op(raw_mt::CdefMtOp::RowSync(fbr, false));
 }
 
-fn cdef_frame_mt_safe(
-    env: &mut raw_mt::CdefMtEnv,
-    num_workers: i32,
-    init_fn: cdef_init_fb_row_t,
-    do_extend_border: i32,
-) {
-    let np = env.with_st(
-        |cm, np, (end_of_frame, fbr, fbc, cdef_mt_exit), wk, cw, (cm_p, xd_p, cs_p)| {
-            core_impl::reset_cdef_sync_scalars(end_of_frame, fbr, fbc, cdef_mt_exit);
-            if num_workers > 0 {
-                cw[0].srcbuf = cm.cdef_info.srcbuf;
-                for p in 0..np as usize {
-                    cw[0].colbuf[p] = cm.cdef_info.colbuf[p];
-                }
-                for i in (0..num_workers as usize).rev() {
-                    cw[i].cm = cm_p;
-                    cw[i].xd = xd_p;
-                    cw[i].cdef_init_fb_row_fn = init_fn;
-                    cw[i].do_extend_border = do_extend_border;
-                    for p in 0..np as usize {
-                        cw[i].linebuf[p] = cm.cdef_info.linebuf[p];
-                    }
-                    wk[i].hook = Some(cdef_sb_row_worker_hook);
-                    wk[i].data1 = cs_p;
-                    wk[i].data2 = (&raw mut cw[i]).cast();
-                }
-            }
-            np
-        },
-    );
+fn cdef_frame_mt_safe(env: &mut raw_mt::CdefMtEnv, num_workers: i32, do_extend_border: i32) {
+    let raw_mt::CdefRes::NumPlanes(np) = env.mt_op(raw_mt::CdefMtOp::PrepareAndBind(
+        num_workers,
+        do_extend_border,
+    )) else {
+        unreachable!()
+    };
     env.mt_op(raw_mt::CdefMtOp::SetupDstPlanes(np));
     if num_workers > 0 {
         env.mt_op(raw_mt::CdefMtOp::DispatchWorkers(num_workers));
@@ -3130,18 +3172,24 @@ pub(crate) unsafe extern "C-unwind" fn loop_filter_data_reset(
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_lf_job_info(ls: *mut AV1LfSync) -> *mut AV1LfMTInfo {
     let jm = (&raw const (*ls).job_mutex).read();
+    let qcap = core_impl::lf_job_queue_capacity((&raw const (*ls).rows).read());
     sync_op(SyncOp::MutexLock(jm));
     let (ex, mut dq, eq) = (
         (&raw const (*ls).lf_mt_exit).read(),
         (&raw const (*ls).jobs_dequeued).read(),
         (&raw const (*ls).jobs_enqueued).read(),
     );
-    let cur = core_impl::try_dequeue_job_index(ex, &mut dq, eq).map_or(nm(), |i| {
-        (&raw mut (*ls).jobs_dequeued).write(dq);
-        (&raw const (*ls).job_queue).read().add(i)
-    });
+    let jq = (&raw const (*ls).job_queue).read();
+    let cur = match core_impl::try_dequeue_job_index(ex, &mut dq, eq) {
+        Some(i) if i < qcap && !jq.is_null() => {
+            (&raw mut (*ls).jobs_dequeued).write(dq);
+            Ok(jq.add(i))
+        }
+        Some(_) => Err(()),
+        None => Ok(nm()),
+    };
     sync_op(SyncOp::MutexUnlock(jm));
-    cur
+    cur.expect("LF job queue index out of bounds")
 }
 
 // SAFETY: caller guarantees `lf_sync` is exclusively owned (zeroed or freshly
@@ -3445,6 +3493,7 @@ unsafe extern "C-unwind" fn cdef_sb_row_worker_hook(a1: *mut c_void, a2: *mut c_
         (nm(), nm(), nm(), nm()),
         0,
         rc,
+        None,
         false,
     );
     cdef_sb_row_worker_safe(&mut e)
@@ -3467,6 +3516,7 @@ pub unsafe extern "C-unwind" fn av1_cdef_init_fb_row_mt(
         (nm(), fi, lb, src),
         0,
         rc,
+        None,
         false,
     );
     cdef_init_fb_row_mt_safe(&mut env, fbr);
@@ -3492,9 +3542,10 @@ pub unsafe extern "C-unwind" fn av1_cdef_frame_mt(
         (wk, nm(), nm(), nm()),
         nw.max(0) as usize,
         rc,
+        init_fn,
         true,
     );
-    cdef_frame_mt_safe(&mut env, nw, init_fn, ext);
+    cdef_frame_mt_safe(&mut env, nw, ext);
 }
 
 // ---- IntraBC row-MT delay helper ----
@@ -4637,9 +4688,189 @@ mod tests {
                 (nm(), nm(), nm(), nm()),
                 0,
                 2,
+                None,
                 false,
             );
             env.mt_op(raw_mt::CdefMtOp::RowSync(2, true));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn lf_mt_env_rejects_filter_col_unit_height_gt_32() {
+        // SAFETY: non-null POD structs; `hl = 6` (`1 << 6 = 64 > 32`) must panic before FFI.
+        unsafe {
+            let fr: YV12_BUFFER_CONFIG = core::mem::zeroed();
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            let mut xd: Box<MACROBLOCKD> = Box::new_zeroed().assume_init();
+            let mut pbuf = [AV1_DEBLOCKING_PARAMETERS {
+                filter_length: 0,
+                lfthr: np(),
+            }; MAX_MIB_SIZE as usize];
+            let mut tbuf = [0 as TX_SIZE; MAX_MIB_SIZE as usize];
+            let env = raw_mt::LfMtEnv::new(
+                (
+                    &raw const fr,
+                    &raw mut *cm,
+                    xd.plane.as_mut_ptr(),
+                    &raw mut *xd,
+                ),
+                (nm(), pbuf.as_mut_ptr(), tbuf.as_mut_ptr(), nm(), nm()),
+                0,
+                false,
+            );
+            env.mt_op(raw_mt::LfMtOp::FilterCol(
+                true,
+                0,
+                0,
+                0,
+                1,
+                1,
+                false,
+                MAX_MIB_SIZE_LOG2 + 1,
+                BLOCK_64X64,
+            ));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn lf_mt_env_rejects_sync_after_failed_alloc_sync() {
+        // SAFETY: allocate 2 rows, fail reallocation (`rows = -1`), verify cached `sync_rows` is reset.
+        unsafe {
+            let mut err: aom_internal_error_info = core::mem::zeroed();
+            err.setjmp = 1;
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            cm.error = &raw mut err;
+            let mut lf_sync: AV1LfSync = core::mem::zeroed();
+            let ls_ptr = &raw mut lf_sync;
+            av1_loop_filter_alloc(ls_ptr, &raw mut *cm, 2, 640, 2);
+            struct Guard(*mut AV1LfSync);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    unsafe { av1_loop_filter_dealloc(self.0) };
+                }
+            }
+            let _guard = Guard(ls_ptr);
+            let mut env = raw_mt::LfMtEnv::new(
+                (np(), &raw mut *cm, nm(), nm()),
+                (ls_ptr, nm(), nm(), nm(), nm()),
+                0,
+                true,
+            );
+            env.mt_op(raw_mt::LfMtOp::DeallocSync);
+            assert!(env.alloc_sync(-1, 640, 2).is_err());
+            // Must panic because `alloc_sync` reset cached capacities and kept `deallocated = true`.
+            env.mt_op(raw_mt::LfMtOp::Sync(0, 0, Some(1), 0));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn lf_mt_env_rejects_oob_dequeue_beyond_sync_q_cap() {
+        // SAFETY: valid `AV1LfSync` with forged `jobs_enqueued > sync_q_cap`; `WorkerDequeue` must panic.
+        unsafe {
+            let mut err: aom_internal_error_info = core::mem::zeroed();
+            err.setjmp = 1;
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            cm.error = &raw mut err;
+            let mut lf_sync: AV1LfSync = core::mem::zeroed();
+            av1_loop_filter_alloc(&raw mut lf_sync, &raw mut *cm, 1, 640, 2);
+            let qcap = core_impl::lf_job_queue_capacity(1) as i32;
+            lf_sync.jobs_enqueued = qcap + 1;
+            lf_sync.jobs_dequeued = qcap;
+            let ls_ptr = &raw mut lf_sync;
+            struct Guard(*mut AV1LfSync);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    unsafe { av1_loop_filter_dealloc(self.0) };
+                }
+            }
+            let _guard = Guard(ls_ptr);
+            let env = raw_mt::LfMtEnv::new(
+                (np(), &raw mut *cm, nm(), nm()),
+                (ls_ptr, nm(), nm(), nm(), nm()),
+                0,
+                false,
+            );
+            let _ = env.mt_op(raw_mt::LfMtOp::WorkerDequeue);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn lr_mt_env_rejects_oob_dequeue_beyond_sync_q_cap() {
+        // SAFETY: valid `AV1LrSync` with forged `jobs_enqueued > sync_q_cap`; `DequeueJob` must panic.
+        unsafe {
+            let mut err: aom_internal_error_info = core::mem::zeroed();
+            err.setjmp = 1;
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            cm.error = &raw mut err;
+            let mut lr_sync: AV1LrSync = core::mem::zeroed();
+            av1_loop_restoration_alloc(&raw mut lr_sync, &raw mut *cm, 1, 1, 1, 640);
+            let qcap = core_impl::lr_job_queue_capacity(1, 1) as i32;
+            lr_sync.jobs_enqueued = qcap + 1;
+            lr_sync.jobs_dequeued = qcap;
+            let ls_ptr = &raw mut lr_sync;
+            struct Guard(*mut AV1LrSync);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    unsafe { av1_loop_restoration_dealloc(self.0) };
+                }
+            }
+            let _guard = Guard(ls_ptr);
+            let env =
+                raw_mt::LrMtEnv::new((nm(), &raw mut *cm, ls_ptr, nm(), nm(), nm()), 0, false);
+            let _ = env.mt_op(raw_mt::LrMtOp::DequeueJob);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_mt_env_rejects_init_fb_plane_oob_linebuf_offset() {
+        // SAFETY: POD `AV1_COMMON` with small `allocated_linebuf_size`; OOB offset must panic.
+        unsafe {
+            let mut cm: Box<AV1_COMMON> = Box::new_zeroed().assume_init();
+            cm.cdef_info.allocated_linebuf_size[0] = 16 * size_of::<u16>();
+            let mut fi: CdefBlockInfo = core::mem::zeroed();
+            let mut lb_buf = [0u16; 16];
+            let mut lb_ptrs = [lb_buf.as_mut_ptr(), nm(), nm()];
+            let env = raw_mt::CdefMtEnv::new(
+                (&raw mut *cm, nm(), nm(), nm()),
+                (nm(), &raw mut fi, lb_ptrs.as_mut_ptr(), nm()),
+                0,
+                1,
+                None,
+                false,
+            );
+            let bad = core_impl::CdefPlaneLinebufOffsets {
+                stride: 8,
+                top_copy_dst_offset: 0,
+                bot_copy_dst_offset: 0,
+                src_top_voffset: 0,
+                src_bot_voffset: 0,
+                fb_top_offset: 100,
+                fb_bot_offset: 100,
+            };
+            env.mt_op(raw_mt::CdefMtOp::InitFbPlane(0, bad, false));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_mt_env_rejects_oob_worker_extend_plane_row() {
+        // SAFETY: `CdefMtEnv` with `row_cap = 2` must reject `fbr = 2` in `WorkerExtendPlane`.
+        unsafe {
+            let mut cw: AV1CdefWorkerData = core::mem::zeroed();
+            let env = raw_mt::CdefMtEnv::new(
+                (nm(), nm(), nm(), &raw mut cw),
+                (nm(), nm(), nm(), nm()),
+                0,
+                2,
+                None,
+                false,
+            );
+            env.mt_op(raw_mt::CdefMtOp::WorkerExtendPlane(2, 0));
         }
     }
 }

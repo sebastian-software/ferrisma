@@ -2771,6 +2771,7 @@ mod raw_intra {
                     assert!(
                         (u == 0 || u == 1)
                             && dx > 0
+                            && dx <= 1023
                             && self.bw <= 64
                             && self.bh <= 64
                             && ((self.bw + self.bh) << (u as usize)) <= MAX_NEIGHBOR
@@ -2787,6 +2788,9 @@ mod raw_intra {
                             && (ul == 0 || ul == 1)
                             && dx > 0
                             && dy > 0
+                            && dx <= 1023
+                            && dy <= 1023
+                            && i64::from(dx) * i64::from(dy) <= 4096
                             && self.bw <= 64
                             && self.bh <= 64
                             && (self.bw << (ua as usize)) <= MAX_NEIGHBOR
@@ -2801,6 +2805,7 @@ mod raw_intra {
                     assert!(
                         (u == 0 || u == 1)
                             && dy > 0
+                            && dy <= 1023
                             && self.bw <= 64
                             && self.bh <= 64
                             && ((self.bw + self.bh) << (u as usize)) <= MAX_NEIGHBOR
@@ -2816,8 +2821,10 @@ mod raw_intra {
             let (d16, a16, l16) = (d.cast::<u16>(), ab.cast::<u16>(), lf.cast::<u16>());
             let (d8, a8, l8) = (d.cast::<u8>(), ab.cast::<u8>(), lf.cast::<u8>());
             // SAFETY: `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)`
-            // per `DstRows::new`, neighbor access bounds, table indices, and bit depth were checked
-            // above, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]`, and RTCD statics are initialized.
+            // per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET` with
+            // `EDGE_OFFSET` leading and `MAX_NEIGHBOR` trailing elements, `dx`/`dy` (and `dx*dy <= 4096`
+            // for `DrZ2`) keep all neighbor reads within `[-EDGE_OFFSET..MAX_NEIGHBOR)`, table indices
+            // and bit depth were checked above, and RTCD statics are initialized.
             unsafe {
                 if T::IS_HIGHBD {
                     match call {
@@ -3067,29 +3074,54 @@ mod raw_intra {
         ref_stride: i32,
         dst: *mut u8,
         dst_stride: i32,
+        wpx: i32,
+        hpx: i32,
+        max_bw: usize,
+        max_bh: usize,
     }
 
     impl BlockEnv {
-        // SAFETY: caller guarantees `xd`, `*(*xd).mi`, `ref_0`, `dst`, and (when palette is used)
-        // `(*xd).plane[plane != 0].color_index_map` satisfy `av1_predict_intra_block` preconditions.
+        // SAFETY: caller guarantees `xd`, `*(*xd).mi`, `ref_0`, `dst` (covering `max_bh x max_bw`
+        // at `dst_stride`), and (when palette is used) `(*xd).plane[plane != 0].color_index_map`
+        // at `color_index_map_offset` (covering `wpx * hpx` bytes) satisfy `av1_predict_intra_block`.
         #[inline]
+        #[allow(clippy::too_many_arguments)]
         pub(super) unsafe fn new(
             xd: *const MACROBLOCKD,
             ref_0: *const u8,
             ref_stride: i32,
             dst: *mut u8,
             dst_stride: i32,
+            wpx: i32,
+            hpx: i32,
+            tx_size: TX_SIZE,
         ) -> Self {
-            Self::from_parts(xd, ref_0, ref_stride, dst, dst_stride)
+            let (txw, txh) = core::tx_dims(tx_size);
+            Self::from_parts(
+                xd,
+                ref_0,
+                ref_stride,
+                dst,
+                dst_stride,
+                wpx,
+                hpx,
+                txw as usize,
+                txh as usize,
+            )
         }
 
         #[inline]
+        #[allow(clippy::too_many_arguments)]
         fn from_parts(
             xd: *const MACROBLOCKD,
             ref_0: *const u8,
             ref_stride: i32,
             dst: *mut u8,
             dst_stride: i32,
+            wpx: i32,
+            hpx: i32,
+            max_bw: usize,
+            max_bh: usize,
         ) -> Self {
             Self {
                 xd,
@@ -3097,6 +3129,10 @@ mod raw_intra {
                 ref_stride,
                 dst,
                 dst_stride,
+                wpx,
+                hpx,
+                max_bw,
+                max_bh,
             }
         }
 
@@ -3133,11 +3169,26 @@ mod raw_intra {
                 self.dst,
                 self.dst_stride,
             );
-            let (x, y) = (
-                (col_off << MI_SIZE_LOG2) as usize,
-                (row_off << MI_SIZE_LOG2) as usize,
+            assert!(
+                !xd.is_null()
+                    && !ref_0.is_null()
+                    && !dst.is_null()
+                    && (0..MAX_MB_PLANE as i32).contains(&plane)
+                    && wpx == self.wpx
+                    && hpx == self.hpx
+                    && wpx > 0
+                    && hpx > 0
+                    && bw <= self.max_bw
+                    && bh <= self.max_bh
+                    && col_off >= 0
+                    && row_off >= 0
             );
-            // SAFETY: `xd`, `ref_0`, and `dst` satisfy `BlockEnv::new` preconditions.
+            let x64 = i64::from(col_off) << MI_SIZE_LOG2;
+            let y64 = i64::from(row_off) << MI_SIZE_LOG2;
+            assert!(x64 + bw as i64 <= i64::from(wpx) && y64 + bh as i64 <= i64::from(hpx));
+            let (x, y) = (x64 as usize, y64 as usize);
+            // SAFETY: non-null pointers, plane index, transform bounds, and palette map bounds
+            // `(y + bh) * wpx <= hpx * wpx` were validated above against `BlockEnv::new`.
             let (is_hbd, bd, xd_ref, mbmi, am, lm, pal_map) = unsafe {
                 let (hbd, xr) = (is_cur_buf_hbd(xd) != 0, &*xd);
                 let m = &**xr.mi;
@@ -3148,10 +3199,13 @@ mod raw_intra {
                 };
                 let pm = if use_palette != 0 {
                     let pi = usize::from(plane != 0);
-                    let mp = xr.plane[pi]
-                        .color_index_map
-                        .offset(xr.color_index_map_offset[pi] as isize);
-                    Some(::core::slice::from_raw_parts(mp, (y + bh) * wpx as usize))
+                    let base = xr.plane[pi].color_index_map;
+                    assert!(!base.is_null());
+                    let mp = base.offset(xr.color_index_map_offset[pi] as isize);
+                    let map_len = (y + bh)
+                        .checked_mul(wpx as usize)
+                        .expect("palette map overflow");
+                    Some(::core::slice::from_raw_parts(mp, map_len))
                 } else {
                     None
                 };
@@ -3365,8 +3419,18 @@ mod raw_intra {
             tx_size: TX_SIZE,
         ) {
             let i = &self.info;
-            let mut blk =
-                BlockEnv::from_parts(self.xd, self.dst, i.dst_stride, self.dst, i.dst_stride);
+            let (txw, txh) = core::tx_dims(tx_size);
+            let mut blk = BlockEnv::from_parts(
+                self.xd,
+                self.dst,
+                i.dst_stride,
+                self.dst,
+                i.dst_stride,
+                i.pd_width,
+                i.pd_height,
+                txw as usize,
+                txh as usize,
+            );
             blk.run_block(
                 i.sb_size,
                 i.enable_intra_edge_filter,
@@ -4156,7 +4220,7 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block(
     ro: i32,
     pl: i32,
 ) {
-    let mut env = raw_intra::BlockEnv::new(xd, r0, rs, dst, ds);
+    let mut env = raw_intra::BlockEnv::new(xd, r0, rs, dst, ds, wpx, hpx, ts);
     env.run_block(sbs, ef, wpx, hpx, ts, md, ad, up, fm, co, ro, pl);
 }
 
@@ -4437,5 +4501,71 @@ mod tests {
             &left,
             8,
         );
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_rows_dispatch_dir_rejects_dr_z2_invalid_dx_dy_angle() {
+        let mut buf = [0u8; 16];
+        let above = [128u8; core::NEIGHBOR_BUF_LEN];
+        let left = [128u8; core::NEIGHBOR_BUF_LEN];
+        // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
+        let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
+        // `dx * dy > 4096` would compute `base_y < min_base_y` and read left of `left`.
+        dst.dispatch_dir(
+            raw_intra::DirCall::DrZ2 {
+                upsample_above: 0,
+                upsample_left: 0,
+                dx: 512,
+                dy: 512,
+            },
+            &above,
+            &left,
+            8,
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn block_env_rejects_oob_palette_row_off() {
+        // SAFETY: zero-initialized POD structs for an 8x8 palette block.
+        unsafe {
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            mbmi.bsize = BLOCK_8X8;
+            let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+            let cur_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            let mut xd: Box<MACROBLOCKD> = Box::new_zeroed().assume_init();
+            xd.mi = &raw mut mi_ptr;
+            xd.cur_buf = &raw const cur_buf;
+            xd.bd = 8;
+            let mut pal_map = [0u8; 64];
+            xd.plane[0].color_index_map = pal_map.as_mut_ptr();
+            let mut dst = [0u8; 64];
+            let mut env = raw_intra::BlockEnv::new(
+                &raw const *xd,
+                dst.as_ptr(),
+                8,
+                dst.as_mut_ptr(),
+                8,
+                8,
+                8,
+                TX_4X4 as TX_SIZE,
+            );
+            // `row_off = 2` -> `y = 8`, so `y + bh = 12 > hpx = 8` must panic.
+            env.run_block(
+                BLOCK_64X64,
+                0,
+                8,
+                8,
+                TX_4X4 as TX_SIZE,
+                DC_PRED as PREDICTION_MODE,
+                0,
+                1,
+                FILTER_INTRA_MODES as FILTER_INTRA_MODE,
+                0,
+                2,
+                0,
+            );
+        }
     }
 }
