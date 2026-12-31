@@ -1304,7 +1304,6 @@ mod env {
         src_max_y: i64,
         src_max_x: i64,
         sync_rows: i32,
-        num_workers: i32,
     }
 
     pub(super) struct AllIntraEnv {
@@ -1314,6 +1313,40 @@ mod env {
         ur_q1: *mut i32,
         ur_len: usize,
     }
+
+    #[cold]
+    #[inline(never)]
+    fn invalid_allintra_arg(msg: &'static str) -> ! {
+        panic!("{msg}");
+    }
+
+    const OP_ALLOC_PRED_BUF: u8 = 0;
+    const OP_REPORT_MEM_ERROR: u8 = 1;
+    const OP_SET_WEBER_BSIZE: u8 = 2;
+    const OP_ALLOC_ZEROED_SLOT: u8 = 3;
+    const OP_ROW_SYNC_READ: u8 = 4;
+    const OP_ROW_SYNC_WRITE: u8 = 5;
+    const OP_ROW_SETUP_BLOCK: u8 = 6;
+    const OP_ROW_PREDICT_TXFM: u8 = 7;
+    const OP_ROW_QUANT_INV_TXFM: u8 = 8;
+    const OP_STORE_PREP_RATE: u8 = 9;
+    const OP_ROW_ACCUM_BLOCK: u8 = 10;
+    const OP_MODEL_RD_RATE: u8 = 11;
+    const OP_STORE_WEBER_STATS: u8 = 12;
+    const OP_WIENER_FRAME_SETUP: u8 = 13;
+    const OP_WIENER_RUN_MT: u8 = 14;
+    const OP_WIENER_SET_DUMMY_SYNC: u8 = 15;
+    const OP_WIENER_RUN_ST_ROW: u8 = 16;
+    const OP_DISABLE_INTRA_TOOLS: u8 = 17;
+    const OP_LOAD_EXT_RATE_DIST: u8 = 18;
+    const OP_WIENER_FINISH: u8 = 19;
+    const OP_DELTAQ_OFFSET: u8 = 20;
+    const OP_UR_ALLOC: u8 = 21;
+    const OP_UR_BLOCK_VAR: u8 = 22;
+    const OP_UR_STORE_Q: u8 = 23;
+    const OP_UR_FINALIZE_FREE: u8 = 24;
+    const OP_READ_MB_DELTA_Q: u8 = 25;
+    const OP_VARIANCE_BOOST_BLOCK_VAR: u8 = 26;
 
     enum Op<'a> {
         AllocPredBuf,
@@ -1487,8 +1520,9 @@ mod env {
         }
     }
 
-    fn exec_op(e: &mut AllIntraEnv, op: Op<'_>) -> Res {
-        let (p, c, caps) = (e.p, e.p.cpi, e.caps);
+    #[inline]
+    fn exec_op<const TAG: u8>(e: &mut AllIntraEnv, op: Op<'_>) -> Res {
+        let (p, c, caps) = (&e.p, e.p.cpi, &e.caps);
         let hbd_dst = |h: bool, pb: *mut u8| {
             if h {
                 ((pb as *mut u16) as usize >> 1) as *mut u8
@@ -1497,37 +1531,32 @@ mod env {
             }
         };
         let chk_mi_block = |r: i32, col: i32, bs: usize| {
-            assert!(
-                r >= 0 && col >= 0 && r < caps.mi_rows && col < caps.mi_cols,
-                "MI coord ({r}, {col}) out of frame bounds ({}, {})",
-                caps.mi_rows,
-                caps.mi_cols
-            );
-            assert!(
-                bs > 0 && bs <= MB_WIENER_PRED_BUF_STRIDE as usize,
-                "block size {bs} out of range"
-            );
+            if r < 0 || col < 0 || r >= caps.mi_rows || col >= caps.mi_cols {
+                invalid_allintra_arg("MI coord out of frame bounds");
+            }
+            if bs == 0 || bs > MB_WIENER_PRED_BUF_STRIDE as usize {
+                invalid_allintra_arg("block size out of range");
+            }
             let py = i64::from(r)
                 .checked_mul(i64::from(MI_SIZE))
                 .and_then(|v| v.checked_add(bs as i64));
             let px = i64::from(col)
                 .checked_mul(i64::from(MI_SIZE))
                 .and_then(|v| v.checked_add(bs as i64));
-            assert!(
-                py.is_some_and(|v| v <= caps.src_max_y) && px.is_some_and(|v| v <= caps.src_max_x),
-                "block ({r},{col}) size {bs} exceeds source bounds ({},{})",
-                caps.src_max_y,
-                caps.src_max_x
-            );
+            if py.is_none_or(|v| v > caps.src_max_y) || px.is_none_or(|v| v > caps.src_max_x) {
+                invalid_allintra_arg("block exceeds source bounds");
+            }
         };
-        let null_ret = match &op {
-            Op::AllocPredBuf if p.cm.is_null() || p.td.is_null() => Some(Res::Alloc(false, 0)),
-            Op::AllocPredBuf
-            | Op::ReportMemError(_, _)
-            | Op::DeltaqOffset(_, _, _)
-            | Op::UrStoreQ(_, _, _)
-            | Op::UrFinalizeFree(_, _, _) => None,
-            Op::RowQuantInvTxfm(l, _, _)
+        let null_ret = match (TAG, &op) {
+            (OP_ALLOC_PRED_BUF, Op::AllocPredBuf) if p.cm.is_null() || p.td.is_null() => {
+                Some(Res::Alloc(false, 0))
+            }
+            (
+                OP_ALLOC_PRED_BUF | OP_REPORT_MEM_ERROR | OP_DELTAQ_OFFSET | OP_UR_STORE_Q
+                | OP_UR_FINALIZE_FREE,
+                _,
+            ) => None,
+            (OP_ROW_QUANT_INV_TXFM, Op::RowQuantInvTxfm(l, _, _))
                 if p.x.is_null()
                     || p.xd.is_null()
                     || p.coeff.is_null()
@@ -1540,10 +1569,10 @@ mod env {
             {
                 Some(Res::I32(0))
             }
-            Op::RowQuantInvTxfm(_, _, _) => None,
-            Op::AllocZeroedSlot(_, _) if c.is_null() => Some(Res::Alloc(false, 0)),
-            Op::RowSyncRead(_, _) | Op::WienerFrameSetup if c.is_null() => Some(Res::Bool(false)),
-            Op::RowPredictTxfm(_, _, _, _)
+            (OP_ROW_QUANT_INV_TXFM, _) => None,
+            (OP_ALLOC_ZEROED_SLOT, _) if c.is_null() => Some(Res::Alloc(false, 0)),
+            (OP_ROW_SYNC_READ | OP_WIENER_FRAME_SETUP, _) if c.is_null() => Some(Res::Bool(false)),
+            (OP_ROW_PREDICT_TXFM, _)
                 if c.is_null()
                     || p.x.is_null()
                     || p.xd.is_null()
@@ -1553,12 +1582,12 @@ mod env {
             {
                 Some(Res::I32(0))
             }
-            Op::ModelRdRate(_, _) if c.is_null() || p.x.is_null() => Some(Res::I32(0)),
-            Op::ReadMbDeltaQ(_) if c.is_null() => Some(Res::I32(0)),
-            Op::UrAlloc(_) if c.is_null() => Some(Res::UrAlloc(Err((0, 0)))),
-            Op::UrBlockVar(ro, co) if c.is_null() || *ro < 0 || *co < 0 => Some(Res::U32(0)),
-            Op::VarianceBoostBlockVar if c.is_null() || p.x.is_null() => Some(Res::U32(0)),
-            Op::RowSetupBlock(r, col, w, h)
+            (OP_MODEL_RD_RATE, _) if c.is_null() || p.x.is_null() => Some(Res::I32(0)),
+            (OP_READ_MB_DELTA_Q, _) if c.is_null() => Some(Res::I32(0)),
+            (OP_UR_ALLOC, _) if c.is_null() => Some(Res::UrAlloc(Err((0, 0)))),
+            (OP_UR_BLOCK_VAR, _) if c.is_null() => Some(Res::U32(0)),
+            (OP_VARIANCE_BOOST_BLOCK_VAR, _) if c.is_null() || p.x.is_null() => Some(Res::U32(0)),
+            (OP_ROW_SETUP_BLOCK, Op::RowSetupBlock(r, col, w, h))
                 if c.is_null()
                     || p.x.is_null()
                     || p.xd.is_null()
@@ -1569,9 +1598,7 @@ mod env {
             {
                 Some(Res::Unit)
             }
-            Op::RowAccumBlock(_, _, _, _)
-                if c.is_null() || p.xd.is_null() || p.pred_buffer.is_null() =>
-            {
+            (OP_ROW_ACCUM_BLOCK, _) if c.is_null() || p.xd.is_null() || p.pred_buffer.is_null() => {
                 Some(Res::Unit)
             }
             _ if c.is_null() => Some(Res::Unit),
@@ -1580,35 +1607,39 @@ mod env {
         if let Some(r) = null_ret {
             return r;
         }
-        match &op {
-            Op::StorePrepRate(off, _) => {
-                assert!(
-                    *off < caps.prep_rate_cap,
-                    "prep_rate_estimates index {off} out of range 0..{}",
-                    caps.prep_rate_cap
-                );
+        match (TAG, &op) {
+            (OP_STORE_PREP_RATE, Op::StorePrepRate(off, _)) => {
+                if *off >= caps.prep_rate_cap {
+                    invalid_allintra_arg("prep_rate_estimates index out of range");
+                }
             }
-            Op::StoreWeberStats(off, _) => {
-                assert!(
-                    *off < caps.weber_stats_cap,
-                    "mb_weber_stats index {off} out of range 0..{}",
-                    caps.weber_stats_cap
-                );
+            (OP_STORE_WEBER_STATS, Op::StoreWeberStats(off, _)) => {
+                if *off >= caps.weber_stats_cap {
+                    invalid_allintra_arg("mb_weber_stats index out of range");
+                }
             }
-            Op::RowAccumBlock(r, col, bs, _) => chk_mi_block(*r, *col, *bs),
-            Op::RowPredictTxfm(r, col, l, _) => chk_mi_block(*r, *col, l.block_size as usize),
-            Op::RowSyncRead(tid, col) | Op::RowSyncWrite(tid, col, _) => {
-                assert!(
-                    *tid >= 0 && *col >= 0 && *tid < caps.mi_rows,
-                    "row_sync tid={tid} col={col} out of range 0..{}",
-                    caps.mi_rows
-                );
-                if caps.sync_rows > 0 || caps.num_workers > 1 {
-                    assert!(
-                        *tid < caps.sync_rows,
-                        "row_sync tid={tid} out of allocated sync rows 0..{}",
-                        caps.sync_rows
-                    );
+            (OP_ROW_ACCUM_BLOCK, Op::RowAccumBlock(r, col, bs, _)) => chk_mi_block(*r, *col, *bs),
+            (OP_ROW_PREDICT_TXFM, Op::RowPredictTxfm(r, col, l, _)) => {
+                chk_mi_block(*r, *col, l.block_size as usize)
+            }
+            (OP_UR_BLOCK_VAR, Op::UrBlockVar(ro, co)) => {
+                let py = i64::from(*ro).checked_add(8);
+                let px = i64::from(*co).checked_add(8);
+                if *ro < 0
+                    || *co < 0
+                    || py.is_none_or(|v| v > caps.src_max_y)
+                    || px.is_none_or(|v| v > caps.src_max_x)
+                {
+                    invalid_allintra_arg("ur_block_var exceeds source bounds");
+                }
+            }
+            (OP_ROW_SYNC_READ, Op::RowSyncRead(tid, col))
+            | (OP_ROW_SYNC_WRITE, Op::RowSyncWrite(tid, col, _)) => {
+                if *tid < 0 || *col < 0 || *tid >= caps.mi_rows {
+                    invalid_allintra_arg("row_sync tid out of range");
+                }
+                if caps.sync_rows > 0 && *tid >= caps.sync_rows {
+                    invalid_allintra_arg("row_sync tid out of allocated sync rows");
                 }
             }
             _ => {}
@@ -1633,14 +1664,15 @@ mod env {
         // `AllIntraEnv`'s stored capacities/dims; shared `cpi`/`cm`/`ppi` use
         // disjoint raw projections.
         unsafe {
-            match op {
-                Op::AllocPredBuf => {
+            let p = &e.p;
+            match (TAG, op) {
+                (OP_ALLOC_PRED_BUF, Op::AllocPredBuf) => {
                     let h = is_cur_buf_hbd(&raw mut (*p.td).mb.e_mbd);
                     let q = aom_memalign(32, safe::wiener_pred_buf_size(h)) as *mut u8;
                     (&raw mut (*p.td).wiener_tmp_pred_buf).write(q);
                     Res::Alloc(!q.is_null(), (*(&raw const (*p.cm).error).read()).setjmp)
                 }
-                Op::ReportMemError(m, l) => {
+                (OP_REPORT_MEM_ERROR, Op::ReportMemError(m, l)) => {
                     let err = if !p.cm.is_null() {
                         (&raw const (*p.cm).error).read()
                     } else if !c.is_null() {
@@ -1657,14 +1689,14 @@ mod env {
                     }
                     Res::Unit
                 }
-                Op::DeltaqOffset(bd, bq, b) => Res::I32(dq_off(bd, bq, b)),
-                Op::UrStoreQ(i, d0, d1) => {
+                (OP_DELTAQ_OFFSET, Op::DeltaqOffset(bd, bq, b)) => Res::I32(dq_off(bd, bq, b)),
+                (OP_UR_STORE_Q, Op::UrStoreQ(i, d0, d1)) => {
                     if i < e.ur_len && !e.ur_q0.is_null() && !e.ur_q1.is_null() {
                         (e.ur_q0.add(i).write(d0), e.ur_q1.add(i).write(d1));
                     }
                     Res::Unit
                 }
-                Op::UrFinalizeFree(avg, cq, st) => {
+                (OP_UR_FINALIZE_FREE, Op::UrFinalizeFree(avg, cq, st)) => {
                     let q0 = core::mem::replace(&mut e.ur_q0, nul());
                     let q1 = core::mem::replace(&mut e.ur_q1, nul());
                     let n = core::mem::replace(&mut e.ur_len, 0);
@@ -1691,11 +1723,11 @@ mod env {
                     }
                     Res::Unit
                 }
-                Op::SetWeberBsize(bs) => {
+                (OP_SET_WEBER_BSIZE, Op::SetWeberBsize(bs)) => {
                     (&raw mut (*c).weber_bsize).write(bs);
                     Res::Unit
                 }
-                Op::AllocZeroedSlot(s, n) => {
+                (OP_ALLOC_ZEROED_SLOT, Op::AllocZeroedSlot(s, n)) => {
                     let sj = (*(&raw const (*c).common.error).read()).setjmp;
                     let q = aom_calloc(n, slot_sz(s));
                     let cap = if q.is_null() { 0 } else { n };
@@ -1719,7 +1751,7 @@ mod env {
                     }
                     Res::Alloc(!q.is_null(), sj)
                 }
-                Op::RowSyncRead(tid, col) => {
+                (OP_ROW_SYNC_READ, Op::RowSyncRead(tid, col)) => {
                     let pp = (&raw const (*c).ppi).read();
                     let mt = &raw const (*c).mt_info;
                     let f = (&raw const (*mt).intra_mt.intra_sync_read_ptr)
@@ -1751,7 +1783,7 @@ mod env {
                     }
                     Res::Bool(ex)
                 }
-                Op::RowSyncWrite(tid, col, cols) => {
+                (OP_ROW_SYNC_WRITE, Op::RowSyncWrite(tid, col, cols)) => {
                     let pp = (&raw const (*c).ppi).read();
                     let f = (&raw const (*c).mt_info.intra_mt.intra_sync_write_ptr)
                         .read()
@@ -1774,7 +1806,7 @@ mod env {
                     f(sy, tid, col, cols);
                     Res::Unit
                 }
-                Op::RowSetupBlock(r, col, w, h) => {
+                (OP_ROW_SETUP_BLOCK, Op::RowSetupBlock(r, col, w, h)) => {
                     let (cm, xd) = (&raw mut (*c).common, p.xd);
                     let (mp, ext) = (&raw mut (*cm).mi_params, &raw mut (*c).mbmi_ext_info);
                     let (mr, mc) = (
@@ -1807,7 +1839,7 @@ mod env {
                     }
                     Res::Unit
                 }
-                Op::RowPredictTxfm(r, col, l, m) => {
+                (OP_ROW_PREDICT_TXFM, Op::RowPredictTxfm(r, col, l, m)) => {
                     let (src, sq, xd) = (
                         (&raw const (*c).source).read(),
                         (&raw const (*c).common.seq_params).read(),
@@ -1858,7 +1890,7 @@ mod env {
                     quick_txfm(0, t, get_bit_depth_info(xd), p.src_diff, b, p.coeff);
                     Res::I32(aom_satd_c(p.coeff, l.coeff_count))
                 }
-                Op::RowQuantInvTxfm(l, qp, rg) => {
+                (OP_ROW_QUANT_INV_TXFM, Op::RowQuantInvTxfm(l, qp, rg)) => {
                     let (h, xd, mut eob) = (is_cur_buf_hbd(p.xd) != 0, p.xd, 0u16);
                     let (d, pl0) = (hbd_dst(h, p.pred_buffer), &raw const (*p.x).plane[0]);
                     let so = (&raw const av1_scan_orders)
@@ -1900,14 +1932,14 @@ mod env {
                     };
                     Res::I32(rt)
                 }
-                Op::StorePrepRate(off, rate) => {
+                (OP_STORE_PREP_RATE, Op::StorePrepRate(off, rate)) => {
                     let q = (&raw const (*c).prep_rate_estimates).read();
                     if !q.is_null() {
                         q.add(off).write(rate);
                     }
                     Res::Unit
                 }
-                Op::RowAccumBlock(r, col, bs, acc) => {
+                (OP_ROW_ACCUM_BLOCK, Op::RowAccumBlock(r, col, bs, acc)) => {
                     let src = (&raw const (*c).source).read();
                     if src.is_null() {
                         return Res::Unit;
@@ -1943,20 +1975,20 @@ mod env {
                     }
                     Res::Unit
                 }
-                Op::ModelRdRate(dist, pn) => {
+                (OP_MODEL_RD_RATE, Op::ModelRdRate(dist, pn)) => {
                     let (mut er, mut ed, wb) = (0i32, 0i64, (&raw const (*c).weber_bsize).read());
                     let f = model_rd_sse_fn[MODELRD_LEGACY as usize].unwrap();
                     f(c, p.x, wb, 0, dist, pn, &raw mut er, &raw mut ed);
                     Res::I32(er)
                 }
-                Op::StoreWeberStats(off, ws) => {
+                (OP_STORE_WEBER_STATS, Op::StoreWeberStats(off, ws)) => {
                     let q = (&raw const (*c).mb_weber_stats).read();
                     if !q.is_null() {
                         q.add(off).write(ws);
                     }
                     Res::Unit
                 }
-                Op::WienerFrameSetup => {
+                (OP_WIENER_FRAME_SETUP, Op::WienerFrameSetup) => {
                     let (cm, sq) = (&raw mut (*c).common, (*c).common.seq_params);
                     let (fb, w, h) = (&raw mut (*(*cm).cur_frame).buf, (*cm).width, (*cm).height);
                     let (sx, sy, hb) = (
@@ -1986,7 +2018,7 @@ mod env {
                     }
                     Res::Bool(ok)
                 }
-                Op::WienerRunMt(d, r) => {
+                (OP_WIENER_RUN_MT, Op::WienerRunMt(d, r)) => {
                     let mt = &raw mut (*c).mt_info;
                     (*mt).intra_mt.intra_sync_read_ptr = Some(sync_rd);
                     (*mt).intra_mt.intra_sync_write_ptr = Some(sync_wr);
@@ -1994,12 +2026,12 @@ mod env {
                     wiener_mt(c, nw, d, r);
                     Res::Unit
                 }
-                Op::WienerSetDummySync => {
+                (OP_WIENER_SET_DUMMY_SYNC, Op::WienerSetDummySync) => {
                     (*c).mt_info.intra_mt.intra_sync_read_ptr = Some(sync_rd_dummy);
                     (*c).mt_info.intra_mt.intra_sync_write_ptr = Some(sync_wr_dummy);
                     Res::Unit
                 }
-                Op::WienerRunStRow(r, sd, co, qc, dq, d, rt) => {
+                (OP_WIENER_RUN_ST_ROW, Op::WienerRunStRow(r, sd, co, qc, dq, d, rt)) => {
                     let (x, pb) = (&raw mut (*c).td.mb, (*c).td.wiener_tmp_pred_buf);
                     let (a, b, e, f) = (
                         sd.as_mut_ptr(),
@@ -2010,7 +2042,7 @@ mod env {
                     av1_calc_mb_wiener_var_row(c, x, &raw mut (*x).e_mbd, r, a, b, e, f, d, rt, pb);
                     Res::Unit
                 }
-                Op::DisableIntraTools => {
+                (OP_DISABLE_INTRA_TOOLS, Op::DisableIntraTools) => {
                     let g = &mut (*c).oxcf.intra_mode_cfg;
                     g.enable_smooth_intra = false;
                     g.enable_paeth_intra = false;
@@ -2018,7 +2050,7 @@ mod env {
                     g.enable_diagonal_intra = false;
                     Res::Unit
                 }
-                Op::LoadExtRateDist(mr, mc, wb) => {
+                (OP_LOAD_EXT_RATE_DIST, Op::LoadExtRateDist(mr, mc, wb)) => {
                     let n = e.caps.prep_rate_cap.min(e.caps.ext_rate_cap);
                     let (f, prp, exp) = (
                         (*c).oxcf.rate_distribution_info,
@@ -2037,13 +2069,13 @@ mod env {
                     }
                     Res::Unit
                 }
-                Op::WienerFinish(norm) => {
+                (OP_WIENER_FINISH, Op::WienerFinish(norm)) => {
                     (*c).norm_wiener_variance = norm;
                     aom_free_frame_buffer(&raw mut (*(*c).common.cur_frame).buf);
                     av1_dealloc_mb_wiener_var_pred_buf(&raw mut (*c).td);
                     Res::Unit
                 }
-                Op::UrAlloc(n) => {
+                (OP_UR_ALLOC, Op::UrAlloc(n)) => {
                     aom_free(core::mem::replace(&mut e.ur_q0, nul()).cast());
                     aom_free(core::mem::replace(&mut e.ur_q1, nul()).cast());
                     e.ur_len = 0;
@@ -2060,7 +2092,7 @@ mod env {
                     (e.ur_q0, e.ur_q1, e.ur_len) = (q0, q1, n);
                     Res::UrAlloc(Ok(()))
                 }
-                Op::UrBlockVar(ro, co) => {
+                (OP_UR_BLOCK_VAR, Op::UrBlockVar(ro, co)) => {
                     let (xd, src) = (&raw const (*c).td.mb.e_mbd, (*c).source);
                     if src.is_null() {
                         return Res::U32(0);
@@ -2070,10 +2102,14 @@ mod env {
                         return Res::U32(0);
                     }
                     let ys = (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-                    let mut b = mk_b2d(yb.wrapping_offset((ro * ys + co) as isize), ys);
+                    let off = (ro as isize)
+                        .checked_mul(ys as isize)
+                        .and_then(|v| v.checked_add(co as isize))
+                        .expect("ur_block_var offset overflow");
+                    let mut b = mk_b2d(yb.offset(off), ys);
                     Res::U32(pp_var(c, xd, &raw mut b, BLOCK_8X8, AOM_PLANE_Y))
                 }
-                Op::ReadMbDeltaQ(i) => {
+                (OP_READ_MB_DELTA_Q, Op::ReadMbDeltaQ(i)) => {
                     let q = (&raw const (*c).mb_delta_q).read();
                     Res::I32(if !q.is_null() && i < e.caps.mb_delta_q_cap {
                         q.add(i).read()
@@ -2081,7 +2117,10 @@ mod env {
                         0
                     })
                 }
-                Op::VarianceBoostBlockVar => Res::U32(vb_var(c, p.x)),
+                (OP_VARIANCE_BOOST_BLOCK_VAR, Op::VarianceBoostBlockVar) => {
+                    Res::U32(vb_var(c, p.x))
+                }
+                _ => unreachable!(),
             }
         }
     }
@@ -2093,7 +2132,6 @@ mod env {
         cm_mi: (i32, i32),
         src_whb: (i32, i32, i32),
         sync_rows: i32,
-        num_workers: i32,
     ) -> EnvCaps {
         let grid_cap = (fi_mi.0.max(0) as usize).saturating_mul(fi_mi.1.max(0) as usize);
         let ur_cap = (fi_mb.0.max(0) as usize).saturating_mul(fi_mb.1.max(0) as usize);
@@ -2103,12 +2141,11 @@ mod env {
             prep_rate_cap: if has[1] { grid_cap } else { 0 },
             ext_rate_cap: if has[2] { grid_cap } else { 0 },
             mb_delta_q_cap: if has[3] { ur_cap } else { 0 },
-            mi_rows: cm_mi.0,
-            mi_cols: cm_mi.1,
+            mi_rows: fi_mi.0.max(cm_mi.0),
+            mi_cols: fi_mi.1.max(cm_mi.1),
             src_max_x: i64::from(src_whb.0.max(0)).saturating_add(b),
             src_max_y: i64::from(src_whb.1.max(0)).saturating_add(b),
             sync_rows,
-            num_workers,
         }
     }
 
@@ -2121,11 +2158,10 @@ mod env {
             let caps = if p.cpi.is_null() {
                 EnvCaps::default()
             } else {
-                let (c, cm, fi, mt) = (
+                let (c, cm, fi) = (
                     p.cpi,
                     &raw const (*p.cpi).common,
                     &raw const (*p.cpi).frame_info,
-                    &raw const (*p.cpi).mt_info,
                 );
                 let src = (&raw const (*c).source).read();
                 let swh = if src.is_null() {
@@ -2143,9 +2179,6 @@ mod env {
                 } else {
                     (&raw const (*pp).intra_row_mt_sync.rows).read()
                 };
-                let nw = (&raw const (*mt).num_mod_workers[MOD_AI as usize])
-                    .read()
-                    .min((&raw const (*mt).num_workers).read());
                 build_caps(
                     (
                         (&raw const (*fi).mi_rows).read(),
@@ -2167,7 +2200,6 @@ mod env {
                     ),
                     swh,
                     sr,
-                    nw,
                 )
             };
             Self {
@@ -2183,8 +2215,9 @@ mod env {
             read_setup_inner(self.p.cpi)
         }
 
-        fn exec(&mut self, op: Op<'_>) -> Res {
-            exec_op(self, op)
+        #[inline]
+        fn exec<const TAG: u8>(&mut self, op: Op<'_>) -> Res {
+            exec_op::<TAG>(self, op)
         }
 
         pub(super) fn with_weber_grid<R>(
@@ -2204,22 +2237,21 @@ mod env {
                     None,
                 );
             }
-            // SAFETY: `self.p.cpi` is non-null and `mb_weber_stats` (and optional rate
-            // arrays) cover `frame_info.mi_rows * frame_info.mi_cols` read-only entries.
+            // SAFETY: `self.p.cpi` is non-null and each slice length is derived
+            // from `self.caps`'s actual allocated slot capacity (`weber_stats_cap`,
+            // `ext_rate_cap`, `prep_rate_cap`), never trusting unchecked `frame_info`.
             let (st, mc, wb, mr, mcol, ext, prep) = unsafe {
                 let (c, cm) = (self.p.cpi, &raw const (*self.p.cpi).common);
                 let mc = (&raw const (*c).frame_info.mi_cols).read().max(0) as usize;
-                let n = ((&raw const (*c).frame_info.mi_rows).read().max(0) as usize)
-                    .saturating_mul(mc);
                 let (wp, ep, pp) = (
                     (&raw const (*c).mb_weber_stats).read(),
                     (&raw const (*c).ext_rate_distribution).read(),
                     (&raw const (*c).prep_rate_estimates).read(),
                 );
-                let st = if n == 0 || wp.is_null() {
+                let st = if self.caps.weber_stats_cap == 0 || wp.is_null() {
                     &[][..]
                 } else {
-                    rslice(wp, n)
+                    rslice(wp, self.caps.weber_stats_cap)
                 };
                 (
                     st,
@@ -2227,8 +2259,10 @@ mod env {
                     (&raw const (*c).weber_bsize).read(),
                     (&raw const (*cm).mi_params.mi_rows).read(),
                     (&raw const (*cm).mi_params.mi_cols).read(),
-                    (!ep.is_null() && n > 0).then(|| rslice(ep, n)),
-                    (!pp.is_null() && n > 0).then(|| rslice(pp, n)),
+                    (!ep.is_null() && self.caps.ext_rate_cap > 0)
+                        .then(|| rslice(ep, self.caps.ext_rate_cap)),
+                    (!pp.is_null() && self.caps.prep_rate_cap > 0)
+                        .then(|| rslice(pp, self.caps.prep_rate_cap)),
                 )
             };
             f(
@@ -2244,36 +2278,44 @@ mod env {
             )
         }
 
+        #[inline]
         pub(super) fn alloc_pred_buf(&mut self) -> (bool, i32) {
-            match self.exec(Op::AllocPredBuf) {
+            match self.exec::<OP_ALLOC_PRED_BUF>(Op::AllocPredBuf) {
                 Res::Alloc(ok, sj) => (ok, sj),
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn report_mem_error(&mut self, msg: &'static CStr, line: Option<i32>) {
-            let _ = self.exec(Op::ReportMemError(msg, line));
+            let _ = self.exec::<OP_REPORT_MEM_ERROR>(Op::ReportMemError(msg, line));
         }
+        #[inline]
         pub(super) fn set_weber_bsize(&mut self, bs: BLOCK_SIZE) {
-            let _ = self.exec(Op::SetWeberBsize(bs));
+            let _ = self.exec::<OP_SET_WEBER_BSIZE>(Op::SetWeberBsize(bs));
         }
+        #[inline]
         pub(super) fn alloc_zeroed_slot(&mut self, slot: u8, count: usize) -> (bool, i32) {
-            match self.exec(Op::AllocZeroedSlot(slot, count)) {
+            match self.exec::<OP_ALLOC_ZEROED_SLOT>(Op::AllocZeroedSlot(slot, count)) {
                 Res::Alloc(ok, sj) => (ok, sj),
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn row_sync_read(&mut self, tid: i32, col: i32) -> bool {
-            match self.exec(Op::RowSyncRead(tid, col)) {
+            match self.exec::<OP_ROW_SYNC_READ>(Op::RowSyncRead(tid, col)) {
                 Res::Bool(b) => b,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn row_sync_write(&mut self, tid: i32, col: i32, cols: i32) {
-            let _ = self.exec(Op::RowSyncWrite(tid, col, cols));
+            let _ = self.exec::<OP_ROW_SYNC_WRITE>(Op::RowSyncWrite(tid, col, cols));
         }
+        #[inline]
         pub(super) fn row_setup_block(&mut self, r: i32, c: i32, w: i32, h: i32) {
-            let _ = self.exec(Op::RowSetupBlock(r, c, w, h));
+            let _ = self.exec::<OP_ROW_SETUP_BLOCK>(Op::RowSetupBlock(r, c, w, h));
         }
+        #[inline]
         pub(super) fn row_predict_txfm(
             &mut self,
             r: i32,
@@ -2281,25 +2323,28 @@ mod env {
             l: &WienerRowLayout,
             mode: PREDICTION_MODE,
         ) -> i32 {
-            match self.exec(Op::RowPredictTxfm(r, c, *l, mode)) {
+            match self.exec::<OP_ROW_PREDICT_TXFM>(Op::RowPredictTxfm(r, c, *l, mode)) {
                 Res::I32(v) => v,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn row_quant_and_inv_txfm(
             &mut self,
             l: &WienerRowLayout,
             qp: &mut QUANT_PARAM,
             enable_rg: bool,
         ) -> i32 {
-            match self.exec(Op::RowQuantInvTxfm(*l, qp, enable_rg)) {
+            match self.exec::<OP_ROW_QUANT_INV_TXFM>(Op::RowQuantInvTxfm(*l, qp, enable_rg)) {
                 Res::I32(v) => v,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn store_prep_rate(&mut self, off: usize, rate: i32) {
-            let _ = self.exec(Op::StorePrepRate(off, rate));
+            let _ = self.exec::<OP_STORE_PREP_RATE>(Op::StorePrepRate(off, rate));
         }
+        #[inline]
         pub(super) fn row_accum_block(
             &mut self,
             r: i32,
@@ -2307,29 +2352,35 @@ mod env {
             bs: usize,
             acc: &mut safe::WeberBlockAccum,
         ) {
-            let _ = self.exec(Op::RowAccumBlock(r, c, bs, acc));
+            let _ = self.exec::<OP_ROW_ACCUM_BLOCK>(Op::RowAccumBlock(r, c, bs, acc));
         }
+        #[inline]
         pub(super) fn model_rd_est_rate(&mut self, dist: i64, pix_num: i32) -> i32 {
-            match self.exec(Op::ModelRdRate(dist, pix_num)) {
+            match self.exec::<OP_MODEL_RD_RATE>(Op::ModelRdRate(dist, pix_num)) {
                 Res::I32(v) => v,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn store_weber_stats(&mut self, off: usize, ws: WeberStats) {
-            let _ = self.exec(Op::StoreWeberStats(off, ws));
+            let _ = self.exec::<OP_STORE_WEBER_STATS>(Op::StoreWeberStats(off, ws));
         }
+        #[inline]
         pub(super) fn wiener_frame_setup(&mut self) -> bool {
-            match self.exec(Op::WienerFrameSetup) {
+            match self.exec::<OP_WIENER_FRAME_SETUP>(Op::WienerFrameSetup) {
                 Res::Bool(b) => b,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn wiener_run_mt(&mut self, dist: &mut f64, rate: &mut f64) {
-            let _ = self.exec(Op::WienerRunMt(dist, rate));
+            let _ = self.exec::<OP_WIENER_RUN_MT>(Op::WienerRunMt(dist, rate));
         }
+        #[inline]
         pub(super) fn wiener_set_dummy_sync(&mut self) {
-            let _ = self.exec(Op::WienerSetDummySync);
+            let _ = self.exec::<OP_WIENER_SET_DUMMY_SYNC>(Op::WienerSetDummySync);
         }
+        #[inline]
         #[allow(clippy::too_many_arguments)]
         pub(super) fn wiener_run_st_row(
             &mut self,
@@ -2341,17 +2392,22 @@ mod env {
             dist: &mut f64,
             rate: &mut f64,
         ) {
-            let _ = self.exec(Op::WienerRunStRow(r, sd, co, qc, dq, dist, rate));
+            let _ = self
+                .exec::<OP_WIENER_RUN_ST_ROW>(Op::WienerRunStRow(r, sd, co, qc, dq, dist, rate));
         }
+        #[inline]
         pub(super) fn disable_intra_tools(&mut self) {
-            let _ = self.exec(Op::DisableIntraTools);
+            let _ = self.exec::<OP_DISABLE_INTRA_TOOLS>(Op::DisableIntraTools);
         }
+        #[inline]
         pub(super) fn load_ext_rate_dist(&mut self, mr: i32, mc: i32, wb: BLOCK_SIZE) {
-            let _ = self.exec(Op::LoadExtRateDist(mr, mc, wb));
+            let _ = self.exec::<OP_LOAD_EXT_RATE_DIST>(Op::LoadExtRateDist(mr, mc, wb));
         }
+        #[inline]
         pub(super) fn wiener_finish(&mut self, norm: i64) {
-            let _ = self.exec(Op::WienerFinish(norm));
+            let _ = self.exec::<OP_WIENER_FINISH>(Op::WienerFinish(norm));
         }
+        #[inline]
         pub(super) fn deltaq_offset(&self, bd: aom_bit_depth_t, base_q: i32, beta: f64) -> i32 {
             let mut copy = Self {
                 p: EnvPtrs { ..self.p },
@@ -2360,29 +2416,34 @@ mod env {
                 ur_q1: core::ptr::null_mut(),
                 ur_len: 0,
             };
-            match copy.exec(Op::DeltaqOffset(bd, base_q, beta)) {
+            match copy.exec::<OP_DELTAQ_OFFSET>(Op::DeltaqOffset(bd, base_q, beta)) {
                 Res::I32(v) => v,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn ur_alloc(&mut self, total: usize) -> Result<(), (u8, i32)> {
-            match self.exec(Op::UrAlloc(total)) {
+            match self.exec::<OP_UR_ALLOC>(Op::UrAlloc(total)) {
                 Res::UrAlloc(r) => r,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn ur_block_var(&mut self, ro: i32, co: i32) -> u32 {
-            match self.exec(Op::UrBlockVar(ro, co)) {
+            match self.exec::<OP_UR_BLOCK_VAR>(Op::UrBlockVar(ro, co)) {
                 Res::U32(v) => v,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn ur_store_q(&mut self, idx: usize, d0: i32, d1: i32) {
-            let _ = self.exec(Op::UrStoreQ(idx, d0, d1));
+            let _ = self.exec::<OP_UR_STORE_Q>(Op::UrStoreQ(idx, d0, d1));
         }
+        #[inline]
         pub(super) fn ur_finalize_and_free(&mut self, avg: [i32; 2], cq: i32, strength: u32) {
-            let _ = self.exec(Op::UrFinalizeFree(avg, cq, strength));
+            let _ = self.exec::<OP_UR_FINALIZE_FREE>(Op::UrFinalizeFree(avg, cq, strength));
         }
+        #[inline]
         pub(super) fn read_mb_delta_q(&self, idx: usize) -> i32 {
             let mut copy = Self {
                 p: EnvPtrs { ..self.p },
@@ -2391,11 +2452,12 @@ mod env {
                 ur_q1: core::ptr::null_mut(),
                 ur_len: 0,
             };
-            match copy.exec(Op::ReadMbDeltaQ(idx)) {
+            match copy.exec::<OP_READ_MB_DELTA_Q>(Op::ReadMbDeltaQ(idx)) {
                 Res::I32(v) => v,
                 _ => unreachable!(),
             }
         }
+        #[inline]
         pub(super) fn variance_boost_block_var(&self) -> u32 {
             let mut copy = Self {
                 p: EnvPtrs { ..self.p },
@@ -2404,7 +2466,7 @@ mod env {
                 ur_q1: core::ptr::null_mut(),
                 ur_len: 0,
             };
-            match copy.exec(Op::VarianceBoostBlockVar) {
+            match copy.exec::<OP_VARIANCE_BOOST_BLOCK_VAR>(Op::VarianceBoostBlockVar) {
                 Res::U32(v) => v,
                 _ => unreachable!(),
             }
@@ -2661,7 +2723,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "prep_rate_estimates index 5 out of range 0..1")]
+    #[should_panic(expected = "prep_rate_estimates index out of range")]
     fn allintra_env_store_prep_rate_oob_panics_miri() {
         let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
         err.setjmp = 1;
@@ -2676,7 +2738,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "mb_weber_stats index 2 out of range 0..1")]
+    #[should_panic(expected = "mb_weber_stats index out of range")]
     fn allintra_env_store_weber_stats_oob_panics_miri() {
         let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
         err.setjmp = 1;
@@ -2692,7 +2754,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "MI coord (100, 0) out of frame bounds (16, 16)")]
+    #[should_panic(expected = "MI coord out of frame bounds")]
     fn allintra_env_row_accum_block_oob_panics_miri() {
         let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
         let mut src: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
@@ -2720,7 +2782,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "MI coord (100, 0) out of frame bounds (16, 16)")]
+    #[should_panic(expected = "MI coord out of frame bounds")]
     fn allintra_env_row_predict_txfm_oob_panics_miri() {
         let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
         let mut src: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
@@ -2751,7 +2813,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "row_sync tid=20")]
+    #[should_panic(expected = "row_sync tid out of range")]
     fn allintra_env_row_sync_oob_tid_panics_miri() {
         let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
         cpi.common.mi_params.mi_rows = 16;
@@ -2759,5 +2821,124 @@ mod tests {
         let mut e =
             unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *cpi)) };
         let _ = e.row_sync_read(20, 0);
+    }
+
+    #[test]
+    fn allintra_env_with_weber_grid_respects_allocated_slot_cap_miri() {
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut guard = CpiSlotCleanup(Box::new(unsafe { core::mem::zeroed() }));
+        guard.0.common.error = &raw mut err;
+        guard.0.frame_info.mi_rows = 16;
+        guard.0.frame_info.mi_cols = 16;
+        let mut e =
+            unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *guard.0)) };
+        assert_eq!(e.alloc_zeroed_slot(0, 1), (true, 1));
+        let (len, satd) = e.with_weber_grid(|g, ext, prep| {
+            assert!(ext.is_none());
+            assert!(prep.is_none());
+            (g.stats.len(), g.stats[0].satd)
+        });
+        assert_eq!(len, 1);
+        assert_eq!(satd, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "ur_block_var exceeds source bounds")]
+    fn allintra_env_ur_block_var_oob_panics_miri() {
+        let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
+        let mut src: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
+        src.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+        src.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+        src.c2rust_unnamed_3.c2rust_unnamed.y_stride = 64;
+        cpi.source = &raw mut src;
+        let mut e =
+            unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *cpi)) };
+        let _ = e.ur_block_var(1000, 0);
+    }
+
+    #[cfg(all(not(miri), feature = "encode", feature = "decode"))]
+    #[test]
+    fn allintra_4thread_deltaq3_auto_intra_tools_off_roundtrip() {
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, Usage,
+        };
+
+        let width = 64usize;
+        let height = 64usize;
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default allintra");
+        cfg.set_size(width as u32, height as u32)
+            .set_limit(1)
+            .set_threads(4);
+
+        let mut enc = Encoder::open(&cfg).expect("open 4-thread allintra encoder");
+        enc.set_control(EncoderControl::CpuUsed(6))
+            .expect("cpu_used");
+        enc.set_control(EncoderControl::DeltaqMode(3))
+            .expect("deltaq_mode=3");
+        enc.set_option("auto-intra-tools-off", "1")
+            .expect("auto-intra-tools-off=1");
+
+        let cw = width / 2;
+        let ch = height / 2;
+        let mut y = vec![0u8; width * height];
+        for r in 0..height {
+            for c in 0..width {
+                y[r * width + c] = ((r * 3 + c * 5) & 0xff) as u8;
+            }
+        }
+        let u = vec![128u8; cw * ch];
+        let v = vec![128u8; cw * ch];
+        let frame = Frame::from_u8(
+            width as u32,
+            height as u32,
+            PixelFormat::I420,
+            [&y, &u, &v],
+            [width, cw, cw],
+        )
+        .expect("build frame");
+
+        let mut packets = Vec::new();
+        {
+            let mut pkts = enc
+                .encode(&frame, 0, 1, EncodeFlags::NONE)
+                .expect("encode frame");
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    packets.push(fp.data.to_vec());
+                }
+            }
+        }
+        loop {
+            let mut emitted = 0usize;
+            {
+                let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).expect("flush encoder");
+                while let Some(pkt) = pkts.next_packet() {
+                    if let Packet::Frame(fp) = pkt {
+                        packets.push(fp.data.to_vec());
+                        emitted += 1;
+                    }
+                }
+            }
+            if emitted == 0 {
+                break;
+            }
+        }
+        drop(enc);
+        assert_eq!(packets.len(), 1);
+
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .expect("open decoder");
+        dec.decode(&packets[0]).expect("decode packet");
+        let pic = dec
+            .next_picture()
+            .expect("next picture")
+            .expect("decoded frame");
+        assert_eq!(pic.width(), width as u32);
+        assert_eq!(pic.height(), height as u32);
     }
 }
