@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 24.61 % |
-| Function-body lines | 273,551 |
-| Safe function-body lines | 67,341 |
-| `unsafe` function-body lines | 206,210 |
-| `unsafe` regions | 5,805 |
-| Regions without a `SAFETY:` comment | 3,132 |
+| Safe share of function-body lines | 25.72 % |
+| Function-body lines | 272,802 |
+| Safe function-body lines | 70,187 |
+| `unsafe` function-body lines | 202,615 |
+| `unsafe` regions | 5,739 |
+| Regions without a `SAFETY:` comment | 3,033 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 38 |
 | Modules under `#![forbid(unsafe_code)]` | 36 |
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 2,730 | 2,695 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,987 | 321 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -2730,6 +2730,39 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX/Win32 mutex, condition-variable, and thread initialization, in-place address stability, balanced lock ownership, single-join, NUL-terminated thread-name, and destroy-after-last-use contracts for the pointed-to OS objects. |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_fdct4x4_neon` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `final_output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
 | `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_fdct4x4_sse2` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
+| `simd/av1/common/arm/cdef_block_neon.rs` | `fn cdef_copy_rect8_8bit_to_16bit_neon` | SIMD kernel | caller guarantees `src` has `height` initialized readable rows of `width` `u8` pixels at stride `sstride`, `dst` is aligned for `u16` and has `height` writable (possibly uninitialized) rows of `width` `u16` elements at stride `dstride`, and `src` does not overlap `dst`. |
+| `simd/av1/common/arm/cdef_block_neon.rs` | `fn cdef_copy_rect8_16bit_to_16bit_neon` | SIMD kernel | caller guarantees `src` is aligned for `u16` and has `height` initialized readable rows of `width` `u16` pixels at stride `sstride`, `dst` is aligned for `u16` and has `height` writable (possibly uninitialized) rows of `width` `u16` elements at stride `dstride`, and `src` does not overlap `dst`. |
+| `simd/av1/common/arm/cdef_block_neon.rs` | `fn cdef_find_dir_neon` | SIMD kernel | caller guarantees `img` is aligned for `u16` and has 8 initialized readable rows of 8 `u16` samples at stride `stride`, and `var` points to a writable `i32`. |
+| `simd/av1/common/arm/cdef_block_neon.rs` | `fn cdef_find_dir_dual_neon` | SIMD kernel | caller guarantees `img1` and `img2` each satisfy `cdef_find_dir_neon` for 8x8 blocks at stride `stride`, and `var_out_1st`, `var_out_2nd`, `out_dir_1st_8x8`, and `out_dir_2nd_8x8` are valid writable `i32` pointers. |
+| `simd/av1/common/arm/cdef_block_neon.rs` | `fn cdef_filter_block_neon` | SIMD kernel | caller guarantees `dest` is aligned for `u8` (when `!HIGHBD`) or `u16` (when `HIGHBD`) and has `block_height` writable (possibly uninitialized) rows of `block_width` (4 or 8) pixels at stride `dstride` without aliasing `in_`, `in_` is aligned for `u16` and has `block_height` initialized rows of `block_width` samples at stride `CDEF_BSTRIDE` (plus a 2-pixel readable border on all four sides whenever `ENABLE_PRI \|\| ENABLE_SEC`), and `dir` is in `0..8` whenever `ENABLE_PRI \|\| ENABLE_SEC`. |
+| `simd/av1/common/arm/cdef_block_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dest`, `in_`, and `dir` satisfy `cdef_filter_block_neon`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_luma_subsampling_420_lbd_neon` | SIMD kernel | caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`, even), `input` has `H` initialized readable rows of `W` `u8` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H / 2` writable (possibly uninitialized) rows of `W / 2` `u16` elements at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_luma_subsampling_422_lbd_neon` | SIMD kernel | caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`), `input` has `H` initialized readable rows of `W` `u8` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H` writable (possibly uninitialized) rows of `W / 2` `u16` elements at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_luma_subsampling_444_lbd_neon` | SIMD kernel | caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`), `input` has `H` initialized readable rows of `W` `u8` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H` writable (possibly uninitialized) rows of `W` `u16` elements at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_luma_subsampling_420_hbd_neon` | SIMD kernel | caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`, even), `input` is aligned for `u16` and has `H` initialized readable rows of `W` `u16` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H / 2` writable (possibly uninitialized) rows of `W / 2` `u16` elements at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_luma_subsampling_422_hbd_neon` | SIMD kernel | caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`), `input` is aligned for `u16` and has `H` initialized readable rows of `W` `u16` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H` writable (possibly uninitialized) rows of `W / 2` `u16` elements at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_luma_subsampling_444_hbd_neon` | SIMD kernel | caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`), `input` is aligned for `u16` and has `H` initialized readable rows of `W` `u16` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H` writable (possibly uninitialized) rows of `W` `u16` elements at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `cfl_type` and `output_q3` satisfy the non-overlapping CfL subsample contract for `$w x $h` at `input_stride` / `CFL_BUF_LINE`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn $getter` | SIMD kernel | pure static table lookup; RTCD signature requires `unsafe`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn subtract_average_neon` | SIMD kernel | caller guarantees `src` is aligned for `u16` and initialized for `H` rows of `W` elements at stride `CFL_BUF_LINE`, `dst` is aligned for `i16` and writable (possibly uninitialized) for the same shape, and `src` does not overlap `dst`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `src` and `dst` are non-overlapping `CFL_BUF_LINE`-strided buffers covering `$w x $h`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_get_subtract_average_fn_neon` | SIMD kernel | pure static table lookup; RTCD signature requires `unsafe`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_predict_lbd_neon` | SIMD kernel | caller guarantees `pred_buf_q3` is aligned for `i16` and initialized for `H` rows of `W` elements at stride `CFL_BUF_LINE`, `dst` has an initialized DC sample at `*dst` and `H` writable rows of `W` `u8` pixels at stride `dst_stride`, and `pred_buf_q3` does not overlap `dst`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `pred_buf_q3` and `dst` satisfy the non-overlapping CfL LBD predict contract for `$w x $h`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_get_predict_lbd_fn_neon` | SIMD kernel | pure static table lookup; RTCD signature requires `unsafe`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_predict_hbd_neon` | SIMD kernel | caller guarantees `pred_buf_q3` is aligned for `i16` and initialized for `H` rows of `W` elements at stride `CFL_BUF_LINE`, `dst` is aligned for `u16` with an initialized DC sample at `*dst` and `H` writable rows of `W` `u16` pixels at stride `dst_stride`, and `pred_buf_q3` does not overlap `dst`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `pred_buf_q3` and `dst` satisfy the non-overlapping CfL HBD predict contract for `$w x $h`. |
+| `simd/av1/common/arm/cfl_neon.rs` | `fn cfl_get_predict_hbd_fn_neon` | SIMD kernel | pure static table lookup; RTCD signature requires `unsafe`. |
+| `simd/av1/common/arm/highbd_reconintra_neon.rs` | `fn av1_highbd_filter_intra_edge_neon` | SIMD kernel | caller guarantees `sz` is in `0..=129` and `p` is aligned for `u16` and points to `sz` initialized readable and writable `u16` pixels. |
+| `simd/av1/common/arm/highbd_reconintra_neon.rs` | `fn av1_highbd_upsample_intra_edge_neon` | SIMD kernel | caller guarantees `sz` is in `0..=MAX_UPSAMPLE_SZ`, `p` is aligned for `u16`, `p` has readable initialized pixels at `[-1..sz]`, and `p` is writable for `[-2..(-1 + 16 * ceil(sz / 8))]`. |
+| `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | `fn av1_highbd_wiener_convolve_add_src_neon` | SIMD kernel | caller guarantees `w` is a positive multiple of 8 with `w <= 128`, `0 < h <= 128`, `bd` is 8, 10, or 12, `x_filter` and `y_filter` each point to 8 readable `i16` taps with tap 7 zero, `conv_params` is a readable `WienerConvolveParams`, `src8` and `dst8` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers where `src` has `(h + y_taps - 1)` readable initialized rows of `(w + x_taps - 1)` `u16` pixels starting at `src.offset(-(x_taps / 2) - (y_taps / 2) * src_stride)` with stride `src_stride`, and `dst` has `h` writable (possibly uninitialized) rows of `w` `u16` pixels at stride `dst_stride` (`src` and `dst` may alias because the horizontal pass reads all of `src` into the disjoint thread-local scratch buffer before the vertical pass writes `dst`). |
+| `simd/av1/common/arm/reconintra_neon.rs` | `fn av1_filter_intra_predictor_neon` | SIMD kernel | caller guarantees `tx_size` has `width <= 32` (multiple of 4) and `height <= 32` (multiple of 2), `mode` is in `0..FILTER_INTRA_MODES`, `above` is readable for `[-1..width]`, `left` is readable for `[0..height]`, `stride.unsigned_abs() >= width` so `dst` rows are pairwise disjoint, `dst` has `height` writable (possibly uninitialized) rows of `width` bytes at stride `stride`, and `dst` does not overlap `above` or `left`. |
+| `simd/av1/common/arm/reconintra_neon.rs` | `fn av1_filter_intra_edge_neon` | SIMD kernel | caller guarantees `sz` is in `0..=129` and `p` points to `sz` initialized readable and writable `u8` pixels. |
+| `simd/av1/common/arm/reconintra_neon.rs` | `fn av1_upsample_intra_edge_neon` | SIMD kernel | caller guarantees `sz` is in `0..=MAX_UPSAMPLE_SZ`, `p` has readable initialized pixels at `[-1..sz]`, and `p` is writable for `[-2..(-1 + 16 * ceil(sz / 8))]`. |
+| `simd/av1/common/arm/selfguided_neon.rs` | `fn load_dgd16_from_dat8` | SIMD kernel | caller guarantees `dat8` (encoded with `CONVERT_TO_BYTEPTR` and `u16`-aligned when `highbd != 0`) has `height + 6` initialized rows of `width + 6` pixels centered around `(0, 0)` at stride `stride` (positive or negative), and `width <= 64`, `height <= 64`. |
+| `simd/av1/common/arm/selfguided_neon.rs` | `fn av1_selfguided_restoration_neon` | SIMD kernel | caller guarantees `width <= 64` and `height <= 64`, `dat8` (encoded with `CONVERT_TO_BYTEPTR` and `u16`-aligned when `highbd != 0`) has `height` initialized rows of `width` pixels at stride `stride` (positive or negative) plus a 3-pixel readable border on all four sides, `sgr_params_idx` is in `0..16`, and `flt0` (when `params.r[0] > 0`) and `flt1` (when `params.r[1] > 0`) are `i32`-aligned, non-overlapping buffers (disjoint from each other and `dat8`) each with `height` writable (possibly uninitialized) rows of `width` `i32`s at stride `flt_stride`. |
+| `simd/av1/common/arm/selfguided_neon.rs` | `fn av1_apply_selfguided_restoration_neon` | SIMD kernel | caller guarantees `width <= 64` and `height <= 64`, `dat8` and `dst8` (encoded with `CONVERT_TO_BYTEPTR` and `u16`-aligned when `highbd != 0`, and allowed to alias because `dat8` is copied into the thread-local scratch buffer before `dst8` is written) cover `width x height` pixels at `stride` / `dst_stride` (positive or negative) with a 3-pixel readable border on `dat8`, `eps` is in `0..16`, `xqd` is `i32`-aligned and points to 2 readable `i32`s, and `tmpbuf` is `i32`-aligned with at least `2 * RESTORATION_UNITPELS_MAX` writable `i32`s that do not overlap `dst8` or `dat8`. |
+| `simd/av1/common/arm/wiener_convolve_neon.rs` | `fn av1_wiener_convolve_add_src_neon` | SIMD kernel | caller guarantees `w` is a positive multiple of 8 with `w <= 128`, `0 < h <= 128`, `x_filter` and `y_filter` each point to 8 readable `i16` taps with tap 7 zero, `conv_params` is a readable `WienerConvolveParams`, `src` has `(h + y_taps - 1)` readable initialized rows of `(w + x_taps - 1)` `u8` pixels starting at `src.offset(-(x_taps / 2) - (y_taps / 2) * src_stride)` with stride `src_stride`, and `dst` has `h` writable (possibly uninitialized) rows of `w` `u8` pixels at stride `dst_stride` (`src` and `dst` may alias because the horizontal pass reads all of `src` into the disjoint thread-local scratch buffer before the vertical pass writes `dst`). |
 
 ## Modules with `unsafe` regions
 
@@ -2958,14 +2991,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_ports/aarch64_cpudetect.rs` | 5 | 5 | 11 | 44 | CPU feature dispatch |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 48 | 48 | 22 | 3,332 | SIMD kernel |
 | `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 1 | 0 | 13 | SIMD kernel |
-| `simd/av1/common/arm/cdef_block_neon.rs` | 19 | 19 | 2 | 854 | SIMD kernel |
-| `simd/av1/common/arm/cfl_neon.rs` | 32 | 32 | 0 | 442 | SIMD kernel |
+| `simd/av1/common/arm/cdef_block_neon.rs` | 6 | 0 | 450 | 82 | SIMD kernel |
+| `simd/av1/common/arm/cfl_neon.rs` | 17 | 0 | 316 | 92 | SIMD kernel |
 | `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | 97 | 97 | 0 | 9,589 | SIMD kernel |
-| `simd/av1/common/arm/highbd_reconintra_neon.rs` | 2 | 2 | 0 | 166 | SIMD kernel |
-| `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | 9 | 9 | 1 | 305 | SIMD kernel |
-| `simd/av1/common/arm/reconintra_neon.rs` | 4 | 4 | 0 | 273 | SIMD kernel |
-| `simd/av1/common/arm/selfguided_neon.rs` | 23 | 23 | 0 | 1,736 | SIMD kernel |
-| `simd/av1/common/arm/wiener_convolve_neon.rs` | 10 | 10 | 0 | 296 | SIMD kernel |
+| `simd/av1/common/arm/highbd_reconintra_neon.rs` | 2 | 0 | 135 | 18 | SIMD kernel |
+| `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | 1 | 0 | 219 | 55 | SIMD kernel |
+| `simd/av1/common/arm/reconintra_neon.rs` | 3 | 0 | 232 | 84 | SIMD kernel |
+| `simd/av1/common/arm/selfguided_neon.rs` | 3 | 0 | 1,290 | 94 | SIMD kernel |
+| `simd/av1/common/arm/wiener_convolve_neon.rs` | 1 | 0 | 207 | 52 | SIMD kernel |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | 57 | 57 | 0 | 3,153 | SIMD kernel |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 79 | 79 | 0 | 4,443 | SIMD kernel |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | 23 | 23 | 0 | 97 | SIMD kernel |
