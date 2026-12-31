@@ -2462,12 +2462,6 @@ mod raw_denoise {
                             alloc_typed(uvb, true),
                         ];
                         if (*ctx).denoised.iter().all(|p| !p.is_null()) {
-                            (
-                                (*ctx).width,
-                                (*ctx).height,
-                                (*ctx).y_stride,
-                                (*ctx).uv_stride,
-                            ) = (m.yw, m.yh, m.ys, m.uvs);
                             self.denoised_cap = [yb, uvb, uvb];
                             1
                         } else {
@@ -2515,6 +2509,19 @@ mod raw_denoise {
                             ::core::slice::from_raw_parts_mut(p[1].cast(), need_psd),
                             ::core::slice::from_raw_parts_mut(p[2].cast(), need_psd),
                         ]);
+                        if self.denoised_cap[0] >= need_y
+                            && uv_caps_ok
+                            && self.flat_cap >= need_flat
+                            && self.finder_ready
+                            && self.model_ready
+                        {
+                            (
+                                (*ctx).width,
+                                (*ctx).height,
+                                (*ctx).y_stride,
+                                (*ctx).uv_stride,
+                            ) = (m.yw, m.yh, m.ys, m.uvs);
+                        }
                         1
                     }
                     O::FindFlat => {
@@ -3298,6 +3305,35 @@ mod tests {
             assert!(r3_pd.is_err());
         }
         unsafe { aom_denoise_and_model_free(ctx_mono) };
+
+        // Round 4 regression: if ReinitModel fails after ReallocBufs (leaving noise_psd uninit),
+        // ctx dimensions must remain unset so the next aom_denoise_and_model_run triggers
+        // need_realloc and runs FillDefaultPsd before WienerDenoise (0 uninit reads under Miri).
+        let ctx_fail = unsafe { aom_denoise_and_model_alloc(8, 16, 4.0) };
+        assert!(!ctx_fail.is_null());
+        {
+            let mut ops_fail = unsafe { raw_denoise::RawDenoiseOps::new(ctx_fail, &sd) };
+            assert_eq!(ops_fail.op(DenoiseOp::ReallocBufs(32 * 32, 16 * 16)), 1);
+            assert_eq!(ops_fail.op(DenoiseOp::ReallocFlat(2, 2)), 1);
+            assert_eq!(ops_fail.op(DenoiseOp::ReinitFinder), 1);
+            let fail_params = aom_noise_model_params_t {
+                shape: AOM_NOISE_SHAPE_SQUARE as aom_noise_shape,
+                lag: 99,
+                bit_depth: 8,
+                use_highbd: 0,
+            };
+            assert_eq!(ops_fail.op(DenoiseOp::ReinitModel(fail_params)), 0);
+        }
+        unsafe {
+            assert_eq!((*ctx_fail).width, 0);
+            assert_eq!((*ctx_fail).height, 0);
+            let mut fg: aom_film_grain_t = ::core::mem::zeroed();
+            fg.random_seed = 7391;
+            assert_eq!(aom_denoise_and_model_run(ctx_fail, &sd, &raw mut fg, 0), 1);
+            assert_eq!((*ctx_fail).width, 32);
+            assert_eq!((*ctx_fail).height, 32);
+            aom_denoise_and_model_free(ctx_fail);
+        }
     }
 
     #[cfg(all(feature = "encode", not(miri)))]
