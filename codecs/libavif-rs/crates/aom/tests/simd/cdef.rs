@@ -539,22 +539,10 @@ mod sse4_1 {
         cdef_filter_16_3_sse4_1,
     ];
 
-    /// cdef_find_dir_dual_sse4_1 calls cdef_find_dir through its RTCD pointer,
-    /// which the original test main sets up with av1_rtcd(). This stores what
-    /// av1_rtcd() selects for that one pointer on this CPU (the AVX2 kernel
-    /// when the CPU has AVX2, else the SSE4.1 one), without running the whole
-    /// setup, which would also replace the `_c` round shift that
-    /// scalar_round_shift_reference() keeps for the transform tests.
+    /// `cdef_find_dir_dual_sse4_1` calls `cdef_find_dir` through its RTCD
+    /// dispatch table, initialized once by `av1_rtcd()`.
     fn rtcd_cdef_find_dir() {
-        use aom::simd::av1__common__x86__cdef_block_avx2::cdef_find_dir_avx2;
-        let f: FindDirFunc = if std::arch::is_x86_feature_detected!("avx2") {
-            cdef_find_dir_avx2
-        } else {
-            cdef_find_dir_sse4_1
-        };
-        // SAFETY: a plain store into the RTCD pointer; the value is the same
-        // in every test that stores it.
-        unsafe { aom::av1::common::av1_rtcd::cdef_find_dir = Some(f) };
+        aom::av1::common::av1_rtcd::av1_rtcd();
     }
 
     #[test]

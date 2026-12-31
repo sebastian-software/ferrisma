@@ -46,7 +46,7 @@ use aom::av1::common::av1_inv_txfm2d::{
     av1_inv_txfm2d_add_8x16_c, av1_inv_txfm2d_add_8x32_c, av1_inv_txfm2d_add_8x4_c,
     av1_inv_txfm2d_add_8x8_c,
 };
-use aom::av1::common::idct::{av1_highbd_inv_txfm_add_c, av1_inv_txfm_add_c};
+use aom::av1::common::idct::av1_inv_txfm_add_c;
 use aom::av1::encoder::av1_fwd_txfm2d::{
     av1_fwd_txfm2d_16x16_c, av1_fwd_txfm2d_16x32_c, av1_fwd_txfm2d_16x4_c,
     av1_fwd_txfm2d_16x64_c, av1_fwd_txfm2d_16x8_c, av1_fwd_txfm2d_32x16_c,
@@ -149,7 +149,7 @@ enum Target {
 /// AV1LbdInvTxfm2d::RunAV1InvTxfm2dTest with run_times = 1; returns the
 /// number of compared blocks.
 fn run_av1_inv_txfm2d_test(target: Target, tx_type: u8, tx_size: u8, gt_int16: bool) -> usize {
-    super::scalar_round_shift_reference();
+    super::init_av1_rtcd();
     let fwd_func = FWD_TXFM_FUNC_LS[tx_size as usize];
     let ref_func = INV_TXFM_FUNC_LS[tx_size as usize];
     let bd = 8;
@@ -324,24 +324,9 @@ fn lowbd_inv_txfm2d_gt_int16_avx2() {
     eprintln!("AVX2/AV1LbdInvTxfm2d.gt_int16: {compared} blocks compared");
 }
 
-/// The `_c` high-bitdepth inverse transform behind av1_inv_txfm_add_c.
-fn scalar_highbd_inv_txfm_reference() {
-    // av1_inv_txfm_add_c reaches av1_highbd_inv_txfm_add through its RTCD
-    // pointer. Select the `_c` implementation, as AOM_SIMD_CAPS_MASK=0 does,
-    // so the reference is scalar throughout. No other test reads this
-    // pointer.
-    // SAFETY: a plain store of a function pointer; the RTCD unit declares
-    // its own nominal copy of the same C record type `TxfmParam`, hence the
-    // pointer-type transmute.
-    unsafe {
-        aom::av1::common::av1_rtcd::av1_highbd_inv_txfm_add =
-            Some(core::mem::transmute(av1_highbd_inv_txfm_add_c as InvTxfmAddFunc));
-    }
-}
-
 /// Supplementary: one RTCD-dispatched entry against av1_inv_txfm_add_c.
 fn dispatched_entry(name: &str, simd: InvTxfmAddFunc) {
-    scalar_highbd_inv_txfm_reference();
+    super::init_av1_rtcd();
     let target = Target::Add { simd, lossless: 0 };
     let compared = av1_lbd_inv_txfm2d_match(target) + av1_lbd_inv_txfm2d_gt_int16(target);
     // Lossless coding uses only TX_4X4 with WHT_WHT (signalled as DCT_DCT);

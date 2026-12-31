@@ -735,8 +735,7 @@ mod tests {
 
     #[test]
     fn calc_psnr_handles_uninitialized_output_and_non_multiple_of_16_dims() {
-        // SAFETY: initializes RTCD function pointers before calling PSNR helpers.
-        unsafe { aom_dsp_rtcd() };
+        aom_dsp_rtcd();
 
         let (w, h) = (19usize, 17usize);
         let (uw, uh) = (10usize, 9usize);
