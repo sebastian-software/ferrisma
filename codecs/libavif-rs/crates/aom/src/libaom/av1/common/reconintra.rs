@@ -249,8 +249,6 @@ use crate::av1::common::av1_rtcd::{
 #[cfg(debug_assertions)]
 use crate::av1::common::blockd::get_plane_block_size;
 use crate::av1::common::blockd::{get_uv_mode, is_cur_buf_hbd};
-#[cfg(debug_assertions)]
-use crate::av1::common::cfl::is_cfl_allowed;
 use crate::av1::common::cfl::{
     av1_cfl_predict_block, cfl_load_dc_pred, cfl_store_dc_pred, get_cfl_pred_type,
 };
@@ -347,6 +345,7 @@ mod core {
     pub(super) const NEIGHBOR_BUF_LEN: usize = 160;
 
     pub(super) trait ReconPixel: Copy + Default {
+        const IS_HIGHBD: bool;
         fn to_i32(self) -> i32;
         fn from_i32(v: i32) -> Self;
         fn from_u16(v: u16) -> Self;
@@ -355,6 +354,8 @@ mod core {
     }
 
     impl ReconPixel for u8 {
+        const IS_HIGHBD: bool = false;
+
         #[inline]
         fn to_i32(self) -> i32 {
             i32::from(self)
@@ -382,6 +383,8 @@ mod core {
     }
 
     impl ReconPixel for u16 {
+        const IS_HIGHBD: bool = true;
+
         #[inline]
         fn to_i32(self) -> i32 {
             i32::from(self)
@@ -1162,6 +1165,7 @@ mod core {
         (need_above, need_left, need_above_left)
     }
 
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finalize_neighbor_buffers<T: ReconPixel>(
         above_data: &mut [T; NEIGHBOR_BUF_LEN],
@@ -2607,16 +2611,926 @@ fn predictors() -> &'static IntraPredictors {
     })
 }
 
-// SAFETY: caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly
-// uninitialized) rows of `bw` elements separated by `stride`, `above` is aligned for `T`
-// and initialized for `((bw + bh - 1) << upsample_above) + 1` elements, and `dst` does
-// not overlap `above`.
-unsafe fn dr_prediction_z1_raw<T: core::ReconPixel>(
-    dst: *mut T,
-    stride: isize,
+mod raw_intra {
+    use super::*;
+    use crate::av1::common::common_data::tx_size_high;
+
+    pub(super) struct DstRows<T: core::ReconPixel> {
+        dst: *mut T,
+        stride: isize,
+        bw: usize,
+        bh: usize,
+    }
+
+    pub(super) enum DirCall {
+        FilterIntra {
+            tx_size: TX_SIZE,
+            mode: i32,
+        },
+        DrZ1 {
+            upsample_above: i32,
+            dx: i32,
+            dy: i32,
+        },
+        DrZ2 {
+            upsample_above: i32,
+            upsample_left: i32,
+            dx: i32,
+            dy: i32,
+        },
+        DrZ3 {
+            upsample_left: i32,
+            dx: i32,
+            dy: i32,
+        },
+        Pred {
+            mode: usize,
+            tx_size: usize,
+        },
+    }
+
+    impl<T: core::ReconPixel> DstRows<T> {
+        // SAFETY: caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly
+        // uninitialized) rows of `bw` elements separated by `stride` elements.
+        #[inline]
+        pub(super) unsafe fn new(dst: *mut T, stride: isize, bw: usize, bh: usize) -> Self {
+            Self::from_parts(dst, stride, bw, bh)
+        }
+
+        #[inline]
+        fn from_parts(dst: *mut T, stride: isize, bw: usize, bh: usize) -> Self {
+            Self {
+                dst,
+                stride,
+                bw,
+                bh,
+            }
+        }
+
+        #[inline]
+        pub(super) fn row_mut(&mut self, r: usize) -> &mut [MaybeUninit<T>] {
+            assert!(r < self.bh);
+            let ptr = self.dst;
+            let off = r as isize * self.stride;
+            let bw = self.bw;
+            // SAFETY: `r < self.bh` and `DstRows::new` guarantees `bw` writable elements per row.
+            unsafe { ::core::slice::from_raw_parts_mut(ptr.offset(off).cast(), bw) }
+        }
+
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn dispatch_non_dir(
+            &mut self,
+            is_dc: bool,
+            has_left: usize,
+            has_top: usize,
+            mode: usize,
+            tx_size: usize,
+            above: &[T; core::NEIGHBOR_BUF_LEN],
+            left: &[T; core::NEIGHBOR_BUF_LEN],
+            bd: i32,
+        ) {
+            assert!(
+                !self.dst.is_null()
+                    && tx_size < TX_SIZES_ALL as usize
+                    && tx_size_wide[tx_size] as usize <= self.bw
+                    && tx_size_high[tx_size] as usize <= self.bh
+                    && if is_dc {
+                        has_left < 2 && has_top < 2
+                    } else {
+                        mode < INTRA_MODES as usize
+                    }
+                    && (!T::IS_HIGHBD || (8..=12).contains(&bd))
+            );
+            let (ab, lf) = (
+                above[core::EDGE_OFFSET..].as_ptr(),
+                left[core::EDGE_OFFSET..].as_ptr(),
+            );
+            let (d, st, tables) = (self.dst, self.stride, predictors());
+            // SAFETY: `!d.is_null()`, `tx_size` dimensions fit within `(self.bw, self.bh)` per
+            // `DstRows::new`, table indices and bit depth were checked above, `ab`/`lf` point into
+            // `[T; NEIGHBOR_BUF_LEN]`, and RTCD pointers are populated by `predictors()`.
+            unsafe {
+                if T::IS_HIGHBD {
+                    let f = if is_dc {
+                        tables.dc_pred_high[has_left][has_top][tx_size]
+                    } else {
+                        tables.pred_high[mode][tx_size]
+                    };
+                    f.expect("non-null")(d.cast(), st, ab.cast(), lf.cast(), bd);
+                } else {
+                    let f = if is_dc {
+                        tables.dc_pred[has_left][has_top][tx_size]
+                    } else {
+                        tables.pred[mode][tx_size]
+                    };
+                    f.expect("non-null")(d.cast(), st, ab.cast(), lf.cast());
+                }
+            }
+        }
+
+        #[inline]
+        pub(super) fn dispatch_dir(
+            &mut self,
+            call: DirCall,
+            above: &[T; core::NEIGHBOR_BUF_LEN],
+            left: &[T; core::NEIGHBOR_BUF_LEN],
+            bd: i32,
+        ) {
+            const MAX_NEIGHBOR: usize = core::NEIGHBOR_BUF_LEN - core::EDGE_OFFSET;
+            assert!(
+                !self.dst.is_null()
+                    && self.bw > 0
+                    && self.bh > 0
+                    && (!T::IS_HIGHBD || (8..=12).contains(&bd))
+            );
+            match call {
+                DirCall::Pred { mode, tx_size } => {
+                    assert!(
+                        tx_size < TX_SIZES_ALL as usize
+                            && mode < INTRA_MODES as usize
+                            && tx_size_wide[tx_size] as usize <= self.bw
+                            && tx_size_high[tx_size] as usize <= self.bh
+                    );
+                }
+                DirCall::FilterIntra { tx_size, mode } => {
+                    let ts = tx_size as usize;
+                    assert!(
+                        !T::IS_HIGHBD
+                            && ts < TX_SIZES_ALL as usize
+                            && (mode as usize) < FILTER_INTRA_MODES as usize
+                            && tx_size_wide[ts] as usize <= self.bw
+                            && tx_size_high[ts] as usize <= self.bh
+                    );
+                }
+                DirCall::DrZ1 {
+                    upsample_above: u,
+                    dx,
+                    ..
+                } => {
+                    assert!(
+                        (u == 0 || u == 1)
+                            && dx > 0
+                            && dx <= 1023
+                            && self.bw <= 64
+                            && self.bh <= 64
+                            && ((self.bw + self.bh) << (u as usize)) <= MAX_NEIGHBOR
+                    );
+                }
+                DirCall::DrZ2 {
+                    upsample_above: ua,
+                    upsample_left: ul,
+                    dx,
+                    dy,
+                } => {
+                    assert!(
+                        (ua == 0 || ua == 1)
+                            && (ul == 0 || ul == 1)
+                            && dx > 0
+                            && dy > 0
+                            && dx <= 1023
+                            && dy <= 1023
+                            && i64::from(dx) * i64::from(dy) <= 4096
+                            && self.bw <= 64
+                            && self.bh <= 64
+                            && (self.bw << (ua as usize)) <= MAX_NEIGHBOR
+                            && (self.bh << (ul as usize)) <= MAX_NEIGHBOR
+                    );
+                }
+                DirCall::DrZ3 {
+                    upsample_left: u,
+                    dy,
+                    ..
+                } => {
+                    assert!(
+                        (u == 0 || u == 1)
+                            && dy > 0
+                            && dy <= 1023
+                            && self.bw <= 64
+                            && self.bh <= 64
+                            && ((self.bw + self.bh) << (u as usize)) <= MAX_NEIGHBOR
+                    );
+                }
+            }
+            let (bw, bh, st) = (self.bw as i32, self.bh as i32, self.stride);
+            let (ab, lf) = (
+                above[core::EDGE_OFFSET..].as_ptr(),
+                left[core::EDGE_OFFSET..].as_ptr(),
+            );
+            let d = self.dst;
+            let (d16, a16, l16) = (d.cast::<u16>(), ab.cast::<u16>(), lf.cast::<u16>());
+            let (d8, a8, l8) = (d.cast::<u8>(), ab.cast::<u8>(), lf.cast::<u8>());
+            // SAFETY: `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)`
+            // per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET` with
+            // `EDGE_OFFSET` leading and `MAX_NEIGHBOR` trailing elements, `dx`/`dy` (and `dx*dy <= 4096`
+            // for `DrZ2`) keep all neighbor reads within `[-EDGE_OFFSET..MAX_NEIGHBOR)`, table indices
+            // and bit depth were checked above, and RTCD statics are initialized.
+            unsafe {
+                if T::IS_HIGHBD {
+                    match call {
+                        DirCall::DrZ1 {
+                            upsample_above: u,
+                            dx,
+                            dy,
+                        } => av1_highbd_dr_prediction_z1.expect("non-null")(
+                            d16, st, bw, bh, a16, l16, u, dx, dy, bd,
+                        ),
+                        DirCall::DrZ2 {
+                            upsample_above: ua,
+                            upsample_left: ul,
+                            dx,
+                            dy,
+                        } => av1_highbd_dr_prediction_z2.expect("non-null")(
+                            d16, st, bw, bh, a16, l16, ua, ul, dx, dy, bd,
+                        ),
+                        DirCall::DrZ3 {
+                            upsample_left: u,
+                            dx,
+                            dy,
+                        } => av1_highbd_dr_prediction_z3.expect("non-null")(
+                            d16, st, bw, bh, a16, l16, u, dx, dy, bd,
+                        ),
+                        DirCall::Pred { mode, tx_size } => predictors().pred_high[mode][tx_size]
+                            .expect("non-null")(
+                            d16, st, a16, l16, bd
+                        ),
+                        DirCall::FilterIntra { .. } => unreachable!(),
+                    }
+                } else {
+                    match call {
+                        DirCall::FilterIntra { tx_size, mode } => av1_filter_intra_predictor
+                            .expect("non-null")(
+                            d8, st, tx_size, a8, l8, mode
+                        ),
+                        DirCall::DrZ1 {
+                            upsample_above: u,
+                            dx,
+                            dy,
+                        } => av1_dr_prediction_z1.expect("non-null")(
+                            d8, st, bw, bh, a8, l8, u, dx, dy,
+                        ),
+                        DirCall::DrZ2 {
+                            upsample_above: ua,
+                            upsample_left: ul,
+                            dx,
+                            dy,
+                        } => av1_dr_prediction_z2.expect("non-null")(
+                            d8, st, bw, bh, a8, l8, ua, ul, dx, dy,
+                        ),
+                        DirCall::DrZ3 {
+                            upsample_left: u,
+                            dx,
+                            dy,
+                        } => av1_dr_prediction_z3.expect("non-null")(
+                            d8, st, bw, bh, a8, l8, u, dx, dy,
+                        ),
+                        DirCall::Pred { mode, tx_size } => {
+                            predictors().pred[mode][tx_size].expect("non-null")(d8, st, a8, l8)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) struct IntraRef<T: core::ReconPixel> {
+        ref_0: *const T,
+        ref_stride: isize,
+        n_top_px: i32,
+        n_topright_px: i32,
+        n_left_px: i32,
+        n_bottomleft_px: i32,
+    }
+
+    impl<T: core::ReconPixel> IntraRef<T> {
+        #[inline]
+        fn from_parts(
+            ref_0: *const T,
+            ref_stride: isize,
+            n_top_px: i32,
+            n_topright_px: i32,
+            n_left_px: i32,
+            n_bottomleft_px: i32,
+        ) -> Self {
+            Self {
+                ref_0,
+                ref_stride,
+                n_top_px,
+                n_topright_px,
+                n_left_px,
+                n_bottomleft_px,
+            }
+        }
+
+        #[inline]
+        pub(super) fn load_raw_or_fill_val(
+            &self,
+            left_data: Option<&mut [T; core::NEIGHBOR_BUF_LEN]>,
+            txhpx: i32,
+            need_left: bool,
+            fallback_val: Option<T>,
+        ) -> Result<(&[T], Option<T>, Option<T>), T> {
+            let (r0, rs) = (self.ref_0, self.ref_stride);
+            let (nt, ntr, nl, nbl) = (
+                self.n_top_px,
+                self.n_topright_px,
+                self.n_left_px,
+                self.n_bottomleft_px,
+            );
+            if fallback_val.is_none() && need_left && nl > 0 && nbl > 0 {
+                c_assert!(
+                    nl == txhpx,
+                    c"i == txhpx",
+                    c"upstream/aom/av1/common/reconintra.c",
+                    1156,
+                    c"build_directional_and_filter_intra_predictors"
+                );
+            }
+            let total_top = if fallback_val.is_none() && nt > 0 {
+                (nt + ntr.max(0)) as usize
+            } else {
+                0
+            };
+            let total_left = if fallback_val.is_none() && need_left && nl > 0 {
+                let end = if nbl > 0 {
+                    (txhpx + nbl) as usize
+                } else {
+                    nl as usize
+                };
+                assert!(core::EDGE_OFFSET + end <= core::NEIGHBOR_BUF_LEN);
+                end
+            } else {
+                0
+            };
+            let fb_off = fallback_val.map(|def| {
+                if need_left {
+                    (nt > 0).then_some(-rs)
+                } else {
+                    (nl > 0).then_some(-1)
+                }
+                .ok_or(def)
+            });
+            // SAFETY: `r0` covers the neighbor spans established by `IntraRef::from_parts`, and
+            // `total_left` was bounds-checked against `left_data`.
+            unsafe {
+                match fb_off {
+                    Some(Ok(o)) => Err(*r0.offset(o)),
+                    Some(Err(def)) => Err(def),
+                    None => {
+                        let ab = (total_top > 0)
+                            .then(|| ::core::slice::from_raw_parts(r0.offset(-rs), total_top))
+                            .unwrap_or(&[]);
+                        let (lf, al) = (
+                            (nl > 0).then(|| *r0.offset(-1)),
+                            (nt > 0 && nl > 0).then(|| *r0.offset(-rs - 1)),
+                        );
+                        if total_left > 0 {
+                            let left_dst = &mut left_data.expect("left_data")
+                                [core::EDGE_OFFSET..core::EDGE_OFFSET + total_left];
+                            let mut p = r0.offset(-1);
+                            for slot in left_dst {
+                                *slot = *p;
+                                p = p.offset(rs);
+                            }
+                        }
+                        Ok((ab, lf, al))
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn apply_edge_filters_and_upsample<T: core::ReconPixel>(
+        above: &mut [T; core::NEIGHBOR_BUF_LEN],
+        left: &mut [T; core::NEIGHBOR_BUF_LEN],
+        plan: &core::EdgeFilterPlan,
+        bd: i32,
+    ) {
+        if plan.above_filter.is_none()
+            && plan.left_filter.is_none()
+            && plan.upsample_above_n_px.is_none()
+            && plan.upsample_left_n_px.is_none()
+        {
+            return;
+        }
+        if let Some((n_px, _)) = plan.above_filter {
+            assert!(n_px >= 0 && core::EDGE_OFFSET - 1 + n_px as usize <= core::NEIGHBOR_BUF_LEN);
+        }
+        if let Some((n_px, _)) = plan.left_filter {
+            assert!(n_px >= 0 && core::EDGE_OFFSET - 1 + n_px as usize <= core::NEIGHBOR_BUF_LEN);
+        }
+        if let Some(n_px) = plan.upsample_above_n_px {
+            assert!((0..=16).contains(&n_px));
+        }
+        if let Some(n_px) = plan.upsample_left_n_px {
+            assert!((0..=16).contains(&n_px));
+        }
+        let (ab_f, lf_f) = (
+            above[core::EDGE_OFFSET - 1..].as_mut_ptr(),
+            left[core::EDGE_OFFSET - 1..].as_mut_ptr(),
+        );
+        let (ab_u, lf_u) = (
+            above[core::EDGE_OFFSET..].as_mut_ptr(),
+            left[core::EDGE_OFFSET..].as_mut_ptr(),
+        );
+        let hbd = T::IS_HIGHBD;
+        // SAFETY: `above` and `left` are valid `[T; NEIGHBOR_BUF_LEN]` arrays and all `n_px` were bounds-checked above.
+        unsafe {
+            if let Some((n, s)) = plan.above_filter {
+                if hbd {
+                    av1_highbd_filter_intra_edge.expect("non-null")(ab_f.cast(), n, s);
+                } else {
+                    av1_filter_intra_edge.expect("non-null")(ab_f.cast(), n, s);
+                }
+            }
+            if let Some((n, s)) = plan.left_filter {
+                if hbd {
+                    av1_highbd_filter_intra_edge.expect("non-null")(lf_f.cast(), n, s);
+                } else {
+                    av1_filter_intra_edge.expect("non-null")(lf_f.cast(), n, s);
+                }
+            }
+            if let Some(n) = plan.upsample_above_n_px {
+                if hbd {
+                    av1_highbd_upsample_intra_edge.expect("non-null")(ab_u.cast(), n, bd);
+                } else {
+                    av1_upsample_intra_edge.expect("non-null")(ab_u.cast(), n);
+                }
+            }
+            if let Some(n) = plan.upsample_left_n_px {
+                if hbd {
+                    av1_highbd_upsample_intra_edge.expect("non-null")(lf_u.cast(), n, bd);
+                } else {
+                    av1_upsample_intra_edge.expect("non-null")(lf_u.cast(), n);
+                }
+            }
+        }
+    }
+
+    pub(super) struct BlockEnv {
+        xd: *const MACROBLOCKD,
+        ref_0: *const u8,
+        ref_stride: i32,
+        dst: *mut u8,
+        dst_stride: i32,
+        wpx: i32,
+        hpx: i32,
+        max_bw: usize,
+        max_bh: usize,
+    }
+
+    impl BlockEnv {
+        // SAFETY: caller guarantees `xd`, `*(*xd).mi`, `ref_0`, `dst` (covering `max_bh x max_bw`
+        // at `dst_stride`), and (when palette is used) `(*xd).plane[plane != 0].color_index_map`
+        // at `color_index_map_offset` (covering `wpx * hpx` bytes) satisfy `av1_predict_intra_block`.
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) unsafe fn new(
+            xd: *const MACROBLOCKD,
+            ref_0: *const u8,
+            ref_stride: i32,
+            dst: *mut u8,
+            dst_stride: i32,
+            wpx: i32,
+            hpx: i32,
+            tx_size: TX_SIZE,
+        ) -> Self {
+            let (txw, txh) = core::tx_dims(tx_size);
+            Self::from_parts(
+                xd,
+                ref_0,
+                ref_stride,
+                dst,
+                dst_stride,
+                wpx,
+                hpx,
+                txw as usize,
+                txh as usize,
+            )
+        }
+
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        fn from_parts(
+            xd: *const MACROBLOCKD,
+            ref_0: *const u8,
+            ref_stride: i32,
+            dst: *mut u8,
+            dst_stride: i32,
+            wpx: i32,
+            hpx: i32,
+            max_bw: usize,
+            max_bh: usize,
+        ) -> Self {
+            Self {
+                xd,
+                ref_0,
+                ref_stride,
+                dst,
+                dst_stride,
+                wpx,
+                hpx,
+                max_bw,
+                max_bh,
+            }
+        }
+
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn run_block(
+            &mut self,
+            sb_size: BLOCK_SIZE,
+            enable_intra_edge_filter: i32,
+            wpx: i32,
+            hpx: i32,
+            tx_size: TX_SIZE,
+            mode: PREDICTION_MODE,
+            angle_delta: i32,
+            use_palette: i32,
+            filter_intra_mode: FILTER_INTRA_MODE,
+            col_off: i32,
+            row_off: i32,
+            plane: i32,
+        ) {
+            let (txwpx, txhpx) = core::tx_dims(tx_size);
+            let (bw, bh) = (txwpx as usize, txhpx as usize);
+            c_assert!(
+                (mode as i32) < INTRA_MODES as i32,
+                c"mode < INTRA_MODES",
+                c"upstream/aom/av1/common/reconintra.c",
+                1703,
+                c"av1_predict_intra_block"
+            );
+            let (xd, ref_0, rs, dst, ds) = (
+                self.xd,
+                self.ref_0,
+                self.ref_stride,
+                self.dst,
+                self.dst_stride,
+            );
+            assert!(
+                !xd.is_null()
+                    && !ref_0.is_null()
+                    && !dst.is_null()
+                    && (0..MAX_MB_PLANE as i32).contains(&plane)
+                    && wpx == self.wpx
+                    && hpx == self.hpx
+                    && wpx > 0
+                    && hpx > 0
+                    && bw <= self.max_bw
+                    && bh <= self.max_bh
+                    && col_off >= 0
+                    && row_off >= 0
+            );
+            let x64 = i64::from(col_off) << MI_SIZE_LOG2;
+            let y64 = i64::from(row_off) << MI_SIZE_LOG2;
+            assert!(x64 + bw as i64 <= i64::from(wpx) && y64 + bh as i64 <= i64::from(hpx));
+            let (x, y) = (x64 as usize, y64 as usize);
+            // SAFETY: non-null pointers, plane index, transform bounds, and palette map bounds
+            // `(y + bh) * wpx <= hpx * wpx` were validated above against `BlockEnv::new`.
+            let (is_hbd, bd, xd_ref, mbmi, am, lm, pal_map) = unsafe {
+                let (hbd, xr) = (is_cur_buf_hbd(xd) != 0, &*xd);
+                let m = &**xr.mi;
+                let (a, l) = if plane == 0 {
+                    (xr.above_mbmi.as_ref(), xr.left_mbmi.as_ref())
+                } else {
+                    (xr.chroma_above_mbmi.as_ref(), xr.chroma_left_mbmi.as_ref())
+                };
+                let pm = if use_palette != 0 {
+                    let pi = usize::from(plane != 0);
+                    let base = xr.plane[pi].color_index_map;
+                    assert!(!base.is_null());
+                    let mp = base.offset(xr.color_index_map_offset[pi] as isize);
+                    let map_len = (y + bh)
+                        .checked_mul(wpx as usize)
+                        .expect("palette map overflow");
+                    Some(::core::slice::from_raw_parts(mp, map_len))
+                } else {
+                    None
+                };
+                (hbd, xr.bd, xr, m, a, l, pm)
+            };
+            if let Some(map) = pal_map {
+                let ps = (plane * PALETTE_MAX_SIZE) as usize;
+                let pal =
+                    &mbmi.palette_mode_info.palette_colors[ps..ps + PALETTE_MAX_SIZE as usize];
+                if is_hbd {
+                    let mut d =
+                        DstRows::from_parts(((dst as usize) << 1) as *mut u16, ds as isize, bw, bh);
+                    predict_palette_safe(&mut d, map, pal, bw, bh, wpx as usize, x, y);
+                } else {
+                    let mut d = DstRows::from_parts(dst, ds as isize, bw, bh);
+                    predict_palette_safe(&mut d, map, pal, bw, bh, wpx as usize, x, y);
+                }
+                return;
+            }
+            let plan = core::plan_intra_block(
+                xd_ref,
+                mbmi,
+                am,
+                lm,
+                sb_size,
+                enable_intra_edge_filter,
+                wpx,
+                hpx,
+                tx_size,
+                mode,
+                angle_delta,
+                filter_intra_mode,
+                col_off,
+                row_off,
+                plane,
+            );
+            match plan {
+                core::IntraBlockPlan::NonDirectional {
+                    n_top_px: nt,
+                    n_left_px: nl,
+                } => {
+                    if is_hbd {
+                        let r = IntraRef::from_parts(
+                            ((ref_0 as usize) << 1) as *const u16,
+                            rs as isize,
+                            nt,
+                            -1,
+                            nl,
+                            -1,
+                        );
+                        let mut d = DstRows::from_parts(
+                            ((dst as usize) << 1) as *mut u16,
+                            ds as isize,
+                            bw,
+                            bh,
+                        );
+                        build_non_directional_safe(&r, &mut d, mode, tx_size, nt, nl, bd);
+                    } else {
+                        let r = IntraRef::from_parts(ref_0, rs as isize, nt, -1, nl, -1);
+                        let mut d = DstRows::from_parts(dst, ds as isize, bw, bh);
+                        build_non_directional_safe(&r, &mut d, mode, tx_size, nt, nl, 8);
+                    }
+                }
+                core::IntraBlockPlan::DirectionalOrFilter {
+                    p_angle,
+                    disable_edge_filter: def,
+                    n_top_px: nt,
+                    n_topright_px: ntr,
+                    n_left_px: nl,
+                    n_bottomleft_px: nbl,
+                    intra_edge_filter_type: eft,
+                } => {
+                    if is_hbd {
+                        let r = IntraRef::from_parts(
+                            ((ref_0 as usize) << 1) as *const u16,
+                            rs as isize,
+                            nt,
+                            ntr,
+                            nl,
+                            nbl,
+                        );
+                        let mut d = DstRows::from_parts(
+                            ((dst as usize) << 1) as *mut u16,
+                            ds as isize,
+                            bw,
+                            bh,
+                        );
+                        build_directional_and_filter_safe(
+                            &r,
+                            &mut d,
+                            mode,
+                            p_angle,
+                            filter_intra_mode,
+                            tx_size,
+                            def,
+                            nt,
+                            ntr,
+                            nl,
+                            nbl,
+                            eft,
+                            bd,
+                        );
+                    } else {
+                        let r = IntraRef::from_parts(ref_0, rs as isize, nt, ntr, nl, nbl);
+                        let mut d = DstRows::from_parts(dst, ds as isize, bw, bh);
+                        build_directional_and_filter_safe(
+                            &r,
+                            &mut d,
+                            mode,
+                            p_angle,
+                            filter_intra_mode,
+                            tx_size,
+                            def,
+                            nt,
+                            ntr,
+                            nl,
+                            nbl,
+                            eft,
+                            8,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) struct FacadeEnv {
+        xd: *mut MACROBLOCKD,
+        dst: *mut u8,
+        info: FacadeInfo,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct FacadeInfo {
+        pub(super) dst_stride: i32,
+        pub(super) pd_width: i32,
+        pub(super) pd_height: i32,
+        #[cfg(debug_assertions)]
+        pub(super) subsampling_x: i32,
+        #[cfg(debug_assertions)]
+        pub(super) subsampling_y: i32,
+        #[cfg(debug_assertions)]
+        pub(super) bsize: BLOCK_SIZE,
+        pub(super) mode: PREDICTION_MODE,
+        pub(super) uv_mode: UV_PREDICTION_MODE,
+        pub(super) use_palette: i32,
+        pub(super) filter_intra_mode: FILTER_INTRA_MODE,
+        pub(super) angle_delta: i32,
+        pub(super) sb_size: BLOCK_SIZE,
+        pub(super) enable_intra_edge_filter: i32,
+        #[cfg(debug_assertions)]
+        pub(super) lossless: i32,
+        pub(super) cfl_is_cached: bool,
+        pub(super) cfl_use_cache: bool,
+    }
+
+    pub(super) enum CflOp {
+        #[cfg(debug_assertions)]
+        IsCflAllowed,
+        StoreDcPred {
+            pred_plane: CFL_PRED_TYPE,
+            width: i32,
+        },
+        LoadDcPred {
+            tx_size: TX_SIZE,
+            pred_plane: CFL_PRED_TYPE,
+        },
+        CflPredict {
+            plane: i32,
+            tx_size: TX_SIZE,
+        },
+    }
+
+    impl FacadeEnv {
+        // SAFETY: caller guarantees `cm`, `(*cm).seq_params`, `xd`, and `*(*xd).mi` are valid
+        // for the duration of `av1_predict_intra_block_facade`, and `plane` is in `0..3`.
+        #[inline]
+        pub(super) unsafe fn new(
+            cm: *const AV1_COMMON,
+            xd: *mut MACROBLOCKD,
+            plane: i32,
+            blk_col: i32,
+            blk_row: i32,
+        ) -> Self {
+            let pd = &raw const (*xd).plane[plane as usize];
+            let dst = (*pd).dst.buf.wrapping_offset(
+                (blk_row as isize * (*pd).dst.stride as isize + blk_col as isize) << MI_SIZE_LOG2,
+            );
+            let info = extract_facade_info(
+                &**(*xd).mi,
+                &*pd,
+                &*(*(&raw const (*cm).seq_params)),
+                &(*xd).lossless,
+                &(*xd).cfl,
+                plane,
+            );
+            Self { xd, dst, info }
+        }
+
+        #[inline]
+        pub(super) fn info(&self) -> &FacadeInfo {
+            &self.info
+        }
+
+        #[inline]
+        pub(super) fn predict_intra(
+            &mut self,
+            plane: i32,
+            blk_col: i32,
+            blk_row: i32,
+            tx_size: TX_SIZE,
+        ) {
+            let i = &self.info;
+            let (txw, txh) = core::tx_dims(tx_size);
+            let mut blk = BlockEnv::from_parts(
+                self.xd,
+                self.dst,
+                i.dst_stride,
+                self.dst,
+                i.dst_stride,
+                i.pd_width,
+                i.pd_height,
+                txw as usize,
+                txh as usize,
+            );
+            blk.run_block(
+                i.sb_size,
+                i.enable_intra_edge_filter,
+                i.pd_width,
+                i.pd_height,
+                tx_size,
+                i.mode,
+                i.angle_delta,
+                i.use_palette,
+                i.filter_intra_mode,
+                blk_col,
+                blk_row,
+                plane,
+            );
+        }
+
+        #[cold]
+        pub(super) fn cfl_op(&mut self, op: CflOp) -> bool {
+            let (xd, d, ds) = (self.xd, self.dst, self.info.dst_stride);
+            // SAFETY: `xd` and `d` satisfy `FacadeEnv::new` preconditions.
+            unsafe {
+                match op {
+                    #[cfg(debug_assertions)]
+                    CflOp::IsCflAllowed => crate::av1::common::cfl::is_cfl_allowed(xd) != 0,
+                    CflOp::StoreDcPred { pred_plane, width } => {
+                        cfl_store_dc_pred(xd, d, pred_plane, width);
+                        (*xd).cfl.dc_pred_is_cached[pred_plane as usize] = true;
+                        true
+                    }
+                    CflOp::LoadDcPred {
+                        tx_size,
+                        pred_plane,
+                    } => {
+                        cfl_load_dc_pred(xd, d, ds, tx_size, pred_plane);
+                        true
+                    }
+                    CflOp::CflPredict { plane, tx_size } => {
+                        av1_cfl_predict_block(xd, d, ds, tx_size, plane);
+                        true
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn extract_facade_info(
+    mbmi: &MB_MODE_INFO,
+    pd: &MACROBLOCKD_PLANE,
+    seq_params: &SequenceHeader,
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))] lossless: &[i32; MAX_SEGMENTS
+         as usize],
+    cfl: &CFL_CTX,
+    plane: i32,
+) -> raw_intra::FacadeInfo {
+    let pred_plane = if plane != AOM_PLANE_Y {
+        get_cfl_pred_type(plane) as usize
+    } else {
+        0
+    };
+    raw_intra::FacadeInfo {
+        dst_stride: pd.dst.stride,
+        pd_width: i32::from(pd.width),
+        pd_height: i32::from(pd.height),
+        #[cfg(debug_assertions)]
+        subsampling_x: pd.subsampling_x,
+        #[cfg(debug_assertions)]
+        subsampling_y: pd.subsampling_y,
+        #[cfg(debug_assertions)]
+        bsize: mbmi.bsize,
+        mode: if plane == AOM_PLANE_Y {
+            mbmi.mode
+        } else {
+            get_uv_mode(mbmi.uv_mode)
+        },
+        uv_mode: mbmi.uv_mode,
+        use_palette: i32::from(mbmi.palette_mode_info.palette_size[usize::from(plane != 0)] > 0),
+        filter_intra_mode: if plane == AOM_PLANE_Y
+            && mbmi.filter_intra_mode_info.use_filter_intra != 0
+        {
+            mbmi.filter_intra_mode_info.filter_intra_mode
+        } else {
+            FILTER_INTRA_MODES as FILTER_INTRA_MODE
+        },
+        angle_delta: i32::from(mbmi.angle_delta[usize::from(plane != AOM_PLANE_Y)]) * ANGLE_STEP,
+        sb_size: seq_params.sb_size,
+        enable_intra_edge_filter: i32::from(seq_params.enable_intra_edge_filter),
+        #[cfg(debug_assertions)]
+        lossless: lossless[mbmi.segment_id() as usize],
+        cfl_is_cached: cfl.dc_pred_is_cached[pred_plane],
+        cfl_use_cache: cfl.use_dc_pred_cache,
+    }
+}
+
+fn dr_prediction_z1_safe<T: core::ReconPixel>(
+    dst: &mut raw_intra::DstRows<T>,
     bw: i32,
     bh: i32,
-    above: *const T,
+    above_slice: &[T],
     upsample_above: i32,
     dx: i32,
     dy: i32,
@@ -2638,16 +3552,11 @@ unsafe fn dr_prediction_z1_raw<T: core::ReconPixel>(
     let max_base_x = (bw + bh - 1) << upsample_above;
     let frac_bits = 6 - upsample_above;
     let base_inc = 1 << upsample_above;
-    let above_slice = ::core::slice::from_raw_parts(above, (max_base_x + 1) as usize);
     let max_val = above_slice[max_base_x as usize];
     let mut x = dx;
     for r in 0..bh as usize {
-        let row = ::core::slice::from_raw_parts_mut(
-            dst.offset(r as isize * stride).cast::<MaybeUninit<T>>(),
-            bw as usize,
-        );
         if core::dr_prediction_z1_row(
-            row,
+            dst.row_mut(r),
             above_slice,
             x,
             max_base_x,
@@ -2656,11 +3565,7 @@ unsafe fn dr_prediction_z1_raw<T: core::ReconPixel>(
             upsample_above,
         ) {
             for rem in (r + 1)..bh as usize {
-                let rem_row = ::core::slice::from_raw_parts_mut(
-                    dst.offset(rem as isize * stride).cast::<MaybeUninit<T>>(),
-                    bw as usize,
-                );
-                rem_row.fill(MaybeUninit::new(max_val));
+                dst.row_mut(rem).fill(MaybeUninit::new(max_val));
             }
             return;
         }
@@ -2668,19 +3573,12 @@ unsafe fn dr_prediction_z1_raw<T: core::ReconPixel>(
     }
 }
 
-// SAFETY: caller guarantees `dst`, `above`, and `left` are aligned for `T`, `dst` has `bh`
-// writable (possibly uninitialized) rows of `bw` elements at `stride`, `above` is initialized
-// from `-(1 << upsample_above)` through `(bw << upsample_above) - (1 << upsample_above)`,
-// `left` is initialized from `-(1 << upsample_left)` through
-// `(bh << upsample_left) - (1 << upsample_left)`, and `dst` does not overlap `above` or `left`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn dr_prediction_z2_raw<T: core::ReconPixel>(
-    dst: *mut T,
-    stride: isize,
-    bw: i32,
+fn dr_prediction_z2_safe<T: core::ReconPixel>(
+    dst: &mut raw_intra::DstRows<T>,
     bh: i32,
-    above: *const T,
-    left: *const T,
+    above_ext: &[T],
+    left_ext: &[T],
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
@@ -2700,19 +3598,9 @@ unsafe fn dr_prediction_z2_raw<T: core::ReconPixel>(
         575,
         c"av1_dr_prediction_z2_c"
     );
-    let min_base_x = -(1 << upsample_above);
-    let min_base_y = -(1 << upsample_left);
-    let above_len = ((bw << upsample_above) + 1) as usize;
-    let left_len = ((bh << upsample_left) + 1) as usize;
-    let above_ext = ::core::slice::from_raw_parts(above.offset(min_base_x as isize), above_len);
-    let left_ext = ::core::slice::from_raw_parts(left.offset(min_base_y as isize), left_len);
     for r in 0..bh as usize {
-        let row = ::core::slice::from_raw_parts_mut(
-            dst.offset(r as isize * stride).cast::<MaybeUninit<T>>(),
-            bw as usize,
-        );
         core::dr_prediction_z2_row(
-            row,
+            dst.row_mut(r),
             r as i32,
             above_ext,
             left_ext,
@@ -2724,16 +3612,11 @@ unsafe fn dr_prediction_z2_raw<T: core::ReconPixel>(
     }
 }
 
-// SAFETY: caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly
-// uninitialized) rows of `bw` elements separated by `stride`, `left` is aligned for `T`
-// and initialized for `((bw + bh - 1) << upsample_left) + 1` elements, and `dst` does
-// not overlap `left`.
-unsafe fn dr_prediction_z3_raw<T: core::ReconPixel>(
-    dst: *mut T,
-    stride: isize,
+fn dr_prediction_z3_safe<T: core::ReconPixel>(
+    dst: &mut raw_intra::DstRows<T>,
     bw: i32,
     bh: i32,
-    left: *const T,
+    left_slice: &[T],
     upsample_left: i32,
     dx: i32,
     dy: i32,
@@ -2755,14 +3638,9 @@ unsafe fn dr_prediction_z3_raw<T: core::ReconPixel>(
     let max_base_y = (bw + bh - 1) << upsample_left;
     let frac_bits = 6 - upsample_left;
     let base_inc = 1 << upsample_left;
-    let left_slice = ::core::slice::from_raw_parts(left, (max_base_y + 1) as usize);
     for r in 0..bh as usize {
-        let row = ::core::slice::from_raw_parts_mut(
-            dst.offset(r as isize * stride).cast::<MaybeUninit<T>>(),
-            bw as usize,
-        );
         core::dr_prediction_z3_row(
-            row,
+            dst.row_mut(r),
             r as i32,
             left_slice,
             max_base_y,
@@ -2774,37 +3652,29 @@ unsafe fn dr_prediction_z3_raw<T: core::ReconPixel>(
     }
 }
 
-// SAFETY: caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly
-// uninitialized) rows of `bw` elements at `stride`, `above` is initialized from `-1..bw`,
-// `left` is initialized for `0..bh`, `mode < 5`, and `dst` does not overlap `above` or `left`.
-unsafe fn filter_intra_predictor_raw<T: core::ReconPixel>(
-    dst: *mut T,
-    stride: isize,
+fn filter_intra_predictor_safe<T: core::ReconPixel>(
+    dst: &mut raw_intra::DstRows<T>,
     tx_size: TX_SIZE,
-    above: *const T,
-    left: *const T,
+    above_ext: &[T],
+    left_slice: &[T],
     mode: i32,
     bd: i32,
 ) {
     let (bw_i32, bh_i32) = core::tx_dims(tx_size);
-    let bw = bw_i32 as usize;
-    let bh = bh_i32 as usize;
-    let above_ext = ::core::slice::from_raw_parts(above.offset(-1), bw + 1);
-    let left_slice = ::core::slice::from_raw_parts(left, bh);
+    let (bw, bh) = (bw_i32 as usize, bh_i32 as usize);
     let buffer = core::filter_intra_compute(bw, bh, above_ext, left_slice, mode as usize, bd);
     for r in 0..bh {
-        let row = ::core::slice::from_raw_parts_mut(
-            dst.offset(r as isize * stride).cast::<MaybeUninit<T>>(),
-            bw,
-        );
-        row.write_copy_of_slice(&buffer[r + 1][1..1 + bw]);
+        dst.row_mut(r)
+            .write_copy_of_slice(&buffer[r + 1][1..1 + bw]);
     }
 }
 
-// SAFETY: caller guarantees `p` is aligned for `T`, `p.offset(-1)` through `p.add(sz - 1)`
-// are initialized and readable, and `p.offset(-2)` through `p.add(2 * sz - 2)` are writable
-// (possibly uninitialized).
-unsafe fn upsample_intra_edge_raw<T: core::ReconPixel>(p: *mut T, sz: i32, bd: i32) {
+fn upsample_intra_edge_safe<T: core::ReconPixel>(
+    src: &[T],
+    out: &mut [MaybeUninit<T>],
+    sz: i32,
+    bd: i32,
+) {
     c_assert!(
         sz <= 16,
         c"sz <= MAX_UPSAMPLE_SZ",
@@ -2814,270 +3684,69 @@ unsafe fn upsample_intra_edge_raw<T: core::ReconPixel>(p: *mut T, sz: i32, bd: i
     );
     let sz_usize = sz as usize;
     let mut in_buf = [T::default(); 19];
-    {
-        let src = ::core::slice::from_raw_parts(p.offset(-1), sz_usize + 1);
-        in_buf[0] = src[0];
-        in_buf[1..sz_usize + 2].copy_from_slice(src);
-        in_buf[sz_usize + 2] = src[sz_usize];
-    }
-    let out =
-        ::core::slice::from_raw_parts_mut(p.offset(-2).cast::<MaybeUninit<T>>(), 2 * sz_usize + 1);
+    in_buf[0] = src[0];
+    in_buf[1..sz_usize + 2].copy_from_slice(&src[..sz_usize + 1]);
+    in_buf[sz_usize + 2] = src[sz_usize];
     core::upsample_intra_edge_from_buf(&in_buf, out, sz_usize, bd);
 }
 
-// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and
-// `above` has `((bw + bh - 1) << upsample_above) + 1` initialized `u8` not overlapping `dst`.
-pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_c(
-    dst: *mut u8,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    above: *const u8,
-    _left: *const u8,
-    upsample_above: i32,
-    dx: i32,
-    dy: i32,
-) {
-    dr_prediction_z1_raw(dst, stride, bw, bh, above, upsample_above, dx, dy);
-}
-
-// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride`,
-// `above` has initialized `u8` at `-(1 << upsample_above)..=(bw << upsample_above) - (1 << upsample_above)`,
-// `left` has initialized `u8` at `-(1 << upsample_left)..=(bh << upsample_left) - (1 << upsample_left)`,
-// and `dst` does not overlap `above` or `left`.
-pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
-    dst: *mut u8,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    dr_prediction_z2_raw(
-        dst,
-        stride,
-        bw,
-        bh,
-        above,
-        left,
-        upsample_above,
-        upsample_left,
-        dx,
-        dy,
-    );
-}
-
-// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and
-// `left` has `((bw + bh - 1) << upsample_left) + 1` initialized `u8` not overlapping `dst`.
-pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_c(
-    dst: *mut u8,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    _above: *const u8,
-    left: *const u8,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    dr_prediction_z3_raw(dst, stride, bw, bh, left, upsample_left, dx, dy);
-}
-
-// SAFETY: caller guarantees `dst` and `above` are aligned for `u16`, `dst` has `bh` writable
-// rows of `bw` `u16` at `stride`, `above` has `((bw + bh - 1) << upsample_above) + 1`
-// initialized `u16`, and `dst` does not overlap `above`.
-pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_c(
-    dst: *mut u16,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    above: *const u16,
-    _left: *const u16,
-    upsample_above: i32,
-    dx: i32,
-    dy: i32,
-    _bd: i32,
-) {
-    dr_prediction_z1_raw(dst, stride, bw, bh, above, upsample_above, dx, dy);
-}
-
-// SAFETY: caller guarantees `dst`, `above`, and `left` are aligned for `u16`, `dst` has `bh`
-// writable rows of `bw` `u16` at `stride`, `above` and `left` are initialized over the full
-// Z2 reference ranges, and `dst` does not overlap `above` or `left`.
-pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
-    dst: *mut u16,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    above: *const u16,
-    left: *const u16,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-    _bd: i32,
-) {
-    dr_prediction_z2_raw(
-        dst,
-        stride,
-        bw,
-        bh,
-        above,
-        left,
-        upsample_above,
-        upsample_left,
-        dx,
-        dy,
-    );
-}
-
-// SAFETY: caller guarantees `dst` and `left` are aligned for `u16`, `dst` has `bh` writable
-// rows of `bw` `u16` at `stride`, `left` has `((bw + bh - 1) << upsample_left) + 1`
-// initialized `u16`, and `dst` does not overlap `left`.
-pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_c(
-    dst: *mut u16,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    _above: *const u16,
-    left: *const u16,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-    _bd: i32,
-) {
-    dr_prediction_z3_raw(dst, stride, bw, bh, left, upsample_left, dx, dy);
-}
-
-// SAFETY: caller guarantees `dst` has `tx_size_high[tx_size]` writable rows of
-// `tx_size_wide[tx_size]` `u8` at `stride`, `above` is initialized for `-1..bw`, `left` is
-// initialized for `0..bh`, `mode < 5`, and `dst` does not overlap `above` or `left`.
-pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_c(
-    dst: *mut u8,
-    stride: isize,
-    tx_size: TX_SIZE,
-    above: *const u8,
-    left: *const u8,
-    mode: i32,
-) {
-    filter_intra_predictor_raw(dst, stride, tx_size, above, left, mode, 8);
-}
-
-// SAFETY: caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u8`
-// elements and `strength` is in `0..=3`.
-pub unsafe extern "C-unwind" fn av1_filter_intra_edge_c(p: *mut u8, sz: i32, strength: i32) {
-    if strength == 0 || sz <= 0 {
-        return;
-    }
-    let slice = ::core::slice::from_raw_parts_mut(p, sz as usize);
-    core::filter_intra_edge(slice, strength);
-}
-
-// SAFETY: caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable
-// (possibly uninitialized) for `-2..=(2 * sz - 2)`.
-pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32) {
-    upsample_intra_edge_raw(p, sz, 8);
-}
-
-// SAFETY: caller guarantees `p` is aligned for `u16`, points to `sz` (`0 <= sz <= 129`)
-// initialized writable `u16` elements, and `strength` is in `0..=3`.
-pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_c(
-    p: *mut u16,
-    sz: i32,
-    strength: i32,
-) {
-    if strength == 0 || sz <= 0 {
-        return;
-    }
-    let slice = ::core::slice::from_raw_parts_mut(p, sz as usize);
-    core::filter_intra_edge(slice, strength);
-}
-
-// SAFETY: caller guarantees `p` is aligned for `u16`, initialized for `-1..sz` (`0 <= sz <= 16`),
-// and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`.
-pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32) {
-    upsample_intra_edge_raw(p, sz, bd);
-}
-
-// SAFETY: caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly
-// uninitialized) rows of `bw` elements separated by `dst_stride`.
 #[inline]
-unsafe fn fill_block_raw<T: Copy>(dst: *mut T, dst_stride: i32, bw: i32, bh: i32, val: T) {
-    let stride = dst_stride as isize;
+fn fill_block_safe<T: core::ReconPixel>(dst: &mut raw_intra::DstRows<T>, bh: i32, val: T) {
     for r in 0..bh as usize {
-        let row = ::core::slice::from_raw_parts_mut(
-            dst.offset(r as isize * stride).cast::<MaybeUninit<T>>(),
-            bw as usize,
-        );
-        row.fill(MaybeUninit::new(val));
+        dst.row_mut(r).fill(MaybeUninit::new(val));
     }
 }
 
-// SAFETY: caller guarantees `ref_0` is aligned for `T`, and any referenced neighbor pixels
-// (`above` when `n_top_px > 0`, `left` when `n_left_px > 0`, `above[-1]` when both `> 0`)
-// are initialized and readable at stride `ref_stride`.
+#[inline]
 #[allow(clippy::too_many_arguments)]
-unsafe fn load_and_prepare_neighbors<T: core::ReconPixel>(
-    ref_0: *const T,
-    ref_stride: i32,
-    above_data: &mut [T; core::NEIGHBOR_BUF_LEN],
-    left_data: &mut [T; core::NEIGHBOR_BUF_LEN],
-    txwpx: i32,
-    txhpx: i32,
+fn build_directional_and_filter_safe<T: core::ReconPixel>(
+    iref: &raw_intra::IntraRef<T>,
+    dst: &mut raw_intra::DstRows<T>,
+    mode: PREDICTION_MODE,
+    p_angle: i32,
+    filter_intra_mode: FILTER_INTRA_MODE,
+    tx_size: TX_SIZE,
+    disable_edge_filter: i32,
     n_top_px: i32,
     n_topright_px: i32,
     n_left_px: i32,
     n_bottomleft_px: i32,
-    need_above: bool,
-    need_left: bool,
-    need_above_left: bool,
+    intra_edge_filter_type: i32,
     bd: i32,
 ) {
-    let r_stride = ref_stride as isize;
-    let above_src: &[T] = if n_top_px > 0 {
-        let total_top = (n_top_px + n_topright_px.max(0)) as usize;
-        ::core::slice::from_raw_parts(ref_0.offset(-r_stride), total_top)
-    } else {
-        &[]
-    };
-    let above_first = above_src.first().copied();
-    let left_first = if n_left_px > 0 {
-        Some(*ref_0.offset(-1))
-    } else {
-        None
-    };
-    let above_left = if n_top_px > 0 && n_left_px > 0 {
-        Some(*ref_0.offset(-r_stride - 1))
-    } else {
-        None
-    };
-    if need_left && n_left_px > 0 {
-        let left_ref = ref_0.offset(-1);
-        for i in 0..n_left_px as usize {
-            left_data[core::EDGE_OFFSET + i] = *left_ref.offset(i as isize * r_stride);
-        }
-        if n_bottomleft_px > 0 {
-            c_assert!(
-                n_left_px == txhpx,
-                c"i == txhpx",
-                c"upstream/aom/av1/common/reconintra.c",
-                1156,
-                c"build_directional_and_filter_intra_predictors"
-            );
-            for i in (txhpx as usize)..((txhpx + n_bottomleft_px) as usize) {
-                left_data[core::EDGE_OFFSET + i] = *left_ref.offset(i as isize * r_stride);
-            }
-        }
+    let (txwpx, txhpx) = core::tx_dims(tx_size);
+    let base_i32 = 128i32 << (bd - 8);
+    let (left_def, above_def) = (T::from_i32(base_i32 + 1), T::from_i32(base_i32 - 1));
+    let (use_filter_intra, need_above, need_left, need_above_left) =
+        core::validate_directional_inputs(
+            mode,
+            p_angle,
+            filter_intra_mode,
+            n_top_px,
+            n_topright_px,
+            n_left_px,
+            n_bottomleft_px,
+        );
+    if (!need_above && n_left_px == 0) || (!need_left && n_top_px == 0) {
+        let def = if need_left { left_def } else { above_def };
+        let Err(val) = iref.load_raw_or_fill_val(None, txhpx, need_left, Some(def)) else {
+            unreachable!()
+        };
+        fill_block_safe(dst, txhpx, val);
+        return;
     }
+    let mut left_data = Aligned16([left_def; core::NEIGHBOR_BUF_LEN]);
+    let mut above_data = Aligned16([above_def; core::NEIGHBOR_BUF_LEN]);
+    let Ok((above_src, left_first, above_left)) =
+        iref.load_raw_or_fill_val(Some(&mut left_data.0), txhpx, need_left, None)
+    else {
+        unreachable!()
+    };
     core::finalize_neighbor_buffers(
-        above_data,
-        left_data,
+        &mut above_data.0,
+        &mut left_data.0,
         above_src,
-        above_first,
+        above_src.first().copied(),
         left_first,
         above_left,
         txwpx,
@@ -3091,721 +3760,180 @@ unsafe fn load_and_prepare_neighbors<T: core::ReconPixel>(
         need_above_left,
         bd,
     );
-}
-
-// SAFETY: caller guarantees `ref_0` and `dst` are valid for the block dimensions and neighbor
-// counts at `ref_stride` and `dst_stride`, and `av1_rtcd()` / `av1_init_intra_predictors()`
-// have been initialized.
-#[allow(clippy::too_many_arguments)]
-unsafe fn build_directional_and_filter_intra_predictors(
-    ref_0: *const u8,
-    ref_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    mode: PREDICTION_MODE,
-    p_angle: i32,
-    filter_intra_mode: FILTER_INTRA_MODE,
-    tx_size: TX_SIZE,
-    disable_edge_filter: i32,
-    n_top_px: i32,
-    n_topright_px: i32,
-    n_left_px: i32,
-    n_bottomleft_px: i32,
-    intra_edge_filter_type: i32,
-) {
-    let (txwpx, txhpx) = core::tx_dims(tx_size);
-    let (use_filter_intra, need_above, need_left, need_above_left) =
-        core::validate_directional_inputs(
-            mode,
-            p_angle,
-            filter_intra_mode,
-            n_top_px,
-            n_topright_px,
-            n_left_px,
-            n_bottomleft_px,
-        );
-    if (!need_above && n_left_px == 0) || (!need_left && n_top_px == 0) {
-        let val = if need_left {
-            if n_top_px > 0 {
-                *ref_0.offset(-(ref_stride as isize))
-            } else {
-                129
-            }
-        } else if n_left_px > 0 {
-            *ref_0.offset(-1)
-        } else {
-            127
-        };
-        fill_block_raw(dst, dst_stride, txwpx, txhpx, val);
-        return;
-    }
-    let mut left_data = Aligned16([129u8; core::NEIGHBOR_BUF_LEN]);
-    let mut above_data = Aligned16([127u8; core::NEIGHBOR_BUF_LEN]);
-    load_and_prepare_neighbors(
-        ref_0,
-        ref_stride,
-        &mut above_data.0,
-        &mut left_data.0,
-        txwpx,
-        txhpx,
-        n_top_px,
-        n_topright_px,
-        n_left_px,
-        n_bottomleft_px,
-        need_above,
-        need_left,
-        need_above_left,
-        8,
-    );
     if use_filter_intra {
-        av1_filter_intra_predictor.expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            tx_size,
-            above_data.0.as_ptr().add(core::EDGE_OFFSET),
-            left_data.0.as_ptr().add(core::EDGE_OFFSET),
-            filter_intra_mode as i32,
-        );
-        return;
-    }
-    let plan = core::compute_edge_filter_plan(
-        txwpx,
-        txhpx,
-        p_angle,
-        disable_edge_filter,
-        n_top_px,
-        n_left_px,
-        need_above,
-        need_left,
-        need_above_left,
-        intra_edge_filter_type,
-    );
-    if plan.filter_corner {
-        core::filter_intra_edge_corner(&mut above_data.0, &mut left_data.0);
-    }
-    if let Some((n_px, strength)) = plan.above_filter {
-        av1_filter_intra_edge.expect("non-null function pointer")(
-            above_data.0.as_mut_ptr().add(core::EDGE_OFFSET - 1),
-            n_px,
-            strength,
-        );
-    }
-    if let Some((n_px, strength)) = plan.left_filter {
-        av1_filter_intra_edge.expect("non-null function pointer")(
-            left_data.0.as_mut_ptr().add(core::EDGE_OFFSET - 1),
-            n_px,
-            strength,
-        );
-    }
-    if let Some(n_px) = plan.upsample_above_n_px {
-        av1_upsample_intra_edge.expect("non-null function pointer")(
-            above_data.0.as_mut_ptr().add(core::EDGE_OFFSET),
-            n_px,
-        );
-    }
-    if let Some(n_px) = plan.upsample_left_n_px {
-        av1_upsample_intra_edge.expect("non-null function pointer")(
-            left_data.0.as_mut_ptr().add(core::EDGE_OFFSET),
-            n_px,
-        );
-    }
-    let above_ptr = above_data.0.as_ptr().add(core::EDGE_OFFSET);
-    let left_ptr = left_data.0.as_ptr().add(core::EDGE_OFFSET);
-    if p_angle > 0 && p_angle < 90 {
-        av1_dr_prediction_z1.expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            txwpx,
-            txhpx,
-            above_ptr,
-            left_ptr,
-            plan.upsample_above,
-            plan.dx,
-            plan.dy,
-        );
-    } else if p_angle > 90 && p_angle < 180 {
-        av1_dr_prediction_z2.expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            txwpx,
-            txhpx,
-            above_ptr,
-            left_ptr,
-            plan.upsample_above,
-            plan.upsample_left,
-            plan.dx,
-            plan.dy,
-        );
-    } else if p_angle > 180 && p_angle < 270 {
-        av1_dr_prediction_z3.expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            txwpx,
-            txhpx,
-            above_ptr,
-            left_ptr,
-            plan.upsample_left,
-            plan.dx,
-            plan.dy,
-        );
-    } else if p_angle == 90 {
-        predictors().pred[V_PRED as usize][tx_size as usize].expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            above_ptr,
-            left_ptr,
-        );
-    } else if p_angle == 180 {
-        predictors().pred[H_PRED as usize][tx_size as usize].expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            above_ptr,
-            left_ptr,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `ref_0` and `dst` are valid for the block dimensions and neighbor
-// counts at `ref_stride` and `dst_stride`, and `av1_init_intra_predictors()` has initialized
-// the predictor tables.
-#[allow(clippy::too_many_arguments)]
-unsafe fn build_non_directional_intra_predictors(
-    ref_0: *const u8,
-    ref_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    mode: PREDICTION_MODE,
-    tx_size: TX_SIZE,
-    n_top_px: i32,
-    n_left_px: i32,
-) {
-    let (txwpx, txhpx) = core::tx_dims(tx_size);
-    let (need_above, need_left, need_above_left) =
-        core::validate_non_directional_inputs(mode, n_top_px, n_left_px);
-    if (!need_above && n_left_px == 0) || (!need_left && n_top_px == 0) {
-        let val = if need_left {
-            if n_top_px > 0 {
-                *ref_0.offset(-(ref_stride as isize))
-            } else {
-                129
-            }
-        } else if n_left_px > 0 {
-            *ref_0.offset(-1)
+        if T::IS_HIGHBD {
+            filter_intra_predictor_safe(
+                dst,
+                tx_size,
+                &above_data.0[core::EDGE_OFFSET - 1..core::EDGE_OFFSET + txwpx as usize],
+                &left_data.0[core::EDGE_OFFSET..core::EDGE_OFFSET + txhpx as usize],
+                filter_intra_mode as i32,
+                bd,
+            );
         } else {
-            127
-        };
-        fill_block_raw(dst, dst_stride, txwpx, txhpx, val);
-        return;
-    }
-    let mut left_data = Aligned16([129u8; core::NEIGHBOR_BUF_LEN]);
-    let mut above_data = Aligned16([127u8; core::NEIGHBOR_BUF_LEN]);
-    load_and_prepare_neighbors(
-        ref_0,
-        ref_stride,
-        &mut above_data.0,
-        &mut left_data.0,
-        txwpx,
-        txhpx,
-        n_top_px,
-        -1,
-        n_left_px,
-        -1,
-        need_above,
-        need_left,
-        need_above_left,
-        8,
-    );
-    let above_row = above_data.0.as_ptr().add(core::EDGE_OFFSET);
-    let left_col = left_data.0.as_ptr().add(core::EDGE_OFFSET);
-    let tables = predictors();
-    if u32::from(mode) == DC_PRED {
-        tables.dc_pred[usize::from(n_left_px > 0)][usize::from(n_top_px > 0)][tx_size as usize]
-            .expect("non-null function pointer")(
-            dst, dst_stride as isize, above_row, left_col
-        );
-    } else {
-        tables.pred[mode as usize][tx_size as usize].expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            above_row,
-            left_col,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `ref8` and `dst8` are valid packed short-pointers (`u16` buffers)
-// for the block dimensions and neighbor counts at `ref_stride` and `dst_stride`, and
-// `av1_rtcd()` / `av1_init_intra_predictors()` have been initialized.
-#[allow(clippy::too_many_arguments)]
-unsafe fn highbd_build_directional_and_filter_intra_predictors(
-    ref8: *const u8,
-    ref_stride: i32,
-    dst8: *mut u8,
-    dst_stride: i32,
-    mode: PREDICTION_MODE,
-    p_angle: i32,
-    filter_intra_mode: FILTER_INTRA_MODE,
-    tx_size: TX_SIZE,
-    disable_edge_filter: i32,
-    n_top_px: i32,
-    n_topright_px: i32,
-    n_left_px: i32,
-    n_bottomleft_px: i32,
-    intra_edge_filter_type: i32,
-    bit_depth: i32,
-) {
-    let dst = ((dst8 as usize) << 1) as *mut u16;
-    let ref_0 = ((ref8 as usize) << 1) as *const u16;
-    let (txwpx, txhpx) = core::tx_dims(tx_size);
-    let base = (128i32 << (bit_depth - 8)) as u16;
-    let (use_filter_intra, need_above, need_left, need_above_left) =
-        core::validate_directional_inputs(
-            mode,
-            p_angle,
-            filter_intra_mode,
-            n_top_px,
-            n_topright_px,
-            n_left_px,
-            n_bottomleft_px,
-        );
-    if (!need_above && n_left_px == 0) || (!need_left && n_top_px == 0) {
-        let val = if need_left {
-            if n_top_px > 0 {
-                *ref_0.offset(-(ref_stride as isize))
-            } else {
-                base + 1
-            }
-        } else if n_left_px > 0 {
-            *ref_0.offset(-1)
-        } else {
-            base - 1
-        };
-        fill_block_raw(dst, dst_stride, txwpx, txhpx, val);
-        return;
-    }
-    let mut left_data = Aligned16([base + 1; core::NEIGHBOR_BUF_LEN]);
-    let mut above_data = Aligned16([base - 1; core::NEIGHBOR_BUF_LEN]);
-    load_and_prepare_neighbors(
-        ref_0,
-        ref_stride,
-        &mut above_data.0,
-        &mut left_data.0,
-        txwpx,
-        txhpx,
-        n_top_px,
-        n_topright_px,
-        n_left_px,
-        n_bottomleft_px,
-        need_above,
-        need_left,
-        need_above_left,
-        bit_depth,
-    );
-    if use_filter_intra {
-        filter_intra_predictor_raw(
-            dst,
-            dst_stride as isize,
-            tx_size,
-            above_data.0.as_ptr().add(core::EDGE_OFFSET),
-            left_data.0.as_ptr().add(core::EDGE_OFFSET),
-            filter_intra_mode as i32,
-            bit_depth,
-        );
-        return;
-    }
-    let plan = core::compute_edge_filter_plan(
-        txwpx,
-        txhpx,
-        p_angle,
-        disable_edge_filter,
-        n_top_px,
-        n_left_px,
-        need_above,
-        need_left,
-        need_above_left,
-        intra_edge_filter_type,
-    );
-    if plan.filter_corner {
-        core::filter_intra_edge_corner(&mut above_data.0, &mut left_data.0);
-    }
-    if let Some((n_px, strength)) = plan.above_filter {
-        av1_highbd_filter_intra_edge.expect("non-null function pointer")(
-            above_data.0.as_mut_ptr().add(core::EDGE_OFFSET - 1),
-            n_px,
-            strength,
-        );
-    }
-    if let Some((n_px, strength)) = plan.left_filter {
-        av1_highbd_filter_intra_edge.expect("non-null function pointer")(
-            left_data.0.as_mut_ptr().add(core::EDGE_OFFSET - 1),
-            n_px,
-            strength,
-        );
-    }
-    if let Some(n_px) = plan.upsample_above_n_px {
-        av1_highbd_upsample_intra_edge.expect("non-null function pointer")(
-            above_data.0.as_mut_ptr().add(core::EDGE_OFFSET),
-            n_px,
-            bit_depth,
-        );
-    }
-    if let Some(n_px) = plan.upsample_left_n_px {
-        av1_highbd_upsample_intra_edge.expect("non-null function pointer")(
-            left_data.0.as_mut_ptr().add(core::EDGE_OFFSET),
-            n_px,
-            bit_depth,
-        );
-    }
-    let above_ptr = above_data.0.as_ptr().add(core::EDGE_OFFSET);
-    let left_ptr = left_data.0.as_ptr().add(core::EDGE_OFFSET);
-    if p_angle > 0 && p_angle < 90 {
-        av1_highbd_dr_prediction_z1.expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            txwpx,
-            txhpx,
-            above_ptr,
-            left_ptr,
-            plan.upsample_above,
-            plan.dx,
-            plan.dy,
-            bit_depth,
-        );
-    } else if p_angle > 90 && p_angle < 180 {
-        av1_highbd_dr_prediction_z2.expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            txwpx,
-            txhpx,
-            above_ptr,
-            left_ptr,
-            plan.upsample_above,
-            plan.upsample_left,
-            plan.dx,
-            plan.dy,
-            bit_depth,
-        );
-    } else if p_angle > 180 && p_angle < 270 {
-        av1_highbd_dr_prediction_z3.expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            txwpx,
-            txhpx,
-            above_ptr,
-            left_ptr,
-            plan.upsample_left,
-            plan.dx,
-            plan.dy,
-            bit_depth,
-        );
-    } else if p_angle == 90 {
-        predictors().pred_high[V_PRED as usize][tx_size as usize]
-            .expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            above_ptr,
-            left_ptr,
-            bit_depth,
-        );
-    } else if p_angle == 180 {
-        predictors().pred_high[H_PRED as usize][tx_size as usize]
-            .expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            above_ptr,
-            left_ptr,
-            bit_depth,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `ref8` and `dst8` are valid packed short-pointers (`u16` buffers)
-// for the block dimensions and neighbor counts at `ref_stride` and `dst_stride`, and
-// `av1_init_intra_predictors()` has initialized the predictor tables.
-#[allow(clippy::too_many_arguments)]
-unsafe fn highbd_build_non_directional_intra_predictors(
-    ref8: *const u8,
-    ref_stride: i32,
-    dst8: *mut u8,
-    dst_stride: i32,
-    mode: PREDICTION_MODE,
-    tx_size: TX_SIZE,
-    n_top_px: i32,
-    n_left_px: i32,
-    bit_depth: i32,
-) {
-    let dst = ((dst8 as usize) << 1) as *mut u16;
-    let ref_0 = ((ref8 as usize) << 1) as *const u16;
-    let (txwpx, txhpx) = core::tx_dims(tx_size);
-    let (need_above, need_left, need_above_left) =
-        core::validate_non_directional_inputs(mode, n_top_px, n_left_px);
-    let base = (128i32 << (bit_depth - 8)) as u16;
-    if (!need_above && n_left_px == 0) || (!need_left && n_top_px == 0) {
-        let val = if need_left {
-            if n_top_px > 0 {
-                *ref_0.offset(-(ref_stride as isize))
-            } else {
-                base + 1
-            }
-        } else if n_left_px > 0 {
-            *ref_0.offset(-1)
-        } else {
-            base - 1
-        };
-        fill_block_raw(dst, dst_stride, txwpx, txhpx, val);
-        return;
-    }
-    let mut left_data = Aligned16([base + 1; core::NEIGHBOR_BUF_LEN]);
-    let mut above_data = Aligned16([base - 1; core::NEIGHBOR_BUF_LEN]);
-    load_and_prepare_neighbors(
-        ref_0,
-        ref_stride,
-        &mut above_data.0,
-        &mut left_data.0,
-        txwpx,
-        txhpx,
-        n_top_px,
-        -1,
-        n_left_px,
-        -1,
-        need_above,
-        need_left,
-        need_above_left,
-        bit_depth,
-    );
-    let above_row = above_data.0.as_ptr().add(core::EDGE_OFFSET);
-    let left_col = left_data.0.as_ptr().add(core::EDGE_OFFSET);
-    let tables = predictors();
-    if u32::from(mode) == DC_PRED {
-        tables.dc_pred_high[usize::from(n_left_px > 0)][usize::from(n_top_px > 0)]
-            [tx_size as usize]
-            .expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            above_row,
-            left_col,
-            bit_depth,
-        );
-    } else {
-        tables.pred_high[mode as usize][tx_size as usize].expect("non-null function pointer")(
-            dst,
-            dst_stride as isize,
-            above_row,
-            left_col,
-            bit_depth,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `xd` and `*xd.mi` are valid, `ref_0` and `dst` point to valid
-// pixel buffers (packed short-pointers when HBD) for the requested plane and block geometry,
-// and when `use_palette != 0`, `xd.plane[plane != 0].color_index_map` is valid over the block.
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn av1_predict_intra_block(
-    xd: *const MACROBLOCKD,
-    sb_size: BLOCK_SIZE,
-    enable_intra_edge_filter: i32,
-    wpx: i32,
-    hpx: i32,
-    tx_size: TX_SIZE,
-    mode: PREDICTION_MODE,
-    angle_delta: i32,
-    use_palette: i32,
-    filter_intra_mode: FILTER_INTRA_MODE,
-    ref_0: *const u8,
-    ref_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    col_off: i32,
-    row_off: i32,
-    plane: i32,
-) {
-    let is_hbd = is_cur_buf_hbd(xd) != 0;
-    let xd_ref = &*xd;
-    let mbmi = &**xd_ref.mi;
-    let (txwpx, txhpx) = core::tx_dims(tx_size);
-    let x = col_off << MI_SIZE_LOG2;
-    let y = row_off << MI_SIZE_LOG2;
-    c_assert!(
-        (mode as i32) < INTRA_MODES as i32,
-        c"mode < INTRA_MODES",
-        c"upstream/aom/av1/common/reconintra.c",
-        1703,
-        c"av1_predict_intra_block"
-    );
-    if use_palette != 0 {
-        let p_idx = usize::from(plane != 0);
-        let map = xd_ref.plane[p_idx]
-            .color_index_map
-            .offset(xd_ref.color_index_map_offset[p_idx] as isize);
-        let pal_start = (plane * PALETTE_MAX_SIZE) as usize;
-        let palette = &mbmi.palette_mode_info.palette_colors
-            [pal_start..pal_start + PALETTE_MAX_SIZE as usize];
-        let d_stride = dst_stride as isize;
-        let w_stride = wpx as isize;
-        if is_hbd {
-            let dst16 = ((dst as usize) << 1) as *mut u16;
-            for r in 0..txhpx as usize {
-                let map_row = ::core::slice::from_raw_parts(
-                    map.offset((r as isize + y as isize) * w_stride + x as isize),
-                    txwpx as usize,
-                );
-                let dst_row = ::core::slice::from_raw_parts_mut(
-                    dst16
-                        .offset(r as isize * d_stride)
-                        .cast::<MaybeUninit<u16>>(),
-                    txwpx as usize,
-                );
-                core::predict_palette_row(dst_row, map_row, palette);
-            }
-        } else {
-            for r in 0..txhpx as usize {
-                let map_row = ::core::slice::from_raw_parts(
-                    map.offset((r as isize + y as isize) * w_stride + x as isize),
-                    txwpx as usize,
-                );
-                let dst_row = ::core::slice::from_raw_parts_mut(
-                    dst.offset(r as isize * d_stride).cast::<MaybeUninit<u8>>(),
-                    txwpx as usize,
-                );
-                core::predict_palette_row(dst_row, map_row, palette);
-            }
+            dst.dispatch_dir(
+                raw_intra::DirCall::FilterIntra {
+                    tx_size,
+                    mode: filter_intra_mode as i32,
+                },
+                &above_data.0,
+                &left_data.0,
+                bd,
+            );
         }
         return;
     }
-    let (above_mbmi, left_mbmi) = if plane == 0 {
-        (xd_ref.above_mbmi.as_ref(), xd_ref.left_mbmi.as_ref())
+    let plan = core::compute_edge_filter_plan(
+        txwpx,
+        txhpx,
+        p_angle,
+        disable_edge_filter,
+        n_top_px,
+        n_left_px,
+        need_above,
+        need_left,
+        need_above_left,
+        intra_edge_filter_type,
+    );
+    if plan.filter_corner {
+        core::filter_intra_edge_corner(&mut above_data.0, &mut left_data.0);
+    }
+    raw_intra::apply_edge_filters_and_upsample(&mut above_data.0, &mut left_data.0, &plan, bd);
+    let call = if p_angle > 0 && p_angle < 90 {
+        raw_intra::DirCall::DrZ1 {
+            upsample_above: plan.upsample_above,
+            dx: plan.dx,
+            dy: plan.dy,
+        }
+    } else if p_angle > 90 && p_angle < 180 {
+        raw_intra::DirCall::DrZ2 {
+            upsample_above: plan.upsample_above,
+            upsample_left: plan.upsample_left,
+            dx: plan.dx,
+            dy: plan.dy,
+        }
+    } else if p_angle > 180 && p_angle < 270 {
+        raw_intra::DirCall::DrZ3 {
+            upsample_left: plan.upsample_left,
+            dx: plan.dx,
+            dy: plan.dy,
+        }
+    } else if p_angle == 90 {
+        raw_intra::DirCall::Pred {
+            mode: V_PRED as usize,
+            tx_size: tx_size as usize,
+        }
+    } else if p_angle == 180 {
+        raw_intra::DirCall::Pred {
+            mode: H_PRED as usize,
+            tx_size: tx_size as usize,
+        }
     } else {
-        (
-            xd_ref.chroma_above_mbmi.as_ref(),
-            xd_ref.chroma_left_mbmi.as_ref(),
-        )
+        return;
     };
-    match core::plan_intra_block(
-        xd_ref,
-        mbmi,
-        above_mbmi,
-        left_mbmi,
-        sb_size,
-        enable_intra_edge_filter,
-        wpx,
-        hpx,
-        tx_size,
-        mode,
-        angle_delta,
-        filter_intra_mode,
-        col_off,
-        row_off,
-        plane,
-    ) {
-        core::IntraBlockPlan::NonDirectional {
-            n_top_px,
-            n_left_px,
-        } => {
-            if is_hbd {
-                highbd_build_non_directional_intra_predictors(
-                    ref_0, ref_stride, dst, dst_stride, mode, tx_size, n_top_px, n_left_px,
-                    xd_ref.bd,
-                );
-            } else {
-                build_non_directional_intra_predictors(
-                    ref_0, ref_stride, dst, dst_stride, mode, tx_size, n_top_px, n_left_px,
-                );
-            }
-        }
-        core::IntraBlockPlan::DirectionalOrFilter {
-            p_angle,
-            disable_edge_filter,
-            n_top_px,
-            n_topright_px,
-            n_left_px,
-            n_bottomleft_px,
-            intra_edge_filter_type,
-        } => {
-            if is_hbd {
-                highbd_build_directional_and_filter_intra_predictors(
-                    ref_0,
-                    ref_stride,
-                    dst,
-                    dst_stride,
-                    mode,
-                    p_angle,
-                    filter_intra_mode,
-                    tx_size,
-                    disable_edge_filter,
-                    n_top_px,
-                    n_topright_px,
-                    n_left_px,
-                    n_bottomleft_px,
-                    intra_edge_filter_type,
-                    xd_ref.bd,
-                );
-            } else {
-                build_directional_and_filter_intra_predictors(
-                    ref_0,
-                    ref_stride,
-                    dst,
-                    dst_stride,
-                    mode,
-                    p_angle,
-                    filter_intra_mode,
-                    tx_size,
-                    disable_edge_filter,
-                    n_top_px,
-                    n_topright_px,
-                    n_left_px,
-                    n_bottomleft_px,
-                    intra_edge_filter_type,
-                );
-            }
-        }
+    dst.dispatch_dir(call, &above_data.0, &left_data.0, bd);
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn build_non_directional_safe<T: core::ReconPixel>(
+    iref: &raw_intra::IntraRef<T>,
+    dst: &mut raw_intra::DstRows<T>,
+    mode: PREDICTION_MODE,
+    tx_size: TX_SIZE,
+    n_top_px: i32,
+    n_left_px: i32,
+    bd: i32,
+) {
+    let (txwpx, txhpx) = core::tx_dims(tx_size);
+    let base_i32 = 128i32 << (bd - 8);
+    let (left_def, above_def) = (T::from_i32(base_i32 + 1), T::from_i32(base_i32 - 1));
+    let (need_above, need_left, need_above_left) =
+        core::validate_non_directional_inputs(mode, n_top_px, n_left_px);
+    if (!need_above && n_left_px == 0) || (!need_left && n_top_px == 0) {
+        let def = if need_left { left_def } else { above_def };
+        let Err(val) = iref.load_raw_or_fill_val(None, txhpx, need_left, Some(def)) else {
+            unreachable!()
+        };
+        fill_block_safe(dst, txhpx, val);
+        return;
+    }
+    let mut left_data = Aligned16([left_def; core::NEIGHBOR_BUF_LEN]);
+    let mut above_data = Aligned16([above_def; core::NEIGHBOR_BUF_LEN]);
+    let Ok((above_src, left_first, above_left)) =
+        iref.load_raw_or_fill_val(Some(&mut left_data.0), txhpx, need_left, None)
+    else {
+        unreachable!()
+    };
+    core::finalize_neighbor_buffers(
+        &mut above_data.0,
+        &mut left_data.0,
+        above_src,
+        above_src.first().copied(),
+        left_first,
+        above_left,
+        txwpx,
+        txhpx,
+        n_top_px,
+        -1,
+        n_left_px,
+        -1,
+        need_above,
+        need_left,
+        need_above_left,
+        bd,
+    );
+    dst.dispatch_non_dir(
+        u32::from(mode) == DC_PRED,
+        usize::from(n_left_px > 0),
+        usize::from(n_top_px > 0),
+        mode as usize,
+        tx_size as usize,
+        &above_data.0,
+        &left_data.0,
+        bd,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn predict_palette_safe<T: core::ReconPixel>(
+    dst: &mut raw_intra::DstRows<T>,
+    map: &[u8],
+    palette: &[u16],
+    txwpx: usize,
+    txhpx: usize,
+    wpx: usize,
+    x: usize,
+    y: usize,
+) {
+    for r in 0..txhpx {
+        let start = (r + y) * wpx + x;
+        core::predict_palette_row(dst.row_mut(r), &map[start..start + txwpx], palette);
     }
 }
 
-// SAFETY: caller guarantees `cm`, `cm.seq_params`, `xd`, and `*xd.mi` are valid,
-// `xd.plane[plane].dst.buf` has valid storage for `(blk_row, blk_col)` and `tx_size`,
-// and `av1_rtcd()` / `av1_init_intra_predictors()` have been initialized.
-pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
-    cm: *const AV1_COMMON,
-    xd: *mut MACROBLOCKD,
+#[inline]
+fn predict_intra_block_facade_safe(
+    env: &mut raw_intra::FacadeEnv,
     plane: i32,
     blk_col: i32,
     blk_row: i32,
     tx_size: TX_SIZE,
 ) {
-    let mbmi = &**(*xd).mi;
-    let pd = &(*xd).plane[plane as usize];
-    let dst_stride = pd.dst.stride;
-    let offset = (blk_row as isize * dst_stride as isize + blk_col as isize) << MI_SIZE_LOG2;
-    // Use `wrapping_offset` because HBD `dst.buf` carries a `CONVERT_TO_BYTEPTR`-halved address.
-    let dst = pd.dst.buf.wrapping_offset(offset);
-    let pd_width = i32::from(pd.width);
-    let pd_height = i32::from(pd.height);
-    let mode = if plane == AOM_PLANE_Y {
-        mbmi.mode
-    } else {
-        get_uv_mode(mbmi.uv_mode)
-    };
-    let use_palette = i32::from(mbmi.palette_mode_info.palette_size[usize::from(plane != 0)] > 0);
-    let filter_intra_mode =
-        if plane == AOM_PLANE_Y && mbmi.filter_intra_mode_info.use_filter_intra != 0 {
-            mbmi.filter_intra_mode_info.filter_intra_mode
-        } else {
-            FILTER_INTRA_MODES as FILTER_INTRA_MODE
-        };
-    let angle_delta = i32::from(mbmi.angle_delta[usize::from(plane != AOM_PLANE_Y)]) * ANGLE_STEP;
-    let seq_params = &*(*cm).seq_params;
-    if plane != AOM_PLANE_Y && u32::from(mbmi.uv_mode) == UV_CFL_PRED {
+    let info = *env.info();
+    if plane != AOM_PLANE_Y && u32::from(info.uv_mode) == UV_CFL_PRED {
         #[cfg(debug_assertions)]
         {
+            let cfl_ok = env.cfl_op(raw_intra::CflOp::IsCflAllowed);
             c_assert!(
-                is_cfl_allowed(xd) != 0,
+                cfl_ok,
                 c"is_cfl_allowed(xd)",
                 c"upstream/aom/av1/common/reconintra.c",
                 1856,
                 c"av1_predict_intra_block_facade"
             );
-            let plane_bsize = get_plane_block_size(mbmi.bsize, pd.subsampling_x, pd.subsampling_y);
+            let plane_bsize =
+                get_plane_block_size(info.bsize, info.subsampling_x, info.subsampling_y);
             c_assert!(
                 (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
                 c"plane_bsize < BLOCK_SIZES_ALL",
@@ -3813,7 +3941,7 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
                 1860,
                 c"av1_predict_intra_block_facade"
             );
-            if (*xd).lossless[mbmi.segment_id() as usize] == 0 {
+            if info.lossless == 0 {
                 c_assert!(
                     blk_col == 0,
                     c"blk_col == 0",
@@ -3847,55 +3975,268 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
             }
         }
         let pred_plane = get_cfl_pred_type(plane);
-        if !(*xd).cfl.dc_pred_is_cached[pred_plane as usize] {
-            av1_predict_intra_block(
-                xd,
-                seq_params.sb_size,
-                i32::from(seq_params.enable_intra_edge_filter),
-                pd_width,
-                pd_height,
-                tx_size,
-                mode,
-                angle_delta,
-                use_palette,
-                filter_intra_mode,
-                dst,
-                dst_stride,
-                dst,
-                dst_stride,
-                blk_col,
-                blk_row,
-                plane,
-            );
-            if (*xd).cfl.use_dc_pred_cache {
-                cfl_store_dc_pred(xd, dst, pred_plane, tx_size_wide[tx_size as usize]);
-                (*xd).cfl.dc_pred_is_cached[pred_plane as usize] = true;
+        if !info.cfl_is_cached {
+            env.predict_intra(plane, blk_col, blk_row, tx_size);
+            if info.cfl_use_cache {
+                env.cfl_op(raw_intra::CflOp::StoreDcPred {
+                    pred_plane,
+                    width: tx_size_wide[tx_size as usize],
+                });
             }
         } else {
-            cfl_load_dc_pred(xd, dst, dst_stride, tx_size, pred_plane);
+            env.cfl_op(raw_intra::CflOp::LoadDcPred {
+                tx_size,
+                pred_plane,
+            });
         }
-        av1_cfl_predict_block(xd, dst, dst_stride, tx_size, plane);
+        env.cfl_op(raw_intra::CflOp::CflPredict { plane, tx_size });
         return;
     }
-    av1_predict_intra_block(
-        xd,
-        seq_params.sb_size,
-        i32::from(seq_params.enable_intra_edge_filter),
-        pd_width,
-        pd_height,
-        tx_size,
-        mode,
-        angle_delta,
-        use_palette,
-        filter_intra_mode,
-        dst,
-        dst_stride,
-        dst,
-        dst_stride,
-        blk_col,
-        blk_row,
-        plane,
+    env.predict_intra(plane, blk_col, blk_row, tx_size);
+}
+
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and
+// `above` has `((bw + bh - 1) << upsample_above) + 1` initialized `u8` not overlapping `dst`.
+pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_c(
+    dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    _left: *const u8,
+    upsample_above: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let ab = ::core::slice::from_raw_parts(above, (((bw + bh - 1) << upsample_above) + 1) as usize);
+    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
+    dr_prediction_z1_safe(&mut d, bw, bh, ab, upsample_above, dx, dy);
+}
+
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride`,
+// `above` and `left` are initialized over the Z2 reference ranges, and `dst` does not overlap them.
+pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_c(
+    dst: *mut u8,
+    st: isize,
+    bw: i32,
+    bh: i32,
+    ab: *const u8,
+    lf: *const u8,
+    ua: i32,
+    ul: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let a = ::core::slice::from_raw_parts(ab.offset(-(1isize << ua)), ((bw << ua) + 1) as usize);
+    let l = ::core::slice::from_raw_parts(lf.offset(-(1isize << ul)), ((bh << ul) + 1) as usize);
+    dr_prediction_z2_safe(
+        &mut raw_intra::DstRows::new(dst, st, bw as usize, bh as usize),
+        bh,
+        a,
+        l,
+        ua,
+        ul,
+        dx,
+        dy,
     );
+}
+
+// SAFETY: caller guarantees `dst` has `bh` writable rows of `bw` `u8` at `stride` and
+// `left` has `((bw + bh - 1) << upsample_left) + 1` initialized `u8` not overlapping `dst`.
+pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_c(
+    dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    _above: *const u8,
+    left: *const u8,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let lf = ::core::slice::from_raw_parts(left, (((bw + bh - 1) << upsample_left) + 1) as usize);
+    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
+    dr_prediction_z3_safe(&mut d, bw, bh, lf, upsample_left, dx, dy);
+}
+
+// SAFETY: caller guarantees `dst` and `above` are aligned for `u16`, `dst` has `bh` writable
+// rows of `bw` `u16` at `stride`, `above` has `((bw + bh - 1) << upsample_above) + 1`
+// initialized `u16`, and `dst` does not overlap `above`.
+pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_c(
+    dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    _left: *const u16,
+    upsample_above: i32,
+    dx: i32,
+    dy: i32,
+    _bd: i32,
+) {
+    let ab = ::core::slice::from_raw_parts(above, (((bw + bh - 1) << upsample_above) + 1) as usize);
+    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
+    dr_prediction_z1_safe(&mut d, bw, bh, ab, upsample_above, dx, dy);
+}
+
+// SAFETY: caller guarantees `dst`, `above`, and `left` are aligned for `u16`, `dst` has `bh`
+// writable rows of `bw` `u16` at `stride`, `above` and `left` are initialized over the full
+// Z2 reference ranges, and `dst` does not overlap `above` or `left`.
+pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_c(
+    dst: *mut u16,
+    st: isize,
+    bw: i32,
+    bh: i32,
+    ab: *const u16,
+    lf: *const u16,
+    ua: i32,
+    ul: i32,
+    dx: i32,
+    dy: i32,
+    _bd: i32,
+) {
+    let a = ::core::slice::from_raw_parts(ab.offset(-(1isize << ua)), ((bw << ua) + 1) as usize);
+    let l = ::core::slice::from_raw_parts(lf.offset(-(1isize << ul)), ((bh << ul) + 1) as usize);
+    dr_prediction_z2_safe(
+        &mut raw_intra::DstRows::new(dst, st, bw as usize, bh as usize),
+        bh,
+        a,
+        l,
+        ua,
+        ul,
+        dx,
+        dy,
+    );
+}
+
+// SAFETY: caller guarantees `dst` and `left` are aligned for `u16`, `dst` has `bh` writable
+// rows of `bw` `u16` at `stride`, `left` has `((bw + bh - 1) << upsample_left) + 1`
+// initialized `u16`, and `dst` does not overlap `left`.
+pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_c(
+    dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    _above: *const u16,
+    left: *const u16,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+    _bd: i32,
+) {
+    let lf = ::core::slice::from_raw_parts(left, (((bw + bh - 1) << upsample_left) + 1) as usize);
+    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
+    dr_prediction_z3_safe(&mut d, bw, bh, lf, upsample_left, dx, dy);
+}
+
+// SAFETY: caller guarantees `dst` has `tx_size_high[tx_size]` writable rows of
+// `tx_size_wide[tx_size]` `u8` at `stride`, `above` is initialized for `-1..bw`, `left` is
+// initialized for `0..bh`, `mode < 5`, and `dst` does not overlap `above` or `left`.
+pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_c(
+    dst: *mut u8,
+    stride: isize,
+    tx_size: TX_SIZE,
+    above: *const u8,
+    left: *const u8,
+    mode: i32,
+) {
+    let (bw, bh) = core::tx_dims(tx_size);
+    let (ab, lf) = (
+        ::core::slice::from_raw_parts(above.offset(-1), bw as usize + 1),
+        ::core::slice::from_raw_parts(left, bh as usize),
+    );
+    let mut d = raw_intra::DstRows::new(dst, stride, bw as usize, bh as usize);
+    filter_intra_predictor_safe(&mut d, tx_size, ab, lf, mode, 8);
+}
+
+// SAFETY: caller guarantees `p` points to `sz` (`0 <= sz <= 129`) initialized writable `u8`
+// elements and `strength` is in `0..=3`.
+pub unsafe extern "C-unwind" fn av1_filter_intra_edge_c(p: *mut u8, sz: i32, strength: i32) {
+    if strength != 0 && sz > 0 {
+        core::filter_intra_edge(::core::slice::from_raw_parts_mut(p, sz as usize), strength);
+    }
+}
+
+// SAFETY: caller guarantees `p` is initialized for `-1..sz` (`0 <= sz <= 16`) and writable
+// (possibly uninitialized) for `-2..=(2 * sz - 2)`.
+pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_c(p: *mut u8, sz: i32) {
+    let n = sz.clamp(0, 16) as usize;
+    let mut buf = [0u8; 17];
+    buf[..n + 1].copy_from_slice(::core::slice::from_raw_parts(p.offset(-1), n + 1));
+    upsample_intra_edge_safe(
+        &buf[..n + 1],
+        ::core::slice::from_raw_parts_mut(p.offset(-2).cast(), 2 * n + 1),
+        sz,
+        8,
+    );
+}
+
+// SAFETY: caller guarantees `p` is aligned for `u16`, points to `sz` (`0 <= sz <= 129`)
+// initialized writable `u16` elements, and `strength` is in `0..=3`.
+pub unsafe extern "C-unwind" fn av1_highbd_filter_intra_edge_c(
+    p: *mut u16,
+    sz: i32,
+    strength: i32,
+) {
+    if strength != 0 && sz > 0 {
+        core::filter_intra_edge(::core::slice::from_raw_parts_mut(p, sz as usize), strength);
+    }
+}
+
+// SAFETY: caller guarantees `p` is aligned for `u16`, initialized for `-1..sz` (`0 <= sz <= 16`),
+// and writable (possibly uninitialized) for `-2..=(2 * sz - 2)`.
+pub unsafe extern "C-unwind" fn av1_highbd_upsample_intra_edge_c(p: *mut u16, sz: i32, bd: i32) {
+    let n = sz.clamp(0, 16) as usize;
+    let mut buf = [0u16; 17];
+    buf[..n + 1].copy_from_slice(::core::slice::from_raw_parts(p.offset(-1), n + 1));
+    upsample_intra_edge_safe(
+        &buf[..n + 1],
+        ::core::slice::from_raw_parts_mut(p.offset(-2).cast(), 2 * n + 1),
+        sz,
+        bd,
+    );
+}
+
+// SAFETY: caller guarantees `xd` and `*xd.mi` are valid, `ref_0` and `dst` point to valid
+// pixel buffers (packed short-pointers when HBD) for the requested plane and block geometry,
+// and when `use_palette != 0`, `xd.plane[plane != 0].color_index_map` is valid over the block.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C-unwind" fn av1_predict_intra_block(
+    xd: *const MACROBLOCKD,
+    sbs: BLOCK_SIZE,
+    ef: i32,
+    wpx: i32,
+    hpx: i32,
+    ts: TX_SIZE,
+    md: PREDICTION_MODE,
+    ad: i32,
+    up: i32,
+    fm: FILTER_INTRA_MODE,
+    r0: *const u8,
+    rs: i32,
+    dst: *mut u8,
+    ds: i32,
+    co: i32,
+    ro: i32,
+    pl: i32,
+) {
+    let mut env = raw_intra::BlockEnv::new(xd, r0, rs, dst, ds, wpx, hpx, ts);
+    env.run_block(sbs, ef, wpx, hpx, ts, md, ad, up, fm, co, ro, pl);
+}
+
+// SAFETY: caller guarantees `cm`, `cm.seq_params`, `xd`, and `*xd.mi` are valid,
+// `xd.plane[plane].dst.buf` has valid storage for `(blk_row, blk_col)` and `tx_size`,
+// and `av1_rtcd()` / `av1_init_intra_predictors()` have been initialized.
+pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
+    cm: *const AV1_COMMON,
+    xd: *mut MACROBLOCKD,
+    plane: i32,
+    blk_col: i32,
+    blk_row: i32,
+    tx_size: TX_SIZE,
+) {
+    let mut env = raw_intra::FacadeEnv::new(cm, xd, plane, blk_col, blk_row);
+    predict_intra_block_facade_safe(&mut env, plane, blk_col, blk_row, tx_size);
 }
 
 pub extern "C-unwind" fn av1_init_intra_predictors() {
@@ -3910,11 +4251,10 @@ pub(crate) extern "C-unwind" fn av1_is_directional_mode(mode: PREDICTION_MODE) -
 // SAFETY: caller guarantees `cm` points to a valid `AV1_COMMON`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_allow_intrabc(cm: *const AV1_COMMON) -> i32 {
-    let cm = &*cm;
     core::allow_intrabc(
-        cm.current_frame.frame_type,
-        cm.features.allow_screen_content_tools,
-        cm.features.allow_intrabc,
+        *(&raw const (*cm).current_frame.frame_type),
+        *(&raw const (*cm).features.allow_screen_content_tools),
+        *(&raw const (*cm).features.allow_intrabc),
     )
 }
 
@@ -3952,7 +4292,8 @@ mod tests {
         let above8 = [10u8, 20, 30, 40, 50, 60, 70, 80];
         let mut dst8 = [MaybeUninit::<u8>::uninit(); 4 * 4];
         unsafe {
-            dr_prediction_z1_raw(dst8.as_mut_ptr().cast(), 4, 4, 4, above8.as_ptr(), 0, 64, 1);
+            let mut d = raw_intra::DstRows::new(dst8.as_mut_ptr().cast(), 4, 4, 4);
+            dr_prediction_z1_safe(&mut d, 4, 4, &above8, 0, 64, 1);
             let out: Vec<u8> = dst8.iter().map(|v| v.assume_init()).collect();
             assert_eq!(
                 out,
@@ -3972,18 +4313,8 @@ mod tests {
         let left_buf = [99u8, 110, 120, 130, 140];
         let mut dst_z2 = [MaybeUninit::<u8>::uninit(); 4 * 4];
         unsafe {
-            dr_prediction_z2_raw(
-                dst_z2.as_mut_ptr().cast(),
-                4,
-                4,
-                4,
-                above_buf.as_ptr().add(1),
-                left_buf.as_ptr().add(1),
-                0,
-                0,
-                64,
-                64,
-            );
+            let mut d = raw_intra::DstRows::new(dst_z2.as_mut_ptr().cast(), 4, 4, 4);
+            dr_prediction_z2_safe(&mut d, 4, &above_buf, &left_buf, 0, 0, 64, 64);
             let out: Vec<u8> = dst_z2.iter().map(|v| v.assume_init()).collect();
             assert_eq!(
                 out,
@@ -4001,16 +4332,8 @@ mod tests {
         let left16 = [100u16, 500, 1000, 1500, 2000, 2500, 3000, 4095];
         let mut dst16 = [MaybeUninit::<u16>::uninit(); 4 * 4];
         unsafe {
-            dr_prediction_z3_raw(
-                dst16.as_mut_ptr().cast(),
-                4,
-                4,
-                4,
-                left16.as_ptr(),
-                0,
-                1,
-                64,
-            );
+            let mut d = raw_intra::DstRows::new(dst16.as_mut_ptr().cast(), 4, 4, 4);
+            dr_prediction_z3_safe(&mut d, 4, 4, &left16, 0, 1, 64);
             let out: Vec<u16> = dst16.iter().map(|v| v.assume_init()).collect();
             assert_eq!(
                 out,
@@ -4032,15 +4355,8 @@ mod tests {
         let mut dst = [MaybeUninit::<u8>::uninit(); 4 * 4];
         for mode in 0..5 {
             unsafe {
-                filter_intra_predictor_raw(
-                    dst.as_mut_ptr().cast(),
-                    4,
-                    TX_4X4 as TX_SIZE,
-                    above.as_ptr().add(1),
-                    left.as_ptr(),
-                    mode,
-                    8,
-                );
+                let mut d = raw_intra::DstRows::new(dst.as_mut_ptr().cast(), 4, 4, 4);
+                filter_intra_predictor_safe(&mut d, TX_4X4 as TX_SIZE, &above, &left, mode, 8);
                 for px in &dst {
                     assert_eq!(px.assume_init(), 100);
                 }
@@ -4065,14 +4381,9 @@ mod tests {
 
         // Upsample intra edge on linear ramp [0, 16, 32, 48, 64] (p[-1]=0, p[0..4]=[16, 32, 48, 64])
         let mut up_buf = [MaybeUninit::<u8>::uninit(); 16];
-        up_buf[1].write(0); // p[-1]
-        up_buf[2].write(16); // p[0]
-        up_buf[3].write(32); // p[1]
-        up_buf[4].write(48); // p[2]
-        up_buf[5].write(64); // p[3]
+        let src = [0u8, 16, 32, 48, 64];
+        upsample_intra_edge_safe(&src, &mut up_buf[0..9], 4, 8);
         unsafe {
-            let p = up_buf.as_mut_ptr().add(2).cast::<u8>();
-            upsample_intra_edge_raw(p, 4, 8);
             let vals: Vec<u8> = up_buf[0..9].iter().map(|v| v.assume_init()).collect();
             // p[-2]=0, p[-1]=7 (-(0)+9*0+9*16-32+8 >> 4 = 120>>4 = 7), p[0]=16,
             // p[1]=24 (-(0)+9*16+9*32-48+8 >> 4 = 392>>4 = 24), p[2]=32,
@@ -4140,5 +4451,121 @@ mod tests {
         assert!(table.dc_pred[1][1][TX_4X4 as usize].is_some());
         assert!(table.pred_high[V_PRED as usize][TX_4X4 as usize].is_some());
         assert!(table.dc_pred_high[1][1][TX_4X4 as usize].is_some());
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_rows_oob_panics_cleanly() {
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
+        let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
+        let _ = dst.row_mut(4);
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_rows_dispatch_non_dir_rejects_oversized_tx_size() {
+        let mut buf = [0u8; 16];
+        let above = [128u8; core::NEIGHBOR_BUF_LEN];
+        let left = [128u8; core::NEIGHBOR_BUF_LEN];
+        // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
+        let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
+        // Dispatching TX_16X16 into a 4x4 `DstRows` must panic before invoking RTCD.
+        dst.dispatch_non_dir(
+            false,
+            1,
+            1,
+            V_PRED as usize,
+            TX_16X16 as usize,
+            &above,
+            &left,
+            8,
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_rows_dispatch_dir_rejects_oversized_tx_size() {
+        let mut buf = [0u8; 16];
+        let above = [128u8; core::NEIGHBOR_BUF_LEN];
+        let left = [128u8; core::NEIGHBOR_BUF_LEN];
+        // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
+        let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
+        // Dispatching TX_16X16 into a 4x4 `DstRows` must panic before invoking RTCD.
+        dst.dispatch_dir(
+            raw_intra::DirCall::Pred {
+                mode: V_PRED as usize,
+                tx_size: TX_16X16 as usize,
+            },
+            &above,
+            &left,
+            8,
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_rows_dispatch_dir_rejects_dr_z2_invalid_dx_dy_angle() {
+        let mut buf = [0u8; 16];
+        let above = [128u8; core::NEIGHBOR_BUF_LEN];
+        let left = [128u8; core::NEIGHBOR_BUF_LEN];
+        // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
+        let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
+        // `dx * dy > 4096` would compute `base_y < min_base_y` and read left of `left`.
+        dst.dispatch_dir(
+            raw_intra::DirCall::DrZ2 {
+                upsample_above: 0,
+                upsample_left: 0,
+                dx: 512,
+                dy: 512,
+            },
+            &above,
+            &left,
+            8,
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn block_env_rejects_oob_palette_row_off() {
+        // SAFETY: zero-initialized POD structs for an 8x8 palette block.
+        unsafe {
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            mbmi.bsize = BLOCK_8X8;
+            let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+            let cur_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            let mut xd: Box<MACROBLOCKD> = Box::new_zeroed().assume_init();
+            xd.mi = &raw mut mi_ptr;
+            xd.cur_buf = &raw const cur_buf;
+            xd.bd = 8;
+            let mut pal_map = [0u8; 64];
+            xd.plane[0].color_index_map = pal_map.as_mut_ptr();
+            let mut dst = [0u8; 64];
+            let mut env = raw_intra::BlockEnv::new(
+                &raw const *xd,
+                dst.as_ptr(),
+                8,
+                dst.as_mut_ptr(),
+                8,
+                8,
+                8,
+                TX_4X4 as TX_SIZE,
+            );
+            // `row_off = 2` -> `y = 8`, so `y + bh = 12 > hpx = 8` must panic.
+            env.run_block(
+                BLOCK_64X64,
+                0,
+                8,
+                8,
+                TX_4X4 as TX_SIZE,
+                DC_PRED as PREDICTION_MODE,
+                0,
+                1,
+                FILTER_INTRA_MODES as FILTER_INTRA_MODE,
+                0,
+                2,
+                0,
+            );
+        }
     }
 }
