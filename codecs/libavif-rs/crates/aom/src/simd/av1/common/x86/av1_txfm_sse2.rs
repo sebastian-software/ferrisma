@@ -38,6 +38,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use core::arch::x86_64::*;
 
 macro_rules! btf_16_4p_sse2 {
@@ -156,12 +157,8 @@ pub unsafe fn btf_16_w4_sse2(
     out1: *mut __m128i,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `w0` (valid `__m128i`), `w1` (valid `__m128i`), `in0` (valid `__m128i`), `in1` (valid `__m128i`), `out0` (valid `__m128i`), `out1` (valid `__m128i`).
-    let w0_v = *w0;
-    let w1_v = *w1;
-    let in0_v = *in0;
-    let in1_v = *in1;
-    let mut out0_v = _mm_setzero_si128();
-    let mut out1_v = _mm_setzero_si128();
+    let (w0_v, w1_v, in0_v, in1_v) = (*w0, *w1, *in0, *in1);
+    let [mut out0_v, mut out1_v] = [_mm_setzero_si128(); 2];
     btf_16_w4_sse2_core(
         w0_v,
         w1_v,
@@ -172,8 +169,13 @@ pub unsafe fn btf_16_w4_sse2(
         &mut out0_v,
         &mut out1_v,
     );
-    *out0 = out0_v;
-    *out1 = out1_v;
+    (*out0, *out1) = (out0_v, out1_v);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_16bit_to_16bit_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
+    return _op0(0_isize);
 }
 
 #[inline]
@@ -185,10 +187,24 @@ pub unsafe fn load_16bit_to_16bit(a: *const i16) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
+pub(crate) fn load_32bit_to_16bit_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
+    let a_low: __m128i = _op0(0_isize);
+    return _mm_packs_epi32(a_low, _op0(4_isize * 4_isize));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 pub unsafe fn load_32bit_to_16bit(a: *const i32) -> __m128i {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`a`) are valid for the region and alignment accessed by `load_32bit_to_16bit`.
     let a_low: __m128i = _mm_load_si128(a as *const __m128i);
     return _mm_packs_epi32(a_low, *(a.offset(4) as *const __m128i));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_32bit_to_16bit_w4_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
+    let a_low: __m128i = _op0(0_isize);
+    return _mm_packs_epi32(a_low, a_low);
 }
 
 #[inline]
@@ -202,24 +218,36 @@ pub unsafe fn load_32bit_to_16bit_w4(a: *const i32) -> __m128i {
 // Store 4 16 bit values. Sign extend the values.
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn store_16bit_to_32bit_w4(a: __m128i, b: *mut i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_16bit_to_32bit_w4`.
+pub(crate) fn store_16bit_to_32bit_w4_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     let a_lo: __m128i = _mm_unpacklo_epi16(a, a);
     let a_1: __m128i = _mm_srai_epi32::<{ 16 }>(a_lo);
-    _mm_store_si128(b as *mut __m128i, a_1);
+    _op0(0_isize, a_1);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn store_16bit_to_32bit_w4(a: __m128i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_16bit_to_32bit_w4`.
+    store_16bit_to_32bit_w4_body(a, _wra_b(b));
 }
 
 // Store 8 16 bit values. Sign extend the values.
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn store_16bit_to_32bit(a: __m128i, b: *mut i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_16bit_to_32bit`.
+pub(crate) fn store_16bit_to_32bit_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     let a_lo: __m128i = _mm_unpacklo_epi16(a, a);
     let a_hi: __m128i = _mm_unpackhi_epi16(a, a);
     let a_1: __m128i = _mm_srai_epi32::<{ 16 }>(a_lo);
     let a_2: __m128i = _mm_srai_epi32::<{ 16 }>(a_hi);
-    _mm_store_si128(b as *mut __m128i, a_1);
-    _mm_store_si128(b.offset(4) as *mut __m128i, a_2);
+    _op0(0_isize, a_1);
+    _op0(4_isize * 4_isize, a_2);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn store_16bit_to_32bit(a: __m128i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_16bit_to_32bit`.
+    store_16bit_to_32bit_body(a, _wra_b(b));
 }
 
 #[inline]
@@ -232,35 +260,52 @@ pub fn scale_round_sse2(a: __m128i, scale: i32) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn store_rect_16bit_to_32bit_w4(a: __m128i, b: *mut i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_rect_16bit_to_32bit_w4`.
+pub(crate) fn store_rect_16bit_to_32bit_w4_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     let one: __m128i = _mm_set1_epi16(1);
     let a_lo: __m128i = _mm_unpacklo_epi16(a, one);
     let b_lo: __m128i = scale_round_sse2(a_lo, NewSqrt2);
-    _mm_store_si128(b as *mut __m128i, b_lo);
+    _op0(0_isize, b_lo);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn store_rect_16bit_to_32bit_simd_1(a: __m128i, b_lo_out: &mut __m128i, b_hi_out: &mut __m128i) {
+pub unsafe fn store_rect_16bit_to_32bit_w4(a: __m128i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_rect_16bit_to_32bit_w4`.
+    store_rect_16bit_to_32bit_w4_body(a, _wra_b(b));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_rect_16bit_to_32bit_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     let one: __m128i = _mm_set1_epi16(1);
     let a_lo: __m128i = _mm_unpacklo_epi16(a, one);
     let a_hi: __m128i = _mm_unpackhi_epi16(a, one);
     let b_lo: __m128i = scale_round_sse2(a_lo, NewSqrt2);
     let b_hi: __m128i = scale_round_sse2(a_hi, NewSqrt2);
-    *b_lo_out = b_lo;
-    *b_hi_out = b_hi;
+    _op0(0_isize, b_lo);
+    _op0(4_isize * 4_isize, b_hi);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn store_rect_16bit_to_32bit(a: __m128i, b: *mut i32) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_rect_16bit_to_32bit`.
-    let mut b_lo: __m128i = _mm_setzero_si128();
-    let mut b_hi: __m128i = _mm_setzero_si128();
-    store_rect_16bit_to_32bit_simd_1(a, &mut b_lo, &mut b_hi);
-    _mm_store_si128(b as *mut __m128i, b_lo);
-    _mm_store_si128(b.offset(4) as *mut __m128i, b_hi);
+    store_rect_16bit_to_32bit_body(a, _wra_b(b));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_buffer_16bit_to_16bit_w4_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> i64,
+    _op1: impl Fn(isize, __m128i),
+) {
+    for i in 0..out_size {
+        _op1(
+            i as isize,
+            _mm_cvtsi64_si128(_op0(((i * stride) as isize) * 2_isize)),
+        );
+    }
 }
 
 #[inline]
@@ -272,9 +317,21 @@ pub unsafe fn load_buffer_16bit_to_16bit_w4(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `load_buffer_16bit_to_16bit_w4`.
+    load_buffer_16bit_to_16bit_w4_body((stride, out_size), _rdu_b(in_), _wr(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_buffer_16bit_to_16bit_w4_flip_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> i64,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        *out.offset(i as isize) =
-            _mm_loadl_epi64(in_.offset((i * stride) as isize) as *const __m128i);
+        _op1(
+            (out_size - i - 1) as isize,
+            _mm_cvtsi64_si128(_op0(((i * stride) as isize) * 2_isize)),
+        );
     }
 }
 
@@ -287,9 +344,21 @@ pub unsafe fn load_buffer_16bit_to_16bit_w4_flip(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `load_buffer_16bit_to_16bit_w4_flip`.
+    load_buffer_16bit_to_16bit_w4_flip_body((stride, out_size), _rdu_b(in_), _wr(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_buffer_16bit_to_16bit_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        *out.offset((out_size - i - 1) as isize) =
-            _mm_loadl_epi64(in_.offset((i * stride) as isize) as *const __m128i);
+        _op1(
+            i as isize,
+            load_16bit_to_16bit_body(|o| _op0((((i * stride) as isize) * 2_isize) + o)),
+        );
     }
 }
 
@@ -302,8 +371,21 @@ pub unsafe fn load_buffer_16bit_to_16bit(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `load_buffer_16bit_to_16bit`.
+    load_buffer_16bit_to_16bit_body((stride, out_size), _rda_b(in_), _wr(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_buffer_16bit_to_16bit_flip_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        *out.offset(i as isize) = load_16bit_to_16bit(in_.offset((i * stride) as isize));
+        _op1(
+            (out_size - i - 1) as isize,
+            load_16bit_to_16bit_body(|o| _op0((((i * stride) as isize) * 2_isize) + o)),
+        );
     }
 }
 
@@ -316,9 +398,21 @@ pub unsafe fn load_buffer_16bit_to_16bit_flip(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `load_buffer_16bit_to_16bit_flip`.
+    load_buffer_16bit_to_16bit_flip_body((stride, out_size), _rda_b(in_), _wr(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_buffer_32bit_to_16bit_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        *out.offset((out_size - i - 1) as isize) =
-            load_16bit_to_16bit(in_.offset((i * stride) as isize));
+        _op1(
+            i as isize,
+            load_32bit_to_16bit_body(|o| _op0((((i * stride) as isize) * 4_isize) + o)),
+        );
     }
 }
 
@@ -331,8 +425,21 @@ pub unsafe fn load_buffer_32bit_to_16bit(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `load_buffer_32bit_to_16bit`.
+    load_buffer_32bit_to_16bit_body((stride, out_size), _rda_b(in_), _wr(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_buffer_32bit_to_16bit_w4_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        *out.offset(i as isize) = load_32bit_to_16bit(in_.offset((i * stride) as isize));
+        _op1(
+            i as isize,
+            load_32bit_to_16bit_w4_body(|o| _op0((((i * stride) as isize) * 4_isize) + o)),
+        );
     }
 }
 
@@ -345,8 +452,21 @@ pub unsafe fn load_buffer_32bit_to_16bit_w4(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `load_buffer_32bit_to_16bit_w4`.
+    load_buffer_32bit_to_16bit_w4_body((stride, out_size), _rda_b(in_), _wr(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn load_buffer_32bit_to_16bit_flip_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        *out.offset(i as isize) = load_32bit_to_16bit_w4(in_.offset((i * stride) as isize));
+        _op1(
+            (out_size - i - 1) as isize,
+            load_32bit_to_16bit_body(|o| _op0((((i * stride) as isize) * 4_isize) + o)),
+        );
     }
 }
 
@@ -359,9 +479,20 @@ pub unsafe fn load_buffer_32bit_to_16bit_flip(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `load_buffer_32bit_to_16bit_flip`.
+    load_buffer_32bit_to_16bit_flip_body((stride, out_size), _rda_b(in_), _wr(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_buffer_16bit_to_32bit_w4_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        *out.offset((out_size - i - 1) as isize) =
-            load_32bit_to_16bit(in_.offset((i * stride) as isize));
+        store_16bit_to_32bit_w4_body(_op0(i as isize), |o, v| {
+            _op1((((i * stride) as isize) * 4_isize) + o, v)
+        });
     }
 }
 
@@ -374,8 +505,20 @@ pub unsafe fn store_buffer_16bit_to_32bit_w4(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_buffer_16bit_to_32bit_w4`.
+    store_buffer_16bit_to_32bit_w4_body((stride, out_size), _rd(in_), _wra_b(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_buffer_16bit_to_32bit_w8_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        store_16bit_to_32bit_w4(*in_.offset(i as isize), out.offset((i * stride) as isize));
+        store_16bit_to_32bit_body(_op0(i as isize), |o, v| {
+            _op1((((i * stride) as isize) * 4_isize) + o, v)
+        });
     }
 }
 
@@ -388,8 +531,20 @@ pub unsafe fn store_buffer_16bit_to_32bit_w8(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_buffer_16bit_to_32bit_w8`.
+    store_buffer_16bit_to_32bit_w8_body((stride, out_size), _rd(in_), _wra_b(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_rect_buffer_16bit_to_32bit_w4_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        store_16bit_to_32bit(*in_.offset(i as isize), out.offset((i * stride) as isize));
+        store_rect_16bit_to_32bit_w4_body(_op0(i as isize), |o, v| {
+            _op1((((i * stride) as isize) * 4_isize) + o, v)
+        });
     }
 }
 
@@ -402,8 +557,20 @@ pub unsafe fn store_rect_buffer_16bit_to_32bit_w4(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_rect_buffer_16bit_to_32bit_w4`.
+    store_rect_buffer_16bit_to_32bit_w4_body((stride, out_size), _rd(in_), _wra_b(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_rect_buffer_16bit_to_32bit_w8_body(
+    (stride, out_size): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     for i in 0..out_size {
-        store_rect_16bit_to_32bit_w4(*in_.offset(i as isize), out.offset((i * stride) as isize));
+        store_rect_16bit_to_32bit_body(_op0(i as isize), |o, v| {
+            _op1((((i * stride) as isize) * 4_isize) + o, v)
+        });
     }
 }
 
@@ -416,8 +583,18 @@ pub unsafe fn store_rect_buffer_16bit_to_32bit_w8(
     out_size: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_rect_buffer_16bit_to_32bit_w8`.
-    for i in 0..out_size {
-        store_rect_16bit_to_32bit(*in_.offset(i as isize), out.offset((i * stride) as isize));
+    store_rect_buffer_16bit_to_32bit_w8_body((stride, out_size), _rd(in_), _wra_b(out));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn store_buffer_16bit_to_16bit_8x8_body(
+    stride: i32,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
+    for i in 0..8 {
+        _op1(((i * stride) as isize) * 2_isize, _op0(i as isize));
     }
 }
 
@@ -425,12 +602,7 @@ pub unsafe fn store_rect_buffer_16bit_to_32bit_w8(
 #[target_feature(enable = "sse2")]
 pub unsafe fn store_buffer_16bit_to_16bit_8x8(in_: *const __m128i, out: *mut u16, stride: i32) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_buffer_16bit_to_16bit_8x8`.
-    for i in 0..8 {
-        _mm_store_si128(
-            out.offset((i * stride) as isize) as *mut __m128i,
-            *in_.offset(i as isize),
-        );
-    }
+    store_buffer_16bit_to_16bit_8x8_body(stride, _rd(in_), _wra_b(out));
 }
 
 #[inline]
@@ -459,6 +631,33 @@ pub unsafe fn round_shift_16bit(in_: *mut __m128i, size: i32, mut bit: i32) {
         size,
         bit,
     );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn round_shift_16bit_body(
+    (size, mut bit): (i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
+    if bit < 0 {
+        bit = -bit;
+        let mut rounding: __m128i = _mm_set1_epi16((1 << (bit - 1)) as i16);
+        for i in 0..size {
+            _op1(i as isize, _mm_adds_epi16(_op0(i as isize), rounding));
+            _op1(
+                i as isize,
+                _mm_sra_epi16(_op0(i as isize), _mm_cvtsi32_si128(bit)),
+            );
+        }
+    } else if bit > 0 {
+        for i in 0..size {
+            _op1(
+                i as isize,
+                _mm_sll_epi16(_op0(i as isize), _mm_cvtsi32_si128(bit)),
+            );
+        }
+    }
 }
 
 // AOM_AV1_COMMON_X86_AV1_TXFM_SSE2_H_

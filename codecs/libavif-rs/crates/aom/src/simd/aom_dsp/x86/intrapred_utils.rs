@@ -36,6 +36,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use core::arch::x86_64::*;
 
 #[repr(C, align(8))]
@@ -138,9 +139,31 @@ pub unsafe fn transpose4x16_sse2(x: *mut __m128i, d: *mut __m128i) {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn transpose16x16_sse2_simd_1(_in128: [__m128i; 8], _rw128: &mut [__m128i; 8]) {
-    let [w0, w1, w10, w11, w2, w3, w8, w9] = _in128;
-    let [mut w12, mut w13, mut w14, mut w15, mut w4, mut w5, mut w6, mut w7] = *_rw128;
+fn transpose16x16_sse2_body(_op0: impl Fn(isize) -> __m128i, _op1: impl Fn(isize, __m128i)) {
+    let mut w0: __m128i;
+    let mut w1: __m128i;
+    let mut w2: __m128i;
+    let mut w3: __m128i;
+    let mut w4: __m128i;
+    let mut w5: __m128i;
+    let mut w6: __m128i;
+    let mut w7: __m128i;
+    let mut w8: __m128i;
+    let mut w9: __m128i;
+    let mut w10: __m128i;
+    let mut w11: __m128i;
+    let mut w12: __m128i;
+    let mut w13: __m128i;
+    let mut w14: __m128i;
+    let mut w15: __m128i;
+    w0 = _mm_unpacklo_epi8(_op0(0_isize), _op0(1_isize));
+    w1 = _mm_unpacklo_epi8(_op0(2_isize), _op0(3_isize));
+    w2 = _mm_unpacklo_epi8(_op0(4_isize), _op0(5_isize));
+    w3 = _mm_unpacklo_epi8(_op0(6_isize), _op0(7_isize));
+    w8 = _mm_unpacklo_epi8(_op0(8_isize), _op0(9_isize));
+    w9 = _mm_unpacklo_epi8(_op0(10_isize), _op0(11_isize));
+    w10 = _mm_unpacklo_epi8(_op0(12_isize), _op0(13_isize));
+    w11 = _mm_unpacklo_epi8(_op0(14_isize), _op0(15_isize));
     w4 = _mm_unpacklo_epi16(w0, w1);
     w5 = _mm_unpacklo_epi16(w2, w3);
     w12 = _mm_unpacklo_epi16(w8, w9);
@@ -149,14 +172,11 @@ fn transpose16x16_sse2_simd_1(_in128: [__m128i; 8], _rw128: &mut [__m128i; 8]) {
     w7 = _mm_unpackhi_epi32(w4, w5);
     w14 = _mm_unpacklo_epi32(w12, w13);
     w15 = _mm_unpackhi_epi32(w12, w13);
-    *_rw128 = [w12, w13, w14, w15, w4, w5, w6, w7];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn transpose16x16_sse2_simd_2(_in128: [__m128i; 8], _rw128: &mut [__m128i; 8]) {
-    let [w0, w1, w10, w11, w2, w3, w8, w9] = _in128;
-    let [mut w12, mut w13, mut w14, mut w15, mut w4, mut w5, mut w6, mut w7] = *_rw128;
+    // Store first 4-line result
+    _op1(0_isize, _mm_unpacklo_epi64(w6, w14));
+    _op1(1_isize, _mm_unpackhi_epi64(w6, w14));
+    _op1(2_isize, _mm_unpacklo_epi64(w7, w15));
+    _op1(3_isize, _mm_unpackhi_epi64(w7, w15));
     w4 = _mm_unpackhi_epi16(w0, w1);
     w5 = _mm_unpackhi_epi16(w2, w3);
     w12 = _mm_unpackhi_epi16(w8, w9);
@@ -165,96 +185,105 @@ fn transpose16x16_sse2_simd_2(_in128: [__m128i; 8], _rw128: &mut [__m128i; 8]) {
     w7 = _mm_unpackhi_epi32(w4, w5);
     w14 = _mm_unpacklo_epi32(w12, w13);
     w15 = _mm_unpackhi_epi32(w12, w13);
-    *_rw128 = [w12, w13, w14, w15, w4, w5, w6, w7];
+    // Store second 4-line result
+    _op1(4_isize, _mm_unpacklo_epi64(w6, w14));
+    _op1(5_isize, _mm_unpackhi_epi64(w6, w14));
+    _op1(6_isize, _mm_unpacklo_epi64(w7, w15));
+    _op1(7_isize, _mm_unpackhi_epi64(w7, w15));
+    // upper half
+    w0 = _mm_unpackhi_epi8(_op0(0_isize), _op0(1_isize));
+    w1 = _mm_unpackhi_epi8(_op0(2_isize), _op0(3_isize));
+    w2 = _mm_unpackhi_epi8(_op0(4_isize), _op0(5_isize));
+    w3 = _mm_unpackhi_epi8(_op0(6_isize), _op0(7_isize));
+    w8 = _mm_unpackhi_epi8(_op0(8_isize), _op0(9_isize));
+    w9 = _mm_unpackhi_epi8(_op0(10_isize), _op0(11_isize));
+    w10 = _mm_unpackhi_epi8(_op0(12_isize), _op0(13_isize));
+    w11 = _mm_unpackhi_epi8(_op0(14_isize), _op0(15_isize));
+    w4 = _mm_unpacklo_epi16(w0, w1);
+    w5 = _mm_unpacklo_epi16(w2, w3);
+    w12 = _mm_unpacklo_epi16(w8, w9);
+    w13 = _mm_unpacklo_epi16(w10, w11);
+    w6 = _mm_unpacklo_epi32(w4, w5);
+    w7 = _mm_unpackhi_epi32(w4, w5);
+    w14 = _mm_unpacklo_epi32(w12, w13);
+    w15 = _mm_unpackhi_epi32(w12, w13);
+    // Store first 4-line result
+    _op1(8_isize, _mm_unpacklo_epi64(w6, w14));
+    _op1(9_isize, _mm_unpackhi_epi64(w6, w14));
+    _op1(10_isize, _mm_unpacklo_epi64(w7, w15));
+    _op1(11_isize, _mm_unpackhi_epi64(w7, w15));
+    w4 = _mm_unpackhi_epi16(w0, w1);
+    w5 = _mm_unpackhi_epi16(w2, w3);
+    w12 = _mm_unpackhi_epi16(w8, w9);
+    w13 = _mm_unpackhi_epi16(w10, w11);
+    w6 = _mm_unpacklo_epi32(w4, w5);
+    w7 = _mm_unpackhi_epi32(w4, w5);
+    w14 = _mm_unpacklo_epi32(w12, w13);
+    w15 = _mm_unpackhi_epi32(w12, w13);
+    // Store second 4-line result
+    _op1(12_isize, _mm_unpacklo_epi64(w6, w14));
+    _op1(13_isize, _mm_unpackhi_epi64(w6, w14));
+    _op1(14_isize, _mm_unpacklo_epi64(w7, w15));
+    _op1(15_isize, _mm_unpackhi_epi64(w7, w15));
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn transpose16x16_sse2(x: *mut __m128i, d: *mut __m128i) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`x`, `d`) are valid for the region and alignment accessed by `transpose16x16_sse2`.
-    let mut w0: __m128i = _mm_setzero_si128();
-    let mut w1: __m128i = _mm_setzero_si128();
-    let mut w2: __m128i = _mm_setzero_si128();
-    let mut w3: __m128i = _mm_setzero_si128();
-    let mut w4: __m128i = _mm_setzero_si128();
-    let mut w5: __m128i = _mm_setzero_si128();
-    let mut w6: __m128i = _mm_setzero_si128();
-    let mut w7: __m128i = _mm_setzero_si128();
-    let mut w8: __m128i = _mm_setzero_si128();
-    let mut w9: __m128i = _mm_setzero_si128();
-    let mut w10: __m128i = _mm_setzero_si128();
-    let mut w11: __m128i = _mm_setzero_si128();
-    let mut w12: __m128i = _mm_setzero_si128();
-    let mut w13: __m128i = _mm_setzero_si128();
-    let mut w14: __m128i = _mm_setzero_si128();
-    let mut w15: __m128i = _mm_setzero_si128();
-    w0 = _mm_unpacklo_epi8(*x, *x.offset(1));
-    w1 = _mm_unpacklo_epi8(*x.offset(2), *x.offset(3));
-    w2 = _mm_unpacklo_epi8(*x.offset(4), *x.offset(5));
-    w3 = _mm_unpacklo_epi8(*x.offset(6), *x.offset(7));
-    w8 = _mm_unpacklo_epi8(*x.offset(8), *x.offset(9));
-    w9 = _mm_unpacklo_epi8(*x.offset(10), *x.offset(11));
-    w10 = _mm_unpacklo_epi8(*x.offset(12), *x.offset(13));
-    w11 = _mm_unpacklo_epi8(*x.offset(14), *x.offset(15));
-    let mut _rw128 = [w12, w13, w14, w15, w4, w5, w6, w7];
-    transpose16x16_sse2_simd_1([w0, w1, w10, w11, w2, w3, w8, w9], &mut _rw128);
-    [w12, w13, w14, w15, w4, w5, w6, w7] = _rw128;
-    // Store first 4-line result
-    *d = _mm_unpacklo_epi64(w6, w14);
-    *d.offset(1) = _mm_unpackhi_epi64(w6, w14);
-    *d.offset(2) = _mm_unpacklo_epi64(w7, w15);
-    *d.offset(3) = _mm_unpackhi_epi64(w7, w15);
-    let mut _rw128 = [w12, w13, w14, w15, w4, w5, w6, w7];
-    transpose16x16_sse2_simd_2([w0, w1, w10, w11, w2, w3, w8, w9], &mut _rw128);
-    [w12, w13, w14, w15, w4, w5, w6, w7] = _rw128;
-    // Store second 4-line result
-    *d.offset(4) = _mm_unpacklo_epi64(w6, w14);
-    *d.offset(5) = _mm_unpackhi_epi64(w6, w14);
-    *d.offset(6) = _mm_unpacklo_epi64(w7, w15);
-    *d.offset(7) = _mm_unpackhi_epi64(w7, w15);
-    // upper half
-    w0 = _mm_unpackhi_epi8(*x, *x.offset(1));
-    w1 = _mm_unpackhi_epi8(*x.offset(2), *x.offset(3));
-    w2 = _mm_unpackhi_epi8(*x.offset(4), *x.offset(5));
-    w3 = _mm_unpackhi_epi8(*x.offset(6), *x.offset(7));
-    w8 = _mm_unpackhi_epi8(*x.offset(8), *x.offset(9));
-    w9 = _mm_unpackhi_epi8(*x.offset(10), *x.offset(11));
-    w10 = _mm_unpackhi_epi8(*x.offset(12), *x.offset(13));
-    w11 = _mm_unpackhi_epi8(*x.offset(14), *x.offset(15));
-    let mut _rw128 = [w12, w13, w14, w15, w4, w5, w6, w7];
-    transpose16x16_sse2_simd_1([w0, w1, w10, w11, w2, w3, w8, w9], &mut _rw128);
-    [w12, w13, w14, w15, w4, w5, w6, w7] = _rw128;
-    // Store first 4-line result
-    *d.offset(8) = _mm_unpacklo_epi64(w6, w14);
-    *d.offset(9) = _mm_unpackhi_epi64(w6, w14);
-    *d.offset(10) = _mm_unpacklo_epi64(w7, w15);
-    *d.offset(11) = _mm_unpackhi_epi64(w7, w15);
-    let mut _rw128 = [w12, w13, w14, w15, w4, w5, w6, w7];
-    transpose16x16_sse2_simd_2([w0, w1, w10, w11, w2, w3, w8, w9], &mut _rw128);
-    [w12, w13, w14, w15, w4, w5, w6, w7] = _rw128;
-    // Store second 4-line result
-    *d.offset(12) = _mm_unpacklo_epi64(w6, w14);
-    *d.offset(13) = _mm_unpackhi_epi64(w6, w14);
-    *d.offset(14) = _mm_unpacklo_epi64(w7, w15);
-    *d.offset(15) = _mm_unpackhi_epi64(w7, w15);
+    transpose16x16_sse2_body(_rd(x.cast_const()), _wr(d));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_TX_16X16_body(
+    (pitchSrc, pitchDst): (isize, isize),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    _op2: impl Fn(isize, __m128i),
+) {
+    let mut r: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    for j in 0..16 {
+        r[j as usize] = _op0(j as isize * pitchSrc);
+    }
+    _op1(&mut r[..], 0_isize, &mut d[..], 0_isize);
+    for j in 0..16 {
+        _op2(j as isize * pitchDst, d[j as usize]);
+    }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn transpose_TX_16X16(src: *const u8, pitchSrc: isize, dst: *mut u8, pitchDst: isize) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose_TX_16X16`.
-    let mut r: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    for j in 0..16 {
-        r[j as usize] =
-            _mm_loadu_si128(src.offset(j as isize * pitchSrc) as *mut __m128i as *const __m128i);
-    }
-    transpose16x16_sse2(r.as_mut_ptr(), d.as_mut_ptr());
-    for j in 0..16 {
-        _mm_storeu_si128(
-            dst.offset(j as isize * pitchDst) as *mut __m128i,
-            d[j as usize],
-        );
+    transpose_TX_16X16_body(
+        (pitchSrc, pitchDst),
+        _rdu(src),
+        |a0, o0, a1, o1| unsafe {
+            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
+        },
+        _wru(dst),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_body(
+    (pitchSrc, pitchDst, width, height): (isize, isize, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    _op2: impl Fn(isize, __m128i),
+) {
+    for j in (0..height).step_by(16) {
+        for i in (0..width).step_by(16) {
+            transpose_TX_16X16_body(
+                (pitchSrc, pitchDst),
+                |o| _op0(((i as isize * pitchSrc) + (j as isize)) + o),
+                &_op1,
+                |o, v| _op2(((j as isize * pitchDst) + (i as isize)) + o, v),
+            );
+        }
     }
 }
 
@@ -269,16 +298,14 @@ pub unsafe fn transpose(
     height: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose`.
-    for j in (0..height).step_by(16) {
-        for i in (0..width).step_by(16) {
-            transpose_TX_16X16(
-                src.offset(i as isize * pitchSrc).offset(j as isize),
-                pitchSrc,
-                dst.offset(j as isize * pitchDst).offset(i as isize),
-                pitchDst,
-            );
-        }
-    }
+    transpose_body(
+        (pitchSrc, pitchDst, width, height),
+        _rdu(src),
+        |a0, o0, a1, o1| unsafe {
+            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
+        },
+        _wru(dst),
+    );
 }
 
 // AOM_AOM_DSP_X86_INTRAPRED_UTILS_H_
