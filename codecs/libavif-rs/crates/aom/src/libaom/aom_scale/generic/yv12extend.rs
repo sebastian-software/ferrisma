@@ -94,63 +94,29 @@ mod env {
     }
 
     enum ValidatedOp {
-        ExtendLr {
-            buf: *mut u8,
-            off: isize,
-            w: usize,
-            l: usize,
-            r: usize,
-        },
-        CopyRow {
-            sbuf: *mut u8,
-            soff: isize,
-            dbuf: *mut u8,
-            doff: isize,
-            len: usize,
-        },
+        ExtendLr(*mut u8, isize, usize, usize, usize),
+        CopyRow(*mut u8, isize, *mut u8, isize, usize),
     }
 
-    // SAFETY: caller guarantees `p` is non-null, aligned for `T`, readable for `w` elements,
-    // and writable for `l` elements before `p` and `r` elements after `p + w`.
+    // SAFETY: caller guarantees `vop` came from `YbfHandle::run_plane_op`'s validated
+    // non-null, aligned, in-bounds, and (for `CopyRow`) non-overlapping plane spans,
+    // and `map` converts byte-encoded plane pointers to properly aligned `*mut T`.
     #[inline]
-    unsafe fn extend_lr_raw<T: Copy>(p: *mut T, w: usize, l: usize, r: usize) {
+    unsafe fn exec_typed<T: Copy>(vop: ValidatedOp, map: fn(*mut u8) -> *mut T) {
         use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
-        let (lp, rp) = (p.offset(-(l as isize)).cast(), p.add(w).cast());
-        core::extend_row_lr(slm(lp, l), sl(p, w), slm(rp, r));
-    }
-
-    // SAFETY: caller guarantees `s` and `d` are non-null, aligned for `T`, non-overlapping,
-    // and valid for `len` `MaybeUninit<T>` reads and writes respectively.
-    #[inline]
-    unsafe fn copy_row_raw<T: Copy>(s: *const T, d: *mut T, len: usize) {
-        use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
-        core::copy_uninit_row(
-            slm(d.cast::<MaybeUninit<T>>(), len),
-            sl(s.cast::<MaybeUninit<T>>(), len),
-        );
-    }
-
-    #[inline]
-    fn exec_typed<T: Copy>(vop: ValidatedOp, map: fn(*mut u8) -> *mut T) {
         match vop {
-            ValidatedOp::ExtendLr { buf, off, w, l, r } => {
-                let p = map(buf).wrapping_offset(off);
-                // SAFETY: `run_plane_op` validated non-null, aligned, in-bounds extend spans.
-                unsafe { extend_lr_raw(p, w, l, r) }
-            }
-            ValidatedOp::CopyRow {
-                sbuf,
-                soff,
-                dbuf,
-                doff,
-                len,
-            } => {
-                let (s, d) = (
-                    map(sbuf).wrapping_offset(soff),
-                    map(dbuf).wrapping_offset(doff),
+            ValidatedOp::ExtendLr(b, o, w, l, r) => {
+                let p = map(b).wrapping_offset(o);
+                core::extend_row_lr(
+                    slm(p.offset(-(l as isize)).cast(), l),
+                    sl(p, w),
+                    slm(p.add(w).cast(), r),
                 );
-                // SAFETY: `run_plane_op` validated non-null, aligned, in-bounds, non-overlapping spans.
-                unsafe { copy_row_raw(s, d, len) }
+            }
+            ValidatedOp::CopyRow(sb, so, db, do_, n) => {
+                let s = map(sb).wrapping_offset(so).cast::<MaybeUninit<T>>();
+                let d = map(db).wrapping_offset(do_).cast::<MaybeUninit<T>>();
+                core::copy_uninit_row(slm(d, n), sl(s, n));
             }
         }
     }
@@ -182,6 +148,10 @@ mod env {
                 return -2;
             }
             assert!((0..=3).contains(&np));
+            use super::{
+                aom_alloc_frame_buffer as alloc_fb, aom_free_frame_buffer as free_fb,
+                aom_yv12_copy_frame_c as copy_fb,
+            };
             // SAFETY: `self.ybf` is non-null, initialized, and exclusively owned per `ReallocTarget::new`,
             // and `np` was validated to `0..=3` above.
             unsafe {
@@ -192,23 +162,11 @@ mod env {
                 let (d, hbd) = (h.plane_dims(0), h.flags() & YV12_FLAG_HIGHBITDEPTH);
                 let (w, ht, sx, sy) = (d.crop_width, d.crop_height, h.ss_x(), h.ss_y());
                 let mut cfg: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
-                let e = super::aom_alloc_frame_buffer(
-                    &raw mut cfg,
-                    w,
-                    ht,
-                    sx,
-                    sy,
-                    hbd,
-                    nb,
-                    align,
-                    pyr,
-                    0,
-                );
+                let e = alloc_fb(&raw mut cfg, w, ht, sx, sy, hbd, nb, align, pyr, 0);
                 if e != 0 {
-                    return (super::aom_free_frame_buffer(&raw mut cfg), e).1;
+                    return (free_fb(&raw mut cfg), e).1;
                 }
-                super::aom_yv12_copy_frame_c(self.ybf, &raw mut cfg, np);
-                super::aom_free_frame_buffer(self.ybf);
+                (copy_fb(self.ybf, &raw mut cfg, np), free_fb(self.ybf));
                 *self.ybf = cfg;
                 0
             }
@@ -328,15 +286,10 @@ mod env {
                         i32::try_from(i64::from(width) + i64::from(left) + i64::from(right))
                             .expect("linesize overflow");
                     let (buf, base_off) = self.checked_row_span(plane, row, -left, total);
-                    ValidatedOp::ExtendLr {
-                        buf,
-                        off: base_off
-                            .checked_add(left as isize)
-                            .expect("extend offset overflow"),
-                        w: width as usize,
-                        l: left as usize,
-                        r: right as usize,
-                    }
+                    let off = base_off
+                        .checked_add(left as isize)
+                        .expect("extend offset overflow");
+                    ValidatedOp::ExtendLr(buf, off, width as usize, left as usize, right as usize)
                 }
                 PlaneOp::CopyExtendedRow {
                     plane,
@@ -349,13 +302,7 @@ mod env {
                     let (buf, soff) = self.checked_row_span(plane, src_row, -left, linesize);
                     let (_, doff) = self.checked_row_span(plane, dst_row, -left, linesize);
                     assert!(soff.abs_diff(doff) >= linesize as usize);
-                    ValidatedOp::CopyRow {
-                        sbuf: buf,
-                        soff,
-                        dbuf: buf,
-                        doff,
-                        len: linesize as usize,
-                    }
+                    ValidatedOp::CopyRow(buf, soff, buf, doff, linesize as usize)
                 }
                 PlaneOp::CopyRectRow {
                     src,
@@ -389,19 +336,17 @@ mod env {
                         s_end <= d_start || d_end <= s_start,
                         "CopyRectRow src and dst spans overlap"
                     );
-                    ValidatedOp::CopyRow {
-                        sbuf,
-                        soff,
-                        dbuf,
-                        doff,
-                        len: width as usize,
-                    }
+                    ValidatedOp::CopyRow(sbuf, soff, dbuf, doff, width as usize)
                 }
             };
-            if self.is_hbd() {
-                exec_typed::<u16>(vop, |p| CONVERT_TO_SHORTPTR(p));
-            } else {
-                exec_typed::<u8>(vop, |p| p);
+            // SAFETY: `vop` was built above from validated non-null, aligned, in-bounds,
+            // and (for `CopyRow`) non-overlapping spans matching `self.is_hbd()`.
+            unsafe {
+                if self.is_hbd() {
+                    exec_typed::<u16>(vop, |p| CONVERT_TO_SHORTPTR(p));
+                } else {
+                    exec_typed::<u8>(vop, |p| p);
+                }
             }
         }
     }

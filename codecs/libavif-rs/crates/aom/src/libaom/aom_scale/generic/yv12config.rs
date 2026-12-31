@@ -426,7 +426,9 @@ mod core {
         sz: usize,
     ) -> ReallocVal {
         if rc >= 0 {
-            ybf.buffer_alloc = align_ext_fb_base(fb.data, fb.size, sz).unwrap_or(null_mut());
+            if let Some(aligned) = align_ext_fb_base(fb.data, fb.size, sz) {
+                ybf.buffer_alloc = aligned;
+            }
         }
         ReallocVal::ExtFb(rc, fb.data, fb.size)
     }
@@ -853,6 +855,7 @@ mod tests {
             offset: usize,
             fail: bool,
             short_size: bool,
+            null_data: bool,
             ybf_ptr: *const YV12_BUFFER_CONFIG,
             observed_alloc_sz: usize,
         }
@@ -866,6 +869,11 @@ mod tests {
             state.observed_alloc_sz = (*state.ybf_ptr).buffer_alloc_sz;
             if state.fail {
                 return -1;
+            }
+            if state.null_data {
+                (*fb).data = null_mut();
+                (*fb).size = min_size;
+                return 0;
             }
             let needed = min_size + state.offset;
             if state.storage.len() < needed {
@@ -891,6 +899,7 @@ mod tests {
             offset: 7,
             fail: false,
             short_size: false,
+            null_data: false,
             ybf_ptr: &raw const ybf,
             observed_alloc_sz: usize::MAX,
         };
@@ -917,6 +926,8 @@ mod tests {
             assert_eq!(state.observed_alloc_sz, 0);
             assert_eq!(ybf.buffer_alloc.addr() % 32, 0);
             assert_eq!(ybf.buffer_alloc_sz, 0);
+            let saved_alloc = ybf.buffer_alloc;
+            assert!(!saved_alloc.is_null());
             *ybf.c2rust_unnamed_4.c2rust_unnamed.y_buffer = 77;
             assert_eq!(*ybf.c2rust_unnamed_4.c2rust_unnamed.y_buffer, 77);
 
@@ -940,8 +951,32 @@ mod tests {
                 ),
                 AOM_CODEC_MEM_ERROR as i32
             );
+            assert_eq!(ybf.buffer_alloc, saved_alloc);
 
             state.short_size = false;
+            state.null_data = true;
+            state.ybf_ptr = &raw const ybf;
+            assert_eq!(
+                aom_realloc_frame_buffer(
+                    &raw mut ybf,
+                    32,
+                    24,
+                    1,
+                    1,
+                    0,
+                    32,
+                    32,
+                    &raw mut fb,
+                    Some(get_ext_fb),
+                    (&raw mut state).cast::<::core::ffi::c_void>(),
+                    false,
+                    0,
+                ),
+                AOM_CODEC_MEM_ERROR as i32
+            );
+            assert_eq!(ybf.buffer_alloc, saved_alloc);
+
+            state.null_data = false;
             state.fail = true;
             state.ybf_ptr = &raw const ybf;
             assert_eq!(
@@ -962,6 +997,7 @@ mod tests {
                 ),
                 AOM_CODEC_MEM_ERROR as i32
             );
+            assert_eq!(ybf.buffer_alloc, saved_alloc);
 
             assert_eq!(aom_free_frame_buffer(&raw mut ybf), 0);
         }

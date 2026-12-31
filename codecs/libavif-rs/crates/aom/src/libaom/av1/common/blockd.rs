@@ -225,14 +225,15 @@ mod env {
     use core::mem::MaybeUninit;
     use core::slice::from_raw_parts_mut as slm;
 
+    use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit};
     use crate::av1::common::restoration::{set_default_sgrproj, set_default_wiener};
     use crate::av1::common::scale::av1_is_scaled;
     use crate::types::*;
 
     use super::{
-        for_each_txk_cell, motion_mode_from_refs, reset_entropy_ctx_core,
-        reset_loop_filter_delta_fields, set_entropy_contexts, tx_type_from_xd, tx_unit_dims,
-        vartx_max_txsize_fields,
+        allowed_motion_mode_fields, for_each_txk_cell, mbmi_is_inter, motion_variation_eligible,
+        reset_entropy_ctx_core, reset_entropy_plane_dims, reset_loop_filter_delta_fields,
+        set_entropy_contexts, tx_type_core, tx_unit_dims, vartx_max_txsize_fields,
     };
 
     pub(super) enum BlockdOp {
@@ -291,24 +292,22 @@ mod env {
         }
     }
 
-    enum Step {
-        SetEnt(usize, usize),
+    pub(super) enum Step {
+        SetEnt,
         Cr,
-        Pl(usize),
-        Clear(usize, usize, usize),
+        Clear(usize),
         Lf,
         Lr(usize),
-        TxkSt,
-        TxkWr(isize),
+        TxkWr(usize, usize),
         TtInit,
-        TtRd(isize),
+        TtRd,
         VtLl,
         MmInit,
-        MmGm(isize),
+        MmGm,
         MmSc,
     }
 
-    enum Out<'a> {
+    pub(super) enum Out<'a> {
         None,
         SetEnt(
             &'a mut [MaybeUninit<ENTROPY_CONTEXT>],
@@ -319,16 +318,21 @@ mod env {
             i32,
         ),
         Bool(bool),
-        Pl(i32, i32),
         Clear(
             &'a mut [MaybeUninit<ENTROPY_CONTEXT>],
             &'a mut [MaybeUninit<ENTROPY_CONTEXT>],
         ),
         Lf(&'a mut i8, &'a mut [i8; 4]),
-        St(isize),
-        TtInit(&'a MACROBLOCKD, &'a MB_MODE_INFO),
+        TtInit(bool, bool, i32, i32, PREDICTION_MODE, UV_PREDICTION_MODE),
         Tt(TX_TYPE),
-        Mm(&'a MACROBLOCKD, &'a MB_MODE_INFO),
+        Mm(
+            bool,
+            i32,
+            BLOCK_SIZE,
+            PREDICTION_MODE,
+            [MV_REFERENCE_FRAME; 2],
+            u8,
+        ),
         Wm(TransformationType),
     }
 
@@ -342,91 +346,276 @@ mod env {
         }
 
         #[inline(always)]
-        fn step(&self, s: Step) -> Out<'a> {
-            // SAFETY: `BlockdCall::new` guarantees pointers in `self.0` satisfy the selected op's preconditions.
+        pub(super) fn step(&mut self, s: Step) -> Out<'_> {
+            enum R {
+                SetEnt(
+                    *const MACROBLOCKD,
+                    *mut macroblockd_plane,
+                    usize,
+                    usize,
+                    usize,
+                    isize,
+                    isize,
+                ),
+                Cr(*mut MACROBLOCKD),
+                Clear(*mut MACROBLOCKD, BLOCK_SIZE, i32, usize),
+                Lf(*mut MACROBLOCKD),
+                Lr(*mut MACROBLOCKD, usize),
+                TxkWr(*mut MACROBLOCKD, usize, usize, TX_TYPE),
+                TtInit(*const MACROBLOCKD, usize),
+                TtRd(*const MACROBLOCKD, PLANE_TYPE, i32, i32),
+                VtLl(*const MACROBLOCKD),
+                MmInit(*const MACROBLOCKD, *const MB_MODE_INFO),
+                MmGm(*const WarpedMotionParams, *const MB_MODE_INFO),
+                MmSc(*const MACROBLOCKD),
+            }
+            let r = match (&self.0, s) {
+                (BlockdOp::SetEnt(xd, pd, p, _, ts, _, aoff, loff), Step::SetEnt) => {
+                    let pu = usize::try_from(*p).expect("negative plane");
+                    assert!(pu < MAX_MB_PLANE as usize && !xd.is_null() && !pd.is_null());
+                    let (tw, th) = tx_unit_dims(*ts);
+                    R::SetEnt(*xd, *pd, pu, tw, th, *aoff as isize, *loff as isize)
+                }
+                (BlockdOp::ResetEnt(xd, ..), Step::Cr) => {
+                    assert!(!xd.is_null());
+                    R::Cr(*xd)
+                }
+                (BlockdOp::ResetEnt(xd, bs, np), Step::Clear(i)) => {
+                    assert!(!xd.is_null() && i < MAX_MB_PLANE as usize && *np >= 1);
+                    R::Clear(*xd, *bs, *np, i)
+                }
+                (BlockdOp::ResetLf(xd, _), Step::Lf) => {
+                    assert!(!xd.is_null());
+                    R::Lf(*xd)
+                }
+                (BlockdOp::ResetLr(xd, np), Step::Lr(p)) => {
+                    let max_p = usize::try_from(*np).expect("negative num_planes");
+                    assert!(!xd.is_null() && p < max_p && p < MAX_MB_PLANE as usize);
+                    R::Lr(*xd, p)
+                }
+                (BlockdOp::UpdateTxk(xd, br, bc, ts, tt), Step::TxkWr(r, c)) => {
+                    let br_u = usize::try_from(*br).expect("negative blk_row");
+                    let bc_u = usize::try_from(*bc).expect("negative blk_col");
+                    let (txw, txh) = tx_unit_dims(*ts);
+                    let is_64 = txw == tx_size_wide_unit[TX_64X64 as usize] as usize
+                        || txh == tx_size_high_unit[TX_64X64 as usize] as usize;
+                    let tx_unit = tx_size_wide_unit[TX_16X16 as usize] as usize;
+                    assert!(
+                        !xd.is_null()
+                            && ((r == br_u && c == bc_u)
+                                || (is_64
+                                    && r >= br_u
+                                    && c >= bc_u
+                                    && r - br_u < txh
+                                    && c - bc_u < txw
+                                    && (r - br_u) % tx_unit == 0
+                                    && (c - bc_u) % tx_unit == 0)),
+                        "txk cell out of bounds"
+                    );
+                    R::TxkWr(*xd, r, c, *tt)
+                }
+                (BlockdOp::TxType(xd, pt, ..), Step::TtInit) => {
+                    assert!(!xd.is_null() && (*pt as usize) < MAX_MB_PLANE as usize);
+                    R::TtInit(*xd, *pt as usize)
+                }
+                (BlockdOp::TxType(xd, pt, r, c, ..), Step::TtRd) => {
+                    assert!(
+                        !xd.is_null()
+                            && (*pt as usize) < MAX_MB_PLANE as usize
+                            && *r >= 0
+                            && *c >= 0
+                    );
+                    R::TtRd(*xd, *pt, *r, *c)
+                }
+                (BlockdOp::VartxMax(xd, ..), Step::VtLl) => {
+                    assert!(!xd.is_null());
+                    R::VtLl(*xd)
+                }
+                (BlockdOp::MotionMode(_, xd, m, _), Step::MmInit) => {
+                    assert!(!xd.is_null() && !m.is_null());
+                    R::MmInit(*xd, *m)
+                }
+                (BlockdOp::MotionMode(gm, _, m, _), Step::MmGm) => {
+                    assert!(!gm.is_null() && !m.is_null());
+                    R::MmGm(*gm, *m)
+                }
+                (BlockdOp::MotionMode(_, xd, ..), Step::MmSc) => {
+                    assert!(!xd.is_null());
+                    R::MmSc(*xd)
+                }
+                _ => panic!("mismatched BlockdCall Step"),
+            };
+            #[inline(always)]
+            fn checked_txk_off(stride: i32, r: usize, c: usize) -> isize {
+                let st = isize::try_from(stride)
+                    .ok()
+                    .filter(|&v| v >= 0)
+                    .expect("invalid tx_type_map_stride");
+                isize::try_from(r)
+                    .ok()
+                    .and_then(|rv| rv.checked_mul(st))
+                    .and_then(|v| v.checked_add(isize::try_from(c).ok()?))
+                    .expect("txk offset overflow")
+            }
+            #[inline(always)]
+            fn checked_tt_off(
+                pt: PLANE_TYPE,
+                r: i32,
+                c: i32,
+                sx: i32,
+                sy: i32,
+                stride: i32,
+                inter: bool,
+            ) -> isize {
+                let (y, x) = if u32::from(pt) == PLANE_TYPE_Y {
+                    (r, c)
+                } else {
+                    assert!(inter && (0..2).contains(&sx) && (0..2).contains(&sy));
+                    (
+                        r.checked_shl(sy as u32).expect("txk y overflow"),
+                        c.checked_shl(sx as u32).expect("txk x overflow"),
+                    )
+                };
+                checked_txk_off(stride, y as usize, x as usize)
+            }
+            #[inline(always)]
+            fn checked_clear_dims(
+                bs: BLOCK_SIZE,
+                np: i32,
+                cr: bool,
+                i: usize,
+                sx: i32,
+                sy: i32,
+            ) -> (usize, usize) {
+                assert!(i < (1 + (np - 1) * i32::from(cr)) as usize);
+                reset_entropy_plane_dims(bs, sx, sy)
+            }
+            // SAFETY: `BlockdCall::new` guarantees pointers in `self.0` satisfy the selected op's preconditions;
+            // bounds/indices were validated above and `&mut self` prevents aliasing `&mut` borrows.
             unsafe {
-                match (&self.0, s) {
-                    (BlockdOp::SetEnt(xd, pd, p, .., aoff, loff), Step::SetEnt(tw, th)) => {
-                        let pl = &(**xd).plane[*p as usize];
+                match r {
+                    R::SetEnt(xd, pd, p, tw, th, aoff, loff) => {
+                        let (pl, ap, lp) = (
+                            &(*xd).plane[p],
+                            (*pd).above_entropy_context,
+                            (*pd).left_entropy_context,
+                        );
+                        assert!(!ap.is_null() && !lp.is_null());
                         Out::SetEnt(
-                            slm(
-                                (**pd).above_entropy_context.offset(*aoff as isize).cast(),
-                                tw,
-                            ),
-                            slm(
-                                (**pd).left_entropy_context.offset(*loff as isize).cast(),
-                                th,
-                            ),
-                            (**xd).mb_to_right_edge,
-                            (**xd).mb_to_bottom_edge,
+                            slm(ap.offset(aoff).cast(), tw),
+                            slm(lp.offset(loff).cast(), th),
+                            (*xd).mb_to_right_edge,
+                            (*xd).mb_to_bottom_edge,
                             pl.subsampling_x,
                             pl.subsampling_y,
                         )
                     }
-                    (BlockdOp::ResetEnt(xd, ..), Step::Cr) => Out::Bool((**xd).is_chroma_ref),
-                    (BlockdOp::ResetEnt(xd, ..), Step::Pl(i)) => {
-                        Out::Pl((**xd).plane[i].subsampling_x, (**xd).plane[i].subsampling_y)
+                    R::Cr(xd) => Out::Bool((*xd).is_chroma_ref),
+                    R::Clear(xd, bs, np, i) => {
+                        let pl = &(*xd).plane[i];
+                        let (tw, th) = checked_clear_dims(
+                            bs,
+                            np,
+                            (*xd).is_chroma_ref,
+                            i,
+                            pl.subsampling_x,
+                            pl.subsampling_y,
+                        );
+                        assert!(
+                            !pl.above_entropy_context.is_null()
+                                && !pl.left_entropy_context.is_null()
+                        );
+                        Out::Clear(
+                            slm(pl.above_entropy_context.cast(), tw),
+                            slm(pl.left_entropy_context.cast(), th),
+                        )
                     }
-                    (BlockdOp::ResetEnt(xd, ..), Step::Clear(i, tw, th)) => Out::Clear(
-                        slm((**xd).plane[i].above_entropy_context.cast(), tw),
-                        slm((**xd).plane[i].left_entropy_context.cast(), th),
+                    R::Lf(xd) => Out::Lf(
+                        &mut *(&raw mut (*xd).delta_lf_from_base),
+                        &mut *(&raw mut (*xd).delta_lf),
                     ),
-                    (BlockdOp::ResetLf(xd, _), Step::Lf) => Out::Lf(
-                        &mut *(&raw mut (**xd).delta_lf_from_base),
-                        &mut *(&raw mut (**xd).delta_lf),
-                    ),
-                    (BlockdOp::ResetLr(xd, _), Step::Lr(p)) => {
-                        set_default_wiener(&raw mut (**xd).wiener_info[p]);
-                        set_default_sgrproj(&raw mut (**xd).sgrproj_info[p]);
+                    R::Lr(xd, p) => {
+                        (
+                            (
+                                set_default_wiener(&raw mut (*xd).wiener_info[p]),
+                                set_default_sgrproj(&raw mut (*xd).sgrproj_info[p]),
+                            ),
+                            Out::None,
+                        )
+                            .1
+                    }
+                    R::TxkWr(xd, r, c, tt) => {
+                        assert!(!(*xd).tx_type_map.is_null());
+                        (*xd)
+                            .tx_type_map
+                            .offset(checked_txk_off((*xd).tx_type_map_stride, r, c))
+                            .write(tt as u8);
                         Out::None
                     }
-                    (BlockdOp::UpdateTxk(xd, ..), Step::TxkSt) => {
-                        Out::St((**xd).tx_type_map_stride as isize)
+                    R::TtInit(xd, pt) => {
+                        let (m, pl) = (&**(*xd).mi, &(*xd).plane[pt]);
+                        Out::TtInit(
+                            (*xd).lossless[m.segment_id() as usize] != 0,
+                            mbmi_is_inter(m),
+                            pl.subsampling_x,
+                            pl.subsampling_y,
+                            m.mode,
+                            m.uv_mode,
+                        )
                     }
-                    (BlockdOp::UpdateTxk(xd, .., tt), Step::TxkWr(o)) => {
-                        (**xd).tx_type_map.offset(o).write(*tt as u8);
-                        Out::None
+                    R::TtRd(xd, pt, r, c) => {
+                        let (m, pl) = (&**(*xd).mi, &(*xd).plane[pt as usize]);
+                        assert!(!(*xd).tx_type_map.is_null());
+                        Out::Tt(*(*xd).tx_type_map.offset(checked_tt_off(
+                            pt,
+                            r,
+                            c,
+                            pl.subsampling_x,
+                            pl.subsampling_y,
+                            (*xd).tx_type_map_stride,
+                            mbmi_is_inter(m),
+                        )) as TX_TYPE)
                     }
-                    (BlockdOp::TxType(xd, ..), Step::TtInit) => Out::TtInit(&**xd, &**(**xd).mi),
-                    (BlockdOp::TxType(xd, ..), Step::TtRd(o)) => {
-                        Out::Tt(*(**xd).tx_type_map.offset(o) as TX_TYPE)
+                    R::VtLl(xd) => {
+                        Out::Bool((*xd).lossless[(**(*xd).mi).segment_id() as usize] != 0)
                     }
-                    (BlockdOp::VartxMax(xd, ..), Step::VtLl) => {
-                        Out::Bool((**xd).lossless[(**(**xd).mi).segment_id() as usize] != 0)
+                    R::MmInit(xd, m) => Out::Mm(
+                        (*m).overlappable_neighbors != 0,
+                        (*xd).cur_frame_force_integer_mv,
+                        (*m).bsize,
+                        (*m).mode,
+                        (*m).ref_frame,
+                        (*m).num_proj_ref,
+                    ),
+                    R::MmGm(gm, m) => {
+                        let r0 = i32::from((*m).ref_frame[0]);
+                        assert!((0..REF_FRAMES as i32).contains(&r0));
+                        Out::Wm((*gm.offset(r0 as isize)).wmtype)
                     }
-                    (BlockdOp::MotionMode(_, xd, m, _), Step::MmInit) => Out::Mm(&**xd, &**m),
-                    (BlockdOp::MotionMode(gm, ..), Step::MmGm(r)) => {
-                        Out::Wm((*gm.offset(r)).wmtype)
+                    R::MmSc(xd) => {
+                        assert!(!(*xd).block_ref_scale_factors[0].is_null());
+                        Out::Bool(av1_is_scaled((*xd).block_ref_scale_factors[0]) != 0)
                     }
-                    (BlockdOp::MotionMode(_, xd, ..), Step::MmSc) => {
-                        Out::Bool(av1_is_scaled((**xd).block_ref_scale_factors[0]) != 0)
-                    }
-                    _ => unreachable!(),
                 }
             }
         }
 
         #[inline(always)]
-        pub(super) fn exec(self) -> BlockdRes {
+        pub(super) fn exec(mut self) -> BlockdRes {
             match self.0 {
                 BlockdOp::SetEnt(_, _, _, pbs, ts, eob, aoff, loff) => {
-                    let (tw, th) = tx_unit_dims(ts);
-                    let Out::SetEnt(a, l, re, be, sx, sy) = self.step(Step::SetEnt(tw, th)) else {
+                    let Out::SetEnt(a, l, re, be, sx, sy) = self.step(Step::SetEnt) else {
                         unreachable!()
                     };
                     set_entropy_contexts(a, l, re, be, sx, sy, pbs, ts, eob, aoff, loff);
                     BlockdRes::Unit
                 }
-                BlockdOp::ResetEnt(_, bs, np) => {
+                BlockdOp::ResetEnt(_, _, np) => {
                     let Out::Bool(cr) = self.step(Step::Cr) else {
                         unreachable!()
                     };
-                    reset_entropy_ctx_core(bs, np, cr, |i, dims| {
-                        let Out::Pl(sx, sy) = self.step(Step::Pl(i)) else {
-                            unreachable!()
-                        };
-                        let (tw, th) = dims(sx, sy);
-                        let Out::Clear(a, l) = self.step(Step::Clear(i, tw, th)) else {
+                    reset_entropy_ctx_core(np, cr, |i| {
+                        let Out::Clear(a, l) = self.step(Step::Clear(i)) else {
                             unreachable!()
                         };
                         a.fill(MaybeUninit::new(0));
@@ -448,24 +637,35 @@ mod env {
                     BlockdRes::Unit
                 }
                 BlockdOp::UpdateTxk(_, br, bc, ts, _) => {
-                    let Out::St(st) = self.step(Step::TxkSt) else {
-                        unreachable!()
-                    };
                     for_each_txk_cell(br as usize, bc as usize, ts, |r, c| {
-                        self.step(Step::TxkWr(r as isize * st + c as isize));
+                        self.step(Step::TxkWr(r, c));
                     });
                     BlockdRes::Unit
                 }
                 BlockdOp::TxType(_, pt, r, c, ts, red) => {
-                    let Out::TtInit(xr, m) = self.step(Step::TtInit) else {
+                    let Out::TtInit(ll, inter, sx, sy, mode, uv_mode) = self.step(Step::TtInit)
+                    else {
                         unreachable!()
                     };
-                    BlockdRes::TxType(tx_type_from_xd(xr, m, pt, r, c, ts, red, |o| {
-                        let Out::Tt(t) = self.step(Step::TtRd(o)) else {
-                            unreachable!()
-                        };
-                        t
-                    }))
+                    BlockdRes::TxType(tx_type_core(
+                        ll,
+                        inter,
+                        pt,
+                        r,
+                        c,
+                        ts,
+                        red,
+                        sx,
+                        sy,
+                        mode,
+                        uv_mode,
+                        |_, _| {
+                            let Out::Tt(t) = self.step(Step::TtRd) else {
+                                unreachable!()
+                            };
+                            t
+                        },
+                    ))
                 }
                 BlockdOp::VartxMax(_, bs, p) => {
                     let Out::Bool(ll) = self.step(Step::VtLl) else {
@@ -474,25 +674,25 @@ mod env {
                     BlockdRes::I32(vartx_max_txsize_fields(ll, bs, p))
                 }
                 BlockdOp::MotionMode(_, _, _, allow_wm) => {
-                    let Out::Mm(xr, mr) = self.step(Step::MmInit) else {
+                    let Out::Mm(ov, fi, bs, md, rf, npr) = self.step(Step::MmInit) else {
                         unreachable!()
                     };
-                    BlockdRes::MotionMode(motion_mode_from_refs(
-                        xr,
-                        mr,
-                        allow_wm,
-                        |r| {
-                            let Out::Wm(w) = self.step(Step::MmGm(r)) else {
-                                unreachable!()
-                            };
-                            w
-                        },
-                        || {
-                            let Out::Bool(s) = self.step(Step::MmSc) else {
-                                unreachable!()
-                            };
-                            s
-                        },
+                    let gmt = if ov && fi == 0 {
+                        let Out::Wm(w) = self.step(Step::MmGm) else {
+                            unreachable!()
+                        };
+                        w
+                    } else {
+                        IDENTITY as TransformationType
+                    };
+                    let sc = ov && motion_variation_eligible(bs, md, rf[1], npr, allow_wm, fi) && {
+                        let Out::Bool(s) = self.step(Step::MmSc) else {
+                            unreachable!()
+                        };
+                        s
+                    };
+                    BlockdRes::MotionMode(allowed_motion_mode_fields(
+                        gmt, fi, sc, ov, bs, md, rf[1], npr, allow_wm,
                     ))
                 }
             }
@@ -535,16 +735,10 @@ fn reset_entropy_plane_dims(bsize: BLOCK_SIZE, ss_x: i32, ss_y: i32) -> (usize, 
 }
 
 #[inline]
-fn reset_entropy_ctx_core(
-    bs: BLOCK_SIZE,
-    np: i32,
-    is_chroma_ref: bool,
-    mut clear_plane: impl FnMut(usize, &dyn Fn(i32, i32) -> (usize, usize)),
-) {
+fn reset_entropy_ctx_core(np: i32, is_chroma_ref: bool, mut clear_plane: impl FnMut(usize)) {
     let n = (1 + (np - 1) * i32::from(is_chroma_ref)) as usize;
-    let dims = |sx, sy| reset_entropy_plane_dims(bs, sx, sy);
     for i in 0..n {
-        clear_plane(i, &dims);
+        clear_plane(i);
     }
 }
 
@@ -1013,35 +1207,6 @@ fn tx_type_core(
         )
     };
     validate_tx_type_flags(inter, ts, red, tt, cl)
-}
-
-#[inline]
-fn tx_type_from_xd(
-    xd: &MACROBLOCKD,
-    m: &MB_MODE_INFO,
-    pt: PLANE_TYPE,
-    r: i32,
-    c: i32,
-    ts: TX_SIZE,
-    red: i32,
-    read_map: impl FnOnce(isize) -> TX_TYPE,
-) -> TX_TYPE {
-    let pl = &xd.plane[pt as usize];
-    let stride = xd.tx_type_map_stride as isize;
-    tx_type_core(
-        xd.lossless[m.segment_id() as usize] != 0,
-        mbmi_is_inter(m),
-        pt,
-        r,
-        c,
-        ts,
-        red,
-        pl.subsampling_x,
-        pl.subsampling_y,
-        m.mode,
-        m.uv_mode,
-        |y, x| read_map(y * stride + x),
-    )
 }
 
 // SAFETY: caller guarantees `xd` and `*xd.mi` point to initialized structs and
@@ -1560,7 +1725,6 @@ pub(crate) fn interintra_allowed_ref(rf: &[MV_REFERENCE_FRAME; 2]) -> bool {
     i32::from(rf[0]) > INTRA_FRAME as i32 && i32::from(rf[1]) <= INTRA_FRAME as i32
 }
 
-#[cfg(feature = "decode")]
 #[inline]
 fn interintra_pred_fields(
     bsize: BLOCK_SIZE,
@@ -1677,52 +1841,6 @@ fn allowed_motion_mode_fields(
         return OBMC_CAUSAL as MOTION_MODE;
     }
     SIMPLE_TRANSLATION as MOTION_MODE
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn motion_mode_core(
-    overlappable: bool,
-    fi: i32,
-    bs: BLOCK_SIZE,
-    md: PREDICTION_MODE,
-    rf: [MV_REFERENCE_FRAME; 2],
-    npr: u8,
-    allow_wm: i32,
-    gm_type: impl FnOnce(isize) -> TransformationType,
-    is_ref0_scaled: impl FnOnce() -> bool,
-) -> MOTION_MODE {
-    if !overlappable {
-        return SIMPLE_TRANSLATION as MOTION_MODE;
-    }
-    let gmt = if fi == 0 {
-        gm_type(rf[0] as isize)
-    } else {
-        IDENTITY as TransformationType
-    };
-    let sc = motion_variation_eligible(bs, md, rf[1], npr, allow_wm, fi) && is_ref0_scaled();
-    allowed_motion_mode_fields(gmt, fi, sc, true, bs, md, rf[1], npr, allow_wm)
-}
-
-#[inline]
-fn motion_mode_from_refs(
-    xd: &MACROBLOCKD,
-    m: &MB_MODE_INFO,
-    allow_wm: i32,
-    gm_type: impl FnOnce(isize) -> TransformationType,
-    is_ref0_scaled: impl FnOnce() -> bool,
-) -> MOTION_MODE {
-    motion_mode_core(
-        m.overlappable_neighbors != 0,
-        xd.cur_frame_force_integer_mv,
-        m.bsize,
-        m.mode,
-        m.ref_frame,
-        m.num_proj_ref,
-        allow_wm,
-        gm_type,
-        is_ref0_scaled,
-    )
 }
 
 // SAFETY: caller guarantees `xd` and `m` point to initialized structs, `gm`
@@ -1925,5 +2043,77 @@ mod tests {
         assert_eq!(buf[2 * stride + 17], 0);
         assert_eq!(buf[stride + 3], ADST_DCT as u8);
         assert_eq!(buf[stride + 19], H_DCT as u8);
+    }
+
+    #[test]
+    fn reset_lf_and_tx_type_under_miri() {
+        // SAFETY: zeroed C structs are valid for the fields exercised.
+        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        xd.delta_lf_from_base = 9;
+        xd.delta_lf = [1, 2, 3, 4];
+        // SAFETY: `xd` is initialized and exclusively owned here.
+        unsafe { av1_reset_loop_filter_delta(&raw mut xd, 3) };
+        assert_eq!(xd.delta_lf_from_base, 0);
+        assert_eq!(xd.delta_lf, [0, 0, 0, 0]);
+
+        let mut map = [DCT_DCT as u8; 16];
+        map[5] = ADST_DCT as u8;
+        let mut mi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        mi.ref_frame = [LAST_FRAME as i8, NONE_FRAME as i8];
+        let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mi;
+        xd.mi = &raw mut mi_ptr;
+        xd.tx_type_map = map.as_mut_ptr();
+        xd.tx_type_map_stride = 4;
+        // SAFETY: `xd`, `*xd.mi`, and `xd.tx_type_map` cover `(1, 1)`.
+        let tt = unsafe {
+            av1_get_tx_type(
+                &raw const xd,
+                PLANE_TYPE_Y as PLANE_TYPE,
+                1,
+                1,
+                TX_8X8 as TX_SIZE,
+                0,
+            )
+        };
+        assert_eq!(tt, ADST_DCT as TX_TYPE);
+    }
+
+    #[test]
+    #[should_panic]
+    fn blockd_call_rejects_oob_txk_write() {
+        let mut map = [0u8; 16];
+        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        xd.tx_type_map = map.as_mut_ptr();
+        xd.tx_type_map_stride = 4;
+        // SAFETY: valid `UpdateTxk` op for cell `(0, 0)` of `TX_8X8`.
+        let mut call = unsafe {
+            BC::new(BO::UpdateTxk(
+                &raw mut xd,
+                0,
+                0,
+                TX_8X8 as TX_SIZE,
+                IDTX as TX_TYPE,
+            ))
+        };
+        let _ = call.step(env::Step::TxkWr(4096, 0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn blockd_call_rejects_oob_clear_plane() {
+        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        xd.is_chroma_ref = false;
+        // SAFETY: valid `ResetEnt` op for 1 active plane (`is_chroma_ref == false`).
+        let mut call = unsafe { BC::new(BO::ResetEnt(&raw mut xd, BLOCK_8X8, 3)) };
+        let _ = call.step(env::Step::Clear(1));
+    }
+
+    #[test]
+    #[should_panic]
+    fn blockd_call_rejects_oob_lr_plane() {
+        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        // SAFETY: valid `ResetLr` op for `np = 1`.
+        let mut call = unsafe { BC::new(BO::ResetLr(&raw mut xd, 1)) };
+        let _ = call.step(env::Step::Lr(2));
     }
 }

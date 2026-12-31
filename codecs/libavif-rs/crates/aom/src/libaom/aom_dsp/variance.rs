@@ -79,12 +79,12 @@ mod env {
         }
     }
 
-    enum VarStep {
+    pub(super) enum VarStep {
         P8,
         P16,
         Wr(u32),
     }
-    enum VarOut<'a> {
+    pub(super) enum VarOut<'a> {
         U8(Plane2D<'a, u8>, Plane2D<'a, u8>),
         U16(Plane2D<'a, u16>, Plane2D<'a, u16>),
         None,
@@ -112,8 +112,14 @@ mod env {
         }
 
         #[inline(always)]
-        fn step(&self, s: VarStep) -> VarOut<'_> {
-            // SAFETY: `VarMse::new` guarantees `a`/`b` cover `W x H` for `BD` and `sse` is writable.
+        pub(super) fn step(&mut self, s: VarStep) -> VarOut<'_> {
+            match s {
+                VarStep::P8 => assert_eq!(BD, 0),
+                VarStep::P16 => assert_ne!(BD, 0),
+                VarStep::Wr(_) => assert!(!self.4.is_null() && self.4.is_aligned()),
+            }
+            // SAFETY: `VarMse::new` guarantees `a`/`b` cover `W x H` for `BD` and `sse` is writable;
+            // `BD` and `sse` non-null/alignment were checked above and `&mut self` prevents aliasing.
             unsafe {
                 match s {
                     VarStep::P8 => VarOut::U8(
@@ -133,7 +139,7 @@ mod env {
         }
 
         #[inline(always)]
-        pub(super) fn run(self) -> u32 {
+        pub(super) fn run(mut self) -> u32 {
             let (var, sv) = if BD == 0 {
                 let VarOut::U8(pa, pb) = self.step(VarStep::P8) else {
                     unreachable!()
@@ -179,21 +185,24 @@ mod env {
         Osub(*const u8, i32, i32, i32, *const i32, *const i32, *mut u32),
     }
 
-    enum SubReq {
-        A,
-        B,
-        Sec,
-        Msk,
-        Wsrc,
-        Mask,
+    pub(super) enum SubReq {
+        Read,
         Wr(u32),
     }
-    enum SubGot<'a> {
-        P8(Plane2D<'a, u8>),
-        P16(Plane2D<'a, u16>),
-        S8(&'a [u8]),
-        S16(&'a [u16]),
-        Si32(&'a [i32]),
+    pub(super) enum SubGot<'a> {
+        Sub8(Plane2D<'a, u8>, Plane2D<'a, u8>),
+        Sub16(Plane2D<'a, u16>, Plane2D<'a, u16>),
+        Avg8(Plane2D<'a, u8>, Plane2D<'a, u8>, &'a [u8]),
+        Avg16(Plane2D<'a, u16>, Plane2D<'a, u16>, &'a [u16]),
+        Msk8(Plane2D<'a, u8>, Plane2D<'a, u8>, &'a [u8], Plane2D<'a, u8>),
+        Msk16(
+            Plane2D<'a, u16>,
+            Plane2D<'a, u16>,
+            &'a [u16],
+            Plane2D<'a, u8>,
+        ),
+        Obmc8(Plane2D<'a, u8>, &'a [i32], &'a [i32]),
+        Obmc16(Plane2D<'a, u16>, &'a [i32], &'a [i32]),
         None,
     }
 
@@ -207,61 +216,90 @@ mod env {
         }
 
         #[inline(always)]
-        fn step(&self, req: SubReq) -> SubGot<'_> {
-            let (w1, h1, wh) = (W + 1, H + 1, W * H);
+        pub(super) fn step(&mut self, req: SubReq) -> SubGot<'_> {
+            let (w1, h1, wh) = (
+                W + 1,
+                H + 1,
+                W.checked_mul(H).expect("subpel area overflow"),
+            );
             enum R {
-                P8(*const u8, isize, usize, usize),
-                P16(*const u8, isize, usize, usize),
-                S8(*const u8, usize),
-                S16(*const u8, usize),
-                Si32(*const i32, usize),
+                Sub8(*const u8, isize, *const u8, isize),
+                Sub16(*const u16, isize, *const u16, isize),
+                Avg8(*const u8, isize, *const u8, isize, *const u8),
+                Avg16(*const u16, isize, *const u16, isize, *const u16),
+                Msk8(
+                    *const u8,
+                    isize,
+                    *const u8,
+                    isize,
+                    *const u8,
+                    *const u8,
+                    isize,
+                ),
+                Msk16(
+                    *const u16,
+                    isize,
+                    *const u16,
+                    isize,
+                    *const u16,
+                    *const u8,
+                    isize,
+                ),
+                Obmc8(*const u8, isize, usize, usize, *const i32, *const i32),
+                Obmc16(*const u16, isize, usize, usize, *const i32, *const i32),
                 Wr(*mut u32, u32),
             }
+            let chk_sl = |p: *const u8| assert!(wh == 0 || !p.is_null());
+            let chk_sl16 = |p: *const u16| assert!(wh == 0 || (!p.is_null() && p.is_aligned()));
+            let chk_i32 = |p: *const i32| assert!(wh == 0 || (!p.is_null() && p.is_aligned()));
             let r = match (&self.0, req) {
-                (
-                    SubOp::Sub(a, s, ..)
-                    | SubOp::Avg(a, s, ..)
-                    | SubOp::Msk(a, s, ..)
-                    | SubOp::Osub(a, s, ..),
-                    SubReq::A,
-                ) if BD == 0 => R::P8(*a, *s as isize, w1, h1),
-                (
-                    SubOp::Sub(a, s, ..)
-                    | SubOp::Avg(a, s, ..)
-                    | SubOp::Msk(a, s, ..)
-                    | SubOp::Osub(a, s, ..),
-                    SubReq::A,
-                ) => R::P16(*a, *s as isize, w1, h1),
-                (SubOp::Obmc(p, s, ..), SubReq::A) if BD == 0 => R::P8(*p, *s as isize, W, H),
-                (SubOp::Obmc(p, s, ..), SubReq::A) => R::P16(*p, *s as isize, W, H),
-                (
-                    SubOp::Sub(_, _, _, _, b, s, _)
-                    | SubOp::Avg(_, _, _, _, b, s, _, _)
-                    | SubOp::Msk(_, _, _, _, b, s, ..),
-                    SubReq::B,
-                ) if BD == 0 => R::P8(*b, *s as isize, W, H),
-                (
-                    SubOp::Sub(_, _, _, _, b, s, _)
-                    | SubOp::Avg(_, _, _, _, b, s, _, _)
-                    | SubOp::Msk(_, _, _, _, b, s, ..),
-                    SubReq::B,
-                ) => R::P16(*b, *s as isize, W, H),
-                (SubOp::Avg(.., sc) | SubOp::Msk(_, _, _, _, _, _, sc, ..), SubReq::Sec)
-                    if BD == 0 =>
-                {
-                    R::S8(*sc, wh)
+                (SubOp::Sub(a, sa, _, _, b, sb, _), SubReq::Read) if BD == 0 => {
+                    R::Sub8(*a, *sa as isize, *b, *sb as isize)
                 }
-                (SubOp::Avg(.., sc) | SubOp::Msk(_, _, _, _, _, _, sc, ..), SubReq::Sec) => {
-                    R::S16(*sc, wh)
+                (SubOp::Sub(a, sa, _, _, b, sb, _), SubReq::Read) => {
+                    R::Sub16(sp(*a), *sa as isize, sp(*b), *sb as isize)
                 }
-                (SubOp::Msk(_, _, _, _, _, _, _, m, s, ..), SubReq::Msk) => {
-                    R::P8(*m, *s as isize, W, H)
+                (SubOp::Avg(a, sa, _, _, b, sb, _, sc), SubReq::Read) if BD == 0 => {
+                    chk_sl(*sc);
+                    R::Avg8(*a, *sa as isize, *b, *sb as isize, *sc)
                 }
-                (SubOp::Obmc(_, _, w, _, _) | SubOp::Osub(_, _, _, _, w, _, _), SubReq::Wsrc) => {
-                    R::Si32(*w, wh)
+                (SubOp::Avg(a, sa, _, _, b, sb, _, sc), SubReq::Read) => {
+                    let sc16 = sp(*sc).cast_const();
+                    chk_sl16(sc16);
+                    R::Avg16(sp(*a), *sa as isize, sp(*b), *sb as isize, sc16)
                 }
-                (SubOp::Obmc(_, _, _, m, _) | SubOp::Osub(_, _, _, _, _, m, _), SubReq::Mask) => {
-                    R::Si32(*m, wh)
+                (SubOp::Msk(a, sa, _, _, b, sb, sc, m, ms, ..), SubReq::Read) if BD == 0 => {
+                    chk_sl(*sc);
+                    R::Msk8(*a, *sa as isize, *b, *sb as isize, *sc, *m, *ms as isize)
+                }
+                (SubOp::Msk(a, sa, _, _, b, sb, sc, m, ms, ..), SubReq::Read) => {
+                    let sc16 = sp(*sc).cast_const();
+                    chk_sl16(sc16);
+                    R::Msk16(
+                        sp(*a),
+                        *sa as isize,
+                        sp(*b),
+                        *sb as isize,
+                        sc16,
+                        *m,
+                        *ms as isize,
+                    )
+                }
+                (SubOp::Obmc(p, s, w, m, _), SubReq::Read) if BD == 0 => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc8(*p, *s as isize, W, H, *w, *m)
+                }
+                (SubOp::Obmc(p, s, w, m, _), SubReq::Read) => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc16(sp(*p), *s as isize, W, H, *w, *m)
+                }
+                (SubOp::Osub(a, s, _, _, w, m, _), SubReq::Read) if BD == 0 => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc8(*a, *s as isize, w1, h1, *w, *m)
+                }
+                (SubOp::Osub(a, s, _, _, w, m, _), SubReq::Read) => {
+                    (chk_i32(*w), chk_i32(*m));
+                    R::Obmc16(sp(*a), *s as isize, w1, h1, *w, *m)
                 }
                 (
                     SubOp::Sub(.., sse)
@@ -270,124 +308,82 @@ mod env {
                     | SubOp::Obmc(.., sse)
                     | SubOp::Osub(.., sse),
                     SubReq::Wr(v),
-                ) => R::Wr(*sse, v),
-                _ => unreachable!(),
+                ) => {
+                    assert!(!sse.is_null() && sse.is_aligned());
+                    R::Wr(*sse, v)
+                }
             };
-            // SAFETY: `SubCall::new` guarantees raw pointers in `self.0` cover their required extents for `BD`.
+            // SAFETY: `SubCall::new` guarantees raw pointers in `self.0` cover their required extents for `BD`;
+            // alignment/non-null checks ran above and `&mut self` prevents aliasing across calls.
             unsafe {
+                let p8 = |p, s, w, h| Plane2D::<u8>::from_raw(p, s, w, h);
+                let p16 = |p, s, w, h| Plane2D::<u16>::from_raw(p, s, w, h);
                 match r {
-                    R::P8(p, s, w, h) => SubGot::P8(Plane2D::from_raw(p, s, w, h)),
-                    R::P16(p, s, w, h) => SubGot::P16(Plane2D::from_raw(sp(p), s, w, h)),
-                    R::S8(p, l) => SubGot::S8(sl(p, l)),
-                    R::S16(p, l) => SubGot::S16(sl(sp(p).cast_const(), l)),
-                    R::Si32(p, l) => SubGot::Si32(sl(p, l)),
-                    R::Wr(p, v) => {
-                        p.write(v);
-                        SubGot::None
+                    R::Sub8(a, sa, b, sb) => SubGot::Sub8(p8(a, sa, w1, h1), p8(b, sb, W, H)),
+                    R::Sub16(a, sa, b, sb) => SubGot::Sub16(p16(a, sa, w1, h1), p16(b, sb, W, H)),
+                    R::Avg8(a, sa, b, sb, sc) => {
+                        SubGot::Avg8(p8(a, sa, w1, h1), p8(b, sb, W, H), sl(sc, wh))
                     }
+                    R::Avg16(a, sa, b, sb, sc) => {
+                        SubGot::Avg16(p16(a, sa, w1, h1), p16(b, sb, W, H), sl(sc, wh))
+                    }
+                    R::Msk8(a, sa, b, sb, sc, m, ms) => SubGot::Msk8(
+                        p8(a, sa, w1, h1),
+                        p8(b, sb, W, H),
+                        sl(sc, wh),
+                        p8(m, ms, W, H),
+                    ),
+                    R::Msk16(a, sa, b, sb, sc, m, ms) => SubGot::Msk16(
+                        p16(a, sa, w1, h1),
+                        p16(b, sb, W, H),
+                        sl(sc, wh),
+                        p8(m, ms, W, H),
+                    ),
+                    R::Obmc8(a, sa, aw, ah, w, m) => {
+                        SubGot::Obmc8(p8(a, sa, aw, ah), sl(w, wh), sl(m, wh))
+                    }
+                    R::Obmc16(a, sa, aw, ah, w, m) => {
+                        SubGot::Obmc16(p16(a, sa, aw, ah), sl(w, wh), sl(m, wh))
+                    }
+                    R::Wr(p, v) => (p.write(v), SubGot::None).1,
                 }
             }
         }
 
         #[inline(always)]
-        pub(super) fn run(self) -> u32 {
-            let p8 = |q| match self.step(q) {
-                SubGot::P8(v) => v,
-                _ => unreachable!(),
-            };
-            let p16 = |q| match self.step(q) {
-                SubGot::P16(v) => v,
-                _ => unreachable!(),
-            };
-            let s8 = |q| match self.step(q) {
-                SubGot::S8(v) => v,
-                _ => unreachable!(),
-            };
-            let s16 = |q| match self.step(q) {
-                SubGot::S16(v) => v,
-                _ => unreachable!(),
-            };
-            let si = |q| match self.step(q) {
-                SubGot::Si32(v) => v,
-                _ => unreachable!(),
-            };
-            let r = match self.0 {
-                SubOp::Sub(_, _, xo, yo, ..) if BD == 0 => C::sub_pixel_variance_block::<W, H>(
-                    p8(SubReq::A),
-                    xo as usize,
-                    yo as usize,
-                    p8(SubReq::B),
-                ),
-                SubOp::Sub(_, _, xo, yo, ..) => C::highbd_sub_pixel_variance_block::<W, H, BD>(
-                    p16(SubReq::A),
-                    xo as usize,
-                    yo as usize,
-                    p16(SubReq::B),
-                ),
-                SubOp::Avg(_, _, xo, yo, ..) if BD == 0 => C::sub_pixel_avg_variance_block::<W, H>(
-                    p8(SubReq::A),
-                    xo as usize,
-                    yo as usize,
-                    p8(SubReq::B),
-                    s8(SubReq::Sec),
-                ),
-                SubOp::Avg(_, _, xo, yo, ..) => C::highbd_sub_pixel_avg_variance_block::<W, H, BD>(
-                    p16(SubReq::A),
-                    xo as usize,
-                    yo as usize,
-                    p16(SubReq::B),
-                    s16(SubReq::Sec),
-                ),
-                SubOp::Msk(_, _, xo, yo, _, _, _, _, _, inv, _) if BD == 0 => {
-                    C::masked_sub_pixel_variance_block::<W, H>(
-                        p8(SubReq::A),
-                        xo as usize,
-                        yo as usize,
-                        p8(SubReq::B),
-                        s8(SubReq::Sec),
-                        p8(SubReq::Msk),
-                        inv != 0,
-                    )
+        pub(super) fn run(mut self) -> u32 {
+            let (xo, yo, inv, is_obmc) = match self.0 {
+                SubOp::Sub(_, _, xo, yo, ..) | SubOp::Avg(_, _, xo, yo, ..) => {
+                    (xo as usize, yo as usize, false, false)
                 }
                 SubOp::Msk(_, _, xo, yo, _, _, _, _, _, inv, _) => {
-                    C::highbd_masked_sub_pixel_variance_block::<W, H, BD>(
-                        p16(SubReq::A),
-                        xo as usize,
-                        yo as usize,
-                        p16(SubReq::B),
-                        s16(SubReq::Sec),
-                        p8(SubReq::Msk),
-                        inv != 0,
-                    )
+                    (xo as usize, yo as usize, inv != 0, false)
                 }
-                SubOp::Obmc(..) if BD == 0 => C::obmc_variance_block::<W, H>(
-                    p8(SubReq::A),
-                    si(SubReq::Wsrc),
-                    si(SubReq::Mask),
-                ),
-                SubOp::Obmc(..) => C::highbd_obmc_variance_block::<W, H, BD>(
-                    p16(SubReq::A),
-                    si(SubReq::Wsrc),
-                    si(SubReq::Mask),
-                ),
-                SubOp::Osub(_, _, xo, yo, ..) if BD == 0 => {
-                    C::obmc_sub_pixel_variance_block::<W, H>(
-                        p8(SubReq::A),
-                        xo as usize,
-                        yo as usize,
-                        si(SubReq::Wsrc),
-                        si(SubReq::Mask),
-                    )
+                SubOp::Obmc(..) => (0, 0, false, true),
+                SubOp::Osub(_, _, xo, yo, ..) => (xo as usize, yo as usize, false, false),
+            };
+            let r = match self.step(SubReq::Read) {
+                SubGot::Sub8(a, b) => C::sub_pixel_variance_block::<W, H>(a, xo, yo, b),
+                SubGot::Sub16(a, b) => C::highbd_sub_pixel_variance_block::<W, H, BD>(a, xo, yo, b),
+                SubGot::Avg8(a, b, sc) => C::sub_pixel_avg_variance_block::<W, H>(a, xo, yo, b, sc),
+                SubGot::Avg16(a, b, sc) => {
+                    C::highbd_sub_pixel_avg_variance_block::<W, H, BD>(a, xo, yo, b, sc)
                 }
-                SubOp::Osub(_, _, xo, yo, ..) => {
-                    C::highbd_obmc_sub_pixel_variance_block::<W, H, BD>(
-                        p16(SubReq::A),
-                        xo as usize,
-                        yo as usize,
-                        si(SubReq::Wsrc),
-                        si(SubReq::Mask),
-                    )
+                SubGot::Msk8(a, b, sc, m) => {
+                    C::masked_sub_pixel_variance_block::<W, H>(a, xo, yo, b, sc, m, inv)
                 }
+                SubGot::Msk16(a, b, sc, m) => {
+                    C::highbd_masked_sub_pixel_variance_block::<W, H, BD>(a, xo, yo, b, sc, m, inv)
+                }
+                SubGot::Obmc8(a, w, m) if is_obmc => C::obmc_variance_block::<W, H>(a, w, m),
+                SubGot::Obmc16(a, w, m) if is_obmc => {
+                    C::highbd_obmc_variance_block::<W, H, BD>(a, w, m)
+                }
+                SubGot::Obmc8(a, w, m) => C::obmc_sub_pixel_variance_block::<W, H>(a, xo, yo, w, m),
+                SubGot::Obmc16(a, w, m) => {
+                    C::highbd_obmc_sub_pixel_variance_block::<W, H, BD>(a, xo, yo, w, m)
+                }
+                SubGot::None => unreachable!(),
             };
             self.step(SubReq::Wr(r.1));
             r.0
@@ -449,30 +445,40 @@ mod env {
         Stat16(*const u16, i32, i32, i32),
     }
 
-    enum MiscNeed {
-        MbSs,
-        A(usize, usize),
-        B(usize, usize),
-        Msk(usize, usize),
-        Pred(usize),
-        DstIn(usize),
-        DstOut(usize),
-        Filt2,
+    pub(super) enum MiscNeed {
+        Read,
         WrQuad([u32; 4], [i32; 4], [u32; 4], u32, i32),
         WrDual([u32; 2], [u32; 2], u32, i32),
     }
-    enum MiscGot<'a> {
+    pub(super) enum MiscGot<'a> {
         None,
         MbSs(&'a [i16; 256]),
         P8(Plane2D<'a, u8>),
         P16(Plane2D<'a, u16>),
-        S8(&'a [u8]),
-        S16(&'a [u16]),
-        M8(&'a mut [u8]),
-        Mu8(&'a mut [core::mem::MaybeUninit<u8>]),
-        M16(&'a mut [u16]),
-        Mu16(&'a mut [core::mem::MaybeUninit<u16>]),
-        Filt2([u8; 2]),
+        Pair8(Plane2D<'a, u8>, Plane2D<'a, u8>),
+        Pair16(Plane2D<'a, u16>, Plane2D<'a, u16>),
+        Pair816(Plane2D<'a, u8>, Plane2D<'a, u16>),
+        Mse16(Plane2D<'a, u8>, &'a [u16], usize, usize),
+        Comp8In(&'a mut [u8], &'a [u8], Option<(Plane2D<'a, u8>, bool)>),
+        Comp8Out(
+            &'a mut [core::mem::MaybeUninit<u8>],
+            &'a [u8],
+            Plane2D<'a, u8>,
+            Option<(Plane2D<'a, u8>, bool)>,
+        ),
+        Comp16In(&'a mut [u16], &'a [u16], Option<(Plane2D<'a, u8>, bool)>),
+        Comp16Out(
+            &'a mut [core::mem::MaybeUninit<u16>],
+            &'a [u16],
+            Plane2D<'a, u16>,
+            Option<(Plane2D<'a, u8>, bool)>,
+        ),
+        Bil(
+            Plane2D<'a, u16>,
+            Plane2D<'a, u16>,
+            &'a mut [core::mem::MaybeUninit<u16>],
+            [u8; 2],
+        ),
     }
 
     pub(super) struct MiscCall(MiscOp);
@@ -485,19 +491,70 @@ mod env {
         }
 
         #[inline(always)]
-        fn step(&self, n: MiscNeed) -> MiscGot<'_> {
+        pub(super) fn step(&mut self, n: MiscNeed) -> MiscGot<'_> {
             enum R {
+                None,
                 MbSs(*const i16),
                 P8(*const u8, isize, usize, usize),
                 P16(*const u16, isize, usize, usize),
-                P16Off(*const u16, isize, isize, usize, usize),
-                S8(*const u8, usize),
-                S16(*const u16, usize),
-                M8(*mut u8, usize),
-                Mu8(*mut u8, usize),
-                M16(*mut u16, usize),
-                Mu16(*mut u16, usize),
-                Filt2(*const u8),
+                Pair8(*const u8, isize, *const u8, isize, usize, usize),
+                Pair16(*const u16, isize, *const u16, isize, usize, usize),
+                Pair816(*const u8, isize, *const u16, isize, usize, usize),
+                Mse16(*const u8, isize, *const u16, usize, usize, usize, usize),
+                Comp8In(
+                    *mut u8,
+                    *const u8,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Comp8Out(
+                    *mut u8,
+                    *const u8,
+                    *const u8,
+                    isize,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Comp16In(
+                    *mut u16,
+                    *const u16,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Comp16Out(
+                    *mut u16,
+                    *const u16,
+                    *const u16,
+                    isize,
+                    usize,
+                    *const u8,
+                    isize,
+                    usize,
+                    usize,
+                    bool,
+                ),
+                Bil(
+                    *const u16,
+                    isize,
+                    isize,
+                    *mut u16,
+                    usize,
+                    usize,
+                    usize,
+                    *const u8,
+                ),
                 WrQ(
                     *mut u32,
                     *mut i32,
@@ -522,92 +579,218 @@ mod env {
                 ),
             }
             let r = match (&self.0, n) {
-                (MiscOp::MbSs(a), MiscNeed::MbSs) => R::MbSs(*a),
-                (
-                    MiscOp::SseOdd8(a, s, ..)
-                    | MiscOp::Quad8(a, s, ..)
-                    | MiscOp::Dual16(a, s, ..)
-                    | MiscOp::Stat8(a, s, ..),
-                    MiscNeed::A(w, h),
-                ) => R::P8(*a, *s as isize, w, h),
-                (MiscOp::MseWxh(d, s, ..) | MiscOp::Mse16xh(d, s, ..), MiscNeed::A(w, h)) => {
-                    R::P8(*d, *s as isize, w, h)
+                (MiscOp::MbSs(a), MiscNeed::Read) => {
+                    assert!(!a.is_null() && a.is_aligned());
+                    R::MbSs(*a)
                 }
-                (MiscOp::SseOdd16(a, s, ..), MiscNeed::A(w, h)) => {
-                    R::P16(sp(*a), *s as isize, w, h)
+                (MiscOp::SseOdd8(a, sa, b, sb, w, h), MiscNeed::Read) => R::Pair8(
+                    *a,
+                    *sa as isize,
+                    *b,
+                    *sb as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::SseOdd16(a, sa, b, sb, w, h), MiscNeed::Read) => R::Pair16(
+                    sp(*a),
+                    *sa as isize,
+                    sp(*b),
+                    *sb as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::Quad8(a, sa, b, sb, ..), MiscNeed::Read) => {
+                    R::Pair8(*a, *sa as isize, *b, *sb as isize, 32, 8)
                 }
-                (MiscOp::MseWxhHbd(d, s, ..), MiscNeed::A(w, h)) => R::P16(*d, *s as isize, w, h),
-                (MiscOp::Stat16(a, s, ..), MiscNeed::A(w, h)) => R::P16(*a, *s as isize, w, h),
-                (MiscOp::Bil(s, _, sppl, ..), MiscNeed::A(w, h)) => {
-                    R::P16(*s, *sppl as isize, w, h)
+                (MiscOp::Dual16(a, sa, b, sb, ..), MiscNeed::Read) => {
+                    R::Pair8(*a, *sa as isize, *b, *sb as isize, 32, 16)
                 }
-                (
-                    MiscOp::SseOdd8(_, _, b, s, ..)
-                    | MiscOp::Quad8(_, _, b, s, ..)
-                    | MiscOp::Dual16(_, _, b, s, ..)
-                    | MiscOp::Comp8(_, _, _, _, b, s, ..),
-                    MiscNeed::B(w, h),
-                ) => R::P8(*b, *s as isize, w, h),
-                (
-                    MiscOp::SseOdd16(_, _, b, s, ..) | MiscOp::Comp16(_, _, _, _, b, s, ..),
-                    MiscNeed::B(w, h),
-                ) => R::P16(sp(*b), *s as isize, w, h),
-                (
-                    MiscOp::MseWxh(_, _, b, s, ..) | MiscOp::MseWxhHbd(_, _, b, s, ..),
-                    MiscNeed::B(w, h),
-                ) => R::P16(*b, *s as isize, w, h),
-                (MiscOp::Bil(s, _, sppl, st, ..), MiscNeed::B(w, h)) => {
-                    R::P16Off(*s, *st, *sppl as isize, w, h)
+                (MiscOp::MseWxh(d, ds, b, bs, w, h), MiscNeed::Read) => R::Pair816(
+                    *d,
+                    *ds as isize,
+                    *b,
+                    *bs as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::Mse16xh(d, ds, s, w, h), MiscNeed::Read) => {
+                    if *w > 0 && *h > 0 && (16 / *w as usize) > 0 {
+                        let (wu, hu) = (*w as usize, *h as usize);
+                        let cols = (16 / wu) * wu;
+                        let len = cols.checked_mul(hu).expect("mse16xh area overflow");
+                        assert!(!s.is_null() && s.is_aligned());
+                        R::Mse16(*d, *ds as isize, *s, cols, hu, len, wu)
+                    } else {
+                        R::None
+                    }
                 }
-                (
-                    MiscOp::Comp8(_, _, _, _, _, _, m, s, _)
-                    | MiscOp::Comp16(_, _, _, _, _, _, m, s, _),
-                    MiscNeed::Msk(w, h),
-                ) => R::P8(*m, *s as isize, w, h),
-                (MiscOp::Comp8(_, p, ..), MiscNeed::Pred(l)) => R::S8(*p, l),
-                (MiscOp::Comp16(_, p, ..), MiscNeed::Pred(l)) => R::S16(sp(*p).cast_const(), l),
-                (MiscOp::Mse16xh(_, _, s, ..), MiscNeed::Pred(l)) => R::S16(*s, l),
-                (MiscOp::Comp8(cp, ..), MiscNeed::DstIn(l)) => R::M8(*cp, l),
-                (MiscOp::Comp8(cp, ..), MiscNeed::DstOut(l)) => R::Mu8(*cp, l),
-                (MiscOp::Comp16(cp, ..), MiscNeed::DstIn(l)) => R::M16(sp(*cp), l),
-                (MiscOp::Comp16(cp, ..), MiscNeed::DstOut(l)) => R::Mu16(sp(*cp), l),
-                (MiscOp::Bil(_, o, ..), MiscNeed::DstOut(l)) => R::Mu16(*o, l),
-                (MiscOp::Bil(.., f), MiscNeed::Filt2) => R::Filt2(*f),
+                (MiscOp::MseWxhHbd(d, ds, b, bs, w, h), MiscNeed::Read) => R::Pair16(
+                    *d,
+                    *ds as isize,
+                    *b,
+                    *bs as isize,
+                    (*w).max(0) as usize,
+                    (*h).max(0) as usize,
+                ),
+                (MiscOp::Stat8(a, s, bw, bh), MiscNeed::Read) => R::P8(
+                    *a,
+                    *s as isize,
+                    (*bw).max(0) as usize,
+                    (*bh).max(0) as usize,
+                ),
+                (MiscOp::Stat16(a, s, bw, bh), MiscNeed::Read) => R::P16(
+                    *a,
+                    *s as isize,
+                    (*bw).max(0) as usize,
+                    (*bh).max(0) as usize,
+                ),
+                (MiscOp::Comp8(cp, p, w, h, rf, rs, m, ms, inv), MiscNeed::Read) => {
+                    if *w > 0 && *h > 0 {
+                        let (wu, hu) = (*w as usize, *h as usize);
+                        let l = wu.checked_mul(hu).expect("comp8 area overflow");
+                        assert!(!cp.is_null() && !p.is_null());
+                        if core::ptr::eq(*cp, *rf) && *rs == *w {
+                            R::Comp8In(*cp, *p, l, *m, *ms as isize, wu, hu, *inv != 0)
+                        } else {
+                            R::Comp8Out(
+                                *cp,
+                                *p,
+                                *rf,
+                                *rs as isize,
+                                l,
+                                *m,
+                                *ms as isize,
+                                wu,
+                                hu,
+                                *inv != 0,
+                            )
+                        }
+                    } else {
+                        R::None
+                    }
+                }
+                (MiscOp::Comp16(cp, p, w, h, rf, rs, m, ms, inv), MiscNeed::Read) => {
+                    if *w > 0 && *h > 0 {
+                        let (wu, hu) = (*w as usize, *h as usize);
+                        let l = wu.checked_mul(hu).expect("comp16 area overflow");
+                        let (cp16, p16, r16) = (sp(*cp), sp(*p).cast_const(), sp(*rf));
+                        assert!(
+                            !cp16.is_null()
+                                && cp16.is_aligned()
+                                && !p16.is_null()
+                                && p16.is_aligned()
+                        );
+                        if core::ptr::eq(cp16, r16) && *rs == *w {
+                            R::Comp16In(cp16, p16, l, *m, *ms as isize, wu, hu, *inv != 0)
+                        } else {
+                            R::Comp16Out(
+                                cp16,
+                                p16,
+                                r16,
+                                *rs as isize,
+                                l,
+                                *m,
+                                *ms as isize,
+                                wu,
+                                hu,
+                                *inv != 0,
+                            )
+                        }
+                    } else {
+                        R::None
+                    }
+                }
+                (MiscOp::Bil(s, o, sppl, st, oh, ow, f), MiscNeed::Read) => {
+                    if *ow != 0 && *oh != 0 {
+                        let (wu, hu) = (*ow as usize, *oh as usize);
+                        let l = wu.checked_mul(hu).expect("bil area overflow");
+                        assert!(!s.is_null() && !o.is_null() && o.is_aligned() && !f.is_null());
+                        R::Bil(*s, *st, *sppl as isize, *o, wu, hu, l, *f)
+                    } else {
+                        R::None
+                    }
+                }
                 (
                     MiscOp::Quad8(_, _, _, _, s8, m8, ts, tm, v8),
                     MiscNeed::WrQuad(s, m, v, ds, dm),
-                ) => R::WrQ(*s8, *m8, *v8, *ts, *tm, s, m, v, ds, dm),
+                ) => {
+                    assert!(
+                        !s8.is_null()
+                            && !m8.is_null()
+                            && !v8.is_null()
+                            && !ts.is_null()
+                            && !tm.is_null()
+                    );
+                    R::WrQ(*s8, *m8, *v8, *ts, *tm, s, m, v, ds, dm)
+                }
                 (MiscOp::Dual16(_, _, _, _, s16, ts, tm, v16), MiscNeed::WrDual(s, v, ds, dm)) => {
+                    assert!(!s16.is_null() && !v16.is_null() && !ts.is_null() && !tm.is_null());
                     R::WrD(*s16, *v16, *ts, *tm, s, v, ds, dm)
                 }
-                _ => unreachable!(),
+                _ => panic!("mismatched MiscNeed for MiscOp"),
             };
-            // SAFETY: `MiscCall::new` guarantees raw pointers in `self.0` satisfy the operation's preconditions.
+            // SAFETY: `MiscCall::new` guarantees raw pointers in `self.0` satisfy the operation's preconditions;
+            // all dimensions, non-null/alignment, and in-place checks ran above and `&mut self` prevents aliasing.
             unsafe {
+                let p8 = |p, s, w, h| Plane2D::<u8>::from_raw(p, s, w, h);
+                let p16 = |p, s, w, h| Plane2D::<u16>::from_raw(p, s, w, h);
+                let mk =
+                    |m: *const u8, ms, w, h, inv| (!m.is_null()).then(|| (p8(m, ms, w, h), inv));
                 match r {
+                    R::None => MiscGot::None,
                     R::MbSs(a) => MiscGot::MbSs(&*(a as *const [i16; 256])),
-                    R::P8(p, s, w, h) => MiscGot::P8(Plane2D::from_raw(p, s, w, h)),
-                    R::P16(p, s, w, h) => MiscGot::P16(Plane2D::from_raw(p, s, w, h)),
-                    R::P16Off(p, o, s, w, h) => {
-                        MiscGot::P16(Plane2D::from_raw(p.offset(o), s, w, h))
+                    R::P8(p, s, w, h) => MiscGot::P8(p8(p, s, w, h)),
+                    R::P16(p, s, w, h) => MiscGot::P16(p16(p, s, w, h)),
+                    R::Pair8(a, sa, b, sb, w, h) => {
+                        MiscGot::Pair8(p8(a, sa, w, h), p8(b, sb, w, h))
                     }
-                    R::S8(p, l) => MiscGot::S8(sl(p, l)),
-                    R::S16(p, l) => MiscGot::S16(sl(p, l)),
-                    R::M8(p, l) => MiscGot::M8(slm(p, l)),
-                    R::Mu8(p, l) => MiscGot::Mu8(slm(p.cast(), l)),
-                    R::M16(p, l) => MiscGot::M16(slm(p, l)),
-                    R::Mu16(p, l) => MiscGot::Mu16(slm(p.cast(), l)),
-                    R::Filt2(f) => MiscGot::Filt2([*f, *f.add(1)]),
+                    R::Pair16(a, sa, b, sb, w, h) => {
+                        MiscGot::Pair16(p16(a, sa, w, h), p16(b, sb, w, h))
+                    }
+                    R::Pair816(a, sa, b, sb, w, h) => {
+                        MiscGot::Pair816(p8(a, sa, w, h), p16(b, sb, w, h))
+                    }
+                    R::Mse16(d, ds, s, cols, hu, len, wu) => {
+                        MiscGot::Mse16(p8(d, ds, cols, hu), sl(s, len), wu, hu)
+                    }
+                    R::Comp8In(cp, p, l, m, ms, w, h, inv) => {
+                        MiscGot::Comp8In(slm(cp, l), sl(p, l), mk(m, ms, w, h, inv))
+                    }
+                    R::Comp8Out(cp, p, rf, rs, l, m, ms, w, h, inv) => MiscGot::Comp8Out(
+                        slm(cp.cast(), l),
+                        sl(p, l),
+                        p8(rf, rs, w, h),
+                        mk(m, ms, w, h, inv),
+                    ),
+                    R::Comp16In(cp, p, l, m, ms, w, h, inv) => {
+                        MiscGot::Comp16In(slm(cp, l), sl(p, l), mk(m, ms, w, h, inv))
+                    }
+                    R::Comp16Out(cp, p, rf, rs, l, m, ms, w, h, inv) => MiscGot::Comp16Out(
+                        slm(cp.cast(), l),
+                        sl(p, l),
+                        p16(rf, rs, w, h),
+                        mk(m, ms, w, h, inv),
+                    ),
+                    R::Bil(s, st, sppl, o, w, h, l, f) => MiscGot::Bil(
+                        p16(s, sppl, w, h),
+                        p16(s.offset(st), sppl, w, h),
+                        slm(o.cast(), l),
+                        [*f, *f.add(1)],
+                    ),
                     R::WrQ(s8, m8, v8, ts, tm, s, m, v, ds, dm) => {
-                        s8.cast::<[u32; 4]>().write(s);
-                        m8.cast::<[i32; 4]>().write(m);
-                        v8.cast::<[u32; 4]>().write(v);
+                        (
+                            s8.cast::<[u32; 4]>().write(s),
+                            m8.cast::<[i32; 4]>().write(m),
+                            v8.cast::<[u32; 4]>().write(v),
+                        );
                         (*ts = (*ts).wrapping_add(ds), *tm = (*tm).wrapping_add(dm));
                         MiscGot::None
                     }
                     R::WrD(s16, v16, ts, tm, s, v, ds, dm) => {
-                        s16.cast::<[u32; 2]>().write(s);
-                        v16.cast::<[u32; 2]>().write(v);
+                        (
+                            s16.cast::<[u32; 2]>().write(s),
+                            v16.cast::<[u32; 2]>().write(v),
+                        );
                         (*ts = (*ts).wrapping_add(ds), *tm = (*tm).wrapping_add(dm));
                         MiscGot::None
                     }
@@ -616,120 +799,69 @@ mod env {
         }
 
         #[inline(always)]
-        pub(super) fn exec(self) -> u64 {
-            let p8 = |n| match self.step(n) {
-                MiscGot::P8(v) => v,
-                _ => unreachable!(),
+        pub(super) fn exec(mut self) -> u64 {
+            enum Post {
+                Ret(u64),
+                Quad([u32; 4], [i32; 4], [u32; 4], u32, i32),
+                Dual([u32; 2], [u32; 2], u32, i32),
+            }
+            let kind = match self.0 {
+                MiscOp::SseOdd8(..) => 0,
+                MiscOp::SseOdd16(..) => 1,
+                MiscOp::MseWxhHbd(..) => 2,
+                MiscOp::Quad8(..) => 3,
+                MiscOp::Dual16(..) => 4,
+                _ => 5,
             };
-            let p16 = |n| match self.step(n) {
-                MiscGot::P16(v) => v,
-                _ => unreachable!(),
+            let post = match self.step(MiscNeed::Read) {
+                MiscGot::None => Post::Ret(0),
+                MiscGot::MbSs(arr) => Post::Ret(C::get_mb_ss(arr) as u64),
+                MiscGot::P8(p) => Post::Ret(C::calc_variance_stat(p) as u64),
+                MiscGot::P16(p) => Post::Ret(C::calc_variance_stat(p) as u64),
+                MiscGot::Pair8(a, b) if kind == 0 => Post::Ret(C::variance_dyn(a, b).0 as u64),
+                MiscGot::Pair8(a, b) if kind == 3 => {
+                    let (s, m, v, ds, dm) = C::var_sse_sum_8x8_quad(a, b);
+                    Post::Quad(s, m, v, ds, dm)
+                }
+                MiscGot::Pair8(a, b) => {
+                    let (s, v, ds, dm) = C::var_sse_sum_16x16_dual(a, b);
+                    Post::Dual(s, v, ds, dm)
+                }
+                MiscGot::Pair16(a, b) if kind == 1 => Post::Ret(C::highbd_variance64_dyn(a, b).0),
+                MiscGot::Pair16(a, b) => Post::Ret(C::mse_wxh_16bit_highbd(a, b)),
+                MiscGot::Pair816(a, b) => Post::Ret(C::mse_wxh_16bit(a, b)),
+                MiscGot::Mse16(a, s, wu, hu) => Post::Ret(C::mse_16xh_16bit(a, s, wu, hu)),
+                MiscGot::Comp8In(dst, pred, msk) => {
+                    C::comp_pred_u8_in(dst, pred, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Comp8Out(dst, pred, rf, msk) => {
+                    C::comp_pred_u8_out(dst, pred, rf, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Comp16In(dst, pred, msk) => {
+                    C::comp_pred_u16_in(dst, pred, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Comp16Out(dst, pred, rf, msk) => {
+                    C::comp_pred_u16_out(dst, pred, rf, msk);
+                    Post::Ret(0)
+                }
+                MiscGot::Bil(a, b, o, fl) => {
+                    C::highbd_bil_pass_planes(a, b, o, fl);
+                    Post::Ret(0)
+                }
             };
-            let s8 = |l| match self.step(MiscNeed::Pred(l)) {
-                MiscGot::S8(v) => v,
-                _ => unreachable!(),
-            };
-            let s16 = |l| match self.step(MiscNeed::Pred(l)) {
-                MiscGot::S16(v) => v,
-                _ => unreachable!(),
-            };
-            match self.0 {
-                MiscOp::MbSs(_) => {
-                    let MiscGot::MbSs(arr) = self.step(MiscNeed::MbSs) else {
-                        unreachable!()
-                    };
-                    C::get_mb_ss(arr) as u64
-                }
-                MiscOp::SseOdd8(_, _, _, _, w, h) => {
-                    let (wu, hu) = (w.max(0) as usize, h.max(0) as usize);
-                    C::variance_dyn(p8(MiscNeed::A(wu, hu)), p8(MiscNeed::B(wu, hu))).0 as u64
-                }
-                MiscOp::SseOdd16(_, _, _, _, w, h) => {
-                    let (wu, hu) = (w.max(0) as usize, h.max(0) as usize);
-                    C::highbd_variance64_dyn(p16(MiscNeed::A(wu, hu)), p16(MiscNeed::B(wu, hu))).0
-                }
-                MiscOp::MseWxh(_, _, _, _, w, h) => {
-                    let (wu, hu) = (w.max(0) as usize, h.max(0) as usize);
-                    C::mse_wxh_16bit(p8(MiscNeed::A(wu, hu)), p16(MiscNeed::B(wu, hu)))
-                }
-                MiscOp::Mse16xh(_, _, _, w, h) if w > 0 && h > 0 && (16 / w as usize) > 0 => {
-                    let (wu, hu, cols) = (w as usize, h as usize, (16 / w as usize) * w as usize);
-                    C::mse_16xh_16bit(p8(MiscNeed::A(cols, hu)), s16(cols * hu), wu, hu)
-                }
-                MiscOp::Mse16xh(..) => 0,
-                MiscOp::MseWxhHbd(_, _, _, _, w, h) => {
-                    let (wu, hu) = (w.max(0) as usize, h.max(0) as usize);
-                    C::mse_wxh_16bit_highbd(p16(MiscNeed::A(wu, hu)), p16(MiscNeed::B(wu, hu)))
-                }
-                MiscOp::Stat8(_, _, bw, bh) => {
-                    C::calc_variance_stat(p8(MiscNeed::A(bw.max(0) as usize, bh.max(0) as usize)))
-                        as u64
-                }
-                MiscOp::Stat16(_, _, bw, bh) => {
-                    C::calc_variance_stat(p16(MiscNeed::A(bw.max(0) as usize, bh.max(0) as usize)))
-                        as u64
-                }
-                MiscOp::Quad8(..) => {
-                    let (s, m, v, ds, dm) =
-                        C::var_sse_sum_8x8_quad(p8(MiscNeed::A(32, 8)), p8(MiscNeed::B(32, 8)));
+            match post {
+                Post::Ret(v) => v,
+                Post::Quad(s, m, v, ds, dm) => {
                     self.step(MiscNeed::WrQuad(s, m, v, ds, dm));
                     0
                 }
-                MiscOp::Dual16(..) => {
-                    let (s, v, ds, dm) =
-                        C::var_sse_sum_16x16_dual(p8(MiscNeed::A(32, 16)), p8(MiscNeed::B(32, 16)));
+                Post::Dual(s, v, ds, dm) => {
                     self.step(MiscNeed::WrDual(s, v, ds, dm));
                     0
                 }
-                MiscOp::Comp8(cp, _, w, h, r, rs, m, _, inv) if w > 0 && h > 0 => {
-                    let (wu, hu, n) = (w as usize, h as usize, w as usize * h as usize);
-                    let msk = (!m.is_null()).then(|| (p8(MiscNeed::Msk(wu, hu)), inv != 0));
-                    if core::ptr::eq(cp, r) && rs == w {
-                        let MiscGot::M8(dst) = self.step(MiscNeed::DstIn(n)) else {
-                            unreachable!()
-                        };
-                        C::comp_pred_u8_in(dst, s8(n), msk);
-                    } else {
-                        let MiscGot::Mu8(dst) = self.step(MiscNeed::DstOut(n)) else {
-                            unreachable!()
-                        };
-                        C::comp_pred_u8_out(dst, s8(n), p8(MiscNeed::B(wu, hu)), msk);
-                    }
-                    0
-                }
-                MiscOp::Comp16(cp8, _, w, h, r8, rs, m, _, inv) if w > 0 && h > 0 => {
-                    let (wu, hu, n) = (w as usize, h as usize, w as usize * h as usize);
-                    let msk = (!m.is_null()).then(|| (p8(MiscNeed::Msk(wu, hu)), inv != 0));
-                    if core::ptr::eq(sp(cp8), sp(r8)) && rs == w {
-                        let MiscGot::M16(dst) = self.step(MiscNeed::DstIn(n)) else {
-                            unreachable!()
-                        };
-                        C::comp_pred_u16_in(dst, s16(n), msk);
-                    } else {
-                        let MiscGot::Mu16(dst) = self.step(MiscNeed::DstOut(n)) else {
-                            unreachable!()
-                        };
-                        C::comp_pred_u16_out(dst, s16(n), p16(MiscNeed::B(wu, hu)), msk);
-                    }
-                    0
-                }
-                MiscOp::Bil(_, _, _, _, oh, ow, _) if ow != 0 && oh != 0 => {
-                    let (w, h) = (ow as usize, oh as usize);
-                    let MiscGot::Mu16(o) = self.step(MiscNeed::DstOut(w * h)) else {
-                        unreachable!()
-                    };
-                    let MiscGot::Filt2(fl) = self.step(MiscNeed::Filt2) else {
-                        unreachable!()
-                    };
-                    C::highbd_bil_pass_planes(
-                        p16(MiscNeed::A(w, h)),
-                        p16(MiscNeed::B(w, h)),
-                        o,
-                        fl,
-                    );
-                    0
-                }
-                _ => 0,
             }
         }
     }
@@ -3762,5 +3894,27 @@ mod tests {
     fn plane2d_rejects_stride_overflow() {
         let buf = [0u8; 16];
         let _ = unsafe { Plane2D::from_raw(buf.as_ptr(), isize::MAX, 4, 4) };
+    }
+
+    #[test]
+    #[should_panic]
+    fn misc_call_rejects_mismatched_write_variant() {
+        let buf = [0u8; 16];
+        // SAFETY: valid 4x4 `Stat8` buffer for `MiscCall::new`.
+        let mut call = unsafe { env::MiscCall::new(env::MiscOp::Stat8(buf.as_ptr(), 4, 4, 4)) };
+        let _ = call.step(env::MiscNeed::WrDual([0; 2], [0; 2], 0, 0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn var_mse_rejects_wrong_bitdepth_step() {
+        let a = [0u8; 16];
+        let b = [0u8; 16];
+        let mut sse = 0u32;
+        // SAFETY: valid 4x4 u8 buffers for `BD = 0`.
+        let mut call = unsafe {
+            env::VarMse::<4, 4, 0, false>::new(a.as_ptr(), 4, b.as_ptr(), 4, &raw mut sse)
+        };
+        let _ = call.step(env::VarStep::P16);
     }
 }

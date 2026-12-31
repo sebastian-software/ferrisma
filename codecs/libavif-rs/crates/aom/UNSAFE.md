@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 80.92 % |
-| Function-body lines | 277,844 |
-| Safe function-body lines | 224,849 |
-| `unsafe` function-body lines | 52,995 |
-| `unsafe` regions | 4,162 |
+| Safe share of function-body lines | 80.87 % |
+| Function-body lines | 278,093 |
+| Safe function-body lines | 224,897 |
+| `unsafe` function-body lines | 53,196 |
+| `unsafe` regions | 4,157 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 1,525 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,632 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,627 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -731,11 +731,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/variance.rs` | `fn from_raw` | translated C | caller guarantees that for every `y in 0..height`, `base.offset((y as isize) * stride)` is properly aligned and points to `width` initialized, readable `T` elements valid for `'a`. |
 | `libaom/aom_dsp/variance.rs` | `unsafe` block in `row` | translated C | `y < self.height` is checked above; `Plane2D::from_raw` guarantees that `base.offset(off)` points to `self.width` initialized, aligned, readable elements for `'a`. |
 | `libaom/aom_dsp/variance.rs` | `fn new` | translated C | caller guarantees `a`/`b` cover `W x H` at `as_`/`bs` (for `BD`) and `sse` is writable. |
-| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `VarMse::new` guarantees `a`/`b` cover `W x H` for `BD` and `sse` is writable. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `VarMse::new` guarantees `a`/`b` cover `W x H` for `BD` and `sse` is writable; `BD` and `sse` non-null/alignment were checked above and `&mut self` prevents aliasing. |
 | `libaom/aom_dsp/variance.rs` | `fn new` | translated C | caller guarantees all pointers in `op` satisfy the selected subpel/OBMC preconditions. |
-| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `SubCall::new` guarantees raw pointers in `self.0` cover their required extents for `BD`. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `SubCall::new` guarantees raw pointers in `self.0` cover their required extents for `BD`; alignment/non-null checks ran above and `&mut self` prevents aliasing across calls. |
 | `libaom/aom_dsp/variance.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy the operation's preconditions. |
-| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `MiscCall::new` guarantees raw pointers in `self.0` satisfy the operation's preconditions. |
+| `libaom/aom_dsp/variance.rs` | `unsafe` block in `step` | translated C | `MiscCall::new` guarantees raw pointers in `self.0` satisfy the operation's preconditions; all dimensions, non-null/alignment, and in-place checks ran above and `&mut self` prevents aliasing. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_get_mb_ss_c` | translated C | caller guarantees `a` points to 256 initialized, readable, aligned `i16` values. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_sse_odd_size` | translated C | caller guarantees `a` and `b` point to valid strided 2D buffers of `w x h` bytes. |
 | `libaom/aom_dsp/variance.rs` | `fn aom_get_var_sse_sum_8x8_quad_c` | translated C | caller guarantees `a` and `b` point to valid 32x8 strided byte buffers, `s8`, `m8`, and `v8` each point to 4 writable elements, and `ts`/`tm` are writable. |
@@ -872,13 +872,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_remove_metadata_from_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` whose non-null `metadata` pointer was allocated by `aom_img_metadata_array_alloc`. |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_copy_metadata_to_frame_buffer` | translated C | caller guarantees `ybf` and `arr` are either null or point to valid `YV12_BUFFER_CONFIG` and `aom_metadata_array_t` structs, and when `(*arr).metadata_array` is non-null it points to `(*arr).sz` readable non-null `aom_metadata_t` entries. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `meta_from_config` | translated C | union fields of `YV12_BUFFER_CONFIG` are same-layout arrays/structs of `i32`/`*mut u8`. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn extend_lr_raw` | translated C | caller guarantees `p` is non-null, aligned for `T`, readable for `w` elements, and writable for `l` elements before `p` and `r` elements after `p + w`. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `fn copy_row_raw` | translated C | caller guarantees `s` and `d` are non-null, aligned for `T`, non-overlapping, and valid for `len` `MaybeUninit<T>` reads and writes respectively. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `exec_typed` | translated C | `run_plane_op` validated non-null, aligned, in-bounds extend spans. |
-| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `exec_typed` | translated C | `run_plane_op` validated non-null, aligned, in-bounds, non-overlapping spans. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `fn exec_typed` | translated C | caller guarantees `vop` came from `YbfHandle::run_plane_op`'s validated non-null, aligned, in-bounds, and (for `CopyRow`) non-overlapping plane spans, and `map` converts byte-encoded plane pointers to properly aligned `*mut T`. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn new` | translated C | caller guarantees `ybf` is either null or points to an initialized `YV12_BUFFER_CONFIG` owned by libaom with `np` active planes for `'a`. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `realloc_with_new_border` | translated C | `self.ybf` is non-null, initialized, and exclusively owned per `ReallocTarget::new`, and `np` was validated to `0..=3` above. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn new` | translated C | caller guarantees `ybf` is non-null and points to a valid `YV12_BUFFER_CONFIG` whose plane buffers remain valid for `'a` over their configured dimensions and borders without aliasing concurrent writers on any rows touched by this handle. |
+| `libaom/aom_scale/generic/yv12extend.rs` | `unsafe` block in `run_plane_op` | translated C | `vop` was built above from validated non-null, aligned, in-bounds, and (for `CopyRow`) non-overlapping spans matching `self.is_hbd()`. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn $copy_fn` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose plane `$plane` does not overlap and covers the selected dimensions. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn $part_fn` | translated C | caller guarantees `s` and `d` point to valid `YV12_BUFFER_CONFIG` buffers whose plane `$plane` rectangles are in-bounds and non-overlapping. |
 | `libaom/aom_scale/generic/yv12extend.rs` | `fn $coloc_fn` | translated C | caller guarantees `s` and `d` satisfy `$part_fn` for `(hs..he, vs..ve)`. |
@@ -1076,7 +1074,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/blockd.rs` | `fn $name` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
 | `libaom/av1/common/blockd.rs` | `fn $name` | translated C | caller guarantees `mi` is null or points to an initialized `MB_MODE_INFO`. |
 | `libaom/av1/common/blockd.rs` | `fn new` | translated C | caller guarantees pointers in `op` satisfy the selected entry point's preconditions. |
-| `libaom/av1/common/blockd.rs` | `unsafe` block in `step` | translated C | `BlockdCall::new` guarantees pointers in `self.0` satisfy the selected op's preconditions. |
+| `libaom/av1/common/blockd.rs` | `unsafe` block in `step` | translated C | `BlockdCall::new` guarantees pointers in `self.0` satisfy the selected op's preconditions; bounds/indices were validated above and `&mut self` prevents aliasing `&mut` borrows. |
 | `libaom/av1/common/blockd.rs` | `fn av1_set_entropy_contexts` | translated C | caller guarantees `xd` and `pd` point to initialized structs, `p` is in `0..MAX_MB_PLANE`, and `pd.{above,left}_entropy_context` shifted by `aoff`/`loff` have `tx_size_{wide,high}_unit[ts]` non-overlapping writable entries. |
 | `libaom/av1/common/blockd.rs` | `fn av1_reset_entropy_context` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `np` is in `1..=MAX_MB_PLANE`, and each active plane's entropy context pointers cover the plane's MI width and height in writable entries. |
 | `libaom/av1/common/blockd.rs` | `fn av1_reset_loop_filter_delta` | translated C | caller guarantees `xd` points to a valid writable `MACROBLOCKD`. |
@@ -1191,13 +1189,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/mv.rs` | `fn get_mv_from_fullmv` | translated C | caller guarantees `full_mv` points to an initialized readable `FULLPEL_MV`. |
 | `libaom/av1/common/mv.rs` | `fn gm_get_motion_vector` | translated C | caller guarantees `gm` points to an initialized readable `WarpedMotionParams`. |
 | `libaom/av1/common/mv.rs` | `fn integer_mv_precision` | translated C | caller guarantees `mv` points to an initialized writable `MV`. |
+| `libaom/av1/common/mvref_common.rs` | `fn read_xd_geom` | translated C | caller guarantees `x` points to valid `MACROBLOCKD` geometry fields; reads each field individually via raw pointers without creating `&*x`. |
+| `libaom/av1/common/mvref_common.rs` | `fn read_xd_nb` | translated C | caller guarantees `cm` and `x` have valid geometry and `(*x).mi` covers tile bounds. |
 | `libaom/av1/common/mvref_common.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy the selected entry point's preconditions. |
-| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `samp_io` | translated C | `MvCall::new` guarantees neighbor `off` in `(*xd).mi` and `pts`/`pts_r` are valid. |
-| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run_u8` | translated C | `MvCall::new` guarantees `cm`, `xd`, and `*xd.mi` are valid. |
-| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run_u8` | translated C | `nb.mv[0]` is initialized when `rf[0] == rf0 && rf[1] == NONE_FRAME`. |
-| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `step` | translated C | `MvCall::new` guarantees every raw pointer in `self.0` satisfies its entry point's preconditions. |
-| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run` | translated C | `tpl_mvs` was just initialized over `sz` entries above and is exclusively owned here. |
-| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `run` | translated C | `MvCall::new` guarantees `cm`, `seq_params`, `xd`, `*xd.mi`, `mi` are valid; `cur_frame.order_hint` is read via raw pointer to avoid concurrent tile aliasing. |
+| `libaom/av1/common/mvref_common.rs` | `unsafe` block in `step` | translated C | `MvCall::new` guarantees pointers in `self.0` satisfy its entry point's preconditions; bounds/indices are validated via checked helpers and `&mut self` prevents aliasing borrows. |
 | `libaom/av1/common/mvref_common.rs` | `fn $name` | translated C | caller guarantees `cm` and its referenced frame/sequence buffers are valid. |
 | `libaom/av1/common/mvref_common.rs` | `fn get_relative_dist` | translated C | caller guarantees `oh` points to an initialized readable `OrderHintInfo`. |
 | `libaom/av1/common/mvref_common.rs` | `fn lower_mv_precision` | translated C | caller guarantees `mv` points to an initialized writable `MV`. |
@@ -4260,11 +4255,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/ssim.rs` | 4 | 0 | 120 | 42 | translated C |
 | `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 52 | 12 | translated C |
-| `libaom/aom_dsp/variance.rs` | 133 | 0 | 988 | 190 | translated C |
+| `libaom/aom_dsp/variance.rs` | 133 | 0 | 974 | 245 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 4 | 0 | 31 | 27 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 0 | 7 | 1 | translated C |
-| `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 337 | 102 | translated C |
-| `libaom/aom_scale/generic/yv12extend.rs` | 15 | 0 | 351 | 59 | translated C |
+| `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 339 | 102 | translated C |
+| `libaom/aom_scale/generic/yv12extend.rs` | 13 | 0 | 312 | 75 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 193 | 116 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 29 | 0 | 903 | 677 | translated C |
@@ -4275,7 +4270,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 11 | 0 | 1,142 | 125 | translated C |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
-| `libaom/av1/common/blockd.rs` | 21 | 0 | 722 | 88 | translated C |
+| `libaom/av1/common/blockd.rs` | 21 | 0 | 787 | 134 | translated C |
 | `libaom/av1/common/cdef.rs` | 12 | 0 | 594 | 352 | translated C |
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 263 | 135 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 406 | 158 | translated C |
@@ -4285,7 +4280,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 31 | 62 | translated C |
 | `libaom/av1/common/idct.rs` | 4 | 0 | 134 | 38 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
-| `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,905 | 183 | translated C |
+| `libaom/av1/common/mvref_common.rs` | 21 | 0 | 1,939 | 267 | translated C |
 | `libaom/av1/common/obmc.rs` | 2 | 0 | 67 | 18 | translated C |
 | `libaom/av1/common/pred_common.rs` | 37 | 0 | 474 | 37 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
