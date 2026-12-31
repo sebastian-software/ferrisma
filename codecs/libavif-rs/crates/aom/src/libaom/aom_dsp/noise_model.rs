@@ -2337,10 +2337,11 @@ mod raw_denoise {
                 .and_then(|s| s.checked_mul(usize::try_from(m.yh).ok()?))
                 .and_then(|v| v.checked_shl(m.hbd as u32))
                 .expect("denoise y size overflow");
-            let need_uv = if m.monochrome == 0 {
+            let uv_h_eff = m.uvh.max(m.yh >> self.sub[1]);
+            let need_uv = if m.monochrome == 0 || !raw[1].is_null() || !raw[2].is_null() {
                 usize::try_from(m.uvs)
                     .ok()
-                    .and_then(|s| s.checked_mul(usize::try_from(m.uvh).ok()?))
+                    .and_then(|s| s.checked_mul(usize::try_from(uv_h_eff).ok()?))
                     .and_then(|v| v.checked_shl(m.hbd as u32))
                     .expect("denoise uv size overflow")
             } else {
@@ -2358,6 +2359,10 @@ mod raw_denoise {
                 .ok()
                 .and_then(|b| b.checked_mul(b))
                 .expect("psd size overflow");
+            let uv_caps_ok = (raw[1].is_null() || self.denoised_cap[1] >= need_uv)
+                && (raw[2].is_null() || self.denoised_cap[2] >= need_uv)
+                && (m.monochrome != 0
+                    || (self.denoised_cap[1] >= need_uv && self.denoised_cap[2] >= need_uv));
             match &op {
                 O::ReallocBufs(_, _) | O::ReinitFinder => {}
                 O::ReinitModel(params) => {
@@ -2383,9 +2388,7 @@ mod raw_denoise {
                     assert!(
                         self.psd_initialized
                             && self.denoised_cap[0] >= need_y
-                            && (m.monochrome != 0
-                                || (self.denoised_cap[1] >= need_uv
-                                    && self.denoised_cap[2] >= need_uv))
+                            && uv_caps_ok
                             && self.psd_cap >= need_psd
                             && !raw[0].is_null(),
                         "WienerDenoise requires initialized PSD and allocated denoised buffers"
@@ -2398,9 +2401,7 @@ mod raw_denoise {
                             && self.denoised_initialized
                             && self.flat_cap >= need_flat
                             && self.denoised_cap[0] >= need_y
-                            && (m.monochrome != 0
-                                || (self.denoised_cap[1] >= need_uv
-                                    && self.denoised_cap[2] >= need_uv))
+                            && uv_caps_ok
                             && !raw[0].is_null(),
                         "UpdateModel requires initialized model, flat_blocks, and denoised output"
                     );
@@ -2430,25 +2431,26 @@ mod raw_denoise {
             let (stsp, subp) = (self.sts.as_ptr().cast_mut(), self.sub.as_ptr().cast_mut());
             let mut psd_fill = None;
             // SAFETY: `ctx` and frame buffers `raw` (with bit depth matching `m.hbd`) were
-            // validated in `RawDenoiseOps::new`; buffer capacities (`denoised_cap`, `flat_cap`,
-            // `psd_cap`), component readiness (`finder_ready`, `model_ready`), and per-stage
-            // initialization (`psd_initialized`, `flat_initialized`, `denoised_initialized`)
-            // are verified above before every read/write.
+            // validated in `RawDenoiseOps::new`; buffer capacities (`denoised_cap` for Y and
+            // any non-null U/V planes, `flat_cap`, `psd_cap`), component readiness
+            // (`finder_ready`, `model_ready`), and per-stage initialization (`psd_initialized`,
+            // `flat_initialized`, `denoised_initialized`) are verified above before every
+            // read/write.
             let rc = unsafe {
                 match op {
                     O::ReallocBufs(yb, uvb) => {
-                        (
-                            (*ctx).width,
-                            (*ctx).height,
-                            (*ctx).y_stride,
-                            (*ctx).uv_stride,
-                        ) = (m.yw, m.yh, m.ys, m.uvs);
                         for p in &mut (*ctx).denoised {
                             aom_free((*p).cast());
                             *p = ::core::ptr::null_mut();
                         }
                         aom_free((*ctx).flat_blocks.cast());
                         (*ctx).flat_blocks = ::core::ptr::null_mut();
+                        (
+                            (*ctx).width,
+                            (*ctx).height,
+                            (*ctx).y_stride,
+                            (*ctx).uv_stride,
+                        ) = (0, 0, 0, 0);
                         self.denoised_cap = [0; 3];
                         self.flat_cap = 0;
                         self.psd_initialized = false;
@@ -2460,6 +2462,12 @@ mod raw_denoise {
                             alloc_typed(uvb, true),
                         ];
                         if (*ctx).denoised.iter().all(|p| !p.is_null()) {
+                            (
+                                (*ctx).width,
+                                (*ctx).height,
+                                (*ctx).y_stride,
+                                (*ctx).uv_stride,
+                            ) = (m.yw, m.yh, m.ys, m.uvs);
                             self.denoised_cap = [yb, uvb, uvb];
                             1
                         } else {
@@ -3274,6 +3282,22 @@ mod tests {
             assert!(r2_p11.is_err());
         }
         unsafe { aom_denoise_and_model_free(ctx) };
+
+        // Round 3 Probe D: monochrome frame with non-null U/V buffers and undersized UV denoised buffers.
+        let mut mono_sd = sd;
+        mono_sd.monochrome = 1;
+        let ctx_mono = unsafe { aom_denoise_and_model_alloc(8, 16, 4.0) };
+        assert!(!ctx_mono.is_null());
+        {
+            let mut ops_mono = unsafe { raw_denoise::RawDenoiseOps::new(ctx_mono, &mono_sd) };
+            assert_eq!(ops_mono.op(DenoiseOp::ReallocBufs(32 * 32, 1)), 1);
+            assert_eq!(ops_mono.op(DenoiseOp::FillDefaultPsd), 1);
+            let r3_pd = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ops_mono.op(DenoiseOp::WienerDenoise);
+            }));
+            assert!(r3_pd.is_err());
+        }
+        unsafe { aom_denoise_and_model_free(ctx_mono) };
     }
 
     #[cfg(all(feature = "encode", not(miri)))]

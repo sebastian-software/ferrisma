@@ -3585,11 +3585,11 @@ mod tests {
     fn raw_pickrst_rejects_unprepared_and_oob_ops_miri_clean() {
         use core_impl::{PickrstOps, SearchFfi};
 
-        let mut seq: Box<SequenceHeader> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut seq: Box<SequenceHeader> = unsafe { Box::new_zeroed().assume_init() };
         seq.bit_depth = AOM_BITS_8;
         seq.monochrome = 1;
-        let mut cur_frame: Box<RefCntBuffer> = unsafe { Box::new(core::mem::zeroed()) };
-        let mut src: Box<YV12_BUFFER_CONFIG> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut cur_frame: Box<RefCntBuffer> = unsafe { Box::new_zeroed().assume_init() };
+        let mut src: Box<YV12_BUFFER_CONFIG> = unsafe { Box::new_zeroed().assume_init() };
         let mut dgd_y = vec![0_u8; 64 * 64];
         let mut src_y = vec![0_u8; 64 * 64];
         unsafe {
@@ -3598,10 +3598,12 @@ mod tests {
             src.c2rust_unnamed_4.buffers[0] = src_y.as_mut_ptr();
             src.c2rust_unnamed_3.strides[0] = 64;
         }
-        let mut fc: Box<FRAME_CONTEXT> = unsafe { Box::new(core::mem::zeroed()) };
-        let mut cpi: Box<AV1_COMP> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut fc: Box<FRAME_CONTEXT> = unsafe { Box::new_zeroed().assume_init() };
+        let mut cpi: Box<AV1_COMP> = unsafe { Box::new_zeroed().assume_init() };
         cpi.common.seq_params = &raw mut *seq;
         cpi.common.cur_frame = &raw mut *cur_frame;
+        cpi.common.width = 16;
+        cpi.common.height = 16;
         cpi.common.superres_upscaled_width = 16;
         cpi.common.superres_upscaled_height = 16;
         cpi.td.mb.e_mbd.tile_ctx = &raw mut *fc;
@@ -3640,6 +3642,8 @@ mod tests {
             src.c2rust_unnamed_4.buffers[0] = src_big.as_mut_ptr().add(16 * 160 + 16);
             src.c2rust_unnamed_3.strides[0] = 160;
         }
+        cpi.common.width = 128;
+        cpi.common.height = 128;
         cpi.common.superres_upscaled_width = 128;
         cpi.common.superres_upscaled_height = 128;
         cpi.common.rst_tmpbuf = rst_tmpbuf.as_mut_ptr();
@@ -3652,6 +3656,7 @@ mod tests {
             v_start: 0,
             v_end: 128,
         };
+        // Round 2 Probe 4: SgrProjErr before SgrApplyTile must trip the SGR init check (not plane bounds).
         let r2_p4 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ops2.search_ffi(SearchFfi::SgrProjErr(
                 0,
@@ -3661,11 +3666,30 @@ mod tests {
                 &av1_sgr_params[0],
             ));
         }));
-        assert!(r2_p4.is_err());
+        let p4_msg = r2_p4
+            .expect_err("SgrProjErr before SgrApplyTile must panic")
+            .downcast::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|b| b.downcast::<String>().map(|s| *s))
+            .unwrap_or_default();
+        assert!(
+            p4_msg.contains("SgrProjErr before SgrApplyTile"),
+            "unexpected panic message for Probe 4: {p4_msg}"
+        );
+        // Round 2 Probe 14: 128x128 SgrApplyTile must trip the <= 64x64 proc-unit check (not plane bounds).
         let r2_p14 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ops2.search_ffi(SearchFfi::SgrApplyTile(0, &lim128, 0, 0, 0, 128, 128, 136));
         }));
-        assert!(r2_p14.is_err());
+        let p14_msg = r2_p14
+            .expect_err("128x128 SgrApplyTile must panic")
+            .downcast::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|b| b.downcast::<String>().map(|s| *s))
+            .unwrap_or_default();
+        assert!(
+            p14_msg.contains("SgrApplyTile dimensions exceed 64x64 processing unit limit"),
+            "unexpected panic message for Probe 14: {p14_msg}"
+        );
         ops2.cleanup_rusi();
         unsafe {
             aom_free(cpi.common.rst_info[0].unit_info.cast());

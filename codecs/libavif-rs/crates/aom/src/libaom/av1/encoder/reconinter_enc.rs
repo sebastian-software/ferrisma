@@ -744,6 +744,7 @@ mod raw_recon {
         MiMeta, PredKind, ReconFfi as F, ReconOps, UpsampledFilterRef, UpsampledPlan, XdMeta,
     };
     use super::*;
+    use crate::av1::common::blockd::is_masked_compound_type;
     use crate::av1::common::common_data::{block_size_high, block_size_wide};
     use ::core::ptr::{null, null_mut};
 
@@ -1018,8 +1019,12 @@ mod raw_recon {
                 }
             };
             match &op {
-                F::IsSub8x8(pl, _, _) => {
-                    assert!(!xd.is_null() && (0..3).contains(pl));
+                F::IsSub8x8(pl, bs, _) => {
+                    assert!(
+                        !xd.is_null()
+                            && (0..3).contains(pl)
+                            && (*bs as usize) < BLOCK_SIZES_ALL as usize
+                    );
                 }
                 F::IsCurBufHbd | F::SyncWedgeSegMask => {
                     assert!(!xd.is_null(), "recon xd is null");
@@ -1079,11 +1084,21 @@ mod raw_recon {
                         }
                     }
                 }
-                F::InterIntra(pl, _) => {
-                    assert!(!cm.is_null() && !xd.is_null() && (0..3).contains(pl));
+                F::InterIntra(pl, bs) => {
+                    assert!(
+                        !cm.is_null()
+                            && !xd.is_null()
+                            && (0..3).contains(pl)
+                            && (*bs as usize) < BLOCK_SIZES_ALL as usize
+                    );
                 }
-                F::ObmcSetupDst(pl, _, _, _) => {
-                    assert!(!xd.is_null() && !a.obmc_ctxt.is_null() && (0..3).contains(pl));
+                F::ObmcSetupDst(pl, rb, _, _) => {
+                    assert!(
+                        !xd.is_null()
+                            && !a.obmc_ctxt.is_null()
+                            && (0..3).contains(pl)
+                            && (*rb as usize) < BLOCK_SIZES_ALL as usize
+                    );
                 }
                 F::ObmcSetupPre(_, _, np) => {
                     assert!(
@@ -1093,19 +1108,34 @@ mod raw_recon {
                             && (1..=3).contains(np)
                     );
                 }
-                F::Wedge(k, pl, _, w, h, _, _, _, _) => {
+                F::Wedge(k, pl, st, w, h, sw, sh, ms, _) => {
                     assert!(
                         !xd.is_null()
                             && !a.ext_dst0.is_null()
                             && !a.ext_stride0.is_null()
+                            && (0..=2).contains(k)
                             && (0..3).contains(pl)
+                            && (*st as usize) < BLOCK_SIZES_ALL as usize
                             && *w > 0
                             && *h > 0
                             && *w <= a.max_w
                             && *h <= a.max_h
+                            && *w <= MAX_SB_SIZE
+                            && *h <= MAX_SB_SIZE
                     );
                     if *k != 2 {
                         assert!(!a.ext_dst1.is_null() && !a.ext_stride1.is_null());
+                    }
+                    if *k == 1 {
+                        let (exp_sw, exp_sh, exp_ms) = core::masked_compound_params(*st, *w, *h);
+                        assert!(
+                            *sw == exp_sw
+                                && *sh == exp_sh
+                                && *ms == exp_ms
+                                && (*w << *sw) <= i32::from(block_size_wide[*st as usize])
+                                && (*h << *sh) <= i32::from(block_size_high[*st as usize]),
+                            "Wedge subsampling or mask stride out of bounds"
+                        );
                     }
                 }
                 F::Upsampled(plan, fl, w, h, hbd) => {
@@ -1249,11 +1279,12 @@ mod raw_recon {
                         if matches!(r.kind, PredKind::BigInter { .. } | PredKind::LumaOnly) {
                             assert!(
                                 !db.is_null()
+                                    && ds >= r.bw
                                     && r.bw <= i32::from((*pd).width)
                                     && r.bh <= i32::from((*pd).height)
                             );
                         } else if matches!(r.kind, PredKind::Obmc { .. }) {
-                            assert!(!db.is_null());
+                            assert!(!db.is_null() && ds >= r.bw);
                         }
                         let sf = if ibc != 0 {
                             &raw const (*cm).sf_identity
@@ -1332,12 +1363,11 @@ mod raw_recon {
                             PredKind::LumaOnly => (db, ds, (*mi).mv[0].as_mv),
                             PredKind::Obmc { .. } => (db, ds, (*a.above_mbmi).mv[0].as_mv),
                             PredKind::SingleBuf => {
+                                let d0 = *a.ext_dst0.offset(r.plane as isize);
+                                let s0 = *a.ext_stride0.offset(r.plane as isize);
+                                assert!(!d0.is_null() && s0 >= r.bw);
                                 av1_init_warp_params(&raw mut p, &wp(), r.ref_idx, xd, mi);
-                                (
-                                    get_buf_by_bd(xd, *a.ext_dst0.offset(r.plane as isize)),
-                                    *a.ext_stride0.offset(r.plane as isize),
-                                    (*mi).mv[ri].as_mv,
-                                )
+                                (get_buf_by_bd(xd, d0), s0, (*mi).mv[ri].as_mv)
                             }
                             PredKind::Scaled { mv, .. } => (a.comp_pred, r.bw, mv),
                         };
@@ -1414,11 +1444,11 @@ mod raw_recon {
                         let i = pl as isize;
                         let pd = &raw const (*xd).plane[pl as usize];
                         let (db, ds, bd) = ((*pd).dst.buf, (*pd).dst.stride, (*xd).bd);
-                        assert!(!db.is_null());
+                        assert!(!db.is_null() && ds >= w);
                         if k == 2 {
                             let (s0, st0) =
                                 (*a.ext_dst0.offset(i), *a.ext_stride0.offset(i) as isize);
-                            assert!(!s0.is_null());
+                            assert!(!s0.is_null() && st0 >= w as isize);
                             if hbd {
                                 aom_highbd_convolve_copy_c(
                                     CONVERT_TO_SHORTPTR(s0),
@@ -1433,20 +1463,28 @@ mod raw_recon {
                             }
                         } else {
                             assert!(!(*xd).mi.is_null() && !(*(*xd).mi).is_null());
+                            let mi = *(*xd).mi;
+                            assert_eq!(st, (*mi).bsize, "Wedge sb_type mismatch with mbmi.bsize");
                             let (s0, st0, s1, st1, ic) = (
                                 *a.ext_dst0.offset(i),
                                 *a.ext_stride0.offset(i),
                                 *a.ext_dst1.offset(i),
                                 *a.ext_stride1.offset(i),
-                                &raw const (**(*xd).mi).interinter_comp,
+                                &raw const (*mi).interinter_comp,
                             );
-                            assert!(!s0.is_null() && !s1.is_null());
+                            assert!(!s0.is_null() && !s1.is_null() && st0 >= w && st1 >= w);
                             let (b0, b1) = if hbd {
                                 (convert_to_byteptr(s0.cast()), convert_to_byteptr(s1.cast()))
                             } else {
                                 (s0, s1)
                             };
                             if k == 0 {
+                                assert!(
+                                    pl == 0
+                                        && u32::from((*ic).type_0) == COMPOUND_DIFFWTD
+                                        && !(*ic).seg_mask.is_null(),
+                                    "Wedge diffwtd mask op requires plane 0 COMPOUND_DIFFWTD with non-null seg_mask"
+                                );
                                 if hbd {
                                     av1_build_compound_diffwtd_mask_highbd_c(
                                         (*ic).seg_mask,
@@ -1472,7 +1510,12 @@ mod raw_recon {
                                     );
                                 }
                             } else {
+                                assert!(
+                                    is_masked_compound_type((*ic).type_0) != 0,
+                                    "Wedge blend requires masked compound type"
+                                );
                                 let m = av1_get_compound_type_mask(ic, st);
+                                assert!(!m.is_null(), "Wedge compound type mask is null");
                                 if hbd {
                                     aom_highbd_blend_a64_mask_c(
                                         db, ds as u32, b0, st0 as u32, b1, st1 as u32, m, ms, w, h,
@@ -2152,7 +2195,7 @@ mod tests {
             PredKind, PredReq, ReconFfi, ReconOps, UpsampledFilterRef, UpsampledPlan,
         };
 
-        let mut xd: Box<MACROBLOCKD> = unsafe { Box::new(::core::mem::zeroed()) };
+        let mut xd: Box<MACROBLOCKD> = unsafe { Box::new_zeroed().assume_init() };
 
         // Probe 6: mi_meta with null xd.mi.
         let mut xd_ops =
@@ -2244,5 +2287,51 @@ mod tests {
             ));
         }));
         assert!(p_ups_oob.is_err());
+
+        // Round 3 Probe F: Wedge with forged mask_stride = 1 << 20 (or mismatched sw/sh).
+        let cur_buf: Box<YV12_BUFFER_CONFIG> = unsafe { Box::new_zeroed().assume_init() };
+        let mut mi_w: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mi_w.bsize = BLOCK_8X8;
+        mi_w.interinter_comp.type_0 = COMPOUND_DIFFWTD as COMPOUND_TYPE;
+        let mut seg_mask = [32_u8; 8 * 8];
+        mi_w.interinter_comp.seg_mask = seg_mask.as_mut_ptr();
+        let mut mi_ptr = &raw mut mi_w;
+        let mut dst_w = [0_u8; 8 * 8];
+        let mut src0_w = [0_u8; 8 * 8];
+        let mut src1_w = [0_u8; 8 * 8];
+        let mut ext_d0 = [
+            src0_w.as_mut_ptr(),
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+        ];
+        let mut ext_d1 = [
+            src1_w.as_mut_ptr(),
+            ::core::ptr::null_mut(),
+            ::core::ptr::null_mut(),
+        ];
+        let mut ext_s0 = [8_i32; 3];
+        let mut ext_s1 = [8_i32; 3];
+        xd.cur_buf = &raw const *cur_buf;
+        xd.mi = &raw mut mi_ptr;
+        xd.plane[0].dst.buf = dst_w.as_mut_ptr();
+        xd.plane[0].dst.stride = 8;
+        let mut wedge_ops = unsafe {
+            raw_recon::RawReconOps::new(raw_recon::ReconArgs::for_wedge(
+                &raw mut *xd,
+                BLOCK_8X8,
+                ext_d0.as_mut_ptr(),
+                ext_s0.as_mut_ptr(),
+                ext_d1.as_mut_ptr(),
+                ext_s1.as_mut_ptr(),
+            ))
+        };
+        let r3_pf = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = wedge_ops.ffi(ReconFfi::Wedge(1, 0, BLOCK_8X8, 8, 8, 0, 0, 1 << 20, false));
+        }));
+        assert!(r3_pf.is_err());
+        let r3_pf_sub = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = wedge_ops.ffi(ReconFfi::Wedge(1, 0, BLOCK_8X8, 8, 8, 1, 0, 8, false));
+        }));
+        assert!(r3_pf_sub.is_err());
     }
 }

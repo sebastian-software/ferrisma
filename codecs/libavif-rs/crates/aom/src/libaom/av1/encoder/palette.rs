@@ -2951,7 +2951,7 @@ mod tests {
     fn raw_palette_rejects_misused_and_oob_ops_miri_clean() {
         use safe::{PalFfi, PalMeta, PaletteOps};
 
-        let mut x: Box<MACROBLOCK> = unsafe { Box::new(core::mem::zeroed()) };
+        let mut x: Box<MACROBLOCK> = unsafe { Box::new_zeroed().assume_init() };
         let mut src_y = [0_u8; 8 * 8];
         let mut cmap_y = [0_u8; 8 * 8];
         let mut best_map = [0_u8; 8 * 8];
@@ -2999,20 +2999,20 @@ mod tests {
         }));
         assert!(r2_p9.is_err());
 
-        // Set up an 8x8 Y adapter with valid cpi/seq_params/mbmi for Round 2 Probe 8 & CopyBestToMap.
-        let mut cpi: Box<AV1_COMP> = unsafe { Box::new(core::mem::zeroed()) };
-        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        // Set up an 8x8 Y adapter with heap-zeroed cpi/seq_params/mbmi for Round 2 Probe 8 & CopyBestToMap.
+        let mut cpi: Box<AV1_COMP> = unsafe { Box::new_zeroed().assume_init() };
+        let mut seq: Box<SequenceHeader> = unsafe { Box::new_zeroed().assume_init() };
         seq.bit_depth = 8;
         seq.use_highbitdepth = 0;
-        cpi.common.seq_params = &raw mut seq;
-        let mut best_mbmi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        cpi.common.seq_params = &raw mut *seq;
+        let mut best_mbmi: Box<MB_MODE_INFO> = unsafe { Box::new_zeroed().assume_init() };
         let mut ops_y = unsafe {
             raw_palette::RawPaletteOps::new(raw_palette::PaletteArgs::for_y(
                 &raw const *cpi,
                 &raw mut *x,
                 BLOCK_8X8,
                 0,
-                &raw mut best_mbmi,
+                &raw mut *best_mbmi,
                 best_map.as_mut_ptr(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
