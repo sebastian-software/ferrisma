@@ -11,6 +11,7 @@
 
 // Ported from upstream/aom/av1/encoder/motion_search_facade.c.
 
+use ::core::cell::Cell;
 use ::core::mem::MaybeUninit;
 
 use crate::av1::common::av1_common_int::{
@@ -22,9 +23,7 @@ use crate::av1::common::common_data::{
 };
 use crate::av1::common::convolve::get_conv_params;
 use crate::av1::common::filter::av1_broadcast_interp_filter;
-use crate::av1::common::mv::{
-    convert_fullmv_to_mv, get_fullmv_from_mv, get_mv_from_fullmv, kZeroMv,
-};
+use crate::av1::common::mv::{kZeroFullMv, kZeroMv};
 use crate::av1::common::reconinter::{
     av1_get_compound_type_mask, av1_init_inter_params, av1_setup_pre_planes,
 };
@@ -46,7 +45,6 @@ use crate::av1::encoder::reconinter_enc::{
 use crate::av1::encoder::tpl_model::convert_length_to_bsize;
 use crate::av1::encoder::tx_search::av1_estimate_txfm_yrd;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::platform::libm::qsort;
 use crate::types::*;
 
@@ -59,8 +57,10 @@ pub struct cand_mv_t {
 
 #[forbid(unsafe_code)]
 mod core {
+    use super::{cand_mv_t, convert_length_to_bsize, mi_size_high, mi_size_wide};
     use crate::av1::common::blockd::compound_ref1_mode;
     use crate::av1::common::common_data::{block_size_high, block_size_wide};
+    use crate::av1::common::mv::core::{get_fullmv_from_mv, get_mv_from_fullmv};
     use crate::av1::encoder::mcomp::search_method_lookup;
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
@@ -491,6 +491,754 @@ mod core {
     pub(super) fn simple_motion_step_param(mv_step_param: i32, reduce_steps: i32) -> i32 {
         (mv_step_param + reduce_steps).min(11 - 2)
     }
+
+    pub(super) struct SingleMsParams {
+        pub(super) motion_mode: i32,
+        pub(super) ref_mv: MV,
+        pub(super) mbmi_mv0: MV,
+        pub(super) mbmi_mode: i32,
+        pub(super) mbmi_ref_mv_idx: u8,
+        pub(super) has_second_ref: bool,
+        pub(super) full_pixel_search_level: i32,
+        pub(super) tpl_data_count: i32,
+        pub(super) skip_startmv_level: i32,
+        pub(super) skip_newmv_drl: i32,
+        pub(super) has_args: bool,
+        pub(super) force_integer: bool,
+        pub(super) use_accurate_subpel: bool,
+        pub(super) disable_second: i32,
+        pub(super) rdmult: i32,
+    }
+
+    pub(super) enum SingleMsOp {
+        CollectTpl,
+        ReadStartStack,
+        StackEntry(usize),
+        StackRefMv(u8),
+        PushStartStack(FULLPEL_MV, u8),
+        FullSearch(FULLPEL_MV),
+        ObmcFullSearch(FULLPEL_MV),
+        RestoreScaled,
+        MvCost(MV),
+        DrlRecordAndCheck(i32, u32, i32, i32),
+        SubpelInit,
+        SubpelFind(bool, MV, bool),
+        EvalRd(MV),
+        ObmcSubpel(MV),
+        SetPredSse(u32),
+        CheckSubpelDrl(i32, u32, i32),
+    }
+
+    pub(super) enum SingleMsRes {
+        Unit,
+        Tpl(usize, i32),
+        I32(i32),
+        StackEnt(u8, bool, FULLPEL_MV),
+        Mv(MV),
+        Full(i32, FULLPEL_MV, FULLPEL_MV),
+        Bool(bool),
+        Subpel(bool, i32, MV, u32),
+        Rd(i32, i64),
+    }
+
+    #[inline]
+    pub(super) fn mv_as_int(mv: MV) -> u32 {
+        let r = mv.row.to_ne_bytes();
+        let c = mv.col.to_ne_bytes();
+        u32::from_ne_bytes([r[0], r[1], c[0], c[1]])
+    }
+
+    #[inline]
+    pub(super) fn fmv_as_int(fmv: FULLPEL_MV) -> u32 {
+        let r = fmv.row.to_ne_bytes();
+        let c = fmv.col.to_ne_bytes();
+        u32::from_ne_bytes([r[0], r[1], c[0], c[1]])
+    }
+
+    #[inline]
+    pub(super) fn invalid_fullmv() -> FULLPEL_MV {
+        let b = (INVALID_MV as u32).to_ne_bytes();
+        FULLPEL_MV {
+            row: i16::from_ne_bytes([b[0], b[1]]),
+            col: i16::from_ne_bytes([b[2], b[3]]),
+        }
+    }
+
+    pub(super) enum BestMvOut {
+        Invalid,
+        Full(FULLPEL_MV),
+        Sub(MV),
+    }
+
+    #[inline(always)]
+    pub(super) fn single_motion_search_core(
+        p: &SingleMsParams,
+        tpl_cands: &mut [TplCand; 65],
+        mut host: impl FnMut(SingleMsOp, &mut [TplCand; 65]) -> SingleMsRes,
+    ) -> (BestMvOut, i32) {
+        let start_mv = if p.motion_mode != SIMPLE_TRANSLATION as i32 {
+            get_fullmv_from_mv(&p.mbmi_mv0)
+        } else {
+            get_fullmv_from_mv(&p.ref_mv)
+        };
+        let fullpel_ref_mv = start_mv;
+        tpl_cands[0] = TplCand {
+            fmv: start_mv,
+            valid: true,
+            weight: 0,
+        };
+        let (mut cnt, mut total_weight) = (1usize, 0i32);
+        if p.full_pixel_search_level == 0
+            && p.motion_mode == SIMPLE_TRANSLATION as i32
+            && p.tpl_data_count != 0
+        {
+            let SingleMsRes::Tpl(c, tw) = host(SingleMsOp::CollectTpl, tpl_cands) else {
+                unreachable!();
+            };
+            (cnt, total_weight) = (c, tw);
+        }
+        let cand_cnt = cnt.min(2);
+
+        if p.skip_startmv_level != 0 && p.motion_mode == SIMPLE_TRANSLATION as i32 {
+            for cand_idx in 0..cand_cnt {
+                let fmv_cand = tpl_cands[cand_idx].fmv;
+                let SingleMsRes::I32(stack_cnt) = host(SingleMsOp::ReadStartStack, tpl_cands)
+                else {
+                    unreachable!();
+                };
+                let mut skip_cand_mv = false;
+                for stack_idx in 0..stack_cnt as usize {
+                    let SingleMsRes::StackEnt(orig_ref_idx, newmv_valid, fmv_stack) =
+                        host(SingleMsOp::StackEntry(stack_idx), tpl_cands)
+                    else {
+                        unreachable!();
+                    };
+                    if !newmv_valid && orig_ref_idx != p.mbmi_ref_mv_idx {
+                        continue;
+                    }
+                    let mut this_ref_mv_idx = orig_ref_idx;
+                    if p.mbmi_mode == NEAR_NEWMV as i32 || p.mbmi_mode == NEW_NEARMV as i32 {
+                        c_assert!(
+                            p.has_second_ref,
+                            c"has_second_ref(mbmi)",
+                            c"upstream/aom/av1/encoder/motion_search_facade.c",
+                            209,
+                            c"av1_single_motion_search"
+                        );
+                        this_ref_mv_idx = this_ref_mv_idx.wrapping_add(1);
+                    }
+                    let SingleMsRes::Mv(this_ref_mv) =
+                        host(SingleMsOp::StackRefMv(this_ref_mv_idx), tpl_cands)
+                    else {
+                        unreachable!();
+                    };
+                    c_assert!(
+                        orig_ref_idx != p.mbmi_ref_mv_idx || this_ref_mv.row == p.ref_mv.row,
+                        c"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.row == ref_mv.row)",
+                        c"upstream/aom/av1/encoder/motion_search_facade.c",
+                        218,
+                        c"av1_single_motion_search"
+                    );
+                    c_assert!(
+                        orig_ref_idx != p.mbmi_ref_mv_idx || this_ref_mv.col == p.ref_mv.col,
+                        c"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.col == ref_mv.col)",
+                        c"upstream/aom/av1/encoder/motion_search_facade.c",
+                        220,
+                        c"av1_single_motion_search"
+                    );
+                    if should_skip_start_mv_cand(
+                        p.skip_startmv_level,
+                        fmv_cand,
+                        fmv_stack,
+                        fullpel_ref_mv,
+                        get_fullmv_from_mv(&this_ref_mv),
+                    ) {
+                        skip_cand_mv = true;
+                        break;
+                    }
+                }
+                if skip_cand_mv {
+                    tpl_cands[cand_idx].valid = false;
+                } else {
+                    c_assert!(
+                        stack_cnt < 3 * 2,
+                        c"args->start_mv_cnt < MAX_REF_MV_SEARCH * 2",
+                        c"upstream/aom/av1/encoder/motion_search_facade.c",
+                        252,
+                        c"av1_single_motion_search"
+                    );
+                    host(
+                        SingleMsOp::PushStartStack(fmv_cand, p.mbmi_ref_mv_idx),
+                        tpl_cands,
+                    );
+                }
+            }
+        }
+
+        let mut bestsme = i32::MAX;
+        let mut best_fmv = invalid_fullmv();
+        let mut second_best_fmv = invalid_fullmv();
+
+        match p.motion_mode {
+            0 => {
+                let mut sum_weight = 0;
+                for idx in 0..cand_cnt {
+                    let cand = tpl_cands[idx];
+                    if !cand.valid {
+                        continue;
+                    }
+                    let SingleMsRes::Full(thissme, bm, sbm) =
+                        host(SingleMsOp::FullSearch(cand.fmv), tpl_cands)
+                    else {
+                        unreachable!();
+                    };
+                    if thissme < bestsme {
+                        bestsme = thissme;
+                        best_fmv = bm;
+                        second_best_fmv = sbm;
+                    }
+                    sum_weight += cand.weight;
+                    if 4 * sum_weight > 3 * total_weight {
+                        break;
+                    }
+                }
+            }
+            1 => {
+                let SingleMsRes::Full(sme, bm, _) =
+                    host(SingleMsOp::ObmcFullSearch(start_mv), tpl_cands)
+                else {
+                    unreachable!();
+                };
+                bestsme = sme;
+                best_fmv = bm;
+            }
+            _ => {
+                c_assert!(
+                    false,
+                    c"0 && \"Invalid motion mode!\\n\"",
+                    c"upstream/aom/av1/encoder/motion_search_facade.c",
+                    333,
+                    c"av1_single_motion_search"
+                );
+            }
+        }
+
+        let invalid_int = INVALID_MV as u32;
+        if fmv_as_int(best_fmv) == invalid_int {
+            return (BestMvOut::Invalid, -1);
+        }
+        host(SingleMsOp::RestoreScaled, tpl_cands);
+
+        if p.skip_newmv_drl >= 2 && p.motion_mode == SIMPLE_TRANSLATION as i32 {
+            let this_mv = get_mv_from_fullmv(&best_fmv);
+            let SingleMsRes::I32(rate) = host(SingleMsOp::MvCost(this_mv), tpl_cands) else {
+                unreachable!();
+            };
+            let SingleMsRes::Bool(skip) = host(
+                SingleMsOp::DrlRecordAndCheck(
+                    i32::from(p.mbmi_ref_mv_idx),
+                    mv_as_int(this_mv),
+                    rate,
+                    bestsme,
+                ),
+                tpl_cands,
+            ) else {
+                unreachable!();
+            };
+            if skip {
+                return (BestMvOut::Invalid, -1);
+            }
+        }
+
+        let mut best_out = if p.force_integer {
+            BestMvOut::Sub(get_mv_from_fullmv(&best_fmv))
+        } else {
+            BestMvOut::Full(best_fmv)
+        };
+
+        let mut best_mv_rate = 0;
+        let mut mv_rate_calculated = false;
+        if bestsme < i32::MAX && !p.force_integer {
+            host(SingleMsOp::SubpelInit, tpl_cands);
+            let subpel_start_mv = get_mv_from_fullmv(&best_fmv);
+            let mut sub_mv = MV {
+                row: best_fmv.row,
+                col: best_fmv.col,
+            };
+            match p.motion_mode {
+                0 => {
+                    if p.use_accurate_subpel {
+                        let try_second = fmv_as_int(second_best_fmv) != invalid_int
+                            && fmv_as_int(second_best_fmv) != fmv_as_int(best_fmv)
+                            && p.disable_second <= 1;
+                        let SingleMsRes::Subpel(ok, best_mv_var, out_mv, _) = host(
+                            SingleMsOp::SubpelFind(true, subpel_start_mv, true),
+                            tpl_cands,
+                        ) else {
+                            unreachable!();
+                        };
+                        c_assert!(
+                            ok,
+                            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+                            c"upstream/aom/av1/encoder/motion_search_facade.c",
+                            411,
+                            c"av1_single_motion_search"
+                        );
+                        sub_mv = out_mv;
+                        if try_second {
+                            let s2 = get_mv_from_fullmv(&second_best_fmv);
+                            let SingleMsRes::Subpel(ok2, this_var, this_mv2, sse2) =
+                                host(SingleMsOp::SubpelFind(false, s2, true), tpl_cands)
+                            else {
+                                unreachable!();
+                            };
+                            if ok2 {
+                                if p.disable_second == 0 && this_var != i32::MAX {
+                                    let SingleMsRes::Rd(r1, d1) =
+                                        host(SingleMsOp::EvalRd(sub_mv), tpl_cands)
+                                    else {
+                                        unreachable!();
+                                    };
+                                    let SingleMsRes::I32(mr1) =
+                                        host(SingleMsOp::MvCost(sub_mv), tpl_cands)
+                                    else {
+                                        unreachable!();
+                                    };
+                                    let rd1 = rd_cost(p.rdmult, mr1 + r1, d1);
+                                    let SingleMsRes::Rd(r2, d2) =
+                                        host(SingleMsOp::EvalRd(this_mv2), tpl_cands)
+                                    else {
+                                        unreachable!();
+                                    };
+                                    let SingleMsRes::I32(mr2) =
+                                        host(SingleMsOp::MvCost(this_mv2), tpl_cands)
+                                    else {
+                                        unreachable!();
+                                    };
+                                    let rd2 = rd_cost(p.rdmult, r2 + mr2, d2);
+                                    if rd2 < rd1 {
+                                        sub_mv = this_mv2;
+                                        host(SingleMsOp::SetPredSse(sse2), tpl_cands);
+                                    }
+                                } else if this_var < best_mv_var {
+                                    sub_mv = this_mv2;
+                                    host(SingleMsOp::SetPredSse(sse2), tpl_cands);
+                                }
+                            }
+                        }
+                    } else {
+                        let SingleMsRes::Subpel(ok, _, out_mv, _) = host(
+                            SingleMsOp::SubpelFind(true, subpel_start_mv, false),
+                            tpl_cands,
+                        ) else {
+                            unreachable!();
+                        };
+                        c_assert!(
+                            ok,
+                            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+                            c"upstream/aom/av1/encoder/motion_search_facade.c",
+                            411,
+                            c"av1_single_motion_search"
+                        );
+                        sub_mv = out_mv;
+                    }
+                }
+                1 => {
+                    let SingleMsRes::Subpel(ok, _, out_mv, _) =
+                        host(SingleMsOp::ObmcSubpel(subpel_start_mv), tpl_cands)
+                    else {
+                        unreachable!();
+                    };
+                    c_assert!(
+                        ok,
+                        c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+                        c"upstream/aom/av1/encoder/motion_search_facade.c",
+                        411,
+                        c"av1_single_motion_search"
+                    );
+                    sub_mv = out_mv;
+                }
+                _ => {
+                    c_assert!(
+                        false,
+                        c"0 && \"Invalid motion mode!\\n\"",
+                        c"upstream/aom/av1/encoder/motion_search_facade.c",
+                        496,
+                        c"av1_single_motion_search"
+                    );
+                }
+            }
+            best_out = BestMvOut::Sub(sub_mv);
+
+            if p.skip_newmv_drl >= 1
+                && p.has_args
+                && p.motion_mode == SIMPLE_TRANSLATION as i32
+                && mv_as_int(sub_mv) != invalid_int
+            {
+                let SingleMsRes::I32(rate) = host(SingleMsOp::MvCost(sub_mv), tpl_cands) else {
+                    unreachable!();
+                };
+                best_mv_rate = rate;
+                mv_rate_calculated = true;
+                host(
+                    SingleMsOp::CheckSubpelDrl(
+                        i32::from(p.mbmi_ref_mv_idx),
+                        mv_as_int(sub_mv),
+                        best_mv_rate,
+                    ),
+                    tpl_cands,
+                );
+            }
+        }
+
+        let final_rate = if mv_rate_calculated {
+            best_mv_rate
+        } else {
+            let mv_for_cost = match best_out {
+                BestMvOut::Sub(m) => m,
+                BestMvOut::Full(f) => MV {
+                    row: f.row,
+                    col: f.col,
+                },
+                BestMvOut::Invalid => unreachable!(),
+            };
+            let SingleMsRes::I32(r) = host(SingleMsOp::MvCost(mv_for_cost), tpl_cands) else {
+                unreachable!();
+            };
+            r
+        };
+        (best_out, final_rate)
+    }
+
+    #[inline(always)]
+    pub(super) fn joint_motion_search_core(
+        has_second_ref: bool,
+        scaled_dims_ok: [bool; 2],
+        cur_mv: &mut [MV; 2],
+        allow_second_mv: bool,
+        joint_me_num_refine_iter: i32,
+        force_integer: bool,
+        mut run_full: impl FnMut(usize, [MV; 2]) -> (i32, FULLPEL_MV, FULLPEL_MV),
+        mut run_subpel: impl FnMut(usize, MV, bool) -> (bool, i32, MV),
+        mut restore_id: impl FnMut(usize),
+    ) -> i32 {
+        c_assert!(
+            has_second_ref,
+            c"has_second_ref(mbmi)",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            559,
+            c"av1_joint_motion_search"
+        );
+        let init_mv = *cur_mv;
+        let mut last_besterr = [i32::MAX, i32::MAX];
+        for ite in 0..(2 * joint_me_num_refine_iter) {
+            let id = (ite % 2) as usize;
+            let other = 1 - id;
+            if joint_refine_should_break(
+                ite,
+                mv_as_int(cur_mv[other]),
+                mv_as_int(init_mv[other]),
+                mv_as_int(cur_mv[id]),
+                mv_as_int(init_mv[id]),
+                cur_mv[id],
+                init_mv[id],
+            ) {
+                break;
+            }
+            c_assert!(
+                scaled_dims_ok[0],
+                c"IMPLIES(scaled_ref_frame[0] != NULL, cm->width == scaled_ref_frame[0]->y_crop_width && cm->height == scaled_ref_frame[0]->y_crop_height)",
+                c"upstream/aom/av1/encoder/motion_search_facade.c",
+                625,
+                c"av1_joint_motion_search"
+            );
+            c_assert!(
+                scaled_dims_ok[1],
+                c"IMPLIES(scaled_ref_frame[1] != NULL, cm->width == scaled_ref_frame[1]->y_crop_width && cm->height == scaled_ref_frame[1]->y_crop_height)",
+                c"upstream/aom/av1/encoder/motion_search_facade.c",
+                628,
+                c"av1_joint_motion_search"
+            );
+            let (mut bestsme, best_fmv, second_best_fmv) = run_full(id, *cur_mv);
+            let try_second = fmv_as_int(second_best_fmv) != INVALID_MV as u32
+                && fmv_as_int(second_best_fmv) != fmv_as_int(best_fmv)
+                && allow_second_mv;
+            let mut best_mv = if force_integer {
+                get_mv_from_fullmv(&best_fmv)
+            } else {
+                MV {
+                    row: best_fmv.row,
+                    col: best_fmv.col,
+                }
+            };
+            if bestsme < i32::MAX && !force_integer {
+                let s1 = get_mv_from_fullmv(&best_fmv);
+                let (ok, sme, out_mv) = run_subpel(id, s1, true);
+                c_assert!(
+                    ok,
+                    c"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)",
+                    c"upstream/aom/av1/encoder/motion_search_facade.c",
+                    727,
+                    c"av1_joint_motion_search"
+                );
+                bestsme = sme;
+                best_mv = out_mv;
+                if try_second {
+                    let s2 = get_mv_from_fullmv(&second_best_fmv);
+                    let (ok2, sme2, out_mv2) = run_subpel(id, s2, false);
+                    if ok2 && sme2 < bestsme {
+                        best_mv = out_mv2;
+                        bestsme = sme2;
+                    }
+                }
+            }
+            restore_id(id);
+            if bestsme >= last_besterr[id] {
+                break;
+            }
+            cur_mv[id] = best_mv;
+            last_besterr[id] = bestsme;
+        }
+        last_besterr[0].min(last_besterr[1])
+    }
+
+    #[inline]
+    pub(super) fn assert_compound_single_refs(ref_frames: [MV_REFERENCE_FRAME; 2], ref_idx: i32) {
+        c_assert!(
+            i32::from(ref_frames[1]) > INTRA_FRAME
+                || (ref_idx == 0 && is_interintra_mode(ref_frames)),
+            c"has_second_ref(mbmi) || (ref_idx == 0 && is_interintra_mode(mbmi))",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            792,
+            c"av1_compound_single_motion_search"
+        );
+    }
+
+    #[inline]
+    pub(super) fn assert_subpel_in_range(ok: bool, line: u32, func: &'static ::core::ffi::CStr) {
+        c_assert!(
+            ok,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            line,
+            func
+        );
+    }
+
+    #[inline]
+    pub(super) fn assert_interinter_has_second(ok: bool) {
+        c_assert!(
+            ok,
+            c"has_second_ref(xd->mi[0])",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            936,
+            c"compound_single_motion_search_interinter"
+        );
+    }
+
+    #[inline]
+    pub(super) fn assert_simple_ms_preconditions(num_planes: i32, intra_only: bool) {
+        c_assert!(
+            num_planes == 1,
+            c"num_planes == 1 && \"Currently simple_motion_search only supports luma plane\"",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            1022,
+            c"av1_simple_motion_search_sse_var"
+        );
+        c_assert!(
+            !intra_only,
+            c"!frame_is_intra_only(&cpi->common) && \"Simple motion search only enabled for non-key frames\"",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            1024,
+            c"av1_simple_motion_search_sse_var"
+        );
+    }
+
+    #[inline]
+    pub(super) fn default_fullpel_stats() -> FULLPEL_MV_STATS {
+        FULLPEL_MV_STATS {
+            err_cost: 0,
+            distortion: 0,
+            sse: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn default_frac_list() -> [int_mv; 3] {
+        [int_mv {
+            as_int: INVALID_MV as u32,
+        }; 3]
+    }
+
+    #[inline]
+    pub(super) fn default_tpl_cands() -> [TplCand; 65] {
+        [TplCand {
+            fmv: FULLPEL_MV { row: 0, col: 0 },
+            valid: false,
+            weight: 0,
+        }; 65]
+    }
+
+    #[inline]
+    pub(super) fn best_mv_to_int_mv(out: BestMvOut) -> int_mv {
+        match out {
+            BestMvOut::Invalid => int_mv {
+                as_int: INVALID_MV as u32,
+            },
+            BestMvOut::Full(f) => int_mv { as_fullmv: f },
+            BestMvOut::Sub(m) => int_mv { as_mv: m },
+        }
+    }
+
+    #[inline]
+    pub(super) fn backup_pre_planes(
+        planes: &[MACROBLOCKD_PLANE; 3],
+        ref_idx: usize,
+        num_planes: usize,
+    ) -> [buf_2d; 3] {
+        let mut bak = [default_buf_2d(); 3];
+        for i in 0..num_planes {
+            bak[i] = planes[i].pre[ref_idx];
+        }
+        bak
+    }
+
+    #[inline]
+    pub(super) fn restore_pre_planes(
+        planes: &mut [MACROBLOCKD_PLANE; 3],
+        ref_idx: usize,
+        num_planes: usize,
+        bak: &[buf_2d; 3],
+    ) {
+        for i in 0..num_planes {
+            planes[i].pre[ref_idx] = bak[i];
+        }
+    }
+
+    #[inline]
+    pub(super) fn dst_buffer_set(planes: &[MACROBLOCKD_PLANE; 3]) -> BUFFER_SET {
+        BUFFER_SET {
+            plane: [planes[0].dst.buf, planes[1].dst.buf, planes[2].dst.buf],
+            stride: [
+                planes[0].dst.stride,
+                planes[1].dst.stride,
+                planes[2].dst.stride,
+            ],
+        }
+    }
+
+    #[inline]
+    pub(super) fn tpl_grid_params(
+        bsize: BLOCK_SIZE,
+        sb_size: BLOCK_SIZE,
+        tpl_bsize_1d: u8,
+        tpl_stride: i32,
+        mi_row: i32,
+        mi_col: i32,
+        ref_0: i32,
+    ) -> (i32, i32, i32, i32, usize) {
+        let tb = convert_length_to_bsize(i32::from(tpl_bsize_1d));
+        let tw = i32::from(mi_size_wide[tb as usize]);
+        let th = i32::from(mi_size_high[tb as usize]);
+        let nw = i32::from(mi_size_wide[bsize as usize]) / tw;
+        let nh = i32::from(mi_size_high[bsize as usize]) / th;
+        let sb = sb_size as usize;
+        let start = ((mi_row % i32::from(mi_size_high[sb])) / th) * tpl_stride
+            + (mi_col % i32::from(mi_size_wide[sb])) / tw;
+        (nw, nh, start, tpl_stride, (ref_0 - LAST_FRAME) as usize)
+    }
+
+    #[inline]
+    pub(super) fn pack_tpl_cands(cands: &[TplCand], cnt: usize) -> [cand_mv_t; 65] {
+        let mut raw = [cand_mv_t {
+            fmv: int_mv { as_int: 0 },
+            weight: 0,
+        }; 65];
+        for i in 0..cnt {
+            raw[i] = cand_mv_t {
+                fmv: int_mv {
+                    as_fullmv: cands[i].fmv,
+                },
+                weight: cands[i].weight,
+            };
+        }
+        raw
+    }
+
+    #[inline]
+    pub(super) fn push_start_stack(args: &mut HandleInterModeArgs, fmv: FULLPEL_MV, ri: u8) {
+        let n = args.start_mv_cnt as usize;
+        args.start_mv_stack[n] = fmv;
+        args.ref_mv_idx_stack[n] = ri;
+        args.start_mv_cnt = (n + 1) as i32;
+    }
+
+    #[inline]
+    pub(super) fn extract_single_ms_params(
+        mbmi: &MB_MODE_INFO,
+        ref_mv: MV,
+        mbmi_mv0: MV,
+        mv_sf: &MV_SPEED_FEATURES,
+        skip_newmv_drl: i32,
+        tpl_data_count: i32,
+        rdmult: i32,
+        has_args: bool,
+        force_integer: bool,
+    ) -> SingleMsParams {
+        SingleMsParams {
+            motion_mode: i32::from(mbmi.motion_mode),
+            ref_mv,
+            mbmi_mv0,
+            mbmi_mode: i32::from(mbmi.mode),
+            mbmi_ref_mv_idx: mbmi.ref_mv_idx(),
+            has_second_ref: i32::from(mbmi.ref_frame[1]) > INTRA_FRAME,
+            full_pixel_search_level: mv_sf.full_pixel_search_level,
+            tpl_data_count,
+            skip_startmv_level: mv_sf.skip_fullpel_search_using_startmv_refmv,
+            skip_newmv_drl,
+            has_args,
+            force_integer,
+            use_accurate_subpel: mv_sf.use_accurate_subpel_search != 0,
+            disable_second: mv_sf.disable_second_mv,
+            rdmult,
+        }
+    }
+
+    #[inline]
+    pub(super) fn ref_dim_matches(crop_w: i32, crop_h: i32, w: i32, h: i32) -> bool {
+        w == crop_w && h == crop_h
+    }
+
+    #[inline]
+    pub(super) fn setup_simple_ms_mbmi(mbmi: &mut MB_MODE_INFO, bsize: BLOCK_SIZE, ref_0: i32) {
+        mbmi.bsize = bsize;
+        mbmi.ref_frame = [ref_0 as _, NONE_FRAME as _];
+        mbmi.motion_mode = SIMPLE_TRANSLATION as _;
+        mbmi.interp_filters =
+            crate::av1::common::filter::av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
+    }
+
+    #[inline]
+    pub(super) fn should_run_simple_subpel(
+        bestsme: i32,
+        force_int: bool,
+        use_subpixel: i32,
+        force_stop: SUBPEL_FORCE_STOP,
+    ) -> bool {
+        bestsme < i32::MAX
+            && !force_int
+            && use_subpixel != 0
+            && i32::from(force_stop) != FULL_PEL as i32
+    }
+
+    #[inline]
+    pub(super) fn joint_me_refine_iters(enable_fast_compound_mode_search: i32) -> i32 {
+        if enable_fast_compound_mode_search == 2 {
+            REDUCED_JOINT_ME_REFINE_ITER
+        } else {
+            NUM_JOINT_ME_REFINE_ITER
+        }
+    }
 }
 
 // SAFETY: caller guarantees `cpi` has initialized `mv_search_params.search_site_cfg`
@@ -544,30 +1292,52 @@ unsafe extern "C-unwind" fn compare_weight(
     a: *const ::core::ffi::c_void,
     b: *const ::core::ffi::c_void,
 ) -> i32 {
-    let diff = (*a.cast::<cand_mv_t>()).weight - (*b.cast::<cand_mv_t>()).weight;
-    if diff < 0 {
-        1
-    } else if diff > 0 {
-        -1
-    } else {
-        0
-    }
+    (*b.cast::<cand_mv_t>())
+        .weight
+        .cmp(&(*a.cast::<cand_mv_t>()).weight) as i32
 }
 
-// SAFETY: caller guarantees `cpi` has initialized `is_screen_content_type`,
-// `gf_frame_index`, `ppi->gf_group`, and `oxcf.speed`.
+// SAFETY: caller guarantees `cpi`, `xd`, and `sub_ms` are valid initialized
+// pointers, and optional `st_p`, `sse_p`, and `frac_list` are valid when non-null.
 #[inline]
-unsafe fn use_fine_search_interval(cpi: *const AV1_COMP) -> i32 {
-    let is_screen = *(&raw const (*cpi).is_screen_content_type) != 0;
-    let gf_idx = *(&raw const (*cpi).gf_frame_index) as usize;
-    let ppi = *(&raw const (*cpi).ppi);
-    let update_type = i32::from(*(&raw const (*ppi).gf_group.update_type[gf_idx]));
-    let speed = *(&raw const (*cpi).oxcf.speed);
-    core::use_fine_search_interval(is_screen, update_type, speed)
+#[allow(clippy::too_many_arguments)]
+unsafe fn run_subpel_step(
+    cpi: *const AV1_COMP,
+    xd: *mut MACROBLOCKD,
+    sub_ms: *const SUBPEL_MOTION_SEARCH_PARAMS,
+    start: MV,
+    st_p: *const FULLPEL_MV_STATS,
+    sse_p: *mut u32,
+    frac_list: *mut int_mv,
+) -> (bool, i32, MV, u32) {
+    let ok = av1_is_subpelmv_in_range(&raw const (*sub_ms).mv_limits, start) != 0;
+    let (mut out_mv, mut dis, mut local_sse) = (MV { row: 0, col: 0 }, 0, 0u32);
+    let var = if ok {
+        let sp = if sse_p.is_null() {
+            &raw mut local_sse
+        } else {
+            sse_p
+        };
+        (*cpi).mv_search_params.find_fractional_mv_step.unwrap()(
+            xd,
+            &raw const (*cpi).common,
+            sub_ms,
+            start,
+            st_p,
+            &raw mut out_mv,
+            &raw mut dis,
+            sp,
+            frac_list,
+        )
+    } else {
+        0
+    };
+    (ok, var, out_mv, local_sse)
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `rate_mv`, `best_mv`, and when used
 // `mode_info` / `args` point to valid encoder structures for the calling thread.
+// All shared `cpi`/`cm` fields are read via disjoint raw pointers.
 pub unsafe extern "C-unwind" fn av1_single_motion_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -579,615 +1349,320 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
     best_mv: *mut int_mv,
     args: *mut HandleInterModeArgs,
 ) {
-    let xd = &raw mut (*x).e_mbd;
-    let cm = &raw const (*cpi).common;
-    let mv_search_params = &raw const (*cpi).mv_search_params;
-    let num_planes = av1_num_planes(cm);
-    let mbmi = *(*(&raw const (*xd).mi));
+    let (xd, cm, msp) = (
+        &raw mut (*x).e_mbd,
+        &raw const (*cpi).common,
+        &raw const (*cpi).mv_search_params,
+    );
+    let (num_planes, mbmi, mv_costs) = (av1_num_planes(cm), *(*xd).mi, (*x).mv_costs);
+    let (ref_0, mi_row, mi_col) = (
+        i32::from((*mbmi).ref_frame[ref_idx as usize]),
+        (*xd).mi_row,
+        (*xd).mi_col,
+    );
+    let scaled_ref = av1_get_scaled_ref_frame(cpi, ref_0);
     let mut backup_yv12 = [core::default_buf_2d(); 3];
-    let mut bestsme = i32::MAX;
-    let ref_0 = i32::from(*(&raw const (*mbmi).ref_frame[ref_idx as usize]));
-    let scaled_ref_frame = av1_get_scaled_ref_frame(cpi, ref_0);
-    let mi_row = *(&raw const (*xd).mi_row);
-    let mi_col = *(&raw const (*xd).mi_col);
-    let mv_costs = *(&raw const (*x).mv_costs);
-
-    if !scaled_ref_frame.is_null() {
-        for i in 0..num_planes as usize {
-            backup_yv12[i] = *(&raw const (*xd).plane[i].pre[ref_idx as usize]);
-        }
+    if !scaled_ref.is_null() {
+        backup_yv12 = core::backup_pre_planes(&(*xd).plane, ref_idx as usize, num_planes as usize);
         av1_setup_pre_planes(
             xd,
             ref_idx,
-            scaled_ref_frame,
+            scaled_ref,
             mi_row,
             mi_col,
             ::core::ptr::null(),
             num_planes,
         );
     }
-
-    let mv_step_param = *(&raw const (*mv_search_params).mv_step_param);
-    let mut step_param = if *(&raw const (*cpi).sf.mv_sf.auto_mv_step_size) != 0
-        && *(&raw const (*cm).show_frame) != 0
-    {
-        (av1_init_search_range((*(&raw const (*x).max_mv_context[ref_0 as usize])) as i32)
-            + mv_step_param)
-            / 2
+    let mv_step = (*msp).mv_step_param;
+    let mut step_param = if (*cpi).sf.mv_sf.auto_mv_step_size != 0 && (*cm).show_frame != 0 {
+        (av1_init_search_range((*x).max_mv_context[ref_0 as usize] as i32) + mv_step) / 2
     } else {
-        mv_step_param
+        mv_step
     };
-
-    let ref_mv = av1_get_ref_mv(x, ref_idx).as_mv;
-    let motion_mode = *(&raw const (*mbmi).motion_mode);
-    let start_mv = if i32::from(motion_mode) != SIMPLE_TRANSLATION as i32 {
-        let mv0 = (*(&raw const (*mbmi).mv[0])).as_mv;
-        get_fullmv_from_mv(&raw const mv0)
-    } else {
-        get_fullmv_from_mv(&raw const ref_mv)
-    };
-    let fullpel_ref_mv = start_mv;
-
-    let mut tpl_cands = [core::TplCand {
-        fmv: FULLPEL_MV { row: 0, col: 0 },
-        valid: false,
-        weight: 0,
-    }; 65];
-    tpl_cands[0] = core::TplCand {
-        fmv: start_mv,
-        valid: true,
-        weight: 0,
-    };
-    let mut cnt = 1usize;
-    let mut total_weight = 0i32;
-
-    if *(&raw const (*cpi).sf.mv_sf.full_pixel_search_level) == 0
-        && i32::from(motion_mode) == SIMPLE_TRANSLATION as i32
-        && *(&raw const (*x).sb_enc.tpl_data_count) != 0
-    {
-        let ppi = *(&raw const (*cpi).ppi);
-        let tpl_bsize =
-            convert_length_to_bsize(i32::from(*(&raw const (*ppi).tpl_data.tpl_bsize_1d)));
-        let tplw = i32::from(mi_size_wide[tpl_bsize as usize]);
-        let tplh = i32::from(mi_size_high[tpl_bsize as usize]);
-        let nw = i32::from(mi_size_wide[bsize as usize]) / tplw;
-        let nh = i32::from(mi_size_high[bsize as usize]) / tplh;
-        let seq_params = *(&raw const (*cm).seq_params);
-        let sb_size = *(&raw const (*seq_params).sb_size) as usize;
-        let of_h = mi_row % i32::from(mi_size_high[sb_size]);
-        let of_w = mi_col % i32::from(mi_size_wide[sb_size]);
-        let tpl_stride = *(&raw const (*x).sb_enc.tpl_stride);
-        let start = (of_h / tplh) * tpl_stride + (of_w / tplw);
-        let ref_offset = (ref_0 - LAST_FRAME as i32) as usize;
-
-        let (new_cnt, new_total, needs_sort) =
-            core::collect_tpl_candidates(nw, nh, &mut tpl_cands, |k, l| {
-                let idx = (start + k * tpl_stride + l) as usize;
-                let mv = *(&raw const (*x).sb_enc.tpl_mv[idx][ref_offset]);
-                if mv.as_int == INVALID_MV as u32 {
-                    None
-                } else {
-                    Some(mv.as_mv)
-                }
-            });
-        cnt = new_cnt;
-        total_weight = new_total;
-        if needs_sort {
-            // Preserve exact platform `qsort` tie-breaking against upstream C.
-            let mut raw_cands = [cand_mv_t {
-                fmv: int_mv { as_int: 0 },
-                weight: 0,
-            }; 65];
-            for i in 0..cnt {
-                raw_cands[i] = cand_mv_t {
-                    fmv: int_mv {
-                        as_fullmv: tpl_cands[i].fmv,
-                    },
-                    weight: tpl_cands[i].weight,
-                };
-            }
-            qsort(
-                raw_cands.as_mut_ptr().cast::<::core::ffi::c_void>(),
-                cnt,
-                ::core::mem::size_of::<cand_mv_t>(),
-                Some(compare_weight),
-            );
-            for i in 0..cnt {
-                tpl_cands[i] = core::TplCand {
-                    fmv: raw_cands[i].fmv.as_fullmv,
-                    valid: true,
-                    weight: raw_cands[i].weight,
-                };
-            }
-        }
-    }
-
-    let cand_cnt = cnt.min(2);
-    let skip_startmv_level = *(&raw const (*cpi).sf.mv_sf.skip_fullpel_search_using_startmv_refmv);
-    if skip_startmv_level != 0 && i32::from(motion_mode) == SIMPLE_TRANSLATION as i32 {
-        let mbmi_ref_mv_idx = (*mbmi).ref_mv_idx();
-        let mbmi_mode = *(&raw const (*mbmi).mode);
-        let mbmi_ref_frames = *(&raw const (*mbmi).ref_frame);
-        let has_second = i32::from(mbmi_ref_frames[1]) > INTRA_FRAME;
-        let single_newmv_valid = *(&raw const (*args).single_newmv_valid);
-        for cand_idx in 0..cand_cnt {
-            let fmv_cand = tpl_cands[cand_idx].fmv;
-            let mut skip_cand_mv = false;
-            let stack_cnt = *(&raw const (*args).start_mv_cnt);
-            for stack_idx in 0..stack_cnt as usize {
-                let mut this_ref_mv_idx = *(&raw const (*args).ref_mv_idx_stack[stack_idx]);
-                let this_newmv_valid =
-                    (*single_newmv_valid.add(this_ref_mv_idx as usize))[ref_0 as usize];
-                if this_newmv_valid == 0 && this_ref_mv_idx != mbmi_ref_mv_idx {
-                    continue;
-                }
-                let fmv_stack = *(&raw const (*args).start_mv_stack[stack_idx]);
-                if i32::from(mbmi_mode) == NEAR_NEWMV as i32
-                    || i32::from(mbmi_mode) == NEW_NEARMV as i32
-                {
-                    c_assert!(
-                        has_second,
-                        c"has_second_ref(mbmi)",
-                        c"upstream/aom/av1/encoder/motion_search_facade.c",
-                        209,
-                        c"av1_single_motion_search"
-                    );
-                    this_ref_mv_idx = this_ref_mv_idx.wrapping_add(1);
-                }
-                let this_ref_mv = av1_get_ref_mv_from_stack(
-                    ref_idx,
-                    mbmi_ref_frames.as_ptr(),
-                    i32::from(this_ref_mv_idx),
-                    &raw const (*x).mbmi_ext,
-                )
-                .as_mv;
-                c_assert!(
-                    !(*(&raw const (*args).ref_mv_idx_stack[stack_idx]) == mbmi_ref_mv_idx)
-                        || this_ref_mv.row == ref_mv.row,
-                    c"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.row == ref_mv.row)",
-                    c"upstream/aom/av1/encoder/motion_search_facade.c",
-                    218,
-                    c"av1_single_motion_search"
-                );
-                c_assert!(
-                    !(*(&raw const (*args).ref_mv_idx_stack[stack_idx]) == mbmi_ref_mv_idx)
-                        || this_ref_mv.col == ref_mv.col,
-                    c"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.col == ref_mv.col)",
-                    c"upstream/aom/av1/encoder/motion_search_facade.c",
-                    220,
-                    c"av1_single_motion_search"
-                );
-                let this_fullpel_ref_mv = get_fullmv_from_mv(&raw const this_ref_mv);
-                if core::should_skip_start_mv_cand(
-                    skip_startmv_level,
-                    fmv_cand,
-                    fmv_stack,
-                    fullpel_ref_mv,
-                    this_fullpel_ref_mv,
-                ) {
-                    skip_cand_mv = true;
-                    break;
-                }
-            }
-            if skip_cand_mv {
-                tpl_cands[cand_idx].valid = false;
-            } else {
-                let start_mv_cnt = *(&raw const (*args).start_mv_cnt);
-                c_assert!(
-                    start_mv_cnt < 3 * 2,
-                    c"args->start_mv_cnt < MAX_REF_MV_SEARCH * 2",
-                    c"upstream/aom/av1/encoder/motion_search_facade.c",
-                    252,
-                    c"av1_single_motion_search"
-                );
-                *(&raw mut (*args).start_mv_stack[start_mv_cnt as usize]) = fmv_cand;
-                *(&raw mut (*args).ref_mv_idx_stack[start_mv_cnt as usize]) = mbmi_ref_mv_idx;
-                *(&raw mut (*args).start_mv_cnt) = start_mv_cnt + 1;
-            }
-        }
-    }
-
-    let mv_sf = &raw const (*cpi).sf.mv_sf;
+    let (ref_mv, mv_sf) = (av1_get_ref_mv(x, ref_idx).as_mv, &raw const (*cpi).sf.mv_sf);
     let search_method = av1_get_default_mv_search_method(x, mv_sf, bsize);
-    let src_search_site_cfg = av1_get_search_site_config(cpi, x, search_method);
+    let site_cfg = av1_get_search_site_config(cpi, x, search_method);
     if search_range < i32::MAX {
-        let cfg = src_search_site_cfg.add(search_method_lookup[search_method as usize] as usize);
-        let num_steps = *(&raw const (*cfg).num_search_steps);
-        let radii = &*(&raw const (*cfg).radius);
-        step_param =
-            core::adjust_step_param_for_search_range(step_param, search_range, num_steps, radii);
-    }
-
-    let mut cost_list = [0_i32; 5];
-    let mut best_mv_stats = FULLPEL_MV_STATS {
-        err_cost: 0,
-        distortion: 0,
-        sse: 0,
-    };
-    let mut second_best_mv = int_mv {
-        as_int: INVALID_MV as u32,
-    };
-    (*best_mv).as_int = INVALID_MV as u32;
-    let fine_search_interval = use_fine_search_interval(cpi);
-    let mut full_ms_params = core::default_fullpel_ms_params();
-
-    match i32::from(motion_mode) {
-        0 => {
-            let mut sum_weight = 0;
-            for cand in &tpl_cands[..cand_cnt] {
-                if !cand.valid {
-                    continue;
-                }
-                let smv = cand.fmv;
-                let mut this_best_mv = FULLPEL_MV { row: 0, col: 0 };
-                let mut this_second_best_mv = FULLPEL_MV { row: 0, col: 0 };
-                let mut this_mv_stats = FULLPEL_MV_STATS {
-                    err_cost: 0,
-                    distortion: 0,
-                    sse: 0,
-                };
-                av1_make_default_fullpel_ms_params(
-                    &raw mut full_ms_params,
-                    cpi,
-                    x,
-                    bsize,
-                    &raw const ref_mv,
-                    smv,
-                    src_search_site_cfg,
-                    search_method,
-                    fine_search_interval,
-                );
-                let thissme = av1_full_pixel_search(
-                    smv,
-                    &raw mut full_ms_params,
-                    step_param,
-                    cond_cost_list(cpi, cost_list.as_mut_ptr()),
-                    &raw mut this_best_mv,
-                    &raw mut this_mv_stats,
-                    &raw mut this_second_best_mv,
-                );
-                if thissme < bestsme {
-                    bestsme = thissme;
-                    (*best_mv).as_fullmv = this_best_mv;
-                    best_mv_stats = this_mv_stats;
-                    second_best_mv.as_fullmv = this_second_best_mv;
-                }
-                sum_weight += cand.weight;
-                if 4 * sum_weight > 3 * total_weight {
-                    break;
-                }
-            }
-        }
-        1 => {
-            av1_make_default_fullpel_ms_params(
-                &raw mut full_ms_params,
-                cpi,
-                x,
-                bsize,
-                &raw const ref_mv,
-                start_mv,
-                src_search_site_cfg,
-                search_method,
-                fine_search_interval,
-            );
-            bestsme = av1_obmc_full_pixel_search(
-                start_mv,
-                &raw mut full_ms_params,
-                step_param,
-                &raw mut (*best_mv).as_fullmv,
-            );
-        }
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Invalid motion mode!\\n\"",
-                c"upstream/aom/av1/encoder/motion_search_facade.c",
-                333,
-                c"av1_single_motion_search"
-            );
-        }
-    }
-
-    if (*best_mv).as_int == INVALID_MV as u32 {
-        return;
-    }
-
-    if !scaled_ref_frame.is_null() {
-        for i in 0..num_planes as usize {
-            *(&raw mut (*xd).plane[i].pre[ref_idx as usize]) = backup_yv12[i];
-        }
-    }
-
-    let skip_newmv_drl = *(&raw const (*cpi).sf.inter_sf.skip_newmv_in_drl);
-    let nmv_joint_cost = (&raw const (*mv_costs).nmv_joint_cost).cast::<i32>();
-    let mv_cost_stack = *(&raw const (*mv_costs).mv_cost_stack) as *const *mut i32;
-
-    if skip_newmv_drl >= 2
-        && i32::from(motion_mode) == SIMPLE_TRANSLATION as i32
-        && (*best_mv).as_int != INVALID_MV as u32
-    {
-        let this_mv = int_mv {
-            as_mv: get_mv_from_fullmv(&raw const (*best_mv).as_fullmv),
-        };
-        let ref_mv_idx = i32::from((*mbmi).ref_mv_idx());
-        let this_mv_rate = av1_mv_bit_cost(
-            &raw const this_mv.as_mv,
-            &raw const ref_mv,
-            nmv_joint_cost,
-            mv_cost_stack,
-            MV_COST_WEIGHT,
+        let cfg = site_cfg.add(search_method_lookup[search_method as usize] as usize);
+        step_param = core::adjust_step_param_for_search_range(
+            step_param,
+            search_range,
+            (*cfg).num_search_steps,
+            &(*cfg).radius,
         );
-        let cur_mi = mode_info.offset(ref_mv_idx as isize);
-        (*cur_mi).full_search_mv.as_int = this_mv.as_int;
-        (*cur_mi).full_mv_rate = this_mv_rate;
-        (*cur_mi).full_mv_bestsme = bestsme;
-        let this_drl_cost = (*cur_mi).drl_cost;
-        for prev_ref_idx in 0..ref_mv_idx {
-            let prev_mi = mode_info.offset(prev_ref_idx as isize);
-            if core::drl_fullpel_early_skip(
-                skip_newmv_drl,
-                this_mv.as_int,
-                this_mv_rate,
-                bestsme,
-                this_drl_cost,
-                (*prev_mi).full_search_mv.as_int,
-                (*prev_mi).full_mv_rate,
-                (*prev_mi).full_mv_bestsme,
-                (*prev_mi).drl_cost,
-            ) {
-                (*best_mv).as_int = INVALID_MV as u32;
-                return;
-            }
-        }
     }
-
-    let force_integer = *(&raw const (*cpi).common.features.cur_frame_force_integer_mv);
-    if force_integer {
-        convert_fullmv_to_mv(best_mv);
-    }
-
-    let mut best_mv_rate = 0;
-    let mut mv_rate_calculated = false;
-    if bestsme < i32::MAX && !force_integer {
-        let mut fractional_ms_list = [int_mv {
-            as_int: INVALID_MV as u32,
-        }; 3];
-        let mut dis = 0;
-        let mut ms_params = core::default_subpel_ms_params();
-        av1_make_default_subpel_ms_params(
-            &raw mut ms_params,
-            cpi,
-            x,
-            bsize,
-            &raw const ref_mv,
-            cost_list.as_ptr(),
-        );
-        let mut subpel_start_mv = get_mv_from_fullmv(&raw const (*best_mv).as_fullmv);
-        c_assert!(
-            av1_is_subpelmv_in_range(&raw const ms_params.mv_limits, subpel_start_mv) != 0,
-            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
-            c"upstream/aom/av1/encoder/motion_search_facade.c",
-            411,
-            c"av1_single_motion_search"
-        );
-        let find_frac = (*(&raw const (*mv_search_params).find_fractional_mv_step))
-            .expect("non-null function pointer");
-        let pred_sse_ptr = &raw mut (*x).pred_sse[ref_0 as usize];
-
-        match i32::from(motion_mode) {
-            0 => {
-                if *(&raw const (*mv_sf).use_accurate_subpel_search) != 0 {
-                    let disable_second = *(&raw const (*mv_sf).disable_second_mv);
-                    let try_second = second_best_mv.as_int != INVALID_MV as u32
-                        && second_best_mv.as_int != (*best_mv).as_int
-                        && disable_second <= 1;
-                    let best_mv_var = find_frac(
-                        xd,
-                        cm,
-                        &raw const ms_params,
-                        subpel_start_mv,
-                        &raw const best_mv_stats,
-                        &raw mut (*best_mv).as_mv,
-                        &raw mut dis,
-                        pred_sse_ptr,
-                        fractional_ms_list.as_mut_ptr(),
+    let fine = core::use_fine_search_interval(
+        (*cpi).is_screen_content_type != 0,
+        i32::from((*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize]),
+        (*cpi).oxcf.speed,
+    );
+    let (nmv_jc, mv_cs) = (
+        (&raw const (*mv_costs).nmv_joint_cost).cast::<i32>(),
+        (*mv_costs).mv_cost_stack as *const *mut i32,
+    );
+    let params = core::extract_single_ms_params(
+        &*mbmi,
+        ref_mv,
+        (*mbmi).mv[0].as_mv,
+        &*mv_sf,
+        (*cpi).sf.inter_sf.skip_newmv_in_drl,
+        (*x).sb_enc.tpl_data_count,
+        (*x).rdmult,
+        !args.is_null(),
+        (*cm).features.cur_frame_force_integer_mv,
+    );
+    let (mut tpl_cands, mut cost_list) = (core::default_tpl_cands(), [0i32; 5]);
+    let (mut full_ms, mut sub_ms) = (
+        core::default_fullpel_ms_params(),
+        core::default_subpel_ms_params(),
+    );
+    let (mut best_stats, mut frac_list, mut bestsme_track) = (
+        core::default_fullpel_stats(),
+        core::default_frac_list(),
+        i32::MAX,
+    );
+    let (res_mv, res_rate) =
+        core::single_motion_search_core(&params, &mut tpl_cands, |op, cands| {
+            use core::{SingleMsOp, SingleMsRes};
+            match op {
+                SingleMsOp::CollectTpl => {
+                    let (nw, nh, start, ts, ro) = core::tpl_grid_params(
+                        bsize,
+                        (*(*cm).seq_params).sb_size,
+                        (*(*cpi).ppi).tpl_data.tpl_bsize_1d,
+                        (*x).sb_enc.tpl_stride,
+                        mi_row,
+                        mi_col,
+                        ref_0,
                     );
-                    if try_second {
-                        let orig_dst = BUFFER_SET {
-                            plane: [
-                                *(&raw const (*xd).plane[0].dst.buf),
-                                *(&raw const (*xd).plane[1].dst.buf),
-                                *(&raw const (*xd).plane[2].dst.buf),
-                            ],
-                            stride: [
-                                *(&raw const (*xd).plane[0].dst.stride),
-                                *(&raw const (*xd).plane[1].dst.stride),
-                                *(&raw const (*xd).plane[2].dst.stride),
-                            ],
-                        };
-                        let mut this_best_mv_0 = MV { row: 0, col: 0 };
-                        subpel_start_mv = get_mv_from_fullmv(&raw const second_best_mv.as_fullmv);
-                        if av1_is_subpelmv_in_range(&raw const ms_params.mv_limits, subpel_start_mv)
-                            != 0
+                    let (cnt, total, sort) = core::collect_tpl_candidates(nw, nh, cands, |k, l| {
+                        let m = (*x).sb_enc.tpl_mv[(start + k * ts + l) as usize][ro];
+                        (m.as_int != INVALID_MV as u32).then_some(m.as_mv)
+                    });
+                    if sort {
+                        let mut raw = core::pack_tpl_cands(cands, cnt);
+                        qsort(
+                            raw.as_mut_ptr().cast(),
+                            cnt,
+                            ::core::mem::size_of::<cand_mv_t>(),
+                            Some(compare_weight),
+                        );
+                        for i in 0..cnt {
+                            cands[i] = core::TplCand {
+                                fmv: raw[i].fmv.as_fullmv,
+                                valid: true,
+                                weight: raw[i].weight,
+                            };
+                        }
+                    }
+                    SingleMsRes::Tpl(cnt, total)
+                }
+                SingleMsOp::ReadStartStack => SingleMsRes::I32((*args).start_mv_cnt),
+                SingleMsOp::StackEntry(idx) => {
+                    let ri = (*args).ref_mv_idx_stack[idx];
+                    SingleMsRes::StackEnt(
+                        ri,
+                        (*(*args).single_newmv_valid.add(ri as usize))[ref_0 as usize] != 0,
+                        (*args).start_mv_stack[idx],
+                    )
+                }
+                SingleMsOp::StackRefMv(ri) => SingleMsRes::Mv(
+                    av1_get_ref_mv_from_stack(
+                        ref_idx,
+                        (*mbmi).ref_frame.as_ptr(),
+                        i32::from(ri),
+                        &raw const (*x).mbmi_ext,
+                    )
+                    .as_mv,
+                ),
+                SingleMsOp::PushStartStack(fmv, ri) => {
+                    core::push_start_stack(&mut *args, fmv, ri);
+                    SingleMsRes::Unit
+                }
+                SingleMsOp::FullSearch(smv) => {
+                    let (mut bm, mut sbm, mut st) =
+                        (kZeroFullMv, kZeroFullMv, core::default_fullpel_stats());
+                    av1_make_default_fullpel_ms_params(
+                        &raw mut full_ms,
+                        cpi,
+                        x,
+                        bsize,
+                        &raw const ref_mv,
+                        smv,
+                        site_cfg,
+                        search_method,
+                        fine,
+                    );
+                    let sme = av1_full_pixel_search(
+                        smv,
+                        &raw mut full_ms,
+                        step_param,
+                        cond_cost_list(cpi, cost_list.as_mut_ptr()),
+                        &raw mut bm,
+                        &raw mut st,
+                        &raw mut sbm,
+                    );
+                    if sme < bestsme_track {
+                        (bestsme_track, best_stats) = (sme, st);
+                    }
+                    SingleMsRes::Full(sme, bm, sbm)
+                }
+                SingleMsOp::ObmcFullSearch(smv) => {
+                    let mut bm = kZeroFullMv;
+                    av1_make_default_fullpel_ms_params(
+                        &raw mut full_ms,
+                        cpi,
+                        x,
+                        bsize,
+                        &raw const ref_mv,
+                        smv,
+                        site_cfg,
+                        search_method,
+                        fine,
+                    );
+                    SingleMsRes::Full(
+                        av1_obmc_full_pixel_search(smv, &raw mut full_ms, step_param, &raw mut bm),
+                        bm,
+                        kZeroFullMv,
+                    )
+                }
+                SingleMsOp::RestoreScaled => {
+                    if !scaled_ref.is_null() {
+                        core::restore_pre_planes(
+                            &mut (*xd).plane,
+                            ref_idx as usize,
+                            num_planes as usize,
+                            &backup_yv12,
+                        );
+                    }
+                    SingleMsRes::Unit
+                }
+                SingleMsOp::MvCost(mv) => SingleMsRes::I32(av1_mv_bit_cost(
+                    &raw const mv,
+                    &raw const ref_mv,
+                    nmv_jc,
+                    mv_cs,
+                    MV_COST_WEIGHT,
+                )),
+                SingleMsOp::DrlRecordAndCheck(ri, mv_int, rate, sme) => {
+                    let cur = mode_info.offset(ri as isize);
+                    (
+                        (*cur).full_search_mv.as_int,
+                        (*cur).full_mv_rate,
+                        (*cur).full_mv_bestsme,
+                    ) = (mv_int, rate, sme);
+                    SingleMsRes::Bool((0..ri).any(|pi| {
+                        let prev = mode_info.offset(pi as isize);
+                        core::drl_fullpel_early_skip(
+                            params.skip_newmv_drl,
+                            mv_int,
+                            rate,
+                            sme,
+                            (*cur).drl_cost,
+                            (*prev).full_search_mv.as_int,
+                            (*prev).full_mv_rate,
+                            (*prev).full_mv_bestsme,
+                            (*prev).drl_cost,
+                        )
+                    }))
+                }
+                SingleMsOp::SubpelInit => {
+                    av1_make_default_subpel_ms_params(
+                        &raw mut sub_ms,
+                        cpi,
+                        x,
+                        bsize,
+                        &raw const ref_mv,
+                        cost_list.as_ptr(),
+                    );
+                    SingleMsRes::Unit
+                }
+                SingleMsOp::SubpelFind(primary, start, use_list) => {
+                    let (st_p, sse_p) = if primary {
+                        (
+                            &raw const best_stats,
+                            &raw mut (*x).pred_sse[ref_0 as usize],
+                        )
+                    } else {
+                        (::core::ptr::null(), ::core::ptr::null_mut())
+                    };
+                    let fl = if use_list {
+                        frac_list.as_mut_ptr()
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    let (ok, var, out_mv, sse) =
+                        run_subpel_step(cpi, xd, &raw const sub_ms, start, st_p, sse_p, fl);
+                    SingleMsRes::Subpel(ok, var, out_mv, sse)
+                }
+                SingleMsOp::EvalRd(mv) => {
+                    let orig = core::dst_buffer_set(&(*xd).plane);
+                    (*mbmi).mv[0].as_mv = mv;
+                    av1_enc_build_inter_predictor(cm, xd, mi_row, mi_col, &orig, bsize, 0, 0);
+                    let mut rds: RD_STATS = ::core::mem::zeroed();
+                    av1_init_rd_stats(&raw mut rds);
+                    av1_estimate_txfm_yrd(
+                        cpi,
+                        x,
+                        &raw mut rds,
+                        i64::MAX,
+                        bsize,
+                        max_txsize_rect_lookup[bsize as usize],
+                    );
+                    SingleMsRes::Rd(rds.rate, rds.dist)
+                }
+                SingleMsOp::ObmcSubpel(start) => {
+                    let ok = av1_is_subpelmv_in_range(&raw const sub_ms.mv_limits, start) != 0;
+                    let (mut out_mv, mut dis) = (MV { row: 0, col: 0 }, 0);
+                    if ok {
+                        av1_find_best_obmc_sub_pixel_tree_up(
+                            xd,
+                            cm,
+                            &raw const sub_ms,
+                            start,
+                            ::core::ptr::null(),
+                            &raw mut out_mv,
+                            &raw mut dis,
+                            &raw mut (*x).pred_sse[ref_0 as usize],
+                            ::core::ptr::null_mut(),
+                        );
+                    }
+                    SingleMsRes::Subpel(ok, 0, out_mv, 0)
+                }
+                SingleMsOp::SetPredSse(s) => {
+                    (*x).pred_sse[ref_0 as usize] = s;
+                    SingleMsRes::Unit
+                }
+                SingleMsOp::CheckSubpelDrl(ri, mv_int, rate) => {
+                    let (valid, mvs, rates, cur_dc) = (
+                        (*args).single_newmv_valid,
+                        (*args).single_newmv,
+                        (*args).single_newmv_rate,
+                        (*mode_info.offset(ri as isize)).drl_cost,
+                    );
+                    for pi in 0..ri as isize {
+                        if (*valid.offset(pi))[ref_0 as usize] != 0
+                            && mv_int == (*mvs.offset(pi))[ref_0 as usize].as_int
                         {
-                            let mut sse = 0u32;
-                            let this_var = find_frac(
-                                xd,
-                                cm,
-                                &raw const ms_params,
-                                subpel_start_mv,
-                                ::core::ptr::null(),
-                                &raw mut this_best_mv_0,
-                                &raw mut dis,
-                                &raw mut sse,
-                                fractional_ms_list.as_mut_ptr(),
-                            );
-                            if disable_second == 0 && this_var != i32::MAX {
-                                let rdmult = *(&raw const (*x).rdmult);
-                                (*mbmi).mv[0].as_mv = (*best_mv).as_mv;
-                                av1_enc_build_inter_predictor(
-                                    cm, xd, mi_row, mi_col, &orig_dst, bsize, 0, 0,
-                                );
-                                let mut this_rd_stats = RD_STATS {
-                                    rate: 0,
-                                    zero_rate: 0,
-                                    dist: 0,
-                                    rdcost: 0,
-                                    sse: 0,
-                                    skip_txfm: 0,
-                                };
-                                av1_init_rd_stats(&raw mut this_rd_stats);
-                                av1_estimate_txfm_yrd(
-                                    cpi,
-                                    x,
-                                    &raw mut this_rd_stats,
-                                    i64::MAX,
-                                    bsize,
-                                    max_txsize_rect_lookup[bsize as usize],
-                                );
-                                let this_mv_rate_0 = av1_mv_bit_cost(
-                                    &raw const (*best_mv).as_mv,
-                                    &raw const ref_mv,
-                                    nmv_joint_cost,
-                                    mv_cost_stack,
-                                    MV_COST_WEIGHT,
-                                );
-                                let rd = core::rd_cost(
-                                    rdmult,
-                                    this_mv_rate_0 + this_rd_stats.rate,
-                                    this_rd_stats.dist,
-                                );
-                                (*mbmi).mv[0].as_mv = this_best_mv_0;
-                                av1_enc_build_inter_predictor(
-                                    cm, xd, mi_row, mi_col, &orig_dst, bsize, 0, 0,
-                                );
-                                let mut tmp_rd_stats = RD_STATS {
-                                    rate: 0,
-                                    zero_rate: 0,
-                                    dist: 0,
-                                    rdcost: 0,
-                                    sse: 0,
-                                    skip_txfm: 0,
-                                };
-                                av1_init_rd_stats(&raw mut tmp_rd_stats);
-                                av1_estimate_txfm_yrd(
-                                    cpi,
-                                    x,
-                                    &raw mut tmp_rd_stats,
-                                    i64::MAX,
-                                    bsize,
-                                    max_txsize_rect_lookup[bsize as usize],
-                                );
-                                let tmp_mv_rate = av1_mv_bit_cost(
-                                    &raw const this_best_mv_0,
-                                    &raw const ref_mv,
-                                    nmv_joint_cost,
-                                    mv_cost_stack,
-                                    MV_COST_WEIGHT,
-                                );
-                                let tmp_rd = core::rd_cost(
-                                    rdmult,
-                                    tmp_rd_stats.rate + tmp_mv_rate,
-                                    tmp_rd_stats.dist,
-                                );
-                                if tmp_rd < rd {
-                                    (*best_mv).as_mv = this_best_mv_0;
-                                    *pred_sse_ptr = sse;
-                                }
-                            } else if this_var < best_mv_var {
-                                (*best_mv).as_mv = this_best_mv_0;
-                                *pred_sse_ptr = sse;
+                            let pmi = mode_info.offset(pi);
+                            if (*pmi).skip != 0
+                                || (*rates.offset(pi))[ref_0 as usize] + (*pmi).drl_cost
+                                    <= rate + cur_dc
+                            {
+                                (*mode_info.offset(ri as isize)).skip = 1;
+                                break;
                             }
                         }
                     }
-                } else {
-                    find_frac(
-                        xd,
-                        cm,
-                        &raw const ms_params,
-                        subpel_start_mv,
-                        &raw const best_mv_stats,
-                        &raw mut (*best_mv).as_mv,
-                        &raw mut dis,
-                        pred_sse_ptr,
-                        ::core::ptr::null_mut(),
-                    );
+                    SingleMsRes::Unit
                 }
             }
-            1 => {
-                av1_find_best_obmc_sub_pixel_tree_up(
-                    xd,
-                    cm,
-                    &raw const ms_params,
-                    subpel_start_mv,
-                    ::core::ptr::null(),
-                    &raw mut (*best_mv).as_mv,
-                    &raw mut dis,
-                    pred_sse_ptr,
-                    ::core::ptr::null_mut(),
-                );
-            }
-            _ => {
-                c_assert!(
-                    false,
-                    c"0 && \"Invalid motion mode!\\n\"",
-                    c"upstream/aom/av1/encoder/motion_search_facade.c",
-                    496,
-                    c"av1_single_motion_search"
-                );
-            }
-        }
-
-        if skip_newmv_drl >= 1
-            && !args.is_null()
-            && i32::from(motion_mode) == SIMPLE_TRANSLATION as i32
-            && (*best_mv).as_int != INVALID_MV as u32
-        {
-            let ref_mv_idx = i32::from((*mbmi).ref_mv_idx());
-            best_mv_rate = av1_mv_bit_cost(
-                &raw const (*best_mv).as_mv,
-                &raw const ref_mv,
-                nmv_joint_cost,
-                mv_cost_stack,
-                MV_COST_WEIGHT,
-            );
-            mv_rate_calculated = true;
-            let single_newmv_valid = *(&raw const (*args).single_newmv_valid);
-            let single_newmv = *(&raw const (*args).single_newmv);
-            let single_newmv_rate = *(&raw const (*args).single_newmv_rate);
-            let cur_drl_cost = (*mode_info.offset(ref_mv_idx as isize)).drl_cost;
-            for prev_ref_idx in 0..ref_mv_idx {
-                if (*single_newmv_valid.offset(prev_ref_idx as isize))[ref_0 as usize] == 0 {
-                    continue;
-                }
-                if (*best_mv).as_int
-                    == (*single_newmv.offset(prev_ref_idx as isize))[ref_0 as usize].as_int
-                {
-                    let prev_mi = mode_info.offset(prev_ref_idx as isize);
-                    if (*prev_mi).skip != 0
-                        || (*single_newmv_rate.offset(prev_ref_idx as isize))[ref_0 as usize]
-                            + (*prev_mi).drl_cost
-                            <= best_mv_rate + cur_drl_cost
-                    {
-                        (*mode_info.offset(ref_mv_idx as isize)).skip = 1;
-                        break;
-                    }
-                }
-            }
-        }
+        });
+    *best_mv = core::best_mv_to_int_mv(res_mv);
+    if res_rate >= 0 {
+        *rate_mv = res_rate;
     }
-
-    *rate_mv = if mv_rate_calculated {
-        best_mv_rate
-    } else {
-        av1_mv_bit_cost(
-            &raw const (*best_mv).as_mv,
-            &raw const ref_mv,
-            nmv_joint_cost,
-            mv_cost_stack,
-            MV_COST_WEIGHT,
-        )
-    };
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `cur_mv` (2 entries), `rate_mv`, and
@@ -1205,296 +1680,218 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
     joint_me_num_refine_iter: i32,
     use_subpel_mv_cost_none: bool,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let num_planes = av1_num_planes(cm);
-    let pw = i32::from(block_size_wide[bsize as usize]);
-    let ph = i32::from(block_size_high[bsize as usize]);
-    let xd = &raw mut (*x).e_mbd;
-    let mbmi = *(*(&raw const (*xd).mi));
-    let refs = [
-        i32::from(*(&raw const (*mbmi).ref_frame[0])),
-        i32::from(*(&raw const (*mbmi).ref_frame[1])),
-    ];
-    c_assert!(
-        refs[1] > INTRA_FRAME,
-        c"has_second_ref(mbmi)",
-        c"upstream/aom/av1/encoder/motion_search_facade.c",
-        559,
-        c"av1_joint_motion_search"
+    let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
+    let (num_planes, mbmi) = (av1_num_planes(cm), *(*xd).mi);
+    let (pw, ph) = (
+        i32::from(block_size_wide[bsize as usize]),
+        i32::from(block_size_high[bsize as usize]),
     );
-    let init_mv = [*cur_mv.add(0), *cur_mv.add(1)];
-    let mv_costs = *(&raw const (*x).mv_costs);
-    let mut ref_mv = [int_mv { as_int: 0 }; 2];
-    let interp_filters = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
-    let mut inter_pred_params = core::default_inter_pred_params();
-    let mi_row = *(&raw const (*xd).mi_row);
-    let mi_col = *(&raw const (*xd).mi_col);
-    let mut backup_yv12 = [[core::default_buf_2d(); 3]; 2];
-    let mut last_besterr = [i32::MAX, i32::MAX];
-    let scaled_ref_frame = [
+    let (refs, mi_row, mi_col, bd) = (
+        [
+            i32::from((*mbmi).ref_frame[0]),
+            i32::from((*mbmi).ref_frame[1]),
+        ],
+        (*xd).mi_row,
+        (*xd).mi_col,
+        (*xd).bd,
+    );
+    let scaled = [
         av1_get_scaled_ref_frame(cpi, refs[0]),
         av1_get_scaled_ref_frame(cpi, refs[1]),
     ];
-    let mut second_pred16 = MaybeUninit::<crate::platform::Aligned16<[u8; 32768]>>::uninit();
-    let second_pred = get_buf_by_bd(xd, second_pred16.as_mut_ptr().cast::<u8>());
-    let mut best_mv = int_mv { as_int: 0 };
-    let mut second_best_mv = int_mv { as_int: 0 };
-
-    for ite in 0..(2 * joint_me_num_refine_iter) {
-        let id = (ite % 2) as usize;
-        let other = 1 - id;
-        let cur_id = *cur_mv.add(id);
-        let cur_other = *cur_mv.add(other);
-        if core::joint_refine_should_break(
-            ite,
-            cur_other.as_int,
-            init_mv[other].as_int,
-            cur_id.as_int,
-            init_mv[id].as_int,
-            cur_id.as_mv,
-            init_mv[id].as_mv,
-        ) {
-            break;
-        }
-        for ref_0 in 0..2usize {
-            ref_mv[ref_0] = av1_get_ref_mv(x, ref_0 as i32);
-            if !scaled_ref_frame[ref_0].is_null() {
-                for i in 0..num_planes as usize {
-                    backup_yv12[ref_0][i] = *(&raw const (*xd).plane[i].pre[ref_0]);
-                }
-                av1_setup_pre_planes(
-                    xd,
-                    ref_0 as i32,
-                    scaled_ref_frame[ref_0],
-                    mi_row,
-                    mi_col,
-                    ::core::ptr::null(),
-                    num_planes,
-                );
-            }
-        }
-        c_assert!(
-            scaled_ref_frame[0].is_null()
-                || (*(&raw const (*cm).width)
-                    == *(&raw const (*scaled_ref_frame[0]).c2rust_unnamed_1.c2rust_unnamed.y_crop_width)
-                    && *(&raw const (*cm).height)
-                        == *(&raw const (*scaled_ref_frame[0]).c2rust_unnamed_2.c2rust_unnamed.y_crop_height)),
-            c"IMPLIES(scaled_ref_frame[0] != NULL, cm->width == scaled_ref_frame[0]->y_crop_width && cm->height == scaled_ref_frame[0]->y_crop_height)",
-            c"upstream/aom/av1/encoder/motion_search_facade.c",
-            625,
-            c"av1_joint_motion_search"
-        );
-        c_assert!(
-            scaled_ref_frame[1].is_null()
-                || (*(&raw const (*cm).width)
-                    == *(&raw const (*scaled_ref_frame[1]).c2rust_unnamed_1.c2rust_unnamed.y_crop_width)
-                    && *(&raw const (*cm).height)
-                        == *(&raw const (*scaled_ref_frame[1]).c2rust_unnamed_2.c2rust_unnamed.y_crop_height)),
-            c"IMPLIES(scaled_ref_frame[1] != NULL, cm->width == scaled_ref_frame[1]->y_crop_width && cm->height == scaled_ref_frame[1]->y_crop_height)",
-            c"upstream/aom/av1/encoder/motion_search_facade.c",
-            628,
-            c"av1_joint_motion_search"
-        );
-
-        let bd = *(&raw const (*xd).bd);
-        av1_init_inter_params(
-            &raw mut inter_pred_params,
-            pw,
-            ph,
-            mi_row * MI_SIZE,
-            mi_col * MI_SIZE,
-            0,
-            0,
-            bd,
-            is_cur_buf_hbd(xd),
-            0,
-            &raw const (*cm).sf_identity,
-            &raw const (*xd).plane[0].pre[other],
-            interp_filters,
-        );
-        inter_pred_params.conv_params = get_conv_params(0, 0, bd);
-        av1_enc_build_one_inter_predictor(
-            second_pred,
-            pw,
-            &raw const (*cur_mv.add(other)).as_mv,
-            &raw mut inter_pred_params,
-        );
-
-        let mut orig_yv12 = core::default_buf_2d();
-        if id != 0 {
-            orig_yv12 = *(&raw const (*xd).plane[0].pre[0]);
-            *(&raw mut (*xd).plane[0].pre[0]) = *(&raw const (*xd).plane[0].pre[id]);
-        }
-
-        let mut full_ms_params = core::default_fullpel_ms_params();
-        let mut best_mv_stats = FULLPEL_MV_STATS {
-            err_cost: 0,
-            distortion: 0,
-            sse: 0,
-        };
-        let mv_sf = &raw const (*cpi).sf.mv_sf;
-        let search_method = av1_get_default_mv_search_method(x, mv_sf, bsize);
-        let src_search_sites = av1_get_search_site_config(cpi, x, search_method);
-        let start_fullmv = get_fullmv_from_mv(&raw const (*cur_mv.add(id)).as_mv);
-        av1_make_default_fullpel_ms_params(
-            &raw mut full_ms_params,
-            cpi,
-            x,
-            bsize,
-            &raw const ref_mv[id].as_mv,
-            start_fullmv,
-            src_search_sites,
-            search_method,
-            0,
-        );
-        av1_set_ms_compound_refs(
-            &raw mut full_ms_params.ms_buffers,
-            second_pred,
-            mask,
-            mask_stride,
-            id as i32,
-        );
-        let mut bestsme = if *(&raw const (*mv_sf).disable_extensive_joint_motion_search) == 0
-            && u32::from(*(&raw const (*mbmi).interinter_comp.type_0)) != COMPOUND_WEDGE
-        {
-            av1_full_pixel_search(
-                start_fullmv,
-                &raw mut full_ms_params,
-                5,
-                ::core::ptr::null_mut(),
-                &raw mut best_mv.as_fullmv,
-                &raw mut best_mv_stats,
-                &raw mut second_best_mv.as_fullmv,
+    let dim_ok = |r: *const YV12_BUFFER_CONFIG| {
+        r.is_null()
+            || core::ref_dim_matches(
+                (*r).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+                (*r).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+                (*cm).width,
+                (*cm).height,
             )
-        } else {
-            let sme = av1_refining_search_8p_c(
-                &raw mut full_ms_params,
-                start_fullmv,
-                &raw mut best_mv.as_fullmv,
-            );
-            second_best_mv = best_mv;
-            sme
-        };
-        let try_second = second_best_mv.as_int != INVALID_MV as u32
-            && second_best_mv.as_int != best_mv.as_int
-            && allow_second_mv != 0;
-
-        if id != 0 {
-            *(&raw mut (*xd).plane[0].pre[0]) = orig_yv12;
-        }
-        for ref_0 in 0..2usize {
-            if !scaled_ref_frame[ref_0].is_null() {
-                for i in 0..num_planes as usize {
-                    *(&raw mut (*xd).plane[i].pre[ref_0]) = backup_yv12[ref_0][i];
+    };
+    let mut second_pred16 = MaybeUninit::<crate::platform::Aligned16<[u8; 32768]>>::uninit();
+    let (second_pred, interp_f) = (
+        get_buf_by_bd(xd, second_pred16.as_mut_ptr().cast::<u8>()),
+        av1_broadcast_interp_filter(EIGHTTAP_REGULAR),
+    );
+    let mut cur = [(*cur_mv.add(0)).as_mv, (*cur_mv.add(1)).as_mv];
+    let (ref_mv, orig_yv12, orig_sf) = (
+        Cell::new([MV { row: 0, col: 0 }; 2]),
+        Cell::new(core::default_buf_2d()),
+        Cell::new(::core::ptr::null::<scale_factors>()),
+    );
+    let mut sub_ms = core::default_subpel_ms_params();
+    let best_err = core::joint_motion_search_core(
+        refs[1] > INTRA_FRAME,
+        [dim_ok(scaled[0]), dim_ok(scaled[1])],
+        &mut cur,
+        allow_second_mv != 0,
+        joint_me_num_refine_iter,
+        (*cm).features.cur_frame_force_integer_mv,
+        |id, cmv| {
+            let (other, mut bak, mut rmv) =
+                (1 - id, [[core::default_buf_2d(); 3]; 2], ref_mv.get());
+            for r in 0..2usize {
+                rmv[r] = av1_get_ref_mv(x, r as i32).as_mv;
+                if !scaled[r].is_null() {
+                    bak[r] = core::backup_pre_planes(&(*xd).plane, r, num_planes as usize);
+                    av1_setup_pre_planes(
+                        xd,
+                        r as i32,
+                        scaled[r],
+                        mi_row,
+                        mi_col,
+                        ::core::ptr::null(),
+                        num_planes,
+                    );
                 }
             }
-        }
-
-        let mut orig_sf: *const scale_factors = ::core::ptr::null();
-        if id != 0 {
-            orig_yv12 = *(&raw const (*xd).plane[0].pre[0]);
-            *(&raw mut (*xd).plane[0].pre[0]) = *(&raw const (*xd).plane[0].pre[id]);
-            orig_sf = *(&raw const (*xd).block_ref_scale_factors[0]);
-            *(&raw mut (*xd).block_ref_scale_factors[0]) =
-                *(&raw const (*xd).block_ref_scale_factors[id]);
-        }
-
-        let force_integer = *(&raw const (*cpi).common.features.cur_frame_force_integer_mv);
-        if force_integer {
-            convert_fullmv_to_mv(&raw mut best_mv);
-        }
-        if bestsme < i32::MAX && !force_integer {
-            let mut dis = 0;
-            let mut sse = 0u32;
-            let mut ms_params = core::default_subpel_ms_params();
-            av1_make_default_subpel_ms_params(
-                &raw mut ms_params,
+            ref_mv.set(rmv);
+            let mut ip = core::default_inter_pred_params();
+            av1_init_inter_params(
+                &raw mut ip,
+                pw,
+                ph,
+                mi_row * MI_SIZE,
+                mi_col * MI_SIZE,
+                0,
+                0,
+                bd,
+                is_cur_buf_hbd(xd),
+                0,
+                &raw const (*cm).sf_identity,
+                &raw const (*xd).plane[0].pre[other],
+                interp_f,
+            );
+            ip.conv_params = get_conv_params(0, 0, bd);
+            av1_enc_build_one_inter_predictor(second_pred, pw, &raw const cmv[other], &raw mut ip);
+            if id != 0 {
+                orig_yv12.set((*xd).plane[0].pre[0]);
+                (*xd).plane[0].pre[0] = (*xd).plane[0].pre[id];
+            }
+            let mv_sf = &raw const (*cpi).sf.mv_sf;
+            let sm = av1_get_default_mv_search_method(x, mv_sf, bsize);
+            let (sites, sfmv) = (
+                av1_get_search_site_config(cpi, x, sm),
+                crate::av1::common::mv::core::get_fullmv_from_mv(&cmv[id]),
+            );
+            let (mut fms, mut st, mut bm, mut sbm) = (
+                core::default_fullpel_ms_params(),
+                core::default_fullpel_stats(),
+                kZeroFullMv,
+                kZeroFullMv,
+            );
+            av1_make_default_fullpel_ms_params(
+                &raw mut fms,
                 cpi,
                 x,
                 bsize,
-                &raw const ref_mv[id].as_mv,
-                ::core::ptr::null(),
+                &raw const rmv[id],
+                sfmv,
+                sites,
+                sm,
+                0,
             );
             av1_set_ms_compound_refs(
-                &raw mut ms_params.var_params.ms_buffers,
+                &raw mut fms.ms_buffers,
                 second_pred,
                 mask,
                 mask_stride,
                 id as i32,
             );
-            ms_params.forced_stop = EIGHTH_PEL as SUBPEL_FORCE_STOP;
-            if use_subpel_mv_cost_none {
-                ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
+            let sme = if (*mv_sf).disable_extensive_joint_motion_search == 0
+                && u32::from((*mbmi).interinter_comp.type_0) != COMPOUND_WEDGE
+            {
+                av1_full_pixel_search(
+                    sfmv,
+                    &raw mut fms,
+                    5,
+                    ::core::ptr::null_mut(),
+                    &raw mut bm,
+                    &raw mut st,
+                    &raw mut sbm,
+                )
+            } else {
+                let e = av1_refining_search_8p_c(&raw mut fms, sfmv, &raw mut bm);
+                sbm = bm;
+                e
+            };
+            if id != 0 {
+                (*xd).plane[0].pre[0] = orig_yv12.get();
             }
-            let start_mv = get_mv_from_fullmv(&raw const best_mv.as_fullmv);
-            c_assert!(
-                av1_is_subpelmv_in_range(&raw const ms_params.mv_limits, start_mv) != 0,
-                c"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)",
-                c"upstream/aom/av1/encoder/motion_search_facade.c",
-                727,
-                c"av1_joint_motion_search"
-            );
-            let find_frac = (*(&raw const (*cpi).mv_search_params.find_fractional_mv_step))
-                .expect("non-null function pointer");
-            bestsme = find_frac(
-                xd,
-                cm,
-                &raw const ms_params,
-                start_mv,
-                ::core::ptr::null(),
-                &raw mut best_mv.as_mv,
-                &raw mut dis,
-                &raw mut sse,
-                ::core::ptr::null_mut(),
-            );
-            if try_second {
-                let mut this_best_mv = MV { row: 0, col: 0 };
-                let subpel_start_mv = get_mv_from_fullmv(&raw const second_best_mv.as_fullmv);
-                if av1_is_subpelmv_in_range(&raw const ms_params.mv_limits, subpel_start_mv) != 0 {
-                    let thissme = find_frac(
-                        xd,
-                        cm,
-                        &raw const ms_params,
-                        subpel_start_mv,
-                        ::core::ptr::null(),
-                        &raw mut this_best_mv,
-                        &raw mut dis,
-                        &raw mut sse,
-                        ::core::ptr::null_mut(),
-                    );
-                    if thissme < bestsme {
-                        best_mv.as_mv = this_best_mv;
-                        bestsme = thissme;
-                    }
+            for r in 0..2usize {
+                if !scaled[r].is_null() {
+                    core::restore_pre_planes(&mut (*xd).plane, r, num_planes as usize, &bak[r]);
                 }
             }
-        }
-        if id != 0 {
-            *(&raw mut (*xd).plane[0].pre[0]) = orig_yv12;
-            *(&raw mut (*xd).block_ref_scale_factors[0]) = orig_sf;
-        }
-        if bestsme >= last_besterr[id] {
-            break;
-        }
-        *cur_mv.add(id) = best_mv;
-        last_besterr[id] = bestsme;
-    }
-
-    let nmv_joint_cost = (&raw const (*mv_costs).nmv_joint_cost).cast::<i32>();
-    let mv_cost_stack = *(&raw const (*mv_costs).mv_cost_stack) as *const *mut i32;
-    let mut total_rate = 0;
-    for ref_0 in 0..2 {
-        let curr_ref_mv = av1_get_ref_mv(x, ref_0);
-        total_rate += av1_mv_bit_cost(
-            &raw const (*cur_mv.offset(ref_0 as isize)).as_mv,
-            &raw const curr_ref_mv.as_mv,
-            nmv_joint_cost,
-            mv_cost_stack,
-            MV_COST_WEIGHT,
-        );
-    }
-    *rate_mv = total_rate;
-    last_besterr[0].min(last_besterr[1])
+            if id != 0 {
+                orig_yv12.set((*xd).plane[0].pre[0]);
+                (*xd).plane[0].pre[0] = (*xd).plane[0].pre[id];
+                orig_sf.set((*xd).block_ref_scale_factors[0]);
+                (*xd).block_ref_scale_factors[0] = (*xd).block_ref_scale_factors[id];
+            }
+            (sme, bm, sbm)
+        },
+        |id, start, init| {
+            if init {
+                sub_ms = core::default_subpel_ms_params();
+                let rmv = ref_mv.get()[id];
+                av1_make_default_subpel_ms_params(
+                    &raw mut sub_ms,
+                    cpi,
+                    x,
+                    bsize,
+                    &raw const rmv,
+                    ::core::ptr::null(),
+                );
+                av1_set_ms_compound_refs(
+                    &raw mut sub_ms.var_params.ms_buffers,
+                    second_pred,
+                    mask,
+                    mask_stride,
+                    id as i32,
+                );
+                sub_ms.forced_stop = EIGHTH_PEL as SUBPEL_FORCE_STOP;
+                if use_subpel_mv_cost_none {
+                    sub_ms.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
+                }
+            }
+            let (ok, sme, out_mv, _) = run_subpel_step(
+                cpi,
+                xd,
+                &raw const sub_ms,
+                start,
+                ::core::ptr::null(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+            );
+            (ok, sme, out_mv)
+        },
+        |id| {
+            if id != 0 {
+                ((*xd).plane[0].pre[0], (*xd).block_ref_scale_factors[0]) =
+                    (orig_yv12.get(), orig_sf.get());
+            }
+        },
+    );
+    ((*cur_mv.add(0)).as_mv, (*cur_mv.add(1)).as_mv) = (cur[0], cur[1]);
+    let mc = (*x).mv_costs;
+    let (jc, cs) = (
+        (&raw const (*mc).nmv_joint_cost).cast::<i32>(),
+        (*mc).mv_cost_stack as *const *mut i32,
+    );
+    *rate_mv = (0..2)
+        .map(|r| {
+            let rm = av1_get_ref_mv(x, r);
+            av1_mv_bit_cost(
+                &raw const cur[r as usize],
+                &raw const rm.as_mv,
+                jc,
+                cs,
+                MV_COST_WEIGHT,
+            )
+        })
+        .sum();
+    best_err
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `this_mv`, `second_pred`, optional
@@ -1511,106 +1908,85 @@ pub unsafe extern "C-unwind" fn av1_compound_single_motion_search(
     rate_mv: *mut i32,
     ref_idx: i32,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let num_planes = av1_num_planes(cm);
-    let xd = &raw mut (*x).e_mbd;
-    let mbmi = *(*(&raw const (*xd).mi));
-    let ref_frames = *(&raw const (*mbmi).ref_frame);
-    let ref_0 = i32::from(ref_frames[ref_idx as usize]);
-    let ref_mv = av1_get_ref_mv(x, ref_idx);
-    let pd = &raw mut (*xd).plane[0];
-    let mv_costs = *(&raw const (*x).mv_costs);
-    let mut backup_yv12 = [core::default_buf_2d(); 3];
-    let scaled_ref_frame = av1_get_scaled_ref_frame(cpi, ref_0);
-    c_assert!(
-        i32::from(ref_frames[1]) > INTRA_FRAME
-            || (ref_idx == 0 && core::is_interintra_mode(ref_frames)),
-        c"has_second_ref(mbmi) || (ref_idx == 0 && is_interintra_mode(mbmi))",
-        c"upstream/aom/av1/encoder/motion_search_facade.c",
-        792,
-        c"av1_compound_single_motion_search"
+    let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
+    let (num_planes, mbmi, pd) = (av1_num_planes(cm), *(*xd).mi, &raw mut (*xd).plane[0]);
+    let ref_frames = (*mbmi).ref_frame;
+    core::assert_compound_single_refs(ref_frames, ref_idx);
+    let (ref_mv, scaled) = (
+        av1_get_ref_mv(x, ref_idx),
+        av1_get_scaled_ref_frame(cpi, i32::from(ref_frames[ref_idx as usize])),
     );
-
-    let mut orig_yv12 = core::default_buf_2d();
+    let (mut bak, mut orig_yv12, mut orig_sf) = (
+        [core::default_buf_2d(); 3],
+        core::default_buf_2d(),
+        ::core::ptr::null(),
+    );
     if ref_idx != 0 {
-        orig_yv12 = *(&raw const (*pd).pre[0]);
-        *(&raw mut (*pd).pre[0]) = *(&raw const (*pd).pre[ref_idx as usize]);
+        orig_yv12 = (*pd).pre[0];
+        (*pd).pre[0] = (*pd).pre[ref_idx as usize];
     }
-    if !scaled_ref_frame.is_null() {
-        for i in 0..num_planes as usize {
-            backup_yv12[i] = *(&raw const (*xd).plane[i].pre[ref_idx as usize]);
-        }
+    if !scaled.is_null() {
+        bak = core::backup_pre_planes(&(*xd).plane, ref_idx as usize, num_planes as usize);
         av1_setup_pre_planes(
             xd,
             0,
-            scaled_ref_frame,
-            *(&raw const (*xd).mi_row),
-            *(&raw const (*xd).mi_col),
+            scaled,
+            (*xd).mi_row,
+            (*xd).mi_col,
             ::core::ptr::null(),
             num_planes,
         );
     }
-
-    let mut best_mv = int_mv { as_int: 0 };
-    let mut full_ms_params = core::default_fullpel_ms_params();
-    let mut best_mv_stats = FULLPEL_MV_STATS {
-        err_cost: 0,
-        distortion: 0,
-        sse: 0,
-    };
-    let search_method = av1_get_default_mv_search_method(x, &raw const (*cpi).sf.mv_sf, bsize);
-    let src_search_sites = av1_get_search_site_config(cpi, x, search_method);
-    let start_fullmv = get_fullmv_from_mv(this_mv);
+    let sm = av1_get_default_mv_search_method(x, &raw const (*cpi).sf.mv_sf, bsize);
+    let (sites, sfmv) = (
+        av1_get_search_site_config(cpi, x, sm),
+        crate::av1::common::mv::core::get_fullmv_from_mv(&*this_mv),
+    );
+    let (mut fms, mut st, mut best_mv) = (
+        core::default_fullpel_ms_params(),
+        core::default_fullpel_stats(),
+        int_mv { as_int: 0 },
+    );
     av1_make_default_fullpel_ms_params(
-        &raw mut full_ms_params,
+        &raw mut fms,
         cpi,
         x,
         bsize,
         &raw const ref_mv.as_mv,
-        start_fullmv,
-        src_search_sites,
-        search_method,
+        sfmv,
+        sites,
+        sm,
         0,
     );
     av1_set_ms_compound_refs(
-        &raw mut full_ms_params.ms_buffers,
+        &raw mut fms.ms_buffers,
         second_pred,
         mask,
         mask_stride,
         ref_idx,
     );
     let mut bestsme = av1_full_pixel_search(
-        start_fullmv,
-        &raw mut full_ms_params,
+        sfmv,
+        &raw mut fms,
         5,
         ::core::ptr::null_mut(),
         &raw mut best_mv.as_fullmv,
-        &raw mut best_mv_stats,
+        &raw mut st,
         ::core::ptr::null_mut(),
     );
-
-    if !scaled_ref_frame.is_null() {
-        for i in 0..num_planes as usize {
-            *(&raw mut (*xd).plane[i].pre[0]) = backup_yv12[i];
-        }
+    if !scaled.is_null() {
+        core::restore_pre_planes(&mut (*xd).plane, 0, num_planes as usize, &bak);
     }
-    let mut orig_sf: *const scale_factors = ::core::ptr::null();
     if ref_idx != 0 {
-        orig_sf = *(&raw const (*xd).block_ref_scale_factors[0]);
-        *(&raw mut (*xd).block_ref_scale_factors[0]) =
-            *(&raw const (*xd).block_ref_scale_factors[ref_idx as usize]);
+        orig_sf = (*xd).block_ref_scale_factors[0];
+        (*xd).block_ref_scale_factors[0] = (*xd).block_ref_scale_factors[ref_idx as usize];
     }
-
-    let force_integer = *(&raw const (*cpi).common.features.cur_frame_force_integer_mv);
-    if force_integer {
-        convert_fullmv_to_mv(&raw mut best_mv);
-    }
-    if bestsme < i32::MAX && !force_integer {
-        let mut dis = 0;
-        let mut sse = 0u32;
-        let mut ms_params = core::default_subpel_ms_params();
+    if (*cm).features.cur_frame_force_integer_mv {
+        best_mv.as_mv = crate::av1::common::mv::core::get_mv_from_fullmv(&best_mv.as_fullmv);
+    } else if bestsme < i32::MAX {
+        let mut sms = core::default_subpel_ms_params();
         av1_make_default_subpel_ms_params(
-            &raw mut ms_params,
+            &raw mut sms,
             cpi,
             x,
             bsize,
@@ -1618,46 +1994,38 @@ pub unsafe extern "C-unwind" fn av1_compound_single_motion_search(
             ::core::ptr::null(),
         );
         av1_set_ms_compound_refs(
-            &raw mut ms_params.var_params.ms_buffers,
+            &raw mut sms.var_params.ms_buffers,
             second_pred,
             mask,
             mask_stride,
             ref_idx,
         );
-        ms_params.forced_stop = EIGHTH_PEL as SUBPEL_FORCE_STOP;
-        let start_mv = get_mv_from_fullmv(&raw const best_mv.as_fullmv);
-        c_assert!(
-            av1_is_subpelmv_in_range(&raw const ms_params.mv_limits, start_mv) != 0,
-            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)",
-            c"upstream/aom/av1/encoder/motion_search_facade.c",
-            871,
-            c"av1_compound_single_motion_search"
-        );
-        bestsme = (*(&raw const (*cpi).mv_search_params.find_fractional_mv_step))
-            .expect("non-null function pointer")(
+        sms.forced_stop = EIGHTH_PEL as SUBPEL_FORCE_STOP;
+        let smv = crate::av1::common::mv::core::get_mv_from_fullmv(&best_mv.as_fullmv);
+        let (ok, var, out_mv, _) = run_subpel_step(
+            cpi,
             xd,
-            cm,
-            &raw const ms_params,
-            start_mv,
-            &raw const best_mv_stats,
-            &raw mut best_mv.as_mv,
-            &raw mut dis,
-            &raw mut sse,
+            &raw const sms,
+            smv,
+            &raw const st,
+            ::core::ptr::null_mut(),
             ::core::ptr::null_mut(),
         );
+        core::assert_subpel_in_range(ok, 871, c"av1_compound_single_motion_search");
+        (bestsme, best_mv.as_mv) = (var, out_mv);
     }
     if ref_idx != 0 {
-        *(&raw mut (*pd).pre[0]) = orig_yv12;
-        *(&raw mut (*xd).block_ref_scale_factors[0]) = orig_sf;
+        ((*pd).pre[0], (*xd).block_ref_scale_factors[0]) = (orig_yv12, orig_sf);
     }
     if bestsme < i32::MAX {
         *this_mv = best_mv.as_mv;
     }
+    let mc = (*x).mv_costs;
     *rate_mv = av1_mv_bit_cost(
         this_mv,
         &raw const ref_mv.as_mv,
-        (&raw const (*mv_costs).nmv_joint_cost).cast::<i32>(),
-        *(&raw const (*mv_costs).mv_cost_stack) as *const *mut i32,
+        (&raw const (*mc).nmv_joint_cost).cast(),
+        (*mc).mv_cost_stack as *const *mut i32,
         MV_COST_WEIGHT,
     );
     bestsme
@@ -1673,119 +2041,91 @@ pub unsafe extern "C-unwind" fn av1_interinter_compound_motion_search(
     this_mode: PREDICTION_MODE,
 ) -> i32 {
     let xd = &raw mut (*x).e_mbd;
-    let mbmi = *(*(&raw const (*xd).mi));
-    let mut tmp_mv = [*cur_mv.add(0), *cur_mv.add(1)];
-    let mut tmp_rate_mv = 0;
-    *(&raw mut (*mbmi).interinter_comp.seg_mask) =
-        if u32::from(*(&raw const (*mbmi).interinter_comp.type_0)) == COMPOUND_AVERAGE {
+    let mbmi = *(*xd).mi;
+    let (mut tmp_mv, mut tmp_rate) = ([*cur_mv.add(0), *cur_mv.add(1)], 0);
+    (*mbmi).interinter_comp.seg_mask =
+        if u32::from((*mbmi).interinter_comp.type_0) == COMPOUND_AVERAGE {
             ::core::ptr::null_mut()
         } else {
-            *(&raw const (*xd).seg_mask)
+            (*xd).seg_mask
         };
     let Some(which) = core::interinter_compound_which(this_mode) else {
         return 0;
     };
-    let comp_data = &raw const (*mbmi).interinter_comp;
-    let sb_type = *(&raw const (*mbmi).bsize);
-    let mask_stride = i32::from(block_size_wide[bsize as usize]);
-    let mask = av1_get_compound_type_mask(comp_data, sb_type);
-
+    let (pw, ph, mask) = (
+        i32::from(block_size_wide[bsize as usize]),
+        i32::from(block_size_high[bsize as usize]),
+        av1_get_compound_type_mask(&raw const (*mbmi).interinter_comp, (*mbmi).bsize),
+    );
     if which == 0 || which == 1 {
-        c_assert!(
-            i32::from(*(&raw const (*mbmi).ref_frame[1])) > INTRA_FRAME,
-            c"has_second_ref(xd->mi[0])",
-            c"upstream/aom/av1/encoder/motion_search_facade.c",
-            936,
-            c"compound_single_motion_search_interinter"
-        );
-        let mut second_pred_alloc_16 =
-            MaybeUninit::<crate::platform::Aligned16<[u16; 16384]>>::uninit();
-        let second_pred = if is_cur_buf_hbd(xd) != 0 {
-            ((second_pred_alloc_16.as_mut_ptr() as usize) >> 1) as *mut u8
+        core::assert_interinter_has_second(i32::from((*mbmi).ref_frame[1]) > INTRA_FRAME);
+        let mut sp16 = MaybeUninit::<crate::platform::Aligned16<[u16; 16384]>>::uninit();
+        let hbd = is_cur_buf_hbd(xd);
+        let sp = if hbd != 0 {
+            ((sp16.as_mut_ptr() as usize) >> 1) as *mut u8
         } else {
-            second_pred_alloc_16.as_mut_ptr().cast::<u8>()
+            sp16.as_mut_ptr().cast()
         };
-        let cm = &raw const (*cpi).common;
-        let pw = i32::from(block_size_wide[bsize as usize]);
-        let ph = i32::from(block_size_high[bsize as usize]);
-        let pd = &raw const (*xd).plane[0];
-        let ss_x = *(&raw const (*pd).subsampling_x);
-        let ss_y = *(&raw const (*pd).subsampling_y);
-        let p_col = (*(&raw const (*xd).mi_col) * MI_SIZE) >> ss_x;
-        let p_row = (*(&raw const (*xd).mi_row) * MI_SIZE) >> ss_y;
-        let other_idx = usize::from(which == 0);
-        let ref_yv12 = *(&raw const (*xd).plane[0].pre[other_idx]);
-        let mut sf = scale_factors {
-            x_scale_fp: 0,
-            y_scale_fp: 0,
-            x_step_q4: 0,
-            y_step_q4: 0,
-        };
+        let (cm, pd, other) = (
+            &raw const (*cpi).common,
+            &raw const (*xd).plane[0],
+            usize::from(which == 0),
+        );
+        let (ss_x, ss_y, ref_yv) = ((*pd).subsampling_x, (*pd).subsampling_y, (*pd).pre[other]);
+        let (mut sf, mut ip) = (::core::mem::zeroed(), core::default_inter_pred_params());
         av1_setup_scale_factors_for_frame(
             &raw mut sf,
-            ref_yv12.width,
-            ref_yv12.height,
-            *(&raw const (*cm).width),
-            *(&raw const (*cm).height),
+            ref_yv.width,
+            ref_yv.height,
+            (*cm).width,
+            (*cm).height,
         );
-        let bd = *(&raw const (*xd).bd);
-        let mut inter_pred_params = core::default_inter_pred_params();
         av1_init_inter_params(
-            &raw mut inter_pred_params,
+            &raw mut ip,
             pw,
             ph,
-            p_row,
-            p_col,
+            ((*xd).mi_row * MI_SIZE) >> ss_y,
+            ((*xd).mi_col * MI_SIZE) >> ss_x,
             ss_x,
             ss_y,
-            bd,
-            is_cur_buf_hbd(xd),
+            (*xd).bd,
+            hbd,
             0,
             &raw const sf,
-            &raw const ref_yv12,
-            *(&raw const (*mbmi).interp_filters),
+            &raw const ref_yv,
+            (*mbmi).interp_filters,
         );
-        inter_pred_params.conv_params = get_conv_params(0, 0, bd);
-        av1_enc_build_one_inter_predictor(
-            second_pred,
-            pw,
-            &raw const tmp_mv[other_idx].as_mv,
-            &raw mut inter_pred_params,
-        );
+        ip.conv_params = get_conv_params(0, 0, (*xd).bd);
+        av1_enc_build_one_inter_predictor(sp, pw, &raw const tmp_mv[other].as_mv, &raw mut ip);
         av1_compound_single_motion_search(
             cpi,
             x,
             bsize,
             &raw mut tmp_mv[which as usize].as_mv,
-            second_pred,
+            sp,
             mask,
-            mask_stride,
-            &raw mut tmp_rate_mv,
+            pw,
+            &raw mut tmp_rate,
             which,
         );
-        *(&raw mut (*mbmi).mv[which as usize]) = tmp_mv[which as usize];
+        (*mbmi).mv[which as usize] = tmp_mv[which as usize];
     } else {
-        let joint_iter = if *(&raw const (*cpi).sf.inter_sf.enable_fast_compound_mode_search) == 2 {
-            REDUCED_JOINT_ME_REFINE_ITER
-        } else {
-            NUM_JOINT_ME_REFINE_ITER
-        };
+        let iter = core::joint_me_refine_iters((*cpi).sf.inter_sf.enable_fast_compound_mode_search);
         av1_joint_motion_search(
             cpi,
             x,
             bsize,
             tmp_mv.as_mut_ptr(),
             mask,
-            mask_stride,
-            &raw mut tmp_rate_mv,
-            i32::from(*(&raw const (*cpi).sf.mv_sf.disable_second_mv) == 0),
-            joint_iter,
+            pw,
+            &raw mut tmp_rate,
+            i32::from((*cpi).sf.mv_sf.disable_second_mv == 0),
+            iter,
             false,
         );
-        *(&raw mut (*mbmi).mv[0]) = tmp_mv[0];
-        *(&raw mut (*mbmi).mv[1]) = tmp_mv[1];
+        ((*mbmi).mv[0], (*mbmi).mv[1]) = (tmp_mv[0], tmp_mv[1]);
     }
-    tmp_rate_mv
+    tmp_rate
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `sse`, and `var` are valid for luma
@@ -1804,140 +2144,108 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_sse_var(
     sse: *mut u32,
     var: *mut u32,
 ) -> int_mv {
-    c_assert!(
-        num_planes == 1,
-        c"num_planes == 1 && \"Currently simple_motion_search only supports luma plane\"",
-        c"upstream/aom/av1/encoder/motion_search_facade.c",
-        1022,
-        c"av1_simple_motion_search_sse_var"
-    );
-    let cm = &raw mut (*cpi).common;
-    c_assert!(
-        frame_is_intra_only(cm) == 0,
-        c"!frame_is_intra_only(&cpi->common) && \"Simple motion search only enabled for non-key frames\"",
-        c"upstream/aom/av1/encoder/motion_search_facade.c",
-        1024,
-        c"av1_simple_motion_search_sse_var"
-    );
-    let xd = &raw mut (*x).e_mbd;
+    let (cm, xd) = (&raw mut (*cpi).common, &raw mut (*x).e_mbd);
+    core::assert_simple_ms_preconditions(num_planes, frame_is_intra_only(cm) != 0);
     set_offsets_for_motion_search(cpi, x, mi_row, mi_col, bsize);
-    let mbmi = *(*(&raw const (*xd).mi));
-    *(&raw mut (*mbmi).bsize) = bsize;
-    *(&raw mut (*mbmi).ref_frame[0]) = ref_0 as MV_REFERENCE_FRAME;
-    *(&raw mut (*mbmi).ref_frame[1]) = NONE_FRAME as MV_REFERENCE_FRAME;
-    *(&raw mut (*mbmi).motion_mode) = SIMPLE_TRANSLATION as MOTION_MODE;
-    *(&raw mut (*mbmi).interp_filters) = av1_broadcast_interp_filter(EIGHTTAP_REGULAR);
-
-    let yv12 = get_ref_frame_yv12_buf(cm, ref_0 as MV_REFERENCE_FRAME);
-    let scaled_ref_frame = av1_get_scaled_ref_frame(cpi, ref_0);
-    let mut backup_yv12 = core::default_buf_2d();
-    let ref_mv = kZeroMv;
-    let step_param = core::simple_motion_step_param(
-        *(&raw const (*cpi).mv_search_params.mv_step_param),
-        *(&raw const (*cpi).sf.part_sf.simple_motion_search_reduce_search_steps),
+    let mbmi = *(*xd).mi;
+    core::setup_simple_ms_mbmi(&mut *mbmi, bsize, ref_0);
+    let (yv12, scaled, mut bak) = (
+        get_ref_frame_yv12_buf(cm, ref_0 as _),
+        av1_get_scaled_ref_frame(cpi, ref_0),
+        core::default_buf_2d(),
     );
-    let mut cost_list = [0_i32; 5];
-    let mut best_mv = int_mv { as_int: 0 };
-    let mut best_mv_stats = FULLPEL_MV_STATS {
-        err_cost: 0,
-        distortion: 0,
-        sse: 0,
-    };
-
     av1_setup_pre_planes(
         xd,
         0,
         yv12,
         mi_row,
         mi_col,
-        get_ref_scale_factors(cm, ref_0 as MV_REFERENCE_FRAME),
+        get_ref_scale_factors(cm, ref_0 as _),
         num_planes,
     );
-    set_ref_ptrs(
-        cm,
-        xd,
-        ref_0 as MV_REFERENCE_FRAME,
-        NONE_FRAME as MV_REFERENCE_FRAME,
-    );
-    if !scaled_ref_frame.is_null() {
-        backup_yv12 = *(&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0]);
+    set_ref_ptrs(cm, xd, ref_0 as _, NONE_FRAME as _);
+    if !scaled.is_null() {
+        bak = (*xd).plane[0].pre[0];
         av1_setup_pre_planes(
             xd,
             0,
-            scaled_ref_frame,
+            scaled,
             mi_row,
             mi_col,
             ::core::ptr::null(),
             num_planes,
         );
     }
-
-    let fine_search_interval = use_fine_search_interval(cpi);
-    let mut full_ms_params = core::default_fullpel_ms_params();
     let mv_sf = &raw const (*cpi).sf.mv_sf;
-    let search_method = av1_get_default_mv_search_method(x, mv_sf, bsize);
-    let src_search_sites = av1_get_search_site_config(cpi, x, search_method);
+    let sm = av1_get_default_mv_search_method(x, mv_sf, bsize);
+    let sites = av1_get_search_site_config(cpi, x, sm);
+    let fine = core::use_fine_search_interval(
+        (*cpi).is_screen_content_type != 0,
+        i32::from((*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize]),
+        (*cpi).oxcf.speed,
+    );
+    let (mut fms, mut cost_list, mut best_mv, mut st) = (
+        core::default_fullpel_ms_params(),
+        [0i32; 5],
+        int_mv { as_int: 0 },
+        core::default_fullpel_stats(),
+    );
     av1_make_default_fullpel_ms_params(
-        &raw mut full_ms_params,
+        &raw mut fms,
         cpi,
         x,
         bsize,
-        &raw const ref_mv,
+        &raw const kZeroMv,
         start_mv,
-        src_search_sites,
-        search_method,
-        fine_search_interval,
+        sites,
+        sm,
+        fine,
+    );
+    let step = core::simple_motion_step_param(
+        (*cpi).mv_search_params.mv_step_param,
+        (*cpi).sf.part_sf.simple_motion_search_reduce_search_steps,
     );
     let bestsme = av1_full_pixel_search(
         start_mv,
-        &raw mut full_ms_params,
-        step_param,
+        &raw mut fms,
+        step,
         cond_cost_list(cpi, cost_list.as_mut_ptr()),
         &raw mut best_mv.as_fullmv,
-        &raw mut best_mv_stats,
+        &raw mut st,
         ::core::ptr::null_mut(),
     );
-    let use_subpel_search = bestsme < i32::MAX
-        && !*(&raw const (*cpi).common.features.cur_frame_force_integer_mv)
-        && use_subpixel != 0
-        && i32::from(*(&raw const (*mv_sf).simple_motion_subpel_force_stop)) != FULL_PEL as i32;
-    if !scaled_ref_frame.is_null() {
-        *(&raw mut (*xd).plane[AOM_PLANE_Y as usize].pre[0]) = backup_yv12;
+    if !scaled.is_null() {
+        (*xd).plane[0].pre[0] = bak;
     }
-
-    if use_subpel_search {
-        let mut not_used = 0;
-        let mut ms_params = core::default_subpel_ms_params();
+    if core::should_run_simple_subpel(
+        bestsme,
+        (*cm).features.cur_frame_force_integer_mv,
+        use_subpixel,
+        (*mv_sf).simple_motion_subpel_force_stop,
+    ) {
+        let mut sms = core::default_subpel_ms_params();
         av1_make_default_subpel_ms_params(
-            &raw mut ms_params,
+            &raw mut sms,
             cpi,
             x,
             bsize,
-            &raw const ref_mv,
+            &raw const kZeroMv,
             cost_list.as_ptr(),
         );
-        ms_params.forced_stop = *(&raw const (*mv_sf).simple_motion_subpel_force_stop);
-        let subpel_start_mv = get_mv_from_fullmv(&raw const best_mv.as_fullmv);
-        c_assert!(
-            av1_is_subpelmv_in_range(&raw const ms_params.mv_limits, subpel_start_mv) != 0,
-            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
-            c"upstream/aom/av1/encoder/motion_search_facade.c",
-            1095,
-            c"av1_simple_motion_search_sse_var"
-        );
-        (*(&raw const (*cpi).mv_search_params.find_fractional_mv_step))
-            .expect("non-null function pointer")(
+        sms.forced_stop = (*mv_sf).simple_motion_subpel_force_stop;
+        let smv = crate::av1::common::mv::core::get_mv_from_fullmv(&best_mv.as_fullmv);
+        let (ok, _, out_mv, _) = run_subpel_step(
+            cpi,
             xd,
-            cm,
-            &raw const ms_params,
-            subpel_start_mv,
-            &raw const best_mv_stats,
-            &raw mut best_mv.as_mv,
-            &raw mut not_used,
+            &raw const sms,
+            smv,
+            &raw const st,
             &raw mut (*x).pred_sse[ref_0 as usize],
             ::core::ptr::null_mut(),
         );
-        *(&raw mut (*mbmi).mv[0]) = best_mv;
+        core::assert_subpel_in_range(ok, 1095, c"av1_simple_motion_search_sse_var");
+        best_mv.as_mv = out_mv;
+        (*mbmi).mv[0] = best_mv;
         av1_enc_build_inter_predictor(
             cm,
             xd,
@@ -1948,20 +2256,16 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_sse_var(
             AOM_PLANE_Y,
             AOM_PLANE_Y,
         );
-        let ppi = *(&raw const (*cpi).ppi);
-        let vf =
-            (*(&raw const (*ppi).fn_ptr[bsize as usize].vf)).expect("non-null function pointer");
-        *var = vf(
-            *(&raw const (*x).plane[0].src.buf),
-            *(&raw const (*x).plane[0].src.stride),
-            *(&raw const (*xd).plane[0].dst.buf),
-            *(&raw const (*xd).plane[0].dst.stride),
+        *var = (*(*cpi).ppi).fn_ptr[bsize as usize].vf.unwrap()(
+            (*x).plane[0].src.buf,
+            (*x).plane[0].src.stride,
+            (*xd).plane[0].dst.buf,
+            (*xd).plane[0].dst.stride,
             sse,
         );
     } else {
-        convert_fullmv_to_mv(&raw mut best_mv);
-        *var = best_mv_stats.distortion;
-        *sse = best_mv_stats.sse;
+        best_mv.as_mv = crate::av1::common::mv::core::get_mv_from_fullmv(&best_mv.as_fullmv);
+        (*var, *sse) = (st.distortion, st.sse);
     }
     best_mv
 }
