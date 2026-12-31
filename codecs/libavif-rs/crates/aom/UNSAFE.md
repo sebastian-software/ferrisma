@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 23.08 % |
-| Function-body lines | 275,398 |
-| Safe function-body lines | 63,563 |
-| `unsafe` function-body lines | 211,835 |
-| `unsafe` regions | 5,879 |
-| Regions without a `SAFETY:` comment | 3,429 |
+| Safe share of function-body lines | 23.47 % |
+| Function-body lines | 275,098 |
+| Safe function-body lines | 64,585 |
+| `unsafe` function-body lines | 210,513 |
+| `unsafe` regions | 5,863 |
+| Regions without a `SAFETY:` comment | 3,294 |
 | Modules | 324 |
-| Modules without an `unsafe` region | 35 |
-| Modules under `#![forbid(unsafe_code)]` | 33 |
+| Modules without an `unsafe` region | 38 |
+| Modules under `#![forbid(unsafe_code)]` | 36 |
 
 ## Categories
 
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 3,061 | 618 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 3,045 | 483 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1010,6 +1010,66 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/av1_cx_iface.rs` | `unsafe impl Sync for SyncCodecIface` | translated C | `AOM_CODEC_AV1_CX_ALGO` is an immutable static dispatch table containing only static string/table pointers and function pointers. |
 | `libaom/av1/av1_iface_common.rs` | `fn image2yuvconfig` | translated C | caller guarantees `img` points to a readable `aom_image_t` and `yv12` points to an exclusively writable, initialized `YV12_BUFFER_CONFIG` that does not alias `img`. |
 | `libaom/av1/av1_iface_common.rs` | `fn yuvconfig2image` | translated C | caller guarantees `img` points to an exclusively writable, initialized `aom_image_t` and `yv12` points to a readable `YV12_BUFFER_CONFIG` whose plane-geometry union fields are initialized and whose `metadata` pointer is null. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_free_ref_frame_buffers` | translated C | caller guarantees `pool` points to an initialized writable `BufferPool` whose `frame_bufs` (when `num_frame_bufs > 0`) was allocated by `aom_calloc`/`aom_malloc` with `num_frame_bufs` entries, and `release_fb_cb` is valid whenever any buffer has `ref_count > 0 && !raw_frame_buffer.data.is_null()`. |
+| `libaom/av1/common/alloccommon.rs` | `fn free_cdef_linebuf_conditional` | translated C | caller guarantees `cdef_info` points to an initialized writable `CdefInfo` whose non-null `linebuf` entries were allocated by `aom_malloc`. |
+| `libaom/av1/common/alloccommon.rs` | `fn free_cdef_bufs_conditional` | translated C | caller guarantees `cdef_info` is initialized, `colbuf` and `srcbuf` hold pointers allocated by `aom_malloc`/`aom_memalign` (or null). |
+| `libaom/av1/common/alloccommon.rs` | `fn free_cdef_bufs` | translated C | caller guarantees `colbuf` and `srcbuf` hold pointers allocated by `aom_malloc`/`aom_memalign` (or null). |
+| `libaom/av1/common/alloccommon.rs` | `fn free_cdef_row_sync` | translated C | caller guarantees `*cdef_row_mt` is null or points to `num_mi_rows` `AV1CdefRowSync` entries allocated by `aom_calloc`, whose non-null `row_mutex_` and `row_cond_` fields are initialized POSIX sync primitives allocated by `aom_malloc`. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_free_cdef_buffers` | translated C | caller guarantees `cm`, `cdef_worker`, and `cdef_sync` point to initialized structs whose CDEF buffers and row sync objects were allocated by `av1_alloc_cdef_buffers` (or zero-initialized). |
+| `libaom/av1/common/alloccommon.rs` | `fn alloc_cdef_linebuf` | translated C | caller guarantees `cm` points to an initialized writable `AV1_COMMON` with a valid `error` setjmp frame, and `num_planes` is in `0..=MAX_MB_PLANE`. |
+| `libaom/av1/common/alloccommon.rs` | `fn alloc_cdef_bufs` | translated C | caller guarantees `error` has an active setjmp frame, `colbuf` and `srcbuf` are writable slots (null when needing allocation), and `num_planes` is in `0..=MAX_MB_PLANE`. |
+| `libaom/av1/common/alloccommon.rs` | `fn alloc_cdef_row_sync` | translated C | caller guarantees `error` has an active setjmp frame and `cdef_row_mt` is a valid writable slot (null or already initialized). |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_alloc_cdef_buffers` | translated C | caller guarantees `cm` (including `cm.seq_params` and `cm.error`), `cdef_worker`, and `cdef_sync` point to initialized writable structs, and `cm.error` has an active setjmp frame when allocations are needed. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_alloc_restoration_buffers` | translated C | caller guarantees `cm` (including `cm.seq_params` and `cm.error`) points to an initialized writable `AV1_COMMON` with an active setjmp frame. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_free_restoration_buffers` | translated C | caller guarantees `cm` points to an initialized writable `AV1_COMMON` whose restoration buffers were allocated by `av1_alloc_restoration_buffers` (or zero-initialized). |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_free_above_context_buffers` | translated C | caller guarantees `above_contexts` points to an initialized writable `CommonContexts` whose non-null arrays were allocated by `av1_alloc_above_context_buffers`. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_free_context_buffers` | translated C | caller guarantees `cm` points to an initialized writable `AV1_COMMON` whose `mi_params.free_mi` callback (if `Some`) is valid for `&raw mut (*cm).mi_params`. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_alloc_above_context_buffers` | translated C | caller guarantees `above_contexts` points to a writable `CommonContexts` (whose previously allocated buffers have already been freed), `num_tile_rows >= 0`, `num_mi_cols >= 0`, and `num_planes` is in `0..=MAX_MB_PLANE`. On OOM, returns `1` with all allocated pointers stored so the caller can clean up via `av1_free_above_context_buffers` without leaks. |
+| `libaom/av1/common/alloccommon.rs` | `fn alloc_mi` | translated C | caller guarantees `mi_params` points to an initialized writable `CommonModeInfoParams` with a valid `free_mi` callback. On OOM, returns `1` with any partial allocations stored on `mi_params` for `free_mi` cleanup. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_alloc_context_buffers` | translated C | caller guarantees `cm` points to an initialized writable `AV1_COMMON` with valid `mi_params.set_mb_mi` and `mi_params.free_mi` callbacks. |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_remove_common` | translated C | caller guarantees `cm` points to an initialized writable `AV1_COMMON` whose `fc` and `default_frame_context` were allocated by `aom_calloc`/`aom_malloc` (or are null). |
+| `libaom/av1/common/alloccommon.rs` | `fn av1_init_mi_buffers` | translated C | caller guarantees `mi_params` points to an initialized writable `CommonModeInfoParams` with a valid `setup_mi` callback. |
+| `libaom/av1/common/av1_common_int.rs` | `fn assign_cur_frame_new_fb` | translated C | caller guarantees `cm` points to an initialized writable `AV1_COMMON` with a valid `cm.buffer_pool` (and its `frame_bufs` array and `pool_mutex`), and `cm.cur_frame` is either null or points to a live `RefCntBuffer` with `ref_count > 0`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn assign_frame_buffer_p` | translated C | caller guarantees `lhs_ptr` points to a valid writable `*mut RefCntBuffer` slot whose current value is null or points to a live `RefCntBuffer` with `ref_count > 0`, and `rhs_ptr` points to a live `RefCntBuffer`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn av1_init_above_context` | translated C | caller guarantees `above_contexts` and `xd` point to initialized structs, `num_planes` is in `0..=MAX_MB_PLANE`, and each row-pointer array (`entropy[0..num_planes]`, `partition`, `txfm`) has a readable entry at `tile_row`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn av1_num_planes` | translated C | caller guarantees `cm` and `cm.seq_params` point to initialized structs. |
+| `libaom/av1/common/av1_common_int.rs` | `fn av1_zero_left_context` | translated C | caller guarantees `xd` points to a valid writable `MACROBLOCKD`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn ensure_mv_buffer` | translated C | caller guarantees `buf` and `cm` point to initialized writable structs, `cm.error` points to a valid `aom_internal_error_info` with an active `setjmp` frame when allocations occur, and any existing `buf.mvs`, `buf.seg_map`, or `cm.tpl_mvs` pointers were allocated by `aom_calloc` (or are null). |
+| `libaom/av1/common/av1_common_int.rs` | `fn frame_is_intra_only` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn frame_is_sframe` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn frame_might_allow_ref_frame_mvs` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON` and, when `!cm.features.error_resilient_mode`, `cm.seq_params` points to an initialized `SequenceHeader`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn frame_might_allow_warped_motion` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON` and, when `!cm.features.error_resilient_mode && !is_intra_only_frame(cm)`, `cm.seq_params` points to an initialized `SequenceHeader`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_alloc_mi_idx` | translated C | caller guarantees `mi_params` points to an initialized `CommonModeInfoParams`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_free_fb` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON` whose `buffer_pool` points to an initialized `BufferPool` with `num_frame_bufs` entries in `frame_bufs` and an initialized `pool_mutex`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_mi_grid_idx` | translated C | caller guarantees `mi_params` points to an initialized `CommonModeInfoParams`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_partition` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON` and, when `mi_row < mi_rows && mi_col < mi_cols`, `cm.mi_params.mi_grid_base` contains a valid `MB_MODE_INFO` pointer at `(mi_row, mi_col)` and valid pointers at the half-block right/below offsets whenever required by the block's partition shape. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_primary_ref_frame_buf` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_ref_frame` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON` and any non-null entry in `cm.ref_frame_map` points to a live `RefCntBuffer`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_ref_frame_buf` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_ref_frame_map_idx` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_ref_scale_factors` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_ref_scale_factors_const` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn get_y_mode_cdf` | translated C | caller guarantees `tile_ctx` points to a valid `FRAME_CONTEXT` and `above_mi`/`left_mi` are null or point to initialized `MB_MODE_INFO` structs. |
+| `libaom/av1/common/av1_common_int.rs` | `fn is_coded_lossless` | translated C | caller guarantees `cm` and `xd` point to initialized structs. |
+| `libaom/av1/common/av1_common_int.rs` | `fn lock_buffer_pool` | translated C | caller guarantees `pool` points to an initialized `BufferPool` whose `pool_mutex` is initialized and not currently locked by this thread. |
+| `libaom/av1/common/av1_common_int.rs` | `fn max_block_high` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` and `plane` is in `0..MAX_MB_PLANE`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn max_block_wide` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` and `plane` is in `0..MAX_MB_PLANE`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn partition_gather_horz_alike` | translated C | caller guarantees `out` points to 2 writable (possibly uninitialized) `aom_cdf_prob` entries and `in_0` points to at least 8 (for `BLOCK_128X128`) or 10 (otherwise) readable `aom_cdf_prob` entries. |
+| `libaom/av1/common/av1_common_int.rs` | `fn partition_gather_vert_alike` | translated C | caller guarantees `out` points to 2 writable (possibly uninitialized) `aom_cdf_prob` entries and `in_0` points to at least 8 (for `BLOCK_128X128`) or 10 (otherwise) readable `aom_cdf_prob` entries. |
+| `libaom/av1/common/av1_common_int.rs` | `fn partition_plane_context` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` and `xd.above_partition_context.offset(mi_col as isize)` is readable. |
+| `libaom/av1/common/av1_common_int.rs` | `fn set_entropy_context` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `*xd.mi` points to an initialized `MB_MODE_INFO`, `num_planes` is in `0..=MAX_MB_PLANE`, and `xd.above_entropy_context[i]` has valid storage at the plane's subsampled column offset. |
+| `libaom/av1/common/av1_common_int.rs` | `fn set_mi_offsets` | translated C | caller guarantees `mi_params` and `xd` point to initialized structs, and `mi_grid_base`, `mi_alloc`, and `tx_type_map` cover `(mi_row, mi_col)`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn set_mi_row_col` | translated C | caller guarantees `xd` and `tile` point to initialized structs, and `xd.mi` points into a valid MI grid with stride `xd.mi_stride` covering the above, left, and chroma neighbor positions whenever the corresponding availability flags hold. |
+| `libaom/av1/common/av1_common_int.rs` | `fn set_plane_n4` | translated C | caller guarantees `xd` points to an initialized writable `MACROBLOCKD` and `num_planes` is in `0..=MAX_MB_PLANE`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn set_sb_size` | translated C | caller guarantees `seq_params` points to a valid writable `SequenceHeader`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn set_txfm_ctx` | translated C | caller guarantees that when `len > 0`, `txfm_ctx` points to at least `len` writable (possibly uninitialized) `TXFM_CONTEXT` entries. |
+| `libaom/av1/common/av1_common_int.rs` | `fn set_txfm_ctxs` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` whose `above_txfm_context` has `n4_w` writable entries and `left_txfm_context` has `n4_h` writable entries. |
+| `libaom/av1/common/av1_common_int.rs` | `fn txfm_partition_context` | translated C | caller guarantees `above_ctx` and `left_ctx` point to readable `TXFM_CONTEXT` values. |
+| `libaom/av1/common/av1_common_int.rs` | `fn txfm_partition_update` | translated C | caller guarantees `above_ctx` has `mi_size_wide[txsize_to_bsize[txb_size]]` writable entries and `left_ctx` has `mi_size_high[txsize_to_bsize[txb_size]]` writable entries. |
+| `libaom/av1/common/av1_common_int.rs` | `fn unlock_buffer_pool` | translated C | caller guarantees `pool` points to an initialized `BufferPool` whose `pool_mutex` is currently locked by this thread. |
+| `libaom/av1/common/av1_common_int.rs` | `fn update_ext_partition_context` | translated C | caller guarantees `xd` points to an initialized writable `MACROBLOCKD` whose `above_partition_context` covers `mi_col..mi_col + bw` and `left_partition_context` covers `(mi_row & MAX_MIB_MASK)..+bh`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn update_partition_context` | translated C | caller guarantees `xd` points to an initialized writable `MACROBLOCKD`, `xd.above_partition_context.offset(mi_col as isize)` has `mi_size_wide[bsize]` writable entries, and `(mi_row & MAX_MIB_MASK) + mi_size_high[bsize] <= 32`. |
+| `libaom/av1/common/av1_common_int.rs` | `fn av1_zero_above_context` | translated C | caller guarantees `cm` (including `cm.seq_params`) and `xd` point to initialized structs, and `cm.above_contexts` buffers for `tile_row` cover the aligned tile column range `[mi_col_start, mi_col_start + aligned_width)` (and subsampled range for chroma planes when `num_planes > 1` and non-null). Only shared references to `seq_params` and `above_contexts` are formed so concurrent tile workers may zero disjoint ranges in `cm.above_contexts`. |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct4` | translated C | caller guarantees `input` points to 4 readable `i32` values, `output` points to 4 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 4 readable `i8` values. |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct8` | translated C | caller guarantees `input` points to 8 readable `i32` values, `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 6 readable `i8` values. |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | `fn av1_idct16` | translated C | caller guarantees `input` points to 16 readable `i32` values, `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 8 readable `i8` values. |
@@ -1057,6 +1117,33 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_txfm.rs` | `fn av1_round_shift_array_c` | translated C | caller guarantees that when `size > 0 && bit != 0`, `arr` points to `size` initialized, writable `i32` elements. |
 | `libaom/av1/common/av1_txfm.rs` | `fn get_flip_cfg` | translated C | caller guarantees `ud_flip` and `lr_flip` are valid, writable pointers to `i32`. |
 | `libaom/av1/common/av1_txfm.rs` | `fn set_flip_cfg` | translated C | caller guarantees `cfg` is a valid, writable pointer to `TXFM_2D_FLIP_CFG`. |
+| `libaom/av1/common/blockd.rs` | `fn is_intrabc_block` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn is_inter_block` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn av1_left_block_mode` | translated C | caller guarantees `left_mi` is null or points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn av1_above_block_mode` | translated C | caller guarantees `above_mi` is null or points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn av1_set_entropy_contexts` | translated C | caller guarantees `xd` and `pd` point to initialized structs, `plane` is in `0..MAX_MB_PLANE`, `pd.above_entropy_context.offset(aoff as isize)` has `tx_size_wide_unit[tx_size]` writable entries, and `pd.left_entropy_context.offset(loff as isize)` has `tx_size_high_unit[tx_size]` writable entries, with non-overlapping buffers. |
+| `libaom/av1/common/blockd.rs` | `fn av1_reset_entropy_context` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `num_planes` is in `1..=MAX_MB_PLANE`, and for each active plane `i`, `xd.plane[i].above_entropy_context` and `left_entropy_context` cover the plane's MI width and height in writable entries. |
+| `libaom/av1/common/blockd.rs` | `fn av1_reset_loop_filter_delta` | translated C | caller guarantees `xd` points to a valid writable `MACROBLOCKD`. |
+| `libaom/av1/common/blockd.rs` | `fn av1_reset_loop_restoration` | translated C | caller guarantees `xd` points to a valid writable `MACROBLOCKD` and `num_planes` is in `0..=MAX_MB_PLANE`. |
+| `libaom/av1/common/blockd.rs` | `fn av1_setup_block_planes` | translated C | caller guarantees `xd` points to a valid writable `MACROBLOCKD` and `num_planes` is in `0..=MAX_MB_PLANE`. |
+| `libaom/av1/common/blockd.rs` | `fn av1_get_block_dimensions` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `plane` is in `0..MAX_MB_PLANE`, and each non-null out-pointer (`width`, `height`, `rows_within_bounds`, `cols_within_bounds`) is valid for writes. |
+| `libaom/av1/common/blockd.rs` | `fn av1_get_tx_size` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `plane` is in `0..MAX_MB_PLANE`, and `*xd.mi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn av1_get_tx_type` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD`, `*xd.mi` points to an initialized `MB_MODE_INFO`, and when reading the transform-type map (non-lossless, `txsize_sqr_up_map[tx_size] <= TX_32X32`, and either Y plane or inter UV plane) `xd.tx_type_map` covers the indexed `(blk_row, blk_col)` cell at `xd.tx_type_map_stride`. |
+| `libaom/av1/common/blockd.rs` | `fn check_num_overlappable_neighbors` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn get_bit_depth_info` | translated C | caller guarantees `xd` and `xd.cur_buf` point to initialized structs. |
+| `libaom/av1/common/blockd.rs` | `fn get_buf_by_bd` | translated C | caller guarantees `xd` and `xd.cur_buf` point to initialized structs. |
+| `libaom/av1/common/blockd.rs` | `fn get_default_tx_type` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` and `*xd.mi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn get_vartx_max_txsize` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` and `*xd.mi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn has_second_ref` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn has_uni_comp_refs` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn is_cur_buf_hbd` | translated C | caller guarantees `xd` and `xd.cur_buf` point to initialized structs. |
+| `libaom/av1/common/blockd.rs` | `fn is_global_mv_block` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn is_interintra_allowed` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn is_interintra_pred` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn is_neighbor_overlappable` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn is_nontrans_global_motion` | translated C | caller guarantees `xd` and `mbmi` point to initialized structs, and when `mbmi` is a >=8x8 `GLOBALMV`/`GLOBAL_GLOBALMV` block, `xd.global_motion` points to an array of `REF_FRAMES` initialized `WarpedMotionParams` entries. |
+| `libaom/av1/common/blockd.rs` | `fn motion_mode_allowed` | translated C | caller guarantees `xd` and `mbmi` point to initialized structs, `gm_params` covers `mbmi.ref_frame[0]` when `xd.cur_frame_force_integer_mv == 0`, and `xd.block_ref_scale_factors[0]` is valid when warped motion is checked. |
+| `libaom/av1/common/blockd.rs` | `fn update_txk_array` | translated C | caller guarantees `xd` points to an initialized `MACROBLOCKD` with non-negative `tx_type_map_stride`, `blk_row`, and `blk_col`, and `xd.tx_type_map` covers `(blk_row, blk_col)` and, for 64-wide/high transforms, all `(blk_row + idy, blk_col + idx)` cells written at stride `xd.tx_type_map_stride`. Writes strictly the target block's cells via raw pointers so concurrent workers may update disjoint blocks in the frame-wide `tx_type_map`. |
 | `libaom/av1/common/cdef.rs` | `fn av1_cdef_compute_sb_list` | translated C | caller guarantees `mi_params` points to a valid `CommonModeInfoParams` whose `mi_grid_base` covers `(mi_row..mi_row+maxr, mi_col..mi_col+maxc)` with non-null `MB_MODE_INFO` pointers at stride `mi_stride`, and `dlist` has enough writable (possibly uninitialized) entries for the superblock (up to 256). |
 | `libaom/av1/common/cdef.rs` | `fn cdef_copy_rect8_8bit_to_16bit_c` | translated C | caller guarantees `dst` is aligned for `u16` and, when `width > 0 && height > 0`, points to `height` writable (possibly uninitialized) rows of `width` `u16` at element stride `dstride`, and `src` points to `height` readable initialized rows of `width` `u8` at stride `sstride` not aliasing `dst`. |
 | `libaom/av1/common/cdef.rs` | `fn cdef_copy_rect8_16bit_to_16bit_c` | translated C | caller guarantees `dst` and `src` are aligned for `u16` and, when `width > 0 && height > 0`, `dst` points to `height` writable (possibly uninitialized) rows of `width` `u16` at `dstride`, and `src` points to `height` readable initialized rows of `width` `u16` at `sstride` not aliasing `dst`. |
@@ -1136,6 +1223,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/entropymode.rs` | `fn av1_get_palette_color_index_context` | translated C | caller guarantees `palette_size <= PALETTE_MAX_SIZE`, `r > 0 \|\| c > 0`, `color_map` points to initialized causal neighbor entries at `(r, c - 1)` (when `c > 0`), `(r - 1, c - 1)` (when `r > 0 && c > 0`), `(r - 1, c)` (when `r > 0`), and `(r, c)` (when `color_idx` is non-null) with row stride `stride`, all neighbor indices are `< PALETTE_MAX_SIZE`, `color_order` points to `PALETTE_MAX_SIZE` writable `u8` entries, and `color_idx` is either null or valid for writing an `i32`. |
 | `libaom/av1/common/entropymode.rs` | `fn av1_setup_frame_contexts` | translated C | caller guarantees `cm` is non-null and valid with initialized `cm.fc` and `cm.default_frame_context`; when `cm.tiles.large_scale != 0`, any non-null reference buffer returned by `get_ref_frame_buf` and all `cm.buffer_pool.num_frame_bufs` entries in `cm.buffer_pool.frame_bufs` must be valid for writing `frame_context`. |
 | `libaom/av1/common/entropymode.rs` | `fn av1_setup_past_independence` | translated C | caller guarantees `cm` is non-null and valid with initialized `cm.cur_frame`, `cm.fc`, and `cm.default_frame_context`; when `cm.cur_frame.seg_map` is non-null, it points to at least `mi_rows * mi_cols` writable bytes; and when `cm.tiles.large_scale != 0`, `cm.buffer_pool` satisfies `av1_setup_frame_contexts`. |
+| `libaom/av1/common/filter.rs` | `unsafe` block in `av1_extract_interp_filter` | translated C | `int_interpfilters` is a `#[repr(C)]` union of `u32` and `InterpFilters { y_filter: u16, x_filter: u16 }`; every bit pattern is valid for `as_filters`. |
+| `libaom/av1/common/filter.rs` | `fn av1_get_interp_filter_subpel_kernel` | translated C | caller guarantees `filter_params` points to a valid `InterpFilterParams` whose `filter_ptr` covers at least `(subpel + 1) * filter_params.taps` readable `i16` values (with `subpel >= 0`). |
+| `libaom/av1/common/filter.rs` | `fn reset_interp_filter_allowed_mask` | translated C | caller guarantees `allow_interp_mask` points to an initialized writable `u16`. |
 | `libaom/av1/common/frame_buffers.rs` | `fn av1_alloc_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` (either zero-initialized or previously allocated by this module). |
 | `libaom/av1/common/frame_buffers.rs` | `fn av1_free_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` whose `int_fb` pointer is either null or an `aom_calloc`-allocated array of at least `num_internal_frame_buffers` entries whose non-null `data` pointers were allocated by `aom_calloc`. |
 | `libaom/av1/common/frame_buffers.rs` | `fn av1_zero_unused_internal_frame_buffers` | translated C | caller guarantees `list` points to a valid `InternalFrameBufferList` whose `int_fb` array holds at least `num_internal_frame_buffers` entries and every unused entry's non-null `data` pointer covers `size` writable bytes. |
@@ -1222,6 +1312,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/pred_common.rs` | `fn get_comp_index_context` | translated C | caller guarantees `cm`, `cm.cur_frame`, `cm.seq_params`, `xd`, and `*xd.mi` are valid, and any non-null `xd.above_mbmi` / `xd.left_mbmi` point to valid `MB_MODE_INFO` structs. |
 | `libaom/av1/common/pred_common.rs` | `fn get_segment_id` | translated C | caller guarantees `mi_params` is valid, the clipped block's rows `(mi_row..mi_row + ymis, mi_col..mi_col + xmis)` in `segment_ids` (stride `mi_params.mi_cols`) point to valid initialized `u8` entries, and no other thread concurrently writes to the addressed block's bytes. Never creates a shared reference to bytes outside the addressed block. |
 | `libaom/av1/common/pred_common.rs` | `fn get_tx_size_context` | translated C | caller guarantees `xd` and `*xd.mi` are valid; when `xd.up_available` is true, `xd.above_mbmi` and `xd.above_txfm_context` are valid; when `xd.left_available` is true, `xd.left_mbmi` and `xd.left_txfm_context` are valid. |
+| `libaom/av1/common/quant_common.rs` | `fn av1_get_qindex` | translated C | caller guarantees `seg` points to an initialized `segmentation` and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/quant_common.rs` | `fn av1_use_qmatrix` | translated C | caller guarantees `quant_params` points to an initialized `CommonQuantParams` and, when `using_qmatrix` is true, `xd` points to an initialized `macroblockd` and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/quant_common.rs` | `fn av1_get_iqmatrix` | translated C | caller guarantees `quant_params` and `xd` point to initialized structs, `plane` is in `0..MAX_MB_PLANE`, and `*xd.mi` points to a valid `MB_MODE_INFO` whose `segment_id()` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/quant_common.rs` | `fn av1_get_qmatrix` | translated C | caller guarantees `quant_params` and `xd` point to initialized structs, `plane` is in `0..MAX_MB_PLANE`, and `*xd.mi` points to a valid `MB_MODE_INFO` whose `segment_id()` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/quant_common.rs` | `fn av1_qm_init` | translated C | caller guarantees `quant_params` points to a valid writable `CommonQuantParams` and `num_planes` is in `0..=MAX_MB_PLANE`. |
 | `libaom/av1/common/reconinter.rs` | `fn inter_predictor` | translated C | caller guarantees `src`, `dst`, `subpel_params`, `conv_params`, and `interp_filters` satisfy `av1_convolve_2d_facade`'s preconditions. |
 | `libaom/av1/common/reconinter.rs` | `fn highbd_inter_predictor` | translated C | caller guarantees `src`, `dst`, `subpel_params`, `conv_params`, and `interp_filters` satisfy `av1_highbd_convolve_2d_facade`'s preconditions. |
 | `libaom/av1/common/reconinter.rs` | `fn scaled_buffer_offset` | translated C | caller guarantees `sf` is either null or points to a valid readable `scale_factors`. |
@@ -1337,6 +1432,20 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/restoration.rs` | `fn av1_loop_restoration_save_boundary_lines` | translated C | caller guarantees `frame` and `cm` are valid with allocated restoration stripe boundary buffers for all active planes. |
 | `libaom/av1/common/restoration.rs` | `fn set_default_sgrproj` | translated C | caller guarantees `sgrproj_info` points to a valid writable `SgrprojInfo`. |
 | `libaom/av1/common/restoration.rs` | `fn set_default_wiener` | translated C | caller guarantees `wiener_info` points to a valid writable `WienerInfo`. |
+| `libaom/av1/common/scale.rs` | `fn av1_scaled_x` | translated C | caller guarantees `sf` points to an initialized `scale_factors`. |
+| `libaom/av1/common/scale.rs` | `fn av1_scaled_y` | translated C | caller guarantees `sf` points to an initialized `scale_factors`. |
+| `libaom/av1/common/scale.rs` | `fn av1_scale_mv` | translated C | caller guarantees `mvq4` and `sf` point to initialized `MV` and `scale_factors` structs. |
+| `libaom/av1/common/scale.rs` | `fn av1_setup_scale_factors_for_frame` | translated C | caller guarantees `sf` points to a valid writable `scale_factors`. |
+| `libaom/av1/common/scale.rs` | `fn av1_is_scaled` | translated C | caller guarantees `sf` is non-null and points to an initialized `scale_factors`. |
+| `libaom/av1/common/scale.rs` | `fn av1_is_valid_scale` | translated C | caller guarantees `sf` is non-null and points to an initialized `scale_factors`. |
+| `libaom/av1/common/seg_common.rs` | `fn av1_clearall_segfeatures` | translated C | caller guarantees `seg` points to a valid writable `segmentation`. |
+| `libaom/av1/common/seg_common.rs` | `fn av1_calculate_segdata` | translated C | caller guarantees `seg` points to an initialized writable `segmentation`. |
+| `libaom/av1/common/seg_common.rs` | `fn av1_enable_segfeature` | translated C | caller guarantees `seg` points to an initialized writable `segmentation` and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/seg_common.rs` | `fn av1_set_segdata` | translated C | caller guarantees `seg` points to an initialized writable `segmentation` and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/seg_common.rs` | `fn get_segdata` | translated C | caller guarantees `seg` points to an initialized `segmentation` and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/seg_common.rs` | `fn segfeature_active` | translated C | caller guarantees `seg` points to an initialized `segmentation` and `segment_id` is in `0..MAX_SEGMENTS`. |
+| `libaom/av1/common/seg_common.rs` | `fn segfeatures_copy` | translated C | caller guarantees `dst` and `src` point to valid `segmentation` structs (`dst` writable, `src` initialized and non-overlapping with `dst`). |
+| `libaom/av1/common/seg_common.rs` | `fn set_segment_id` | translated C | caller guarantees that when `x_mis > 0 && y_mis > 0`, `segment_ids.offset(mi_offset as isize)` points to `y_mis` writable (possibly uninitialized) rows of `x_mis` bytes spaced by `mi_stride` bytes. Only the `x_mis` bytes of each row are touched so concurrent workers may safely write disjoint tile columns in the same buffer. |
 | `libaom/av1/common/thread_common.rs` | `fn report_mem_error` | translated C | caller guarantees `error` points to a valid `aom_internal_error_info` whose `jmp` frame is live when `setjmp != 0`. Format strings in `err` are static NUL-terminated C strings. |
 | `libaom/av1/common/thread_common.rs` | `fn alloc_mutex_array` | translated C | allocates `count` `pthread_mutex_t` entries via `aom_malloc` and initializes every element in place. On allocation or OS init failure, any previously initialized mutexes are destroyed and the block is freed before returning `None`. |
 | `libaom/av1/common/thread_common.rs` | `fn destroy_mutex_array` | translated C | caller guarantees `ptr` is either null or an `aom_malloc` block of `count` initialized, unlocked `pthread_mutex_t` instances with no concurrent users. |
@@ -1374,6 +1483,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/thread_common.rs` | `fn av1_cdef_init_fb_row_mt` | translated C | callback passed as `cdef_init_fb_row_t` to `av1_cdef_fb_row`; caller guarantees `cm` and `xd` are valid for concurrent read-only metadata/plane descriptor access, `fb_info` is exclusively owned by this worker thread, `linebuf` has `num_planes` buffers sized for `2 * nvfb * CDEF_VBORDER * stride`, `src` is this worker's scratch buffer, and `cdef_sync` has `nvfb` initialized `AV1CdefRowSync` entries. Pointer offsets derive directly from each plane's `linebuf[plane]` base pointer, preserving full allocation provenance. |
 | `libaom/av1/common/thread_common.rs` | `fn av1_cdef_frame_mt` | translated C | caller guarantees `cm`, `xd`, and `cdef_sync` are valid and exclusively owned prior to worker launch; when `num_workers > 0`, `cdef_worker` and `workers` each point to `num_workers` initialized records and `cdef_sync` has its job mutex and row-sync array allocated. |
 | `libaom/av1/common/thread_common.rs` | `fn av1_get_intrabc_extra_top_right_sb_delay` | translated C | caller guarantees `cm` and `(*cm).seq_params` point to valid readable `AV1_COMMON` and `SequenceHeader` instances. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_tile_init` | translated C | caller guarantees `tile` is writable and `cm` (including `cm.seq_params`) points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_get_tile_limits` | translated C | caller guarantees `cm` (including `cm.seq_params`) points to an initialized writable `AV1_COMMON`. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_calculate_tile_cols` | translated C | caller guarantees `seq_params` points to an initialized `SequenceHeader` and `tiles` points to an initialized writable `CommonTileParams`. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_calculate_tile_rows` | translated C | caller guarantees `seq_params` points to an initialized `SequenceHeader` and `tiles` points to an initialized writable `CommonTileParams`. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_tile_set_row` | translated C | caller guarantees `tile` is writable and `cm` (including `cm.seq_params`) points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_tile_set_col` | translated C | caller guarantees `tile` is writable and `cm` (including `cm.seq_params`) points to an initialized `AV1_COMMON`. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_get_sb_rows_in_tile` | translated C | caller guarantees `cm` (including `cm.seq_params`) and `tile` point to initialized structs. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_get_sb_cols_in_tile` | translated C | caller guarantees `cm` (including `cm.seq_params`) and `tile` point to initialized structs. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_get_uniform_tile_size` | translated C | caller guarantees `cm` (including `cm.seq_params`) points to an initialized `AV1_COMMON` and `w`/`h` point to valid writable (possibly uninitialized) `i32` slots. |
+| `libaom/av1/common/tile_common.rs` | `fn av1_is_min_tile_width_satisfied` | translated C | caller guarantees `cm` points to an initialized `AV1_COMMON`. |
 | `libaom/av1/common/txb_common.rs` | `fn get_br_ctx` | translated C | caller guarantees `c >= 0`, `bhl >= 2`, and `levels` points into an initialized padded levels buffer (`stride = (1 << bhl) + TX_PAD_HOR`) such that from `pos = (c >> bhl) * stride + (c - ((c >> bhl) << bhl))`, at least `stride + 2` (2D), `2 * stride + 1` (HORIZ), or `stride + 1` (VERT/other) bytes are readable. |
 | `libaom/av1/common/txb_common.rs` | `fn get_lower_levels_ctx` | translated C | caller guarantees `coeff_idx >= 0`, `bhl >= 2`, `tx_size < TX_SIZES_ALL`, and `levels` points into an initialized padded levels buffer with sufficient padding from `get_padded_idx(coeff_idx, bhl)` as required by `get_nz_mag`. |
 | `libaom/av1/common/txb_common.rs` | `fn get_nz_mag` | translated C | caller guarantees `bhl >= 2` and `levels` points into an initialized padded levels buffer (`stride = (1 << bhl) + TX_PAD_HOR`) with at least `2 * stride + 1` (2D), `stride + 1` (VERT), or `4 * stride + 1` (HORIZ) readable bytes starting at `levels`. |
@@ -2558,40 +2677,37 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 61 | 255 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 80 | 0 | 2,420 | 1,795 | translated C |
-| `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,841 | translated C |
+| `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,850 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
-| `libaom/av1/common/alloccommon.rs` | 19 | 19 | 7 | 828 | translated C |
-| `libaom/av1/common/av1_common_int.rs` | 42 | 42 | 31 | 780 | translated C |
+| `libaom/av1/common/alloccommon.rs` | 19 | 0 | 49 | 557 | translated C |
+| `libaom/av1/common/av1_common_int.rs` | 41 | 0 | 319 | 454 | translated C |
 | `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,472 | 138 | translated C |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 13 | 0 | 420 | 864 | translated C |
 | `libaom/av1/common/av1_rtcd.rs` | 4 | 4 | 0 | 731 | CPU feature dispatch |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
-| `libaom/av1/common/blockd.rs` | 30 | 30 | 254 | 432 | translated C |
+| `libaom/av1/common/blockd.rs` | 27 | 0 | 487 | 206 | translated C |
 | `libaom/av1/common/cdef.rs` | 12 | 0 | 91 | 531 | translated C |
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 192 | 321 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 279 | 272 | translated C |
 | `libaom/av1/common/convolve.rs` | 35 | 0 | 396 | 1,490 | translated C |
 | `libaom/av1/common/entropymode.rs` | 3 | 0 | 171 | 61 | translated C |
-| `libaom/av1/common/filter.rs` | 4 | 4 | 9 | 17 | translated C |
+| `libaom/av1/common/filter.rs` | 3 | 0 | 23 | 6 | translated C |
 | `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 25 | 94 | translated C |
 | `libaom/av1/common/idct.rs` | 4 | 0 | 46 | 116 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
 | `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,379 | 579 | translated C |
 | `libaom/av1/common/obmc.rs` | 2 | 0 | 30 | 66 | translated C |
-| `libaom/av1/common/obu_util.rs` | 4 | 4 | 0 | 123 | translated C |
 | `libaom/av1/common/pred_common.rs` | 44 | 0 | 377 | 176 | translated C |
-| `libaom/av1/common/quant_common.rs` | 7 | 7 | 1 | 124 | translated C |
+| `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 42 | 0 | 326 | 1,141 | translated C |
 | `libaom/av1/common/reconintra.rs` | 29 | 0 | 1,626 | 969 | translated C |
 | `libaom/av1/common/resize.rs` | 17 | 0 | 338 | 633 | translated C |
 | `libaom/av1/common/restoration.rs` | 27 | 0 | 380 | 1,238 | translated C |
-| `libaom/av1/common/scale.rs` | 6 | 6 | 7 | 51 | translated C |
-| `libaom/av1/common/scan.rs` | 2 | 2 | 0 | 6 | translated C |
-| `libaom/av1/common/seg_common.rs` | 8 | 8 | 2 | 81 | translated C |
+| `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
+| `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |
 | `libaom/av1/common/thread_common.rs` | 37 | 0 | 443 | 1,051 | translated C |
-| `libaom/av1/common/tile_common.rs` | 10 | 10 | 6 | 216 | translated C |
-| `libaom/av1/common/timing.rs` | 3 | 3 | 9 | 15 | translated C |
+| `libaom/av1/common/tile_common.rs` | 10 | 0 | 159 | 51 | translated C |
 | `libaom/av1/common/txb_common.rs` | 5 | 0 | 175 | 39 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 8 | 0 | 455 | 265 | translated C |
 | `libaom/av1/decoder/decodeframe.rs` | 135 | 135 | 12 | 7,379 | translated C |
@@ -2600,7 +2716,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/decoder/decodetxb.rs` | 7 | 7 | 5 | 483 | translated C |
 | `libaom/av1/decoder/detokenize.rs` | 3 | 3 | 0 | 120 | translated C |
 | `libaom/av1/decoder/grain_synthesis.rs` | 17 | 17 | 0 | 1,724 | translated C |
-| `libaom/av1/decoder/obu.rs` | 25 | 25 | 1 | 1,219 | translated C |
+| `libaom/av1/decoder/obu.rs` | 25 | 25 | 1 | 1,222 | translated C |
 | `libaom/av1/encoder/allintra_vis.rs` | 14 | 0 | 447 | 707 | translated C |
 | `libaom/av1/encoder/aq_complexity.rs` | 3 | 0 | 43 | 103 | translated C |
 | `libaom/av1/encoder/aq_cyclicrefresh.rs` | 13 | 0 | 399 | 463 | translated C |
@@ -2827,6 +2943,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/common_data.rs` | 0 | yes |
 | `libaom/av1/common/entropy.rs` | 166 | yes |
 | `libaom/av1/common/entropymv.rs` | 4 | yes |
+| `libaom/av1/common/obu_util.rs` | 82 | yes |
+| `libaom/av1/common/scan.rs` | 26 | yes |
+| `libaom/av1/common/timing.rs` | 22 | yes |
 | `libaom/av1/decoder/types.rs` | 0 | yes |
 | `libaom/av1/encoder/types.rs` | 9 | yes |
 | `libaom/common/args_helper.rs` | 353 | yes |
