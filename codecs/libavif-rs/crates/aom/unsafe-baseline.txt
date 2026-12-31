@@ -8,15 +8,15 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 221414 51637
+lines 223867 50526
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
 module lib.rs 0 0
-module libaom/aom/src/aom_codec.rs 15 0
+module libaom/aom/src/aom_codec.rs 14 0
 module libaom/aom/src/aom_decoder.rs 6 0
 module libaom/aom/src/aom_encoder.rs 9 0
-module libaom/aom/src/aom_image.rs 16 0
+module libaom/aom/src/aom_image.rs 15 0
 module libaom/aom/src/aom_integer.rs 0 0 forbid
 module libaom/aom_dsp/aom_convolve.rs 10 0
 module libaom/aom_dsp/aom_dsp_common.rs 0 0 forbid
@@ -72,7 +72,7 @@ module libaom/aom_scale/generic/yv12extend.rs 16 0
 module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 44 0
-module libaom/av1/av1_dx_iface.rs 34 0
+module libaom/av1/av1_dx_iface.rs 29 0
 module libaom/av1/av1_iface_common.rs 2 0
 module libaom/av1/common/alloccommon.rs 18 0
 module libaom/av1/common/av1_common_int.rs 41 0
@@ -118,7 +118,7 @@ module libaom/av1/decoder/decoder.rs 16 0
 module libaom/av1/decoder/decodetxb.rs 1 0
 module libaom/av1/decoder/detokenize.rs 1 0
 module libaom/av1/decoder/grain_synthesis.rs 1 0
-module libaom/av1/decoder/obu.rs 7 0
+module libaom/av1/decoder/obu.rs 6 0
 module libaom/av1/decoder/types.rs 0 0 forbid
 module libaom/av1/encoder/allintra_vis.rs 14 0
 module libaom/av1/encoder/aq_complexity.rs 2 0
