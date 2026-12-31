@@ -15,13 +15,11 @@
  */
 
 // Ported from upstream/aom/av1/decoder/grain_synthesis.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// Film-grain synthesis runs in safe Rust inside `mod core`; only the raw-plane
+// entry shim `av1_add_film_grain` crosses `unsafe`.
 
-use crate::aom_dsp::aom_dsp_common::clamp;
-use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::{fprintf, memcpy, memset};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -155,1351 +153,866 @@ static gaussian_sequence: [i32; 2048] = [
     -300, -528, -472, 364, 100, -744, -1056, -32, 540, 280, 144, -676, -32, -232, -280, -224, 96,
     568, -76, 172, 148, 148, 104, 32, -296, -32, 788, -80, 32, -16, 280, 288, 944, 428, -484,
 ];
-static gauss_bits: i32 = 11;
-static luma_subblock_size_y: i32 = 32;
-static luma_subblock_size_x: i32 = 32;
-static min_luma_legal_range: i32 = 16;
-static max_luma_legal_range: i32 = 235;
-static min_chroma_legal_range: i32 = 16;
-static max_chroma_legal_range: i32 = 240;
-unsafe extern "C-unwind" fn dealloc_arrays(
-    params: *const aom_film_grain_t,
-    pred_pos_luma: *mut *mut *mut i32,
-    pred_pos_chroma: *mut *mut *mut i32,
-    luma_grain_block: *mut *mut i32,
-    cb_grain_block: *mut *mut i32,
-    cr_grain_block: *mut *mut i32,
-    y_line_buf: *mut *mut i32,
-    cb_line_buf: *mut *mut i32,
-    cr_line_buf: *mut *mut i32,
-    y_col_buf: *mut *mut i32,
-    cb_col_buf: *mut *mut i32,
-    cr_col_buf: *mut *mut i32,
-) {
-    let num_pos_luma: i32 = 2 * (*params).ar_coeff_lag * ((*params).ar_coeff_lag + 1);
-    let mut num_pos_chroma: i32 = num_pos_luma;
-    if (*params).num_y_points > 0 {
-        num_pos_chroma += 1;
+
+#[forbid(unsafe_code)]
+mod core {
+    use super::{aom_grain_rng_t, aom_grain_scaling_lut_t, gaussian_sequence};
+    use crate::aom_dsp::aom_dsp_common::clamp;
+    use crate::types::{
+        aom_film_grain_t, AOM_CODEC_MEM_ERROR, AOM_IMG_FMT_I420, AOM_IMG_FMT_I42016,
+        AOM_IMG_FMT_I422, AOM_IMG_FMT_I42216, AOM_IMG_FMT_I444, AOM_IMG_FMT_I44416,
+    };
+
+    const GAUSS_BITS: i32 = 11;
+    const LUMA_SUBBLOCK_SIZE_Y: i32 = 32;
+    const LUMA_SUBBLOCK_SIZE_X: i32 = 32;
+    const MIN_LUMA_LEGAL_RANGE: i32 = 16;
+    const MAX_LUMA_LEGAL_RANGE: i32 = 235;
+    const MIN_CHROMA_LEGAL_RANGE: i32 = 16;
+    const MAX_CHROMA_LEGAL_RANGE: i32 = 240;
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub(super) struct FormatSpec {
+        pub(super) use_high_bit_depth: bool,
+        pub(super) chroma_subsamp_x: i32,
+        pub(super) chroma_subsamp_y: i32,
     }
-    if !(*pred_pos_luma).is_null() {
-        let mut row: i32 = 0;
-        while row < num_pos_luma {
-            aom_free(*(*pred_pos_luma).offset(row as isize) as *mut core::ffi::c_void);
-            row += 1;
+
+    pub(super) fn parse_image_format(fmt: u32) -> Option<FormatSpec> {
+        match fmt {
+            x if x == AOM_IMG_FMT_I420 as u32 => Some(FormatSpec {
+                use_high_bit_depth: false,
+                chroma_subsamp_x: 1,
+                chroma_subsamp_y: 1,
+            }),
+            x if x == AOM_IMG_FMT_I42016 as u32 => Some(FormatSpec {
+                use_high_bit_depth: true,
+                chroma_subsamp_x: 1,
+                chroma_subsamp_y: 1,
+            }),
+            x if x == AOM_IMG_FMT_I444 as u32 => Some(FormatSpec {
+                use_high_bit_depth: false,
+                chroma_subsamp_x: 0,
+                chroma_subsamp_y: 0,
+            }),
+            x if x == AOM_IMG_FMT_I44416 as u32 => Some(FormatSpec {
+                use_high_bit_depth: true,
+                chroma_subsamp_x: 0,
+                chroma_subsamp_y: 0,
+            }),
+            x if x == AOM_IMG_FMT_I422 as u32 => Some(FormatSpec {
+                use_high_bit_depth: false,
+                chroma_subsamp_x: 1,
+                chroma_subsamp_y: 0,
+            }),
+            x if x == AOM_IMG_FMT_I42216 as u32 => Some(FormatSpec {
+                use_high_bit_depth: true,
+                chroma_subsamp_x: 1,
+                chroma_subsamp_y: 0,
+            }),
+            _ => None,
         }
-        aom_free(*pred_pos_luma as *mut core::ffi::c_void);
-        *pred_pos_luma = 0 as *mut *mut i32;
     }
-    if !(*pred_pos_chroma).is_null() {
-        let mut row_0: i32 = 0;
-        while row_0 < num_pos_chroma {
-            aom_free(*(*pred_pos_chroma).offset(row_0 as isize) as *mut core::ffi::c_void);
-            row_0 += 1;
+
+    pub(super) trait GrainSample: Copy + Default {
+        fn to_i32(self) -> i32;
+        fn from_i32(v: i32) -> Self;
+    }
+
+    impl GrainSample for u8 {
+        #[inline]
+        fn to_i32(self) -> i32 {
+            self as i32
         }
-        aom_free(*pred_pos_chroma as *mut core::ffi::c_void);
-        *pred_pos_chroma = 0 as *mut *mut i32;
-    }
-    aom_free(*y_line_buf as *mut core::ffi::c_void);
-    *y_line_buf = 0 as *mut i32;
-    aom_free(*cb_line_buf as *mut core::ffi::c_void);
-    *cb_line_buf = 0 as *mut i32;
-    aom_free(*cr_line_buf as *mut core::ffi::c_void);
-    *cr_line_buf = 0 as *mut i32;
-    aom_free(*y_col_buf as *mut core::ffi::c_void);
-    *y_col_buf = 0 as *mut i32;
-    aom_free(*cb_col_buf as *mut core::ffi::c_void);
-    *cb_col_buf = 0 as *mut i32;
-    aom_free(*cr_col_buf as *mut core::ffi::c_void);
-    *cr_col_buf = 0 as *mut i32;
-    aom_free(*luma_grain_block as *mut core::ffi::c_void);
-    *luma_grain_block = 0 as *mut i32;
-    aom_free(*cb_grain_block as *mut core::ffi::c_void);
-    *cb_grain_block = 0 as *mut i32;
-    aom_free(*cr_grain_block as *mut core::ffi::c_void);
-    *cr_grain_block = 0 as *mut i32;
-}
-unsafe extern "C-unwind" fn init_arrays(
-    params: *const aom_film_grain_t,
-    luma_stride: i32,
-    chroma_stride: i32,
-    pred_pos_luma_p: *mut *mut *mut i32,
-    pred_pos_chroma_p: *mut *mut *mut i32,
-    luma_grain_block: *mut *mut i32,
-    cb_grain_block: *mut *mut i32,
-    cr_grain_block: *mut *mut i32,
-    y_line_buf: *mut *mut i32,
-    cb_line_buf: *mut *mut i32,
-    cr_line_buf: *mut *mut i32,
-    y_col_buf: *mut *mut i32,
-    cb_col_buf: *mut *mut i32,
-    cr_col_buf: *mut *mut i32,
-    luma_grain_samples: i32,
-    chroma_grain_samples: i32,
-    chroma_subsamp_y: i32,
-    chroma_subsamp_x: i32,
-) -> bool {
-    *pred_pos_luma_p = 0 as *mut *mut i32;
-    *pred_pos_chroma_p = 0 as *mut *mut i32;
-    *luma_grain_block = 0 as *mut i32;
-    *cb_grain_block = 0 as *mut i32;
-    *cr_grain_block = 0 as *mut i32;
-    *y_line_buf = 0 as *mut i32;
-    *cb_line_buf = 0 as *mut i32;
-    *cr_line_buf = 0 as *mut i32;
-    *y_col_buf = 0 as *mut i32;
-    *cb_col_buf = 0 as *mut i32;
-    *cr_col_buf = 0 as *mut i32;
-    let chroma_subblock_size_y: i32 = luma_subblock_size_y >> chroma_subsamp_y;
-    let num_pos_luma: i32 = 2 * (*params).ar_coeff_lag * ((*params).ar_coeff_lag + 1);
-    let mut num_pos_chroma: i32 = num_pos_luma;
-    if (*params).num_y_points > 0 {
-        num_pos_chroma += 1;
-    }
-    let mut pred_pos_luma: *mut *mut i32 = 0 as *mut *mut i32;
-    let mut pred_pos_chroma: *mut *mut i32 = 0 as *mut *mut i32;
-    pred_pos_luma = aom_calloc(
-        num_pos_luma as usize,
-        ::core::mem::size_of::<*mut i32>() as usize,
-    ) as *mut *mut i32;
-    if pred_pos_luma.is_null() {
-        return 0 != 0;
-    }
-    *pred_pos_luma_p = pred_pos_luma;
-    let mut row: i32 = 0;
-    while row < num_pos_luma {
-        let fresh0 = &raw mut *pred_pos_luma.offset(row as isize);
-        *fresh0 = aom_malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(3 as usize))
-            as *mut i32;
-        if (*pred_pos_luma.offset(row as isize)).is_null() {
-            dealloc_arrays(
-                params,
-                pred_pos_luma_p,
-                pred_pos_chroma_p,
-                luma_grain_block,
-                cb_grain_block,
-                cr_grain_block,
-                y_line_buf,
-                cb_line_buf,
-                cr_line_buf,
-                y_col_buf,
-                cb_col_buf,
-                cr_col_buf,
-            );
-            return 0 != 0;
+
+        #[inline]
+        fn from_i32(v: i32) -> Self {
+            v as u8
         }
-        row += 1;
     }
-    pred_pos_chroma = aom_calloc(
-        num_pos_chroma as usize,
-        ::core::mem::size_of::<*mut i32>() as usize,
-    ) as *mut *mut i32;
-    if pred_pos_chroma.is_null() {
-        dealloc_arrays(
-            params,
-            pred_pos_luma_p,
-            pred_pos_chroma_p,
-            luma_grain_block,
-            cb_grain_block,
-            cr_grain_block,
-            y_line_buf,
-            cb_line_buf,
-            cr_line_buf,
-            y_col_buf,
-            cb_col_buf,
-            cr_col_buf,
-        );
-        return 0 != 0;
-    }
-    *pred_pos_chroma_p = pred_pos_chroma;
-    let mut row_0: i32 = 0;
-    while row_0 < num_pos_chroma {
-        let fresh1 = &raw mut *pred_pos_chroma.offset(row_0 as isize);
-        *fresh1 = aom_malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(3 as usize))
-            as *mut i32;
-        if (*pred_pos_chroma.offset(row_0 as isize)).is_null() {
-            dealloc_arrays(
-                params,
-                pred_pos_luma_p,
-                pred_pos_chroma_p,
-                luma_grain_block,
-                cb_grain_block,
-                cr_grain_block,
-                y_line_buf,
-                cb_line_buf,
-                cr_line_buf,
-                y_col_buf,
-                cb_col_buf,
-                cr_col_buf,
-            );
-            return 0 != 0;
+
+    impl GrainSample for u16 {
+        #[inline]
+        fn to_i32(self) -> i32 {
+            self as i32
         }
-        row_0 += 1;
-    }
-    let mut pos_ar_index: i32 = 0;
-    let mut row_1: i32 = -(*params).ar_coeff_lag;
-    while row_1 < 0 {
-        let mut col: i32 = -(*params).ar_coeff_lag;
-        while col < (*params).ar_coeff_lag + 1 {
-            *(*pred_pos_luma.offset(pos_ar_index as isize)).offset(0) = row_1;
-            *(*pred_pos_luma.offset(pos_ar_index as isize)).offset(1) = col;
-            *(*pred_pos_luma.offset(pos_ar_index as isize)).offset(2) = 0;
-            *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(0) = row_1;
-            *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(1) = col;
-            *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(2) = 0;
-            pos_ar_index += 1;
-            col += 1;
+
+        #[inline]
+        fn from_i32(v: i32) -> Self {
+            v as u16
         }
-        row_1 += 1;
     }
-    let mut col_0: i32 = -(*params).ar_coeff_lag;
-    while col_0 < 0 {
-        *(*pred_pos_luma.offset(pos_ar_index as isize)).offset(0) = 0;
-        *(*pred_pos_luma.offset(pos_ar_index as isize)).offset(1) = col_0;
-        *(*pred_pos_luma.offset(pos_ar_index as isize)).offset(2) = 0;
-        *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(0) = 0;
-        *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(1) = col_0;
-        *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(2) = 0;
-        pos_ar_index += 1;
-        col_0 += 1;
-    }
-    if (*params).num_y_points > 0 {
-        *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(0) = 0;
-        *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(1) = 0;
-        *(*pred_pos_chroma.offset(pos_ar_index as isize)).offset(2) = 1;
-    }
-    *y_line_buf = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize)
-            .wrapping_mul(luma_stride as usize)
-            .wrapping_mul(2 as usize),
-    ) as *mut i32;
-    *cb_line_buf = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize)
-            .wrapping_mul(chroma_stride as usize)
-            .wrapping_mul((2 >> chroma_subsamp_y) as usize),
-    ) as *mut i32;
-    *cr_line_buf = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize)
-            .wrapping_mul(chroma_stride as usize)
-            .wrapping_mul((2 >> chroma_subsamp_y) as usize),
-    ) as *mut i32;
-    *y_col_buf = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize)
-            .wrapping_mul((luma_subblock_size_y + 2) as usize)
-            .wrapping_mul(2 as usize),
-    ) as *mut i32;
-    *cb_col_buf = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize)
-            .wrapping_mul((chroma_subblock_size_y + (2 >> chroma_subsamp_y)) as usize)
-            .wrapping_mul((2 >> chroma_subsamp_x) as usize),
-    ) as *mut i32;
-    *cr_col_buf = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize)
-            .wrapping_mul((chroma_subblock_size_y + (2 >> chroma_subsamp_y)) as usize)
-            .wrapping_mul((2 >> chroma_subsamp_x) as usize),
-    ) as *mut i32;
-    *luma_grain_block = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize).wrapping_mul(luma_grain_samples as usize),
-    ) as *mut i32;
-    *cb_grain_block = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize).wrapping_mul(chroma_grain_samples as usize),
-    ) as *mut i32;
-    *cr_grain_block = aom_malloc(
-        (::core::mem::size_of::<i32>() as usize).wrapping_mul(chroma_grain_samples as usize),
-    ) as *mut i32;
-    if !(!(*pred_pos_luma_p).is_null()
-        && !(*pred_pos_chroma_p).is_null()
-        && !(*y_line_buf).is_null()
-        && !(*cb_line_buf).is_null()
-        && !(*cr_line_buf).is_null()
-        && !(*y_col_buf).is_null()
-        && !(*cb_col_buf).is_null()
-        && !(*cr_col_buf).is_null()
-        && !(*luma_grain_block).is_null()
-        && !(*cb_grain_block).is_null()
-        && !(*cr_grain_block).is_null())
-    {
-        dealloc_arrays(
-            params,
-            pred_pos_luma_p,
-            pred_pos_chroma_p,
-            luma_grain_block,
-            cb_grain_block,
-            cr_grain_block,
-            y_line_buf,
-            cb_line_buf,
-            cr_line_buf,
-            y_col_buf,
-            cb_col_buf,
-            cr_col_buf,
-        );
-        return 0 != 0;
-    }
-    return 1 != 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_random_number(rng: *mut aom_grain_rng_t, bits: i32) -> i32 {
-    let mut bit: u16 = 0;
-    bit = (((*rng).random_register as i32 >> 0
-        ^ (*rng).random_register as i32 >> 1
-        ^ (*rng).random_register as i32 >> 3
-        ^ (*rng).random_register as i32 >> 12)
-        & 1) as u16;
-    (*rng).random_register = ((*rng).random_register as i32 >> 1 | (bit as i32) << 15) as u16;
-    return (*rng).random_register as i32 >> 16 - bits & (1 << bits) - 1;
-}
-unsafe extern "C-unwind" fn init_random_generator(
-    rng: *mut aom_grain_rng_t,
-    luma_line: i32,
-    seed: u16,
-) {
-    let msb: u16 = (seed as i32 >> 8 & 255) as u16;
-    let lsb: u16 = (seed as i32 & 255) as u16;
-    (*rng).random_register = (((msb as i32) << 8) + lsb as i32) as u16;
-    let luma_num: i32 = luma_line >> 5;
-    (*rng).random_register =
-        ((*rng).random_register as i32 ^ (luma_num * 37 + 178 & 255) << 8) as u16;
-    (*rng).random_register = ((*rng).random_register as i32 ^ luma_num * 173 + 105 & 255) as u16;
-}
-unsafe extern "C-unwind" fn generate_luma_grain_block(
-    params: *const aom_film_grain_t,
-    rng: *mut aom_grain_rng_t,
-    pred_pos_luma: *mut *mut i32,
-    luma_grain_block: *mut i32,
-    luma_block_size_y: i32,
-    luma_block_size_x: i32,
-    luma_grain_stride: i32,
-    left_pad: i32,
-    top_pad: i32,
-    right_pad: i32,
-    bottom_pad: i32,
-) {
-    if (*params).num_y_points == 0 {
-        memset(
-            luma_grain_block as *mut core::ffi::c_void,
-            0,
-            (::core::mem::size_of::<i32>() as usize)
-                .wrapping_mul(luma_block_size_y as usize)
-                .wrapping_mul(luma_grain_stride as usize),
-        );
-        return;
-    }
-    let bit_depth: i32 = (*params).bit_depth as i32;
-    let gauss_sec_shift: i32 = 12 - bit_depth + (*params).grain_scale_shift;
-    let num_pos_luma: i32 = 2 * (*params).ar_coeff_lag * ((*params).ar_coeff_lag + 1);
-    let rounding_offset: i32 = 1 << (*params).ar_coeff_shift - 1;
-    let grain_min: i32 = -(1 << bit_depth - 1);
-    let grain_max: i32 = (1 << bit_depth - 1) - 1;
-    let mut i: i32 = 0;
-    while i < luma_block_size_y {
-        let mut j: i32 = 0;
-        while j < luma_block_size_x {
-            *luma_grain_block.offset((i * luma_grain_stride + j) as isize) = gaussian_sequence
-                [get_random_number(rng, gauss_bits) as usize]
-                + (1 << gauss_sec_shift >> 1)
-                >> gauss_sec_shift;
-            j += 1;
+
+    pub(super) fn try_alloc_zeroed<T: Copy + Default>(len: usize) -> Option<Vec<T>> {
+        if crate::platform::faults::fails() {
+            return None;
         }
-        i += 1;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len).ok()?;
+        buf.resize(len, T::default());
+        Some(buf)
     }
-    let mut i_0: i32 = top_pad;
-    while i_0 < luma_block_size_y - bottom_pad {
-        let mut j_0: i32 = left_pad;
-        while j_0 < luma_block_size_x - right_pad {
-            let mut wsum: i32 = 0;
-            let mut pos: i32 = 0;
-            while pos < num_pos_luma {
-                wsum = wsum
-                    + (*params).ar_coeffs_y[pos as usize]
-                        * *luma_grain_block.offset(
-                            ((i_0 + *(*pred_pos_luma.offset(pos as isize)).offset(0))
-                                * luma_grain_stride
-                                + j_0
-                                + *(*pred_pos_luma.offset(pos as isize)).offset(1))
-                                as isize,
-                        );
-                pos += 1;
+
+    #[inline]
+    pub(super) fn get_random_number(rng: &mut aom_grain_rng_t, bits: i32) -> i32 {
+        let reg = rng.random_register as i32;
+        let bit = ((reg ^ (reg >> 1) ^ (reg >> 3) ^ (reg >> 12)) & 1) as u16;
+        rng.random_register = ((reg >> 1) | ((bit as i32) << 15)) as u16;
+        (rng.random_register as i32 >> (16 - bits)) & ((1 << bits) - 1)
+    }
+
+    pub(super) fn init_random_generator(rng: &mut aom_grain_rng_t, luma_line: i32, seed: u16) {
+        let msb = ((seed as i32 >> 8) & 255) as u16;
+        let lsb = (seed as i32 & 255) as u16;
+        rng.random_register = (((msb as i32) << 8) + lsb as i32) as u16;
+        let luma_num = luma_line >> 5;
+        rng.random_register =
+            ((rng.random_register as i32) ^ (((luma_num * 37 + 178) & 255) << 8)) as u16;
+        rng.random_register =
+            ((rng.random_register as i32) ^ ((luma_num * 173 + 105) & 255)) as u16;
+    }
+
+    fn build_pred_positions(
+        ar_coeff_lag: i32,
+        has_y_points: bool,
+    ) -> Option<(Vec<[i32; 3]>, Vec<[i32; 3]>)> {
+        let num_pos_luma = (2 * ar_coeff_lag * (ar_coeff_lag + 1)) as usize;
+        let num_pos_chroma = num_pos_luma + usize::from(has_y_points);
+        let mut pred_pos_luma = try_alloc_zeroed::<[i32; 3]>(num_pos_luma)?;
+        let mut pred_pos_chroma = try_alloc_zeroed::<[i32; 3]>(num_pos_chroma)?;
+
+        let mut idx = 0usize;
+        for row in -ar_coeff_lag..0 {
+            for col in -ar_coeff_lag..=ar_coeff_lag {
+                pred_pos_luma[idx] = [row, col, 0];
+                pred_pos_chroma[idx] = [row, col, 0];
+                idx += 1;
             }
-            *luma_grain_block.offset((i_0 * luma_grain_stride + j_0) as isize) = clamp(
-                *luma_grain_block.offset((i_0 * luma_grain_stride + j_0) as isize)
-                    + (wsum + rounding_offset >> (*params).ar_coeff_shift),
-                grain_min,
-                grain_max,
-            );
-            j_0 += 1;
         }
-        i_0 += 1;
+        for col in -ar_coeff_lag..0 {
+            pred_pos_luma[idx] = [0, col, 0];
+            pred_pos_chroma[idx] = [0, col, 0];
+            idx += 1;
+        }
+        if has_y_points {
+            pred_pos_chroma[idx] = [0, 0, 1];
+        }
+        Some((pred_pos_luma, pred_pos_chroma))
     }
-}
-unsafe extern "C-unwind" fn generate_chroma_grain_blocks(
-    params: *const aom_film_grain_t,
-    rng: *mut aom_grain_rng_t,
-    pred_pos_chroma: *mut *mut i32,
-    luma_grain_block: *mut i32,
-    cb_grain_block: *mut i32,
-    cr_grain_block: *mut i32,
-    luma_grain_stride: i32,
-    chroma_block_size_y: i32,
-    chroma_block_size_x: i32,
-    chroma_grain_stride: i32,
-    left_pad: i32,
-    top_pad: i32,
-    right_pad: i32,
-    bottom_pad: i32,
-    chroma_subsamp_y: i32,
-    chroma_subsamp_x: i32,
-) -> bool {
-    let bit_depth: i32 = (*params).bit_depth as i32;
-    let gauss_sec_shift: i32 = 12 - bit_depth + (*params).grain_scale_shift;
-    let mut num_pos_chroma: i32 = 2 * (*params).ar_coeff_lag * ((*params).ar_coeff_lag + 1);
-    if (*params).num_y_points > 0 {
-        num_pos_chroma += 1;
-    }
-    let rounding_offset: i32 = 1 << (*params).ar_coeff_shift - 1;
-    let chroma_grain_block_size: i32 = chroma_block_size_y * chroma_grain_stride;
-    let grain_min: i32 = -(1 << bit_depth - 1);
-    let grain_max: i32 = (1 << bit_depth - 1) - 1;
-    if (*params).num_cb_points != 0 || (*params).chroma_scaling_from_luma != 0 {
-        init_random_generator(rng, 7 << 5, (*params).random_seed);
-        let mut i: i32 = 0;
-        while i < chroma_block_size_y {
-            let mut j: i32 = 0;
-            while j < chroma_block_size_x {
-                *cb_grain_block.offset((i * chroma_grain_stride + j) as isize) = gaussian_sequence
-                    [get_random_number(rng, gauss_bits) as usize]
-                    + (1 << gauss_sec_shift >> 1)
-                    >> gauss_sec_shift;
-                j += 1;
+
+    #[allow(clippy::too_many_arguments)]
+    fn generate_luma_grain_block(
+        params: &aom_film_grain_t,
+        rng: &mut aom_grain_rng_t,
+        pred_pos_luma: &[[i32; 3]],
+        luma_grain_block: &mut [i32],
+        luma_block_size_y: i32,
+        luma_block_size_x: i32,
+        luma_grain_stride: i32,
+        left_pad: i32,
+        top_pad: i32,
+        right_pad: i32,
+        bottom_pad: i32,
+    ) {
+        if params.num_y_points == 0 {
+            let total = (luma_block_size_y * luma_grain_stride) as usize;
+            luma_grain_block[..total].fill(0);
+            return;
+        }
+        let bit_depth = params.bit_depth as i32;
+        let gauss_sec_shift = 12 - bit_depth + params.grain_scale_shift;
+        let rounding_offset = 1 << (params.ar_coeff_shift - 1);
+        let grain_min = -(1 << (bit_depth - 1));
+        let grain_max = (1 << (bit_depth - 1)) - 1;
+
+        for i in 0..luma_block_size_y {
+            for j in 0..luma_block_size_x {
+                let sample = gaussian_sequence[get_random_number(rng, GAUSS_BITS) as usize];
+                luma_grain_block[(i * luma_grain_stride + j) as usize] =
+                    (sample + ((1 << gauss_sec_shift) >> 1)) >> gauss_sec_shift;
             }
-            i += 1;
         }
-    } else {
-        memset(
-            cb_grain_block as *mut core::ffi::c_void,
-            0,
-            (::core::mem::size_of::<i32>() as usize).wrapping_mul(chroma_grain_block_size as usize),
-        );
-    }
-    if (*params).num_cr_points != 0 || (*params).chroma_scaling_from_luma != 0 {
-        init_random_generator(rng, 11 << 5, (*params).random_seed);
-        let mut i_0: i32 = 0;
-        while i_0 < chroma_block_size_y {
-            let mut j_0: i32 = 0;
-            while j_0 < chroma_block_size_x {
-                *cr_grain_block.offset((i_0 * chroma_grain_stride + j_0) as isize) =
-                    gaussian_sequence[get_random_number(rng, gauss_bits) as usize]
-                        + (1 << gauss_sec_shift >> 1)
-                        >> gauss_sec_shift;
-                j_0 += 1;
+
+        for i in top_pad..(luma_block_size_y - bottom_pad) {
+            for j in left_pad..(luma_block_size_x - right_pad) {
+                let mut wsum: i32 = 0;
+                for (pos, delta) in pred_pos_luma.iter().enumerate() {
+                    let y = i + delta[0];
+                    let x = j + delta[1];
+                    wsum += params.ar_coeffs_y[pos]
+                        * luma_grain_block[(y * luma_grain_stride + x) as usize];
+                }
+                let dst_idx = (i * luma_grain_stride + j) as usize;
+                luma_grain_block[dst_idx] = clamp(
+                    luma_grain_block[dst_idx] + ((wsum + rounding_offset) >> params.ar_coeff_shift),
+                    grain_min,
+                    grain_max,
+                );
             }
-            i_0 += 1;
         }
-    } else {
-        memset(
-            cr_grain_block as *mut core::ffi::c_void,
-            0,
-            (::core::mem::size_of::<i32>() as usize).wrapping_mul(chroma_grain_block_size as usize),
-        );
     }
-    let mut i_1: i32 = top_pad;
-    while i_1 < chroma_block_size_y - bottom_pad {
-        let mut j_1: i32 = left_pad;
-        while j_1 < chroma_block_size_x - right_pad {
-            let mut wsum_cb: i32 = 0;
-            let mut wsum_cr: i32 = 0;
-            let mut pos: i32 = 0;
-            while pos < num_pos_chroma {
-                if *(*pred_pos_chroma.offset(pos as isize)).offset(2) == 0 {
-                    wsum_cb = wsum_cb
-                        + (*params).ar_coeffs_cb[pos as usize]
-                            * *cb_grain_block.offset(
-                                ((i_1 + *(*pred_pos_chroma.offset(pos as isize)).offset(0))
-                                    * chroma_grain_stride
-                                    + j_1
-                                    + *(*pred_pos_chroma.offset(pos as isize)).offset(1))
-                                    as isize,
-                            );
-                    wsum_cr = wsum_cr
-                        + (*params).ar_coeffs_cr[pos as usize]
-                            * *cr_grain_block.offset(
-                                ((i_1 + *(*pred_pos_chroma.offset(pos as isize)).offset(0))
-                                    * chroma_grain_stride
-                                    + j_1
-                                    + *(*pred_pos_chroma.offset(pos as isize)).offset(1))
-                                    as isize,
-                            );
-                } else if *(*pred_pos_chroma.offset(pos as isize)).offset(2) == 1 {
-                    let mut av_luma: i32 = 0;
-                    let luma_coord_y: i32 = (i_1 - top_pad << chroma_subsamp_y) + top_pad;
-                    let luma_coord_x: i32 = (j_1 - left_pad << chroma_subsamp_x) + left_pad;
-                    let mut k: i32 = luma_coord_y;
-                    while k < luma_coord_y + chroma_subsamp_y + 1 {
-                        let mut l: i32 = luma_coord_x;
-                        while l < luma_coord_x + chroma_subsamp_x + 1 {
-                            av_luma +=
-                                *luma_grain_block.offset((k * luma_grain_stride + l) as isize);
-                            l += 1;
+
+    #[allow(clippy::too_many_arguments)]
+    fn generate_chroma_grain_blocks(
+        params: &aom_film_grain_t,
+        rng: &mut aom_grain_rng_t,
+        pred_pos_chroma: &[[i32; 3]],
+        luma_grain_block: &[i32],
+        cb_grain_block: &mut [i32],
+        cr_grain_block: &mut [i32],
+        luma_grain_stride: i32,
+        chroma_block_size_y: i32,
+        chroma_block_size_x: i32,
+        chroma_grain_stride: i32,
+        left_pad: i32,
+        top_pad: i32,
+        right_pad: i32,
+        bottom_pad: i32,
+        chroma_subsamp_y: i32,
+        chroma_subsamp_x: i32,
+    ) -> bool {
+        let bit_depth = params.bit_depth as i32;
+        let gauss_sec_shift = 12 - bit_depth + params.grain_scale_shift;
+        let rounding_offset = 1 << (params.ar_coeff_shift - 1);
+        let chroma_grain_block_size = (chroma_block_size_y * chroma_grain_stride) as usize;
+        let grain_min = -(1 << (bit_depth - 1));
+        let grain_max = (1 << (bit_depth - 1)) - 1;
+        let do_cb = params.num_cb_points != 0 || params.chroma_scaling_from_luma != 0;
+        let do_cr = params.num_cr_points != 0 || params.chroma_scaling_from_luma != 0;
+
+        if do_cb {
+            init_random_generator(rng, 7 << 5, params.random_seed);
+            for i in 0..chroma_block_size_y {
+                for j in 0..chroma_block_size_x {
+                    let sample = gaussian_sequence[get_random_number(rng, GAUSS_BITS) as usize];
+                    cb_grain_block[(i * chroma_grain_stride + j) as usize] =
+                        (sample + ((1 << gauss_sec_shift) >> 1)) >> gauss_sec_shift;
+                }
+            }
+        } else {
+            cb_grain_block[..chroma_grain_block_size].fill(0);
+        }
+
+        if do_cr {
+            init_random_generator(rng, 11 << 5, params.random_seed);
+            for i in 0..chroma_block_size_y {
+                for j in 0..chroma_block_size_x {
+                    let sample = gaussian_sequence[get_random_number(rng, GAUSS_BITS) as usize];
+                    cr_grain_block[(i * chroma_grain_stride + j) as usize] =
+                        (sample + ((1 << gauss_sec_shift) >> 1)) >> gauss_sec_shift;
+                }
+            }
+        } else {
+            cr_grain_block[..chroma_grain_block_size].fill(0);
+        }
+
+        let ss_sum = chroma_subsamp_y + chroma_subsamp_x;
+        let ss_round = (1 << ss_sum) >> 1;
+
+        for i in top_pad..(chroma_block_size_y - bottom_pad) {
+            for j in left_pad..(chroma_block_size_x - right_pad) {
+                let mut wsum_cb: i32 = 0;
+                let mut wsum_cr: i32 = 0;
+                for (pos, delta) in pred_pos_chroma.iter().enumerate() {
+                    if delta[2] == 0 {
+                        let idx = ((i + delta[0]) * chroma_grain_stride + (j + delta[1])) as usize;
+                        wsum_cb += params.ar_coeffs_cb[pos] * cb_grain_block[idx];
+                        wsum_cr += params.ar_coeffs_cr[pos] * cr_grain_block[idx];
+                    } else if delta[2] == 1 {
+                        let mut av_luma: i32 = 0;
+                        let luma_coord_y = ((i - top_pad) << chroma_subsamp_y) + top_pad;
+                        let luma_coord_x = ((j - left_pad) << chroma_subsamp_x) + left_pad;
+                        for k in luma_coord_y..(luma_coord_y + chroma_subsamp_y + 1) {
+                            for l in luma_coord_x..(luma_coord_x + chroma_subsamp_x + 1) {
+                                av_luma += luma_grain_block[(k * luma_grain_stride + l) as usize];
+                            }
                         }
-                        k += 1;
+                        av_luma = (av_luma + ss_round) >> ss_sum;
+                        wsum_cb += params.ar_coeffs_cb[pos] * av_luma;
+                        wsum_cr += params.ar_coeffs_cr[pos] * av_luma;
+                    } else {
+                        return false;
                     }
-                    av_luma = av_luma + (1 << chroma_subsamp_y + chroma_subsamp_x >> 1)
-                        >> chroma_subsamp_y + chroma_subsamp_x;
-                    wsum_cb = wsum_cb + (*params).ar_coeffs_cb[pos as usize] * av_luma;
-                    wsum_cr = wsum_cr + (*params).ar_coeffs_cr[pos as usize] * av_luma;
-                } else {
-                    fprintf(
-                        crate::platform::ferrisma_stderr(),
-                        b"Grain synthesis: prediction between two chroma components is not supported!\0"
-                            as *const u8 as *const core::ffi::c_char,
-                    );
-                    return 0 != 0;
                 }
-                pos += 1;
-            }
-            if (*params).num_cb_points != 0 || (*params).chroma_scaling_from_luma != 0 {
-                *cb_grain_block.offset((i_1 * chroma_grain_stride + j_1) as isize) = clamp(
-                    *cb_grain_block.offset((i_1 * chroma_grain_stride + j_1) as isize)
-                        + (wsum_cb + rounding_offset >> (*params).ar_coeff_shift),
-                    grain_min,
-                    grain_max,
-                );
-            }
-            if (*params).num_cr_points != 0 || (*params).chroma_scaling_from_luma != 0 {
-                *cr_grain_block.offset((i_1 * chroma_grain_stride + j_1) as isize) = clamp(
-                    *cr_grain_block.offset((i_1 * chroma_grain_stride + j_1) as isize)
-                        + (wsum_cr + rounding_offset >> (*params).ar_coeff_shift),
-                    grain_min,
-                    grain_max,
-                );
-            }
-            j_1 += 1;
-        }
-        i_1 += 1;
-    }
-    return 1 != 0;
-}
-unsafe extern "C-unwind" fn init_scaling_function(
-    scaling_points: *const [i32; 2],
-    num_points: i32,
-    scaling_lut: *mut i32,
-) {
-    if num_points == 0 {
-        return;
-    }
-    let mut i: i32 = 0;
-    while i < (*scaling_points.offset(0))[0] {
-        *scaling_lut.offset(i as isize) = (*scaling_points.offset(0))[1];
-        i += 1;
-    }
-    let mut point: i32 = 0;
-    while point < num_points - 1 {
-        let delta_y: i32 = (*scaling_points.offset((point + 1) as isize))[1]
-            - (*scaling_points.offset(point as isize))[1];
-        let delta_x: i32 = (*scaling_points.offset((point + 1) as isize))[0]
-            - (*scaling_points.offset(point as isize))[0];
-        let delta: i64 = (delta_y * ((65536 + (delta_x >> 1)) / delta_x)) as i64;
-        let mut x: i32 = 0;
-        while x < delta_x {
-            *scaling_lut.offset(((*scaling_points.offset(point as isize))[0] + x) as isize) =
-                (*scaling_points.offset(point as isize))[1]
-                    + (x as i64 * delta + 32768 as i64 >> 16) as i32;
-            x += 1;
-        }
-        point += 1;
-    }
-    let mut i_0: i32 = (*scaling_points.offset((num_points - 1) as isize))[0];
-    while i_0 < 256 {
-        *scaling_lut.offset(i_0 as isize) = (*scaling_points.offset((num_points - 1) as isize))[1];
-        i_0 += 1;
-    }
-}
-unsafe extern "C-unwind" fn scale_LUT(scaling_lut: *const i32, index: i32, bit_depth: i32) -> i32 {
-    let x: i32 = index >> bit_depth - 8;
-    if bit_depth - 8 == 0 || x == 255 {
-        return *scaling_lut.offset(x as isize);
-    } else {
-        return *scaling_lut.offset(x as isize)
-            + ((*scaling_lut.offset((x + 1) as isize) - *scaling_lut.offset(x as isize))
-                * (index & (1 << bit_depth - 8) - 1)
-                + (1 << bit_depth - 9)
-                >> bit_depth - 8);
-    };
-}
-unsafe extern "C-unwind" fn add_noise_to_block(
-    params: *const aom_film_grain_t,
-    scaling_lut: *const aom_grain_scaling_lut_t,
-    luma: *mut u8,
-    cb: *mut u8,
-    cr: *mut u8,
-    luma_stride: i32,
-    chroma_stride: i32,
-    luma_grain: *mut i32,
-    cb_grain: *mut i32,
-    cr_grain: *mut i32,
-    luma_grain_stride: i32,
-    chroma_grain_stride: i32,
-    half_luma_height: i32,
-    half_luma_width: i32,
-    bit_depth: i32,
-    chroma_subsamp_y: i32,
-    chroma_subsamp_x: i32,
-    mc_identity: i32,
-) {
-    let mut cb_mult: i32 = (*params).cb_mult - 128;
-    let mut cb_luma_mult: i32 = (*params).cb_luma_mult - 128;
-    let mut cb_offset: i32 = (*params).cb_offset - 256;
-    let mut cr_mult: i32 = (*params).cr_mult - 128;
-    let mut cr_luma_mult: i32 = (*params).cr_luma_mult - 128;
-    let mut cr_offset: i32 = (*params).cr_offset - 256;
-    let rounding_offset: i32 = 1 << (*params).scaling_shift - 1;
-    let apply_y: i32 = if (*params).num_y_points > 0 { 1 } else { 0 };
-    let apply_cb: i32 = if (*params).num_cb_points > 0 || (*params).chroma_scaling_from_luma != 0 {
-        1
-    } else {
-        0
-    };
-    let apply_cr: i32 = if (*params).num_cr_points > 0 || (*params).chroma_scaling_from_luma != 0 {
-        1
-    } else {
-        0
-    };
-    if (*params).chroma_scaling_from_luma != 0 {
-        cb_mult = 0;
-        cb_luma_mult = 64;
-        cb_offset = 0;
-        cr_mult = 0;
-        cr_luma_mult = 64;
-        cr_offset = 0;
-    }
-    let mut min_luma: i32 = 0;
-    let mut max_luma: i32 = 0;
-    let mut min_chroma: i32 = 0;
-    let mut max_chroma: i32 = 0;
-    if (*params).clip_to_restricted_range != 0 {
-        min_luma = min_luma_legal_range;
-        max_luma = max_luma_legal_range;
-        if mc_identity != 0 {
-            min_chroma = min_luma_legal_range;
-            max_chroma = max_luma_legal_range;
-        } else {
-            min_chroma = min_chroma_legal_range;
-            max_chroma = max_chroma_legal_range;
-        }
-    } else {
-        min_chroma = 0;
-        min_luma = min_chroma;
-        max_chroma = 255;
-        max_luma = max_chroma;
-    }
-    let mut i: i32 = 0;
-    while i < half_luma_height << 1 - chroma_subsamp_y {
-        let mut j: i32 = 0;
-        while j < half_luma_width << 1 - chroma_subsamp_x {
-            let mut average_luma: i32 = 0;
-            if chroma_subsamp_x != 0 {
-                average_luma = *luma.offset(
-                    ((i << chroma_subsamp_y) * luma_stride + (j << chroma_subsamp_x)) as isize,
-                ) as i32
-                    + *luma.offset(
-                        ((i << chroma_subsamp_y) * luma_stride + (j << chroma_subsamp_x) + 1)
-                            as isize,
-                    ) as i32
-                    + 1
-                    >> 1;
-            } else {
-                average_luma =
-                    *luma.offset(((i << chroma_subsamp_y) * luma_stride + j) as isize) as i32;
-            }
-            if apply_cb != 0 {
-                *cb.offset((i * chroma_stride + j) as isize) = clamp(
-                    *cb.offset((i * chroma_stride + j) as isize) as i32
-                        + (scale_LUT(
-                            ((*scaling_lut).cb).as_ptr(),
-                            clamp(
-                                (average_luma * cb_luma_mult
-                                    + cb_mult
-                                        * *cb.offset((i * chroma_stride + j) as isize) as i32
-                                    >> 6)
-                                    + cb_offset,
-                                0,
-                                (256 << bit_depth - 8) - 1,
-                            ),
-                            8,
-                        ) * *cb_grain.offset((i * chroma_grain_stride + j) as isize)
-                            + rounding_offset
-                            >> (*params).scaling_shift),
-                    min_chroma,
-                    max_chroma,
-                ) as u8;
-            }
-            if apply_cr != 0 {
-                *cr.offset((i * chroma_stride + j) as isize) = clamp(
-                    *cr.offset((i * chroma_stride + j) as isize) as i32
-                        + (scale_LUT(
-                            ((*scaling_lut).cr).as_ptr(),
-                            clamp(
-                                (average_luma * cr_luma_mult
-                                    + cr_mult
-                                        * *cr.offset((i * chroma_stride + j) as isize) as i32
-                                    >> 6)
-                                    + cr_offset,
-                                0,
-                                (256 << bit_depth - 8) - 1,
-                            ),
-                            8,
-                        ) * *cr_grain.offset((i * chroma_grain_stride + j) as isize)
-                            + rounding_offset
-                            >> (*params).scaling_shift),
-                    min_chroma,
-                    max_chroma,
-                ) as u8;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    if apply_y != 0 {
-        let mut i_0: i32 = 0;
-        while i_0 < half_luma_height << 1 {
-            let mut j_0: i32 = 0;
-            while j_0 < half_luma_width << 1 {
-                *luma.offset((i_0 * luma_stride + j_0) as isize) = clamp(
-                    *luma.offset((i_0 * luma_stride + j_0) as isize) as i32
-                        + (scale_LUT(
-                            ((*scaling_lut).y).as_ptr(),
-                            *luma.offset((i_0 * luma_stride + j_0) as isize) as i32,
-                            8,
-                        ) * *luma_grain.offset((i_0 * luma_grain_stride + j_0) as isize)
-                            + rounding_offset
-                            >> (*params).scaling_shift),
-                    min_luma,
-                    max_luma,
-                ) as u8;
-                j_0 += 1;
-            }
-            i_0 += 1;
-        }
-    }
-}
-unsafe extern "C-unwind" fn add_noise_to_block_hbd(
-    params: *const aom_film_grain_t,
-    scaling_lut: *const aom_grain_scaling_lut_t,
-    luma: *mut u16,
-    cb: *mut u16,
-    cr: *mut u16,
-    luma_stride: i32,
-    chroma_stride: i32,
-    luma_grain: *mut i32,
-    cb_grain: *mut i32,
-    cr_grain: *mut i32,
-    luma_grain_stride: i32,
-    chroma_grain_stride: i32,
-    half_luma_height: i32,
-    half_luma_width: i32,
-    bit_depth: i32,
-    chroma_subsamp_y: i32,
-    chroma_subsamp_x: i32,
-    mc_identity: i32,
-) {
-    let mut cb_mult: i32 = (*params).cb_mult - 128;
-    let mut cb_luma_mult: i32 = (*params).cb_luma_mult - 128;
-    let mut cb_offset: i32 = ((*params).cb_offset << bit_depth - 8) - (1 << bit_depth);
-    let mut cr_mult: i32 = (*params).cr_mult - 128;
-    let mut cr_luma_mult: i32 = (*params).cr_luma_mult - 128;
-    let mut cr_offset: i32 = ((*params).cr_offset << bit_depth - 8) - (1 << bit_depth);
-    let rounding_offset: i32 = 1 << (*params).scaling_shift - 1;
-    let apply_y: i32 = if (*params).num_y_points > 0 { 1 } else { 0 };
-    let apply_cb: i32 =
-        if ((*params).num_cb_points > 0 || (*params).chroma_scaling_from_luma != 0) as i32 > 0 {
-            1
-        } else {
-            0
-        };
-    let apply_cr: i32 =
-        if ((*params).num_cr_points > 0 || (*params).chroma_scaling_from_luma != 0) as i32 > 0 {
-            1
-        } else {
-            0
-        };
-    if (*params).chroma_scaling_from_luma != 0 {
-        cb_mult = 0;
-        cb_luma_mult = 64;
-        cb_offset = 0;
-        cr_mult = 0;
-        cr_luma_mult = 64;
-        cr_offset = 0;
-    }
-    let mut min_luma: i32 = 0;
-    let mut max_luma: i32 = 0;
-    let mut min_chroma: i32 = 0;
-    let mut max_chroma: i32 = 0;
-    if (*params).clip_to_restricted_range != 0 {
-        min_luma = min_luma_legal_range << bit_depth - 8;
-        max_luma = max_luma_legal_range << bit_depth - 8;
-        if mc_identity != 0 {
-            min_chroma = min_luma_legal_range << bit_depth - 8;
-            max_chroma = max_luma_legal_range << bit_depth - 8;
-        } else {
-            min_chroma = min_chroma_legal_range << bit_depth - 8;
-            max_chroma = max_chroma_legal_range << bit_depth - 8;
-        }
-    } else {
-        min_chroma = 0;
-        min_luma = min_chroma;
-        max_chroma = (256 << bit_depth - 8) - 1;
-        max_luma = max_chroma;
-    }
-    let mut i: i32 = 0;
-    while i < half_luma_height << 1 - chroma_subsamp_y {
-        let mut j: i32 = 0;
-        while j < half_luma_width << 1 - chroma_subsamp_x {
-            let mut average_luma: i32 = 0;
-            if chroma_subsamp_x != 0 {
-                average_luma = *luma.offset(
-                    ((i << chroma_subsamp_y) * luma_stride + (j << chroma_subsamp_x)) as isize,
-                ) as i32
-                    + *luma.offset(
-                        ((i << chroma_subsamp_y) * luma_stride + (j << chroma_subsamp_x) + 1)
-                            as isize,
-                    ) as i32
-                    + 1
-                    >> 1;
-            } else {
-                average_luma =
-                    *luma.offset(((i << chroma_subsamp_y) * luma_stride + j) as isize) as i32;
-            }
-            if apply_cb != 0 {
-                *cb.offset((i * chroma_stride + j) as isize) = clamp(
-                    *cb.offset((i * chroma_stride + j) as isize) as i32
-                        + (scale_LUT(
-                            ((*scaling_lut).cb).as_ptr(),
-                            clamp(
-                                (average_luma * cb_luma_mult
-                                    + cb_mult
-                                        * *cb.offset((i * chroma_stride + j) as isize) as i32
-                                    >> 6)
-                                    + cb_offset,
-                                0,
-                                (256 << bit_depth - 8) - 1,
-                            ),
-                            bit_depth,
-                        ) * *cb_grain.offset((i * chroma_grain_stride + j) as isize)
-                            + rounding_offset
-                            >> (*params).scaling_shift),
-                    min_chroma,
-                    max_chroma,
-                ) as u16;
-            }
-            if apply_cr != 0 {
-                *cr.offset((i * chroma_stride + j) as isize) = clamp(
-                    *cr.offset((i * chroma_stride + j) as isize) as i32
-                        + (scale_LUT(
-                            ((*scaling_lut).cr).as_ptr(),
-                            clamp(
-                                (average_luma * cr_luma_mult
-                                    + cr_mult
-                                        * *cr.offset((i * chroma_stride + j) as isize) as i32
-                                    >> 6)
-                                    + cr_offset,
-                                0,
-                                (256 << bit_depth - 8) - 1,
-                            ),
-                            bit_depth,
-                        ) * *cr_grain.offset((i * chroma_grain_stride + j) as isize)
-                            + rounding_offset
-                            >> (*params).scaling_shift),
-                    min_chroma,
-                    max_chroma,
-                ) as u16;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    if apply_y != 0 {
-        let mut i_0: i32 = 0;
-        while i_0 < half_luma_height << 1 {
-            let mut j_0: i32 = 0;
-            while j_0 < half_luma_width << 1 {
-                *luma.offset((i_0 * luma_stride + j_0) as isize) = clamp(
-                    *luma.offset((i_0 * luma_stride + j_0) as isize) as i32
-                        + (scale_LUT(
-                            ((*scaling_lut).y).as_ptr(),
-                            *luma.offset((i_0 * luma_stride + j_0) as isize) as i32,
-                            bit_depth,
-                        ) * *luma_grain.offset((i_0 * luma_grain_stride + j_0) as isize)
-                            + rounding_offset
-                            >> (*params).scaling_shift),
-                    min_luma,
-                    max_luma,
-                ) as u16;
-                j_0 += 1;
-            }
-            i_0 += 1;
-        }
-    }
-}
-unsafe extern "C-unwind" fn copy_rect(
-    mut src: *mut u8,
-    src_stride: i32,
-    mut dst: *mut u8,
-    dst_stride: i32,
-    width: i32,
-    mut height: i32,
-    use_high_bit_depth: i32,
-) {
-    let hbd_coeff: i32 = if use_high_bit_depth != 0 { 2 } else { 1 };
-    while height != 0 {
-        memcpy(
-            dst as *mut core::ffi::c_void,
-            src as *const core::ffi::c_void,
-            (width as usize)
-                .wrapping_mul(::core::mem::size_of::<u8>() as usize)
-                .wrapping_mul(hbd_coeff as usize),
-        );
-        src = src.offset(src_stride as isize);
-        dst = dst.offset(dst_stride as isize);
-        height -= 1;
-    }
-}
-unsafe extern "C-unwind" fn copy_area(
-    mut src: *mut i32,
-    src_stride: i32,
-    mut dst: *mut i32,
-    dst_stride: i32,
-    width: i32,
-    mut height: i32,
-) {
-    while height != 0 {
-        memcpy(
-            dst as *mut core::ffi::c_void,
-            src as *const core::ffi::c_void,
-            (width as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-        );
-        src = src.offset(src_stride as isize);
-        dst = dst.offset(dst_stride as isize);
-        height -= 1;
-    }
-}
-unsafe extern "C-unwind" fn extend_even(
-    dst: *mut u8,
-    dst_stride: i32,
-    mut width: i32,
-    height: i32,
-    use_high_bit_depth: i32,
-) {
-    if width & 1 == 0 && height & 1 == 0 {
-        return;
-    }
-    if use_high_bit_depth != 0 {
-        let dst16: *mut u16 = dst as *mut u16;
-        let dst16_stride: i32 = dst_stride / 2;
-        if width & 1 != 0 {
-            let mut i: i32 = 0;
-            while i < height {
-                *dst16.offset((i * dst16_stride + width) as isize) =
-                    *dst16.offset((i * dst16_stride + width - 1) as isize);
-                i += 1;
-            }
-        }
-        width = width + 1 & !(1);
-        if height & 1 != 0 {
-            memcpy(
-                &raw mut *dst16.offset((height * dst16_stride) as isize) as *mut u16
-                    as *mut core::ffi::c_void,
-                &raw mut *dst16.offset(((height - 1) * dst16_stride) as isize) as *mut u16
-                    as *const core::ffi::c_void,
-                (::core::mem::size_of::<u16>() as usize).wrapping_mul(width as usize),
-            );
-        }
-    } else {
-        if width & 1 != 0 {
-            let mut i_0: i32 = 0;
-            while i_0 < height {
-                *dst.offset((i_0 * dst_stride + width) as isize) =
-                    *dst.offset((i_0 * dst_stride + width - 1) as isize);
-                i_0 += 1;
-            }
-        }
-        width = width + 1 & !(1);
-        if height & 1 != 0 {
-            memcpy(
-                &raw mut *dst.offset((height * dst_stride) as isize) as *mut u8
-                    as *mut core::ffi::c_void,
-                &raw mut *dst.offset(((height - 1) * dst_stride) as isize) as *mut u8
-                    as *const core::ffi::c_void,
-                (::core::mem::size_of::<u8>() as usize).wrapping_mul(width as usize),
-            );
-        }
-    };
-}
-unsafe extern "C-unwind" fn ver_boundary_overlap(
-    mut left_block: *mut i32,
-    left_stride: i32,
-    mut right_block: *mut i32,
-    right_stride: i32,
-    mut dst_block: *mut i32,
-    dst_stride: i32,
-    width: i32,
-    mut height: i32,
-    grain_min: i32,
-    grain_max: i32,
-) {
-    if width == 1 {
-        while height != 0 {
-            *dst_block = clamp(
-                *left_block * 23 + *right_block * 22 + 16 >> 5,
-                grain_min,
-                grain_max,
-            );
-            left_block = left_block.offset(left_stride as isize);
-            right_block = right_block.offset(right_stride as isize);
-            dst_block = dst_block.offset(dst_stride as isize);
-            height -= 1;
-        }
-        return;
-    } else if width == 2 {
-        while height != 0 {
-            *dst_block.offset(0) = clamp(
-                27 * *left_block.offset(0) + 17 * *right_block.offset(0) + 16 >> 5,
-                grain_min,
-                grain_max,
-            );
-            *dst_block.offset(1) = clamp(
-                17 * *left_block.offset(1) + 27 * *right_block.offset(1) + 16 >> 5,
-                grain_min,
-                grain_max,
-            );
-            left_block = left_block.offset(left_stride as isize);
-            right_block = right_block.offset(right_stride as isize);
-            dst_block = dst_block.offset(dst_stride as isize);
-            height -= 1;
-        }
-        return;
-    }
-}
-unsafe extern "C-unwind" fn hor_boundary_overlap(
-    mut top_block: *mut i32,
-    top_stride: i32,
-    mut bottom_block: *mut i32,
-    bottom_stride: i32,
-    mut dst_block: *mut i32,
-    dst_stride: i32,
-    mut width: i32,
-    height: i32,
-    grain_min: i32,
-    grain_max: i32,
-) {
-    if height == 1 {
-        while width != 0 {
-            *dst_block = clamp(
-                *top_block * 23 + *bottom_block * 22 + 16 >> 5,
-                grain_min,
-                grain_max,
-            );
-            top_block = top_block.offset(1);
-            bottom_block = bottom_block.offset(1);
-            dst_block = dst_block.offset(1);
-            width -= 1;
-        }
-        return;
-    } else if height == 2 {
-        while width != 0 {
-            *dst_block.offset(0) = clamp(
-                27 * *top_block.offset(0) + 17 * *bottom_block.offset(0) + 16 >> 5,
-                grain_min,
-                grain_max,
-            );
-            *dst_block.offset(dst_stride as isize) = clamp(
-                17 * *top_block.offset(top_stride as isize)
-                    + 27 * *bottom_block.offset(bottom_stride as isize)
-                    + 16
-                    >> 5,
-                grain_min,
-                grain_max,
-            );
-            top_block = top_block.offset(1);
-            bottom_block = bottom_block.offset(1);
-            dst_block = dst_block.offset(1);
-            width -= 1;
-        }
-        return;
-    }
-}
-unsafe extern "C-unwind" fn add_film_grain_run(
-    params: *const aom_film_grain_t,
-    luma: *mut u8,
-    cb: *mut u8,
-    cr: *mut u8,
-    height: i32,
-    width: i32,
-    luma_stride: i32,
-    chroma_stride: i32,
-    use_high_bit_depth: i32,
-    chroma_subsamp_y: i32,
-    chroma_subsamp_x: i32,
-    mc_identity: i32,
-) -> i32 {
-    let mut pred_pos_luma: *mut *mut i32 = 0 as *mut *mut i32;
-    let mut pred_pos_chroma: *mut *mut i32 = 0 as *mut *mut i32;
-    let mut luma_grain_block: *mut i32 = 0 as *mut i32;
-    let mut cb_grain_block: *mut i32 = 0 as *mut i32;
-    let mut cr_grain_block: *mut i32 = 0 as *mut i32;
-    let mut y_line_buf: *mut i32 = 0 as *mut i32;
-    let mut cb_line_buf: *mut i32 = 0 as *mut i32;
-    let mut cr_line_buf: *mut i32 = 0 as *mut i32;
-    let mut y_col_buf: *mut i32 = 0 as *mut i32;
-    let mut cb_col_buf: *mut i32 = 0 as *mut i32;
-    let mut cr_col_buf: *mut i32 = 0 as *mut i32;
-    let mut scaling_lut: aom_grain_scaling_lut_t = aom_grain_scaling_lut_t {
-        y: [0; 256],
-        cb: [0; 256],
-        cr: [0; 256],
-    };
-    memset(
-        &raw mut scaling_lut as *mut aom_grain_scaling_lut_t as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<aom_grain_scaling_lut_t>() as usize,
-    );
-    let mut rng: aom_grain_rng_t = aom_grain_rng_t { random_register: 0 };
-    rng.random_register = (*params).random_seed;
-    let left_pad: i32 = 3;
-    let right_pad: i32 = 3;
-    let top_pad: i32 = 3;
-    let bottom_pad: i32 = 0;
-    let ar_padding: i32 = 3;
-    let chroma_subblock_size_y: i32 = luma_subblock_size_y >> chroma_subsamp_y;
-    let chroma_subblock_size_x: i32 = luma_subblock_size_x >> chroma_subsamp_x;
-    let luma_block_size_y: i32 = top_pad + 2 * ar_padding + luma_subblock_size_y * 2 + bottom_pad;
-    let luma_block_size_x: i32 =
-        left_pad + 2 * ar_padding + luma_subblock_size_x * 2 + 2 * ar_padding + right_pad;
-    let chroma_block_size_y: i32 =
-        top_pad + (2 >> chroma_subsamp_y) * ar_padding + chroma_subblock_size_y * 2 + bottom_pad;
-    let chroma_block_size_x: i32 = left_pad
-        + (2 >> chroma_subsamp_x) * ar_padding
-        + chroma_subblock_size_x * 2
-        + (2 >> chroma_subsamp_x) * ar_padding
-        + right_pad;
-    let luma_grain_stride: i32 = luma_block_size_x;
-    let chroma_grain_stride: i32 = chroma_block_size_x;
-    let overlap: i32 = (*params).overlap_flag;
-    let bit_depth: i32 = (*params).bit_depth as i32;
-    let grain_min: i32 = -(1 << bit_depth - 1);
-    let grain_max: i32 = (1 << bit_depth - 1) - 1;
-    if !init_arrays(
-        params,
-        luma_stride,
-        chroma_stride,
-        &raw mut pred_pos_luma,
-        &raw mut pred_pos_chroma,
-        &raw mut luma_grain_block,
-        &raw mut cb_grain_block,
-        &raw mut cr_grain_block,
-        &raw mut y_line_buf,
-        &raw mut cb_line_buf,
-        &raw mut cr_line_buf,
-        &raw mut y_col_buf,
-        &raw mut cb_col_buf,
-        &raw mut cr_col_buf,
-        luma_block_size_y * luma_block_size_x,
-        chroma_block_size_y * chroma_block_size_x,
-        chroma_subsamp_y,
-        chroma_subsamp_x,
-    ) {
-        return AOM_CODEC_MEM_ERROR as i32;
-    }
-    generate_luma_grain_block(
-        params,
-        &raw mut rng,
-        pred_pos_luma,
-        luma_grain_block,
-        luma_block_size_y,
-        luma_block_size_x,
-        luma_grain_stride,
-        left_pad,
-        top_pad,
-        right_pad,
-        bottom_pad,
-    );
-    if !generate_chroma_grain_blocks(
-        params,
-        &raw mut rng,
-        pred_pos_chroma,
-        luma_grain_block,
-        cb_grain_block,
-        cr_grain_block,
-        luma_grain_stride,
-        chroma_block_size_y,
-        chroma_block_size_x,
-        chroma_grain_stride,
-        left_pad,
-        top_pad,
-        right_pad,
-        bottom_pad,
-        chroma_subsamp_y,
-        chroma_subsamp_x,
-    ) {
-        return -1;
-    }
-    init_scaling_function(
-        ((*params).scaling_points_y).as_ptr() as *const [i32; 2],
-        (*params).num_y_points,
-        (scaling_lut.y).as_mut_ptr(),
-    );
-    if (*params).chroma_scaling_from_luma != 0 {
-        memcpy(
-            (scaling_lut.cb).as_mut_ptr() as *mut core::ffi::c_void,
-            (scaling_lut.y).as_mut_ptr() as *const core::ffi::c_void,
-            ::core::mem::size_of::<[i32; 256]>() as usize,
-        );
-        memcpy(
-            (scaling_lut.cr).as_mut_ptr() as *mut core::ffi::c_void,
-            (scaling_lut.y).as_mut_ptr() as *const core::ffi::c_void,
-            ::core::mem::size_of::<[i32; 256]>() as usize,
-        );
-    } else {
-        init_scaling_function(
-            ((*params).scaling_points_cb).as_ptr() as *const [i32; 2],
-            (*params).num_cb_points,
-            (scaling_lut.cb).as_mut_ptr(),
-        );
-        init_scaling_function(
-            ((*params).scaling_points_cr).as_ptr() as *const [i32; 2],
-            (*params).num_cr_points,
-            (scaling_lut.cr).as_mut_ptr(),
-        );
-    }
-    let mut y: i32 = 0;
-    while y < height / 2 {
-        init_random_generator(&raw mut rng, y * 2, (*params).random_seed);
-        let mut x: i32 = 0;
-        while x < width / 2 {
-            let mut offset_y: i32 = get_random_number(&raw mut rng, 8);
-            let offset_x: i32 = offset_y >> 4 & 15;
-            offset_y &= 15;
-            let luma_offset_y: i32 = left_pad + 2 * ar_padding + (offset_y << 1);
-            let luma_offset_x: i32 = top_pad + 2 * ar_padding + (offset_x << 1);
-            let chroma_offset_y: i32 =
-                top_pad + (2 >> chroma_subsamp_y) * ar_padding + offset_y * (2 >> chroma_subsamp_y);
-            let chroma_offset_x: i32 = left_pad
-                + (2 >> chroma_subsamp_x) * ar_padding
-                + offset_x * (2 >> chroma_subsamp_x);
-            if overlap != 0 && x != 0 {
-                ver_boundary_overlap(
-                    y_col_buf,
-                    2,
-                    luma_grain_block
-                        .offset((luma_offset_y * luma_grain_stride) as isize)
-                        .offset(luma_offset_x as isize),
-                    luma_grain_stride,
-                    y_col_buf,
-                    2,
-                    2,
-                    if (luma_subblock_size_y + 2) < height - (y << 1) {
-                        luma_subblock_size_y + 2
-                    } else {
-                        height - (y << 1)
-                    },
-                    grain_min,
-                    grain_max,
-                );
-                ver_boundary_overlap(
-                    cb_col_buf,
-                    2 >> chroma_subsamp_x,
-                    cb_grain_block
-                        .offset((chroma_offset_y * chroma_grain_stride) as isize)
-                        .offset(chroma_offset_x as isize),
-                    chroma_grain_stride,
-                    cb_col_buf,
-                    2 >> chroma_subsamp_x,
-                    2 >> chroma_subsamp_x,
-                    if chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                        < height - (y << 1) >> chroma_subsamp_y
-                    {
-                        chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                    } else {
-                        height - (y << 1) >> chroma_subsamp_y
-                    },
-                    grain_min,
-                    grain_max,
-                );
-                ver_boundary_overlap(
-                    cr_col_buf,
-                    2 >> chroma_subsamp_x,
-                    cr_grain_block
-                        .offset((chroma_offset_y * chroma_grain_stride) as isize)
-                        .offset(chroma_offset_x as isize),
-                    chroma_grain_stride,
-                    cr_col_buf,
-                    2 >> chroma_subsamp_x,
-                    2 >> chroma_subsamp_x,
-                    if chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                        < height - (y << 1) >> chroma_subsamp_y
-                    {
-                        chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                    } else {
-                        height - (y << 1) >> chroma_subsamp_y
-                    },
-                    grain_min,
-                    grain_max,
-                );
-                let i: i32 = if y != 0 { 1 } else { 0 };
-                if use_high_bit_depth != 0 {
-                    add_noise_to_block_hbd(
-                        params,
-                        &raw mut scaling_lut,
-                        (luma as *mut u16)
-                            .offset(((y + i << 1) * luma_stride) as isize)
-                            .offset((x << 1) as isize),
-                        (cb as *mut u16)
-                            .offset(((y + i << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        (cr as *mut u16)
-                            .offset(((y + i << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        luma_stride,
-                        chroma_stride,
-                        y_col_buf.offset((i * 4) as isize),
-                        cb_col_buf
-                            .offset((i * (2 - chroma_subsamp_y) * (2 - chroma_subsamp_x)) as isize),
-                        cr_col_buf
-                            .offset((i * (2 - chroma_subsamp_y) * (2 - chroma_subsamp_x)) as isize),
-                        2,
-                        2 - chroma_subsamp_x,
-                        (if (luma_subblock_size_y >> 1) < height / 2 - y {
-                            luma_subblock_size_y >> 1
-                        } else {
-                            height / 2 - y
-                        }) - i,
-                        1,
-                        bit_depth,
-                        chroma_subsamp_y,
-                        chroma_subsamp_x,
-                        mc_identity,
+                let dst_idx = (i * chroma_grain_stride + j) as usize;
+                if do_cb {
+                    cb_grain_block[dst_idx] = clamp(
+                        cb_grain_block[dst_idx]
+                            + ((wsum_cb + rounding_offset) >> params.ar_coeff_shift),
+                        grain_min,
+                        grain_max,
                     );
-                } else {
+                }
+                if do_cr {
+                    cr_grain_block[dst_idx] = clamp(
+                        cr_grain_block[dst_idx]
+                            + ((wsum_cr + rounding_offset) >> params.ar_coeff_shift),
+                        grain_min,
+                        grain_max,
+                    );
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn init_scaling_function(
+        scaling_points: &[[i32; 2]],
+        num_points: i32,
+        scaling_lut: &mut [i32; 256],
+    ) {
+        if num_points <= 0 {
+            return;
+        }
+        let n = num_points as usize;
+        let first_x = scaling_points[0][0];
+        let first_y = scaling_points[0][1];
+        for entry in scaling_lut.iter_mut().take(first_x.max(0) as usize) {
+            *entry = first_y;
+        }
+        for point in 0..(n - 1) {
+            let x0 = scaling_points[point][0];
+            let y0 = scaling_points[point][1];
+            let delta_y = scaling_points[point + 1][1] - y0;
+            let delta_x = scaling_points[point + 1][0] - x0;
+            let delta = (delta_y * ((65536 + (delta_x >> 1)) / delta_x)) as i64;
+            for x in 0..delta_x {
+                scaling_lut[(x0 + x) as usize] = y0 + (((x as i64 * delta + 32768) >> 16) as i32);
+            }
+        }
+        let last_x = scaling_points[n - 1][0].max(0) as usize;
+        let last_y = scaling_points[n - 1][1];
+        for entry in scaling_lut.iter_mut().skip(last_x) {
+            *entry = last_y;
+        }
+    }
+
+    #[inline]
+    pub(super) fn scale_lut(scaling_lut: &[i32; 256], index: i32, bit_depth: i32) -> i32 {
+        let shift = bit_depth - 8;
+        let x = (index >> shift) as usize;
+        if shift == 0 || x == 255 {
+            scaling_lut[x]
+        } else {
+            scaling_lut[x]
+                + (((scaling_lut[x + 1] - scaling_lut[x]) * (index & ((1 << shift) - 1))
+                    + (1 << (bit_depth - 9)))
+                    >> shift)
+        }
+    }
+
+    pub(super) fn extend_even_plane<T: GrainSample>(
+        plane: &mut [T],
+        stride: usize,
+        mut width: usize,
+        height: usize,
+    ) {
+        if (width & 1 == 0 && height & 1 == 0) || width == 0 || height == 0 {
+            return;
+        }
+        if width & 1 != 0 {
+            for i in 0..height {
+                plane[i * stride + width] = plane[i * stride + width - 1];
+            }
+        }
+        width = (width + 1) & !1;
+        if height & 1 != 0 {
+            let src_start = (height - 1) * stride;
+            let dst_start = height * stride;
+            for j in 0..width {
+                plane[dst_start + j] = plane[src_start + j];
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn copy_area(
+        src: &[i32],
+        src_off: usize,
+        src_stride: usize,
+        dst: &mut [i32],
+        dst_off: usize,
+        dst_stride: usize,
+        width: i32,
+        height: i32,
+    ) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let w = width as usize;
+        let h = height as usize;
+        for row in 0..h {
+            let s = src_off + row * src_stride;
+            let d = dst_off + row * dst_stride;
+            dst[d..(d + w)].copy_from_slice(&src[s..(s + w)]);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ver_boundary_overlap_in_place(
+        left_dst: &mut [i32],
+        left_stride: usize,
+        right: &[i32],
+        right_off: usize,
+        right_stride: usize,
+        width: i32,
+        height: i32,
+        grain_min: i32,
+        grain_max: i32,
+    ) {
+        if height <= 0 {
+            return;
+        }
+        let h = height as usize;
+        if width == 1 {
+            for row in 0..h {
+                let l = row * left_stride;
+                let r = right_off + row * right_stride;
+                left_dst[l] = clamp(
+                    (left_dst[l] * 23 + right[r] * 22 + 16) >> 5,
+                    grain_min,
+                    grain_max,
+                );
+            }
+        } else if width == 2 {
+            for row in 0..h {
+                let l = row * left_stride;
+                let r = right_off + row * right_stride;
+                left_dst[l] = clamp(
+                    (27 * left_dst[l] + 17 * right[r] + 16) >> 5,
+                    grain_min,
+                    grain_max,
+                );
+                left_dst[l + 1] = clamp(
+                    (17 * left_dst[l + 1] + 27 * right[r + 1] + 16) >> 5,
+                    grain_min,
+                    grain_max,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hor_boundary_overlap_in_place(
+        top_dst: &mut [i32],
+        top_off: usize,
+        top_stride: usize,
+        bottom: &[i32],
+        bottom_off: usize,
+        bottom_stride: usize,
+        width: i32,
+        height: i32,
+        grain_min: i32,
+        grain_max: i32,
+    ) {
+        if width <= 0 {
+            return;
+        }
+        let w = width as usize;
+        if height == 1 {
+            for col in 0..w {
+                let t = top_off + col;
+                let b = bottom_off + col;
+                top_dst[t] = clamp(
+                    (top_dst[t] * 23 + bottom[b] * 22 + 16) >> 5,
+                    grain_min,
+                    grain_max,
+                );
+            }
+        } else if height == 2 {
+            for col in 0..w {
+                let t0 = top_off + col;
+                let b0 = bottom_off + col;
+                top_dst[t0] = clamp(
+                    (27 * top_dst[t0] + 17 * bottom[b0] + 16) >> 5,
+                    grain_min,
+                    grain_max,
+                );
+                let t1 = t0 + top_stride;
+                let b1 = b0 + bottom_stride;
+                top_dst[t1] = clamp(
+                    (17 * top_dst[t1] + 27 * bottom[b1] + 16) >> 5,
+                    grain_min,
+                    grain_max,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_noise_to_block<T: GrainSample>(
+        params: &aom_film_grain_t,
+        scaling_lut: &aom_grain_scaling_lut_t,
+        luma: &mut [T],
+        luma_off: usize,
+        cb: &mut [T],
+        cr: &mut [T],
+        chroma_off: usize,
+        luma_stride: usize,
+        chroma_stride: usize,
+        luma_grain: &[i32],
+        luma_grain_off: usize,
+        cb_grain: &[i32],
+        cb_grain_off: usize,
+        cr_grain: &[i32],
+        cr_grain_off: usize,
+        luma_grain_stride: usize,
+        chroma_grain_stride: usize,
+        half_luma_height: i32,
+        half_luma_width: i32,
+        bit_depth: i32,
+        chroma_subsamp_y: i32,
+        chroma_subsamp_x: i32,
+        mc_identity: bool,
+    ) {
+        if half_luma_height <= 0 || half_luma_width <= 0 {
+            return;
+        }
+        let bd_shift = bit_depth - 8;
+        let max_pixel = (256 << bd_shift) - 1;
+        let (cb_mult, cb_luma_mult, cb_offset, cr_mult, cr_luma_mult, cr_offset) =
+            if params.chroma_scaling_from_luma != 0 {
+                (0, 64, 0, 0, 64, 0)
+            } else {
+                (
+                    params.cb_mult - 128,
+                    params.cb_luma_mult - 128,
+                    (params.cb_offset << bd_shift) - (1 << bit_depth),
+                    params.cr_mult - 128,
+                    params.cr_luma_mult - 128,
+                    (params.cr_offset << bd_shift) - (1 << bit_depth),
+                )
+            };
+        let rounding_offset = 1 << (params.scaling_shift - 1);
+        let apply_y = params.num_y_points > 0;
+        let apply_cb =
+            (params.num_cb_points > 0 || params.chroma_scaling_from_luma != 0) && !cb.is_empty();
+        let apply_cr =
+            (params.num_cr_points > 0 || params.chroma_scaling_from_luma != 0) && !cr.is_empty();
+
+        let (min_luma, max_luma, min_chroma, max_chroma) = if params.clip_to_restricted_range != 0 {
+            let min_l = MIN_LUMA_LEGAL_RANGE << bd_shift;
+            let max_l = MAX_LUMA_LEGAL_RANGE << bd_shift;
+            if mc_identity {
+                (min_l, max_l, min_l, max_l)
+            } else {
+                (
+                    min_l,
+                    max_l,
+                    MIN_CHROMA_LEGAL_RANGE << bd_shift,
+                    MAX_CHROMA_LEGAL_RANGE << bd_shift,
+                )
+            }
+        } else {
+            (0, max_pixel, 0, max_pixel)
+        };
+
+        if apply_cb || apply_cr {
+            let ch_h = (half_luma_height << (1 - chroma_subsamp_y)) as usize;
+            let ch_w = (half_luma_width << (1 - chroma_subsamp_x)) as usize;
+            for i in 0..ch_h {
+                let luma_row = luma_off + (i << chroma_subsamp_y) * luma_stride;
+                let chroma_row = chroma_off + i * chroma_stride;
+                let cb_g_row = cb_grain_off + i * chroma_grain_stride;
+                let cr_g_row = cr_grain_off + i * chroma_grain_stride;
+                for j in 0..ch_w {
+                    let average_luma = if chroma_subsamp_x != 0 {
+                        let lx = luma_row + (j << chroma_subsamp_x);
+                        (luma[lx].to_i32() + luma[lx + 1].to_i32() + 1) >> 1
+                    } else {
+                        luma[luma_row + j].to_i32()
+                    };
+                    if apply_cb {
+                        let orig = cb[chroma_row + j].to_i32();
+                        let scaled_idx = clamp(
+                            ((average_luma * cb_luma_mult + cb_mult * orig) >> 6) + cb_offset,
+                            0,
+                            max_pixel,
+                        );
+                        let noise = (scale_lut(&scaling_lut.cb, scaled_idx, bit_depth)
+                            * cb_grain[cb_g_row + j]
+                            + rounding_offset)
+                            >> params.scaling_shift;
+                        cb[chroma_row + j] =
+                            T::from_i32(clamp(orig + noise, min_chroma, max_chroma));
+                    }
+                    if apply_cr {
+                        let orig = cr[chroma_row + j].to_i32();
+                        let scaled_idx = clamp(
+                            ((average_luma * cr_luma_mult + cr_mult * orig) >> 6) + cr_offset,
+                            0,
+                            max_pixel,
+                        );
+                        let noise = (scale_lut(&scaling_lut.cr, scaled_idx, bit_depth)
+                            * cr_grain[cr_g_row + j]
+                            + rounding_offset)
+                            >> params.scaling_shift;
+                        cr[chroma_row + j] =
+                            T::from_i32(clamp(orig + noise, min_chroma, max_chroma));
+                    }
+                }
+            }
+        }
+
+        if apply_y {
+            let y_h = (half_luma_height << 1) as usize;
+            let y_w = (half_luma_width << 1) as usize;
+            for i in 0..y_h {
+                let luma_row = luma_off + i * luma_stride;
+                let grain_row = luma_grain_off + i * luma_grain_stride;
+                for j in 0..y_w {
+                    let orig = luma[luma_row + j].to_i32();
+                    let noise = (scale_lut(&scaling_lut.y, orig, bit_depth)
+                        * luma_grain[grain_row + j]
+                        + rounding_offset)
+                        >> params.scaling_shift;
+                    luma[luma_row + j] = T::from_i32(clamp(orig + noise, min_luma, max_luma));
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_film_grain_run<T: GrainSample>(
+        params: &aom_film_grain_t,
+        luma: &mut [T],
+        cb: &mut [T],
+        cr: &mut [T],
+        height: i32,
+        width: i32,
+        luma_stride: i32,
+        chroma_stride: i32,
+        chroma_subsamp_y: i32,
+        chroma_subsamp_x: i32,
+        mc_identity: bool,
+    ) -> i32 {
+        let mut scaling_lut = aom_grain_scaling_lut_t {
+            y: [0; 256],
+            cb: [0; 256],
+            cr: [0; 256],
+        };
+        let mut rng = aom_grain_rng_t {
+            random_register: params.random_seed,
+        };
+
+        let left_pad: i32 = 3;
+        let right_pad: i32 = 3;
+        let top_pad: i32 = 3;
+        let bottom_pad: i32 = 0;
+        let ar_padding: i32 = 3;
+        let chroma_subblock_size_y = LUMA_SUBBLOCK_SIZE_Y >> chroma_subsamp_y;
+        let chroma_subblock_size_x = LUMA_SUBBLOCK_SIZE_X >> chroma_subsamp_x;
+        let luma_block_size_y = top_pad + 2 * ar_padding + LUMA_SUBBLOCK_SIZE_Y * 2 + bottom_pad;
+        let luma_block_size_x =
+            left_pad + 2 * ar_padding + LUMA_SUBBLOCK_SIZE_X * 2 + 2 * ar_padding + right_pad;
+        let chroma_block_size_y = top_pad
+            + (2 >> chroma_subsamp_y) * ar_padding
+            + chroma_subblock_size_y * 2
+            + bottom_pad;
+        let chroma_block_size_x = left_pad
+            + (2 >> chroma_subsamp_x) * ar_padding
+            + chroma_subblock_size_x * 2
+            + (2 >> chroma_subsamp_x) * ar_padding
+            + right_pad;
+        let luma_grain_stride = luma_block_size_x;
+        let chroma_grain_stride = chroma_block_size_x;
+        let overlap = params.overlap_flag != 0;
+        let bit_depth = params.bit_depth as i32;
+        let grain_min = -(1 << (bit_depth - 1));
+        let grain_max = (1 << (bit_depth - 1)) - 1;
+
+        let Some((pred_pos_luma, pred_pos_chroma)) =
+            build_pred_positions(params.ar_coeff_lag, params.num_y_points > 0)
+        else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut y_line_buf) = try_alloc_zeroed::<i32>((luma_stride as usize) * 2) else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut cb_line_buf) =
+            try_alloc_zeroed::<i32>((chroma_stride as usize) * ((2 >> chroma_subsamp_y) as usize))
+        else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut cr_line_buf) =
+            try_alloc_zeroed::<i32>((chroma_stride as usize) * ((2 >> chroma_subsamp_y) as usize))
+        else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut y_col_buf) =
+            try_alloc_zeroed::<i32>(((LUMA_SUBBLOCK_SIZE_Y + 2) * 2) as usize)
+        else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let chroma_col_len =
+            ((chroma_subblock_size_y + (2 >> chroma_subsamp_y)) * (2 >> chroma_subsamp_x)) as usize;
+        let Some(mut cb_col_buf) = try_alloc_zeroed::<i32>(chroma_col_len) else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut cr_col_buf) = try_alloc_zeroed::<i32>(chroma_col_len) else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut luma_grain_block) =
+            try_alloc_zeroed::<i32>((luma_block_size_y * luma_block_size_x) as usize)
+        else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut cb_grain_block) =
+            try_alloc_zeroed::<i32>((chroma_block_size_y * chroma_block_size_x) as usize)
+        else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let Some(mut cr_grain_block) =
+            try_alloc_zeroed::<i32>((chroma_block_size_y * chroma_block_size_x) as usize)
+        else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+
+        generate_luma_grain_block(
+            params,
+            &mut rng,
+            &pred_pos_luma,
+            &mut luma_grain_block,
+            luma_block_size_y,
+            luma_block_size_x,
+            luma_grain_stride,
+            left_pad,
+            top_pad,
+            right_pad,
+            bottom_pad,
+        );
+        if !generate_chroma_grain_blocks(
+            params,
+            &mut rng,
+            &pred_pos_chroma,
+            &luma_grain_block,
+            &mut cb_grain_block,
+            &mut cr_grain_block,
+            luma_grain_stride,
+            chroma_block_size_y,
+            chroma_block_size_x,
+            chroma_grain_stride,
+            left_pad,
+            top_pad,
+            right_pad,
+            bottom_pad,
+            chroma_subsamp_y,
+            chroma_subsamp_x,
+        ) {
+            return -1;
+        }
+
+        init_scaling_function(
+            &params.scaling_points_y,
+            params.num_y_points,
+            &mut scaling_lut.y,
+        );
+        if params.chroma_scaling_from_luma != 0 {
+            scaling_lut.cb = scaling_lut.y;
+            scaling_lut.cr = scaling_lut.y;
+        } else {
+            init_scaling_function(
+                &params.scaling_points_cb,
+                params.num_cb_points,
+                &mut scaling_lut.cb,
+            );
+            init_scaling_function(
+                &params.scaling_points_cr,
+                params.num_cr_points,
+                &mut scaling_lut.cr,
+            );
+        }
+
+        let luma_stride_u = luma_stride as usize;
+        let chroma_stride_u = chroma_stride as usize;
+        let luma_grain_stride_u = luma_grain_stride as usize;
+        let chroma_grain_stride_u = chroma_grain_stride as usize;
+        let ch_col_stride = (2 >> chroma_subsamp_x) as usize;
+        let ch_h_overlap = 2 >> chroma_subsamp_y;
+        let ch_w_overlap = 2 >> chroma_subsamp_x;
+
+        let mut y: i32 = 0;
+        while y < height / 2 {
+            init_random_generator(&mut rng, y * 2, params.random_seed);
+            let mut x: i32 = 0;
+            while x < width / 2 {
+                let rand_val = get_random_number(&mut rng, 8);
+                let offset_x = (rand_val >> 4) & 15;
+                let offset_y = rand_val & 15;
+                let luma_offset_y = left_pad + 2 * ar_padding + (offset_y << 1);
+                let luma_offset_x = top_pad + 2 * ar_padding + (offset_x << 1);
+                let chroma_offset_y = top_pad
+                    + (2 >> chroma_subsamp_y) * ar_padding
+                    + offset_y * (2 >> chroma_subsamp_y);
+                let chroma_offset_x = left_pad
+                    + (2 >> chroma_subsamp_x) * ar_padding
+                    + offset_x * (2 >> chroma_subsamp_x);
+                let luma_g_base = (luma_offset_y * luma_grain_stride + luma_offset_x) as usize;
+                let chroma_g_base =
+                    (chroma_offset_y * chroma_grain_stride + chroma_offset_x) as usize;
+
+                if overlap && x != 0 {
+                    let y_h = (LUMA_SUBBLOCK_SIZE_Y + 2).min(height - (y << 1));
+                    let ch_h = (chroma_subblock_size_y + ch_h_overlap)
+                        .min((height - (y << 1)) >> chroma_subsamp_y);
+                    ver_boundary_overlap_in_place(
+                        &mut y_col_buf,
+                        2,
+                        &luma_grain_block,
+                        luma_g_base,
+                        luma_grain_stride_u,
+                        2,
+                        y_h,
+                        grain_min,
+                        grain_max,
+                    );
+                    ver_boundary_overlap_in_place(
+                        &mut cb_col_buf,
+                        ch_col_stride,
+                        &cb_grain_block,
+                        chroma_g_base,
+                        chroma_grain_stride_u,
+                        ch_w_overlap,
+                        ch_h,
+                        grain_min,
+                        grain_max,
+                    );
+                    ver_boundary_overlap_in_place(
+                        &mut cr_col_buf,
+                        ch_col_stride,
+                        &cr_grain_block,
+                        chroma_g_base,
+                        chroma_grain_stride_u,
+                        ch_w_overlap,
+                        ch_h,
+                        grain_min,
+                        grain_max,
+                    );
+                    let i = i32::from(y != 0);
+                    let luma_off = (((y + i) << 1) * luma_stride + (x << 1)) as usize;
+                    let chroma_off = (((y + i) << (1 - chroma_subsamp_y)) * chroma_stride
+                        + (x << (1 - chroma_subsamp_x)))
+                        as usize;
+                    let ch_col_off = (i * (2 - chroma_subsamp_y) * (2 - chroma_subsamp_x)) as usize;
                     add_noise_to_block(
                         params,
-                        &raw mut scaling_lut,
-                        luma.offset(((y + i << 1) * luma_stride) as isize)
-                            .offset((x << 1) as isize),
-                        cb.offset(((y + i << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        cr.offset(((y + i << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        luma_stride,
-                        chroma_stride,
-                        y_col_buf.offset((i * 4) as isize),
-                        cb_col_buf
-                            .offset((i * (2 - chroma_subsamp_y) * (2 - chroma_subsamp_x)) as isize),
-                        cr_col_buf
-                            .offset((i * (2 - chroma_subsamp_y) * (2 - chroma_subsamp_x)) as isize),
+                        &scaling_lut,
+                        luma,
+                        luma_off,
+                        cb,
+                        cr,
+                        chroma_off,
+                        luma_stride_u,
+                        chroma_stride_u,
+                        &y_col_buf,
+                        (i * 4) as usize,
+                        &cb_col_buf,
+                        ch_col_off,
+                        &cr_col_buf,
+                        ch_col_off,
                         2,
-                        2 - chroma_subsamp_x,
-                        (if (luma_subblock_size_y >> 1) < height / 2 - y {
-                            luma_subblock_size_y >> 1
-                        } else {
-                            height / 2 - y
-                        }) - i,
+                        (2 - chroma_subsamp_x) as usize,
+                        (LUMA_SUBBLOCK_SIZE_Y >> 1).min(height / 2 - y) - i,
                         1,
                         bit_depth,
                         chroma_subsamp_y,
@@ -1507,584 +1020,797 @@ unsafe extern "C-unwind" fn add_film_grain_run(
                         mc_identity,
                     );
                 }
-            }
-            if overlap != 0 && y != 0 {
-                if x != 0 {
-                    hor_boundary_overlap(
-                        y_line_buf.offset((x << 1) as isize),
-                        luma_stride,
-                        y_col_buf,
-                        2,
-                        y_line_buf.offset((x << 1) as isize),
-                        luma_stride,
-                        2,
+
+                if overlap && y != 0 {
+                    if x != 0 {
+                        hor_boundary_overlap_in_place(
+                            &mut y_line_buf,
+                            (x << 1) as usize,
+                            luma_stride_u,
+                            &y_col_buf,
+                            0,
+                            2,
+                            2,
+                            2,
+                            grain_min,
+                            grain_max,
+                        );
+                        let ch_line_off = (x * ch_w_overlap) as usize;
+                        hor_boundary_overlap_in_place(
+                            &mut cb_line_buf,
+                            ch_line_off,
+                            chroma_stride_u,
+                            &cb_col_buf,
+                            0,
+                            ch_col_stride,
+                            ch_w_overlap,
+                            ch_h_overlap,
+                            grain_min,
+                            grain_max,
+                        );
+                        hor_boundary_overlap_in_place(
+                            &mut cr_line_buf,
+                            ch_line_off,
+                            chroma_stride_u,
+                            &cr_col_buf,
+                            0,
+                            ch_col_stride,
+                            ch_w_overlap,
+                            ch_h_overlap,
+                            grain_min,
+                            grain_max,
+                        );
+                    }
+                    let x_start_half = if x != 0 { x + 1 } else { 0 };
+                    let x_skip = i32::from(x != 0);
+                    let y_line_off = (x_start_half << 1) as usize;
+                    let y_w =
+                        (LUMA_SUBBLOCK_SIZE_X - (x_skip << 1)).min(width - (x_start_half << 1));
+                    hor_boundary_overlap_in_place(
+                        &mut y_line_buf,
+                        y_line_off,
+                        luma_stride_u,
+                        &luma_grain_block,
+                        luma_g_base + if x != 0 { 2 } else { 0 },
+                        luma_grain_stride_u,
+                        y_w,
                         2,
                         grain_min,
                         grain_max,
                     );
-                    hor_boundary_overlap(
-                        cb_line_buf.offset((x * (2 >> chroma_subsamp_x)) as isize),
-                        chroma_stride,
-                        cb_col_buf,
-                        2 >> chroma_subsamp_x,
-                        cb_line_buf.offset((x * (2 >> chroma_subsamp_x)) as isize),
-                        chroma_stride,
-                        2 >> chroma_subsamp_x,
-                        2 >> chroma_subsamp_y,
+                    let ch_line_off = (x_start_half << (1 - chroma_subsamp_x)) as usize;
+                    let ch_g_skip = (x_skip << (1 - chroma_subsamp_x)) as usize;
+                    let ch_w = (chroma_subblock_size_x - (x_skip << (1 - chroma_subsamp_x)))
+                        .min((width - (x_start_half << 1)) >> chroma_subsamp_x);
+                    hor_boundary_overlap_in_place(
+                        &mut cb_line_buf,
+                        ch_line_off,
+                        chroma_stride_u,
+                        &cb_grain_block,
+                        chroma_g_base + ch_g_skip,
+                        chroma_grain_stride_u,
+                        ch_w,
+                        ch_h_overlap,
                         grain_min,
                         grain_max,
                     );
-                    hor_boundary_overlap(
-                        cr_line_buf.offset((x * (2 >> chroma_subsamp_x)) as isize),
-                        chroma_stride,
-                        cr_col_buf,
-                        2 >> chroma_subsamp_x,
-                        cr_line_buf.offset((x * (2 >> chroma_subsamp_x)) as isize),
-                        chroma_stride,
-                        2 >> chroma_subsamp_x,
-                        2 >> chroma_subsamp_y,
+                    hor_boundary_overlap_in_place(
+                        &mut cr_line_buf,
+                        ch_line_off,
+                        chroma_stride_u,
+                        &cr_grain_block,
+                        chroma_g_base + ch_g_skip,
+                        chroma_grain_stride_u,
+                        ch_w,
+                        ch_h_overlap,
                         grain_min,
                         grain_max,
                     );
-                }
-                hor_boundary_overlap(
-                    y_line_buf.offset(((if x != 0 { x + 1 } else { 0 }) << 1) as isize),
-                    luma_stride,
-                    luma_grain_block
-                        .offset((luma_offset_y * luma_grain_stride) as isize)
-                        .offset(luma_offset_x as isize)
-                        .offset((if x != 0 { 2 } else { 0 }) as isize),
-                    luma_grain_stride,
-                    y_line_buf.offset(((if x != 0 { x + 1 } else { 0 }) << 1) as isize),
-                    luma_stride,
-                    if luma_subblock_size_x - ((if x != 0 { 1 } else { 0 }) << 1)
-                        < width - ((if x != 0 { x + 1 } else { 0 }) << 1)
-                    {
-                        luma_subblock_size_x - ((if x != 0 { 1 } else { 0 }) << 1)
-                    } else {
-                        width - ((if x != 0 { x + 1 } else { 0 }) << 1)
-                    },
-                    2,
-                    grain_min,
-                    grain_max,
-                );
-                hor_boundary_overlap(
-                    cb_line_buf.offset(
-                        ((if x != 0 { x + 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize,
-                    ),
-                    chroma_stride,
-                    cb_grain_block
-                        .offset((chroma_offset_y * chroma_grain_stride) as isize)
-                        .offset(chroma_offset_x as isize)
-                        .offset(((if x != 0 { 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize),
-                    chroma_grain_stride,
-                    cb_line_buf.offset(
-                        ((if x != 0 { x + 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize,
-                    ),
-                    chroma_stride,
-                    if chroma_subblock_size_x
-                        - ((if x != 0 { 1 } else { 0 }) << 1 - chroma_subsamp_x)
-                        < width - ((if x != 0 { x + 1 } else { 0 }) << 1) >> chroma_subsamp_x
-                    {
-                        chroma_subblock_size_x
-                            - ((if x != 0 { 1 } else { 0 }) << 1 - chroma_subsamp_x)
-                    } else {
-                        width - ((if x != 0 { x + 1 } else { 0 }) << 1) >> chroma_subsamp_x
-                    },
-                    2 >> chroma_subsamp_y,
-                    grain_min,
-                    grain_max,
-                );
-                hor_boundary_overlap(
-                    cr_line_buf.offset(
-                        ((if x != 0 { x + 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize,
-                    ),
-                    chroma_stride,
-                    cr_grain_block
-                        .offset((chroma_offset_y * chroma_grain_stride) as isize)
-                        .offset(chroma_offset_x as isize)
-                        .offset(((if x != 0 { 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize),
-                    chroma_grain_stride,
-                    cr_line_buf.offset(
-                        ((if x != 0 { x + 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize,
-                    ),
-                    chroma_stride,
-                    if chroma_subblock_size_x
-                        - ((if x != 0 { 1 } else { 0 }) << 1 - chroma_subsamp_x)
-                        < width - ((if x != 0 { x + 1 } else { 0 }) << 1) >> chroma_subsamp_x
-                    {
-                        chroma_subblock_size_x
-                            - ((if x != 0 { 1 } else { 0 }) << 1 - chroma_subsamp_x)
-                    } else {
-                        width - ((if x != 0 { x + 1 } else { 0 }) << 1) >> chroma_subsamp_x
-                    },
-                    2 >> chroma_subsamp_y,
-                    grain_min,
-                    grain_max,
-                );
-                if use_high_bit_depth != 0 {
-                    add_noise_to_block_hbd(
-                        params,
-                        &raw mut scaling_lut,
-                        (luma as *mut u16)
-                            .offset(((y << 1) * luma_stride) as isize)
-                            .offset((x << 1) as isize),
-                        (cb as *mut u16)
-                            .offset(((y << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        (cr as *mut u16)
-                            .offset(((y << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        luma_stride,
-                        chroma_stride,
-                        y_line_buf.offset((x << 1) as isize),
-                        cb_line_buf.offset((x << 1 - chroma_subsamp_x) as isize),
-                        cr_line_buf.offset((x << 1 - chroma_subsamp_x) as isize),
-                        luma_stride,
-                        chroma_stride,
-                        1,
-                        if (luma_subblock_size_x >> 1) < width / 2 - x {
-                            luma_subblock_size_x >> 1
-                        } else {
-                            width / 2 - x
-                        },
-                        bit_depth,
-                        chroma_subsamp_y,
-                        chroma_subsamp_x,
-                        mc_identity,
-                    );
-                } else {
+                    let luma_off = ((y << 1) * luma_stride + (x << 1)) as usize;
+                    let chroma_off = ((y << (1 - chroma_subsamp_y)) * chroma_stride
+                        + (x << (1 - chroma_subsamp_x)))
+                        as usize;
                     add_noise_to_block(
                         params,
-                        &raw mut scaling_lut,
-                        luma.offset(((y << 1) * luma_stride) as isize)
-                            .offset((x << 1) as isize),
-                        cb.offset(((y << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        cr.offset(((y << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                            .offset((x << 1 - chroma_subsamp_x) as isize),
-                        luma_stride,
-                        chroma_stride,
-                        y_line_buf.offset((x << 1) as isize),
-                        cb_line_buf.offset((x << 1 - chroma_subsamp_x) as isize),
-                        cr_line_buf.offset((x << 1 - chroma_subsamp_x) as isize),
-                        luma_stride,
-                        chroma_stride,
+                        &scaling_lut,
+                        luma,
+                        luma_off,
+                        cb,
+                        cr,
+                        chroma_off,
+                        luma_stride_u,
+                        chroma_stride_u,
+                        &y_line_buf,
+                        (x << 1) as usize,
+                        &cb_line_buf,
+                        (x << (1 - chroma_subsamp_x)) as usize,
+                        &cr_line_buf,
+                        (x << (1 - chroma_subsamp_x)) as usize,
+                        luma_stride_u,
+                        chroma_stride_u,
                         1,
-                        if (luma_subblock_size_x >> 1) < width / 2 - x {
-                            luma_subblock_size_x >> 1
-                        } else {
-                            width / 2 - x
-                        },
+                        (LUMA_SUBBLOCK_SIZE_X >> 1).min(width / 2 - x),
                         bit_depth,
                         chroma_subsamp_y,
                         chroma_subsamp_x,
                         mc_identity,
                     );
                 }
-            }
-            let i_0: i32 = if overlap != 0 && y != 0 { 1 } else { 0 };
-            let j: i32 = if overlap != 0 && x != 0 { 1 } else { 0 };
-            if use_high_bit_depth != 0 {
-                add_noise_to_block_hbd(
-                    params,
-                    &raw mut scaling_lut,
-                    (luma as *mut u16)
-                        .offset(((y + i_0 << 1) * luma_stride) as isize)
-                        .offset((x + j << 1) as isize),
-                    (cb as *mut u16)
-                        .offset(((y + i_0 << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                        .offset((x + j << 1 - chroma_subsamp_x) as isize),
-                    (cr as *mut u16)
-                        .offset(((y + i_0 << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                        .offset((x + j << 1 - chroma_subsamp_x) as isize),
-                    luma_stride,
-                    chroma_stride,
-                    luma_grain_block
-                        .offset(((luma_offset_y + (i_0 << 1)) * luma_grain_stride) as isize)
-                        .offset(luma_offset_x as isize)
-                        .offset((j << 1) as isize),
-                    cb_grain_block
-                        .offset(
-                            ((chroma_offset_y + (i_0 << 1 - chroma_subsamp_y))
-                                * chroma_grain_stride) as isize,
-                        )
-                        .offset(chroma_offset_x as isize)
-                        .offset((j << 1 - chroma_subsamp_x) as isize),
-                    cr_grain_block
-                        .offset(
-                            ((chroma_offset_y + (i_0 << 1 - chroma_subsamp_y))
-                                * chroma_grain_stride) as isize,
-                        )
-                        .offset(chroma_offset_x as isize)
-                        .offset((j << 1 - chroma_subsamp_x) as isize),
-                    luma_grain_stride,
-                    chroma_grain_stride,
-                    (if (luma_subblock_size_y >> 1) < height / 2 - y {
-                        luma_subblock_size_y >> 1
-                    } else {
-                        height / 2 - y
-                    }) - i_0,
-                    (if (luma_subblock_size_x >> 1) < width / 2 - x {
-                        luma_subblock_size_x >> 1
-                    } else {
-                        width / 2 - x
-                    }) - j,
-                    bit_depth,
-                    chroma_subsamp_y,
-                    chroma_subsamp_x,
-                    mc_identity,
-                );
-            } else {
+
+                let i = i32::from(overlap && y != 0);
+                let j = i32::from(overlap && x != 0);
+                let luma_off = (((y + i) << 1) * luma_stride + ((x + j) << 1)) as usize;
+                let chroma_off = (((y + i) << (1 - chroma_subsamp_y)) * chroma_stride
+                    + ((x + j) << (1 - chroma_subsamp_x)))
+                    as usize;
+                let luma_g_off = ((luma_offset_y + (i << 1)) * luma_grain_stride
+                    + luma_offset_x
+                    + (j << 1)) as usize;
+                let chroma_g_off = ((chroma_offset_y + (i << (1 - chroma_subsamp_y)))
+                    * chroma_grain_stride
+                    + chroma_offset_x
+                    + (j << (1 - chroma_subsamp_x))) as usize;
                 add_noise_to_block(
                     params,
-                    &raw mut scaling_lut,
-                    luma.offset(((y + i_0 << 1) * luma_stride) as isize)
-                        .offset((x + j << 1) as isize),
-                    cb.offset(((y + i_0 << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                        .offset((x + j << 1 - chroma_subsamp_x) as isize),
-                    cr.offset(((y + i_0 << 1 - chroma_subsamp_y) * chroma_stride) as isize)
-                        .offset((x + j << 1 - chroma_subsamp_x) as isize),
-                    luma_stride,
-                    chroma_stride,
-                    luma_grain_block
-                        .offset(((luma_offset_y + (i_0 << 1)) * luma_grain_stride) as isize)
-                        .offset(luma_offset_x as isize)
-                        .offset((j << 1) as isize),
-                    cb_grain_block
-                        .offset(
-                            ((chroma_offset_y + (i_0 << 1 - chroma_subsamp_y))
-                                * chroma_grain_stride) as isize,
-                        )
-                        .offset(chroma_offset_x as isize)
-                        .offset((j << 1 - chroma_subsamp_x) as isize),
-                    cr_grain_block
-                        .offset(
-                            ((chroma_offset_y + (i_0 << 1 - chroma_subsamp_y))
-                                * chroma_grain_stride) as isize,
-                        )
-                        .offset(chroma_offset_x as isize)
-                        .offset((j << 1 - chroma_subsamp_x) as isize),
-                    luma_grain_stride,
-                    chroma_grain_stride,
-                    (if (luma_subblock_size_y >> 1) < height / 2 - y {
-                        luma_subblock_size_y >> 1
-                    } else {
-                        height / 2 - y
-                    }) - i_0,
-                    (if (luma_subblock_size_x >> 1) < width / 2 - x {
-                        luma_subblock_size_x >> 1
-                    } else {
-                        width / 2 - x
-                    }) - j,
+                    &scaling_lut,
+                    luma,
+                    luma_off,
+                    cb,
+                    cr,
+                    chroma_off,
+                    luma_stride_u,
+                    chroma_stride_u,
+                    &luma_grain_block,
+                    luma_g_off,
+                    &cb_grain_block,
+                    chroma_g_off,
+                    &cr_grain_block,
+                    chroma_g_off,
+                    luma_grain_stride_u,
+                    chroma_grain_stride_u,
+                    (LUMA_SUBBLOCK_SIZE_Y >> 1).min(height / 2 - y) - i,
+                    (LUMA_SUBBLOCK_SIZE_X >> 1).min(width / 2 - x) - j,
                     bit_depth,
                     chroma_subsamp_y,
                     chroma_subsamp_x,
                     mc_identity,
                 );
-            }
-            if overlap != 0 {
-                if x != 0 {
+
+                if overlap {
+                    if x != 0 {
+                        copy_area(
+                            &y_col_buf,
+                            (LUMA_SUBBLOCK_SIZE_Y << 1) as usize,
+                            2,
+                            &mut y_line_buf,
+                            (x << 1) as usize,
+                            luma_stride_u,
+                            2,
+                            2,
+                        );
+                        let ch_col_bot =
+                            (chroma_subblock_size_y << (1 - chroma_subsamp_x)) as usize;
+                        let ch_line_off = (x << (1 - chroma_subsamp_x)) as usize;
+                        copy_area(
+                            &cb_col_buf,
+                            ch_col_bot,
+                            ch_col_stride,
+                            &mut cb_line_buf,
+                            ch_line_off,
+                            chroma_stride_u,
+                            ch_w_overlap,
+                            ch_h_overlap,
+                        );
+                        copy_area(
+                            &cr_col_buf,
+                            ch_col_bot,
+                            ch_col_stride,
+                            &mut cr_line_buf,
+                            ch_line_off,
+                            chroma_stride_u,
+                            ch_w_overlap,
+                            ch_h_overlap,
+                        );
+                    }
+                    let x_start_half = if x != 0 { x + 1 } else { 0 };
+                    let y_skip = if x != 0 { 2 } else { 0 };
+                    let ch_skip = if x != 0 { ch_w_overlap } else { 0 };
+                    let luma_bot_src = ((luma_offset_y + LUMA_SUBBLOCK_SIZE_Y) * luma_grain_stride
+                        + luma_offset_x
+                        + y_skip) as usize;
                     copy_area(
-                        y_col_buf.offset((luma_subblock_size_y << 1) as isize),
-                        2,
-                        y_line_buf.offset((x << 1) as isize),
-                        luma_stride,
-                        2,
+                        &luma_grain_block,
+                        luma_bot_src,
+                        luma_grain_stride_u,
+                        &mut y_line_buf,
+                        (x_start_half << 1) as usize,
+                        luma_stride_u,
+                        LUMA_SUBBLOCK_SIZE_X.min(width - (x << 1)) - y_skip,
                         2,
                     );
+                    let chroma_bot_src = ((chroma_offset_y + chroma_subblock_size_y)
+                        * chroma_grain_stride
+                        + chroma_offset_x
+                        + ch_skip) as usize;
+                    let ch_line_off = (x_start_half << (1 - chroma_subsamp_x)) as usize;
+                    let ch_copy_w = chroma_subblock_size_x
+                        .min((width - (x << 1)) >> chroma_subsamp_x)
+                        - ch_skip;
                     copy_area(
-                        cb_col_buf
-                            .offset((chroma_subblock_size_y << 1 - chroma_subsamp_x) as isize),
-                        2 >> chroma_subsamp_x,
-                        cb_line_buf.offset((x << 1 - chroma_subsamp_x) as isize),
-                        chroma_stride,
-                        2 >> chroma_subsamp_x,
-                        2 >> chroma_subsamp_y,
+                        &cb_grain_block,
+                        chroma_bot_src,
+                        chroma_grain_stride_u,
+                        &mut cb_line_buf,
+                        ch_line_off,
+                        chroma_stride_u,
+                        ch_copy_w,
+                        ch_h_overlap,
                     );
                     copy_area(
-                        cr_col_buf
-                            .offset((chroma_subblock_size_y << 1 - chroma_subsamp_x) as isize),
-                        2 >> chroma_subsamp_x,
-                        cr_line_buf.offset((x << 1 - chroma_subsamp_x) as isize),
-                        chroma_stride,
-                        2 >> chroma_subsamp_x,
-                        2 >> chroma_subsamp_y,
+                        &cr_grain_block,
+                        chroma_bot_src,
+                        chroma_grain_stride_u,
+                        &mut cr_line_buf,
+                        ch_line_off,
+                        chroma_stride_u,
+                        ch_copy_w,
+                        ch_h_overlap,
+                    );
+                    let y_h = (LUMA_SUBBLOCK_SIZE_Y + 2).min(height - (y << 1));
+                    let ch_h = (chroma_subblock_size_y + ch_h_overlap)
+                        .min((height - (y << 1)) >> chroma_subsamp_y);
+                    copy_area(
+                        &luma_grain_block,
+                        luma_g_base + LUMA_SUBBLOCK_SIZE_X as usize,
+                        luma_grain_stride_u,
+                        &mut y_col_buf,
+                        0,
+                        2,
+                        2,
+                        y_h,
+                    );
+                    copy_area(
+                        &cb_grain_block,
+                        chroma_g_base + chroma_subblock_size_x as usize,
+                        chroma_grain_stride_u,
+                        &mut cb_col_buf,
+                        0,
+                        ch_col_stride,
+                        ch_w_overlap,
+                        ch_h,
+                    );
+                    copy_area(
+                        &cr_grain_block,
+                        chroma_g_base + chroma_subblock_size_x as usize,
+                        chroma_grain_stride_u,
+                        &mut cr_col_buf,
+                        0,
+                        ch_col_stride,
+                        ch_w_overlap,
+                        ch_h,
                     );
                 }
-                copy_area(
-                    luma_grain_block
-                        .offset(
-                            ((luma_offset_y + luma_subblock_size_y) * luma_grain_stride) as isize,
-                        )
-                        .offset(luma_offset_x as isize)
-                        .offset((if x != 0 { 2 } else { 0 }) as isize),
-                    luma_grain_stride,
-                    y_line_buf.offset(((if x != 0 { x + 1 } else { 0 }) << 1) as isize),
-                    luma_stride,
-                    (if luma_subblock_size_x < width - (x << 1) {
-                        luma_subblock_size_x
-                    } else {
-                        width - (x << 1)
-                    }) - (if x != 0 { 2 } else { 0 }),
-                    2,
-                );
-                copy_area(
-                    cb_grain_block
-                        .offset(
-                            ((chroma_offset_y + chroma_subblock_size_y) * chroma_grain_stride)
-                                as isize,
-                        )
-                        .offset(chroma_offset_x as isize)
-                        .offset((if x != 0 { 2 >> chroma_subsamp_x } else { 0 }) as isize),
-                    chroma_grain_stride,
-                    cb_line_buf.offset(
-                        ((if x != 0 { x + 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize,
-                    ),
-                    chroma_stride,
-                    (if chroma_subblock_size_x < width - (x << 1) >> chroma_subsamp_x {
-                        chroma_subblock_size_x
-                    } else {
-                        width - (x << 1) >> chroma_subsamp_x
-                    }) - (if x != 0 { 2 >> chroma_subsamp_x } else { 0 }),
-                    2 >> chroma_subsamp_y,
-                );
-                copy_area(
-                    cr_grain_block
-                        .offset(
-                            ((chroma_offset_y + chroma_subblock_size_y) * chroma_grain_stride)
-                                as isize,
-                        )
-                        .offset(chroma_offset_x as isize)
-                        .offset((if x != 0 { 2 >> chroma_subsamp_x } else { 0 }) as isize),
-                    chroma_grain_stride,
-                    cr_line_buf.offset(
-                        ((if x != 0 { x + 1 } else { 0 }) << 1 - chroma_subsamp_x) as isize,
-                    ),
-                    chroma_stride,
-                    (if chroma_subblock_size_x < width - (x << 1) >> chroma_subsamp_x {
-                        chroma_subblock_size_x
-                    } else {
-                        width - (x << 1) >> chroma_subsamp_x
-                    }) - (if x != 0 { 2 >> chroma_subsamp_x } else { 0 }),
-                    2 >> chroma_subsamp_y,
-                );
-                copy_area(
-                    luma_grain_block
-                        .offset((luma_offset_y * luma_grain_stride) as isize)
-                        .offset(luma_offset_x as isize)
-                        .offset(luma_subblock_size_x as isize),
-                    luma_grain_stride,
-                    y_col_buf,
-                    2,
-                    2,
-                    if (luma_subblock_size_y + 2) < height - (y << 1) {
-                        luma_subblock_size_y + 2
-                    } else {
-                        height - (y << 1)
-                    },
-                );
-                copy_area(
-                    cb_grain_block
-                        .offset((chroma_offset_y * chroma_grain_stride) as isize)
-                        .offset(chroma_offset_x as isize)
-                        .offset(chroma_subblock_size_x as isize),
-                    chroma_grain_stride,
-                    cb_col_buf,
-                    2 >> chroma_subsamp_x,
-                    2 >> chroma_subsamp_x,
-                    if chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                        < height - (y << 1) >> chroma_subsamp_y
-                    {
-                        chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                    } else {
-                        height - (y << 1) >> chroma_subsamp_y
-                    },
-                );
-                copy_area(
-                    cr_grain_block
-                        .offset((chroma_offset_y * chroma_grain_stride) as isize)
-                        .offset(chroma_offset_x as isize)
-                        .offset(chroma_subblock_size_x as isize),
-                    chroma_grain_stride,
-                    cr_col_buf,
-                    2 >> chroma_subsamp_x,
-                    2 >> chroma_subsamp_x,
-                    if chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                        < height - (y << 1) >> chroma_subsamp_y
-                    {
-                        chroma_subblock_size_y + (2 >> chroma_subsamp_y)
-                    } else {
-                        height - (y << 1) >> chroma_subsamp_y
-                    },
-                );
+                x += LUMA_SUBBLOCK_SIZE_X >> 1;
             }
-            x += luma_subblock_size_x >> 1;
+            y += LUMA_SUBBLOCK_SIZE_Y >> 1;
         }
-        y += luma_subblock_size_y >> 1;
+        0
     }
-    dealloc_arrays(
-        params,
-        &raw mut pred_pos_luma,
-        &raw mut pred_pos_chroma,
-        &raw mut luma_grain_block,
-        &raw mut cb_grain_block,
-        &raw mut cr_grain_block,
-        &raw mut y_line_buf,
-        &raw mut cb_line_buf,
-        &raw mut cr_line_buf,
-        &raw mut y_col_buf,
-        &raw mut cb_col_buf,
-        &raw mut cr_col_buf,
-    );
-    return 0;
 }
+
+// SAFETY: caller guarantees `params`, `src`, and `dst` are valid pointers;
+// `src` planes cover `d_w x d_h` initialized luma samples (and subsampled
+// chroma samples when `monochrome == 0`) at `src->stride`; and `dst` planes
+// have writable storage for even-rounded `width x height` luma samples (and
+// subsampled chroma samples when `monochrome == 0`) at `dst->stride`.
 pub unsafe extern "C-unwind" fn av1_add_film_grain(
     params: *const aom_film_grain_t,
     src: *const aom_image_t,
     dst: *mut aom_image_t,
 ) -> i32 {
-    let mut luma: *mut u8 = 0 as *mut u8;
-    let mut cb: *mut u8 = 0 as *mut u8;
-    let mut cr: *mut u8 = 0 as *mut u8;
-    let mut height: i32 = 0;
-    let mut width: i32 = 0;
-    let mut luma_stride: i32 = 0;
-    let mut chroma_stride: i32 = 0;
-    let mut use_high_bit_depth: i32 = 0;
-    let mut chroma_subsamp_x: i32 = 0;
-    let mut chroma_subsamp_y: i32 = 0;
-    let mc_identity: i32 = if (*src).mc as u32 == AOM_CICP_MC_IDENTITY as i32 as u32 {
-        1
-    } else {
-        0
+    let params_ref = &*params;
+    let src_ref = &*src;
+    let Some(spec) = core::parse_image_format(src_ref.fmt as u32) else {
+        eprint!("Film grain error: input format is not supported!");
+        return -1;
     };
-    match (*src).fmt as u32 {
-        258 => {
-            use_high_bit_depth = 0;
-            chroma_subsamp_x = 1;
-            chroma_subsamp_y = 1;
-        }
-        2306 => {
-            use_high_bit_depth = 1;
-            chroma_subsamp_x = 1;
-            chroma_subsamp_y = 1;
-        }
-        262 => {
-            use_high_bit_depth = 0;
-            chroma_subsamp_x = 0;
-            chroma_subsamp_y = 0;
-        }
-        2310 => {
-            use_high_bit_depth = 1;
-            chroma_subsamp_x = 0;
-            chroma_subsamp_y = 0;
-        }
-        261 => {
-            use_high_bit_depth = 0;
-            chroma_subsamp_x = 1;
-            chroma_subsamp_y = 0;
-        }
-        2309 => {
-            use_high_bit_depth = 1;
-            chroma_subsamp_x = 1;
-            chroma_subsamp_y = 0;
-        }
-        _ => {
-            fprintf(
-                crate::platform::ferrisma_stderr(),
-                b"Film grain error: input format is not supported!\0" as *const u8
-                    as *const core::ffi::c_char,
-            );
-            return -1;
-        }
-    }
     c_assert!(
-        (*params).bit_depth == (*src).bit_depth,
+        params_ref.bit_depth == src_ref.bit_depth,
         c"params->bit_depth == src->bit_depth",
         c"upstream/aom/av1/decoder/grain_synthesis.c",
         1433,
         c"av1_add_film_grain"
     );
-    (*dst).fmt = (*src).fmt;
-    (*dst).bit_depth = (*src).bit_depth;
-    (*dst).r_w = (*src).r_w;
-    (*dst).r_h = (*src).r_h;
-    (*dst).d_w = (*src).d_w;
-    (*dst).d_h = (*src).d_h;
-    (*dst).cp = (*src).cp;
-    (*dst).tc = (*src).tc;
-    (*dst).mc = (*src).mc;
-    (*dst).monochrome = (*src).monochrome;
-    (*dst).csp = (*src).csp;
-    (*dst).range = (*src).range;
-    (*dst).x_chroma_shift = (*src).x_chroma_shift;
-    (*dst).y_chroma_shift = (*src).y_chroma_shift;
-    (*dst).temporal_id = (*src).temporal_id;
-    (*dst).spatial_id = (*src).spatial_id;
-    width = (if ((*src).d_w).wrapping_rem(2 as u32) != 0 {
-        ((*src).d_w).wrapping_add(1 as u32)
-    } else {
-        (*src).d_w
-    }) as i32;
-    height = (if ((*src).d_h).wrapping_rem(2 as u32) != 0 {
-        ((*src).d_h).wrapping_add(1 as u32)
-    } else {
-        (*src).d_h
-    }) as i32;
-    copy_rect(
-        (*src).planes[AOM_PLANE_Y as usize],
-        (*src).stride[AOM_PLANE_Y as usize],
-        (*dst).planes[AOM_PLANE_Y as usize],
-        (*dst).stride[AOM_PLANE_Y as usize],
-        (*src).d_w as i32,
-        (*src).d_h as i32,
-        use_high_bit_depth,
-    );
-    extend_even(
-        (*dst).planes[AOM_PLANE_Y as usize],
-        (*dst).stride[AOM_PLANE_Y as usize],
-        (*src).d_w as i32,
-        (*src).d_h as i32,
-        use_high_bit_depth,
-    );
-    if (*src).monochrome == 0 {
-        copy_rect(
-            (*src).planes[AOM_PLANE_U as usize],
-            (*src).stride[AOM_PLANE_U as usize],
-            (*dst).planes[AOM_PLANE_U as usize],
-            (*dst).stride[AOM_PLANE_U as usize],
-            width >> chroma_subsamp_x,
-            height >> chroma_subsamp_y,
-            use_high_bit_depth,
+
+    let dst_ref = &mut *dst;
+    dst_ref.fmt = src_ref.fmt;
+    dst_ref.bit_depth = src_ref.bit_depth;
+    dst_ref.r_w = src_ref.r_w;
+    dst_ref.r_h = src_ref.r_h;
+    dst_ref.d_w = src_ref.d_w;
+    dst_ref.d_h = src_ref.d_h;
+    dst_ref.cp = src_ref.cp;
+    dst_ref.tc = src_ref.tc;
+    dst_ref.mc = src_ref.mc;
+    dst_ref.monochrome = src_ref.monochrome;
+    dst_ref.csp = src_ref.csp;
+    dst_ref.range = src_ref.range;
+    dst_ref.x_chroma_shift = src_ref.x_chroma_shift;
+    dst_ref.y_chroma_shift = src_ref.y_chroma_shift;
+    dst_ref.temporal_id = src_ref.temporal_id;
+    dst_ref.spatial_id = src_ref.spatial_id;
+
+    let d_w = src_ref.d_w as usize;
+    let d_h = src_ref.d_h as usize;
+    let width = if d_w % 2 != 0 { d_w + 1 } else { d_w };
+    let height = if d_h % 2 != 0 { d_h + 1 } else { d_h };
+    let ch_w = width >> spec.chroma_subsamp_x;
+    let ch_h = height >> spec.chroma_subsamp_y;
+    let mc_identity = src_ref.mc as u32 == AOM_CICP_MC_IDENTITY as u32;
+    let monochrome = src_ref.monochrome != 0;
+
+    let copy_from_plane = |src_ptr: *const u8,
+                           src_stride: isize,
+                           dst_bytes: *mut u8,
+                           dst_stride: usize,
+                           row_bytes: usize,
+                           rows: usize| {
+        for row in 0..rows {
+            ::core::ptr::copy_nonoverlapping(
+                src_ptr.offset((row as isize) * src_stride),
+                dst_bytes.add(row * dst_stride),
+                row_bytes,
+            );
+        }
+    };
+    let copy_to_plane = |src_bytes: *const u8,
+                         src_stride: usize,
+                         dst_ptr: *mut u8,
+                         dst_stride: isize,
+                         row_bytes: usize,
+                         rows: usize| {
+        for row in 0..rows {
+            ::core::ptr::copy_nonoverlapping(
+                src_bytes.add(row * src_stride),
+                dst_ptr.offset((row as isize) * dst_stride),
+                row_bytes,
+            );
+        }
+    };
+
+    if spec.use_high_bit_depth {
+        let Some(mut luma) = core::try_alloc_zeroed::<u16>(width * height) else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let (mut cb, mut cr) = if monochrome {
+            (Vec::new(), Vec::new())
+        } else {
+            let Some(u) = core::try_alloc_zeroed::<u16>(ch_w * ch_h) else {
+                return AOM_CODEC_MEM_ERROR as i32;
+            };
+            let Some(v) = core::try_alloc_zeroed::<u16>(ch_w * ch_h) else {
+                return AOM_CODEC_MEM_ERROR as i32;
+            };
+            (u, v)
+        };
+        copy_from_plane(
+            src_ref.planes[AOM_PLANE_Y as usize],
+            src_ref.stride[AOM_PLANE_Y as usize] as isize,
+            luma.as_mut_ptr().cast::<u8>(),
+            width * 2,
+            d_w * 2,
+            d_h,
         );
-        copy_rect(
-            (*src).planes[AOM_PLANE_V as usize],
-            (*src).stride[AOM_PLANE_V as usize],
-            (*dst).planes[AOM_PLANE_V as usize],
-            (*dst).stride[AOM_PLANE_V as usize],
-            width >> chroma_subsamp_x,
-            height >> chroma_subsamp_y,
-            use_high_bit_depth,
+        core::extend_even_plane(&mut luma, width, d_w, d_h);
+        if !monochrome {
+            copy_from_plane(
+                src_ref.planes[AOM_PLANE_U as usize],
+                src_ref.stride[AOM_PLANE_U as usize] as isize,
+                cb.as_mut_ptr().cast::<u8>(),
+                ch_w * 2,
+                ch_w * 2,
+                ch_h,
+            );
+            copy_from_plane(
+                src_ref.planes[AOM_PLANE_V as usize],
+                src_ref.stride[AOM_PLANE_V as usize] as isize,
+                cr.as_mut_ptr().cast::<u8>(),
+                ch_w * 2,
+                ch_w * 2,
+                ch_h,
+            );
+        }
+        let ret = core::add_film_grain_run(
+            params_ref,
+            &mut luma,
+            &mut cb,
+            &mut cr,
+            height as i32,
+            width as i32,
+            width as i32,
+            ch_w as i32,
+            spec.chroma_subsamp_y,
+            spec.chroma_subsamp_x,
+            mc_identity,
+        );
+        if ret == 0 {
+            copy_to_plane(
+                luma.as_ptr().cast::<u8>(),
+                width * 2,
+                dst_ref.planes[AOM_PLANE_Y as usize],
+                dst_ref.stride[AOM_PLANE_Y as usize] as isize,
+                width * 2,
+                height,
+            );
+            if !monochrome {
+                copy_to_plane(
+                    cb.as_ptr().cast::<u8>(),
+                    ch_w * 2,
+                    dst_ref.planes[AOM_PLANE_U as usize],
+                    dst_ref.stride[AOM_PLANE_U as usize] as isize,
+                    ch_w * 2,
+                    ch_h,
+                );
+                copy_to_plane(
+                    cr.as_ptr().cast::<u8>(),
+                    ch_w * 2,
+                    dst_ref.planes[AOM_PLANE_V as usize],
+                    dst_ref.stride[AOM_PLANE_V as usize] as isize,
+                    ch_w * 2,
+                    ch_h,
+                );
+            }
+        }
+        ret
+    } else {
+        let Some(mut luma) = core::try_alloc_zeroed::<u8>(width * height) else {
+            return AOM_CODEC_MEM_ERROR as i32;
+        };
+        let (mut cb, mut cr) = if monochrome {
+            (Vec::new(), Vec::new())
+        } else {
+            let Some(u) = core::try_alloc_zeroed::<u8>(ch_w * ch_h) else {
+                return AOM_CODEC_MEM_ERROR as i32;
+            };
+            let Some(v) = core::try_alloc_zeroed::<u8>(ch_w * ch_h) else {
+                return AOM_CODEC_MEM_ERROR as i32;
+            };
+            (u, v)
+        };
+        copy_from_plane(
+            src_ref.planes[AOM_PLANE_Y as usize],
+            src_ref.stride[AOM_PLANE_Y as usize] as isize,
+            luma.as_mut_ptr(),
+            width,
+            d_w,
+            d_h,
+        );
+        core::extend_even_plane(&mut luma, width, d_w, d_h);
+        if !monochrome {
+            copy_from_plane(
+                src_ref.planes[AOM_PLANE_U as usize],
+                src_ref.stride[AOM_PLANE_U as usize] as isize,
+                cb.as_mut_ptr(),
+                ch_w,
+                ch_w,
+                ch_h,
+            );
+            copy_from_plane(
+                src_ref.planes[AOM_PLANE_V as usize],
+                src_ref.stride[AOM_PLANE_V as usize] as isize,
+                cr.as_mut_ptr(),
+                ch_w,
+                ch_w,
+                ch_h,
+            );
+        }
+        let ret = core::add_film_grain_run(
+            params_ref,
+            &mut luma,
+            &mut cb,
+            &mut cr,
+            height as i32,
+            width as i32,
+            width as i32,
+            ch_w as i32,
+            spec.chroma_subsamp_y,
+            spec.chroma_subsamp_x,
+            mc_identity,
+        );
+        if ret == 0 {
+            copy_to_plane(
+                luma.as_ptr(),
+                width,
+                dst_ref.planes[AOM_PLANE_Y as usize],
+                dst_ref.stride[AOM_PLANE_Y as usize] as isize,
+                width,
+                height,
+            );
+            if !monochrome {
+                copy_to_plane(
+                    cb.as_ptr(),
+                    ch_w,
+                    dst_ref.planes[AOM_PLANE_U as usize],
+                    dst_ref.stride[AOM_PLANE_U as usize] as isize,
+                    ch_w,
+                    ch_h,
+                );
+                copy_to_plane(
+                    cr.as_ptr(),
+                    ch_w,
+                    dst_ref.planes[AOM_PLANE_V as usize],
+                    dst_ref.stride[AOM_PLANE_V as usize] as isize,
+                    ch_w,
+                    ch_h,
+                );
+            }
+        }
+        ret
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::core::mem::MaybeUninit;
+
+    fn sample_grain_params(bit_depth: u32, ar_lag: i32, overlap: i32) -> aom_film_grain_t {
+        let mut params: aom_film_grain_t = unsafe { ::core::mem::zeroed() };
+        params.apply_grain = 1;
+        params.update_parameters = 1;
+        params.scaling_points_y[0] = [0, 20];
+        params.scaling_points_y[1] = [128, 60];
+        params.scaling_points_y[2] = [255, 30];
+        params.num_y_points = 3;
+        params.scaling_points_cb[0] = [16, 12];
+        params.scaling_points_cb[1] = [240, 28];
+        params.num_cb_points = 2;
+        params.scaling_points_cr[0] = [16, 10];
+        params.scaling_points_cr[1] = [240, 24];
+        params.num_cr_points = 2;
+        params.scaling_shift = 8;
+        params.ar_coeff_lag = ar_lag;
+        params.ar_coeff_shift = 7;
+        for (i, coeff) in params.ar_coeffs_y.iter_mut().enumerate() {
+            *coeff = if i % 2 == 0 { 8 } else { -4 };
+        }
+        for (i, coeff) in params.ar_coeffs_cb.iter_mut().enumerate() {
+            *coeff = if i % 3 == 0 { 6 } else { -3 };
+        }
+        for (i, coeff) in params.ar_coeffs_cr.iter_mut().enumerate() {
+            *coeff = if i % 3 == 1 { 5 } else { -2 };
+        }
+        params.grain_scale_shift = 0;
+        params.random_seed = 7391;
+        params.cb_mult = 128;
+        params.cb_luma_mult = 192;
+        params.cb_offset = 256;
+        params.cr_mult = 128;
+        params.cr_luma_mult = 192;
+        params.cr_offset = 256;
+        params.overlap_flag = overlap;
+        params.clip_to_restricted_range = 1;
+        params.bit_depth = bit_depth;
+        params
+    }
+
+    #[test]
+    fn scaling_lut_and_interpolation_for_8_10_12_bit() {
+        let points = [[16, 20], [128, 84], [240, 40]];
+        let mut lut = [0i32; 256];
+        core::init_scaling_function(&points, 3, &mut lut);
+        assert_eq!(lut[0], 20);
+        assert_eq!(lut[16], 20);
+        assert_eq!(lut[128], 84);
+        assert_eq!(lut[240], 40);
+        assert_eq!(lut[255], 40);
+        // Midpoint between 16 (20) and 128 (84) is 72 -> 52.
+        assert_eq!(lut[72], 52);
+
+        // 8-bit direct lookup
+        assert_eq!(core::scale_lut(&lut, 72, 8), 52);
+        // 10-bit exact grid point and fractional interpolation
+        assert_eq!(core::scale_lut(&lut, 72 << 2, 10), 52);
+        assert_eq!(core::scale_lut(&lut, 255 << 2, 10), lut[255]);
+        let interp_10 = core::scale_lut(&lut, (16 << 2) + 2, 10);
+        assert!((lut[16]..=lut[17]).contains(&interp_10));
+        // 12-bit boundary and interpolation
+        assert_eq!(core::scale_lut(&lut, 255 << 4, 12), lut[255]);
+        let interp_12 = core::scale_lut(&lut, (16 << 4) + 8, 12);
+        assert!((lut[16]..=lut[17]).contains(&interp_12));
+    }
+
+    #[test]
+    fn prng_sequence_is_deterministic_and_matches_av1_lfsr() {
+        let mut rng = aom_grain_rng_t { random_register: 0 };
+        core::init_random_generator(&mut rng, 0, 0x1234);
+        let init_reg = rng.random_register;
+        assert_eq!(init_reg, 0x1234 ^ (178 << 8) ^ 105);
+        let first = core::get_random_number(&mut rng, 11);
+        let second = core::get_random_number(&mut rng, 8);
+        assert!((0..2048).contains(&first));
+        assert!((0..256).contains(&second));
+
+        let mut rng2 = aom_grain_rng_t { random_register: 0 };
+        core::init_random_generator(&mut rng2, 0, 0x1234);
+        assert_eq!(core::get_random_number(&mut rng2, 11), first);
+        assert_eq!(core::get_random_number(&mut rng2, 8), second);
+    }
+
+    #[test]
+    fn film_grain_8bit_odd_dimensions_and_overlap_miri_clean() {
+        // Exercises odd dimensions (33x35 -> 34x36), overlap blending across
+        // 32x32 subblock boundaries, and uninitialized dst padding.
+        let params = sample_grain_params(8, 3, 1);
+        let d_w = 33usize;
+        let d_h = 35usize;
+        let w_even = 34usize;
+        let h_even = 36usize;
+        let y_stride = 48usize;
+        let c_stride = 24usize;
+
+        let mut src_y = vec![0u8; h_even * y_stride];
+        let mut src_u = vec![128u8; (h_even / 2) * c_stride];
+        let mut src_v = vec![128u8; (h_even / 2) * c_stride];
+        for r in 0..d_h {
+            for c in 0..d_w {
+                src_y[r * y_stride + c] = (32 + ((r * 5 + c * 3) % 180)) as u8;
+            }
+        }
+        for r in 0..(h_even / 2) {
+            for c in 0..(w_even / 2) {
+                src_u[r * c_stride + c] = (96 + ((r + c) % 64)) as u8;
+                src_v[r * c_stride + c] = (140 - ((r + c) % 48)) as u8;
+            }
+        }
+
+        // Leave destination planes completely uninitialized to prove the shim
+        // never forms references over uninitialized memory.
+        let mut dst_y: Vec<MaybeUninit<u8>> = vec![MaybeUninit::uninit(); h_even * y_stride];
+        let mut dst_u: Vec<MaybeUninit<u8>> = vec![MaybeUninit::uninit(); (h_even / 2) * c_stride];
+        let mut dst_v: Vec<MaybeUninit<u8>> = vec![MaybeUninit::uninit(); (h_even / 2) * c_stride];
+
+        let mut src_img: aom_image_t = unsafe { ::core::mem::zeroed() };
+        src_img.fmt = AOM_IMG_FMT_I420;
+        src_img.bit_depth = 8;
+        src_img.d_w = d_w as u32;
+        src_img.d_h = d_h as u32;
+        src_img.r_w = d_w as u32;
+        src_img.r_h = d_h as u32;
+        src_img.planes[0] = src_y.as_mut_ptr();
+        src_img.planes[1] = src_u.as_mut_ptr();
+        src_img.planes[2] = src_v.as_mut_ptr();
+        src_img.stride[0] = y_stride as i32;
+        src_img.stride[1] = c_stride as i32;
+        src_img.stride[2] = c_stride as i32;
+
+        let mut dst_img: aom_image_t = unsafe { ::core::mem::zeroed() };
+        dst_img.planes[0] = dst_y.as_mut_ptr().cast::<u8>();
+        dst_img.planes[1] = dst_u.as_mut_ptr().cast::<u8>();
+        dst_img.planes[2] = dst_v.as_mut_ptr().cast::<u8>();
+        dst_img.stride[0] = y_stride as i32;
+        dst_img.stride[1] = c_stride as i32;
+        dst_img.stride[2] = c_stride as i32;
+
+        let ret = unsafe { av1_add_film_grain(&params, &src_img, &mut dst_img) };
+        assert_eq!(ret, 0);
+
+        let mut changed_y = 0usize;
+        for r in 0..h_even {
+            for c in 0..w_even {
+                let v = unsafe { dst_y[r * y_stride + c].assume_init() };
+                assert!(
+                    (16..=235).contains(&v),
+                    "restricted-range Y out of bounds: {v}"
+                );
+                if r < d_h && c < d_w && v != src_y[r * y_stride + c] {
+                    changed_y += 1;
+                }
+            }
+        }
+        assert!(changed_y > 0, "expected film grain to perturb luma samples");
+        for r in 0..(h_even / 2) {
+            for c in 0..(w_even / 2) {
+                let u = unsafe { dst_u[r * c_stride + c].assume_init() };
+                let v = unsafe { dst_v[r * c_stride + c].assume_init() };
+                assert!((16..=240).contains(&u));
+                assert!((16..=240).contains(&v));
+            }
+        }
+    }
+
+    #[test]
+    fn film_grain_10bit_and_12bit_with_ar_lag_and_chroma_from_luma() {
+        for &(bit_depth, fmt, ss_x, ss_y, mc_id) in &[
+            (10u32, AOM_IMG_FMT_I42016, 1usize, 1usize, false),
+            (12u32, AOM_IMG_FMT_I44416, 0usize, 0usize, true),
+            (10u32, AOM_IMG_FMT_I42216, 1usize, 0usize, false),
+        ] {
+            let mut params = sample_grain_params(bit_depth, 2, 1);
+            params.chroma_scaling_from_luma = 1;
+            let w = 36usize;
+            let h = 36usize;
+            let cw = w >> ss_x;
+            let ch = h >> ss_y;
+            let shift = bit_depth - 8;
+
+            let mut src_y = vec![(120u16) << shift; w * h];
+            let mut src_u = vec![(128u16) << shift; cw * ch];
+            let mut src_v = vec![(128u16) << shift; cw * ch];
+            let mut dst_y = vec![0u16; w * h];
+            let mut dst_u = vec![0u16; cw * ch];
+            let mut dst_v = vec![0u16; cw * ch];
+
+            let mut src_img: aom_image_t = unsafe { ::core::mem::zeroed() };
+            src_img.fmt = fmt;
+            src_img.bit_depth = bit_depth;
+            src_img.d_w = w as u32;
+            src_img.d_h = h as u32;
+            src_img.mc = if mc_id {
+                AOM_CICP_MC_IDENTITY
+            } else {
+                AOM_CICP_MC_BT_709
+            };
+            src_img.planes[0] = src_y.as_mut_ptr().cast::<u8>();
+            src_img.planes[1] = src_u.as_mut_ptr().cast::<u8>();
+            src_img.planes[2] = src_v.as_mut_ptr().cast::<u8>();
+            src_img.stride[0] = (w * 2) as i32;
+            src_img.stride[1] = (cw * 2) as i32;
+            src_img.stride[2] = (cw * 2) as i32;
+
+            let mut dst_img: aom_image_t = unsafe { ::core::mem::zeroed() };
+            dst_img.planes[0] = dst_y.as_mut_ptr().cast::<u8>();
+            dst_img.planes[1] = dst_u.as_mut_ptr().cast::<u8>();
+            dst_img.planes[2] = dst_v.as_mut_ptr().cast::<u8>();
+            dst_img.stride[0] = (w * 2) as i32;
+            dst_img.stride[1] = (cw * 2) as i32;
+            dst_img.stride[2] = (cw * 2) as i32;
+
+            let ret = unsafe { av1_add_film_grain(&params, &src_img, &mut dst_img) };
+            assert_eq!(ret, 0);
+            let min_l = 16u16 << shift;
+            let max_l = 235u16 << shift;
+            let max_c = if mc_id { max_l } else { 240u16 << shift };
+            assert!(dst_y.iter().all(|&p| (min_l..=max_l).contains(&p)));
+            assert!(dst_u.iter().all(|&p| (min_l..=max_c).contains(&p)));
+            assert!(dst_v.iter().all(|&p| (min_l..=max_c).contains(&p)));
+            assert!(dst_y.iter().any(|&p| p != src_y[0]));
+        }
+    }
+
+    #[test]
+    fn film_grain_monochrome_and_unsupported_format() {
+        let mut params = sample_grain_params(8, 0, 0);
+        params.num_cb_points = 0;
+        params.num_cr_points = 0;
+        params.chroma_scaling_from_luma = 0;
+        params.clip_to_restricted_range = 0;
+
+        let mut src_y = vec![100u8; 16 * 16];
+        let mut dst_y = vec![0u8; 16 * 16];
+        let mut src_img: aom_image_t = unsafe { ::core::mem::zeroed() };
+        src_img.fmt = AOM_IMG_FMT_I420;
+        src_img.bit_depth = 8;
+        src_img.monochrome = 1;
+        src_img.d_w = 16;
+        src_img.d_h = 16;
+        src_img.planes[0] = src_y.as_mut_ptr();
+        src_img.stride[0] = 16;
+        let mut dst_img: aom_image_t = unsafe { ::core::mem::zeroed() };
+        dst_img.planes[0] = dst_y.as_mut_ptr();
+        dst_img.stride[0] = 16;
+
+        assert_eq!(
+            unsafe { av1_add_film_grain(&params, &src_img, &mut dst_img) },
+            0
+        );
+        assert!(dst_y.iter().any(|&p| p != 100));
+
+        // Unsupported image format returns -1 cleanly.
+        src_img.fmt = AOM_IMG_FMT_NONE;
+        assert_eq!(
+            unsafe { av1_add_film_grain(&params, &src_img, &mut dst_img) },
+            -1
         );
     }
-    luma = (*dst).planes[AOM_PLANE_Y as usize] as *mut u8;
-    cb = (*dst).planes[AOM_PLANE_U as usize] as *mut u8;
-    cr = (*dst).planes[AOM_PLANE_V as usize] as *mut u8;
-    luma_stride = (*dst).stride[AOM_PLANE_Y as usize] >> use_high_bit_depth;
-    chroma_stride = (*dst).stride[AOM_PLANE_U as usize] >> use_high_bit_depth;
-    return add_film_grain_run(
-        params,
-        luma,
-        cb,
-        cr,
-        height,
-        width,
-        luma_stride,
-        chroma_stride,
-        use_high_bit_depth,
-        chroma_subsamp_y,
-        chroma_subsamp_x,
-        mc_identity,
-    );
 }
