@@ -32,6 +32,7 @@ mod core {
     use crate::aom_dsp::prob::update_cdf_slice;
     use crate::av1::common::entropymv::{mv_joint_horizontal, mv_joint_vertical};
     use crate::av1::encoder::cost::av1_cost_symbol;
+    use crate::av1::encoder::types::MB_MODE_INFO_EXT;
     use crate::platform::c_assert;
     use crate::types::*;
 
@@ -478,6 +479,28 @@ mod core {
         }
     }
 
+    pub(super) fn get_ref_mv_from_ext(
+        ref_idx: i32,
+        rft: usize,
+        comp: bool,
+        ref_mv_idx: i32,
+        ext: &MB_MODE_INFO_EXT,
+    ) -> int_mv {
+        let gm = if comp {
+            int_mv { as_int: 0 }
+        } else {
+            ext.global_mvs[rft]
+        };
+        get_ref_mv_from_stack(
+            ref_idx,
+            comp,
+            ref_mv_idx,
+            ext.ref_mv_count[rft],
+            &ext.ref_mv_stack[rft],
+            gm,
+        )
+    }
+
     pub(super) fn adjusted_ref_mv_idx(
         mode: PREDICTION_MODE,
         ref_mv_idx: i32,
@@ -508,6 +531,19 @@ pub(crate) fn mv_class_and_offset(z: i32) -> (MV_CLASS_TYPE, i32) {
     core::get_mv_class(z)
 }
 
+#[inline]
+fn build_nmv_cost_tables(
+    mvjoint: &mut [MaybeUninit<i32>],
+    mvcost0: &mut [MaybeUninit<i32>],
+    mvcost1: &mut [MaybeUninit<i32>],
+    ctx: &nmv_context,
+    precision: MvSubpelPrecision,
+) {
+    core::cost_tokens_from_cdf_uninit(mvjoint, &ctx.joints_cdf);
+    core::build_nmv_component_cost_table(mvcost0, &ctx.comps[0], precision);
+    core::build_nmv_component_cost_table(mvcost1, &ctx.comps[1], precision);
+}
+
 // SAFETY: caller guarantees `mv` and `ref_0` point to initialized `MV`s and
 // `mvctx` points to an exclusively-accessible initialized `nmv_context`.
 pub unsafe extern "C-unwind" fn av1_update_mv_stats(
@@ -527,10 +563,9 @@ pub unsafe extern "C-unwind" fn av1_build_nmv_component_cost_table(
     mvcomp: *const nmv_component,
     precision: MvSubpelPrecision,
 ) {
-    let table_len = 2 * MV_MAX as usize + 1;
-    let base = mvcost.offset(-(MV_MAX as isize)).cast::<MaybeUninit<i32>>();
-    let mvcost_table = ::core::slice::from_raw_parts_mut(base, table_len);
-    core::build_nmv_component_cost_table(mvcost_table, &*mvcomp, precision);
+    let b = mvcost.offset(-(MV_MAX as isize)).cast();
+    let t = ::core::slice::from_raw_parts_mut(b, 2 * MV_MAX as usize + 1);
+    core::build_nmv_component_cost_table(t, &*mvcomp, precision);
 }
 
 // SAFETY: caller guarantees `cpi` has initialized `common.features.cur_frame_force_integer_mv`
@@ -546,19 +581,10 @@ pub unsafe extern "C-unwind" fn av1_encode_mv(
     mvctx: *mut nmv_context,
     usehp: i32,
 ) {
-    let force_integer = *(&raw const (*cpi).common.features.cur_frame_force_integer_mv);
-    let auto_step = *(&raw const (*cpi).sf.mv_sf.auto_mv_step_size) != 0;
-    let max_mag = &mut *(&raw mut (*td).max_mv_magnitude);
-    core::encode_mv(
-        &mut *w,
-        *mv,
-        *ref_0,
-        &mut *mvctx,
-        usehp,
-        force_integer,
-        auto_step,
-        max_mag,
-    );
+    let fi = *(&raw const (*cpi).common.features.cur_frame_force_integer_mv);
+    let asz = *(&raw const (*cpi).sf.mv_sf.auto_mv_step_size) != 0;
+    let mm = &mut *(&raw mut (*td).max_mv_magnitude);
+    core::encode_mv(&mut *w, *mv, *ref_0, &mut *mvctx, usehp, fi, asz, mm);
 }
 
 // SAFETY: caller guarantees `w` points to a valid `aom_writer`, `mv` and `ref_0`
@@ -583,17 +609,11 @@ pub unsafe extern "C-unwind" fn av1_build_nmv_cost_table(
     ctx: *const nmv_context,
     precision: MvSubpelPrecision,
 ) {
-    let mvjoint_slice =
-        ::core::slice::from_raw_parts_mut(mvjoint.cast::<MaybeUninit<i32>>(), MV_JOINTS as usize);
-    let joints_cdf = &*(&raw const (*ctx).joints_cdf);
-    core::cost_tokens_from_cdf_uninit(mvjoint_slice, joints_cdf);
-    let comps = &*(&raw const (*ctx).comps);
-    for idx in 0..2 {
-        let center = *mvcost.add(idx);
-        let base = center.offset(-(MV_MAX as isize)).cast::<MaybeUninit<i32>>();
-        let table = ::core::slice::from_raw_parts_mut(base, 2 * MV_MAX as usize + 1);
-        core::build_nmv_component_cost_table(table, &comps[idx], precision);
-    }
+    let (len, off) = (2 * MV_MAX as usize + 1, -(MV_MAX as isize));
+    let j = ::core::slice::from_raw_parts_mut(mvjoint.cast(), MV_JOINTS as usize);
+    let c0 = ::core::slice::from_raw_parts_mut((*mvcost).offset(off).cast(), len);
+    let c1 = ::core::slice::from_raw_parts_mut((*mvcost.add(1)).offset(off).cast(), len);
+    build_nmv_cost_tables(j, c0, c1, &*ctx, precision);
 }
 
 // SAFETY: caller guarantees `ref_frame` points to 2 initialized `MV_REFERENCE_FRAME`
@@ -607,34 +627,17 @@ pub unsafe extern "C-unwind" fn av1_get_ref_mv_from_stack(
     mbmi_ext: *const MB_MODE_INFO_EXT,
 ) -> int_mv {
     let rft = av1_ref_frame_type(ref_frame) as usize;
-    let is_compound = i32::from(*ref_frame.add(1)) > INTRA_FRAME;
-    let stack = &*(&raw const (*mbmi_ext).ref_mv_stack[rft]);
-    let count = *(&raw const (*mbmi_ext).ref_mv_count[rft]);
-    // `global_mvs` is indexed by single reference frame (`0..REF_FRAMES`); compound
-    // reference frame types (`rft >= REF_FRAMES`) never consult `global_mvs`.
-    let global_mv = if is_compound {
-        int_mv { as_int: 0 }
-    } else {
-        *(&raw const (*mbmi_ext).global_mvs[rft])
-    };
-    core::get_ref_mv_from_stack(ref_idx, is_compound, ref_mv_idx, count, stack, global_mv)
+    let comp = i32::from(*ref_frame.add(1)) > INTRA_FRAME;
+    core::get_ref_mv_from_ext(ref_idx, rft, comp, ref_mv_idx, &*mbmi_ext)
 }
 
 // SAFETY: caller guarantees `x` has valid `e_mbd.mi[0]` pointing to an initialized
 // `MB_MODE_INFO` and valid `mbmi_ext` entries for its `ref_frame`.
 pub unsafe extern "C-unwind" fn av1_get_ref_mv(x: *const MACROBLOCK, ref_idx: i32) -> int_mv {
-    let mi_ptr = *(&raw const (*x).e_mbd.mi);
-    let mbmi = *mi_ptr;
-    let mode = *(&raw const (*mbmi).mode);
-    let ref_frame = *(&raw const (*mbmi).ref_frame);
-    let has_second = i32::from(ref_frame[1]) > INTRA_FRAME;
-    let ref_mv_idx = core::adjusted_ref_mv_idx(mode, i32::from((*mbmi).ref_mv_idx()), has_second);
-    av1_get_ref_mv_from_stack(
-        ref_idx,
-        ref_frame.as_ptr(),
-        ref_mv_idx,
-        &raw const (*x).mbmi_ext,
-    )
+    let m = *(*(&raw const (*x).e_mbd.mi));
+    let (rf, mode) = (*(&raw const (*m).ref_frame), *(&raw const (*m).mode));
+    let idx = core::adjusted_ref_mv_idx(mode, i32::from((*m).ref_mv_idx()), i32::from(rf[1]) > 0);
+    av1_get_ref_mv_from_stack(ref_idx, rf.as_ptr(), idx, &raw const (*x).mbmi_ext)
 }
 
 // SAFETY: caller guarantees `mbmi_ext` has valid reference-MV stack entries for
@@ -647,13 +650,12 @@ pub unsafe extern "C-unwind" fn av1_find_best_ref_mvs_from_stack(
     near_mv: *mut int_mv,
     is_integer: i32,
 ) {
-    let ref_frames = [ref_frame, NONE_FRAME as MV_REFERENCE_FRAME];
-    let mut nearest = av1_get_ref_mv_from_stack(0, ref_frames.as_ptr(), 0, mbmi_ext);
-    lower_mv_precision(&raw mut nearest.as_mv, allow_hp, is_integer);
-    *nearest_mv = nearest;
-    let mut near = av1_get_ref_mv_from_stack(0, ref_frames.as_ptr(), 1, mbmi_ext);
-    lower_mv_precision(&raw mut near.as_mv, allow_hp, is_integer);
-    *near_mv = near;
+    let rf = [ref_frame, NONE_FRAME as MV_REFERENCE_FRAME];
+    let mut n0 = av1_get_ref_mv_from_stack(0, rf.as_ptr(), 0, mbmi_ext);
+    let mut n1 = av1_get_ref_mv_from_stack(0, rf.as_ptr(), 1, mbmi_ext);
+    lower_mv_precision(&raw mut n0.as_mv, allow_hp, is_integer);
+    lower_mv_precision(&raw mut n1.as_mv, allow_hp, is_integer);
+    (*nearest_mv, *near_mv) = (n0, n1);
 }
 
 #[cfg(test)]

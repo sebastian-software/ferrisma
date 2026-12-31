@@ -12,7 +12,7 @@
 // Ported from upstream/aom/av1/encoder/intra_mode_search_utils.h: the functions and tables that more than one module uses.
 
 use crate::av1::common::av1_common_int::frame_is_intra_only;
-use crate::av1::common::blockd::{av1_allow_palette, av1_get_block_dimensions, get_uv_mode};
+use crate::av1::common::blockd::{av1_allow_palette, get_uv_mode};
 use crate::av1::common::common::get_unsigned_bits;
 use crate::av1::common::pred_common::{
     av1_get_palette_bsize_ctx, av1_get_palette_cache, av1_get_palette_mode_ctx,
@@ -264,6 +264,131 @@ pub(crate) mod core_impl {
         }
         total_rate
     }
+
+    #[inline]
+    pub(crate) fn intra_mode_info_cost_uv_base(
+        allow_screen_content_tools: i32,
+        mbmi: &MB_MODE_INFO,
+        bsize: BLOCK_SIZE,
+        mode_cost: i32,
+        mc: &ModeCosts,
+    ) -> (i32, Option<i32>) {
+        let input = IntraModeInfoCostUvInput {
+            allow_screen_content_tools,
+            mbmi_bsize: mbmi.bsize,
+            bsize,
+            uv_mode: mbmi.uv_mode,
+            use_intrabc: mbmi.use_intrabc() as i32,
+            palette_size_y: mbmi.palette_mode_info.palette_size[0] as i32,
+            palette_size_uv: mbmi.palette_mode_info.palette_size[1] as i32,
+            angle_delta_uv: mbmi.angle_delta[PLANE_TYPE_UV as usize] as i32,
+            mode_cost,
+        };
+        let mut need_plt = None;
+        let cost = intra_mode_info_cost_uv(
+            &input,
+            &mc.palette_uv_mode_cost,
+            &mc.palette_uv_size_cost,
+            &mc.angle_delta_cost,
+            |plt| {
+                need_plt = Some(plt);
+                0
+            },
+        );
+        (cost, need_plt)
+    }
+
+    #[inline]
+    pub(crate) fn needs_y_palette_ctx(
+        allow_screen_content_tools: i32,
+        mbmi: &MB_MODE_INFO,
+    ) -> bool {
+        av1_allow_palette(allow_screen_content_tools, mbmi.bsize) != 0
+            && mbmi.mode as i32 == DC_PRED as i32
+    }
+
+    #[inline]
+    pub(crate) fn intra_mode_info_cost_y_base(
+        allow_screen_content_tools: i32,
+        mbmi: &MB_MODE_INFO,
+        bsize: BLOCK_SIZE,
+        mode_cost: i32,
+        filter_intra_allowed: bool,
+        allow_intrabc: bool,
+        palette_mode_ctx: usize,
+        mc: &ModeCosts,
+    ) -> (i32, Option<i32>) {
+        let input = IntraModeInfoCostYInput {
+            allow_screen_content_tools,
+            mbmi_bsize: mbmi.bsize,
+            bsize,
+            mode: mbmi.mode,
+            palette_size_y: mbmi.palette_mode_info.palette_size[0] as i32,
+            use_filter_intra: mbmi.filter_intra_mode_info.use_filter_intra as i32,
+            filter_intra_mode: mbmi.filter_intra_mode_info.filter_intra_mode,
+            use_intrabc: mbmi.use_intrabc() as i32,
+            angle_delta_y: mbmi.angle_delta[PLANE_TYPE_Y as usize] as i32,
+            mode_cost,
+            filter_intra_allowed,
+            allow_intrabc,
+        };
+        let mut need_plt = None;
+        let cost = intra_mode_info_cost_y(
+            &input,
+            &mc.palette_y_mode_cost,
+            &mc.palette_y_size_cost,
+            &mc.filter_intra_cost,
+            &mc.filter_intra_mode_cost,
+            &mc.angle_delta_cost,
+            &mc.intrabc_cost,
+            || palette_mode_ctx,
+            |plt| {
+                need_plt = Some(plt);
+                0
+            },
+        );
+        (cost, need_plt)
+    }
+
+    #[inline]
+    pub(crate) fn assert_y_plane_unsampled(sx: i32, sy: i32) {
+        c_assert!(
+            sx == 0,
+            c"IMPLIES(plane == PLANE_TYPE_Y, pd->subsampling_x == 0)",
+            c"upstream/aom/av1/common/blockd.h",
+            1531,
+            c"av1_get_block_dimensions"
+        );
+        c_assert!(
+            sy == 0,
+            c"IMPLIES(plane == PLANE_TYPE_Y, pd->subsampling_y == 0)",
+            c"upstream/aom/av1/common/blockd.h",
+            1532,
+            c"av1_get_block_dimensions"
+        );
+    }
+
+    #[inline]
+    pub(crate) fn hog_caching_from_sf(is_intra_only: bool, sf: &SPEED_FEATURES) -> bool {
+        is_gradient_caching_for_hog_enabled(
+            is_intra_only,
+            sf.rt_sf.use_nonrd_pick_mode,
+            sf.part_sf.partition_search_type,
+            sf.intra_sf.intra_pruning_with_hog,
+            sf.intra_sf.chroma_intra_pruning_with_hog,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn src_var_4x4_caching_from_cfg(ox: &AV1EncoderConfig, sf: &SPEED_FEATURES) -> bool {
+        is_src_var_for_4x4_sub_blocks_caching_enabled(
+            ox.mode,
+            ox.speed,
+            sf.part_sf.partition_search_type,
+            sf.rt_sf.use_nonrd_pick_mode,
+            sf.rt_sf.hybrid_intra_pickmode,
+        )
+    }
 }
 
 #[inline]
@@ -283,40 +408,23 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_uv(
     bsize: BLOCK_SIZE,
     mode_cost: i32,
 ) -> i32 {
-    let input = core_impl::IntraModeInfoCostUvInput {
-        allow_screen_content_tools: (*cpi).common.features.allow_screen_content_tools as i32,
-        mbmi_bsize: (*mbmi).bsize,
-        bsize,
-        uv_mode: (*mbmi).uv_mode,
-        use_intrabc: (*mbmi).use_intrabc() as i32,
-        palette_size_y: (*mbmi).palette_mode_info.palette_size[0] as i32,
-        palette_size_uv: (*mbmi).palette_mode_info.palette_size[1] as i32,
-        angle_delta_uv: (*mbmi).angle_delta[PLANE_TYPE_UV as usize] as i32,
-        mode_cost,
-    };
-    let mode_costs = &raw const (*x).mode_costs;
-    core_impl::intra_mode_info_cost_uv(
-        &input,
-        &(*mode_costs).palette_uv_mode_cost,
-        &(*mode_costs).palette_uv_size_cost,
-        &(*mode_costs).angle_delta_cost,
-        |plt_size| {
-            let pmi = &raw const (*mbmi).palette_mode_info;
-            let xd = &raw const (*x).e_mbd;
-            let color_map = (*xd).plane[1].color_index_map;
-            let mut cost = core_impl::write_uniform_cost(plt_size, *color_map as i32);
-            let mut color_cache = [0u16; 16];
-            let n_cache = av1_get_palette_cache(xd, 1, color_cache.as_mut_ptr()) as i32;
-            cost += av1_palette_color_cost_uv(
-                pmi,
-                color_cache.as_mut_ptr(),
-                n_cache,
-                (*(*cpi).common.seq_params).bit_depth as i32,
-            );
-            cost += av1_cost_color_map(x, 1, bsize, (*mbmi).tx_size, PALETTE_MAP as COLOR_MAP_TYPE);
-            cost
-        },
-    )
+    let sct = *(&raw const (*cpi).common.features.allow_screen_content_tools) as i32;
+    let mc = &*(&raw const (*x).mode_costs);
+    let (mut c, plt) = core_impl::intra_mode_info_cost_uv_base(sct, &*mbmi, bsize, mode_cost, mc);
+    if let Some(sz) = plt {
+        let (xd, mut cache) = (&raw const (*x).e_mbd, [0u16; 16]);
+        let nc = av1_get_palette_cache(xd, 1, cache.as_mut_ptr()) as i32;
+        let bd = *(&raw const (**(&raw const (*cpi).common.seq_params)).bit_depth) as i32;
+        let c0 = *(*(&raw const (*xd).plane[1].color_index_map)) as i32;
+        let (pmi, tx) = (
+            &raw const (*mbmi).palette_mode_info,
+            *(&raw const (*mbmi).tx_size),
+        );
+        c += core_impl::write_uniform_cost(sz, c0);
+        c += av1_palette_color_cost_uv(pmi, cache.as_mut_ptr(), nc, bd);
+        c += av1_cost_color_map(x, 1, bsize, tx, PALETTE_MAP as COLOR_MAP_TYPE);
+    }
+    c
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, and `mbmi` point to initialized encoder,
@@ -332,63 +440,40 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_y(
     mode_cost: i32,
     discount_color_cost: i32,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let input = core_impl::IntraModeInfoCostYInput {
-        allow_screen_content_tools: (*cm).features.allow_screen_content_tools as i32,
-        mbmi_bsize: (*mbmi).bsize,
-        bsize,
-        mode: (*mbmi).mode,
-        palette_size_y: (*mbmi).palette_mode_info.palette_size[0] as i32,
-        use_filter_intra: (*mbmi).filter_intra_mode_info.use_filter_intra as i32,
-        filter_intra_mode: (*mbmi).filter_intra_mode_info.filter_intra_mode,
-        use_intrabc: (*mbmi).use_intrabc() as i32,
-        angle_delta_y: (*mbmi).angle_delta[PLANE_TYPE_Y as usize] as i32,
-        mode_cost,
-        filter_intra_allowed: av1_filter_intra_allowed(cm, mbmi) != 0,
-        allow_intrabc: av1_allow_intrabc(cm) != 0,
+    let (cm, xd) = (&raw const (*cpi).common, &raw const (*x).e_mbd);
+    let sct = *(&raw const (*cm).features.allow_screen_content_tools) as i32;
+    let pc = if core_impl::needs_y_palette_ctx(sct, &*mbmi) {
+        av1_get_palette_mode_ctx(xd) as usize
+    } else {
+        0
     };
-    let mode_costs = &raw const (*x).mode_costs;
-    let xd = &raw const (*x).e_mbd;
-    core_impl::intra_mode_info_cost_y(
-        &input,
-        &(*mode_costs).palette_y_mode_cost,
-        &(*mode_costs).palette_y_size_cost,
-        &(*mode_costs).filter_intra_cost,
-        &(*mode_costs).filter_intra_mode_cost,
-        &(*mode_costs).angle_delta_cost,
-        &(*mode_costs).intrabc_cost,
-        || av1_get_palette_mode_ctx(xd) as usize,
-        |plt_size| {
-            let color_map = (*xd).plane[0].color_index_map;
-            let mut block_width = 0i32;
-            let mut block_height = 0i32;
-            let mut rows = 0i32;
-            let mut cols = 0i32;
-            av1_get_block_dimensions(
-                bsize,
-                0,
-                xd,
-                &raw mut block_width,
-                &raw mut block_height,
-                &raw mut rows,
-                &raw mut cols,
-            );
-            let mut cost = core_impl::write_uniform_cost(plt_size, *color_map as i32);
-            let mut color_cache = [0u16; 16];
-            let n_cache = av1_get_palette_cache(xd, 0, color_cache.as_mut_ptr()) as i32;
-            cost += av1_palette_color_cost_y(
-                &raw const (*mbmi).palette_mode_info,
-                color_cache.as_mut_ptr(),
-                n_cache,
-                (*(*cm).seq_params).bit_depth as i32,
-            );
-            if discount_color_cost == 0 {
-                cost +=
-                    av1_cost_color_map(x, 0, bsize, (*mbmi).tx_size, PALETTE_MAP as COLOR_MAP_TYPE);
-            }
-            cost
-        },
-    )
+    let (fi, ibc) = (
+        av1_filter_intra_allowed(cm, mbmi) != 0,
+        av1_allow_intrabc(cm) != 0,
+    );
+    let mc = &*(&raw const (*x).mode_costs);
+    let (mut c, plt) =
+        core_impl::intra_mode_info_cost_y_base(sct, &*mbmi, bsize, mode_cost, fi, ibc, pc, mc);
+    if let Some(sz) = plt {
+        core_impl::assert_y_plane_unsampled(
+            *(&raw const (*xd).plane[0].subsampling_x),
+            *(&raw const (*xd).plane[0].subsampling_y),
+        );
+        let mut cache = [0u16; 16];
+        let nc = av1_get_palette_cache(xd, 0, cache.as_mut_ptr()) as i32;
+        let bd = *(&raw const (**(&raw const (*cm).seq_params)).bit_depth) as i32;
+        let c0 = *(*(&raw const (*xd).plane[0].color_index_map)) as i32;
+        let (pmi, tx) = (
+            &raw const (*mbmi).palette_mode_info,
+            *(&raw const (*mbmi).tx_size),
+        );
+        c += core_impl::write_uniform_cost(sz, c0);
+        c += av1_palette_color_cost_y(pmi, cache.as_mut_ptr(), nc, bd);
+        if discount_color_cost == 0 {
+            c += av1_cost_color_map(x, 0, bsize, tx, PALETTE_MAP as COLOR_MAP_TYPE);
+        }
+    }
+    c
 }
 
 // SAFETY: caller guarantees `cpi` points to an initialized `AV1_COMP` whose
@@ -397,14 +482,8 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_y(
 pub(crate) unsafe extern "C-unwind" fn is_gradient_caching_for_hog_enabled(
     cpi: *const AV1_COMP,
 ) -> bool {
-    let sf = &raw const (*cpi).sf;
-    core_impl::is_gradient_caching_for_hog_enabled(
-        frame_is_intra_only(&raw const (*cpi).common) != 0,
-        (*sf).rt_sf.use_nonrd_pick_mode,
-        (*sf).part_sf.partition_search_type,
-        (*sf).intra_sf.intra_pruning_with_hog,
-        (*sf).intra_sf.chroma_intra_pruning_with_hog,
-    )
+    let io = frame_is_intra_only(&raw const (*cpi).common) != 0;
+    core_impl::hog_caching_from_sf(io, &*(&raw const (*cpi).sf))
 }
 
 // SAFETY: caller guarantees `cpi` points to an initialized `AV1_COMP` whose
@@ -413,14 +492,7 @@ pub(crate) unsafe extern "C-unwind" fn is_gradient_caching_for_hog_enabled(
 pub(crate) unsafe extern "C-unwind" fn is_src_var_for_4x4_sub_blocks_caching_enabled(
     cpi: *const AV1_COMP,
 ) -> bool {
-    let sf = &raw const (*cpi).sf;
-    core_impl::is_src_var_for_4x4_sub_blocks_caching_enabled(
-        (*cpi).oxcf.mode,
-        (*cpi).oxcf.speed,
-        (*sf).part_sf.partition_search_type,
-        (*sf).rt_sf.use_nonrd_pick_mode,
-        (*sf).rt_sf.hybrid_intra_pickmode,
-    )
+    core_impl::src_var_4x4_caching_from_cfg(&*(&raw const (*cpi).oxcf), &*(&raw const (*cpi).sf))
 }
 
 #[cfg(test)]
