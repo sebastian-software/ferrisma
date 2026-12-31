@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 175183 93968
+lines 181200 89261
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -78,7 +78,7 @@ module libaom/av1/common/alloccommon.rs 19 0
 module libaom/av1/common/av1_common_int.rs 41 0
 module libaom/av1/common/av1_inv_txfm1d.rs 11 0
 module libaom/av1/common/av1_inv_txfm2d.rs 20 0
-module libaom/av1/common/av1_loopfilter.rs 13 0
+module libaom/av1/common/av1_loopfilter.rs 11 0
 module libaom/av1/common/av1_rtcd.rs 0 0 forbid
 module libaom/av1/common/av1_txfm.rs 3 0
 module libaom/av1/common/blockd.rs 27 0
@@ -100,14 +100,14 @@ module libaom/av1/common/obmc.rs 2 0
 module libaom/av1/common/obu_util.rs 0 0 forbid
 module libaom/av1/common/pred_common.rs 44 0
 module libaom/av1/common/quant_common.rs 5 0
-module libaom/av1/common/reconinter.rs 42 0
-module libaom/av1/common/reconintra.rs 27 0
+module libaom/av1/common/reconinter.rs 37 0
+module libaom/av1/common/reconintra.rs 26 0
 module libaom/av1/common/resize.rs 17 0
-module libaom/av1/common/restoration.rs 27 0
+module libaom/av1/common/restoration.rs 26 0
 module libaom/av1/common/scale.rs 6 0
 module libaom/av1/common/scan.rs 0 0 forbid
 module libaom/av1/common/seg_common.rs 8 0
-module libaom/av1/common/thread_common.rs 37 0
+module libaom/av1/common/thread_common.rs 33 0
 module libaom/av1/common/tile_common.rs 10 0
 module libaom/av1/common/timing.rs 0 0 forbid
 module libaom/av1/common/txb_common.rs 5 0
