@@ -798,10 +798,10 @@ pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
     let dstride_isize = dstride as isize;
     if !dst8.is_null() {
         let cdef_filter_fn: [cdef_filter_block_func; 4] = [
-            cdef_filter_8_0,
-            cdef_filter_8_1,
-            cdef_filter_8_2,
-            cdef_filter_8_3,
+            *cdef_filter_8_0,
+            *cdef_filter_8_1,
+            *cdef_filter_8_2,
+            *cdef_filter_8_3,
         ];
         for entry in dlist_slice {
             let by = usize::from(entry.by);
@@ -836,10 +836,10 @@ pub unsafe extern "C-unwind" fn av1_cdef_filter_fb(
         }
     } else {
         let cdef_filter_fn: [cdef_filter_block_func; 4] = [
-            cdef_filter_16_0,
-            cdef_filter_16_1,
-            cdef_filter_16_2,
-            cdef_filter_16_3,
+            *cdef_filter_16_0,
+            *cdef_filter_16_1,
+            *cdef_filter_16_2,
+            *cdef_filter_16_3,
         ];
         let packed = !dirinit.is_null();
         let out_stride = if packed { 1 << bw_log2 } else { dstride };
@@ -909,166 +909,10 @@ pub(crate) unsafe extern "C-unwind" fn fill_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(miri))]
     use crate::av1::common::av1_rtcd::av1_rtcd;
 
-    #[cfg(miri)]
-    unsafe extern "C-unwind" fn miri_cdef_find_dir_dual(
-        img1: *const u16,
-        img2: *const u16,
-        stride: i32,
-        var1: *mut i32,
-        var2: *mut i32,
-        coeff_shift: i32,
-        out_dir1: *mut i32,
-        out_dir2: *mut i32,
-    ) {
-        out_dir1.write(cdef_find_dir_c(img1, stride, var1, coeff_shift));
-        out_dir2.write(cdef_find_dir_c(img2, stride, var2, coeff_shift));
-    }
-
-    #[cfg(miri)]
-    #[allow(clippy::too_many_arguments)]
-    unsafe extern "C-unwind" fn miri_cdef_filter_8_0(
-        dst: *mut core::ffi::c_void,
-        dstride: i32,
-        in_0: *const u16,
-        pri: i32,
-        sec: i32,
-        dir: i32,
-        pri_damp: i32,
-        sec_damp: i32,
-        coeff_shift: i32,
-        bw: i32,
-        bh: i32,
-    ) {
-        cdef_filter_block_raw::<u8, true, true>(
-            dst.cast(),
-            dstride,
-            in_0,
-            pri,
-            sec,
-            dir,
-            pri_damp,
-            sec_damp,
-            coeff_shift,
-            bw,
-            bh,
-        );
-    }
-
-    #[cfg(miri)]
-    #[allow(clippy::too_many_arguments)]
-    unsafe extern "C-unwind" fn miri_cdef_filter_8_1(
-        dst: *mut core::ffi::c_void,
-        dstride: i32,
-        in_0: *const u16,
-        pri: i32,
-        sec: i32,
-        dir: i32,
-        pri_damp: i32,
-        sec_damp: i32,
-        coeff_shift: i32,
-        bw: i32,
-        bh: i32,
-    ) {
-        cdef_filter_block_raw::<u8, true, false>(
-            dst.cast(),
-            dstride,
-            in_0,
-            pri,
-            sec,
-            dir,
-            pri_damp,
-            sec_damp,
-            coeff_shift,
-            bw,
-            bh,
-        );
-    }
-
-    #[cfg(miri)]
-    #[allow(clippy::too_many_arguments)]
-    unsafe extern "C-unwind" fn miri_cdef_filter_8_2(
-        dst: *mut core::ffi::c_void,
-        dstride: i32,
-        in_0: *const u16,
-        pri: i32,
-        sec: i32,
-        dir: i32,
-        pri_damp: i32,
-        sec_damp: i32,
-        coeff_shift: i32,
-        bw: i32,
-        bh: i32,
-    ) {
-        cdef_filter_block_raw::<u8, false, true>(
-            dst.cast(),
-            dstride,
-            in_0,
-            pri,
-            sec,
-            dir,
-            pri_damp,
-            sec_damp,
-            coeff_shift,
-            bw,
-            bh,
-        );
-    }
-
-    #[cfg(miri)]
-    #[allow(clippy::too_many_arguments)]
-    unsafe extern "C-unwind" fn miri_cdef_filter_8_3(
-        dst: *mut core::ffi::c_void,
-        dstride: i32,
-        in_0: *const u16,
-        pri: i32,
-        sec: i32,
-        dir: i32,
-        pri_damp: i32,
-        sec_damp: i32,
-        coeff_shift: i32,
-        bw: i32,
-        bh: i32,
-    ) {
-        cdef_filter_block_raw::<u8, false, false>(
-            dst.cast(),
-            dstride,
-            in_0,
-            pri,
-            sec,
-            dir,
-            pri_damp,
-            sec_damp,
-            coeff_shift,
-            bw,
-            bh,
-        );
-    }
-
     fn init_cdef_rtcd_for_test() {
-        #[cfg(not(miri))]
-        // SAFETY: idempotent RTCD table initialization.
-        unsafe {
-            av1_rtcd();
-        }
-        #[cfg(miri)]
-        {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| {
-                // SAFETY: initialized once under `Once` before any concurrent reads under Miri.
-                unsafe {
-                    crate::av1::common::av1_rtcd::cdef_find_dir = Some(cdef_find_dir_c);
-                    crate::av1::common::av1_rtcd::cdef_find_dir_dual =
-                        Some(miri_cdef_find_dir_dual);
-                    crate::av1::common::av1_rtcd::cdef_filter_8_0 = Some(miri_cdef_filter_8_0);
-                    crate::av1::common::av1_rtcd::cdef_filter_8_1 = Some(miri_cdef_filter_8_1);
-                    crate::av1::common::av1_rtcd::cdef_filter_8_2 = Some(miri_cdef_filter_8_2);
-                    crate::av1::common::av1_rtcd::cdef_filter_8_3 = Some(miri_cdef_filter_8_3);
-                }
-            });
-        }
+        av1_rtcd();
     }
 
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]

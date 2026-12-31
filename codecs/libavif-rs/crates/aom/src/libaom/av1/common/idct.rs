@@ -348,10 +348,7 @@ mod tests {
 
     #[test]
     fn dispatched_inv_txfm_matches_safe_core_across_bitdepths() {
-        // SAFETY: idempotent RTCD table initialization.
-        unsafe {
-            av1_rtcd();
-        }
+        av1_rtcd();
         let mut lossy_coeffs = [0 as tran_low_t; 32];
         for (i, slot) in lossy_coeffs.iter_mut().enumerate() {
             *slot = ((i as i32 * 37) % 211) - 105;

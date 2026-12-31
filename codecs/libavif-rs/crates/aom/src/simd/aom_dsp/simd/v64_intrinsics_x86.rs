@@ -51,24 +51,28 @@ pub fn v64_high_u32(a: v64) -> u32 {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn u32_store_aligned(p: *mut core::ffi::c_void, a: u32) {
+    // SAFETY: caller guarantees `p` is valid for a 4-byte write.
     (p as *mut u32).write_unaligned(a);
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn v64_load_aligned(p: *const core::ffi::c_void) -> v64 {
+    // SAFETY: caller guarantees `p` points to 8 readable, initialized bytes.
     _mm_loadl_epi64(p as *const __m128i)
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn v64_load_unaligned(p: *const core::ffi::c_void) -> v64 {
+    // SAFETY: caller guarantees `p` points to 8 readable, initialized bytes.
     _mm_loadl_epi64(p as *const __m128i)
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn v64_store_aligned(p: *mut core::ffi::c_void, a: v64) {
+    // SAFETY: caller guarantees `p` is valid for an 8-byte write.
     _mm_storel_epi64(p as *mut __m128i, a);
 }
 
