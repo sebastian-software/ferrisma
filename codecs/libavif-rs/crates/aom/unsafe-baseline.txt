@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 205084 66270
+lines 211355 61692
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -43,14 +43,14 @@ module libaom/aom_dsp/flow_estimation/flow_estimation.rs 1 0
 module libaom/aom_dsp/flow_estimation/ransac.rs 1 0
 module libaom/aom_dsp/fwd_txfm.rs 2 0
 module libaom/aom_dsp/grain_table.rs 5 0
-module libaom/aom_dsp/intrapred.rs 390 0
+module libaom/aom_dsp/intrapred.rs 383 0
 module libaom/aom_dsp/loopfilter.rs 42 0
 module libaom/aom_dsp/mathutils.rs 0 0 forbid
 module libaom/aom_dsp/noise_model.rs 29 0
 module libaom/aom_dsp/noise_util.rs 8 0
 module libaom/aom_dsp/odintrin.rs 0 0 forbid
 module libaom/aom_dsp/prob.rs 1 0
-module libaom/aom_dsp/psnr.rs 26 0
+module libaom/aom_dsp/psnr.rs 23 0
 module libaom/aom_dsp/pyramid.rs 6 0
 module libaom/aom_dsp/quantize.rs 16 0
 module libaom/aom_dsp/recenter.rs 0 0 forbid
@@ -60,7 +60,7 @@ module libaom/aom_dsp/sse.rs 2 0
 module libaom/aom_dsp/ssim.rs 4 0
 module libaom/aom_dsp/subtract.rs 2 0
 module libaom/aom_dsp/sum_squares.rs 5 0
-module libaom/aom_dsp/variance.rs 136 0
+module libaom/aom_dsp/variance.rs 134 0
 module libaom/aom_mem/aom_mem.rs 4 0
 module libaom/aom_ports/bitops.rs 0 0 forbid
 module libaom/aom_ports/mem.rs 0 0 forbid
@@ -74,7 +74,7 @@ module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 44 0
 module libaom/av1/av1_dx_iface.rs 34 0
 module libaom/av1/av1_iface_common.rs 2 0
-module libaom/av1/common/alloccommon.rs 19 0
+module libaom/av1/common/alloccommon.rs 18 0
 module libaom/av1/common/av1_common_int.rs 41 0
 module libaom/av1/common/av1_inv_txfm1d.rs 11 0
 module libaom/av1/common/av1_inv_txfm2d.rs 20 0
@@ -165,13 +165,13 @@ module libaom/av1/encoder/motion_search_facade.rs 9 0
 module libaom/av1/encoder/mv_prec.rs 6 0
 module libaom/av1/encoder/nonrd_opt.rs 10 0
 module libaom/av1/encoder/nonrd_pickmode.rs 15 0
-module libaom/av1/encoder/palette.rs 16 0
+module libaom/av1/encoder/palette.rs 14 0
 module libaom/av1/encoder/partition_search.rs 37 0
 module libaom/av1/encoder/partition_strategy.rs 25 0
 module libaom/av1/encoder/pass2_strategy.rs 34 0
 module libaom/av1/encoder/pickcdef.rs 12 0
 module libaom/av1/encoder/picklpf.rs 4 0
-module libaom/av1/encoder/pickrst.rs 19 0
+module libaom/av1/encoder/pickrst.rs 18 0
 module libaom/av1/encoder/random.rs 2 0
 module libaom/av1/encoder/ratectrl.rs 29 0
 module libaom/av1/encoder/rc_utils.rs 2 0
