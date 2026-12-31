@@ -42,7 +42,8 @@ use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
 use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::aom_dsp::aom_dsp_common::AOMMIN;
 use crate::av1::common::av1_txfm::{
-    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+    cospi_arr, cospi_slice, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
+    sinpi_arr, sinpi_slice,
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::simd::av1__common__inv_txfm_tables::{hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, vitx_1d_tab};
@@ -75,4 +76,43 @@ macro_rules! btf_16_w16_0_avx2 {
 }
 
 pub type transform_1d_avx2 = Option<unsafe fn(*const __m256i, *mut __m256i)>;
+
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn btf_16_w16_avx2_val(
+    w0: __m256i,
+    w1: __m256i,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    let t0 = _mm256_unpacklo_epi16(in0, in1);
+    let t1 = _mm256_unpackhi_epi16(in0, in1);
+    let u0 = _mm256_madd_epi16(t0, w0);
+    let u1 = _mm256_madd_epi16(t1, w0);
+    let v0 = _mm256_madd_epi16(t0, w1);
+    let v1 = _mm256_madd_epi16(t1, w1);
+    let a0 = _mm256_add_epi32(u0, _r);
+    let a1 = _mm256_add_epi32(u1, _r);
+    let b0 = _mm256_add_epi32(v0, _r);
+    let b1 = _mm256_add_epi32(v1, _r);
+    let c0 = _mm256_sra_epi32(a0, _mm_cvtsi32_si128(cos_bit));
+    let c1 = _mm256_sra_epi32(a1, _mm_cvtsi32_si128(cos_bit));
+    let d0 = _mm256_sra_epi32(b0, _mm_cvtsi32_si128(cos_bit));
+    let d1 = _mm256_sra_epi32(b1, _mm_cvtsi32_si128(cos_bit));
+    (_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(d0, d1))
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn btf_16_adds_subs_avx2_val(in0: __m256i, in1: __m256i) -> (__m256i, __m256i) {
+    (_mm256_adds_epi16(in0, in1), _mm256_subs_epi16(in0, in1))
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn btf_32_add_sub_avx2_val(in0: __m256i, in1: __m256i) -> (__m256i, __m256i) {
+    (_mm256_add_epi32(in0, in1), _mm256_sub_epi32(in0, in1))
+}
 

@@ -335,7 +335,7 @@ FWD_USES = ('use crate::types::TxfmParam;\n'
             'use crate::simd::aom_dsp__x86__txfm_common_sse2::*;\n'
             'use crate::aom_dsp::aom_dsp_common::AOMMIN;\n'
             'use crate::av1::common::av1_txfm::{\n'
-            '    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,\n'
+            '    cospi_arr, cospi_slice, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr, sinpi_slice,\n'
             '};\n'
             'use crate::av1::common::common_data::{tx_size_high, tx_size_wide};\n'
             'use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{\n'
@@ -374,11 +374,85 @@ def forward_transform():
           '// them as arguments, and its two call sites pass them by name.\n'
           + NOTES.format(feat='avx2') + FWD_USES
           + 'use crate::simd::aom_dsp__x86__txfm_common_avx2::*;\n'
+          'use crate::simd::av1__common__x86__av1_inv_txfm_avx2::{\n'
+          '    btf_16_adds_subs_avx2_val, btf_16_w16_avx2_val, btf_32_add_sub_avx2_val,\n'
+          '};\n'
           'use crate::simd::av1__encoder__x86__av1_fwd_txfm_sse2::*;\n'
           'use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::*;\n' + FWD_TYPES
           + '\ntype transform_1d_avx2 = Option<unsafe fn(*const __m256i, *mut __m256i, i8)>;\n'
           'type FwdTxfm2dFunc = Option<unsafe fn(*const i16, *mut i32, i32, u8, i32)>;\n'
           + part('fwd_transpose_8x8_avx2.rs')
+          + '''
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type0_new_val(
+    ww0: __m256i,
+    ww1: __m256i,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    let shift = _mm_cvtsi32_si128(cos_bit);
+    let temp0 = _mm256_add_epi32(
+        _mm256_add_epi32(_mm256_mullo_epi32(in0, ww0), _mm256_mullo_epi32(in1, ww1)),
+        _r,
+    );
+    let temp1 = _mm256_add_epi32(
+        _mm256_sub_epi32(_mm256_mullo_epi32(in0, ww1), _mm256_mullo_epi32(in1, ww0)),
+        _r,
+    );
+    (_mm256_sra_epi32(temp0, shift), _mm256_sra_epi32(temp1, shift))
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type1_new_val(
+    ww0: __m256i,
+    ww1: __m256i,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    let shift = _mm_cvtsi32_si128(cos_bit);
+    let temp0 = _mm256_add_epi32(
+        _mm256_add_epi32(_mm256_mullo_epi32(in0, ww0), _mm256_mullo_epi32(in1, ww1)),
+        _r,
+    );
+    let temp1 = _mm256_add_epi32(
+        _mm256_sub_epi32(_mm256_mullo_epi32(in1, ww0), _mm256_mullo_epi32(in0, ww1)),
+        _r,
+    );
+    (_mm256_sra_epi32(temp0, shift), _mm256_sra_epi32(temp1, shift))
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type0_val(
+    w0: i32,
+    w1: i32,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    btf_32_avx2_type0_new_val(_mm256_set1_epi32(w0), _mm256_set1_epi32(w1), in0, in1, _r, cos_bit)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type1_val(
+    w0: i32,
+    w1: i32,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    btf_32_avx2_type1_new_val(_mm256_set1_epi32(w0), _mm256_set1_epi32(w1), in0, in1, _r, cos_bit)
+}
+'''
           + '\n// av1/encoder/x86/av1_fwd_txfm_avx2.h\n\n' + ah
           + '\n// ---------------------------------------------------------------------------\n'
           '// av1/encoder/x86/av1_fwd_txfm2d_avx2.c\n\n' + ab)

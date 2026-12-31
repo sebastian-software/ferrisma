@@ -60,6 +60,7 @@ type cfl_predict_hbd_fn = Option<unsafe extern "C-unwind" fn(*const i16, *mut u1
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn _mm_loadh_epi32(mem_addr: *const __m128i) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`mem_addr`) are valid for the region and alignment accessed by `_mm_loadh_epi32`.
     return _mm_cvtsi32_si128(core::ptr::read_unaligned(mem_addr as *mut i32));
 }
 
@@ -67,6 +68,7 @@ unsafe fn _mm_loadh_epi32(mem_addr: *const __m128i) -> __m128i {
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn _mm_storeh_epi32(mem_addr: *const __m128i, a: __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`mem_addr`) are valid for the region and alignment accessed by `_mm_storeh_epi32`.
     core::ptr::write_unaligned(mem_addr as *mut i32, _mm_cvtsi128_si32(a));
 }
 
@@ -87,6 +89,7 @@ unsafe fn cfl_luma_subsampling_420_lbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_420_lbd_ssse3`.
     let twos: __m128i = _mm_set1_epi8(2);
     let mut pred_buf_m128i: *mut __m128i = pred_buf_q3 as *mut __m128i;
     let mut end: *const __m128i =
@@ -158,6 +161,7 @@ unsafe fn cfl_luma_subsampling_422_lbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_422_lbd_ssse3`.
     let fours: __m128i = _mm_set1_epi8(4);
     let mut pred_buf_m128i: *mut __m128i = pred_buf_q3 as *mut __m128i;
     let mut end: *const __m128i =
@@ -206,6 +210,7 @@ unsafe fn cfl_luma_subsampling_444_lbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_lbd_ssse3`.
     let zeros: __m128i = _mm_setzero_si128();
     let luma_stride: i32 = input_stride;
     let mut pred_buf_m128i: *mut __m128i = pred_buf_q3 as *mut __m128i;
@@ -260,6 +265,7 @@ unsafe fn cfl_luma_subsampling_420_hbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_420_hbd_ssse3`.
     let mut end: *const u16 =
         pred_buf_q3.offset(((height >> 1) * CFL_BUF_LINE) as isize) as *const u16;
     let luma_stride: i32 = input_stride << 1;
@@ -341,6 +347,7 @@ unsafe fn cfl_luma_subsampling_422_hbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_422_hbd_ssse3`.
     let mut pred_buf_m128i: *mut __m128i = pred_buf_q3 as *mut __m128i;
     let mut end: *const __m128i =
         pred_buf_m128i.offset((height * CFL_BUF_LINE_I128) as isize) as *const __m128i;
@@ -386,6 +393,7 @@ unsafe fn cfl_luma_subsampling_444_hbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_hbd_ssse3`.
     let mut end: *const u16 = pred_buf_q3.offset((height * CFL_BUF_LINE) as isize) as *const u16;
     loop {
         if width == 4 {
@@ -427,6 +435,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_4x4_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 4);
 }
 
@@ -436,6 +445,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_8x8_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 8);
 }
 
@@ -445,6 +455,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_16x16_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 16);
 }
 
@@ -454,6 +465,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_32x32_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -463,6 +475,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_4x8_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 8);
 }
 
@@ -472,6 +485,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_8x4_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 4);
 }
 
@@ -481,6 +495,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_8x16_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 16);
 }
 
@@ -490,6 +505,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_16x8_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 8);
 }
 
@@ -499,6 +515,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_16x32_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 32);
 }
 
@@ -508,6 +525,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_32x16_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -517,6 +535,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_4x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_4x16_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 16);
 }
 
@@ -526,6 +545,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_16x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_16x4_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 4);
 }
 
@@ -535,6 +555,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_8x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_8x32_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 32);
 }
 
@@ -544,6 +565,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_420_32x8_ssse3`.
     cfl_luma_subsampling_420_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -551,6 +573,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_420_32x8_ssse3(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_lbd_ssse3(
     tx_size: u8,
 ) -> cfl_subsample_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_luma_subsampling_420_lbd_ssse3` hold.
     let mut subfn_420: [cfl_subsample_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_lbd_420_4x4_ssse3),
         Some(cfl_subsample_lbd_420_8x8_ssse3),
@@ -581,6 +604,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_4x4_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 4);
 }
 
@@ -590,6 +614,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_8x8_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 8);
 }
 
@@ -599,6 +624,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_16x16_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 16);
 }
 
@@ -608,6 +634,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_32x32_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -617,6 +644,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_4x8_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 8);
 }
 
@@ -626,6 +654,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_8x4_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 4);
 }
 
@@ -635,6 +664,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_8x16_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 16);
 }
 
@@ -644,6 +674,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_16x8_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 8);
 }
 
@@ -653,6 +684,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_16x32_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 32);
 }
 
@@ -662,6 +694,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_32x16_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -671,6 +704,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_4x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_4x16_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 16);
 }
 
@@ -680,6 +714,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_16x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_16x4_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 4);
 }
 
@@ -689,6 +724,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_8x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_8x32_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 32);
 }
 
@@ -698,6 +734,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_422_32x8_ssse3`.
     cfl_luma_subsampling_422_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -705,6 +742,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_422_32x8_ssse3(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_lbd_ssse3(
     tx_size: u8,
 ) -> cfl_subsample_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_luma_subsampling_422_lbd_ssse3` hold.
     let mut subfn_422: [cfl_subsample_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_lbd_422_4x4_ssse3),
         Some(cfl_subsample_lbd_422_8x8_ssse3),
@@ -735,6 +773,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_4x4_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 4);
 }
 
@@ -744,6 +783,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_8x8_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 8);
 }
 
@@ -753,6 +793,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_16x16_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 16);
 }
 
@@ -762,6 +803,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_32x32_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -771,6 +813,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_4x8_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 8);
 }
 
@@ -780,6 +823,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_8x4_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 4);
 }
 
@@ -789,6 +833,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_8x16_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 16);
 }
 
@@ -798,6 +843,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_16x8_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 8);
 }
 
@@ -807,6 +853,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_16x32_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 32);
 }
 
@@ -816,6 +863,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_32x16_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -825,6 +873,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_4x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_4x16_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 4, 16);
 }
 
@@ -834,6 +883,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_16x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_16x4_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 16, 4);
 }
 
@@ -843,6 +893,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_8x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_8x32_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 8, 32);
 }
 
@@ -852,6 +903,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_lbd_444_32x8_ssse3`.
     cfl_luma_subsampling_444_lbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -859,6 +911,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_lbd_444_32x8_ssse3(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_lbd_ssse3(
     tx_size: u8,
 ) -> cfl_subsample_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_luma_subsampling_444_lbd_ssse3` hold.
     let mut subfn_444: [cfl_subsample_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_lbd_444_4x4_ssse3),
         Some(cfl_subsample_lbd_444_8x8_ssse3),
@@ -889,6 +942,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_4x4_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 4);
 }
 
@@ -898,6 +952,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_8x8_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 8);
 }
 
@@ -907,6 +962,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_16x16_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 16);
 }
 
@@ -916,6 +972,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_32x32_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -925,6 +982,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_4x8_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 8);
 }
 
@@ -934,6 +992,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_8x4_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 4);
 }
 
@@ -943,6 +1002,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_8x16_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 16);
 }
 
@@ -952,6 +1012,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_16x8_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 8);
 }
 
@@ -961,6 +1022,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_16x32_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 32);
 }
 
@@ -970,6 +1032,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_32x16_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -979,6 +1042,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_4x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_4x16_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 16);
 }
 
@@ -988,6 +1052,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_16x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_16x4_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 4);
 }
 
@@ -997,6 +1062,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_8x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_8x32_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 32);
 }
 
@@ -1006,6 +1072,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_420_32x8_ssse3`.
     cfl_luma_subsampling_420_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -1013,6 +1080,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_420_32x8_ssse3(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_420_hbd_ssse3(
     tx_size: u8,
 ) -> cfl_subsample_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_luma_subsampling_420_hbd_ssse3` hold.
     let mut subfn_420: [cfl_subsample_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_hbd_420_4x4_ssse3),
         Some(cfl_subsample_hbd_420_8x8_ssse3),
@@ -1043,6 +1111,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_4x4_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 4);
 }
 
@@ -1052,6 +1121,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_8x8_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 8);
 }
 
@@ -1061,6 +1131,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_16x16_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 16);
 }
 
@@ -1070,6 +1141,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_32x32_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -1079,6 +1151,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_4x8_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 8);
 }
 
@@ -1088,6 +1161,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_8x4_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 4);
 }
 
@@ -1097,6 +1171,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_8x16_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 16);
 }
 
@@ -1106,6 +1181,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_16x8_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 8);
 }
 
@@ -1115,6 +1191,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_16x32_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 32);
 }
 
@@ -1124,6 +1201,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_32x16_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -1133,6 +1211,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_4x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_4x16_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 16);
 }
 
@@ -1142,6 +1221,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_16x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_16x4_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 4);
 }
 
@@ -1151,6 +1231,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_8x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_8x32_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 32);
 }
 
@@ -1160,6 +1241,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_422_32x8_ssse3`.
     cfl_luma_subsampling_422_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -1167,6 +1249,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_422_32x8_ssse3(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_422_hbd_ssse3(
     tx_size: u8,
 ) -> cfl_subsample_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_luma_subsampling_422_hbd_ssse3` hold.
     let mut subfn_422: [cfl_subsample_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_hbd_422_4x4_ssse3),
         Some(cfl_subsample_hbd_422_8x8_ssse3),
@@ -1197,6 +1280,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_4x4_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 4);
 }
 
@@ -1206,6 +1290,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_8x8_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 8);
 }
 
@@ -1215,6 +1300,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_16x16_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 16);
 }
 
@@ -1224,6 +1310,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_32x32_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 32);
 }
 
@@ -1233,6 +1320,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_4x8_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 8);
 }
 
@@ -1242,6 +1330,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_8x4_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 4);
 }
 
@@ -1251,6 +1340,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_8x16_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 16);
 }
 
@@ -1260,6 +1350,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_16x8_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 8);
 }
 
@@ -1269,6 +1360,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_16x32_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 32);
 }
 
@@ -1278,6 +1370,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_32x16_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 16);
 }
 
@@ -1287,6 +1380,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_4x16_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_4x16_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 4, 16);
 }
 
@@ -1296,6 +1390,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_16x4_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_16x4_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 16, 4);
 }
 
@@ -1305,6 +1400,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_8x32_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_8x32_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 8, 32);
 }
 
@@ -1314,6 +1410,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x8_ssse3(
     input_stride: i32,
     output_q3: *mut u16,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`cfl_type`, `output_q3`) are valid for the region and alignment accessed by `cfl_subsample_hbd_444_32x8_ssse3`.
     cfl_luma_subsampling_444_hbd_ssse3(cfl_type, input_stride, output_q3, 32, 8);
 }
 
@@ -1321,6 +1418,7 @@ pub unsafe extern "C-unwind" fn cfl_subsample_hbd_444_32x8_ssse3(
 pub unsafe extern "C-unwind" fn cfl_get_luma_subsampling_444_hbd_ssse3(
     tx_size: u8,
 ) -> cfl_subsample_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_luma_subsampling_444_hbd_ssse3` hold.
     let mut subfn_444: [cfl_subsample_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subsample_hbd_444_4x4_ssse3),
         Some(cfl_subsample_hbd_444_8x8_ssse3),
@@ -1353,6 +1451,7 @@ unsafe fn predict_unclipped(
     alpha_sign: __m128i,
     dc_q0: __m128i,
 ) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`) are valid for the region and alignment accessed by `predict_unclipped`.
     let mut ac_q3: __m128i = _mm_loadu_si128(input);
     let mut ac_sign: __m128i = _mm_sign_epi16(alpha_sign, ac_q3);
     let mut scaled_luma_q0: __m128i = _mm_mulhrs_epi16(_mm_abs_epi16(ac_q3), alpha_q12);
@@ -1370,6 +1469,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_ssse3`.
     let alpha_sign: __m128i = _mm_set1_epi16(alpha_q3 as i16);
     let alpha_q12: __m128i = _mm_slli_epi16::<{ 9 }>(_mm_abs_epi16(alpha_sign));
     let dc_q0: __m128i = _mm_set1_epi16(*dst as i16);
@@ -1427,6 +1527,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x4_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_4x4_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 4, 4);
 }
 
@@ -1437,6 +1538,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x8_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_4x8_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 4, 8);
 }
 
@@ -1447,6 +1549,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_4x16_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_4x16_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 4, 16);
 }
 
@@ -1457,6 +1560,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x4_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_8x4_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 8, 4);
 }
 
@@ -1467,6 +1571,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x8_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_8x8_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 8, 8);
 }
 
@@ -1477,6 +1582,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x16_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_8x16_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 8, 16);
 }
 
@@ -1487,6 +1593,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_8x32_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_8x32_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 8, 32);
 }
 
@@ -1497,6 +1604,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x4_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_16x4_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 16, 4);
 }
 
@@ -1507,6 +1615,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x8_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_16x8_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 16, 8);
 }
 
@@ -1517,6 +1626,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x16_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_16x16_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 16, 16);
 }
 
@@ -1527,6 +1637,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_16x32_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_16x32_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 16, 32);
 }
 
@@ -1537,6 +1648,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x8_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_32x8_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 32, 8);
 }
 
@@ -1547,6 +1659,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x16_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_32x16_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 32, 16);
 }
 
@@ -1557,11 +1670,13 @@ pub unsafe extern "C-unwind" fn cfl_predict_lbd_32x32_ssse3(
     dst_stride: i32,
     alpha_q3: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_32x32_ssse3`.
     cfl_predict_lbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, 32, 32);
 }
 
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_ssse3(tx_size: u8) -> cfl_predict_lbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_predict_lbd_fn_ssse3` hold.
     let mut pred: [cfl_predict_lbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_predict_lbd_4x4_ssse3),
         Some(cfl_predict_lbd_8x8_ssse3),
@@ -1588,7 +1703,7 @@ pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_ssse3(tx_size: u8) -> cfl
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn highbd_max_epi16(bd: i32) -> __m128i {
+fn highbd_max_epi16(bd: i32) -> __m128i {
     let neg_one: __m128i = _mm_set1_epi16(-1);
     // (1 << bd) - 1 => -(-1 << bd) -1 => -1 - (-1 << bd) => -1 ^ (-1 << bd)
     return _mm_xor_si128(_mm_sll_epi16(neg_one, _mm_cvtsi32_si128(bd)), neg_one);
@@ -1596,7 +1711,7 @@ unsafe fn highbd_max_epi16(bd: i32) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn highbd_clamp_epi16(u: __m128i, zero: __m128i, max: __m128i) -> __m128i {
+fn highbd_clamp_epi16(u: __m128i, zero: __m128i, max: __m128i) -> __m128i {
     return _mm_max_epi16(_mm_min_epi16(u, max), zero);
 }
 
@@ -1611,6 +1726,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_ssse3(
     width: i32,
     height: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_ssse3`.
     let alpha_sign: __m128i = _mm_set1_epi16(alpha_q3 as i16);
     let alpha_q12: __m128i = _mm_slli_epi16::<{ 9 }>(_mm_abs_epi16(alpha_sign));
     let dc_q0: __m128i = _mm_set1_epi16(*dst as i16);
@@ -1678,6 +1794,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x4_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_4x4_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 4, 4);
 }
 
@@ -1689,6 +1806,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x8_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_4x8_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 4, 8);
 }
 
@@ -1700,6 +1818,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_4x16_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_4x16_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 4, 16);
 }
 
@@ -1711,6 +1830,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x4_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_8x4_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 8, 4);
 }
 
@@ -1722,6 +1842,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x8_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_8x8_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 8, 8);
 }
 
@@ -1733,6 +1854,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x16_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_8x16_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 8, 16);
 }
 
@@ -1744,6 +1866,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_8x32_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_8x32_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 8, 32);
 }
 
@@ -1755,6 +1878,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x4_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x4_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 4);
 }
 
@@ -1766,6 +1890,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x8_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x8_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 8);
 }
 
@@ -1777,6 +1902,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x16_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x16_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 16);
 }
 
@@ -1788,6 +1914,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x32_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_16x32_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 16, 32);
 }
 
@@ -1799,6 +1926,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x8_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_32x8_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 32, 8);
 }
 
@@ -1810,6 +1938,7 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x16_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_32x16_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 32, 16);
 }
 
@@ -1821,11 +1950,13 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_32x32_ssse3(
     alpha_q3: i32,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_32x32_ssse3`.
     cfl_predict_hbd_ssse3(pred_buf_q3, dst, dst_stride, alpha_q3, bd, 32, 32);
 }
 
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_ssse3(tx_size: u8) -> cfl_predict_hbd_fn {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_predict_hbd_fn_ssse3` hold.
     let mut pred: [cfl_predict_hbd_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_predict_hbd_4x4_ssse3),
         Some(cfl_predict_hbd_8x8_ssse3),

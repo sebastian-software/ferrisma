@@ -54,24 +54,13 @@ extern "C" {
 // moving the window along/down by 3 pixels at a time.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn horver_correlation_4x4(
-    diff: *const i16,
-    stride: i32,
-    xy_sum_32: *mut __m256i,
-    xz_sum_32: *mut __m256i,
-    x_sum_32: *mut __m256i,
-    x2_sum_32: *mut __m256i,
+fn horver_correlation_4x4_simd_1(
+    pixels: __m256i,
+    x2_sum_32: &mut __m256i,
+    x_sum_32: &mut __m256i,
+    xy_sum_32: &mut __m256i,
+    xz_sum_32: &mut __m256i,
 ) {
-    // Pixels in this 4x4   [ a b c d ]
-    // are referred to as:  [ e f g h ]
-    //                      [ i j k l ]
-    //                      [ m n o p ]
-    let pixels: __m256i = _mm256_set_epi64x(
-        loadu_int64(diff.offset((0 * stride) as isize) as *const core::ffi::c_void),
-        loadu_int64(diff.offset((1 * stride) as isize) as *const core::ffi::c_void),
-        loadu_int64(diff.offset((2 * stride) as isize) as *const core::ffi::c_void),
-        loadu_int64(diff.offset((3 * stride) as isize) as *const core::ffi::c_void),
-    );
     // pixels = [d c b a h g f e] [l k j i p o n m] as i16
     let slli: __m256i = _mm256_slli_epi64::<{ 16 }>(pixels);
     // slli = [c b a 0 g f e 0] [k j i 0 o n m 0] as i16
@@ -93,6 +82,48 @@ unsafe fn horver_correlation_4x4(
     *x2_sum_32 = _mm256_add_epi32(*x2_sum_32, madd_slli);
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn horver_correlation_4x4_ref(
+    diff: *const i16,
+    stride: i32,
+    xy_sum_32: &mut __m256i,
+    xz_sum_32: &mut __m256i,
+    x_sum_32: &mut __m256i,
+    x2_sum_32: &mut __m256i,
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`diff`) are valid for the region and alignment accessed by `horver_correlation_4x4_ref`.
+    // Pixels in this 4x4   [ a b c d ]
+    // are referred to as:  [ e f g h ]
+    //                      [ i j k l ]
+    //                      [ m n o p ]
+    let pixels: __m256i = _mm256_set_epi64x(
+        loadu_int64(diff.offset((0 * stride) as isize) as *const core::ffi::c_void),
+        loadu_int64(diff.offset((1 * stride) as isize) as *const core::ffi::c_void),
+        loadu_int64(diff.offset((2 * stride) as isize) as *const core::ffi::c_void),
+        loadu_int64(diff.offset((3 * stride) as isize) as *const core::ffi::c_void),
+    );
+    horver_correlation_4x4_simd_1(pixels, x2_sum_32, x_sum_32, xy_sum_32, xz_sum_32);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_get_horver_correlation_full_avx2_simd_1(
+    x2_sum_out: &mut i64,
+    x_x2_tmp: &[i32; 8],
+    _rw256: &mut [__m256i; 4],
+) {
+    let mut x2_sum: i64 = *x2_sum_out;
+    let [mut x2_sum_32, mut x_sum_32, mut xy_sum_32, mut xz_sum_32] = *_rw256;
+    x2_sum += x_x2_tmp[7] as i64 + x_x2_tmp[6] as i64 + x_x2_tmp[3] as i64;
+    xy_sum_32 = _mm256_setzero_si256();
+    xz_sum_32 = _mm256_setzero_si256();
+    x_sum_32 = _mm256_setzero_si256();
+    x2_sum_32 = _mm256_setzero_si256();
+    *x2_sum_out = x2_sum;
+    *_rw256 = [x2_sum_32, x_sum_32, xy_sum_32, xz_sum_32];
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_avx2(
     diff: *const i16,
@@ -102,6 +133,7 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_avx2(
     hcorr: *mut f32,
     vcorr: *mut f32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`diff`, `hcorr`, `vcorr`) are valid for the region and alignment accessed by `av1_get_horver_correlation_full_avx2`.
     // The following notation is used:
     // x - current pixel
     // y - right neighbour pixel
@@ -122,13 +154,13 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_avx2(
     let mut x2_sum_32: __m256i = _mm256_setzero_si256();
     for i in (0..=height - 4).step_by(3) {
         for j in (0..=width - 4).step_by(3) {
-            horver_correlation_4x4(
+            horver_correlation_4x4_ref(
                 diff.offset((i * stride + j) as isize),
                 stride,
-                &raw mut xy_sum_32,
-                &raw mut xz_sum_32,
-                &raw mut x_sum_32,
-                &raw mut x2_sum_32,
+                &mut xy_sum_32,
+                &mut xz_sum_32,
+                &mut x_sum_32,
+                &mut x2_sum_32,
             );
         }
         let hadd_xy_xz: __m256i = _mm256_hadd_epi32(xy_sum_32, xz_sum_32);
@@ -142,11 +174,9 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_avx2(
         //             [ii+jj+kk mm+nn+oo i+j+k m+n+o] as i32
         yy_storeu_256(x_x2_tmp.as_mut_ptr() as *mut core::ffi::c_void, hadd_x_x2);
         x_sum += x_x2_tmp[5] as i64 + x_x2_tmp[4] as i64 + x_x2_tmp[1] as i64;
-        x2_sum += x_x2_tmp[7] as i64 + x_x2_tmp[6] as i64 + x_x2_tmp[3] as i64;
-        xy_sum_32 = _mm256_setzero_si256();
-        xz_sum_32 = _mm256_setzero_si256();
-        x_sum_32 = _mm256_setzero_si256();
-        x2_sum_32 = _mm256_setzero_si256();
+        let mut _rw256 = [x2_sum_32, x_sum_32, xy_sum_32, xz_sum_32];
+        av1_get_horver_correlation_full_avx2_simd_1(&mut x2_sum, &x_x2_tmp, &mut _rw256);
+        [x2_sum_32, x_sum_32, xy_sum_32, xz_sum_32] = _rw256;
     }
     // x_sum now covers every pixel except the final 1-2 rows and 1-2 cols
     let mut x_finalrow: i64 = 0;
