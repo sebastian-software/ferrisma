@@ -7594,7 +7594,7 @@ mod tests {
         let mut mbmi_ext: [MB_MODE_INFO_EXT_FRAME; 1] = unsafe { core::mem::zeroed() };
         let mut above_ent = [0 as ENTROPY_CONTEXT; 64];
         let mut above_ent_row = [above_ent.as_mut_ptr()];
-        let mut above_part = [0i8; 64];
+        let mut above_part = [0 as PARTITION_CONTEXT; 64];
         let mut above_part_row = [above_part.as_mut_ptr()];
         let mut above_txfm = [0 as TXFM_CONTEXT; 64];
         let mut above_txfm_row = [above_txfm.as_mut_ptr()];
