@@ -2681,7 +2681,7 @@ mod core {
     pub(super) enum McompOp<'a> {
         DsSadPair(FULLPEL_MV),
         MvCostRaw(MV),
-        FullpelSadOff(isize),
+        FullpelSadOff(isize, bool),
         FullpelSadMv(FULLPEL_MV, bool),
         FullpelBatch(bool, [isize; 4]),
         FullpelVar(FULLPEL_MV, bool),
@@ -3034,7 +3034,7 @@ mod core {
                 step,
                 do_init,
                 cost_list.as_deref_mut(),
-                |off| match host.mop(McompOp::FullpelSadOff(off)) {
+                |off| match host.mop(McompOp::FullpelSadOff(off, false)) {
                     McompOut::U32(v) => v as i32,
                     _ => unreachable!(),
                 },
@@ -3079,7 +3079,7 @@ mod core {
                     McompOut::U32(x) => x,
                     _ => unreachable!(),
                 },
-                |off| match host.mop(McompOp::FullpelSadOff(off)) {
+                |off| match host.mop(McompOp::FullpelSadOff(off, true)) {
                     McompOut::U32(x) => x,
                     _ => unreachable!(),
                 },
@@ -4054,7 +4054,7 @@ mod raw_host {
                         }
                     }
                 }
-                core::McompOp::FullpelSadOff(off) => {
+                core::McompOp::FullpelSadOff(off, allow_comp) => {
                     assert!(
                         self.mode == HostMode::Fullpel
                             && !self.fp.is_null()
@@ -4074,7 +4074,7 @@ mod raw_host {
                             "null fullpel buf"
                         );
                         let p = (*r).buf.offset(off);
-                        if !(*mb).mask.is_null() {
+                        if allow_comp && !(*mb).mask.is_null() {
                             assert!(!(*self.fp).vfp.is_null(), "FullpelSadOff null vfp");
                             (*(*self.fp).vfp).msdf.expect("non-null")(
                                 (*s).buf,
@@ -4086,7 +4086,7 @@ mod raw_host {
                                 (*mb).mask_stride,
                                 (*mb).inv_mask,
                             )
-                        } else if !(*mb).second_pred.is_null() {
+                        } else if allow_comp && !(*mb).second_pred.is_null() {
                             assert!(!(*self.fp).vfp.is_null(), "FullpelSadOff null vfp");
                             (*(*self.fp).vfp).sdaf.expect("non-null")(
                                 (*s).buf,
@@ -6010,9 +6010,108 @@ mod tests {
             };
             let fp_h = raw_host::RawMcompHost::for_fullpel(&raw const fp_params);
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                fp_h.mop(core::McompOp::FullpelSadOff(10_000));
+                fp_h.mop(core::McompOp::FullpelSadOff(10_000, false));
             }))
             .is_err());
+
+            // C-parity regression: `pattern_search_core` / `FullpelSadOff(_, false)` MUST always
+            // call `ms_params->sdf`, never `vfp->sdaf`/`msdf`, even when `second_pred`/`mask` are non-null.
+            unsafe extern "C-unwind" fn stub_sdf(
+                _src: *const u8,
+                _ss: i32,
+                _ref_0: *const u8,
+                _rs: i32,
+            ) -> u32 {
+                77
+            }
+            unsafe extern "C-unwind" fn stub_sdx3df(
+                _src: *const u8,
+                _ss: i32,
+                _refs: *const *const u8,
+                _rs: i32,
+                out: *mut u32,
+            ) {
+                for k in 0..3 {
+                    *out.add(k) = 99;
+                }
+            }
+            unsafe extern "C-unwind" fn stub_sdx4df(
+                _src: *const u8,
+                _ss: i32,
+                _refs: *const *const u8,
+                _rs: i32,
+                out: *mut u32,
+            ) {
+                for k in 0..4 {
+                    *out.add(k) = 99;
+                }
+            }
+            unsafe extern "C-unwind" fn stub_vf(
+                _src: *const u8,
+                _ss: i32,
+                _ref_0: *const u8,
+                _rs: i32,
+                sse: *mut u32,
+            ) -> u32 {
+                *sse = 123;
+                45
+            }
+            let sec_pred = [0u8; 16 * 16];
+            let mask_buf = [0u8; 16 * 16];
+            let sdf_fn: aom_sad_fn_t = Some(stub_sdf);
+            let mut vfp_pat = MaybeUninit::<aom_variance_fn_ptr_t>::zeroed().assume_init();
+            vfp_pat.sdf = sdf_fn;
+            vfp_pat.vf = Some(stub_vf);
+            // Leave `sdaf` and `msdf` as `None` so any erroneous compound SAD dispatch panics.
+            let mut sites_pat = core::build_motion_compensation_bigdia(64);
+            let mesh_pat = [MESH_PATTERN {
+                range: 0,
+                interval: 0,
+            }; MAX_MESH_STEP as usize];
+            let ref_mv_pat = MV { row: 0, col: 0 };
+            let mut fp_pat = MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed().assume_init();
+            fp_pat.bsize = BLOCK_16X16;
+            fp_pat.search_method = BIGDIA as SEARCH_METHODS;
+            fp_pat.vfp = &raw const vfp_pat;
+            fp_pat.sdf = sdf_fn;
+            fp_pat.sdx3df = Some(stub_sdx3df);
+            fp_pat.sdx4df = Some(stub_sdx4df);
+            fp_pat.search_sites = &raw mut sites_pat;
+            fp_pat.mesh_patterns[0] = mesh_pat.as_ptr();
+            fp_pat.ms_buffers.src = &raw const r2d;
+            fp_pat.ms_buffers.ref_0 = &raw const r2d;
+            fp_pat.ms_buffers.second_pred = sec_pred.as_ptr();
+            fp_pat.ms_buffers.mask = mask_buf.as_ptr();
+            fp_pat.mv_cost_params.ref_mv = &raw const ref_mv_pat;
+            fp_pat.mv_cost_params.mv_cost_type = MV_COST_NONE as MV_COST_TYPE;
+            fp_pat.mv_limits = FullMvLimits {
+                col_min: 0,
+                col_max: 0,
+                row_min: 0,
+                row_max: 0,
+            };
+            let pat_h = raw_host::RawMcompHost::for_fullpel(&raw const fp_pat);
+            assert!(matches!(
+                pat_h.mop(core::McompOp::FullpelSadOff(0, false)),
+                core::McompOut::U32(77)
+            ));
+            let mut pat_best = FULLPEL_MV { row: 0, col: 0 };
+            let mut pat_stats = FULLPEL_MV_STATS {
+                err_cost: 0,
+                distortion: 0,
+                sse: 0,
+            };
+            let pat_var = av1_full_pixel_search(
+                FULLPEL_MV { row: 0, col: 0 },
+                &raw const fp_pat,
+                0,
+                ::core::ptr::null_mut(),
+                &raw mut pat_best,
+                &raw mut pat_stats,
+                ::core::ptr::null_mut(),
+            );
+            assert_eq!(pat_var, 45);
+            assert_eq!(pat_stats.sse, 123);
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 fp_h.mop(core::McompOp::MvCostRaw(MV {
                     row: (MV_MAX + 1) as i16,

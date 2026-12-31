@@ -83,7 +83,7 @@ use crate::av1::encoder::tpl_model::{
     tpl_alloc_temp_buffers, tpl_dealloc_temp_buffers,
 };
 use crate::av1::encoder::types::*;
-use crate::platform::{c_assert, pthread_cond_t, pthread_mutex_t, sync_op, Aligned32, SyncOp};
+use crate::platform::{pthread_cond_t, pthread_mutex_t, sync_op, Aligned32, SyncOp};
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -3110,6 +3110,15 @@ mod raw_host {
         TestMt(*mut MultiThreadInfo, *mut AV1_COMMON),
     }
 
+    struct SyncAllocState {
+        target: core::SyncTarget,
+        mutex_cap: i32,
+        cond_cap: i32,
+        cols_cap: i32,
+        mutex_inited: Vec<bool>,
+        cond_inited: Vec<bool>,
+    }
+
     /// Private main-thread FFI host. Only constructed inside `unsafe` entry points
     /// whose callers guarantee exclusive main-thread access while workers are idle.
     pub(super) struct RawEthreadHost<'a> {
@@ -3124,14 +3133,12 @@ mod raw_host {
         cm_override: *mut AV1_COMMON,
         err_override: *mut aom_internal_error_info,
         pack: Option<PackBsCtx>,
-        sync_target: Option<core::SyncTarget>,
-        sync_mutex_cap: i32,
-        sync_cond_cap: i32,
-        sync_cols_cap: i32,
-        sync_mutex_inited: Vec<bool>,
-        sync_cond_inited: Vec<bool>,
+        pack_planned_tiles: Option<usize>,
+        sync_states: Vec<SyncAllocState>,
         workers_cap: i32,
         tile_thr_data_cap: i32,
+        workers_inited: Vec<bool>,
+        fpmt_prepared: [bool; MAX_PARALLEL_FRAMES as usize],
         _borrow: PhantomData<&'a ()>,
     }
 
@@ -3151,14 +3158,12 @@ mod raw_host {
                 cm_override: ptr::null_mut(),
                 err_override: ptr::null_mut(),
                 pack: None,
-                sync_target: None,
-                sync_mutex_cap: 0,
-                sync_cond_cap: 0,
-                sync_cols_cap: 0,
-                sync_mutex_inited: Vec::new(),
-                sync_cond_inited: Vec::new(),
+                pack_planned_tiles: None,
+                sync_states: Vec::new(),
                 workers_cap: 0,
                 tile_thr_data_cap: 0,
+                workers_inited: Vec::new(),
+                fpmt_prepared: [false; MAX_PARALLEL_FRAMES as usize],
                 _borrow: PhantomData,
             };
             match init {
@@ -3193,6 +3198,14 @@ mod raw_host {
                 }
             }
             h
+        }
+
+        fn sync_state(&self, target: core::SyncTarget) -> Option<&SyncAllocState> {
+            self.sync_states.iter().find(|s| s.target == target)
+        }
+
+        fn sync_state_mut(&mut self, target: core::SyncTarget) -> Option<&mut SyncAllocState> {
+            self.sync_states.iter_mut().find(|s| s.target == target)
         }
 
         fn hook_fn(kind: core::HookKind) -> AVxWorkerHook {
@@ -3593,21 +3606,39 @@ mod raw_host {
                                     core::SyncTarget::TplSync => {}
                                 }
                                 *mp = p.cast();
-                                self.sync_target = Some(target);
-                                self.sync_mutex_cap = if !p.is_null() { idx } else { 0 };
-                                self.sync_cond_cap = 0;
-                                self.sync_cols_cap = 0;
-                                self.sync_mutex_inited = vec![false; self.sync_mutex_cap as usize];
-                                self.sync_cond_inited.clear();
+                                let cap = if !p.is_null() { idx } else { 0 };
+                                if let Some(st) = self.sync_state_mut(target) {
+                                    assert!(
+                                        st.mutex_inited.iter().all(|&b| !b)
+                                            && st.cond_inited.iter().all(|&b| !b),
+                                        "ethread sync realloc while primitives initialized"
+                                    );
+                                    st.mutex_cap = cap;
+                                    st.cond_cap = 0;
+                                    st.cols_cap = 0;
+                                    st.mutex_inited = vec![false; cap as usize];
+                                    st.cond_inited.clear();
+                                } else {
+                                    self.sync_states.push(SyncAllocState {
+                                        target,
+                                        mutex_cap: cap,
+                                        cond_cap: 0,
+                                        cols_cap: 0,
+                                        mutex_inited: vec![false; cap as usize],
+                                        cond_inited: Vec::new(),
+                                    });
+                                }
                                 (i32::from(!p.is_null()), 0)
                             }
                             1 => {
+                                let st = self
+                                    .sync_state_mut(target)
+                                    .expect("ethread sync target not allocated");
                                 assert!(
-                                    self.sync_target == Some(target)
-                                        && !(*mp).is_null()
+                                    !(*mp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_mutex_cap
-                                        && !self.sync_mutex_inited[idx as usize],
+                                        && idx < st.mutex_cap
+                                        && !st.mutex_inited[idx as usize],
                                     "ethread sync mutex init OOB, duplicate, or after free"
                                 );
                                 let ok = sync_op(SyncOp::MutexInit(
@@ -3615,53 +3646,60 @@ mod raw_host {
                                     ptr::null(),
                                 )) == 0;
                                 if ok {
-                                    self.sync_mutex_inited[idx as usize] = true;
+                                    st.mutex_inited[idx as usize] = true;
                                 }
                                 (i32::from(ok), 0)
                             }
                             2 => {
+                                let st = self
+                                    .sync_state_mut(target)
+                                    .expect("ethread sync target not allocated");
                                 assert!(
-                                    self.sync_target == Some(target)
-                                        && !(*mp).is_null()
+                                    !(*mp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_mutex_cap
-                                        && self.sync_mutex_inited[idx as usize],
+                                        && idx < st.mutex_cap
+                                        && st.mutex_inited[idx as usize],
                                     "ethread sync mutex destroy OOB or uninitialized"
                                 );
-                                self.sync_mutex_inited[idx as usize] = false;
+                                st.mutex_inited[idx as usize] = false;
                                 sync_op(SyncOp::MutexDestroy((*mp).offset(idx as isize)));
                                 (0, 0)
                             }
                             3 => {
-                                assert!(
-                                    self.sync_mutex_inited.iter().all(|&b| !b),
-                                    "ethread sync mutex free while initialized"
-                                );
+                                if let Some(st) = self.sync_state_mut(target) {
+                                    assert!(
+                                        st.mutex_inited.iter().all(|&b| !b),
+                                        "ethread sync mutex free while initialized"
+                                    );
+                                    st.mutex_cap = 0;
+                                    st.mutex_inited.clear();
+                                }
                                 aom_free((*mp).cast());
                                 *mp = ptr::null_mut();
-                                self.sync_mutex_cap = 0;
-                                self.sync_mutex_inited.clear();
                                 (0, 0)
                             }
                             4 => {
+                                let st = self
+                                    .sync_state_mut(target)
+                                    .expect("ethread sync target not allocated");
                                 assert!(
-                                    self.sync_target == Some(target)
-                                        && idx >= 0
-                                        && idx == self.sync_mutex_cap,
+                                    idx >= 0 && idx == st.mutex_cap,
                                     "ethread sync cond cap mismatch"
                                 );
                                 *cp = p.cast();
-                                self.sync_cond_cap = if !p.is_null() { idx } else { 0 };
-                                self.sync_cond_inited = vec![false; self.sync_cond_cap as usize];
+                                st.cond_cap = if !p.is_null() { idx } else { 0 };
+                                st.cond_inited = vec![false; st.cond_cap as usize];
                                 (i32::from(!p.is_null()), 0)
                             }
                             5 => {
+                                let st = self
+                                    .sync_state_mut(target)
+                                    .expect("ethread sync target not allocated");
                                 assert!(
-                                    self.sync_target == Some(target)
-                                        && !(*cp).is_null()
+                                    !(*cp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_cond_cap
-                                        && !self.sync_cond_inited[idx as usize],
+                                        && idx < st.cond_cap
+                                        && !st.cond_inited[idx as usize],
                                     "ethread sync cond init OOB, duplicate, or after free"
                                 );
                                 let ok = sync_op(SyncOp::CondInit(
@@ -3669,54 +3707,61 @@ mod raw_host {
                                     ptr::null(),
                                 )) == 0;
                                 if ok {
-                                    self.sync_cond_inited[idx as usize] = true;
+                                    st.cond_inited[idx as usize] = true;
                                 }
                                 (i32::from(ok), 0)
                             }
                             6 => {
+                                let st = self
+                                    .sync_state_mut(target)
+                                    .expect("ethread sync target not allocated");
                                 assert!(
-                                    self.sync_target == Some(target)
-                                        && !(*cp).is_null()
+                                    !(*cp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_cond_cap
-                                        && self.sync_cond_inited[idx as usize],
+                                        && idx < st.cond_cap
+                                        && st.cond_inited[idx as usize],
                                     "ethread sync cond destroy OOB or uninitialized"
                                 );
-                                self.sync_cond_inited[idx as usize] = false;
+                                st.cond_inited[idx as usize] = false;
                                 sync_op(SyncOp::CondDestroy((*cp).offset(idx as isize)));
                                 (0, 0)
                             }
                             7 => {
-                                assert!(
-                                    self.sync_cond_inited.iter().all(|&b| !b),
-                                    "ethread sync cond free while initialized"
-                                );
+                                if let Some(st) = self.sync_state_mut(target) {
+                                    assert!(
+                                        st.cond_inited.iter().all(|&b| !b),
+                                        "ethread sync cond free while initialized"
+                                    );
+                                    st.cond_cap = 0;
+                                    st.cond_inited.clear();
+                                }
                                 aom_free((*cp).cast());
                                 *cp = ptr::null_mut();
-                                self.sync_cond_cap = 0;
-                                self.sync_cond_inited.clear();
                                 (0, 0)
                             }
                             8 => {
+                                let st = self
+                                    .sync_state_mut(target)
+                                    .expect("ethread sync target not allocated");
                                 assert!(
-                                    self.sync_target == Some(target)
-                                        && idx >= 0
-                                        && idx == self.sync_mutex_cap,
+                                    idx >= 0 && idx == st.mutex_cap,
                                     "ethread sync cols cap mismatch"
                                 );
                                 *colsp = p.cast();
-                                self.sync_cols_cap = if !p.is_null() { idx } else { 0 };
+                                st.cols_cap = if !p.is_null() { idx } else { 0 };
                                 (i32::from(!p.is_null()), 0)
                             }
                             9 => {
+                                let st = self
+                                    .sync_state(target)
+                                    .expect("ethread sync target not allocated");
                                 assert!(
-                                    self.sync_target == Some(target)
-                                        && idx >= 0
-                                        && idx == self.sync_mutex_cap
-                                        && idx == self.sync_cond_cap
-                                        && idx == self.sync_cols_cap
-                                        && self.sync_mutex_inited.iter().all(|&b| b)
-                                        && self.sync_cond_inited.iter().all(|&b| b),
+                                    idx >= 0
+                                        && idx == st.mutex_cap
+                                        && idx == st.cond_cap
+                                        && idx == st.cols_cap
+                                        && st.mutex_inited.iter().all(|&b| b)
+                                        && st.cond_inited.iter().all(|&b| b),
                                     "ethread CommitSyncHeader rows or init mismatch"
                                 );
                                 *rp = idx;
@@ -3726,21 +3771,25 @@ mod raw_host {
                             10 => {
                                 let rows = *rp;
                                 assert!(rows >= 0, "ethread negative sync rows");
-                                if self.sync_target == Some(target) {
+                                if let Some(pos) =
+                                    self.sync_states.iter().position(|s| s.target == target)
+                                {
+                                    let st = &self.sync_states[pos];
                                     if !(*mp).is_null() {
                                         assert!(
-                                            rows == self.sync_mutex_cap
-                                                && self.sync_mutex_inited.iter().all(|&b| b),
+                                            rows == st.mutex_cap
+                                                && st.mutex_inited.iter().all(|&b| b),
                                             "ethread DestroySyncArrays uninit or rows mismatch (mutex)"
                                         );
                                     }
                                     if !(*cp).is_null() {
                                         assert!(
-                                            rows == self.sync_cond_cap
-                                                && self.sync_cond_inited.iter().all(|&b| b),
+                                            rows == st.cond_cap
+                                                && st.cond_inited.iter().all(|&b| b),
                                             "ethread DestroySyncArrays uninit or rows mismatch (cond)"
                                         );
                                     }
+                                    self.sync_states.swap_remove(pos);
                                 }
                                 if !(*mp).is_null() {
                                     for i in 0..rows {
@@ -3759,14 +3808,6 @@ mod raw_host {
                                 if !(*colsp).is_null() {
                                     aom_free((*colsp).cast());
                                     *colsp = ptr::null_mut();
-                                }
-                                if self.sync_target == Some(target) {
-                                    self.sync_target = None;
-                                    self.sync_mutex_cap = 0;
-                                    self.sync_cond_cap = 0;
-                                    self.sync_cols_cap = 0;
-                                    self.sync_mutex_inited.clear();
-                                    self.sync_cond_inited.clear();
                                 }
                                 match target {
                                     core::SyncTarget::RowSync => {
@@ -3864,6 +3905,18 @@ mod raw_host {
                                 (av1_get_intrabc_extra_top_right_sb_delay(cm), 0)
                             }
                             9 => {
+                                assert!(
+                                    !(*cpi_p).tile_data.is_null()
+                                        && a >= 0
+                                        && a < (*cpi_p).allocated_tiles
+                                        && !(*cm).seq_params.is_null()
+                                        && b >= 0
+                                        && b < (*cm).above_contexts.num_tile_rows
+                                        && !(*cm).above_contexts.entropy[0].is_null()
+                                        && !(*cm).above_contexts.partition.is_null()
+                                        && !(*cm).above_contexts.txfm.is_null(),
+                                    "CpiHelpers(9) tile/above_contexts OOB or null"
+                                );
                                 let t = (*cpi_p).tile_data.offset(a as isize);
                                 av1_inter_mode_data_init(t);
                                 av1_zero_above_context(
@@ -3928,7 +3981,15 @@ mod raw_host {
                             }
                             13 => {
                                 let mt = &raw mut (*cpi_p).mt_info;
-                                assert!(a >= 0 && a < (*mt).num_workers, "ethread worker OOB");
+                                assert!(
+                                    a >= 0
+                                        && a < (*mt).num_workers
+                                        && a < (*mt).lf_row_sync.num_workers
+                                        && !(*mt).tile_thr_data.is_null()
+                                        && !(*mt).lf_row_sync.lfdata.is_null()
+                                        && !(*cm).cur_frame.is_null(),
+                                    "CpiHelpers(13) OOB or null ptr"
+                                );
                                 let (lfs, th, lfd) = (
                                     &raw mut (*mt).lf_row_sync,
                                     (*mt).tile_thr_data.offset(a as isize),
@@ -4027,15 +4088,19 @@ mod raw_host {
                                     i >= 0
                                         && i < self.workers_cap
                                         && i < self.tile_thr_data_cap
+                                        && !self.workers_inited[i as usize]
+                                        && (*p).num_workers >= 0
+                                        && (*p).num_workers < self.workers_cap
                                         && !(*p).workers.is_null()
                                         && !(*p).tile_thr_data.is_null(),
-                                    "ethread worker or tile_thr_data cap OOB"
+                                    "ethread worker cap, duplicate init, or tile_thr_data OOB"
                                 );
                                 let (w, th) = (
                                     (*p).workers.offset(i as isize),
                                     (*p).tile_thr_data.offset(i as isize),
                                 );
                                 ((*wi).init.expect("non-null"))(w);
+                                self.workers_inited[i as usize] = true;
                                 (*w).thread_name = c"aom enc worker".as_ptr();
                                 (*th).thread_id = i;
                                 (*th).start = i;
@@ -4050,7 +4115,8 @@ mod raw_host {
                                 assert!(
                                     !(*ppi_p).p_mt_info.workers.is_null()
                                         && i >= 0
-                                        && i < (*ppi_p).p_mt_info.num_workers,
+                                        && i < (*ppi_p).p_mt_info.num_workers
+                                        && (self.workers_cap == 0 || i < self.workers_cap),
                                     "ethread worker OOB"
                                 );
                                 ((*wi).end.expect("non-null"))(
@@ -4127,6 +4193,10 @@ mod raw_host {
                                 (0, 0)
                             }
                             4 => {
+                                assert!(
+                                    !self.first_cpi_data.is_null() && !(*ppi_p).cpi.is_null(),
+                                    "InitParallelFrameCtx null first_cpi_data or cpi"
+                                );
                                 let mut m = 0i32;
                                 (
                                     av1_init_parallel_frame_context(
@@ -4187,7 +4257,11 @@ mod raw_host {
                                 (0, 0)
                             }
                             9 => {
-                                assert!(!(*ppi_p).cpi.is_null(), "DecRefCountsFpmt null cpi");
+                                assert!(
+                                    !(*ppi_p).cpi.is_null()
+                                        && !(*(*ppi_p).cpi).common.buffer_pool.is_null(),
+                                    "DecRefCountsFpmt null cpi or buffer_pool"
+                                );
                                 av1_decrement_ref_counts_fpmt(
                                     (*(*ppi_p).cpi).common.buffer_pool,
                                     a,
@@ -4212,7 +4286,9 @@ mod raw_host {
                                 !(*p).workers.is_null()
                                     && !(*p).tile_thr_data.is_null()
                                     && woff >= 0
-                                    && woff + wff <= (*p).num_workers,
+                                    && wff > 0
+                                    && i64::from(woff) + i64::from(wff)
+                                        <= i64::from((*p).num_workers),
                                 "ethread fpmt worker OOB"
                             );
                             let fw = (*p).workers.offset(woff as isize);
@@ -4231,13 +4307,12 @@ mod raw_host {
                                 }
                             }
                             if is_restoration_used(cm) != 0 {
-                                let idx = woff + wff - 1;
-                                c_assert!(
-                                    idx < (*mt).lr_row_sync.num_workers,
-                                    c"idx < mt_info->lr_row_sync.num_workers",
-                                    c"upstream/aom/av1/encoder/ethread.c",
-                                    1341,
-                                    c"prepare_fpmt_workers"
+                                let idx = i64::from(woff) + i64::from(wff) - 1;
+                                assert!(
+                                    !(*mt).lr_row_sync.lrworkerdata.is_null()
+                                        && idx >= 0
+                                        && idx < i64::from((*mt).lr_row_sync.num_workers),
+                                    "prepare_fpmt_workers lrworkerdata OOB or null"
                                 );
                                 let lw = (*mt).lr_row_sync.lrworkerdata.offset(idx as isize);
                                 (*mt).restore_state_buf.rst_tmpbuf = (*lw).rst_tmpbuf;
@@ -4245,6 +4320,7 @@ mod raw_host {
                                 (*lw).rst_tmpbuf = (*cm).rst_tmpbuf;
                                 (*lw).rlbs = (*cm).rlbs.cast();
                             }
+                            self.fpmt_prepared[fi] = true;
                             av1_alloc_cdef_buffers(
                                 cm,
                                 &raw mut (*p).cdef_worker,
@@ -4261,21 +4337,33 @@ mod raw_host {
                             };
                             (0, 0)
                         } else {
+                            assert!(
+                                self.fpmt_prepared[fi],
+                                "RestoreFpmtFrame called before PrepareFpmtFrame"
+                            );
+                            self.fpmt_prepared[fi] = false;
+                            assert!(
+                                woff >= 0
+                                    && (*mt).num_workers > 0
+                                    && i64::from(woff) + i64::from((*mt).num_workers)
+                                        <= i64::from((*p).num_workers),
+                                "RestoreFpmtFrame worker range OOB"
+                            );
                             if !(*p).cdef_worker.is_null() {
                                 let cw = (*mt).cdef_worker;
+                                assert!(!cw.is_null(), "RestoreFpmtFrame null cdef_worker");
                                 (*cw).srcbuf = (*mt).restore_state_buf.cdef_srcbuf;
                                 for pl in 0..av1_num_planes(cm) as usize {
                                     (*cw).colbuf[pl] = (*mt).restore_state_buf.cdef_colbuf[pl];
                                 }
                             }
                             if is_restoration_used(cm) != 0 {
-                                let idx = woff + (*mt).num_workers - 1;
-                                c_assert!(
-                                    idx < (*mt).lr_row_sync.num_workers,
-                                    c"idx < mt_info->lr_row_sync.num_workers",
-                                    c"upstream/aom/av1/encoder/ethread.c",
-                                    1415,
-                                    c"restore_workers_after_fpmt"
+                                let idx = i64::from(woff) + i64::from((*mt).num_workers) - 1;
+                                assert!(
+                                    !(*mt).lr_row_sync.lrworkerdata.is_null()
+                                        && idx >= 0
+                                        && idx < i64::from((*mt).lr_row_sync.num_workers),
+                                    "restore_workers_after_fpmt lrworkerdata OOB or null"
                                 );
                                 let lw = (*mt).lr_row_sync.lrworkerdata.offset(idx as isize);
                                 (*lw).rst_tmpbuf = (*mt).restore_state_buf.rst_tmpbuf;
@@ -4363,6 +4451,10 @@ mod raw_host {
                                 av1_alloc_mb_data(cpi_p, &raw mut (*td).mb);
                                 av1_init_rtc_counters(&raw mut (*td).mb);
                                 if (*td).counts != &raw mut (*cpi_p).counts {
+                                    assert!(
+                                        !(*td).counts.is_null(),
+                                        "WorkerMbOp(1) null td.counts"
+                                    );
                                     *(*td).counts = (*cpi_p).counts;
                                 }
                             }
@@ -4371,6 +4463,10 @@ mod raw_host {
                                     av1_accumulate_rtc_counters(cpi_p, &raw mut (*td).mb);
                                 }
                                 if i > 0 {
+                                    assert!(
+                                        !(*td).counts.is_null(),
+                                        "WorkerMbOp(2) null td.counts"
+                                    );
                                     av1_accumulate_frame_counts(
                                         &raw mut (*cpi_p).counts,
                                         (*td).counts,
@@ -4910,6 +5006,13 @@ mod raw_host {
                     let p = match kind {
                         0 => {
                             assert!(idx_or_rows >= 0, "ethread negative sync rows");
+                            if let Some(st) = self.sync_state(target) {
+                                assert!(
+                                    st.mutex_inited.iter().all(|&b| !b)
+                                        && st.cond_inited.iter().all(|&b| !b),
+                                    "ethread sync realloc while primitives initialized"
+                                );
+                            }
                             aom_malloc(
                                 mem::size_of::<pthread_mutex_t>()
                                     .wrapping_mul(idx_or_rows as usize),
@@ -4917,9 +5020,9 @@ mod raw_host {
                         }
                         4 => {
                             assert!(
-                                self.sync_target == Some(target)
-                                    && idx_or_rows >= 0
-                                    && idx_or_rows == self.sync_mutex_cap,
+                                self.sync_state(target).is_some_and(
+                                    |st| idx_or_rows >= 0 && idx_or_rows == st.mutex_cap
+                                ),
                                 "ethread sync cond cap mismatch"
                             );
                             aom_malloc(
@@ -4928,9 +5031,9 @@ mod raw_host {
                         }
                         8 => {
                             assert!(
-                                self.sync_target == Some(target)
-                                    && idx_or_rows >= 0
-                                    && idx_or_rows == self.sync_mutex_cap,
+                                self.sync_state(target).is_some_and(
+                                    |st| idx_or_rows >= 0 && idx_or_rows == st.mutex_cap
+                                ),
                                 "ethread sync cols cap mismatch"
                             );
                             aom_malloc(mem::size_of::<i32>().wrapping_mul(idx_or_rows as usize))
@@ -5138,6 +5241,7 @@ mod raw_host {
                     match slot {
                         core::AllocSlot::Workers(n) => {
                             self.workers_cap = n as i32;
+                            self.workers_inited = vec![false; n];
                             self.with_ppi_mut(|ppi, _| ppi.p_mt_info.workers = ptr.cast());
                         }
                         core::AllocSlot::TileThrData(n) => {
@@ -6038,12 +6142,18 @@ mod raw_host {
                         });
                         self.ffi_main(MainFfi::WorkerMbOp(13, i, 0));
                     }
+                    self.pack_planned_tiles = Some(num_tiles);
                     core::EthreadOut::Unit
                 }
                 core::EthreadOp::CompactAndAccumPackBs {
                     num_tiles,
                     num_workers,
                 } => {
+                    assert!(
+                        self.pack_planned_tiles == Some(num_tiles) && num_workers >= 0,
+                        "CompactAndAccumPackBs called before PreparePackBsPlan or tile mismatch"
+                    );
+                    self.pack_planned_tiles = None;
                     self.ffi_main(MainFfi::PackBsCompact(num_tiles));
                     for idx in (0..num_workers).rev() {
                         self.ffi_main(MainFfi::WorkerMbOp(14, idx, 0));
@@ -9425,17 +9535,88 @@ mod tests {
                 ppi_host.op(core::EthreadOp::InitResetSyncWorker(1));
             }))
             .is_err());
+            // Repeated `InitResetSyncWorker(0)` must reject duplicate init / cap overflow.
+            assert!(matches!(
+                ppi_host.op(core::EthreadOp::InitResetSyncWorker(0)),
+                core::EthreadOut::Bool(true)
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::InitResetSyncWorker(0));
+            }))
+            .is_err());
+            ppi_host.op(core::EthreadOp::TerminateWorker(0));
+            (*ppi_raw).p_mt_info.num_workers = 0;
             aom_free((*ppi_raw).p_mt_info.tile_thr_data.cast());
             aom_free((*ppi_raw).p_mt_info.workers.cast());
             (*ppi_raw).p_mt_info.tile_thr_data = ptr::null_mut();
             (*ppi_raw).p_mt_info.workers = ptr::null_mut();
 
-            // 5. Uninitialized mutex/cond arrays reject both `CommitSyncHeader` and `DestroySyncArrays`.
+            // 4b. `InitParallelFrameCtx` null `first_cpi_data`, `DecRefCountsFpmt` null `buffer_pool`,
+            //     `PrepareFpmtFrame` zero / i32::MAX overflow, `RestoreFpmtFrame` before prepare,
+            //     `CompactAndAccumPackBs` before plan, and `InitRowMtTile` OOB tile_row.
+            (*ppi_raw).cpi = cpi_raw;
+            (*ppi_raw).num_fp_contexts = 1;
+            (*ppi_raw).parallel_cpi[0] = cpi_raw;
+            (*ppi_raw).p_mt_info.num_workers = 2;
+            let mut dummy_w = [MaybeUninit::<AVxWorker>::zeroed().assume_init(); 2];
+            let mut dummy_th = [MaybeUninit::<EncWorkerData>::zeroed().assume_init(); 2];
+            (*ppi_raw).p_mt_info.workers = dummy_w.as_mut_ptr();
+            (*ppi_raw).p_mt_info.tile_thr_data = dummy_th.as_mut_ptr();
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::InitParallelFrameCtx);
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::DecRefCountsFpmt(0));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::PrepareFpmtFrame {
+                    frame_idx: 0,
+                    worker_off: 0,
+                    workers_for_frame: 0,
+                    hook: core::HookKind::Fpmt,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::PrepareFpmtFrame {
+                    frame_idx: 0,
+                    worker_off: 1,
+                    workers_for_frame: i32::MAX,
+                    hook: core::HookKind::Fpmt,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::RestoreFpmtFrame {
+                    frame_idx: 0,
+                    worker_off: 0,
+                });
+            }))
+            .is_err());
+            (*ppi_raw).p_mt_info.workers = ptr::null_mut();
+            (*ppi_raw).p_mt_info.tile_thr_data = ptr::null_mut();
+            (*ppi_raw).p_mt_info.num_workers = 0;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpi_host.op(core::EthreadOp::CompactAndAccumPackBs {
+                    num_tiles: 1,
+                    num_workers: 1,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpi_host.op(core::EthreadOp::InitRowMtTile(0, 0, 0));
+            }))
+            .is_err());
+
+            // 5. Per-target sync init tracking: switching from `RowSync` to `TplSync` does NOT
+            //    corrupt `RowSync`'s tracking, and uninitialized arrays reject commit & destroy.
             let rs_ptr = &raw mut rs;
-            let mut sync_host = raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::Sync(
-                rs_ptr,
-                ptr::null_mut(),
-            ));
+            let mut ts = core::default_tpl_mt_sync();
+            let ts_ptr = &raw mut ts;
+            let mut sync_host =
+                raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::Sync(rs_ptr, ts_ptr));
             assert!(matches!(
                 sync_host.op(core::EthreadOp::AllocSyncStep {
                     target: core::SyncTarget::RowSync,
@@ -9460,6 +9641,15 @@ mod tests {
                 }),
                 core::EthreadOut::Bool(true)
             ));
+            // Touch a second target (`TplSync`) and verify `RowSync` tracking remains enforced.
+            assert!(matches!(
+                sync_host.op(core::EthreadOp::AllocSyncStep {
+                    target: core::SyncTarget::TplSync,
+                    kind: 0,
+                    idx_or_rows: 1,
+                }),
+                core::EthreadOut::Bool(true)
+            ));
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 sync_host.op(core::EthreadOp::CommitSyncHeader {
                     target: core::SyncTarget::RowSync,
@@ -9474,7 +9664,12 @@ mod tests {
                 ));
             }))
             .is_err());
-            // Clean up the uninitialized sync arrays without destroying uninit mutexes/conds.
+            // Clean up both uninitialized sync targets without destroying uninit mutexes/conds.
+            sync_host.op(core::EthreadOp::AllocSyncStep {
+                target: core::SyncTarget::TplSync,
+                kind: 3,
+                idx_or_rows: 0,
+            });
             sync_host.op(core::EthreadOp::AllocSyncStep {
                 target: core::SyncTarget::RowSync,
                 kind: 3,

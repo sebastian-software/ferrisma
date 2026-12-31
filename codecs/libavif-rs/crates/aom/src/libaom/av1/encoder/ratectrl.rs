@@ -5680,8 +5680,8 @@ mod raw_host {
                             && *c >= 0
                             && *r < self.max_r
                             && *c < self.max_c
-                            && (*r + 1) * 64 <= self.other_h_lim
-                            && (*c + 1) * 64 <= self.other_w_lim,
+                            && (i64::from(*r) + 1) * 64 <= i64::from(self.other_h_lim)
+                            && (i64::from(*c) + 1) * 64 <= i64::from(self.other_w_lim),
                         "rc vf64_pre OOB"
                     );
                 }
@@ -5693,8 +5693,8 @@ mod raw_host {
                             && *c >= 0
                             && *r < self.max_r
                             && *c < self.max_c
-                            && (*r + 1) * 64 <= self.src_h_lim
-                            && (*c + 1) * 64 <= self.src_w_lim,
+                            && (i64::from(*r) + 1) * 64 <= i64::from(self.src_h_lim)
+                            && (i64::from(*c) + 1) * 64 <= i64::from(self.src_w_lim),
                         "rc vf64_spatial OOB"
                     );
                 }
@@ -5707,10 +5707,10 @@ mod raw_host {
                             && *c >= 0
                             && *r < self.max_r
                             && *c < self.max_c
-                            && (*r + 1) * 64 <= self.src_h_lim
-                            && (*c + 1) * 64 <= self.src_w_lim
-                            && (*r + 1) * 64 <= self.other_h_lim
-                            && (*c + 1) * 64 <= self.other_w_lim,
+                            && (i64::from(*r) + 1) * 64 <= i64::from(self.src_h_lim)
+                            && (i64::from(*c) + 1) * 64 <= i64::from(self.src_w_lim)
+                            && (i64::from(*r) + 1) * 64 <= i64::from(self.other_h_lim)
+                            && (i64::from(*c) + 1) * 64 <= i64::from(self.other_w_lim),
                         "rc sdf64 OOB"
                     );
                 }
@@ -5719,8 +5719,8 @@ mod raw_host {
                         !self.src_y.is_null()
                             && *r >= 0
                             && *c >= 0
-                            && *r + 4 <= self.src_h_lim
-                            && *c + 4 <= self.src_w_lim,
+                            && i64::from(*r) + 4 <= i64::from(self.src_h_lim)
+                            && i64::from(*c) + 4 <= i64::from(self.src_w_lim),
                         "rc pel OOB"
                     );
                 }
@@ -5733,25 +5733,34 @@ mod raw_host {
                     bh,
                     ..
                 } => {
+                    let (pr, pc, sw, sh, bwi, bhi) = (
+                        i64::from(*pos_row),
+                        i64::from(*pos_col),
+                        i64::from(*s_w),
+                        i64::from(*s_h),
+                        i64::from(*bw),
+                        i64::from(*bh),
+                    );
                     assert!(
-                        *s_w >= 0
-                            && *s_h >= 0
-                            && *bw == 128
-                            && *bh == 128
+                        sw >= 0
+                            && sh >= 0
+                            && bwi == 128
+                            && bhi == 128
                             && !self.src_y.is_null()
                             && !self.other_y.is_null()
                             && !self.err.is_null()
-                            && *pos_row >= 0
-                            && *pos_col >= 0
-                            && *pos_row + *bh <= self.src_h_lim
-                            && *pos_col + *bw <= self.src_w_lim
-                            && *pos_row - *s_h >= -self.other_border
-                            && *pos_row + *s_h + *bh <= self.other_h_lim
-                            && *pos_col - *s_w >= -self.other_border
-                            && *pos_col + *s_w + *bw <= self.other_w_lim,
+                            && pr >= 0
+                            && pc >= 0
+                            && pr + bhi <= i64::from(self.src_h_lim)
+                            && pc + bwi <= i64::from(self.src_w_lim)
+                            && pr - sh >= -i64::from(self.other_border)
+                            && pr + sh + bhi <= i64::from(self.other_h_lim)
+                            && pc - sw >= -i64::from(self.other_border)
+                            && pc + sw + bwi <= i64::from(self.other_w_lim),
                         "rc intpro OOB"
                     );
-                    let (rw, rh) = (((*s_w << 1) + *bw) as usize, ((*s_h << 1) + *bh) as usize);
+                    let rw = usize::try_from(sw * 2 + bwi).expect("rc intpro rw overflow");
+                    let rh = usize::try_from(sh * 2 + bhi).expect("rc intpro rh overflow");
                     intpro_bufs = (
                         aom_malloc(rw * size_of::<i16>()).cast(),
                         aom_malloc(rh * size_of::<i16>()).cast(),
@@ -5920,18 +5929,20 @@ mod raw_host {
                         }))
                     }
                     core_impl::RcOp::Avg4x4(r, c) => {
+                        let off = (i64::from(r) * i64::from(self.src_st) + i64::from(c)) as isize;
                         RawRcRes::Out(core_impl::RcOut::U8(aom_avg_4x4_c(
-                            self.src_y.offset((r * self.src_st + c) as isize),
+                            self.src_y.offset(off),
                             self.src_st,
                         ) as u8))
                     }
                     core_impl::RcOp::Vf64Pre(blk, r, c) => {
                         let mut sse = 0u32;
+                        let off = (i64::from(r) * 64 * i64::from(self.other_st) + i64::from(c) * 64)
+                            as isize;
                         (self.vf.expect("non-null"))(
                             blk.as_ptr(),
                             64,
-                            self.other_y
-                                .offset((r * 64 * self.other_st + c * 64) as isize),
+                            self.other_y.offset(off),
                             self.other_st,
                             &raw mut sse,
                         );
@@ -5939,8 +5950,10 @@ mod raw_host {
                     }
                     core_impl::RcOp::Vf64Spatial(r, c) => {
                         let mut sse = 0u32;
+                        let off = (i64::from(r) * 64 * i64::from(self.src_st) + i64::from(c) * 64)
+                            as isize;
                         RawRcRes::Out(core_impl::RcOut::U32((self.vf.expect("non-null"))(
-                            self.src_y.offset((r * 64 * self.src_st + c * 64) as isize),
+                            self.src_y.offset(off),
                             self.src_st,
                             (&raw const AV1_VAR_OFFS).cast::<u8>(),
                             0,
@@ -5948,11 +5961,14 @@ mod raw_host {
                         )))
                     }
                     core_impl::RcOp::Sdf64(r, c) => {
+                        let s_off = (i64::from(r) * 64 * i64::from(self.src_st) + i64::from(c) * 64)
+                            as isize;
+                        let o_off = (i64::from(r) * 64 * i64::from(self.other_st)
+                            + i64::from(c) * 64) as isize;
                         RawRcRes::Out(core_impl::RcOut::U64((self.sdf.expect("non-null"))(
-                            self.src_y.offset((r * 64 * self.src_st + c * 64) as isize),
+                            self.src_y.offset(s_off),
                             self.src_st,
-                            self.other_y
-                                .offset((r * 64 * self.other_st + c * 64) as isize),
+                            self.other_y.offset(o_off),
                             self.other_st,
                         ) as u64))
                     }
@@ -6023,10 +6039,14 @@ mod raw_host {
                             );
                         }
                         let (sb, lsb) = (
-                            self.src_y
-                                .offset((pos_row * self.src_st + pos_col) as isize),
-                            self.other_y
-                                .offset((pos_row * self.other_st + pos_col) as isize),
+                            self.src_y.offset(
+                                (i64::from(pos_row) * i64::from(self.src_st) + i64::from(pos_col))
+                                    as isize,
+                            ),
+                            self.other_y.offset(
+                                (i64::from(pos_row) * i64::from(self.other_st) + i64::from(pos_col))
+                                    as isize,
+                            ),
                         );
                         aom_int_pro_row_c(
                             hb,
@@ -6038,7 +6058,7 @@ mod raw_host {
                         );
                         aom_int_pro_col_c(
                             vb,
-                            lsb.offset(-((s_h * self.other_st) as isize)),
+                            lsb.offset(-(i64::from(s_h) * i64::from(self.other_st)) as isize),
                             self.other_st,
                             bw,
                             (s_h << 1) + bh,
@@ -7411,7 +7431,8 @@ mod tests {
             (*cpi).src_sad_blk_64x64 = ptr::null_mut();
             (*cpi).src_sad_blk_alloc_size = 0;
 
-            // 6. `IntProMatch` rejects non-128x128 block dims even when planes are valid.
+            // 6. `IntProMatch` rejects non-128x128 block dims AND i32::MAX overflow probes,
+            //    and `Avg4x4` rejects i32::MAX overflow probes (with overflow-checks=false).
             let mut err_val = err.assume_init();
             let plane_host =
                 raw_host::RawRcHost::with_test_planes(&y_buf, 64, 64, 64, &mut err_val);
@@ -7426,6 +7447,23 @@ mod tests {
                     row_norm: 0,
                     col_norm: 0,
                 });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                plane_host.op(core_impl::RcOp::IntProMatch {
+                    pos_col: i32::MAX,
+                    pos_row: 0,
+                    s_w: 0,
+                    s_h: 0,
+                    bw: 128,
+                    bh: 128,
+                    row_norm: 0,
+                    col_norm: 0,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                plane_host.op(core_impl::RcOp::Avg4x4(0, i32::MAX));
             }))
             .is_err());
 
