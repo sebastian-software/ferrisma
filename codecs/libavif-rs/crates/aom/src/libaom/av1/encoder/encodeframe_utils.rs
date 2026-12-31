@@ -2777,13 +2777,7 @@ enum EfuBR<'b> {
     TileD,
     Tf(usize),
     Ts(usize, usize),
-    TpC,
-    TpLen(*const FIRSTPASS_STATS, *const FIRSTPASS_STATS),
-    TpS(*const FIRSTPASS_STATS, usize),
-    FnPtr(usize),
-    SrcY(usize),
-    LstY(usize),
-    PtrOff(*const u8, isize),
+    TpSlice,
     SsimOk,
     Ssim(usize),
     MiOff,
@@ -2828,10 +2822,7 @@ enum EfuRO<'a> {
     Tile(&'a TileInfo),
     Tf(&'a TplDepFrame),
     Ts(&'a [TplDepStats]),
-    TpC(Option<&'a STATS_BUFFER_CTX>),
-    TpS(&'a [FIRSTPASS_STATS]),
-    FnPtr(&'a aom_variance_fn_ptr_t),
-    Ptr(*const u8),
+    TpSlice(Option<&'a [FIRSTPASS_STATS]>),
     Ssim(&'a [f64]),
     Off(isize),
     MiC(Option<&'a MB_MODE_INFO>),
@@ -2853,9 +2844,8 @@ enum EfuBM {
     TdCounts,
     TxD(usize, usize),
     TxS(usize),
-    TxP(usize),
-    MiG(isize, usize),
-    MiCur,
+    SetTxMap(usize, i32),
+    FillMiRow(isize, usize),
     SrcB(usize, usize, usize),
     LstB(usize, usize, usize),
     AeM(usize, usize, usize),
@@ -2876,6 +2866,7 @@ enum EfuBM {
 }
 
 enum EfuMO<'a> {
+    S(()),
     Td(&'a mut ThreadData),
     X(&'a mut MACROBLOCK),
     TdCtxMi(
@@ -2887,9 +2878,6 @@ enum EfuMO<'a> {
     TdCounts(&'a mut FRAME_COUNTS, &'a MB_MODE_INFO),
     U8M(&'a mut [u8]),
     U8(&'a [u8]),
-    U8P(*mut u8),
-    MiG(&'a mut [*mut MB_MODE_INFO]),
-    MiP(*mut MB_MODE_INFO),
     I8M(&'a mut [ENTROPY_CONTEXT]),
     RdM(&'a mut RD_SEARCH_MACROBLOCK_CONTEXT),
     Bak(
@@ -2931,8 +2919,8 @@ enum EfuF<'b> {
     TplElig(u8),
     CtxNull((i32, i32, i32, i32, i32, i32)),
     Rft,
-    SegE(&'b CommonModeInfoParams, BLOCK_SIZE, i32, i32),
-    SegL(&'b CommonModeInfoParams, BLOCK_SIZE, i32, i32),
+    SegE(BLOCK_SIZE, i32, i32),
+    SegL(BLOCK_SIZE, i32, i32),
     CycRef(EfuCycArgs),
     SpatialSeg(i32),
     PredSeg,
@@ -2941,19 +2929,11 @@ enum EfuF<'b> {
     CopyMvs(i32, i32, i32, i32),
     AdaptRd(f64),
     DqOff(aom_bit_depth_t, i32, f64),
-    SrcVf(&'b aom_variance_fn_ptr_t, *const u8, i32, *const u8, i32),
-    SrcSdf(&'b aom_variance_fn_ptr_t, *const u8, i32, *const u8, i32),
-    SrcSdx4(
-        &'b aom_variance_fn_ptr_t,
-        *const u8,
-        i32,
-        *const *const u8,
-        i32,
-    ),
-    SrcSad(usize),
+    SrcVf(BLOCK_SIZE, usize, usize, i32, i32),
+    SrcMotion(BLOCK_SIZE, usize, usize, i32, i32, bool, usize),
     FillCo(i32),
-    FillMo(*mut ModeCosts, *mut FRAME_CONTEXT),
-    FillMv(*mut FRAME_CONTEXT, i32, i32, *mut MvCosts),
+    FillMo,
+    FillMv(i32, i32),
     FillDv,
     MemErrDbg(&'b ::core::ffi::CStr, &'b ::core::ffi::CStr, i32),
     MemErrRel(&'b ::core::ffi::CStr),
@@ -2965,11 +2945,174 @@ enum EfuFO {
     I(i32),
     U8(u8),
     Flags(bool, bool, bool),
-    U32(u32),
     Pair(u32, u32),
-    Sad4([u32; 4]),
+    Motion(u32, [u32; 4]),
     Part(PARTITION_TYPE),
     Sp(u8, i32),
+}
+
+#[inline(always)]
+fn efu_chk(ok: bool, msg: &'static str) {
+    if !ok {
+        env::fail_bounds(msg);
+    }
+}
+
+#[inline(always)]
+fn efu_mul(a: i32, b: i32) -> usize {
+    usize::try_from(a)
+        .ok()
+        .and_then(|x| usize::try_from(b).ok().and_then(|y| x.checked_mul(y)))
+        .unwrap_or(0)
+}
+
+#[inline(always)]
+fn efu_range_ok(off: usize, len: usize, cap: i32) -> bool {
+    usize::try_from(cap)
+        .ok()
+        .and_then(|c| off.checked_add(len).map(|end| end <= c))
+        .unwrap_or(false)
+}
+
+#[inline(always)]
+fn efu_yv_cap(w: i32, h: i32, st: i32, border: i32) -> usize {
+    let hb = i64::from(h).saturating_add(i64::from(border));
+    let wb = i64::from(w).saturating_add(i64::from(border));
+    if hb <= 0 || wb <= 0 || st < 0 {
+        return 0;
+    }
+    usize::try_from(hb)
+        .ok()
+        .and_then(|r| usize::try_from(st).ok().and_then(|s| r.checked_mul(s)))
+        .and_then(|v| usize::try_from(wb).ok().and_then(|c| v.checked_add(c)))
+        .unwrap_or(0)
+}
+
+#[inline(always)]
+fn efu_src_ok(
+    bs: BLOCK_SIZE,
+    so: usize,
+    lo: usize,
+    ss: i32,
+    ls: i32,
+    sd: (i32, i32, i32, i32),
+    ld: (i32, i32, i32, i32),
+    pad: bool,
+) -> bool {
+    use crate::av1::common::common_data::{block_size_high, block_size_wide};
+    let (bw, bh) = (
+        usize::from(block_size_wide[bs as usize]),
+        usize::from(block_size_high[bs as usize]),
+    );
+    let (sc, lc) = (
+        efu_yv_cap(sd.0, sd.1, sd.2, sd.3),
+        efu_yv_cap(ld.0, ld.1, ld.2, ld.3),
+    );
+    let sn = (bh - 1)
+        .checked_mul(usize::try_from(ss).unwrap_or(usize::MAX))
+        .and_then(|v| v.checked_add(bw));
+    let ln = (bh - 1)
+        .checked_mul(usize::try_from(ls).unwrap_or(usize::MAX))
+        .and_then(|v| v.checked_add(bw));
+    let ok_s = ss == sd.2 && sn.and_then(|n| so.checked_add(n)).is_some_and(|e| e <= sc);
+    let ok_l = ls == ld.2
+        && ln
+            .and_then(|n| lo.checked_add(n))
+            .and_then(|e| {
+                if pad {
+                    e.checked_add(ls as usize)
+                } else {
+                    Some(e)
+                }
+            })
+            .is_some_and(|e| e <= lc)
+        && (!pad || ld.3 >= 1 || lo >= ls as usize);
+    ok_s && ok_l
+}
+
+#[inline(always)]
+fn efu_nn<T>(p: *mut T) -> *mut T {
+    if p.is_null() {
+        env::fail_bounds("null");
+    }
+    p
+}
+
+#[inline(always)]
+fn efu_nnc<T>(p: *const T) -> *const T {
+    if p.is_null() {
+        env::fail_bounds("null");
+    }
+    p
+}
+
+#[inline(always)]
+fn efu_len(n: usize, cap: usize) -> usize {
+    if n > cap {
+        env::fail_bounds("len");
+    }
+    n
+}
+
+#[inline(always)]
+fn efu_idx(i: isize, cap: i32) -> isize {
+    if i < 0 || (i as usize) >= usize::try_from(cap).unwrap_or(0) {
+        env::fail_bounds("idx");
+    }
+    i
+}
+
+#[inline(always)]
+fn efu_rng(s: usize, n: usize, cap: i32) -> usize {
+    if !efu_range_ok(s, n, cap) {
+        env::fail_bounds("rng");
+    }
+    s
+}
+
+#[inline(always)]
+fn efu_rng_isize(s: isize, n: usize, cap: i32) -> isize {
+    if s < 0 || !efu_range_ok(s as usize, n, cap) {
+        env::fail_bounds("rng");
+    }
+    s
+}
+
+#[inline(always)]
+fn efu_col_ok(o: usize, n: usize, cm_cols: i32, tile_end: i32) -> usize {
+    let raw = if cm_cols > 0 { cm_cols } else { tile_end };
+    let cap = usize::try_from(raw)
+        .ok()
+        .and_then(|v| v.checked_add(MAX_MIB_SIZE as usize - 1))
+        .map(|v| v & !(MAX_MIB_SIZE as usize - 1))
+        .unwrap_or(0);
+    if !o.checked_add(n).is_some_and(|e| e <= cap) {
+        env::fail_bounds("col");
+    }
+    o
+}
+
+#[inline(always)]
+fn efu_ssim_cap(mr: i32, mc: i32) -> usize {
+    let nr = usize::try_from(mr.checked_add(3).unwrap_or(-1) / 4).unwrap_or(0);
+    let nc = usize::try_from(mc.checked_add(3).unwrap_or(-1) / 4).unwrap_or(0);
+    nr.checked_mul(nc).unwrap_or(0)
+}
+
+#[inline(always)]
+fn efu_seg_ok(r: i32, k: i32, mr: i32, mc: i32) -> (i32, i32) {
+    efu_chk(r >= 0 && k >= 0 && r < mr && k < mc, "seg");
+    (r, k)
+}
+
+#[inline(always)]
+fn efu_yv_off(s: usize, n: usize, w: i32, h: i32, st: i32, bdr: i32) -> usize {
+    efu_chk(
+        s.checked_add(n)
+            .is_some_and(|e| e <= efu_yv_cap(w, h, st, bdr)),
+        "yv oob",
+    );
+    s
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -2998,14 +3141,43 @@ fn efu_ro<'a, 'b>(e: &'a env::UtilsEnv<'_>, req: EfuBR<'b>) -> EfuRO<'a> {
         _ => (ptr::null(), ptr::null()),
     };
     let tde = if !sb_bt.is_null() { sb_bt } else { e.p.tile };
-    // SAFETY: Caller in `dispatch_u`/`with_ro` validated all indices, lengths, and nullness;
-    // `UtilsEnv::new` guarantees validity and disjointness of active encoder pointers.
+    match &req {
+        R::PlB(_, pl) => efu_chk(*pl < 3, "PlB OOB"),
+        R::PlW(_, u) | R::PlS(_, u) => efu_chk(*u < 2, "PlW/S OOB"),
+        R::Mv(_) => {}
+        R::ResetMp => efu_chk(!rmp.is_null(), "null rmp"),
+        R::TileP => efu_chk(!tile_p.is_null(), "null tile_p"),
+        R::TileD => efu_chk(!tde.is_null(), "null tde"),
+        R::RdC => efu_chk(!rd_c.is_null(), "null rd_c"),
+        R::SbRdC => efu_chk(!sb_r.is_null(), "null sb_r"),
+        R::CtxMv => efu_chk(!e.p.ctx.is_null(), "null ctx"),
+        R::Hbd => efu_chk(!x.is_null(), "null x"),
+        R::MiOff => efu_chk(!t.is_null() && !m.is_null(), "null t/m"),
+        R::Gf(i) => efu_chk(
+            !c.is_null() && *i < MAX_STATIC_GF_GROUP_LENGTH as usize,
+            "Gf OOB",
+        ),
+        R::Tf(i) | R::Ts(i, _) => {
+            efu_chk(!c.is_null() && *i < MAX_TPL_FRAME_IDX as usize, "Tf OOB")
+        }
+        R::Ae(k, _, n) => efu_chk(*k < 3 && *n <= MAX_MIB_SIZE as usize, "Ae OOB"),
+        R::Ap(_, n) => efu_chk(*n <= MAX_MIB_SIZE as usize, "Ap OOB"),
+        R::Lt(n) | R::At(n) => efu_chk(*n <= MAX_MIB_SIZE as usize, "Ctx OOB"),
+        R::Cm0 | R::Cm1 | R::Seq | R::Wh | R::SrW | R::SrD | R::MiC(_) | R::Setjmp | R::SegL => {
+            efu_chk(!m.is_null(), "null cm")
+        }
+        _ => efu_chk(!c.is_null(), "null cpi"),
+    }
+    // SAFETY: `UtilsEnv::new` guarantees validity and disjointness of active encoder pointers;
+    // every index, length, and nullable sub-pointer is validated via `efu_nn`/`efu_len`/`efu_idx`.
     unsafe {
         let p = if c.is_null() { nm() } else { (*c).ppi };
-        let xd = match (!x.is_null(), !t.is_null()) {
-            (true, _) => &raw const (*x).e_mbd,
-            (_, true) => &raw const (*t).mb.e_mbd,
-            _ => ptr::null(),
+        let xd = if !x.is_null() {
+            &raw const (*x).e_mbd
+        } else if !t.is_null() {
+            &raw const (*t).mb.e_mbd
+        } else {
+            ptr::null()
         };
         match req {
             R::Cm0 => O::Cm0(&(*m).mi_params, &(*m).quant_params, &(*m).seg),
@@ -3017,41 +3189,96 @@ fn efu_ro<'a, 'b>(e: &'a env::UtilsEnv<'_>, req: EfuBR<'b>) -> EfuRO<'a> {
             R::Cp0 => O::Cp0(&(*c).oxcf, &(*c).sf, &(*c).roi),
             R::Cp1 => O::Cp1(&(*c).rc, &(*c).svc),
             R::R0 => O::R0((*c).rd.r0, (*c).gf_frame_index as i32),
-            R::SadN => O::Usz((*c).src_sad_blk_alloc_size as usize),
+            R::SadN => O::Usz(usize::try_from((*c).src_sad_blk_alloc_size).unwrap_or(0)),
             R::SadOk => O::Bool(!(*c).src_sad_blk_64x64.is_null()),
-            R::Cr => O::Cr((*c).cyclic_refresh.as_ref().map(|r| r.skip_over4x4)),
+            R::Cr => {
+                let cr = (*c).cyclic_refresh;
+                O::Cr((!cr.is_null()).then(|| (*cr).skip_over4x4))
+            }
             R::Ppi => O::Ppi((!p.is_null()).then(|| (&(*p).tpl_data, &(*p).p_rc))),
-            R::GfSz => O::I32((*p).gf_group.size),
-            R::Gf(i) => O::Gf((*p).gf_group.layer_depth[i], (*p).gf_group.update_type[i]),
+            R::GfSz => O::I32((*efu_nn(p)).gf_group.size),
+            R::Gf(i) => O::Gf(
+                (*efu_nn(p)).gf_group.layer_depth[i],
+                (*p).gf_group.update_type[i],
+            ),
             R::TileP => O::Tile(&*tile_p),
             R::TileD => O::Tile(&(*tde).tile_info),
-            R::Tf(i) => O::Tf(&*(*p).tpl_data.tpl_frame.add(i)),
-            R::Ts(i, n) => O::Ts(sl((*(*p).tpl_data.tpl_frame.add(i)).tpl_stats_ptr, n)),
-            R::TpC => O::TpC((*p).twopass.stats_buf_ctx.as_ref()),
-            R::TpLen(s, en) => O::Off(en.offset_from(s)),
-            R::TpS(s, n) => O::TpS(sl(s, n)),
-            R::FnPtr(b) => O::FnPtr(&(*(*c).ppi).fn_ptr[b]),
-            R::SrcY(so) => O::Ptr((*(*c).source).c2rust_unnamed_4.buffers[0].add(so)),
-            R::LstY(lo) => O::Ptr((*(*c).last_source).c2rust_unnamed_4.buffers[0].add(lo)),
-            R::PtrOff(q, o) => O::Ptr(q.offset(o)),
+            R::Tf(i) => O::Tf(&*efu_nn((*efu_nn(p)).tpl_data.tpl_frame).add(i)),
+            R::Ts(i, n) => {
+                let tf = &*efu_nn((*efu_nn(p)).tpl_data.tpl_frame).add(i);
+                O::Ts(sl(
+                    efu_nnc(tf.tpl_stats_ptr),
+                    efu_len(n, efu_mul(tf.width, tf.height)),
+                ))
+            }
+            R::TpSlice => O::TpSlice(if p.is_null() {
+                None
+            } else {
+                let s = (*p).twopass.stats_buf_ctx;
+                (!s.is_null()
+                    && !(*s).stats_in_start.is_null()
+                    && (*s).stats_in_end > (*s).stats_in_start)
+                    .then(|| {
+                        sl(
+                            (*s).stats_in_start,
+                            (*s).stats_in_end.offset_from((*s).stats_in_start) as usize,
+                        )
+                    })
+            }),
             R::SsimOk => O::Bool(!(*c).ssim_rdmult_scaling_factors.is_null()),
-            R::Ssim(n) => O::Ssim(sl((*c).ssim_rdmult_scaling_factors, n)),
-            R::MiOff => O::Off((*t).mb.e_mbd.mi.offset_from((*m).mi_params.mi_grid_base)),
-            R::MiC(g) => O::MiC((*(*m).mi_params.mi_grid_base.offset(g)).as_ref()),
+            R::Ssim(n) => {
+                let mp = &(*efu_nnc(m)).mi_params;
+                O::Ssim(sl(
+                    efu_nnc((*c).ssim_rdmult_scaling_factors),
+                    efu_len(n, efu_ssim_cap(mp.mi_rows, mp.mi_cols)),
+                ))
+            }
+            R::MiOff => {
+                O::Off(efu_nnc((*t).mb.e_mbd.mi).offset_from(efu_nnc((*m).mi_params.mi_grid_base)))
+            }
+            R::MiC(g) => O::MiC(
+                (*efu_nnc((*m).mi_params.mi_grid_base)
+                    .offset(efu_idx(g, (*m).mi_params.mi_grid_size)))
+                .as_ref(),
+            ),
             R::Mv(v) => O::Mv(v.as_mv),
             R::Pl0(l) => O::Yv((if l { (*c).last_source } else { (*c).source }).as_ref()),
             R::PlB(y, pl) => O::Bool(!y.c2rust_unnamed_4.buffers[pl].is_null()),
             R::PlW(y, u) => O::I2(y.c2rust_unnamed.widths[u], y.c2rust_unnamed_0.heights[u]),
             R::PlS(y, u) => O::I32(y.c2rust_unnamed_3.strides[u]),
-            R::Ae(k, o, n) => O::I8(sl((*xd).above_entropy_context[k].add(o), n)),
-            R::Ap(o, n) => O::I8(sl((*xd).above_partition_context.add(o), n)),
-            R::Lt(n) => O::U8(sl((*xd).left_txfm_context, n)),
-            R::At(n) => O::U8(sl((*xd).above_txfm_context, n)),
+            R::Ae(k, o, n) => O::I8(sl(
+                efu_nnc((*efu_nnc(xd)).above_entropy_context[k]).add(efu_col_ok(
+                    o,
+                    n,
+                    if m.is_null() {
+                        0
+                    } else {
+                        (*m).above_contexts.num_mi_cols
+                    },
+                    (*xd).tile.mi_col_end,
+                )),
+                n,
+            )),
+            R::Ap(o, n) => O::I8(sl(
+                efu_nnc((*efu_nnc(xd)).above_partition_context).add(efu_col_ok(
+                    o,
+                    n,
+                    if m.is_null() {
+                        0
+                    } else {
+                        (*m).above_contexts.num_mi_cols
+                    },
+                    (*xd).tile.mi_col_end,
+                )),
+                n,
+            )),
+            R::Lt(n) => O::U8(sl(efu_nnc((*efu_nnc(xd)).left_txfm_context), n)),
+            R::At(n) => O::U8(sl(efu_nnc((*efu_nnc(xd)).above_txfm_context), n)),
             R::RdC => O::RdC(&*rd_c),
             R::SbRdC => O::RdC(&(*sb_r).x_ctx),
             R::ResetMp => O::ResetMp(&*rmp),
-            R::Setjmp => O::Bool((*(*m).error).setjmp != 0),
-            R::Hbd => O::Bool(((*(*x).e_mbd.cur_buf).flags & YV12_FLAG_HIGHBITDEPTH) != 0),
+            R::Setjmp => O::Bool((*efu_nn((*m).error)).setjmp != 0),
+            R::Hbd => O::Bool(((*efu_nnc((*x).e_mbd.cur_buf)).flags & YV12_FLAG_HIGHBITDEPTH) != 0),
             R::CtxMv => O::CMv((*e.p.ctx).mic.ref_frame[0], (*e.p.ctx).mic.mv[0].as_mv),
             R::SegE => O::Bool(!(*c).enc_seg.map.is_null()),
             R::SegL => O::Bool(!(*m).last_frame_seg_map.is_null()),
@@ -3086,45 +3313,136 @@ fn efu_bm<'a>(e: &'a mut env::UtilsEnv<'_>, req: EfuBM) -> EfuMO<'a> {
         EP::IntraStats { xd, mbmi, .. } => (xd, mbmi),
         _ => (ptr::null_mut(), ptr::null()),
     };
-    // SAFETY: Caller in `dispatch_u` validated all indices, lengths, and nullness;
-    // mutable references are exclusive and disjoint per `UtilsEnv::new`.
+    match &req {
+        M::Td | M::Mi | M::TdCounts | M::TxS(_) => efu_chk(!t.is_null(), "null td"),
+        M::TdCtxMi => efu_chk(!t.is_null() && !e.p.ctx.is_null(), "null td/ctx"),
+        M::X => efu_chk(!x.is_null(), "null x"),
+        M::TxD(..) | M::Q(_) | M::QM(_) => efu_chk(!m.is_null(), "null cm"),
+        M::SetTxMap(..) | M::FillMiRow(..) => efu_chk(!m.is_null() && !t.is_null(), "null cm/td"),
+        M::SrcB(p, _, _) | M::LstB(p, _, _) => efu_chk(!c.is_null() && *p < 3, "Src/Lst OOB"),
+        M::AeM(k, _, n) => efu_chk(*k < 3 && *n <= MAX_MIB_SIZE as usize, "AeM OOB"),
+        M::ApM(_, n) => efu_chk(*n <= MAX_MIB_SIZE as usize, "ApM OOB"),
+        M::RdTa(n) | M::RdTl(n) => efu_chk(!rd_c.is_null() && *n <= MAX_MIB_SIZE as usize, "RdT"),
+        M::SbTa(n) | M::SbTl(n) => efu_chk(!sb_r.is_null() && *n <= MAX_MIB_SIZE as usize, "SbT"),
+        M::RdM => efu_chk(!rd_m.is_null(), "null rd_m"),
+        M::SbRdM => efu_chk(!sb_b.is_null(), "null sb_b"),
+        M::Bak => efu_chk(!sb_b.is_null() && !t.is_null(), "null bak"),
+        M::BakM => efu_chk(!sb_bt.is_null(), "null bakm"),
+        M::Res => efu_chk(!sb_r.is_null() && !t.is_null(), "null res"),
+        M::ResM => efu_chk(!sb_rt.is_null(), "null resm"),
+        M::In => efu_chk(!ixd.is_null() && !imbmi.is_null(), "null in"),
+    }
+    // SAFETY: `UtilsEnv::new` guarantees exclusive/disjoint active pointers; every index,
+    // per-row slice span, and nullable sub-pointer (`*xd.mi`, maps, etc.) is validated via `efu_nn`/`efu_rng`/`efu_yv_off`.
     unsafe {
-        let xd = match (!x.is_null(), !t.is_null()) {
-            (true, _) => &raw mut (*x).e_mbd,
-            (_, true) => &raw mut (*t).mb.e_mbd,
-            _ => ptr::null_mut(),
+        let xd = if !x.is_null() {
+            &raw mut (*x).e_mbd
+        } else if !t.is_null() {
+            &raw mut (*t).mb.e_mbd
+        } else {
+            ptr::null_mut()
+        };
+        let yv_ptr = |y: *mut YV12_BUFFER_CONFIG, p: usize, s: usize, n: usize| {
+            let (y, u) = (&*efu_nnc(y), usize::from(p > 0));
+            let off = efu_yv_off(
+                s,
+                n,
+                y.c2rust_unnamed.widths[u],
+                y.c2rust_unnamed_0.heights[u],
+                y.c2rust_unnamed_3.strides[u],
+                y.border,
+            );
+            efu_nn(y.c2rust_unnamed_4.buffers[p]).add(off)
         };
         match req {
             M::Td => O::Td(&mut *t),
             M::X => O::X(&mut *x),
-            M::TdCtxMi => O::TdCtxMi(&mut *t, &*e.p.ctx, &mut **(*t).mb.e_mbd.mi),
-            M::Mi => O::Mi(&mut **(*t).mb.e_mbd.mi),
-            M::TdCounts => O::TdCounts(&mut *(*t).counts, &**(*t).mb.e_mbd.mi),
-            M::TxD(g, n) => O::U8M(slm((*m).mi_params.tx_type_map.add(g), n)),
-            M::TxS(n) => O::U8(sl((*t).mb.e_mbd.tx_type_map, n)),
-            M::TxP(g) => O::U8P((*m).mi_params.tx_type_map.add(g)),
-            M::MiG(o, n) => O::MiG(slm((*m).mi_params.mi_grid_base.offset(o), n)),
-            M::MiCur => O::MiP(*(*t).mb.e_mbd.mi),
-            M::SrcB(p, s, n) => O::U8M(slm((*(*c).source).c2rust_unnamed_4.buffers[p].add(s), n)),
-            M::LstB(p, s, n) => O::U8(sl(
-                (*(*c).last_source).c2rust_unnamed_4.buffers[p].add(s),
+            M::TdCtxMi => O::TdCtxMi(&mut *t, &*e.p.ctx, &mut *efu_nn(*efu_nn((*t).mb.e_mbd.mi))),
+            M::Mi => O::Mi(&mut *efu_nn(*efu_nn((*t).mb.e_mbd.mi))),
+            M::TdCounts => O::TdCounts(
+                &mut *efu_nn((*t).counts),
+                &*efu_nn(*efu_nn((*t).mb.e_mbd.mi)),
+            ),
+            M::TxD(g, n) => O::U8M(slm(
+                efu_nn((*m).mi_params.tx_type_map).add(efu_rng(g, n, (*m).mi_params.mi_grid_size)),
                 n,
             )),
-            M::AeM(k, o, n) => O::I8M(slm((*xd).above_entropy_context[k].add(o), n)),
-            M::ApM(o, n) => O::I8M(slm((*xd).above_partition_context.add(o), n)),
-            M::RdTa(n) => O::U8M(slm((*rd_c).p_ta, n)),
-            M::RdTl(n) => O::U8M(slm((*rd_c).p_tl, n)),
-            M::SbTa(n) => O::U8M(slm((*sb_r).x_ctx.p_ta, n)),
-            M::SbTl(n) => O::U8M(slm((*sb_r).x_ctx.p_tl, n)),
+            M::TxS(n) => {
+                let cap = if !e.p.ctx.is_null() {
+                    let bs = (*e.p.ctx).mic.bsize as usize;
+                    efu_chk(bs < BLOCK_SIZES_ALL as usize, "TxS bsize");
+                    usize::from(mi_size_wide[bs]) * usize::from(mi_size_high[bs])
+                } else {
+                    1024
+                };
+                O::U8(sl(efu_nnc((*t).mb.e_mbd.tx_type_map), efu_len(n, cap)))
+            }
+            M::SetTxMap(g, mis) => {
+                let ptr = efu_nn((*m).mi_params.tx_type_map).add(efu_rng(
+                    g,
+                    1,
+                    (*m).mi_params.mi_grid_size,
+                ));
+                O::S(((*t).mb.e_mbd.tx_type_map, (*t).mb.e_mbd.tx_type_map_stride) = (ptr, mis))
+            }
+            M::FillMiRow(o, n) => {
+                let cur = efu_nn(*efu_nn((*t).mb.e_mbd.mi));
+                let dst = efu_nn((*m).mi_params.mi_grid_base).offset(efu_rng_isize(
+                    o,
+                    n,
+                    (*m).mi_params.mi_grid_size,
+                ));
+                O::S(slm(dst, n).fill(cur))
+            }
+            M::SrcB(p, s, n) => O::U8M(slm(yv_ptr((*c).source, p, s, n), n)),
+            M::LstB(p, s, n) => O::U8(sl(yv_ptr((*c).last_source, p, s, n), n)),
+            M::AeM(k, o, n) => O::I8M(slm(
+                efu_nn((*efu_nn(xd)).above_entropy_context[k]).add(efu_col_ok(
+                    o,
+                    n,
+                    if m.is_null() {
+                        0
+                    } else {
+                        (*m).above_contexts.num_mi_cols
+                    },
+                    (*xd).tile.mi_col_end,
+                )),
+                n,
+            )),
+            M::ApM(o, n) => O::I8M(slm(
+                efu_nn((*efu_nn(xd)).above_partition_context).add(efu_col_ok(
+                    o,
+                    n,
+                    if m.is_null() {
+                        0
+                    } else {
+                        (*m).above_contexts.num_mi_cols
+                    },
+                    (*xd).tile.mi_col_end,
+                )),
+                n,
+            )),
+            M::RdTa(n) => O::U8M(slm(efu_nn((*rd_c).p_ta), n)),
+            M::RdTl(n) => O::U8M(slm(efu_nn((*rd_c).p_tl), n)),
+            M::SbTa(n) => O::U8M(slm(efu_nn((*sb_r).x_ctx.p_ta), n)),
+            M::SbTl(n) => O::U8M(slm(efu_nn((*sb_r).x_ctx.p_tl), n)),
             M::RdM => O::RdM(&mut *rd_m),
             M::SbRdM => O::RdM(&mut (*sb_b).x_ctx),
-            M::Bak => O::Bak(&mut *sb_b, &*t, &*(*t).counts),
+            M::Bak => O::Bak(&mut *sb_b, &*t, &*efu_nnc((*t).counts)),
             M::BakM => O::Mdl(&(*sb_bt).inter_mode_rd_models),
-            M::Q(a) => O::I32((*(*m).mi_params.mi_alloc.offset(a)).current_qindex),
-            M::Res => O::Res(&*sb_r, &mut *t, &mut *(*t).counts),
+            M::Q(a) => O::I32(
+                (*efu_nnc((*m).mi_params.mi_alloc)
+                    .offset(efu_idx(a, (*m).mi_params.mi_alloc_size)))
+                .current_qindex,
+            ),
+            M::Res => O::Res(&*sb_r, &mut *t, &mut *efu_nn((*t).counts)),
             M::ResM => O::MdlM(&mut (*sb_rt).inter_mode_rd_models),
-            M::QM(a) => O::I32M(&mut (*(*m).mi_params.mi_alloc.offset(a)).current_qindex),
-            M::In => O::In(&mut *(*ixd).tile_ctx, &*imbmi, (*ixd).is_chroma_ref),
+            M::QM(a) => O::I32M(
+                &mut (*efu_nn((*m).mi_params.mi_alloc)
+                    .offset(efu_idx(a, (*m).mi_params.mi_alloc_size)))
+                .current_qindex,
+            ),
+            M::In => O::In(&mut *efu_nn((*ixd).tile_ctx), &*imbmi, (*ixd).is_chroma_ref),
         }
     }
 }
@@ -3186,39 +3504,147 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
         EP::ResetMbmi(mp) => mp,
         _ => ptr::null_mut(),
     };
+    match &call {
+        F::RoFlags | F::RdMult(_) | F::AdaptRd(_) => efu_chk(!c.is_null() && !m.is_null(), "c/m"),
+        F::Epb(..) | F::DqOff(..) => {}
+        F::UpdYMode(_) | F::PalCtx => efu_chk(!ixd.is_null(), "ixd"),
+        F::FilterIntra => efu_chk(!m.is_null() && !imbmi.is_null(), "fia"),
+        F::Cfl(u) => efu_chk(if *u { !ixd.is_null() } else { !t.is_null() }, "cfl"),
+        F::FixPtr(..) => efu_chk(!m.is_null() && !mib_ptr.is_null(), "fixp"),
+        F::FixBs(..) | F::Part(..) | F::CtxNull(_) | F::MemErrDbg(..) | F::MemErrRel(_) => {
+            efu_chk(!m.is_null(), "cm")
+        }
+        F::ZeroGrid(..) | F::ZeroTx(..) | F::ZeroAlloc(..) => efu_chk(!rmp.is_null(), "rmp"),
+        F::BakAboveTxfm(r, k) => efu_chk(!m.is_null() && !t.is_null() && *r >= 0 && *k >= 0, "bat"),
+        F::Mal(..) | F::Mlc(..) | F::Free(_) => efu_chk(!x.is_null(), "x"),
+        F::TplRdy(i) => efu_chk(!c.is_null() && (0..MAX_TPL_FRAME_IDX).contains(i), "tplr"),
+        F::TplElig(i) => efu_chk(
+            !c.is_null() && usize::from(*i) < MAX_STATIC_GF_GROUP_LENGTH as usize,
+            "tple",
+        ),
+        F::Rft => efu_chk(!e.p.ctx.is_null(), "ctx"),
+        F::SegE(b, ..) | F::SegL(b, ..) => efu_chk(
+            !m.is_null() && (*b as usize) < BLOCK_SIZES_ALL as usize,
+            "seg",
+        ),
+        F::CycRef(_) => efu_chk(!c.is_null() && !t.is_null(), "cyc"),
+        F::SpatialSeg(_) | F::FillMo => efu_chk(!m.is_null() && !t.is_null(), "m/t"),
+        F::PredSeg | F::InterpCtx(_) | F::FillCo(_) | F::FillMv(..) | F::FillDv => {
+            efu_chk(!t.is_null(), "td")
+        }
+        F::Quant(_) => efu_chk(!c.is_null() && !t.is_null(), "q"),
+        F::CopyMvs(..) => efu_chk(!m.is_null() && !e.p.ctx.is_null(), "cpmv"),
+        F::SrcVf(b, ..) | F::SrcMotion(b, ..) => efu_chk(
+            !c.is_null() && (*b as usize) < BLOCK_SIZES_ALL as usize,
+            "src",
+        ),
+    }
     let (mut o, mut cn, mut sse, mut a4) = (O::U, 0i32, 0u32, [0u32; 4]);
     let (psse, pa4) = (&raw mut sse, a4.as_mut_ptr());
-    let is_sdx4 = matches!(call, F::SrcSdx4(..));
-    // SAFETY: Caller in `dispatch_u` verified all bounds, indices, and nullness;
-    // all external libaom functions receive valid initialized pointers per `UtilsEnv::new`.
+    // SAFETY: `UtilsEnv::new` guarantees valid initialized pointers; every index, slice/buffer bound,
+    // and nullable sub-pointer is validated via `efu_nn`/`efu_idx`/`efu_rng`/`efu_src_ok` before FFI.
     unsafe {
+        let src_pair = |bs, so, lo, ss, ls, pad| {
+            let (s, l) = (&*efu_nnc((*c).source), &*efu_nnc((*c).last_source));
+            let (sy, ly) = (
+                efu_nnc(s.c2rust_unnamed_4.buffers[0]),
+                efu_nnc(l.c2rust_unnamed_4.buffers[0]),
+            );
+            let sd = (
+                s.c2rust_unnamed.widths[0],
+                s.c2rust_unnamed_0.heights[0],
+                s.c2rust_unnamed_3.strides[0],
+                s.border,
+            );
+            let ld = (
+                l.c2rust_unnamed.widths[0],
+                l.c2rust_unnamed_0.heights[0],
+                l.c2rust_unnamed_3.strides[0],
+                l.border,
+            );
+            efu_chk(efu_src_ok(bs, so, lo, ss, ls, sd, ld, pad), "src oob");
+            (
+                &(*efu_nn((*c).ppi)).fn_ptr[bs as usize],
+                sy.add(so),
+                ly.add(lo),
+            )
+        };
         match call {
             F::RoFlags => o = O::Flags(aibc(m) != 0, sgs(c) != 0, sc2p(c) != 0),
             F::RdMult(r) => o = O::I(rdm(r.0, r.1, r.2, r.3, r.4, r.5, r.6, scs(c), r.7, r.8)),
             F::Epb(epb, r) => epbf(epb as *mut i32, r),
-            F::UpdYMode(md) => ucdf(gym((*ixd).tile_ctx, iabove, ileft), md, INTRA_MODES as i32),
+            F::UpdYMode(md) => ucdf(
+                gym(efu_nn((*ixd).tile_ctx), iabove, ileft),
+                md,
+                INTRA_MODES as i32,
+            ),
             F::FilterIntra => o = O::B(fia(m, imbmi) != 0),
             F::Cfl(u) => o = O::U8(icfl(if u { ixd } else { &raw mut (*t).mb.e_mbd })),
             F::PalCtx => o = O::I(pctx(ixd)),
-            F::FixPtr(u, g) => *mib_ptr.offset(g) = (*m).mi_params.mi_alloc.offset(u),
-            F::FixBs(u, bs) => (*(*m).mi_params.mi_alloc.offset(u)).bsize = bs,
+            F::FixPtr(u, g) => {
+                *mib_ptr.offset(efu_idx(g, (*m).mi_params.mi_grid_size)) =
+                    efu_nn((*m).mi_params.mi_alloc).offset(efu_idx(u, (*m).mi_params.mi_alloc_size))
+            }
+            F::FixBs(u, bs) => {
+                (*efu_nn((*m).mi_params.mi_alloc)
+                    .offset(efu_idx(u, (*m).mi_params.mi_alloc_size)))
+                .bsize = bs
+            }
             F::Part(r, cl, bs) => o = O::Part(get_partition(m.cast_mut(), r, cl, bs)),
-            F::ZeroGrid(g, n) => wb((*rmp).mi_grid_base.offset(g), 0, n),
-            F::ZeroTx(g, n) => wb((*rmp).tx_type_map.offset(g), 0, n),
-            F::ZeroAlloc(a, n) => wb((*rmp).mi_alloc.offset(a), 0, n),
+            F::ZeroGrid(g, n) => wb(
+                efu_nn((*rmp).mi_grid_base).offset(efu_rng_isize(g, n, (*rmp).mi_grid_size)),
+                0,
+                n,
+            ),
+            F::ZeroTx(g, n) => wb(
+                efu_nn((*rmp).tx_type_map).offset(efu_rng_isize(g, n, (*rmp).mi_grid_size)),
+                0,
+                n,
+            ),
+            F::ZeroAlloc(a, n) => wb(
+                efu_nn((*rmp).mi_alloc).offset(efu_rng_isize(a, n, (*rmp).mi_alloc_size)),
+                0,
+                n,
+            ),
             F::BakAboveTxfm(r, k) => {
-                (*t).mb.e_mbd.above_txfm_context = (*(*m).above_contexts.txfm.offset(r)).offset(k)
+                let row = *efu_nn((*m).above_contexts.txfm)
+                    .offset(efu_idx(r, (*m).above_contexts.num_tile_rows));
+                let k_off = efu_idx(k, (*m).above_contexts.num_mi_cols);
+                (*t).mb.e_mbd.above_txfm_context = efu_nn(row).offset(k_off);
             }
             F::Mal(a, n, k) => o = O::B(env::put_alloc(&mut *x, k, mal(a, n))),
             F::Mlc(n, k) => o = O::B(env::put_alloc(&mut *x, k, mlc(n))),
             F::Free(k) => aom_free(env::take_free(&mut *x, k)),
-            F::TplRdy(i) => o = O::B(tplr(&raw mut (*(*c).ppi).tpl_data, i) != 0),
-            F::TplElig(i) => o = O::B(tple(&raw const (*(*c).ppi).gf_group, i) != 0),
-            F::CtxNull(a) => ierr((*m).error, CE, nf, a.0, a.1, a.2, a.3, a.4, a.5),
+            F::TplRdy(i) => o = O::B(tplr(&raw mut (*efu_nn((*c).ppi)).tpl_data, i) != 0),
+            F::TplElig(i) => o = O::B(tple(&raw const (*efu_nn((*c).ppi)).gf_group, i) != 0),
+            F::CtxNull(a) => ierr(efu_nn((*m).error), CE, nf, a.0, a.1, a.2, a.3, a.4, a.5),
             F::Rft => o = O::I(rft((&raw const (*e.p.ctx).mic.ref_frame).cast()) as i32),
-            F::SegE(mp, b, r, k) => o = O::U8(gsid(mp, (*c).enc_seg.map, b, r, k)),
-            F::SegL(mp, b, r, k) => o = O::U8(gsid(mp, (*m).last_frame_seg_map, b, r, k)),
-            F::CycRef(r) => cyc(c, &raw mut (*t).mb, r.0, r.1, r.2, r.3, r.4, r.5, r.6),
+            F::SegE(b, r, k) => {
+                let (r, k) = efu_seg_ok(r, k, (*m).mi_params.mi_rows, (*m).mi_params.mi_cols);
+                o = O::U8(gsid(
+                    &(*m).mi_params,
+                    efu_nnc((*efu_nnc(c)).enc_seg.map),
+                    b,
+                    r,
+                    k,
+                ));
+            }
+            F::SegL(b, r, k) => {
+                let (r, k) = efu_seg_ok(r, k, (*m).mi_params.mi_rows, (*m).mi_params.mi_cols);
+                o = O::U8(gsid(
+                    &(*m).mi_params,
+                    efu_nnc((*m).last_frame_seg_map),
+                    b,
+                    r,
+                    k,
+                ));
+            }
+            F::CycRef(r) => {
+                _ = (
+                    efu_nn((*c).cyclic_refresh),
+                    cyc(c, &raw mut (*t).mb, r.0, r.1, r.2, r.3, r.4, r.5, r.6),
+                )
+            }
             F::SpatialSeg(s4) => o = O::Sp(sseg(m, &raw mut (*t).mb.e_mbd, &raw mut cn, s4), cn),
             F::PredSeg => o = O::U8(pseg(&raw mut (*t).mb.e_mbd)),
             F::Quant(sid) => ipq(c, &raw mut (*t).mb, sid, 0),
@@ -3226,23 +3652,59 @@ fn efu_ffi(e: &mut env::UtilsEnv<'_>, call: EfuF<'_>) -> EfuFO {
             F::CopyMvs(r, cl, w, h) => cpmv(m, &raw const (*e.p.ctx).mic, r, cl, w, h),
             F::AdaptRd(b) => o = O::I(ardm(c.cast_mut(), b)),
             F::DqOff(bd, q, b) => o = O::I(dqo(bd, q, b)),
-            F::SrcSad(i) => o = O::U32(*(*c).src_sad_blk_64x64.add(i) as u32),
-            F::SrcVf(f, s, ys, l, ls) => o = O::Pair(f.vf.expect("v")(s, ys, l, ls, psse), sse),
-            F::SrcSdf(f, s, ys, l, ls) => o = O::U32(f.sdf.expect("s")(s, ys, l, ls)),
-            F::SrcSdx4(f, s, ys, q, ls) => f.sdx4df.expect("x")(s, ys, q, ls, pa4),
-            F::FillCo(np) => fco(&raw mut (*t).mb.coeff_costs, (*t).mb.e_mbd.tile_ctx, np),
-            F::FillMo(mc, tc) => fmo(m.cast_mut(), mc, tc),
-            F::FillMv(tc, fi, hp, mv) => fmv(&raw mut (*tc).nmvc, fi, hp, mv),
-            F::FillDv => fdv(&raw mut (*(*t).mb.e_mbd.tile_ctx).ndvc, (*t).mb.dv_costs),
-            F::MemErrDbg(ms, fl, ln) => ierr((*m).error, ME, ms.as_ptr(), fl.as_ptr(), ln),
-            F::MemErrRel(ms) => ierr((*m).error, ME, ms.as_ptr()),
+            F::SrcVf(bs, so, lo, ss, ls) => {
+                let (fp, sp, lp) = src_pair(bs, so, lo, ss, ls, false);
+                o = O::Pair(fp.vf.expect("v")(sp, ss, lp, ls, psse), sse);
+            }
+            F::SrcMotion(bs, so, lo, ss, ls, hs, si) => {
+                let (fp, sp, lp) = src_pair(bs, so, lo, ss, ls, true);
+                let base = if hs {
+                    *efu_nnc((*c).src_sad_blk_64x64).add(efu_rng(
+                        si,
+                        1,
+                        (*c).src_sad_blk_alloc_size,
+                    )) as u32
+                } else {
+                    fp.sdf.expect("s")(sp, ss, lp, ls)
+                };
+                let (lsi, q) = (
+                    ls as isize,
+                    [
+                        lp.offset(-(ls as isize)),
+                        lp.offset(-1),
+                        lp.offset(1),
+                        lp.offset(ls as isize),
+                    ],
+                );
+                let _ = lsi;
+                fp.sdx4df.expect("x")(sp, ss, q.as_ptr().cast(), ls, pa4);
+                o = O::Motion(base, a4);
+            }
+            F::FillCo(np) => fco(
+                &raw mut (*t).mb.coeff_costs,
+                efu_nn((*t).mb.e_mbd.tile_ctx),
+                np,
+            ),
+            F::FillMo => fmo(
+                m.cast_mut(),
+                &raw mut (*t).mb.mode_costs,
+                efu_nn((*t).mb.e_mbd.tile_ctx),
+            ),
+            F::FillMv(fi, hp) => fmv(
+                &raw mut (*efu_nn((*t).mb.e_mbd.tile_ctx)).nmvc,
+                fi,
+                hp,
+                (*t).mb.mv_costs,
+            ),
+            F::FillDv => fdv(
+                &raw mut (*efu_nn((*t).mb.e_mbd.tile_ctx)).ndvc,
+                (*t).mb.dv_costs,
+            ),
+            F::MemErrDbg(ms, fl, ln) => ierr(efu_nn((*m).error), ME, ms.as_ptr(), fl.as_ptr(), ln),
+            F::MemErrRel(ms) => ierr(efu_nn((*m).error), ME, ms.as_ptr()),
         }
     }
-    if is_sdx4 {
-        O::Sad4(a4)
-    } else {
-        o
-    }
+    o
 }
 
 #[inline]
@@ -3565,7 +4027,7 @@ mod env {
 
     #[cold]
     #[inline(never)]
-    fn fail_bounds(msg: &'static str) -> ! {
+    pub(super) fn fail_bounds(msg: &'static str) -> ! {
         panic!("{msg}");
     }
 
@@ -4239,25 +4701,13 @@ mod env {
                 };
                 src_buf[..slen].copy_from_slice(src);
             }
-            {
-                let EfuMO::U8M(dst) =
-                    efu_bm(e, EfuBM::TxD(gidx as usize, (bh_u - 1) * mis_u + bw_u))
-                else {
+            for r in 0..bh_u {
+                let EfuMO::U8M(row) = efu_bm(e, EfuBM::TxD(gidx as usize + r * mis_u, bw_u)) else {
                     unreachable!()
                 };
-                for r in 0..bh_u {
-                    dst[r * mis_u..r * mis_u + bw_u]
-                        .copy_from_slice(&src_buf[r * ss_u..r * ss_u + bw_u]);
-                }
+                row.copy_from_slice(&src_buf[r * ss_u..r * ss_u + bw_u]);
             }
-            let EfuMO::U8P(dp) = efu_bm(e, EfuBM::TxP(gidx as usize)) else {
-                unreachable!()
-            };
-            let EfuMO::Td(td) = efu_bm(e, EfuBM::Td) else {
-                unreachable!()
-            };
-            td.mb.e_mbd.tx_type_map = dp;
-            td.mb.e_mbd.tx_type_map_stride = mis;
+            efu_bm(e, EfuBM::SetTxMap(gidx as usize, mis));
         }
         UOut::UpdPre(bw, bh, is_inter)
     }
@@ -4318,75 +4768,37 @@ mod env {
             check_rect(mr, mc, bw, bh, sx, sy, src, lsrc, usize::from(mode == 1));
         match mode {
             0 => {
-                let EfuRO::FnPtr(fp) = efu_ro(e, EfuBR::FnPtr(bs as usize)) else {
-                    unreachable!()
-                };
-                let fp = *fp;
-                let EfuRO::Ptr(sy) = efu_ro(e, EfuBR::SrcY(so)) else {
-                    unreachable!()
-                };
-                let EfuRO::Ptr(ly) = efu_ro(e, EfuBR::LstY(lo)) else {
-                    unreachable!()
-                };
-                let EfuFO::Pair(v, sse) = efu_ffi(e, EfuF::SrcVf(&fp, sy, src.s, ly, lsrc.s))
-                else {
+                let EfuFO::Pair(v, sse) = efu_ffi(e, EfuF::SrcVf(bs, so, lo, src.s, lsrc.s)) else {
                     unreachable!()
                 };
                 UOut::U32Pair(v, sse)
             }
             1 => {
-                let EfuRO::FnPtr(fp) = efu_ro(e, EfuBR::FnPtr(bs as usize)) else {
-                    unreachable!()
-                };
-                let fp = *fp;
-                let EfuRO::Ptr(sy) = efu_ro(e, EfuBR::SrcY(so)) else {
-                    unreachable!()
-                };
-                let EfuRO::Ptr(ly) = efu_ro(e, EfuBR::LstY(lo)) else {
-                    unreachable!()
-                };
-                let base = if has_sad {
-                    let EfuFO::U32(v) = efu_ffi(e, EfuF::SrcSad(sad_idx)) else {
-                        unreachable!()
-                    };
-                    v
-                } else {
-                    let EfuFO::U32(v) = efu_ffi(e, EfuF::SrcSdf(&fp, sy, src.s, ly, lsrc.s)) else {
-                        unreachable!()
-                    };
-                    v
-                };
-                let ls = lsrc.s as isize;
-                let off_p = |d: isize| {
-                    let EfuRO::Ptr(p) = efu_ro(e, EfuBR::PtrOff(ly, d)) else {
-                        unreachable!()
-                    };
-                    p
-                };
-                let q = [off_p(-ls), off_p(-1), off_p(1), off_p(ls)];
-                let EfuFO::Sad4(a) = efu_ffi(e, EfuF::SrcSdx4(&fp, sy, src.s, q.as_ptr(), lsrc.s))
-                else {
+                let EfuFO::Motion(base, a) = efu_ffi(
+                    e,
+                    EfuF::SrcMotion(bs, so, lo, src.s, lsrc.s, has_sad, sad_idx),
+                ) else {
                     unreachable!()
                 };
                 UOut::MotionSad(base, a)
             }
             _ => {
                 if bh > 0 && bw > 0 {
-                    let lb_copy: Vec<u8> = {
-                        let EfuMO::U8(lb) = efu_bm(e, EfuBM::LstB(pl, lo, (bh - 1) * lss + bw))
-                        else {
+                    if bw > 128 {
+                        fail_bounds("SrcBlendPlane: bw > 128");
+                    }
+                    let mut lrow = [0u8; 128];
+                    for i in 0..bh {
+                        {
+                            let EfuMO::U8(lb) = efu_bm(e, EfuBM::LstB(pl, lo + i * lss, bw)) else {
+                                unreachable!()
+                            };
+                            lrow[..bw].copy_from_slice(lb);
+                        }
+                        let EfuMO::U8M(sb) = efu_bm(e, EfuBM::SrcB(pl, so + i * ss, bw)) else {
                             unreachable!()
                         };
-                        lb.to_vec()
-                    };
-                    let EfuMO::U8M(sb) = efu_bm(e, EfuBM::SrcB(pl, so, (bh - 1) * ss + bw)) else {
-                        unreachable!()
-                    };
-                    for i in 0..bh {
-                        core::blend_row_avg_u8(
-                            &mut sb[i * ss..i * ss + bw],
-                            &lb_copy[i * lss..i * lss + bw],
-                        );
+                        core::blend_row_avg_u8(sb, &lrow[..bw]);
                     }
                 }
                 UOut::Unit
@@ -4691,7 +5103,7 @@ mod env {
                     unreachable!()
                 };
                 let _ = checked_mi_idx(mp, mr, mc);
-                let (mp_c, upd) = (*mp, seg.update_map != 0);
+                let upd = seg.update_map != 0;
                 let EfuMO::Td(td) = efu_bm(e, EfuBM::Td) else {
                     unreachable!()
                 };
@@ -4706,16 +5118,16 @@ mod env {
                     let EfuFO::U8(v) = efu_ffi(
                         e,
                         if upd {
-                            EfuF::SegE(&mp_c, bs, mr, mc)
+                            EfuF::SegE(bs, mr, mc)
                         } else {
-                            EfuF::SegL(&mp_c, bs, mr, mc)
+                            EfuF::SegL(bs, mr, mc)
                         },
                     ) else {
                         unreachable!()
                     };
                     v
                 } else {
-                    fail_bounds("UpdStateSegId: null seg map")
+                    0
                 };
                 let EfuMO::Mi(ma) = efu_bm(e, EfuBM::Mi) else {
                     unreachable!()
@@ -4761,7 +5173,7 @@ mod env {
                     unreachable!()
                 };
                 let _ = checked_mi_idx(mp, mr, mc);
-                let (mp_c, last_sid) = (*mp, seg.last_active_segid);
+                let last_sid = seg.last_active_segid;
                 let EfuRO::Cr(cr_skip) = efu_ro(e, EfuBR::Cr) else {
                     unreachable!()
                 };
@@ -4795,7 +5207,7 @@ mod env {
                         unreachable!()
                     };
                     let ps = if has_last {
-                        let EfuFO::U8(v) = efu_ffi(e, EfuF::SegL(&mp_c, bs, mr, mc)) else {
+                        let EfuFO::U8(v) = efu_ffi(e, EfuF::SegL(bs, mr, mc)) else {
                             unreachable!()
                         };
                         v
@@ -4871,15 +5283,8 @@ mod env {
                         fail_bounds("UpdStateMiGridAndQuant: grid OOB");
                     }
                     let (mis_u, cols_u, rows_u) = (mis as usize, cols as usize, rows as usize);
-                    let EfuMO::MiP(ma) = efu_bm(e, EfuBM::MiCur) else {
-                        unreachable!()
-                    };
-                    let EfuMO::MiG(grid) = efu_bm(e, EfuBM::MiG(bo, (rows_u - 1) * mis_u + cols_u))
-                    else {
-                        unreachable!()
-                    };
                     for y in 0..rows_u {
-                        grid[y * mis_u..y * mis_u + cols_u].fill(ma);
+                        efu_bm(e, EfuBM::FillMiRow(bo + (y * mis_u) as isize, cols_u));
                     }
                 }
                 if do_q {
@@ -4942,61 +5347,26 @@ mod env {
                 UOut::I32(v)
             }
             UOp::ReadInactiveZone(frm, is_v) => {
-                let EfuRO::Ppi(ppi_opt) = efu_ro(e, EfuBR::Ppi) else {
-                    unreachable!()
-                };
-                if ppi_opt.is_none() {
-                    return UOut::OptF64(None);
-                }
-                let EfuRO::TpC(tpc) = efu_ro(e, EfuBR::TpC) else {
-                    unreachable!()
-                };
-                let Some((st, en)) = tpc.and_then(|c| {
-                    (!c.stats_in_start.is_null() && c.stats_in_end > c.stats_in_start)
-                        .then_some((c.stats_in_start, c.stats_in_end))
-                }) else {
-                    return UOut::OptF64(None);
-                };
-                let EfuRO::Off(len) = efu_ro(e, EfuBR::TpLen(st, en)) else {
-                    unreachable!()
-                };
-                let EfuRO::TpS(sl) = efu_ro(e, EfuBR::TpS(st, len as usize)) else {
-                    unreachable!()
-                };
-                UOut::OptF64(usize::try_from(frm).ok().and_then(|i| sl.get(i)).map(|s| {
-                    if is_v {
-                        s.inactive_zone_cols
-                    } else {
-                        s.inactive_zone_rows
-                    }
-                }))
-            }
-            UOp::ReadTwoPassCodedErr(frm) => {
-                let EfuRO::Ppi(ppi_opt) = efu_ro(e, EfuBR::Ppi) else {
-                    unreachable!()
-                };
-                if ppi_opt.is_none() {
-                    return UOut::OptF64(None);
-                }
-                let EfuRO::TpC(tpc) = efu_ro(e, EfuBR::TpC) else {
-                    unreachable!()
-                };
-                let Some((st, en)) = tpc.and_then(|c| {
-                    (!c.stats_in_start.is_null() && c.stats_in_end > c.stats_in_start)
-                        .then_some((c.stats_in_start, c.stats_in_end))
-                }) else {
-                    return UOut::OptF64(None);
-                };
-                let EfuRO::Off(len) = efu_ro(e, EfuBR::TpLen(st, en)) else {
-                    unreachable!()
-                };
-                let EfuRO::TpS(sl) = efu_ro(e, EfuBR::TpS(st, len as usize)) else {
+                let EfuRO::TpSlice(sl) = efu_ro(e, EfuBR::TpSlice) else {
                     unreachable!()
                 };
                 UOut::OptF64(
-                    usize::try_from(frm)
-                        .ok()
-                        .and_then(|i| sl.get(i))
+                    sl.and_then(|s| usize::try_from(frm).ok().and_then(|i| s.get(i)))
+                        .map(|s| {
+                            if is_v {
+                                s.inactive_zone_cols
+                            } else {
+                                s.inactive_zone_rows
+                            }
+                        }),
+                )
+            }
+            UOp::ReadTwoPassCodedErr(frm) => {
+                let EfuRO::TpSlice(sl) = efu_ro(e, EfuBR::TpSlice) else {
+                    unreachable!()
+                };
+                UOut::OptF64(
+                    sl.and_then(|s| usize::try_from(frm).ok().and_then(|i| s.get(i)))
                         .map(|s| s.coded_error),
                 )
             }
@@ -5090,26 +5460,11 @@ mod env {
                 if co {
                     efu_ffi(e, EfuF::FillCo(np));
                 }
-                if mo || mv {
-                    let (mc, tc, mvc) = {
-                        let EfuMO::Td(td) = efu_bm(e, EfuBM::Td) else {
-                            unreachable!()
-                        };
-                        (
-                            &raw mut td.mb.mode_costs,
-                            td.mb.e_mbd.tile_ctx,
-                            td.mb.mv_costs,
-                        )
-                    };
-                    if tc.is_null() {
-                        fail_bounds("ApplyCosts: null tile_ctx");
-                    }
-                    if mo {
-                        efu_ffi(e, EfuF::FillMo(mc, tc));
-                    }
-                    if mv {
-                        efu_ffi(e, EfuF::FillMv(tc, fi, hp, mvc));
-                    }
+                if mo {
+                    efu_ffi(e, EfuF::FillMo);
+                }
+                if mv {
+                    efu_ffi(e, EfuF::FillMv(fi, hp));
                 }
                 if dv {
                     efu_ffi(e, EfuF::FillDv);
@@ -5907,6 +6262,203 @@ mod tests {
                 env_null.op(super::env::UOp::ReadInactiveZone(0, true)),
                 super::env::UOut::OptF64(None)
             ));
+        }
+    }
+
+    #[test]
+    fn row_mt_adjacent_blocks_txd_mig_srcb_no_overlap_miri() {
+        // Blocker #1 Rule B two-thread Miri SB+TB regression: two concurrent
+        // workers updating horizontally adjacent 16x16 blocks (mi_col 0..4 vs
+        // mi_col 4..8 in a 32x16 frame) via `UpdStatePrep` (`TxD`),
+        // `UpdStateMiGridAndQuant` (`FillMiRow`/`MiG`), and `SrcBlendPlane`
+        // (`SrcB`/`LstB`) must borrow strictly per-row `cols`-element slices
+        // with zero cross-tile stride overlap or data race.
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        #[derive(Copy, Clone)]
+        struct SendPtr<T>(*mut T);
+        // SAFETY: Test-only wrapper sharing a live `AV1_COMP` whose row slices
+        // for columns 0..4 and 4..8 are strictly disjoint across the two threads.
+        unsafe impl<T> Send for SendPtr<T> {}
+        unsafe impl<T> Sync for SendPtr<T> {}
+
+        // SAFETY: All structs and backing arrays live until after both threads join.
+        unsafe {
+            let mut seq: SequenceHeader = ::core::mem::zeroed();
+            seq.monochrome = 1;
+            let mut tx_map = [0u8; 32];
+            let mut mi_grid: [*mut MB_MODE_INFO; 32] = [::core::ptr::null_mut(); 32];
+            let mut src_y = vec![100u8; 16 * 32];
+            let mut lst_y = vec![200u8; 16 * 32];
+            let mut src_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            src_buf.c2rust_unnamed.widths = [32, 16];
+            src_buf.c2rust_unnamed_0.heights = [16, 8];
+            src_buf.c2rust_unnamed_3.strides = [32, 16];
+            src_buf.c2rust_unnamed_4.buffers[0] = src_y.as_mut_ptr();
+            let mut lst_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            lst_buf.c2rust_unnamed.widths = [32, 16];
+            lst_buf.c2rust_unnamed_0.heights = [16, 8];
+            lst_buf.c2rust_unnamed_3.strides = [32, 16];
+            lst_buf.c2rust_unnamed_4.buffers[0] = lst_y.as_mut_ptr();
+
+            let mut mbmi0: MB_MODE_INFO = ::core::mem::zeroed();
+            let mut mbmi1: MB_MODE_INFO = ::core::mem::zeroed();
+            mi_grid[0] = &raw mut mbmi0;
+            mi_grid[4] = &raw mut mbmi1;
+
+            let mut cpi: Box<AV1_COMP> = box_zeroed();
+            cpi.common.seq_params = &raw mut seq;
+            cpi.common.width = 32;
+            cpi.common.height = 16;
+            cpi.common.mi_params.mi_rows = 4;
+            cpi.common.mi_params.mi_cols = 8;
+            cpi.common.mi_params.mi_stride = 8;
+            cpi.common.mi_params.mi_grid_size = 32;
+            let mi_grid_ptr = mi_grid.as_mut_ptr();
+            cpi.common.mi_params.mi_grid_base = mi_grid_ptr;
+            cpi.common.mi_params.tx_type_map = tx_map.as_mut_ptr();
+            cpi.source = &raw mut src_buf;
+            cpi.last_source = &raw mut lst_buf;
+
+            let cpi_p = SendPtr(&raw mut *cpi);
+            let grid_p = SendPtr(mi_grid_ptr);
+            let barrier = Arc::new(Barrier::new(2));
+
+            let run_worker = move |col: i32, tx_val: u8, b: Arc<Barrier>| {
+                let (cpi_p, grid_p) = (cpi_p, grid_p);
+                let mut td: Box<ThreadData> = box_zeroed();
+                let mut ctx: Box<PICK_MODE_CONTEXT> = box_zeroed();
+                ctx.mic.ref_frame = [INTRA_FRAME as MV_REFERENCE_FRAME, NONE_FRAME as _];
+                ctx.mic.bsize = BLOCK_16X16;
+                let mut local_tx = [tx_val; 16];
+                ctx.tx_type_map = local_tx.as_mut_ptr();
+                td.mb.e_mbd.mi = grid_p.0.add(col as usize);
+                td.mb.e_mbd.tx_type_map_stride = 4;
+                td.mb.e_mbd.mb_to_right_edge = 128;
+                td.mb.e_mbd.mb_to_bottom_edge = 128;
+                let mut env = super::env::UtilsEnv::new(
+                    super::env::p_ctd(cpi_p.0, &raw mut *td).with_ctx(&raw const *ctx),
+                );
+                b.wait();
+                env.op(super::env::UOp::UpdStatePrep(0, col, BLOCK_16X16, 0));
+                env.op(super::env::UOp::UpdStateMiGridAndQuant(4, 4, false));
+                env.op(super::env::UOp::SrcBlendPlane(0, BLOCK_16X16, 0, col));
+            };
+
+            let b0 = Arc::clone(&barrier);
+            let b1 = Arc::clone(&barrier);
+            thread::scope(|s| {
+                s.spawn(move || run_worker(0, 3, b0));
+                s.spawn(move || run_worker(4, 7, b1));
+            });
+
+            for r in 0..4 {
+                for c in 0..4 {
+                    assert_eq!(tx_map[r * 8 + c], 3);
+                    assert_eq!(tx_map[r * 8 + 4 + c], 7);
+                    assert_eq!(mi_grid[r * 8 + c], &raw mut mbmi0);
+                    assert_eq!(mi_grid[r * 8 + 4 + c], &raw mut mbmi1);
+                }
+            }
+            // Blended pixel `(100 * 3 + 200) / 4 = 125` (or `(100 + 200) / 2 = 150`);
+            // verify both halves blended identically without data races.
+            for r in 0..16 {
+                let expected = src_y[r * 32];
+                assert_ne!(expected, 100);
+                for c in 0..32 {
+                    assert_eq!(src_y[r * 32 + c], expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upd_state_seg_id_null_map_returns_zero() {
+        // Blocker #4 C-parity regression: `encodeframe_utils.c:240` returns 0
+        // when the active segment map pointer is null instead of panicking.
+        // SAFETY: All structs are zero-initialized and live for the test.
+        unsafe {
+            let mut cpi: Box<AV1_COMP> = box_zeroed();
+            cpi.common.mi_params.mi_rows = 4;
+            cpi.common.mi_params.mi_cols = 4;
+            cpi.common.mi_params.mi_stride = 4;
+            cpi.common.mi_params.mi_grid_size = 16;
+
+            let mut td: Box<ThreadData> = box_zeroed();
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            mbmi.set_segment_id(5);
+            let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+            td.mb.e_mbd.mi = &raw mut mi_ptr;
+
+            // Case 1: update_map = 1, enc_seg.map = null -> segment_id = 0.
+            cpi.common.seg.update_map = 1;
+            {
+                let mut env =
+                    super::env::UtilsEnv::new(super::env::p_ctd(&raw mut *cpi, &raw mut *td));
+                env.op(super::env::UOp::UpdStateSegId(0, 0, BLOCK_16X16));
+            }
+            assert_eq!(mbmi.segment_id(), 0);
+
+            // Case 2: update_map = 0, last_frame_seg_map = null -> segment_id = 0.
+            mbmi.set_segment_id(6);
+            cpi.common.seg.update_map = 0;
+            {
+                let mut env =
+                    super::env::UtilsEnv::new(super::env::p_ctd(&raw mut *cpi, &raw mut *td));
+                env.op(super::env::UOp::UpdStateSegId(0, 0, BLOCK_16X16));
+            }
+            assert_eq!(mbmi.segment_id(), 0);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn efu_bm_rejects_null_mi_deref() {
+        // Finding #8 Rule A probe: non-null `xd.mi` pointing to a null
+        // `*mut MB_MODE_INFO` must panic cleanly before dereferencing.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut cpi: Box<AV1_COMP> = box_zeroed();
+            let mut td: Box<ThreadData> = box_zeroed();
+            let mut null_mi: *mut MB_MODE_INFO = ::core::ptr::null_mut();
+            td.mb.e_mbd.mi = &raw mut null_mi;
+            let mut env = super::env::UtilsEnv::new(super::env::p_ctd(&raw mut *cpi, &raw mut *td));
+            let _ = super::efu_bm(&mut env, super::EfuBM::Mi);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn efu_bm_txd_oob_panics() {
+        // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut tx = [0u8; 4];
+            let mut cpi: Box<AV1_COMP> = box_zeroed();
+            cpi.common.mi_params.tx_type_map = tx.as_mut_ptr();
+            cpi.common.mi_params.mi_grid_size = 4;
+            let mut env = super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi));
+            let _ = super::efu_bm(&mut env, super::EfuBM::TxD(usize::MAX, 4));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn efu_bm_srcb_oob_panics() {
+        // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut buf = [0u8; 16];
+            let mut yv: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            yv.c2rust_unnamed.widths = [4, 2];
+            yv.c2rust_unnamed_0.heights = [4, 2];
+            yv.c2rust_unnamed_3.strides = [4, 2];
+            yv.c2rust_unnamed_4.buffers[0] = buf.as_mut_ptr();
+            let mut cpi: Box<AV1_COMP> = box_zeroed();
+            cpi.source = &raw mut yv;
+            let mut env = super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi));
+            let _ = super::efu_bm(&mut env, super::EfuBM::SrcB(0, usize::MAX, 1));
         }
     }
 }

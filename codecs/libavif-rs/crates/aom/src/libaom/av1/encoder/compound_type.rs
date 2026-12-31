@@ -1974,26 +1974,49 @@ fn convert_to_byteptr(p: *const u8) -> *const u8 {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn ct_brw<'a>(e: &'a mut env::CompEnv<'_>, req: env::B) -> env::BO<'a> {
     use ::core::slice::from_raw_parts_mut as slm;
-    use env::{B, BO as O};
-    let (c, x, mb, a) = (e.p.cpi, e.p.x, e.p.mbmi, e.p.args);
-    let cmv = e.p.cur_mv;
+    use env::{fail_comp, B, BO as O};
+    let (c, x, mb, a, cmv) = (e.p.cpi, e.p.x, e.p.mbmi, e.p.args, e.p.cur_mv);
+    match req {
+        B::ArgsIi(r) if a.is_null() || r >= REF_FRAMES as usize => fail_comp("ArgsIi OOB"),
+        B::CurMv(k) if cmv.is_null() || k >= 2 => fail_comp("CurMv OOB"),
+        B::SegMask(n) if n > 2 * MAX_SB_SQUARE as usize => fail_comp("SegMask OOB"),
+        B::GmType(r) if r >= REF_FRAMES as usize => fail_comp("GmType OOB"),
+        B::WedgeTypes(i) if i >= BLOCK_SIZES_ALL as usize => fail_comp("WedgeTypes OOB"),
+        B::MbmiMv(k) if k >= 2 => fail_comp("MbmiMv OOB"),
+        B::StatF(j) if j >= MAX_COMP_RD_STATS as usize => fail_comp("StatF OOB"),
+        B::StatMv(j, k) if j >= MAX_COMP_RD_STATS as usize || k >= 2 => fail_comp("StatMv OOB"),
+        _ => {}
+    }
+    let chk = |ok: bool| {
+        if !ok {
+            fail_comp("ct_brw null");
+        }
+    };
     // SAFETY: `CompEnv::new` guarantees valid, disjoint encoder pointers for `'a`;
-    // caller checked all indices, lengths, and nullness before invoking `ct_brw`.
+    // all indices, lengths, and nullable sub-pointers are validated above or via `chk`.
     unsafe {
         match req {
             B::State => O::St(&(*c).oxcf, &(*c).sf, &mut *x, &mut *mb, &mut *a),
             B::Seq => O::Seq(&*(*c).common.seq_params, &(*c).sf),
             B::Hbd => O::Bool(is_cur_buf_hbd(&raw const (*x).e_mbd) != 0),
             B::WedgeTypes(i) => O::Int(av1_wedge_params_lookup[i].wedge_types),
-            B::ArgsIi(r) => O::Ii(&mut *(*a).inter_intra_mode.add(r)),
-            B::SegMask(n) => O::Mask(slm((*x).e_mbd.seg_mask, n)),
+            B::ArgsIi(r) => {
+                chk(!(*a).inter_intra_mode.is_null());
+                O::Ii(&mut *(*a).inter_intra_mode.add(r))
+            }
+            B::SegMask(n) => {
+                chk(!(*x).e_mbd.seg_mask.is_null());
+                O::Mask(slm((*x).e_mbd.seg_mask, n))
+            }
             B::CurMv(k) => O::U32((*cmv.add(k)).as_int),
             B::MbmiF => O::U32((*mb).interp_filters.as_int),
             B::MbmiMv(k) => O::U32((*mb).mv[k].as_int),
             B::StatF(j) => O::U32((*x).comp_rd_stats[j].filter.as_int),
             B::StatMv(j, k) => O::U32((*x).comp_rd_stats[j].mv[k].as_int),
-            B::GmType(r) => O::Gm((*(*x).e_mbd.global_motion.add(r)).wmtype),
-            B::PtrOff(q, o) => O::Ptr(q.offset(o)),
+            B::GmType(r) => {
+                chk(!(*x).e_mbd.global_motion.is_null());
+                O::Gm((*(*x).e_mbd.global_motion.add(r)).wmtype)
+            }
         }
     }
 }
@@ -2017,7 +2040,7 @@ fn ct_ffi(e: &mut env::CompEnv<'_>, call: env::F<'_>) -> env::FO {
     use av1_wedge_compute_delta_squares_c as wdsq;
     use av1_wedge_sign_from_residuals_c as wsign;
     use av1_wedge_sse_from_residuals_c as wsse;
-    use env::{F, FO};
+    use env::{comp_bufs_ok, dims, fail_comp, ii_dims, is_hbd, wedge_ok, F, FO};
     use get_comp_group_idx_context as cgc;
     use get_comp_index_context as cic;
     use get_txfm_rd_gate_level as gtl;
@@ -2025,71 +2048,281 @@ fn ct_ffi(e: &mut env::CompEnv<'_>, call: env::F<'_>) -> env::FO {
     use pixel_dist_visible_only as pdv;
     const MC: usize = MODELRD_TYPE_MASKED_COMPOUND as usize;
     const TC: TX_SEARCH_CASE = TX_SEARCH_COMP_TYPE_MODE as TX_SEARCH_CASE;
+    let hbd = is_hbd(e);
+    let bp = |q: *const u8| if hbd { convert_to_byteptr(q) } else { q };
+    let (mut bw, mut bh, mut n) = (0i32, 0i32, 0i32);
+    match &call {
+        F::Ip(bs, uo, p0, p1) => {
+            _ = dims(*bs);
+            if *p0 < 0 || *p1 < *p0 || *p1 >= MAX_MB_PLANE || (*uo && e.p.orig_dst.is_null()) {
+                fail_comp("Ip invalid");
+            }
+        }
+        F::Rdst(t, np) => {
+            if !(0..=MAX_MB_PLANE).contains(np)
+                || (*t && e.p.tmp_dst.is_null())
+                || (!*t && e.p.orig_dst.is_null())
+            {
+                fail_comp("Rdst invalid");
+            }
+        }
+        F::Ii(bs) | F::Cii(bs, _) => (bw, bh) = ii_dims(e, *bs),
+        F::Mrd(bs, t) => {
+            _ = dims(*bs);
+            if *t >= model_rd_sb_fn.len() {
+                fail_comp("Mrd OOB");
+            }
+        }
+        F::Msse(bs, _, nn) => {
+            _ = dims(*bs);
+            if *nn <= 0 {
+                fail_comp("Msse len");
+            }
+        }
+        F::Eyrd(bs, _, tx, _) => {
+            _ = dims(*bs);
+            if (*tx as usize) >= TX_SIZES_ALL as usize {
+                fail_comp("Eyrd tx OOB");
+            }
+        }
+        F::SubIi(bs, ..) => {
+            (bw, bh) = ii_dims(e, *bs);
+            n = bw * bh;
+        }
+        F::SubComp(bs) | F::VfPreds(bs) | F::Wp(bs) => (bw, bh) = comp_bufs_ok(&e.p, *bs),
+        F::VfQuad(bs, i) => {
+            (bw, bh) = comp_bufs_ok(&e.p, *bs);
+            if *i >= 2 {
+                fail_comp("VfQuad OOB");
+            }
+        }
+        F::PrepRes0(bs, _) => {
+            (bw, bh) = comp_bufs_ok(&e.p, *bs);
+            n = bw * bh;
+        }
+        F::WsseBuf(bs, wi, ..) => {
+            (bw, bh) = dims(*bs);
+            wedge_ok(e, *bs, *wi, 0);
+            n = bw * bh;
+        }
+        F::WsseSelf(bs, wi, ws) => {
+            (bw, bh) = comp_bufs_ok(&e.p, *bs);
+            wedge_ok(e, *bs, *wi, *ws);
+            n = bw * bh;
+        }
+        F::Wsign(bs, wi, ..) => {
+            (bw, bh) = comp_bufs_ok(&e.p, *bs);
+            wedge_ok(e, *bs, *wi, 0);
+            n = bw * bh;
+        }
+        F::Sms(bs, _, wi) => {
+            (bw, bh) = ii_dims(e, *bs);
+            wedge_ok(e, *bs, *wi, 1);
+        }
+        F::Sbuf(bs, i) => {
+            (bw, bh) = comp_bufs_ok(&e.p, *bs);
+            if *i != 0 && *i != 1 {
+                fail_comp("Sbuf OOB");
+            }
+        }
+        F::Dw(bs, mt, _) => {
+            (bw, bh) = comp_bufs_ok(&e.p, *bs);
+            n = 1 << i32::from(num_pels_log2_lookup[*bs as usize]);
+            if u32::from(*mt) >= DIFFWTD_MASK_TYPES || e.state_mut().2.e_mbd.seg_mask.is_null() {
+                fail_comp("Dw invalid");
+            }
+        }
+        F::Cpm(bs, _) => {
+            let i = *bs as usize;
+            let len = if i < BLOCK_SIZES_ALL as usize {
+                2usize
+                    .checked_shl(u32::from(num_pels_log2_lookup[i]))
+                    .unwrap_or(usize::MAX)
+            } else {
+                usize::MAX
+            };
+            if len > 2 * MAX_SB_SQUARE as usize || e.state_mut().2.e_mbd.seg_mask.is_null() {
+                fail_comp("Cpm invalid");
+            }
+            n = len as i32;
+        }
+        F::Glvl(bs, _) | F::Ctxf(bs, ..) => _ = dims(*bs),
+        F::PdvY(pbs) => (bw, bh) = dims(*pbs),
+        F::Cms(bs, _) => {
+            _ = dims(*bs);
+            if e.p.cur_mv.is_null() {
+                fail_comp("Cms null cur_mv");
+            }
+        }
+        F::Rft | F::Cgc | F::Cic | F::Sctx | F::Dwf | F::Gmv(_) => {}
+    }
     let p = &mut e.p;
-    let (c, x, mb, ip, r1p) = (p.cpi, p.x, p.mbmi, p.intrapred, p.residual1);
+    let (c, x, mb, ip, r1p, d10p) = (p.cpi, p.x, p.mbmi, p.intrapred, p.residual1, p.diff10);
     let (sa, p0a, p1a) = (
         p.strides.as_mut_ptr(),
         p.preds0.as_mut_ptr(),
         p.preds1.as_mut_ptr(),
     );
-    let (odp, tdp, cmv, z3, z6) = (
-        p.orig_dst,
-        p.tmp_dst,
-        p.cur_mv,
-        ptr::null_mut::<i32>(),
-        ptr::null_mut::<i64>(),
+    let (odp, tdp, cmv, tb) = (p.orig_dst, p.tmp_dst, p.cur_mv, p.tmp_buf);
+    let (q0, q1, qi0, qi1) = (
+        bp(p.preds0[0]),
+        bp(p.preds1[0]),
+        bp(p.intrapred_raw),
+        bp(p.tmp_buf_raw),
     );
-    let (mut r, mut d, mut sk, mut se, mut s32) = (0i32, 0i64, 0u8, 0i64, 0u32);
-    let (mut bw, mut bh, mut f, mut b, mut u) = (0i32, 0i32, 0i32, 0i32, 0i32);
-    let (mut v1, mut u1, mut i8o) = (0i64, 0u64, 0i8);
-    let (pr, pd, pk, pe, ps) = (
+    let (z3, z6) = (ptr::null_mut::<i32>(), ptr::null_mut::<i64>());
+    let (mut r, mut d, mut sk, mut se, mut s32, mut s32b) = (0i32, 0i64, 0u8, 0i64, 0u32, 0u32);
+    let (mut vbw, mut vbh, mut f, mut b, mut u) = (0i32, 0i32, 0i32, 0i32, 0i32);
+    let (mut v1, mut u1, mut u2, mut i8o) = (0i64, 0u64, 0u64, 0i8);
+    let (pr, pd, pk, pe, ps, psb) = (
         &raw mut r,
         &raw mut d,
         &raw mut sk,
         &raw mut se,
         &raw mut s32,
+        &raw mut s32b,
     );
-    let (pbw, pbh, pf, pb, pu) = (&raw mut bw, &raw mut bh, &raw mut f, &raw mut b, &raw mut u);
+    let (pbw, pbh, pf, pb, pu) = (
+        &raw mut vbw,
+        &raw mut vbh,
+        &raw mut f,
+        &raw mut b,
+        &raw mut u,
+    );
+    let ps0 = p.strides[0];
+    let bwo = ((bh >> 1) * bw + (bw >> 1)) as isize;
     // SAFETY: `CompEnv::new` guarantees valid, disjoint encoder pointers;
-    // `dispatch_c` verified all block sizes, buffer lengths, wedge indices, and null checks.
+    // every block size, slice length, wedge index/sign, plane range, and null check is enforced above.
     unsafe {
         let (cm, xd) = (&raw const (*c).common, &raw mut (*x).e_mbd);
         let (sb, ss) = ((*x).plane[0].src.buf, (*x).plane[0].src.stride);
+        let (db, ds) = ((*xd).plane[0].dst.buf, (*xd).plane[0].dst.stride);
         let gl = (&raw const (*c).sf.inter_sf.txfm_rd_gate_level).cast();
-        let (sh, sl) = (*aom_highbd_subtract_block, *aom_subtract_block);
+        let sub = if hbd {
+            aom_highbd_subtract_block.expect("s")
+        } else {
+            aom_subtract_block.expect("s")
+        };
         match call {
             F::Rft => v1 = i64::from(rft((*mb).ref_frame.as_ptr())),
             F::Cgc => v1 = cgc(xd) as i64,
             F::Cic => v1 = cic(cm, xd) as i64,
-            F::Ip(bs, od, p0, p1) => bip(cm, xd, (*xd).mi_row, (*xd).mi_col, od, bs, p0, p1),
+            F::Ip(bs, uo, p0, p1) => bip(
+                cm,
+                xd,
+                (*xd).mi_row,
+                (*xd).mi_col,
+                if uo { odp } else { ptr::null() },
+                bs,
+                p0,
+                p1,
+            ),
             F::Rdst(t, np) => restore_dst_buf(xd, if t { *tdp } else { *odp }, np),
-            F::Ii(bs, w) => iip(cm, xd, bs, 0, odp, ip, w),
-            F::Cii(bs, db, ds, w) => cii(xd, bs, 0, db, ds, ip, w),
-            F::Mrd(b, t) => {
-                model_rd_sb_fn[t].expect("m")(c, b, x, xd, 0, 0, pr, pd, pk, pe, z3, z6, z6)
+            F::Ii(bs) => iip(cm, xd, bs, 0, odp, ip, bw),
+            F::Cii(bs, true) => cii(xd, bs, 0, tb, bw, ip, bw),
+            F::Cii(bs, false) => cii(xd, bs, 0, db, ds, ip, bw),
+            F::Mrd(bs, t) => {
+                model_rd_sb_fn[t].expect("m")(c, bs, x, xd, 0, 0, pr, pd, pk, pe, z3, z6, z6)
             }
-            F::Msse(bs, s, n) => model_rd_sse_fn[MC].expect("m")(c, x, bs, 0, s, n, pr, pd),
+            F::Msse(bs, s, nn) => model_rd_sse_fn[MC].expect("m")(c, x, bs, 0, s, nn, pr, pd),
             F::Eyrd(bs, th, tx, rd) => v1 = eyrd(c, x, rd, th, bs, tx),
             F::Sctx => v1 = sctx(xd) as i64,
-            F::SubH(a) => sh.expect("s")(a.0, a.1, a.2, a.1 as _, a.3, a.4, a.5, a.6),
-            F::SubL(a) => sl.expect("s")(a.0, a.1, a.2, a.1 as _, a.3, a.4, a.5, a.6),
-            F::Wsse(bs, wi, ws, n, a, b_) => u1 = wsse(a, b_, smask(wi, ws, bs), n),
-            F::WsseM(a, b_, m, n) => u1 = wsse(a, b_, m, n),
-            F::Sms(bs, mv, w, wi) => _ = csms(c, x, bs, mv, ip, smask(wi, 1, bs), w, pr, 0),
-            F::Sbuf(bs, i) => sbuf(xd, bs, 0, 0, i, if i == 0 { p0a } else { p1a }, sa),
-            F::Vf(b, a, x_, y, z_) => {
-                _ = (*(*c).ppi).fn_ptr[b as usize].vf.expect("v")(a, x_, y, z_, ps)
+            F::SubIi(_, r1, d10) => {
+                sub(
+                    bh,
+                    bw,
+                    r1.as_mut_ptr().cast(),
+                    bw as _,
+                    sb,
+                    ss as _,
+                    qi1,
+                    bw as _,
+                );
+                sub(
+                    bh,
+                    bw,
+                    d10.as_mut_ptr().cast(),
+                    bw as _,
+                    qi1,
+                    bw as _,
+                    qi0,
+                    bw as _,
+                );
             }
-            F::SumSq(a, n) => u1 = aom_sum_squares_i16.expect("s")(a, n),
-            F::Wdsq(r0, n) => wdsq(r0, r0, r1p, n),
-            F::Wsign(bs, wi, n, r0, lm) => i8o = wsign(r0, smask(wi, 0, bs), n, lm),
-            F::Dw(mt, w, h, true, m, q0, q1) => dwmh(m, mt, q0, w, q1, w, h, w, (*xd).bd),
-            F::Dw(mt, w, h, false, m, q0, q1) => dwm(m, mt, q0, w, q1, w, h, w),
-            F::Cpm(n, sm) => ptr::copy_nonoverlapping(sm, (*xd).seg_mask.cast(), n),
-            F::Glvl(b, en) => v1 = gtl(en, gl, b, TC, 0) as i64,
+            F::SubComp(bs) => {
+                (
+                    sbuf(xd, bs, 0, 0, 0, p0a, sa),
+                    sbuf(xd, bs, 0, 0, 1, p1a, sa),
+                );
+                sub(bh, bw, r1p, bw as _, sb, ss as _, q1, bw as _);
+                sub(bh, bw, d10p, bw as _, q1, bw as _, q0, bw as _);
+            }
+            F::PrepRes0(_, r0) => {
+                let p0: *mut i16 = r0.as_mut_ptr().cast();
+                let ssq = aom_sum_squares_i16.expect("s");
+                sub(bh, bw, p0, bw as _, sb, ss as _, q0, bw as _);
+                (u1, u2) = (ssq(p0, n as u32), ssq(r1p, n as u32));
+                wdsq(p0, p0, r1p, n);
+            }
+            F::WsseBuf(bs, wi, r1, d10) => {
+                u1 = wsse(r1.as_ptr().cast(), d10.as_ptr().cast(), smask(wi, 0, bs), n)
+            }
+            F::WsseSelf(bs, wi, ws) => u1 = wsse(r1p, d10p, smask(wi, ws, bs), n),
+            F::Wsign(bs, wi, r0, lm) => i8o = wsign(r0.as_ptr().cast(), smask(wi, 0, bs), n, lm),
+            F::Sms(bs, mv, wi) => {
+                _ = csms(
+                    c,
+                    x,
+                    bs,
+                    &raw mut (*mv).as_mv,
+                    ip,
+                    smask(wi, 1, bs),
+                    bw,
+                    pr,
+                    0,
+                )
+            }
+            F::Sbuf(bs, i) => sbuf(xd, bs, 0, 0, i, if i == 0 { p0a } else { p1a }, sa),
+            F::VfPreds(bs) => {
+                _ = (*(*c).ppi).fn_ptr[bs as usize].vf.expect("v")(q0, ps0, q1, ps0, ps)
+            }
+            F::VfQuad(bs, i) => {
+                let (q, vf) = (
+                    if i == 0 { q0 } else { q1 },
+                    (*(*c).ppi).fn_ptr[core::split_qtr_bsize(bs) as usize]
+                        .vf
+                        .expect("v"),
+                );
+                let so = ((bh >> 1) * ss + (bw >> 1)) as isize;
+                _ = (
+                    vf(sb, ss, q, bw, ps),
+                    vf(sb.offset(so), ss, q.offset(bwo), bw, psb),
+                );
+            }
+            F::Dw(_, mt, sm) => {
+                let mp = if mt == 0 {
+                    (*xd).seg_mask
+                } else {
+                    sm.as_mut_ptr().cast()
+                };
+                if hbd {
+                    dwmh(mp, mt, q0, bw, q1, bw, bh, bw, (*xd).bd)
+                } else {
+                    dwm(mp, mt, q0, bw, q1, bw, bh, bw)
+                }
+                u1 = wsse(r1p, d10p, mp, n);
+            }
+            F::Cpm(_, sm) => ptr::copy_nonoverlapping(
+                sm.as_ptr().cast::<u8>(),
+                (*xd).seg_mask.cast(),
+                n as usize,
+            ),
+            F::Glvl(bs, en) => v1 = gtl(en, gl, bs, TC, 0) as i64,
             F::Ctxf(bs, r_, s, l) => v1 = check_txfm_eval(x, bs, r_, s, l, 1) as i64,
-            F::Gvd(pbs, w0, h0) => _ = gvd(x, 0, pbs, 0, 0, w0, h0, true, pbw, pbh),
-            F::Pdv(p, a) => v1 = pdv(c, x, sb, ss, a.4, a.5, p, a.0, a.1, a.2, a.3) as i64,
+            F::PdvY(pbs) => {
+                _ = gvd(x, 0, pbs, 0, 0, bw, bh, true, pbw, pbh);
+                v1 = pdv(c, x, sb, ss, db, ds, pbs, bh, bw, vbh, vbw) as i64;
+            }
             F::Cms(bs, m) => v1 = icms(c, x, cmv, bs, m) as i64,
             F::Wp(bs) => wip(xd, bs, 0, 0, p0a, sa, p1a, sa),
             F::Dwf => dww(cm, mb, pf, pb, pu, 1),
@@ -2100,11 +2333,11 @@ fn ct_ffi(e: &mut env::CompEnv<'_>, call: env::F<'_>) -> env::FO {
         r,
         d,
         s32,
-        bw,
-        bh,
+        s32b,
         f,
         v1,
         u1,
+        u2,
         i8o,
     }
 }
@@ -2226,12 +2459,12 @@ mod env {
 
     #[cold]
     #[inline(never)]
-    fn fail_comp(msg: &str) -> ! {
+    pub(super) fn fail_comp(msg: &str) -> ! {
         panic!("compound_type: {msg}")
     }
 
     #[inline(always)]
-    fn dims(bs: BLOCK_SIZE) -> (i32, i32) {
+    pub(super) fn dims(bs: BLOCK_SIZE) -> (i32, i32) {
         let i = bs as usize;
         if i >= BLOCK_SIZES_ALL as usize {
             fail_comp("bsize OOB");
@@ -2240,7 +2473,7 @@ mod env {
     }
 
     #[inline(always)]
-    fn wedge_ok(e: &mut CompEnv<'_>, bs: BLOCK_SIZE, wi: i8, ws: i8) {
+    pub(super) fn wedge_ok(e: &mut CompEnv<'_>, bs: BLOCK_SIZE, wi: i8, ws: i8) {
         let i = bs as usize;
         if i >= BLOCK_SIZES_ALL as usize {
             fail_comp("wedge bsize OOB");
@@ -2254,7 +2487,7 @@ mod env {
     }
 
     #[inline(always)]
-    fn comp_bufs_ok(p: &Ptrs, bs: BLOCK_SIZE) -> (i32, i32) {
+    pub(super) fn comp_bufs_ok(p: &Ptrs, bs: BLOCK_SIZE) -> (i32, i32) {
         let (bw, bh) = dims(bs);
         let n = (bw as usize).checked_mul(bh as usize).unwrap_or(usize::MAX);
         if n > 16384
@@ -2266,15 +2499,6 @@ mod env {
             fail_comp("compound buffers invalid");
         }
         (bw, bh)
-    }
-
-    #[inline(always)]
-    fn bp(ptr: *const u8, hbd: bool) -> *const u8 {
-        if hbd {
-            convert_to_byteptr(ptr)
-        } else {
-            ptr
-        }
     }
 
     pub(super) enum B {
@@ -2290,7 +2514,6 @@ mod env {
         StatF(usize),
         StatMv(usize, usize),
         GmType(usize),
-        PtrOff(*const u8, isize),
     }
 
     pub(super) enum BO<'a> {
@@ -2308,39 +2531,59 @@ mod env {
         Ii(&'a mut INTERINTRA_MODE),
         Mask(&'a mut [u8]),
         Gm(TransformationType),
-        Ptr(*const u8),
     }
-
-    pub(super) type SubArgs = (i32, i32, *mut i16, *const u8, isize, *const u8, isize);
 
     pub(super) enum F<'b> {
         Rft,
         Cgc,
         Cic,
-        Ip(BLOCK_SIZE, *const BUFFER_SET, i32, i32),
+        Ip(BLOCK_SIZE, bool, i32, i32),
         Rdst(bool, i32),
-        Ii(BLOCK_SIZE, i32),
-        Cii(BLOCK_SIZE, *mut u8, i32, i32),
+        Ii(BLOCK_SIZE),
+        Cii(BLOCK_SIZE, bool),
         Mrd(BLOCK_SIZE, usize),
         Msse(BLOCK_SIZE, i64, i32),
         Eyrd(BLOCK_SIZE, i64, TX_SIZE, &'b mut RD_STATS),
         Sctx,
-        SubH(SubArgs),
-        SubL(SubArgs),
-        Wsse(BLOCK_SIZE, i8, i8, i32, *const i16, *const i16),
-        WsseM(*const i16, *const i16, *const u8, i32),
-        Sms(BLOCK_SIZE, *mut MV, i32, i8),
+        SubIi(
+            BLOCK_SIZE,
+            &'b mut MaybeUninit<crate::platform::Aligned32<[i16; 16384]>>,
+            &'b mut MaybeUninit<crate::platform::Aligned32<[i16; 16384]>>,
+        ),
+        SubComp(BLOCK_SIZE),
+        PrepRes0(
+            BLOCK_SIZE,
+            &'b mut MaybeUninit<crate::platform::Aligned32<[i16; 16384]>>,
+        ),
+        WsseBuf(
+            BLOCK_SIZE,
+            i8,
+            &'b MaybeUninit<crate::platform::Aligned32<[i16; 16384]>>,
+            &'b MaybeUninit<crate::platform::Aligned32<[i16; 16384]>>,
+        ),
+        WsseSelf(BLOCK_SIZE, i8, i8),
+        Wsign(
+            BLOCK_SIZE,
+            i8,
+            &'b MaybeUninit<crate::platform::Aligned32<[i16; 16384]>>,
+            i64,
+        ),
+        Sms(BLOCK_SIZE, &'b mut int_mv, i8),
         Sbuf(BLOCK_SIZE, i32),
-        Vf(BLOCK_SIZE, *const u8, i32, *const u8, i32),
-        SumSq(*const i16, u32),
-        Wdsq(*mut i16, i32),
-        Wsign(BLOCK_SIZE, i8, i32, *const i16, i64),
-        Dw(u8, i32, i32, bool, *mut u8, *const u8, *const u8),
-        Cpm(usize, *const MaybeUninit<u8>),
+        VfPreds(BLOCK_SIZE),
+        VfQuad(BLOCK_SIZE, usize),
+        Dw(
+            BLOCK_SIZE,
+            u8,
+            &'b mut MaybeUninit<crate::platform::Aligned16<[u8; 32768]>>,
+        ),
+        Cpm(
+            BLOCK_SIZE,
+            &'b MaybeUninit<crate::platform::Aligned16<[u8; 32768]>>,
+        ),
         Glvl(BLOCK_SIZE, i32),
         Ctxf(BLOCK_SIZE, i64, i64, i32),
-        Gvd(BLOCK_SIZE, i32, i32),
-        Pdv(BLOCK_SIZE, (i32, i32, i32, i32, *mut u8, i32)),
+        PdvY(BLOCK_SIZE),
         Cms(BLOCK_SIZE, PREDICTION_MODE),
         Wp(BLOCK_SIZE),
         Dwf,
@@ -2351,11 +2594,11 @@ mod env {
         pub(super) r: i32,
         pub(super) d: i64,
         pub(super) s32: u32,
-        pub(super) bw: i32,
-        pub(super) bh: i32,
+        pub(super) s32b: u32,
         pub(super) f: i32,
         pub(super) v1: i64,
         pub(super) u1: u64,
+        pub(super) u2: u64,
         pub(super) i8o: i8,
     }
 
@@ -2471,7 +2714,7 @@ mod env {
         }
     }
 
-    fn is_hbd(e: &mut CompEnv<'_>) -> bool {
+    pub(super) fn is_hbd(e: &mut CompEnv<'_>) -> bool {
         let BO::Bool(b) = ct_brw(e, B::Hbd) else {
             unreachable!()
         };
@@ -2486,7 +2729,7 @@ mod env {
         }
     }
 
-    fn ii_dims(e: &mut CompEnv<'_>, bs: BLOCK_SIZE) -> (i32, i32) {
+    pub(super) fn ii_dims(e: &mut CompEnv<'_>, bs: BLOCK_SIZE) -> (i32, i32) {
         let (bw, bh) = dims(bs);
         let hbd = is_hbd(e);
         let bytes = (bw as usize)
@@ -2509,11 +2752,6 @@ mod env {
             fail_comp("inter_intra_mode OOB");
         }
         r
-    }
-
-    fn src0(e: &mut CompEnv<'_>) -> (*const u8, i32) {
-        let s = &e.state_mut().2.plane[0].src;
-        (s.buf, s.stride)
     }
 
     fn eval_sse_rd(
@@ -2551,28 +2789,18 @@ mod env {
                 let xd = &mut e.state_mut().2.e_mbd;
                 xd.plane[0].dst.buf = tb;
                 xd.plane[0].dst.stride = bw;
-                ct_ffi(e, F::Ip(bs, ptr::null(), AOM_PLANE_Y, AOM_PLANE_Y));
+                ct_ffi(e, F::Ip(bs, false, AOM_PLANE_Y, AOM_PLANE_Y));
                 Out::Unit
             }
             Op::BuildInterPredOrigDst(bs, p0, p1) => {
-                if p0 < 0 || p1 < p0 || p1 >= MAX_MB_PLANE {
-                    fail_comp("BuildInterPredOrigDst: plane range OOB");
-                }
-                let od = e.p.orig_dst;
-                ct_ffi(e, F::Ip(bs, od, p0, p1));
+                ct_ffi(e, F::Ip(bs, true, p0, p1));
                 Out::Unit
             }
             Op::RestoreDstOrig(np) => {
-                if !(0..=MAX_MB_PLANE).contains(&np) {
-                    fail_comp("RestoreDstOrig: np OOB");
-                }
                 ct_ffi(e, F::Rdst(false, np));
                 Out::Unit
             }
             Op::RestoreDstTmp => {
-                if e.p.tmp_dst.is_null() {
-                    fail_comp("RestoreDstTmp: null tmp_dst");
-                }
                 ct_ffi(e, F::Rdst(true, 1));
                 Out::Unit
             }
@@ -2592,23 +2820,15 @@ mod env {
                 Out::Unit
             }
             Op::BuildIntraForInterIntra(bs) => {
-                let bw = ii_dims(e, bs).0;
-                ct_ffi(e, F::Ii(bs, bw));
+                ct_ffi(e, F::Ii(bs));
                 Out::Unit
             }
             Op::CombineInterIntraFromTmp(bs) => {
-                let bw = ii_dims(e, bs).0;
-                let tb = e.p.tmp_buf;
-                ct_ffi(e, F::Cii(bs, tb, bw, bw));
+                ct_ffi(e, F::Cii(bs, true));
                 Out::Unit
             }
             Op::CombineInterIntraFromDst(bs) => {
-                let bw = ii_dims(e, bs).0;
-                let (db, ds) = {
-                    let d = &e.state_mut().2.e_mbd.plane[0].dst;
-                    (d.buf, d.stride)
-                };
-                ct_ffi(e, F::Cii(bs, db, ds, bw));
+                ct_ffi(e, F::Cii(bs, false));
                 Out::Unit
             }
             Op::ModelRdSb(bs, ty) => {
@@ -2621,54 +2841,23 @@ mod env {
             }
             Op::SkipTxfmCtx => Out::Int(ct_ffi(e, F::Sctx).v1 as i32),
             Op::SubInterIntraResiduals(bs, r1, d10) => {
-                let ((bw, bh), hbd, (sb, ss)) = (ii_dims(e, bs), is_hbd(e), src0(e));
-                let (q0, q1) = (bp(e.p.intrapred_raw, hbd), bp(e.p.tmp_buf_raw, hbd));
-                let a0 = (
-                    bh,
-                    bw,
-                    r1.as_mut_ptr().cast(),
-                    sb,
-                    ss as isize,
-                    q1,
-                    bw as isize,
-                );
-                let a1 = (
-                    bh,
-                    bw,
-                    d10.as_mut_ptr().cast(),
-                    q1,
-                    bw as isize,
-                    q0,
-                    bw as isize,
-                );
-                ct_ffi(e, if hbd { F::SubH(a0) } else { F::SubL(a0) });
-                ct_ffi(e, if hbd { F::SubH(a1) } else { F::SubL(a1) });
+                ct_ffi(e, F::SubIi(bs, r1, d10));
                 Out::Unit
             }
             Op::WedgeSseModelRdBuf(bs, wi, r1, d10) => {
                 let (bw, bh) = dims(bs);
-                if (bw as usize) * (bh as usize) > 16384 {
-                    fail_comp("WedgeSseModelRdBuf: block OOB");
-                }
-                wedge_ok(e, bs, wi, 0);
                 let (n, bdr) = (bw * bh, bd_round(e));
-                let raw = ct_ffi(
-                    e,
-                    F::Wsse(bs, wi, 0, n, r1.as_ptr().cast(), d10.as_ptr().cast()),
-                )
-                .u1;
+                let raw = ct_ffi(e, F::WsseBuf(bs, wi, r1, d10)).u1;
                 let (sse, r, d) = eval_sse_rd(e, bs, raw, n, bdr);
                 Out::WedgeEval(0, sse, r, d)
             }
             Op::CompoundSingleMotionSearch(bs, mv) => {
-                let bw = ii_dims(e, bs).0;
                 let wi = e.state_mut().3.interintra_wedge_index;
-                wedge_ok(e, bs, wi, 1);
                 let BO::U32(old_mv0) = ct_brw(e, B::MbmiMv(0)) else {
                     unreachable!()
                 };
                 let mut mvo = mv;
-                let rmv = ct_ffi(e, F::Sms(bs, &raw mut mvo.as_mv, bw, wi)).r;
+                let rmv = ct_ffi(e, F::Sms(bs, &mut mvo, wi)).r;
                 let new_int = {
                     let prev = e.state_mut().3.mv[0];
                     e.state_mut().3.mv[0] = mvo;
@@ -2681,111 +2870,43 @@ mod env {
                 Out::SingleMotion(mvo, rmv, old_mv0 != new_int)
             }
             Op::GetInterPredsMaskedCompound(bs) => {
-                let ((bw, bh), hbd, (sb, ss)) = (comp_bufs_ok(&e.p, bs), is_hbd(e), src0(e));
-                ct_ffi(e, F::Sbuf(bs, 0));
-                ct_ffi(e, F::Sbuf(bs, 1));
-                let (q0, q1, r1p, d10p) = (
-                    bp(e.p.preds0[0], hbd),
-                    bp(e.p.preds1[0], hbd),
-                    e.p.residual1,
-                    e.p.diff10,
-                );
-                let a0 = (bh, bw, r1p, sb, ss as isize, q1, bw as isize);
-                let a1 = (bh, bw, d10p, q1, bw as isize, q0, bw as isize);
-                ct_ffi(e, if hbd { F::SubH(a0) } else { F::SubL(a0) });
-                ct_ffi(e, if hbd { F::SubH(a1) } else { F::SubL(a1) });
+                ct_ffi(e, F::SubComp(bs));
                 Out::Unit
             }
             Op::WedgeQuadrantSse(bs) => {
-                let ((bw, bh), hbd, (sb, ss)) = (comp_bufs_ok(&e.p, bs), is_hbd(e), src0(e));
-                let qbs = super::core::split_qtr_bsize(bs);
-                let sb_off = ((bh >> 1) * ss + (bw >> 1)) as isize;
-                let q_off = ((bh >> 1) * bw + (bw >> 1)) as isize;
-                let BO::Ptr(sb2) = ct_brw(e, B::PtrOff(sb, sb_off)) else {
-                    unreachable!()
-                };
-                let mut esq = [[0u32; 2]; 2];
-                for i in 0..2 {
-                    let q = bp(if i == 0 { e.p.preds0[0] } else { e.p.preds1[0] }, hbd);
-                    let BO::Ptr(q2) = ct_brw(e, B::PtrOff(q, q_off)) else {
-                        unreachable!()
-                    };
-                    esq[i] = [
-                        ct_ffi(e, F::Vf(qbs, sb, ss, q, bw)).s32,
-                        ct_ffi(e, F::Vf(qbs, sb2, ss, q2, bw)).s32,
-                    ];
-                }
-                Out::Quadrants(esq)
+                let (o0, o1) = (ct_ffi(e, F::VfQuad(bs, 0)), ct_ffi(e, F::VfQuad(bs, 1)));
+                Out::Quadrants([[o0.s32, o0.s32b], [o1.s32, o1.s32b]])
             }
             Op::PrepareWedgeRes0(bs, res0) => {
-                let ((bw, bh), hbd, (sb, ss)) = (comp_bufs_ok(&e.p, bs), is_hbd(e), src0(e));
-                let (r0p, r1p, q0, n) = (
-                    res0.as_mut_ptr().cast(),
-                    e.p.residual1,
-                    bp(e.p.preds0[0], hbd),
-                    bw * bh,
-                );
-                let a0 = (bh, bw, r0p, sb, ss as isize, q0, bw as isize);
-                ct_ffi(e, if hbd { F::SubH(a0) } else { F::SubL(a0) });
-                let s0 = ct_ffi(e, F::SumSq(r0p, n as u32)).u1;
-                let s1 = ct_ffi(e, F::SumSq(r1p, n as u32)).u1;
-                ct_ffi(e, F::Wdsq(r0p, n));
-                Out::I64(super::core::wedge_sign_limit(s0, s1))
+                let o = ct_ffi(e, F::PrepRes0(bs, res0));
+                Out::I64(super::core::wedge_sign_limit(o.u1, o.u2))
             }
             Op::WedgeSseModelRdSelf(bs, wi, ws) => {
                 let (bw, bh) = comp_bufs_ok(&e.p, bs);
-                wedge_ok(e, bs, wi, ws);
-                let (n, bdr, r1p, d10p) = (bw * bh, bd_round(e), e.p.residual1, e.p.diff10);
-                let raw = ct_ffi(e, F::Wsse(bs, wi, ws, n, r1p, d10p)).u1;
+                let (n, bdr) = (bw * bh, bd_round(e));
+                let raw = ct_ffi(e, F::WsseSelf(bs, wi, ws)).u1;
                 let (sse, r, d) = eval_sse_rd(e, bs, raw, n, bdr);
                 Out::WedgeEval(ws, sse, r, d)
             }
             Op::WedgeSignSseModelRdSelf(bs, wi, res0, lim) => {
                 let (bw, bh) = comp_bufs_ok(&e.p, bs);
-                wedge_ok(e, bs, wi, 0);
                 let n = bw * bh;
-                let ws = ct_ffi(e, F::Wsign(bs, wi, n, res0.as_ptr().cast(), lim)).i8o;
-                wedge_ok(e, bs, wi, ws);
-                let (bdr, r1p, d10p) = (bd_round(e), e.p.residual1, e.p.diff10);
-                let raw = ct_ffi(e, F::Wsse(bs, wi, ws, n, r1p, d10p)).u1;
+                let ws = ct_ffi(e, F::Wsign(bs, wi, res0, lim)).i8o;
+                let bdr = bd_round(e);
+                let raw = ct_ffi(e, F::WsseSelf(bs, wi, ws)).u1;
                 let (sse, r, d) = eval_sse_rd(e, bs, raw, n, bdr);
                 Out::WedgeEval(ws, sse, r, d)
             }
             Op::DiffWtdMaskSse(bs, mt, sm) => {
-                let seg_m = e.state_mut().2.e_mbd.seg_mask;
-                if u32::from(mt) >= DIFFWTD_MASK_TYPES || seg_m.is_null() {
-                    fail_comp("DiffWtdMaskSse: invalid mask_type or null seg_mask");
-                }
-                let ((bw, bh), hbd, bdr) = (comp_bufs_ok(&e.p, bs), is_hbd(e), bd_round(e));
+                let _ = comp_bufs_ok(&e.p, bs);
+                let bdr = bd_round(e);
                 let n = 1 << i32::from(num_pels_log2_lookup[bs as usize]);
-                let mp = if mt == 0 {
-                    seg_m
-                } else {
-                    sm.as_mut_ptr().cast()
-                };
-                let (q0, q1, r1p, d10p) = (
-                    bp(e.p.preds0[0], hbd),
-                    bp(e.p.preds1[0], hbd),
-                    e.p.residual1,
-                    e.p.diff10,
-                );
-                ct_ffi(e, F::Dw(mt, bw, bh, hbd, mp, q0, q1));
-                let raw = ct_ffi(e, F::WsseM(r1p, d10p, mp, n)).u1;
+                let raw = ct_ffi(e, F::Dw(bs, mt, sm)).u1;
                 let (sse, r, d) = eval_sse_rd(e, bs, raw, n, bdr);
                 Out::WedgeEval(0, sse, r, d)
             }
             Op::CopyScratchSegMask(bs, sm) => {
-                let i = bs as usize;
-                if i >= BLOCK_SIZES_ALL as usize || e.state_mut().2.e_mbd.seg_mask.is_null() {
-                    fail_comp("CopyScratchSegMask: invalid bsize or null seg_mask");
-                }
-                let len = 2usize
-                    .checked_shl(u32::from(num_pels_log2_lookup[i]))
-                    .unwrap_or(usize::MAX);
-                if len > 32768 {
-                    fail_comp("CopyScratchSegMask: len OOB");
-                }
-                ct_ffi(e, F::Cpm(len, sm.as_ptr().cast()));
+                ct_ffi(e, F::Cpm(bs, sm));
                 Out::Unit
             }
             Op::TxfmRdGateLevel(bs) => {
@@ -2794,35 +2915,21 @@ mod env {
             }
             Op::CheckTxfmEval(bs, r, s, l) => Out::Int(ct_ffi(e, F::Ctxf(bs, r, s, l)).v1 as i32),
             Op::ComputeSsePlaneY(bs) => {
-                let (sx, sy, db, ds) = {
+                let (sx, sy) = {
                     let pd = &e.state_mut().2.e_mbd.plane[0];
-                    (
-                        pd.subsampling_x,
-                        pd.subsampling_y,
-                        pd.dst.buf,
-                        pd.dst.stride,
-                    )
+                    (pd.subsampling_x, pd.subsampling_y)
                 };
                 let pbs = get_plane_block_size(bs, sx, sy);
-                let (bw0, bh0) = dims(pbs);
-                let g = ct_ffi(e, F::Gvd(pbs, bw0, bh0));
-                Out::I64(ct_ffi(e, F::Pdv(pbs, (bh0, bw0, g.bh, g.bw, db, ds))).v1)
+                Out::I64(ct_ffi(e, F::PdvY(pbs)).v1)
             }
             Op::InterInterCompoundMotionSearch(bs, m) => {
-                if e.p.cur_mv.is_null() {
-                    fail_comp("InterInterCompoundMotionSearch: null cur_mv");
-                }
                 Out::Int(ct_ffi(e, F::Cms(bs, m)).v1 as i32)
             }
             Op::BuildWedgeInterPredFromBuf(bs) => {
-                comp_bufs_ok(&e.p, bs);
                 ct_ffi(e, F::Wp(bs));
                 Out::Unit
             }
             Op::MbmiMatchesCurMv => {
-                if e.p.cur_mv.is_null() {
-                    fail_comp("MbmiMatchesCurMv: null cur_mv");
-                }
                 let BO::U32(mm0) = ct_brw(e, B::MbmiMv(0)) else {
                     unreachable!()
                 };
@@ -2850,9 +2957,6 @@ mod env {
                 Out::Unions(f, [m0, m1])
             }
             Op::ReadCompStatUnions(j) => {
-                if j >= MAX_COMP_RD_STATS as usize {
-                    fail_comp("ReadCompStatUnions: index OOB");
-                }
                 let BO::U32(f) = ct_brw(e, B::StatF(j)) else {
                     unreachable!()
                 };
@@ -2865,17 +2969,11 @@ mod env {
                 Out::Unions(f, [m0, m1])
             }
             Op::GlobalMvFlags => {
-                let (gm_null, rf) = {
-                    let (_, _, x, mbmi, _) = e.state_mut();
-                    (x.e_mbd.global_motion.is_null(), mbmi.ref_frame)
-                };
+                let rf = e.state_mut().3.ref_frame;
                 let (r0, r1) = (
                     usize::try_from(rf[0]).unwrap_or(usize::MAX),
                     usize::try_from(rf[1]).unwrap_or(usize::MAX),
                 );
-                if gm_null || r0 >= REF_FRAMES as usize || r1 >= REF_FRAMES as usize {
-                    fail_comp("GlobalMvFlags: ref_frame OOB");
-                }
                 let BO::Gm(t0) = ct_brw(e, B::GmType(r0)) else {
                     unreachable!()
                 };
@@ -2899,9 +2997,6 @@ mod env {
                 Out::Unit
             }
             Op::FillConstSegMask(v) => {
-                if e.state_mut().2.e_mbd.seg_mask.is_null() {
-                    fail_comp("FillConstSegMask: null seg_mask");
-                }
                 let BO::Mask(m) = ct_brw(e, B::SegMask(2 * MAX_SB_SQUARE as usize)) else {
                     unreachable!()
                 };
@@ -2909,21 +3004,11 @@ mod env {
                 Out::Unit
             }
             Op::BuildSingleInterPreds(bs) => {
-                comp_bufs_ok(&e.p, bs);
                 ct_ffi(e, F::Sbuf(bs, 0));
                 ct_ffi(e, F::Sbuf(bs, 1));
                 Out::Unit
             }
-            Op::ComputePredsMse(bs) => {
-                comp_bufs_ok(&e.p, bs);
-                let hbd = is_hbd(e);
-                let (q0, q1, st) = (
-                    bp(e.p.preds0[0], hbd),
-                    bp(e.p.preds1[0], hbd),
-                    e.p.strides[0],
-                );
-                Out::U32(ct_ffi(e, F::Vf(bs, q0, st, q1, st)).s32)
-            }
+            Op::ComputePredsMse(bs) => Out::U32(ct_ffi(e, F::VfPreds(bs)).s32),
         }
     }
 }
@@ -3158,6 +3243,45 @@ mod tests {
                 true,
             );
             env.exec(CompOp::GlobalMvFlags);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn ct_brw_seg_mask_oob_panics() {
+        // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
+        // SAFETY: Zeroed POD structs live until unwind.
+        unsafe {
+            let cpi: Box<AV1_COMP> = {
+                let l = std::alloc::Layout::new::<AV1_COMP>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut x: Box<MACROBLOCK> = {
+                let l = std::alloc::Layout::new::<MACROBLOCK>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut cur_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            let mut mask = [0u8; 64];
+            x.e_mbd.cur_buf = &raw mut cur_buf;
+            x.e_mbd.seg_mask = mask.as_mut_ptr();
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            let mut args: HandleInterModeArgs = ::core::mem::zeroed();
+            let mut tb = [0u8; 2048];
+            let mut ip = [0u8; 2048];
+            let mut env = super::env::CompEnv::new(
+                super::env::p_ii(
+                    &raw const *cpi,
+                    &raw mut *x,
+                    &raw mut mbmi,
+                    &raw mut args,
+                    ::core::ptr::null(),
+                    tb.as_mut_ptr(),
+                    ip.as_mut_ptr(),
+                ),
+                ::core::ptr::null(),
+                true,
+            );
+            let _ = super::ct_brw(&mut env, super::env::B::SegMask(usize::MAX));
         }
     }
 }

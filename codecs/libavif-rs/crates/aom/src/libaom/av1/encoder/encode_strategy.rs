@@ -2467,14 +2467,61 @@ mod core {
     }
 }
 
+#[inline(always)]
+fn es_nn<T>(p: *mut T) -> *mut T {
+    if p.is_null() {
+        env::fail_strat("es null");
+    }
+    p
+}
+
+#[inline(always)]
+fn es_nnc<T>(p: *const T) -> *const T {
+    if p.is_null() {
+        env::fail_strat("es null");
+    }
+    p
+}
+
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn es_brw<'a>(e: &'a mut env::StrategyEnv<'_>, req: env::B) -> env::BO<'a> {
     use ::core::slice::from_raw_parts as sl;
-    use env::{B, BO as O};
+    use env::{fail_strat, B, BO as O};
+    const GF_N: usize = MAX_STATIC_GF_GROUP_LENGTH as usize;
     let (c, st) = (e.p.cpi, &mut e.st);
+    match req {
+        B::G0(u)
+        | B::G1(u)
+        | B::G1b(u)
+        | B::G2(u)
+        | B::G3(u)
+        | B::G4(u)
+        | B::G5(u)
+        | B::G6(u)
+        | B::GD0(u)
+        | B::GD1(u)
+        | B::GD2(u)
+        | B::ClrGfSrc(u)
+        | B::SetGfBit(u, _)
+        | B::SetGfUt(u, _)
+            if u >= GF_N =>
+        {
+            fail_strat("gf index OOB")
+        }
+        B::Slot(i) if i >= REF_FRAMES as usize => fail_strat("slot OOB"),
+        B::Ent(true) if st.last_source.is_null() => fail_strat("null last_source"),
+        B::Ent(false) if st.source.is_null() => fail_strat("null source"),
+        B::SavedMeta if st.saved_source_buf.is_null() => fail_strat("null saved_source_buf"),
+        _ => {}
+    }
+    let chk = |ok: bool| {
+        if !ok {
+            fail_strat("es_brw null");
+        }
+    };
     // SAFETY: `StrategyEnv::new` guarantees valid `cpi` (disjoint/exclusive to this worker)
     // and valid `(*cpi).ppi`; `ppi` and `gf_group` are only accessed via disjoint leaf fields,
-    // never whole-struct `&*ppi` or `&(*ppi).gf_group` (preserving FPMT concurrency).
+    // never whole-struct `&*ppi` or `&(*ppi).gf_group`; every index and nullable ptr is checked.
     unsafe {
         let (p, cm) = ((*c).ppi, &raw mut (*c).common);
         let g = &raw const (*p).gf_group;
@@ -2503,17 +2550,15 @@ fn es_brw<'a>(e: &'a mut env::StrategyEnv<'_>, req: env::B) -> env::BO<'a> {
             B::ClrGfSrc(u) => O::S((*p).gf_group.src_offset[u] = 0),
             B::SetGfBit(u, t) => O::S((*p).gf_group.bit_allocation[u] = t),
             B::SetGfUt(u, v) => O::S((*p).gf_group.update_type[u] = v),
-            B::SetCurFg(v) => O::S((*(*cm).cur_frame).film_grain_params_present = v),
+            B::SetCurFg(v) => O::S((*es_nn((*cm).cur_frame)).film_grain_params_present = v),
             B::La => O::La((*p).lookahead.as_ref()),
             B::Ent(l) => O::Ent(&mut *if l { st.last_source } else { st.source }),
             B::Slot(i) => O::Slot((*cm).ref_frame_map[i].as_ref()),
-            B::Uw0 => O::I1((*(*c).unscaled_source).c2rust_unnamed.widths[0]),
+            B::Uw0 => O::I1((*es_nnc((*c).unscaled_source)).c2rust_unnamed.widths[0]),
             B::Uw1 => O::I1((*c).svc.source_last_TL0.c2rust_unnamed.widths[0]),
-            B::Uh0 => O::I1((*(*c).unscaled_source).c2rust_unnamed_0.heights[0]),
+            B::Uh0 => O::I1((*es_nnc((*c).unscaled_source)).c2rust_unnamed_0.heights[0]),
             B::Uh1 => O::I1((*c).svc.source_last_TL0.c2rust_unnamed_0.heights[0]),
             B::SavedMeta => O::Bool(!(*st.saved_source_buf).metadata.is_null()),
-            B::Arf2Ptr => O::Yv12(&raw mut (*p).tf_info.tf_buf_second_arf),
-            B::RefBufP(r) => O::CYv12(&raw const (*r).buf),
         }
     }
 }
@@ -2555,13 +2600,33 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
     use av1_tf_info_get_filtered_buf as tfgb;
     use av1_tpl_preload_rc_estimate as tpre;
     use av1_tpl_setup_stats as tss;
-    use env::{F, FO};
+    use env::{fail_strat, F, FO};
     use get_ref_frame_buf as grfb;
     use get_ref_frame_flags as grff;
     use use_rtc_reference_structure_one_layer as urtc1;
     const NT: i32 = NOISE_ESTIMATION_EDGE_THRESHOLD;
     const F0: bool = false;
     const T0: bool = true;
+    const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
+    const GF_N: i32 = MAX_STATIC_GF_GROUP_LENGTH;
+    let chk = |ok: bool| {
+        if !ok {
+            fail_strat("es_ffi precondition");
+        }
+    };
+    match &call {
+        F::BindInput(_) => chk(!e.st.source.is_null()),
+        F::Rasr(..) => chk(!e.st.saved_source_buf.is_null()),
+        F::Ticks(_) => chk(!e.p.tr.is_null()),
+        F::Enc(_) => chk(!e.p.dest.is_null()),
+        F::Gop2Arf(gi) | F::TfBuf(gi) | F::TfArf2(_, gi) | F::PickQ(_, _, gi) => {
+            chk((0..GF_N).contains(gi))
+        }
+        F::EstN(_) => chk(!e.st.frame_input.source.is_null()),
+        F::CsT(..) => chk(!e.st.tf_buf.is_null()),
+        F::CopyMeta => chk(!e.st.frame_input.source.is_null() && !e.st.saved_source_buf.is_null()),
+        _ => {}
+    }
     let (c, st, dst, dsz, tr) = (e.p.cpi, &mut e.st, e.p.dest, e.p.dest_size, e.p.tr);
     let (fi, fd, fsz) = (
         &raw mut st.frame_input,
@@ -2569,35 +2634,54 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
         &raw mut st.frame_size,
     );
     let (mut y, mut b, mut t, mut vi, mut v64, mut vb) = (0.0_f64, 0i32, 0i32, 0i32, 0i64, false);
-    let (py, pb, pt, z, zv) = (
-        &raw mut y,
-        &raw mut b,
-        &raw mut t,
-        ptr::null_mut(),
-        ptr::null_mut(),
-    );
+    let (py, pb, pt) = (&raw mut y, &raw mut b, &raw mut t);
+    let (z, zf, zv) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     let mut rp = [RefFrameMapPair {
         pyr_level: 0,
         disp_order: 0,
     }; 8];
-    let (mut opt_fl, mut q) = (None, ptr::null_mut::<u8>());
-    // SAFETY: `StrategyEnv::new` guarantees valid pointers; caller verified all indices and nullness.
+    let mut opt_fl = None;
+    let mut rfb_ = [ptr::null(); 7];
+    // SAFETY: `StrategyEnv::new` guarantees valid `cpi`/`ppi`; all nullable fields and
+    // `gf_group` indices are validated above or via `es_nn`/`es_nnc` before deref or FFI.
     unsafe {
         let (p, cm, stg) = ((*c).ppi, &raw mut (*c).common, (*c).compressor_stage);
         let (la, src, us) = ((*p).lookahead, (*fi).source, (*c).unscaled_source);
         let (a2, ssb) = (&raw mut (*p).tf_info.tf_buf_second_arf, st.saved_source_buf);
-        let tl0 = &raw mut (*c).svc.source_last_TL0;
-        let ss = &raw mut (*c).scaled_source;
+        let (tl0, ss) = (
+            &raw mut (*c).svc.source_last_TL0,
+            &raw mut (*c).scaled_source,
+        );
         let fgp = &raw mut (*cm).film_grain_params;
         match call {
             F::EndFp => av1_end_first_pass(c),
             F::AllocMbmi => alloc_mb_mode_info_buffers(c),
             F::SetupTpl(w, h, l) => stpl(p, &raw mut (*cm).mi_params, w, h, 0, l),
             F::SecondPass(fp, f) => gspp(c, fp, f),
-            F::PeekLa(i, 0) => st.last_source = lap(la, i, stg),
-            F::PeekLa(i, 1) => st.source = lap(la, i, stg),
-            F::PeekLa(i, _) => opt_fl = lap(la, i, stg).as_ref().map(|e| e.flags),
-            F::SvcLastSrc(li) => ssls(c, fi, li),
+            F::PeekLa(i, 0) => st.last_source = lap(es_nn(la), i, stg),
+            F::PeekLa(i, 1) => st.source = lap(es_nn(la), i, stg),
+            F::PeekLa(i, _) => opt_fl = lap(es_nn(la), i, stg).as_ref().map(|e| e.flags),
+            F::BindInput(svc) => {
+                let (si, li) = (
+                    &raw mut (*st.source).img,
+                    if st.last_source.is_null() {
+                        z
+                    } else {
+                        &raw mut (*st.last_source).img
+                    },
+                );
+                let dur = (*st.source).ts_end - (*st.source).ts_start;
+                (
+                    st.frame_input.source,
+                    st.frame_input.ts_duration,
+                    (*c).unfiltered_source,
+                ) = (si, dur, si);
+                if svc {
+                    ssls(c, fi, li)
+                } else {
+                    st.frame_input.last_source = li
+                }
+            }
             F::ApplyFlags(f) => aef(c, f),
             F::NewFps(fps) => av1_new_framerate(c, fps),
             F::OnePassRt(fp, f) => goprt(c, &raw mut fp.frame_type, fi, f),
@@ -2608,31 +2692,43 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
             F::PastIndep => spi(cm),
             F::FrameSz(w, h) => av1_set_frame_size(c, w, h),
             F::TfArf2(o, gi) => atf(c, o, gi, fd, a2),
-            F::ExtArf2 => extb(a2, av1_num_planes(cm)),
-            F::MemErr(m) => ierr((*cm).error, AOM_CODEC_MEM_ERROR, m.as_ptr()),
+            F::ExtArf2 => _ = (extb(a2, av1_num_planes(cm)), st.frame_input.source = a2),
+            F::MemErr(m) => ierr(es_nn((*cm).error), ME, m.as_ptr()),
             F::MvSearch => smsp(c),
             F::TplPre(fp) => tpre(c, fp),
             F::TplSet(fp) => _ = tss(c, 0, fp),
             F::InitTpl => av1_init_tpl_stats(&raw mut (*p).tpl_data),
             F::Rasr(f, bp, ap) => (*c).source = rasr(cm, ssb, ss, f, 0, F0, T0, bp, ap),
-            F::CopyY => cpy_y(us, tl0, 1),
-            F::CopyU => cpy_u(us, tl0, 1),
-            F::CopyV => cpy_v(us, tl0, 1),
-            F::LaDepth => vi = lad(la, stg),
-            F::LaPopSz => vi = laps(la, stg),
+            F::CopyY => cpy_y(es_nnc(us), tl0, 1),
+            F::CopyU => cpy_u(es_nnc(us), tl0, 1),
+            F::CopyV => cpy_v(es_nnc(us), tl0, 1),
+            F::LaDepth => vi = lad(es_nn(la), stg),
+            F::LaPopSz => vi = laps(es_nn(la), stg),
             F::Pred(0) => vb = has_no_stats_stage(c) != 0,
             F::Pred(1) => vb = is_one_pass_rt_params(c) != 0,
             F::Pred(2) => vb = is_stat_generation_stage(c) != 0,
             F::Pred(3) => vb = urtc1(c) != 0,
             F::Pred(_) => vb = itfo(&raw const (*c).oxcf) != 0,
-            F::ForcedKf(o) => vi = is_forced_keyframe_pending(la, o, stg),
-            F::FgLk(s, en) => vi = fgl((*c).film_grain_table, s, en, 0, fgp),
+            F::ForcedKf(o) => vi = is_forced_keyframe_pending(es_nn(la), o, stg),
+            F::FgLk(s, en) => vi = fgl(es_nn((*c).film_grain_table), s, en, 0, fgp),
             F::Ticks(ts) => v64 = ticks_to_timebase_units(tr, ts),
             F::CbrI => vi = cif(c),
             F::CbrP(ut) => vi = cpf(c, ut),
             F::InitRp => init_ref_map_pair(c, rp.as_mut_ptr()),
-            F::Grfb(r) => q = grfb(cm, r).cast(),
-            F::Grff(rb, ef) => vi = grff(&raw mut (*c).sf, is_one_pass_rt_params(c), rb, ef),
+            F::RefFlags(ef) => {
+                for i in 0..7 {
+                    let r = grfb(cm, ref_frame_priority_order[i]);
+                    if !r.is_null() {
+                        (rfb_[i], vb) = (&raw const (*r).buf, true);
+                    }
+                }
+                vi = grff(
+                    &raw mut (*c).sf,
+                    is_one_pass_rt_params(c),
+                    rfb_.as_mut_ptr(),
+                    ef,
+                );
+            }
             F::SvcPrim => vi = sprf(c),
             F::Enc(fp) => vi = av1_encode(c, dst, dsz, fi, fp, fsz),
             F::Gop2Arf(gi) => vb = g2a(&raw mut (*p).gf_group, gi) != 0,
@@ -2641,7 +2737,7 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
             F::TfBuf(gi) => st.tf_buf = tfgb(&raw mut (*p).tf_info, gi, fd),
             F::CsA(q0, bd, ov, s2) => vi = csff(a2, fd, q0, bd, ov, s2),
             F::CsT(q0, bd, ov, s2) => vi = csff(st.tf_buf, fd, q0, bd, ov, s2),
-            F::Ra2(a) => vi = rfb(a2, a.0, a.1, a.2, a.3, a.4, a.5, a.6, z, None, zv, a.7, 0),
+            F::Ra2(a) => vi = rfb(a2, a.0, a.1, a.2, a.3, a.4, a.5, a.6, zf, None, zv, a.7, 0),
             F::CopyMeta => vb = cmeta(src, (*ssb).metadata) != 0,
         }
     }
@@ -2652,7 +2748,6 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
         y,
         opt_fl,
         rp,
-        q,
     }
 }
 
@@ -2726,7 +2821,7 @@ mod env {
 
     #[cold]
     #[inline(never)]
-    fn fail_strat(msg: &str) -> ! {
+    pub(super) fn fail_strat(msg: &str) -> ! {
         panic!("encode_strategy: {msg}")
     }
 
@@ -2764,8 +2859,6 @@ mod env {
         Uh0,
         Uh1,
         SavedMeta,
-        Arf2Ptr,
-        RefBufP(*const RefCntBuffer),
     }
 
     pub(super) enum BO<'a> {
@@ -2789,8 +2882,6 @@ mod env {
         Slot(Option<&'a RefCntBuffer>),
         I2(i32, i32),
         Bool(bool),
-        Yv12(*mut YV12_BUFFER_CONFIG),
-        CYv12(*const YV12_BUFFER_CONFIG),
     }
 
     pub(super) enum F<'b> {
@@ -2799,7 +2890,7 @@ mod env {
         SetupTpl(i32, i32, i32),
         SecondPass(&'b mut EncodeFrameParams, u32),
         PeekLa(i32, u8),
-        SvcLastSrc(*mut YV12_BUFFER_CONFIG),
+        BindInput(bool),
         ApplyFlags(aom_enc_frame_flags_t),
         NewFps(f64),
         OnePassRt(&'b mut EncodeFrameParams, u32),
@@ -2829,8 +2920,7 @@ mod env {
         CbrI,
         CbrP(FRAME_UPDATE_TYPE),
         InitRp,
-        Grfb(MV_REFERENCE_FRAME),
-        Grff(*mut *const YV12_BUFFER_CONFIG, i32),
+        RefFlags(i32),
         SvcPrim,
         Enc(&'b mut EncodeFrameParams),
         Gop2Arf(i32),
@@ -2850,7 +2940,6 @@ mod env {
         pub(super) y: f64,
         pub(super) opt_fl: Option<aom_enc_frame_flags_t>,
         pub(super) rp: [RefFrameMapPair; 8],
-        pub(super) q: *mut u8,
     }
 
     impl StrategyEnv<'_> {
@@ -2996,33 +3085,7 @@ mod env {
                     es_brw(self, B::SetGfUt(gu, ut));
                 }
                 R::PeekLastSource(i) => _ = es_ffi(self, F::PeekLa(i, 0)),
-                R::BindFrameInput(svc) => {
-                    if self.st.source.is_null() {
-                        fail_strat("BindFrameInput: null source");
-                    }
-                    let (src_img, dur) = {
-                        let BO::Ent(s) = es_brw(self, B::Ent(false)) else {
-                            unreachable!()
-                        };
-                        (&raw mut s.img, s.ts_end - s.ts_start)
-                    };
-                    let last_img = if self.st.last_source.is_null() {
-                        ptr::null_mut()
-                    } else {
-                        let BO::Ent(l) = es_brw(self, B::Ent(true)) else {
-                            unreachable!()
-                        };
-                        &raw mut l.img
-                    };
-                    self.st.frame_input.source = src_img;
-                    if svc {
-                        es_ffi(self, F::SvcLastSrc(last_img));
-                    } else {
-                        self.st.frame_input.last_source = last_img;
-                    }
-                    self.st.frame_input.ts_duration = dur;
-                    self.state_mut().unfiltered_source = src_img;
-                }
+                R::BindFrameInput(svc) => _ = es_ffi(self, F::BindInput(svc)),
                 R::ApplyEncodingFlags(f) => _ = es_ffi(self, F::ApplyFlags(f)),
                 R::NewFramerate(fps) => _ = es_ffi(self, F::NewFps(fps)),
                 R::SetCurFrameFgPresent(v) => _ = es_brw(self, B::SetCurFg(v)),
@@ -3037,13 +3100,7 @@ mod env {
                     let gi = self.state().gf_frame_index as i32;
                     es_ffi(self, F::TfArf2(o, gi));
                 }
-                R::ExtendSecondArfAndBind => {
-                    es_ffi(self, F::ExtArf2);
-                    let BO::Yv12(a2) = es_brw(self, B::Arf2Ptr) else {
-                        unreachable!()
-                    };
-                    self.st.frame_input.source = a2;
-                }
+                R::ExtendSecondArfAndBind => _ = es_ffi(self, F::ExtArf2),
                 R::InternalMemError(m) => _ = es_ffi(self, F::MemErr(m)),
                 R::SetMvSearchParams => _ = es_ffi(self, F::MvSearch),
                 R::TplPreloadAndSetup => {
@@ -3151,23 +3208,10 @@ mod env {
                 Q::InitRefMapPair => Out::RefPairs(es_ffi(self, F::InitRp).rp),
                 Q::UseRtcRefStructureOneLayer => Out::Bool(es_ffi(self, F::Pred(3)).vb),
                 Q::CollectRefFramesAndFlags(ef) => {
-                    let mut rf_bufs = [ptr::null::<YV12_BUFFER_CONFIG>(); 7];
-                    let mut any = false;
-                    for (i, sl) in rf_bufs.iter_mut().enumerate() {
-                        let r = es_ffi(self, F::Grfb(ref_frame_priority_order[i]))
-                            .q
-                            .cast::<RefCntBuffer>();
-                        if !r.is_null() {
-                            let BO::CYv12(b) = es_brw(self, B::RefBufP(r)) else {
-                                unreachable!()
-                            };
-                            (*sl, any) = (b, true);
-                        }
-                    }
-                    let flags = es_ffi(self, F::Grff(rf_bufs.as_mut_ptr(), ef)).vi;
+                    let o = es_ffi(self, F::RefFlags(ef));
                     Out::RefFlags {
-                        has_refs: any,
-                        flags,
+                        has_refs: o.vb,
+                        flags: o.vi,
                     }
                 }
                 Q::SvcPrimaryRefFrame => Out::Int(es_ffi(self, F::SvcPrim).vi),
@@ -3702,6 +3746,26 @@ mod tests {
             std::alloc::dealloc(cpi0.0.cast(), std::alloc::Layout::new::<AV1_COMP>());
             std::alloc::dealloc(cpi1.0.cast(), std::alloc::Layout::new::<AV1_COMP>());
             std::alloc::dealloc(ppi_ptr.cast(), std::alloc::Layout::new::<AV1_PRIMARY>());
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn es_brw_gd0_oob_panics() {
+        // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
+        // SAFETY: Zeroed POD structs live until unwind.
+        unsafe {
+            let ppi: Box<AV1_PRIMARY> = {
+                let l = std::alloc::Layout::new::<AV1_PRIMARY>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            let mut cpi: Box<AV1_COMP> = {
+                let l = std::alloc::Layout::new::<AV1_COMP>();
+                Box::from_raw(std::alloc::alloc_zeroed(l).cast())
+            };
+            cpi.ppi = (&raw const *ppi).cast_mut();
+            let mut env = super::env::StrategyEnv::new(super::sp_cpi(&raw mut *cpi));
+            let _ = super::es_brw(&mut env, super::env::B::GD0(usize::MAX));
         }
     }
 }

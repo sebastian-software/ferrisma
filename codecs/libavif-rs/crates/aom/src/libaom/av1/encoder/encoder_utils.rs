@@ -1982,7 +1982,6 @@ enum EuB<'b> {
     U81(usize),
     U160(usize),
     U161(usize),
-    SrcOff(isize),
 }
 
 type YvTup = ([i32; 2], [i32; 2], [i32; 2], [i32; 2], [i32; 2], i32, bool);
@@ -2013,10 +2012,9 @@ enum EuBO<'a> {
     Arr2([i32; 2]),
     U8(&'a [u8]),
     U16(&'a [u16]),
-    Ptr(*mut u8),
 }
 
-enum EuF<'b> {
+enum EuF {
     Pred(u8),
     Err(aom_codec_err_t, &'static ::core::ffi::CStr),
     RefFb(MV_REFERENCE_FRAME),
@@ -2041,7 +2039,6 @@ enum EuF<'b> {
     TplGetQ(i32, i32, aom_bit_depth_t),
     QFromRatio(i32, f64, aom_bit_depth_t),
     FgFree,
-    Free(*mut ::core::ffi::c_void),
     AllocFg,
     ReadFg,
     Reb(MV_REFERENCE_FRAME, i32, i32, bool),
@@ -2052,13 +2049,7 @@ enum EuF<'b> {
     AllocMvs,
     PastIndep,
     PrimRef,
-    Rasr(
-        *mut YV12_BUFFER_CONFIG,
-        *mut YV12_BUFFER_CONFIG,
-        InterpFilter,
-        i32,
-        bool,
-    ),
+    Rasr(bool, InterpFilter, i32, bool),
     SetQ(i32, i32, i32, i32, i32, bool, aom_tune_metric),
     Sfqd(i32),
     InitQ(aom_bit_depth_t, i32),
@@ -2067,7 +2058,7 @@ enum EuF<'b> {
     Psnr(u32),
     FreeTokens,
     AssignShow(usize),
-    Ppv(&'b mut buf_2d),
+    Ppv(i32, i32, i32),
     HashPerf(i32, i32),
 }
 
@@ -2077,6 +2068,76 @@ enum EuFO {
     I(i32),
     F64(f64),
     Q3(i32, i32, i32),
+}
+
+#[inline(always)]
+fn eu_chk(ok: bool, msg: &str) {
+    if !ok {
+        env::fail_eu(msg);
+    }
+}
+
+#[inline(always)]
+fn eu_mul(a: i32, b: i32) -> usize {
+    usize::try_from(a)
+        .ok()
+        .and_then(|x| usize::try_from(b).ok().and_then(|y| x.checked_mul(y)))
+        .unwrap_or(0)
+}
+
+#[inline(always)]
+fn eu_yv_len(w: i32, h: i32, st: i32) -> usize {
+    if w <= 0 || h <= 0 || st < w {
+        return 0;
+    }
+    usize::try_from(h - 1)
+        .ok()
+        .and_then(|r| usize::try_from(st).ok().and_then(|s| r.checked_mul(s)))
+        .and_then(|v| v.checked_add(w as usize))
+        .unwrap_or(0)
+}
+
+#[inline(always)]
+fn eu_nn<T>(p: *mut T) -> *mut T {
+    if p.is_null() {
+        env::fail_eu("null");
+    }
+    p
+}
+
+#[inline(always)]
+fn eu_nnc<T>(p: *const T) -> *const T {
+    if p.is_null() {
+        env::fail_eu("null");
+    }
+    p
+}
+
+#[inline(always)]
+fn eu_len(n: usize, cap: usize) -> usize {
+    if n > cap {
+        env::fail_eu("len");
+    }
+    n
+}
+
+#[inline(always)]
+fn eu_idx(i: isize, cap: isize) -> isize {
+    if i < 0 || i >= cap {
+        env::fail_eu("idx");
+    }
+    i
+}
+
+#[inline(always)]
+fn eu_ppv_off(r: i32, col: i32, ys: i32, mr: i32, mc: i32) -> isize {
+    eu_chk(r < mr && col < mc, "ppv");
+    i64::from(r)
+        .checked_mul(4)
+        .and_then(|v| v.checked_mul(i64::from(ys)))
+        .and_then(|v| v.checked_add(i64::from(col) * 4))
+        .and_then(|v| isize::try_from(v).ok())
+        .unwrap_or_else(|| env::fail_eu("ppv off"))
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -2095,30 +2156,76 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
         e.s.prim_ref,
     );
     let zc = c.is_null();
+    match &req {
+        B::YWh(_) | B::YCw(_) | B::YCh(_) | B::YSt(_) => {}
+        B::Yv(0 | 1 | 3 | 5 | 6.., _) | B::Fb(1..=3, _) => {}
+        B::Cw(_) | B::Ch(_) => eu_chk(!rf.is_null(), "eu_brw null rf"),
+        B::U80(_) | B::U160(_) => eu_chk(!y0.is_null(), "eu_brw null y0"),
+        B::U81(_) | B::U161(_) => eu_chk(!y1.is_null(), "eu_brw null y1"),
+        B::GfA0(i) | B::GfA1(i) => {
+            eu_chk(!zc && *i < MAX_STATIC_GF_GROUP_LENGTH as usize, "gf OOB")
+        }
+        B::TplF(i) | B::TplS(i, _) => eu_chk(!zc && *i < MAX_TPL_FRAME_IDX as usize, "tpl OOB"),
+        B::Fb(4 | 5, i) | B::Yv(4, i) => eu_chk(!zc && *i < REF_FRAMES as usize, "ref OOB"),
+        B::BindFb(i) => eu_chk(!zc && *i >= 0, "fb OOB"),
+        _ => eu_chk(!zc, "eu_brw null cpi"),
+    }
     // SAFETY: `UtilsEnv::new` guarantees exclusive valid `cpi` (or valid `y0`/`y1`) for `'a`;
     // `ppi`, `gf_group`, and `p_rc` are accessed strictly via disjoint leaf raw pointers;
-    // caller validated all indices, lengths, and nullness before invoking `eu_brw`.
+    // every index, slice length, and nullable sub-pointer is validated via `eu_nn`/`eu_len`/`eu_idx`.
     unsafe {
         let p = if zc { nm() } else { (*c).ppi };
         let m = if zc { nm() } else { &raw mut (*c).common };
+        let mp = if zc { nm() } else { &raw const (*m).mi_params };
+        let yv_cap = |y: *const YV12_BUFFER_CONFIG| {
+            eu_yv_len(
+                (*y).c2rust_unnamed.widths[0],
+                (*y).c2rust_unnamed_0.heights[0],
+                (*y).c2rust_unnamed_3.strides[0],
+            )
+        };
         match req {
             B::Cpi => O::Cpi(&mut *c),
             B::PpiA => O::PpiA((!p.is_null()).then(|| (&(*p).seq_params, &(*p).p_rc))),
-            B::PpiA2 => O::I2((*p).use_svc, (*p).lap_enabled),
-            B::R0Adj => O::F64((*p).tpl_data.r0_adjust_factor),
-            B::SetRf => O::I((*p).rtc_ref.set_ref_frame_config),
-            B::PpiB1 => O::I32U((*p).seq_params_locked, (*p).number_spatial_layers),
-            B::PpiRc => O::PpiRc(&mut (*p).p_rc, &mut (*p).mv_stats),
-            B::GfA0(i) => O::GfA0((*p).gf_group.size, (*p).gf_group.update_type[i]),
-            B::GfA1(i) => O::I2((*p).gf_group.arf_index, (*p).gf_group.layer_depth[i]),
-            B::MaxLd => O::I((*p).gf_group.max_layer_depth),
-            B::TplL2 => O::U8V((*p).tpl_data.tpl_stats_block_mis_log2),
-            B::HasTf => O::Bool(!(*p).tpl_data.tpl_frame.is_null()),
-            B::Seg(0, n) => O::Seg(slm((*c).enc_seg.map, n), &[]),
-            B::Seg(1, n) => O::Seg(slm((*c).enc_seg.map, n), sl((*c).roi.roi_map, n)),
-            B::Seg(_, n) => O::Seg(slm((*c).enc_seg.map, n), sl((*c).active_map.map, n)),
-            B::TplF(i) => O::TplF(&mut *(*p).tpl_data.tpl_frame.add(i)),
-            B::TplS(i, n) => O::TplS(sl((*(*p).tpl_data.tpl_frame.add(i)).tpl_stats_ptr, n)),
+            B::PpiA2 => O::I2((*eu_nn(p)).use_svc, (*p).lap_enabled),
+            B::R0Adj => O::F64((*eu_nn(p)).tpl_data.r0_adjust_factor),
+            B::SetRf => O::I((*eu_nn(p)).rtc_ref.set_ref_frame_config),
+            B::PpiB1 => O::I32U((*eu_nn(p)).seq_params_locked, (*p).number_spatial_layers),
+            B::PpiRc => O::PpiRc(&mut (*eu_nn(p)).p_rc, &mut (*p).mv_stats),
+            B::GfA0(i) => O::GfA0((*eu_nn(p)).gf_group.size, (*p).gf_group.update_type[i]),
+            B::GfA1(i) => O::I2((*eu_nn(p)).gf_group.arf_index, (*p).gf_group.layer_depth[i]),
+            B::MaxLd => O::I((*eu_nn(p)).gf_group.max_layer_depth),
+            B::TplL2 => O::U8V((*eu_nn(p)).tpl_data.tpl_stats_block_mis_log2),
+            B::HasTf => O::Bool(!(*eu_nn(p)).tpl_data.tpl_frame.is_null()),
+            B::Seg(0, n) => O::Seg(
+                slm(
+                    eu_nn((*c).enc_seg.map),
+                    eu_len(n, eu_mul((*mp).mi_rows, (*mp).mi_cols)),
+                ),
+                &[],
+            ),
+            B::Seg(1, n) => {
+                let k = eu_len(n, eu_mul((*mp).mi_rows, (*mp).mi_cols));
+                O::Seg(
+                    slm(eu_nn((*c).enc_seg.map), k),
+                    sl(eu_nnc((*c).roi.roi_map), k),
+                )
+            }
+            B::Seg(_, n) => {
+                let k = eu_len(n, eu_mul((*mp).mi_rows, (*mp).mi_cols));
+                O::Seg(
+                    slm(eu_nn((*c).enc_seg.map), k),
+                    sl(eu_nnc((*c).active_map.map), k),
+                )
+            }
+            B::TplF(i) => O::TplF(&mut *eu_nn((*eu_nn(p)).tpl_data.tpl_frame).add(i)),
+            B::TplS(i, n) => {
+                let tf = &*eu_nn((*eu_nn(p)).tpl_data.tpl_frame).add(i);
+                O::TplS(sl(
+                    eu_nnc(tf.tpl_stats_ptr),
+                    eu_len(n, eu_mul(tf.width, tf.height)),
+                ))
+            }
             B::Fb(0, _) => O::Fb((*m).cur_frame.as_mut()),
             B::Fb(1, _) => O::Fb(fb.as_mut()),
             B::Fb(2, _) => O::Fb(rf.as_mut()),
@@ -2126,16 +2233,31 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
             B::Fb(4, i) => O::Fb((*c).scaled_ref_buf[i].as_mut()),
             B::Fb(5, i) => O::Fb((*m).ref_frame_map[i].as_mut()),
             B::Fb(_, _) => O::Fb((*m).prev_frame.as_mut()),
-            B::BindFb(i) => O::S(e.s.new_fb = (*(*m).buffer_pool).frame_bufs.offset(i)),
+            B::BindFb(i) => {
+                let bp = eu_nn((*m).buffer_pool);
+                O::S(
+                    e.s.new_fb =
+                        eu_nn((*bp).frame_bufs).offset(eu_idx(i, (*bp).num_frame_bufs as isize)),
+                )
+            }
             B::Cw(w) => O::S((*rf).buf.c2rust_unnamed_1.crop_widths[0] = w),
             B::Ch(h) => O::S((*rf).buf.c2rust_unnamed_2.crop_heights[0] = h),
-            B::Seq => O::Seq(&mut *(*m).seq_params),
-            B::PrimFc => O::PrimFc(pr.as_ref().map(|r| &r.frame_context), &mut *(*m).fc),
-            B::Setjmp => O::Bool((*(*m).error).setjmp != 0),
+            B::Seq => O::Seq(&mut *eu_nn((*m).seq_params)),
+            B::PrimFc => O::PrimFc(pr.as_ref().map(|r| &r.frame_context), &mut *eu_nn((*m).fc)),
+            B::Setjmp => O::Bool((*eu_nn((*m).error)).setjmp != 0),
             B::ZeroSeg => O::S(ptr::write_bytes(&raw mut (*m).seg, 0, 1)),
-            B::TilesFc(n) => O::TilesFc(&*(*m).fc, slm((*c).tile_data, n)),
-            B::SwCounts => O::SwCounts((*(*c).td.counts).switchable_interp),
-            B::Ssim(n) => O::Ssim(slm((*c).ssim_rdmult_scaling_factors, n)),
+            B::TilesFc(n) => O::TilesFc(
+                &*eu_nnc((*m).fc),
+                slm(
+                    eu_nn((*c).tile_data),
+                    eu_len(n, usize::try_from((*c).allocated_tiles).unwrap_or(0)),
+                ),
+            ),
+            B::SwCounts => O::SwCounts((*eu_nn((*c).td.counts)).switchable_interp),
+            B::Ssim(n) => O::Ssim(slm(
+                eu_nn((*c).ssim_rdmult_scaling_factors),
+                eu_len(n, core::ssim_grid_len((*mp).mi_rows, (*mp).mi_cols)),
+            )),
             B::Yv(0, _) => O::Yv(y0.as_ref()),
             B::Yv(1, _) => O::Yv(y1.as_ref()),
             B::Yv(2, _) => O::Yv((*c).source.as_ref()),
@@ -2147,17 +2269,28 @@ fn eu_brw<'a, 'b>(e: &'a mut env::UtilsEnv<'_>, req: EuB<'b>) -> EuBO<'a> {
             B::YCw(y) => O::Arr2(y.c2rust_unnamed_1.crop_widths),
             B::YCh(y) => O::Arr2(y.c2rust_unnamed_2.crop_heights),
             B::YSt(y) => O::Arr2(y.c2rust_unnamed_3.strides),
-            B::U80(n) => O::U8(sl((*y0).c2rust_unnamed_4.buffers[0], n)),
-            B::U81(n) => O::U8(sl((*y1).c2rust_unnamed_4.buffers[0], n)),
-            B::U160(n) => O::U16(sl(c2s((*y0).c2rust_unnamed_4.buffers[0]), n)),
-            B::U161(n) => O::U16(sl(c2s((*y1).c2rust_unnamed_4.buffers[0]), n)),
-            B::SrcOff(o) => O::Ptr((*(*c).source).c2rust_unnamed_4.buffers[0].wrapping_offset(o)),
+            B::U80(n) => O::U8(sl(
+                eu_nnc((*y0).c2rust_unnamed_4.buffers[0]),
+                eu_len(n, yv_cap(y0)),
+            )),
+            B::U81(n) => O::U8(sl(
+                eu_nnc((*y1).c2rust_unnamed_4.buffers[0]),
+                eu_len(n, yv_cap(y1)),
+            )),
+            B::U160(n) => O::U16(sl(
+                c2s(eu_nn((*y0).c2rust_unnamed_4.buffers[0])),
+                eu_len(n, yv_cap(y0)),
+            )),
+            B::U161(n) => O::U16(sl(
+                c2s(eu_nn((*y1).c2rust_unnamed_4.buffers[0])),
+                eu_len(n, yv_cap(y1)),
+            )),
         }
     }
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF<'_>) -> EuFO {
+fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF) -> EuFO {
     use ::core::ptr::null_mut as nm;
     use aom_calc_highbd_psnr as psnr;
     use aom_film_grain_table_free as fgf;
@@ -2204,6 +2337,26 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF<'_>) -> EuFO {
     const F0: bool = false;
     let (c, fgf_p, y0, z, zv) = (e.p.cpi, e.p.fg_table_filename, e.p.y0, nm(), nm());
     let (fb, ry, zc, zf) = (e.s.new_fb, e.s.ref_yv12, c.is_null(), e.s.new_fb.is_null());
+    match &call {
+        F::HashPerf(..) => eu_chk(!y0.is_null(), "HashPerf null y0"),
+        F::Rnfb(..) | F::AllocMvs => eu_chk(!zc && !zf, "null cpi/fb"),
+        F::Rsc(..) | F::Rsnn(..) => eu_chk(!zc && !zf && !ry.is_null(), "null ref"),
+        F::ReadFg => eu_chk(!zc && !fgf_p.is_null(), "ReadFg null"),
+        F::AssignShow(idx) => eu_chk(!zc && *idx < REF_FRAMES as usize, "AssignShow OOB"),
+        F::TplElig(gi) => eu_chk(
+            !zc && usize::from(*gi) < MAX_STATIC_GF_GROUP_LENGTH as usize,
+            "TplElig OOB",
+        ),
+        F::TplReady(gi) | F::TplGetQ(gi, ..) => {
+            eu_chk(!zc && (0..MAX_TPL_FRAME_IDX).contains(gi), "TplIdx OOB")
+        }
+        F::PickQ(_, _, gi) => eu_chk(
+            !zc && (0..MAX_STATIC_GF_GROUP_LENGTH).contains(gi),
+            "PickQ OOB",
+        ),
+        F::Ppv(r, col, ys) => eu_chk(!zc && *r >= 0 && *col >= 0 && *ys >= 0, "Ppv bad"),
+        _ => eu_chk(!zc, "eu_ffi null cpi"),
+    }
     let (mut b, mut t, mut st, mut vi, mut vb, mut vf) =
         (0i32, 0i32, core::zero_psnr_stats(), 0i32, false, 0.0f64);
     let (pb, pt, pst) = (&raw mut b, &raw mut t, &raw mut st);
@@ -2228,7 +2381,7 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF<'_>) -> EuFO {
         F::Ppv(..) => 4,
         _ => 0,
     };
-    // SAFETY: `UtilsEnv::new` guarantees valid pointers; caller verified all bounds and nullness.
+    // SAFETY: `UtilsEnv::new` guarantees valid pointers; all indices, offsets, and null checks are enforced via `eu_nn`/`eu_ppv_off`.
     unsafe {
         let p = if zc { nm() } else { (*c).ppi };
         let m = if zc { nm() } else { &raw mut (*c).common };
@@ -2239,25 +2392,29 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF<'_>) -> EuFO {
             F::Pred(2) => vi = scs(c),
             F::Pred(3) => vi = i32::from(sc2p(c) != 0),
             F::Pred(_) => vi = i32::from(esef(m) != 0),
-            F::Err(k, msg) => ierr((*m).error, k, msg.as_ptr()),
+            F::Err(k, msg) => ierr(eu_nn((*m).error), k, msg.as_ptr()),
             F::RefFb(rf) => _ = (e.s.ref_fb = grfb(m, rf), vb = !e.s.ref_fb.is_null()),
             F::RefYv12(rf) => _ = (e.s.ref_yv12 = gryb(m, rf), vb = !e.s.ref_yv12.is_null()),
             F::QDelta(q1, q2, bd) => vi = cqd(&raw const (*c).rc, q1, q2, bd),
             F::RdMult(q, bd, ut, fq, sc, tn, md) => vi = crm(q, bd, ut, 0, 15, IF_, fq, sc, tn, md),
-            F::TplElig(gi) => vb = tple(&raw const (*p).gf_group, gi) != 0,
-            F::GopAlloc(k, a, bi) => gba(c, &raw mut (*c).rc, &raw mut (*p).gf_group, k, a, bi),
+            F::TplElig(gi) => vb = tple(&raw const (*eu_nn(p)).gf_group, gi) != 0,
+            F::GopAlloc(k, a, bi) => {
+                gba(c, &raw mut (*c).rc, &raw mut (*eu_nn(p)).gf_group, k, a, bi)
+            }
             F::TargetRate => str_(c),
             F::SfFramesize(s) => sffd(c, s),
-            F::TplReady(gi) => vb = tsr(&raw mut (*p).tpl_data, gi) != 0,
+            F::TplReady(gi) => vb = tsr(&raw mut (*eu_nn(p)).tpl_data, gi) != 0,
             F::TplRdSetup => trs(c),
             F::PickQ(w, h, gi) => vi = pqb(c, w, h, gi, pb, pt),
-            F::TplGetQ(gi, awq, bd) => vi = tq(&raw mut (*p).tpl_data, gi, awq, bd),
+            F::TplGetQ(gi, awq, bd) => vi = tq(&raw mut (*eu_nn(p)).tpl_data, gi, awq, bd),
             F::QFromRatio(awq, r, bd) => vi = qfr(awq, r, bd),
-            F::FgFree => fgf((*c).film_grain_table),
-            F::Free(q) => aom_free(q),
+            F::FgFree => {
+                let fg = (*c).film_grain_table;
+                ((*c).film_grain_table = nm(), fgf(fg), aom_free(fg.cast()));
+            }
             F::AllocFg => (*c).film_grain_table = aom_calloc(1, FG_SZ).cast(),
-            F::ReadFg => _ = fgr((*c).film_grain_table, fgf_p, (*m).error),
-            F::Reb(r, a, n, ap) => vb = rnb(&raw mut (*grfb(m, r)).buf, BDR, a, ap, n) == 0,
+            F::ReadFg => _ = fgr(eu_nn((*c).film_grain_table), fgf_p, eu_nn((*m).error)),
+            F::Reb(r, a, n, ap) => vb = rnb(&raw mut (*eu_nn(grfb(m, r))).buf, BDR, a, ap, n) == 0,
             F::GetFreeFb => vi = get_free_fb(m),
             F::Rnfb(a) => vb = rfb(d, a.0, a.1, a.2, a.3, a.4, BDR, a.5, z, NO_CB, zv, F0, 0) == 0,
             F::Rsc(flt, ph, np) => rsc(ry, d, flt, ph, np),
@@ -2265,19 +2422,45 @@ fn eu_ffi(e: &mut env::UtilsEnv<'_>, call: EuF<'_>) -> EuFO {
             F::AllocMvs => alloc_frame_mvs(m, fb),
             F::PastIndep => spi(m),
             F::PrimRef => _ = (e.s.prim_ref = gprfb(m), vb = !e.s.prim_ref.is_null()),
-            F::Rasr(u, s, f, b, a) => e.s.rasr_out = rasr(m, u, s, f, 0, F0, F0, b, a),
+            F::Rasr(last, f, b_, a) => {
+                let (u, s) = if last {
+                    ((*c).unscaled_last_source, &raw mut (*c).scaled_last_source)
+                } else {
+                    ((*c).unscaled_source, &raw mut (*c).scaled_source)
+                };
+                e.s.rasr_out = rasr(m, eu_nn(u), s, f, 0, F0, F0, b_, a);
+            }
             F::SetQ(q, mn, mx, cd, hd, ai, tn) => sq(m, mn, mx, q, cd, hd, ai, tn),
             F::Sfqd(sp) => sfqd(c, sp),
-            F::InitQ(bd, sh) => {
-                let q = &raw mut (*c).enc_quant_dequant_params;
-                iq(q, &raw mut (*m).quant_params, bd, sh);
-            }
+            F::InitQ(bd, sh) => iq(
+                &raw mut (*c).enc_quant_dequant_params,
+                &raw mut (*m).quant_params,
+                bd,
+                sh,
+            ),
             F::Svpt(q) => svpt(c, q, 0),
             F::EncFrm => aef(c),
-            F::Psnr(bd) => psnr((*c).source, &raw mut (*(*m).cur_frame).buf, pst, bd, bd),
+            F::Psnr(bd) => psnr(
+                eu_nn((*c).source),
+                &raw mut (*eu_nn((*m).cur_frame)).buf,
+                pst,
+                bd,
+                bd,
+            ),
             F::FreeTokens => free_token_info(&raw mut (*c).token_info),
             F::AssignShow(idx) => afbp(&raw mut (*m).cur_frame, (*m).ref_frame_map[idx]),
-            F::Ppv(bf) => vf = ppv(c, &raw const (*c).td.mb.e_mbd, bf, BLOCK_8X8, 0) as f64,
+            F::Ppv(r, col, ys) => {
+                let b0 = eu_nn((*eu_nn((*c).source)).c2rust_unnamed_4.buffers[0]);
+                let off = eu_ppv_off(r, col, ys, (*m).mi_params.mi_rows, (*m).mi_params.mi_cols);
+                let mut bf = buf_2d {
+                    buf: b0.offset(off),
+                    buf0: nm(),
+                    width: 0,
+                    height: 0,
+                    stride: ys,
+                };
+                vf = ppv(c, &raw const (*c).td.mb.e_mbd, &raw mut bf, BLOCK_8X8, 0) as f64;
+            }
             F::HashPerf(x, y) => vb = hhp(y0, BS, x, y) != 0 || hvp(y0, BS, x, y) != 0,
         }
     }
@@ -2362,7 +2545,7 @@ mod env {
 
     #[cold]
     #[inline(never)]
-    fn fail_eu(msg: &str) -> ! {
+    pub(super) fn fail_eu(msg: &str) -> ! {
         panic!("encoder_utils: {msg}")
     }
 
@@ -2560,26 +2743,7 @@ mod env {
 
         #[inline]
         pub(super) fn perpixel_var(&mut self, r: i32, col: i32, ys: i32) -> f64 {
-            if self.state_mut().source.is_null() || r < 0 || col < 0 || ys < 0 {
-                fail_eu("perpixel_var: invalid args");
-            }
-            let off = (r as i64)
-                .checked_mul(4)
-                .and_then(|v| v.checked_mul(ys as i64))
-                .and_then(|v| v.checked_add((col as i64) * 4))
-                .and_then(|v| isize::try_from(v).ok())
-                .unwrap_or_else(|| fail_eu("perpixel_var: offset overflow"));
-            let EuBO::Ptr(buf) = eu_brw(self, EuB::SrcOff(off)) else {
-                unreachable!()
-            };
-            let mut bf = buf_2d {
-                buf,
-                buf0: ptr::null_mut(),
-                width: 0,
-                height: 0,
-                stride: ys,
-            };
-            let EuFO::F64(v) = eu_ffi(self, EuF::Ppv(&mut bf)) else {
+            let EuFO::F64(v) = eu_ffi(self, EuF::Ppv(r, col, ys)) else {
                 unreachable!()
             };
             v
@@ -2934,9 +3098,6 @@ mod env {
                 }
                 Op::FreeFilmGrainTable => {
                     eu_ffi(self, EuF::FgFree);
-                    let fg = self.state_mut().film_grain_table;
-                    self.state_mut().film_grain_table = ptr::null_mut();
-                    eu_ffi(self, EuF::Free(fg.cast()));
                     Out::Unit
                 }
                 Op::ErrorSetjmp => {
@@ -3150,20 +3311,12 @@ mod env {
                     Out::InterpSelected(s_arr)
                 }
                 Op::ScaleSourcesForScTools(flt, bp, ap) => {
-                    let (u0, s0, u1, s1) = {
-                        let c = self.state_mut();
-                        (
-                            c.unscaled_source,
-                            &raw mut c.scaled_source,
-                            c.unscaled_last_source,
-                            &raw mut c.scaled_last_source,
-                        )
-                    };
-                    eu_ffi(self, EuF::Rasr(u0, s0, flt, bp, ap));
+                    let has_last = !self.state_mut().unscaled_last_source.is_null();
+                    eu_ffi(self, EuF::Rasr(false, flt, bp, ap));
                     let out0 = self.s.rasr_out;
                     self.state_mut().source = out0;
-                    if !u1.is_null() {
-                        eu_ffi(self, EuF::Rasr(u1, s1, flt, bp, ap));
+                    if has_last {
+                        eu_ffi(self, EuF::Rasr(true, flt, bp, ap));
                         let out1 = self.s.rasr_out;
                         self.state_mut().last_source = out1;
                     }
@@ -5398,5 +5551,22 @@ mod tests {
         // SAFETY: `cpi` is valid and exclusively owned for the call.
         let mut env = unsafe { super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi)) };
         env.exec(UtilsOp::ExistingFbRefCount);
+    }
+
+    #[test]
+    #[should_panic]
+    fn eu_brw_bind_fb_oob_panics() {
+        // Blocker #5 Rule A direct interpreter probe under `overflow-checks = false`.
+        // SAFETY: Zeroed POD structs live until unwind.
+        unsafe {
+            let mut fb: RefCntBuffer = ::core::mem::zeroed();
+            let mut bp: BufferPool = ::core::mem::zeroed();
+            bp.frame_bufs = &raw mut fb;
+            bp.num_frame_bufs = 1;
+            let mut cpi = box_zeroed::<AV1_COMP>();
+            cpi.common.buffer_pool = &raw mut bp;
+            let mut env = super::env::UtilsEnv::new(super::env::p_cpi(&raw mut *cpi));
+            let _ = super::eu_brw(&mut env, super::EuB::BindFb(isize::MAX));
+        }
     }
 }
