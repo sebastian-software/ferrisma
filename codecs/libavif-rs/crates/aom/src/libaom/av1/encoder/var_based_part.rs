@@ -13,8 +13,11 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use core::cell::Cell;
+use core::mem::size_of;
 use core::ptr;
 
+use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{
     av1_num_planes, frame_is_intra_only, get_alloc_mi_idx, get_mi_grid_idx, get_ref_scale_factors,
@@ -1497,10 +1500,25 @@ mod core_impl {
     }
 
     #[inline]
-    pub(super) fn luma_view_span(is_small: bool, stride: i32) -> (usize, usize) {
-        let dim = if is_small { 64usize } else { 128 };
-        let s = stride as usize;
-        (s, (dim - 1) * s + dim)
+    pub(super) fn luma_view_dims(
+        is_small_sb: bool,
+        mb_right: i32,
+        mb_bottom: i32,
+    ) -> (usize, usize) {
+        let dim = if is_small_sb { 64i32 } else { 128 };
+        let pw = if mb_right < 0 {
+            dim + (mb_right >> 3)
+        } else {
+            dim
+        };
+        let ph = if mb_bottom < 0 {
+            dim + (mb_bottom >> 3)
+        } else {
+            dim
+        };
+        let cols = ((pw + 7) & !7).clamp(0, dim) as usize;
+        let rows = ((ph + 7) & !7).clamp(0, dim) as usize;
+        (rows, cols)
     }
 
     impl VbpParams {
@@ -1669,29 +1687,28 @@ mod core_impl {
         }
     }
 
-    #[derive(Clone, Copy)]
     pub(super) enum PlaneView<'a> {
-        U8(&'a [u8], usize),
-        U16(&'a [u16], usize),
+        U8([&'a [u8]; 128]),
+        U16([&'a [u16]; 128]),
     }
 
     impl PlaneView<'_> {
         #[inline(always)]
-        fn avg_4x4(self, x: i32, y: i32) -> i32 {
+        pub(super) fn avg_4x4(&self, x: i32, y: i32) -> i32 {
             let (x, y) = (x as usize, y as usize);
             let mut sum = 0i32;
             match self {
-                PlaneView::U8(s, st) => {
+                PlaneView::U8(rows) => {
                     for r in 0..4 {
-                        let row = &s[(y + r) * st + x..(y + r) * st + x + 4];
+                        let row = &rows[y + r][x..x + 4];
                         for &px in row {
                             sum = sum.wrapping_add(i32::from(px));
                         }
                     }
                 }
-                PlaneView::U16(s, st) => {
+                PlaneView::U16(rows) => {
                     for r in 0..4 {
-                        let row = &s[(y + r) * st + x..(y + r) * st + x + 4];
+                        let row = &rows[y + r][x..x + 4];
                         for &px in row {
                             sum = sum.wrapping_add(i32::from(px));
                         }
@@ -1702,21 +1719,21 @@ mod core_impl {
         }
 
         #[inline(always)]
-        fn avg_8x8(self, x: i32, y: i32) -> i32 {
+        pub(super) fn avg_8x8(&self, x: i32, y: i32) -> i32 {
             let (x, y) = (x as usize, y as usize);
             let mut sum = 0i32;
             match self {
-                PlaneView::U8(s, st) => {
+                PlaneView::U8(rows) => {
                     for r in 0..8 {
-                        let row = &s[(y + r) * st + x..(y + r) * st + x + 8];
+                        let row = &rows[y + r][x..x + 8];
                         for &px in row {
                             sum = sum.wrapping_add(i32::from(px));
                         }
                     }
                 }
-                PlaneView::U16(s, st) => {
+                PlaneView::U16(rows) => {
                     for r in 0..8 {
-                        let row = &s[(y + r) * st + x..(y + r) * st + x + 8];
+                        let row = &rows[y + r][x..x + 8];
                         for &px in row {
                             sum = sum.wrapping_add(i32::from(px));
                         }
@@ -1727,7 +1744,7 @@ mod core_impl {
         }
 
         #[inline(always)]
-        fn avg_8x8_quad(self, x16: i32, y16: i32) -> [i32; 4] {
+        pub(super) fn avg_8x8_quad(&self, x16: i32, y16: i32) -> [i32; 4] {
             [
                 self.avg_8x8(x16, y16),
                 self.avg_8x8(x16 + 8, y16),
@@ -1754,6 +1771,7 @@ mod core_impl {
         SelectRef(PartitionRefChoice),
         FinalizePred(bool, bool, BLOCK_SIZE),
         ChromaSad(i32, BLOCK_SIZE, Option<MV_REFERENCE_FRAME>, bool),
+        AllocVt,
         SetBsize(i32, i32, BLOCK_SIZE),
         TopBsize,
         MiBsize(i32, i32),
@@ -1781,8 +1799,8 @@ mod core_impl {
         is_key_frame: bool,
         is_small_sb: bool,
         num_64x64_blocks: usize,
-        src: PlaneView<'_>,
-        dst: Option<PlaneView<'_>>,
+        src: &PlaneView<'_>,
+        dst: Option<&PlaneView<'_>>,
         thresholds: &[i64; 5],
         tree: &mut VarTree,
         force_split: &mut [PART_EVAL_STATUS; 85],
@@ -1902,7 +1920,12 @@ mod core_impl {
         p: &VbpParams,
         out: &mut VbpSbOutputs,
         host: &mut impl FnMut(VbpOp) -> VbpRes,
-        with_luma: impl FnOnce(bool, bool, &mut dyn FnMut(PlaneView<'_>, Option<PlaneView<'_>>)),
+        with_luma: impl FnOnce(
+            usize,
+            usize,
+            bool,
+            &mut dyn FnMut(&PlaneView<'_>, Option<&PlaneView<'_>>),
+        ),
     ) -> i32 {
         let mut is_key_frame = p.is_intra_only || (p.use_svc != 0 && p.svc_is_key_frame);
         c_assert!(
@@ -1996,11 +2019,13 @@ mod core_impl {
         out.variance_low = Some([0u8; 105]);
 
         let mut scaled_ref_last = false;
+        let mut has_last_ref = false;
         if !p.is_intra_only {
             let VbpRes::LastRef(force_kf, scaled) = host(VbpOp::CheckLastRef) else {
                 unreachable!();
             };
             scaled_ref_last = scaled;
+            has_last_ref = !force_kf;
             if force_kf {
                 is_key_frame = true;
             }
@@ -2024,7 +2049,7 @@ mod core_impl {
 
         if !is_key_frame {
             c_assert!(
-                true,
+                has_last_ref,
                 c"yv12 != NULL",
                 c"upstream/aom/av1/encoder/var_based_part.c",
                 1405,
@@ -2245,15 +2270,7 @@ mod core_impl {
                 let c_idx = (plane - 1) as usize;
                 let bs = get_plane_block_size(bsize, p.chroma_ss_x[c_idx], p.chroma_ss_y[c_idx]);
                 if bs as i32 != BLOCK_INVALID as i32 {
-                    let rf_for_uv = if !is_zero_motion {
-                        None
-                    } else if ref_frame_partition as i32 == LAST_FRAME {
-                        None
-                    } else {
-                        Some(LAST_FRAME as MV_REFERENCE_FRAME)
-                    };
-                    let VbpRes::U32(uv) =
-                        host(VbpOp::ChromaSad(plane, bs, rf_for_uv, !is_zero_motion))
+                    let VbpRes::U32(uv) = host(VbpOp::ChromaSad(plane, bs, None, !is_zero_motion))
                     else {
                         unreachable!();
                     };
@@ -2298,6 +2315,7 @@ mod core_impl {
             1761,
             c"av1_choose_var_based_partitioning"
         );
+        host(VbpOp::AllocVt);
 
         let mi_mv0_zero = {
             let VbpRes::Mv(mv0) = host(VbpOp::MiMv0) else {
@@ -2357,8 +2375,9 @@ mod core_impl {
         } else {
             p.is_hbd
         };
+        let (view_rows, view_cols) = luma_view_dims(is_small_sb, p.mb_right, p.mb_bottom);
         let _ = has_dst_buf;
-        with_luma(is_small_sb, leaf_hbd, &mut |src_view, dst_view| {
+        with_luma(view_rows, view_cols, leaf_hbd, &mut |src_view, dst_view| {
             fill_variance_tree_leaves(
                 p,
                 is_key_frame,
@@ -2509,7 +2528,9 @@ pub unsafe extern "C-unwind" fn av1_set_variance_partition_thresholds(
 // buffer and valid frame/reference/MI buffers matching `cm->seq_params->sb_size`.
 // Only disjoint read-only fields are snapshotted before any mutable raw-pointer call
 // (never whole-struct `&*cpi` or `&(*cpi).common`), and `x` is exclusively owned by this
-// thread.
+// thread. Per-row luma views in `with_luma` borrow only `[0..cols]` on each row `0..rows`
+// (`cols <= sb_dim`), keeping every slice strictly inside the current tile's columns so
+// sibling tile workers concurrently writing neighboring tile columns never alias.
 pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
     cpi: *mut AV1_COMP,
     tile: *const TileInfo,
@@ -2561,6 +2582,7 @@ pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
     );
     let (src_buf, src_stride) = ((*x).plane[0].src.buf, (*x).plane[0].src.stride);
     let (mut yv12_last, mut yv12_g, mut yv12_alt) = (ptr::null(), ptr::null(), ptr::null());
+    let mut vt: *mut VP128x128 = ptr::null_mut();
     let (dst_buf, dst_stride) = (Cell::new(ptr::null()), Cell::new(0i32));
     let sdf =
         |bs: BLOCK_SIZE, sb, ss, rb, rs| (*ppi).fn_ptr[bs as usize].sdf.unwrap()(sb, ss, rb, rs);
@@ -2739,7 +2761,11 @@ pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
                 VbpOp::ChromaSad(plane, bs, opt_rf, use_dst) => {
                     let p = plane as usize;
                     let (sb, ss) = ((*x).plane[p].src.buf, (*x).plane[p].src.stride);
-                    let d = if let Some(rf) = opt_rf {
+                    let setup_rf = opt_rf.or_else(|| {
+                        (!use_dst && (**(*xd).mi).ref_frame[0] as i32 != LAST_FRAME)
+                            .then_some(LAST_FRAME as MV_REFERENCE_FRAME)
+                    });
+                    let d = if let Some(rf) = setup_rf {
                         let yv = &*get_ref_frame_yv12_buf(cm, rf);
                         let rp = if plane == 1 {
                             yv.c2rust_unnamed_4.c2rust_unnamed.u_buffer
@@ -2768,6 +2794,29 @@ pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
                     };
                     VbpRes::U32(sdf(bs, sb, ss, d.buf, d.stride))
                 }
+                VbpOp::AllocVt => {
+                    // Preserve upstream allocation point and OOM fault-injection behavior.
+                    vt = aom_malloc(size_of::<VP128x128>()) as *mut VP128x128;
+                    if vt.is_null() {
+                        let err_info = (*xd).error_info;
+                        if cfg!(debug_assertions) {
+                            aom_internal_error(
+                                err_info,
+                                AOM_CODEC_MEM_ERROR,
+                                c"Failed to allocate vt at %s:%d".as_ptr(),
+                                c"upstream/aom/av1/encoder/var_based_part.c".as_ptr(),
+                                1761,
+                            );
+                        } else {
+                            aom_internal_error(
+                                err_info,
+                                AOM_CODEC_MEM_ERROR,
+                                c"Failed to allocate vt".as_ptr(),
+                            );
+                        }
+                    }
+                    VbpRes::Unit
+                }
                 VbpOp::SetBsize(r, c, bs) => {
                     if params.mi_cols > c && params.mi_rows > r {
                         let mp = &raw mut (*cm).mi_params;
@@ -2794,25 +2843,37 @@ pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
                 ),
             }
         },
-        |is_small, hbd, f| {
+        |rows, cols, hbd, f| {
             let view = |buf: *const u8, st: i32| -> core_impl::PlaneView<'_> {
-                let (s, span) = core_impl::luma_view_span(is_small, st);
+                let s = st as usize;
                 if hbd {
-                    core_impl::PlaneView::U16(
-                        core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(buf).cast_const(), span),
-                        s,
-                    )
+                    let base = CONVERT_TO_SHORTPTR(buf).cast_const();
+                    core_impl::PlaneView::U16(core::array::from_fn(|r| {
+                        if r < rows && cols > 0 {
+                            core::slice::from_raw_parts(base.add(r * s), cols)
+                        } else {
+                            &[]
+                        }
+                    }))
                 } else {
-                    core_impl::PlaneView::U8(core::slice::from_raw_parts(buf, span), s)
+                    core_impl::PlaneView::U8(core::array::from_fn(|r| {
+                        if r < rows && cols > 0 {
+                            core::slice::from_raw_parts(buf.add(r * s), cols)
+                        } else {
+                            &[]
+                        }
+                    }))
                 }
             };
             let (db, ds) = (dst_buf.get(), dst_stride.get());
-            f(
-                view(src_buf, src_stride),
-                (!db.is_null()).then(|| view(db, ds)),
-            );
+            let src_v = view(src_buf, src_stride);
+            let dst_v = (!db.is_null()).then(|| view(db, ds));
+            f(&src_v, dst_v.as_ref());
         },
     );
+    if !vt.is_null() {
+        aom_free(vt.cast());
+    }
     core_impl::apply_sb_outputs(&mut *x, &sb_out);
     ret
 }
@@ -2906,5 +2967,113 @@ mod tests {
         assert_eq!(thresholds[2], 1600);
         assert_eq!(thresholds[3], 2400);
         assert_eq!(thresholds[4], 19200);
+    }
+
+    #[test]
+    fn per_row_luma_view_disjoint_across_concurrent_tiles_miri() {
+        use std::sync::Barrier;
+
+        #[derive(Clone, Copy)]
+        struct SendPtr<T>(*mut T);
+        impl<T> SendPtr<T> {
+            fn ptr(self) -> *mut T {
+                self.0
+            }
+        }
+        // SAFETY: test threads access strictly disjoint column ranges `[0..64)` vs `[64..128)`.
+        unsafe impl<T> Send for SendPtr<T> {}
+        unsafe impl<T> Sync for SendPtr<T> {}
+
+        const ROWS: usize = 64;
+        const COLS: usize = 64;
+        const STRIDE: usize = 128;
+
+        // 8-bit backing buffer shared between two adjacent tile columns.
+        let mut buf8 = vec![0u8; ROWS * STRIDE];
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                buf8[r * STRIDE + c] = 40;
+            }
+        }
+        let ptr8 = SendPtr(buf8.as_mut_ptr());
+        let barrier8 = Barrier::new(2);
+        std::thread::scope(|s| {
+            let b = &barrier8;
+            s.spawn(move || {
+                b.wait();
+                let base = ptr8.ptr();
+                for iter in 0..4u8 {
+                    for r in 0..ROWS {
+                        for c in COLS..STRIDE {
+                            // SAFETY: tile 1 exclusively owns columns `[64..128)` on every row.
+                            unsafe {
+                                base.add(r * STRIDE + c).write(100u8.wrapping_add(iter));
+                            }
+                        }
+                    }
+                }
+            });
+            b.wait();
+            let base = ptr8.ptr();
+            // SAFETY: tile 0 exclusively reads columns `[0..64)` per row; rows never span
+            // into tile 1's `[64..128)` region.
+            let view8 = core_impl::PlaneView::U8(core::array::from_fn(|r| {
+                if r < ROWS {
+                    unsafe { core::slice::from_raw_parts(base.add(r * STRIDE).cast_const(), COLS) }
+                } else {
+                    &[]
+                }
+            }));
+            for y in (0..ROWS as i32).step_by(16) {
+                for x in (0..COLS as i32).step_by(16) {
+                    assert_eq!(view8.avg_8x8_quad(x, y), [40; 4]);
+                    assert_eq!(view8.avg_4x4(x, y), 40);
+                }
+            }
+        });
+
+        // 16-bit (HBD) backing buffer shared between two adjacent tile columns.
+        let mut buf16 = vec![0u16; ROWS * STRIDE];
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                buf16[r * STRIDE + c] = 300;
+            }
+        }
+        let ptr16 = SendPtr(buf16.as_mut_ptr());
+        let barrier16 = Barrier::new(2);
+        std::thread::scope(|s| {
+            let b = &barrier16;
+            s.spawn(move || {
+                b.wait();
+                let base = ptr16.ptr();
+                for iter in 0..4u16 {
+                    for r in 0..ROWS {
+                        for c in COLS..STRIDE {
+                            // SAFETY: tile 1 exclusively owns columns `[64..128)` on every row.
+                            unsafe {
+                                base.add(r * STRIDE + c).write(700u16.wrapping_add(iter));
+                            }
+                        }
+                    }
+                }
+            });
+            b.wait();
+            let base = ptr16.ptr();
+            // SAFETY: tile 0 exclusively reads columns `[0..64)` per row; rows never span
+            // into tile 1's `[64..128)` region.
+            let view16 = core_impl::PlaneView::U16(core::array::from_fn(|r| {
+                if r < ROWS {
+                    unsafe { core::slice::from_raw_parts(base.add(r * STRIDE).cast_const(), COLS) }
+                } else {
+                    &[]
+                }
+            }));
+            for y in (0..ROWS as i32).step_by(16) {
+                for x in (0..COLS as i32).step_by(16) {
+                    assert_eq!(view16.avg_8x8_quad(x, y), [300; 4]);
+                    assert_eq!(view16.avg_4x4(x, y), 300);
+                }
+            }
+        });
     }
 }

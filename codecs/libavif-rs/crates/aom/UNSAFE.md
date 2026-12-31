@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 29.71 % |
-| Function-body lines | 272,162 |
-| Safe function-body lines | 80,867 |
-| `unsafe` function-body lines | 191,295 |
+| Safe share of function-body lines | 29.70 % |
+| Function-body lines | 272,216 |
+| Safe function-body lines | 80,875 |
+| `unsafe` function-body lines | 191,341 |
 | `unsafe` regions | 5,681 |
 | Regions without a `SAFETY:` comment | 2,844 |
 | Modules | 324 |
@@ -2685,7 +2685,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/var_based_part.rs` | `fn av1_get_force_skip_low_temp_var_small_sb` | translated C | caller guarantees `variance_low` points to at least 25 initialized `u8` entries. |
 | `libaom/av1/encoder/var_based_part.rs` | `fn av1_get_force_skip_low_temp_var` | translated C | caller guarantees `variance_low` points to at least 105 initialized `u8` entries. |
 | `libaom/av1/encoder/var_based_part.rs` | `fn av1_set_variance_partition_thresholds` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`, `common.seq_params`, and `vbp_info`. Individual disjoint fields are projected through raw pointers (never whole-struct `&(*cpi).common`) so `vbp_info` does not alias read-only configuration fields or `noise_estimate`. |
-| `libaom/av1/encoder/var_based_part.rs` | `fn av1_choose_var_based_partitioning` | translated C | caller guarantees `cpi`, `tile`, `td`, and `x` point to valid structures for the current superblock at `(mi_row, mi_col)`, with `xd->error_info` carrying an active jump buffer and valid frame/reference/MI buffers matching `cm->seq_params->sb_size`. Only disjoint read-only fields are snapshotted before any mutable raw-pointer call (never whole-struct `&*cpi` or `&(*cpi).common`), and `x` is exclusively owned by this thread. |
+| `libaom/av1/encoder/var_based_part.rs` | `fn av1_choose_var_based_partitioning` | translated C | caller guarantees `cpi`, `tile`, `td`, and `x` point to valid structures for the current superblock at `(mi_row, mi_col)`, with `xd->error_info` carrying an active jump buffer and valid frame/reference/MI buffers matching `cm->seq_params->sb_size`. Only disjoint read-only fields are snapshotted before any mutable raw-pointer call (never whole-struct `&*cpi` or `&(*cpi).common`), and `x` is exclusively owned by this thread. Per-row luma views in `with_luma` borrow only `[0..cols]` on each row `0..rows` (`cols <= sb_dim`), keeping every slice strictly inside the current tile's columns so sibling tile workers concurrently writing neighboring tile columns never alias. |
 | `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_sse_from_residuals_c` | translated C | caller guarantees `N >= 0`, and when `N > 0`, `r1`, `d`, and `m` each point to at least `N` initialized, properly aligned elements. |
 | `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_sign_from_residuals_c` | translated C | caller guarantees `N > 0`, and `ds` and `m` each point to at least `N` initialized, properly aligned elements. |
 | `libaom/av1/encoder/wedge_utils.rs` | `fn av1_wedge_compute_delta_squares_c` | translated C | caller guarantees `N >= 0`, and when `N > 0`, `a` and `b` point to at least `N` initialized, properly aligned `i16` values, and `d` points to at least `N` writable, properly aligned `i16` values. `d` may alias `a` exactly (`d == a`, as used in-place by `pick_wedge`) or `b` exactly (`d == b`)—in which case `d` is already initialized—or be disjoint from both `a` and `b` (in which case `d` may be uninitialized). Partial overlap is forbidden. |
@@ -3015,14 +3015,14 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/hash_motion.rs` | 13 | 0 | 177 | 236 | translated C |
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 6 | 0 | 110 | 270 | translated C |
 | `libaom/av1/encoder/interp_search.rs` | 15 | 0 | 671 | 237 | translated C |
-| `libaom/av1/encoder/intra_mode_search.rs` | 15 | 0 | 1,329 | 843 | translated C |
+| `libaom/av1/encoder/intra_mode_search.rs` | 15 | 0 | 1,330 | 849 | translated C |
 | `libaom/av1/encoder/intra_mode_search_utils.rs` | 4 | 0 | 122 | 107 | translated C |
 | `libaom/av1/encoder/level.rs` | 6 | 0 | 752 | 173 | translated C |
 | `libaom/av1/encoder/lookahead.rs` | 8 | 0 | 103 | 192 | translated C |
 | `libaom/av1/encoder/mcomp.rs` | 52 | 0 | 1,092 | 2,037 | translated C |
 | `libaom/av1/encoder/ml.rs` | 4 | 0 | 100 | 103 | translated C |
 | `libaom/av1/encoder/model_rd.rs` | 6 | 0 | 156 | 223 | translated C |
-| `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 833 | 908 | translated C |
+| `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 833 | 909 | translated C |
 | `libaom/av1/encoder/mv_prec.rs` | 6 | 0 | 391 | 187 | translated C |
 | `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 257 | 1,034 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 18 | 0 | 1,269 | 3,082 | translated C |
@@ -3050,7 +3050,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/tx_search.rs` | 36 | 0 | 1,011 | 2,934 | translated C |
 | `libaom/av1/encoder/txb_rdopt.rs` | 6 | 0 | 997 | 348 | translated C |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
-| `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 1,795 | 326 | translated C |
+| `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 1,802 | 365 | translated C |
 | `libaom/av1/encoder/wedge_utils.rs` | 3 | 0 | 39 | 34 | translated C |
 | `libaom/third_party/vector/vector.rs` | 10 | 0 | 35 | 115 | translated C |
 | `platform.rs` | 5 | 0 | 19 | 190 | foreign call |

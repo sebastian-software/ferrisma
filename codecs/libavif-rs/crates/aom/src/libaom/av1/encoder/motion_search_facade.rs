@@ -1714,8 +1714,9 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
         av1_broadcast_interp_filter(EIGHTTAP_REGULAR),
     );
     let mut cur = [(*cur_mv.add(0)).as_mv, (*cur_mv.add(1)).as_mv];
-    let (ref_mv, orig_yv12, orig_sf) = (
+    let (ref_mv, live_rmv, orig_yv12, orig_sf) = (
         Cell::new([MV { row: 0, col: 0 }; 2]),
+        Cell::new(MV { row: 0, col: 0 }),
         Cell::new(core::default_buf_2d()),
         Cell::new(::core::ptr::null::<scale_factors>()),
     );
@@ -1834,13 +1835,13 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
         |id, start, init| {
             if init {
                 sub_ms = core::default_subpel_ms_params();
-                let rmv = ref_mv.get()[id];
+                live_rmv.set(ref_mv.get()[id]);
                 av1_make_default_subpel_ms_params(
                     &raw mut sub_ms,
                     cpi,
                     x,
                     bsize,
-                    &raw const rmv,
+                    live_rmv.as_ptr().cast_const(),
                     ::core::ptr::null(),
                 );
                 av1_set_ms_compound_refs(
@@ -2353,5 +2354,148 @@ mod tests {
             MV { row: 17, col: 8 },
             MV { row: 16, col: 15 },
         ));
+    }
+
+    #[test]
+    fn joint_motion_search_live_rmv_outlives_subpel_init_and_reprobe() {
+        let mut cur = [MV { row: 8, col: 0 }, MV { row: 0, col: 8 }];
+        let ref_mv = Cell::new([MV { row: 16, col: -8 }, MV { row: -24, col: 32 }]);
+        let live_rmv = Cell::new(MV { row: 0, col: 0 });
+        let mut sub_ms = core::default_subpel_ms_params();
+        let mut observed = Vec::new();
+
+        let best = core::joint_motion_search_core(
+            true,
+            [true, true],
+            &mut cur,
+            true,
+            2,
+            false,
+            |id, _cmv| {
+                let b = FULLPEL_MV {
+                    row: (id as i16) + 1,
+                    col: 2,
+                };
+                let sb = FULLPEL_MV {
+                    row: (id as i16) + 3,
+                    col: 4,
+                };
+                (500 - (id as i32) * 10, b, sb)
+            },
+            |id, start, init| {
+                if init {
+                    sub_ms = core::default_subpel_ms_params();
+                    live_rmv.set(ref_mv.get()[id]);
+                    sub_ms.mv_cost_params.ref_mv = live_rmv.as_ptr().cast_const();
+                }
+                // SAFETY: `live_rmv` is declared alongside `sub_ms` at function
+                // scope and outlives both `init == true` and subsequent
+                // `init == false` second-best probes without intervening writes.
+                let seen = unsafe { *sub_ms.mv_cost_params.ref_mv };
+                observed.push((id, init, seen));
+                let err = if init {
+                    200 - (observed.len() as i32) * 10
+                } else {
+                    150 - (observed.len() as i32) * 10
+                };
+                (true, err, start)
+            },
+            |_id| {},
+        );
+
+        assert!(best < 200);
+        // Must have exercised both `init == true` and `init == false` probes across both ids.
+        assert!(observed.iter().any(|&(id, init, _)| id == 0 && init));
+        assert!(observed.iter().any(|&(id, init, _)| id == 0 && !init));
+        assert!(observed.iter().any(|&(id, init, _)| id == 1 && init));
+        assert!(observed.iter().any(|&(id, init, _)| id == 1 && !init));
+        let expected = ref_mv.get();
+        for &(id, _init, seen) in &observed {
+            assert_eq!(seen.row, expected[id].row);
+            assert_eq!(seen.col, expected[id].col);
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn multi_frame_good_quality_compound_joint_motion_search() {
+        use crate::{
+            EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame, Packet, PixelFormat,
+            RateControlMode, Usage,
+        };
+
+        let (w, h) = (64usize, 64usize);
+        let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).unwrap();
+        cfg.set_size(w as u32, h as u32)
+            .set_threads(1)
+            .set_limit(10)
+            .set_lag_in_frames(10)
+            .set_end_usage(RateControlMode::Q);
+        let mut enc = Encoder::open(&cfg).unwrap();
+        enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
+        enc.set_control(EncoderControl::CqLevel(32)).unwrap();
+
+        let mut packets_seen = 0usize;
+        let mut total_bytes = 0usize;
+        let mut y = vec![0u8; w * h];
+        let mut u = vec![128u8; (w / 2) * (h / 2)];
+        let mut v = vec![128u8; (w / 2) * (h / 2)];
+
+        for f in 0..10u32 {
+            let dx = (f as usize) * 3;
+            let dy = (f as usize) * 2;
+            for row in 0..h {
+                for col in 0..w {
+                    let sx = (col + dx) & 63;
+                    let sy = (row + dy) & 63;
+                    let checker = if ((sx >> 3) ^ (sy >> 3)) & 1 != 0 {
+                        200u8
+                    } else {
+                        48u8
+                    };
+                    y[row * w + col] = checker.wrapping_add(((sx * 3 + sy * 5) & 31) as u8);
+                }
+            }
+            for row in 0..(h / 2) {
+                for col in 0..(w / 2) {
+                    u[row * (w / 2) + col] = 96u8.wrapping_add(((col + row + dx) & 63) as u8);
+                    v[row * (w / 2) + col] = 144u8.wrapping_add(((col * 2 + dy) & 63) as u8);
+                }
+            }
+            let frame = Frame::from_u8(
+                w as u32,
+                h as u32,
+                PixelFormat::I420,
+                [&y, &u, &v],
+                [w, w / 2, w / 2],
+            )
+            .unwrap();
+            let mut pkts = enc.encode(&frame, f as i64, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    packets_seen += 1;
+                    total_bytes += fp.data.len();
+                }
+            }
+        }
+        loop {
+            let mut got = false;
+            let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    packets_seen += 1;
+                    total_bytes += fp.data.len();
+                    got = true;
+                }
+            }
+            if !got {
+                break;
+            }
+        }
+        assert!(
+            packets_seen >= 10,
+            "expected >= 10 packets, got {packets_seen}"
+        );
+        assert!(total_bytes > 0);
     }
 }

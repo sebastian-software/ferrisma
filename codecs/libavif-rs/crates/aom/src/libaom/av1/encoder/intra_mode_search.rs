@@ -1453,7 +1453,7 @@ pub(crate) mod core_impl {
         pub(crate) prune_smooth_chroma: bool,
         pub(crate) rdmult: i32,
         pub(crate) uv_mode_costs: &'a [i32; 14],
-        pub(crate) cfl_cost: &'a [[[i32; 16]; 2]; 8],
+        pub(crate) cfl_cost: Option<&'a [[[i32; 16]; 2]; 8]>,
         pub(crate) try_palette: bool,
     }
 
@@ -1543,11 +1543,12 @@ pub(crate) mod core_impl {
                         };
                         c
                     });
+                    let cfl_cost = p.cfl_cost.expect("cfl_cost present when CfL enabled");
                     let early_reject = p.cfl_search_range == 1
                         && cfl_range1_early_reject(
                             est_u,
                             est_v,
-                            p.cfl_cost,
+                            cfl_cost,
                             p.uv_mode_costs[UV_CFL_PRED as usize],
                             p.rdmult,
                             best_rd,
@@ -1579,7 +1580,7 @@ pub(crate) mod core_impl {
                         if let Some((stats, alpha_idx, alpha_signs)) = cfl_select_best_joint_alpha(
                             &cfl_rd_arr_u,
                             &cfl_rd_arr_v,
-                            p.cfl_cost,
+                            cfl_cost,
                             p.rdmult,
                             best_rd,
                         ) {
@@ -1947,7 +1948,7 @@ pub(crate) mod core_impl {
         is_intra_frame: bool,
         rdmult: i32,
         uv_mode_costs: &'a [i32; 14],
-        cfl_cost: &'a [[[i32; 16]; 2]; 8],
+        cfl_cost: Option<&'a [[[i32; 16]; 2]; 8]>,
         try_palette: bool,
     ) -> SbuvParams<'a> {
         SbuvParams {
@@ -2692,7 +2693,13 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
             (*mbmi).bsize,
         ) != 0;
     let uv_mode_costs = (*x).mode_costs.intra_uv_mode_cost[cfl_allowed as usize][y_mode as usize];
-    let cfl_cost = (*x).mode_costs.cfl_cost;
+    let cfl_cost_buf;
+    let cfl_cost = if cfl_allowed != 0 && (*cpi).oxcf.intra_mode_cfg.enable_cfl_intra {
+        cfl_cost_buf = (*x).mode_costs.cfl_cost;
+        Some(&cfl_cost_buf)
+    } else {
+        None
+    };
     let params = core_impl::extract_sbuv_params(
         &*(&raw const (*cpi).oxcf.intra_mode_cfg),
         &*(&raw const (*cpi).sf.intra_sf),
@@ -2703,7 +2710,7 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_sbuv_mode(
         frame_is_intra_only(cm) != 0,
         (*x).rdmult,
         &uv_mode_costs,
-        &cfl_cost,
+        cfl_cost,
         try_pal,
     );
     let (best_rd, r, rt, d, sk) = core_impl::rd_pick_intra_sbuv_mode_core(&params, |op| {
