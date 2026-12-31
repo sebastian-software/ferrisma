@@ -16,12 +16,10 @@
 
 // Ported from upstream/aom/aom/src/aom_decoder.c.
 
-use ::core::ffi::{c_char, CStr};
-
-use crate::aom::aom_codec::{aom_codec_destroy, error_from_ctx, get_alg_priv, CodecContext};
+use crate::aom::aom_codec::{error_from_ctx, CodecContext};
 use crate::api::{Error, Picture, StreamInfo};
 use crate::av1::av1_dx_iface::{aom_codec_alg_priv, aom_codec_av1_dx};
-use crate::av1::decoder::types::FrameWorkerData;
+use crate::av1::decoder::types::{AV1Decoder, FrameWorkerData};
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -45,17 +43,23 @@ mod core {
     }
 
     pub(super) fn make_dec_codec_ctx(
-        iface: *const aom_codec_iface_t,
-        name: *const c_char,
-        cfg: *const aom_codec_dec_cfg_t,
+        init: Option<(&aom_codec_iface_t, &aom_codec_dec_cfg_t)>,
     ) -> aom_codec_ctx_t {
+        let (iface, name, dec) = match init {
+            Some((i, cfg)) => (::core::ptr::from_ref(i), i.name, ::core::ptr::from_ref(cfg)),
+            None => (
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            ),
+        };
         aom_codec_ctx_t {
             name,
             iface,
             err: AOM_CODEC_OK,
             err_detail: ::core::ptr::null(),
             init_flags: 0,
-            config: aom_codec_ctx_config { dec: cfg },
+            config: aom_codec_ctx_config { dec },
             priv_0: ::core::ptr::null_mut(),
         }
     }
@@ -108,66 +112,91 @@ mod core {
             None
         }
     }
+
+    pub(super) fn detail_from_c_array(buf: &[c_char]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let bytes: Vec<u8> = buf[..len].iter().map(|&c| c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+fn dx_iface() -> &'static aom_codec_iface_t {
+    // SAFETY: `aom_codec_av1_dx()` returns the immutable static AV1 decoder
+    // interface table.
+    unsafe { &*aom_codec_av1_dx() }
+}
+
+fn active_pbi(ctx: &CodecContext) -> Option<&AV1Decoder> {
+    let priv_ptr = ctx.raw().priv_0.cast::<aom_codec_alg_priv>();
+    if priv_ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `ctx` is an open AV1 decoder context and no worker threads run
+    // between decode calls; each pointer is checked non-null before deref.
+    unsafe {
+        let w = (*priv_ptr).frame_worker.as_ref()?;
+        w.data1.cast::<FrameWorkerData>().as_ref()?.pbi.as_ref()
+    }
 }
 
 pub(crate) fn dec_open(cfg: &aom_codec_dec_cfg_t) -> Result<CodecContext, Error> {
-    let iface = aom_codec_av1_dx();
-    // SAFETY: `iface` is the static AV1 decoder interface, `cfg` is borrowed
-    // only during `init`, and `aom_codec_destroy` releases partial state on
-    // failure after `error_from_ctx` copies any detail string.
-    unsafe {
-        let mut ctx = core::make_dec_codec_ctx(
-            ::core::ptr::null(),
-            ::core::ptr::null(),
-            ::core::ptr::null(),
-        );
-        if let Err(code) = core::validate_dec_open((*iface).abi_version, (*iface).caps) {
-            ctx.err = code;
-            return Err(error_from_ctx(&ctx, code));
-        }
-        ctx = core::make_dec_codec_ctx(iface, (*iface).name, ::core::ptr::from_ref(cfg));
-        let res = ((*iface).init).expect("non-null function pointer")(&raw mut ctx);
-        ctx.err = res;
-        if res != AOM_CODEC_OK {
-            let err = error_from_ctx(&ctx, res);
-            aom_codec_destroy(&raw mut ctx);
-            return Err(err);
-        }
-        Ok(CodecContext::from_initialized(ctx))
+    let iface = dx_iface();
+    if let Err(code) = core::validate_dec_open(iface.abi_version, iface.caps) {
+        let mut ctx = core::make_dec_codec_ctx(None);
+        ctx.err = code;
+        return Err(error_from_ctx(&ctx, code));
     }
+    let mut ctx = core::make_dec_codec_ctx(Some((iface, cfg)));
+    let init = iface.init.expect("non-null");
+    // SAFETY: `ctx` references the static AV1 decoder interface and `cfg` is borrowed for `init`.
+    let res = unsafe { init(&raw mut ctx) };
+    ctx.err = res;
+    let owned = CodecContext::from_initialized(ctx);
+    if res != AOM_CODEC_OK {
+        let err = owned.error(res);
+        drop(owned);
+        return Err(err);
+    }
+    Ok(owned)
 }
 
 pub(crate) fn dec_peek_stream_info(data: &[u8]) -> Result<StreamInfo, Error> {
     if data.is_empty() {
         return Err(core::error_from_dec_code(AOM_CODEC_INVALID_PARAM, None));
     }
-    let iface = aom_codec_av1_dx();
     let mut si = core::empty_stream_info();
-    // SAFETY: `aom_codec_av1_dx()` is the static AV1 decoder interface, `data`
-    // is a non-empty valid byte slice, and `si` is valid for writes.
-    let res = unsafe {
-        ((*iface).dec.peek_si).expect("non-null function pointer")(
-            data.as_ptr(),
-            data.len(),
-            &raw mut si,
-        )
-    };
+    let peek = dx_iface().dec.peek_si.expect("non-null");
+    // SAFETY: `peek` is from the static decoder interface, `data` is non-empty, `si` is writable.
+    let res = unsafe { peek(data.as_ptr(), data.len(), &raw mut si) };
     core::stream_info_from_status(res, si)
+}
+
+enum DecCtxOp<'a> {
+    GetSi(&'a mut aom_codec_stream_info_t),
+    Decode(Option<&'a [u8]>),
+}
+
+fn call_dec_ctx(ctx: &mut CodecContext, op: DecCtxOp<'_>) -> aom_codec_err_t {
+    let (iface, priv_0) = (ctx.ctx.iface, ctx.ctx.priv_0.cast());
+    let (ptr, len) = match &op {
+        DecCtxOp::Decode(d) => core::decode_input_slice(*d),
+        DecCtxOp::GetSi(_) => (::core::ptr::null(), 0),
+    };
+    let null = ::core::ptr::null_mut();
+    // SAFETY: `ctx.ctx` is an initialized decoder context; `si` is writable and
+    // any input slice lives for the duration of the decode call.
+    unsafe {
+        match op {
+            DecCtxOp::GetSi(si) => ((*iface).dec.get_si).expect("non-null")(priv_0, si),
+            DecCtxOp::Decode(_) => ((*iface).dec.decode).expect("non-null")(priv_0, ptr, len, null),
+        }
+    }
 }
 
 pub(crate) fn dec_stream_info(ctx: &mut CodecContext) -> Result<StreamInfo, Error> {
     let mut si = core::empty_stream_info();
-    // SAFETY: `ctx.ctx` is an initialized decoder context and `si` is valid
-    // for writes.
-    let res = unsafe {
-        let raw = &raw mut ctx.ctx;
-        let res = ((*(*raw).iface).dec.get_si).expect("non-null function pointer")(
-            get_alg_priv(raw),
-            &raw mut si,
-        );
-        (*raw).err = res;
-        res
-    };
+    let res = call_dec_ctx(ctx, DecCtxOp::GetSi(&mut si));
+    ctx.ctx.err = res;
     if res == AOM_CODEC_OK {
         Ok(StreamInfo::from_raw(si))
     } else {
@@ -177,21 +206,8 @@ pub(crate) fn dec_stream_info(ctx: &mut CodecContext) -> Result<StreamInfo, Erro
 
 pub(crate) fn dec_decode(ctx: &mut CodecContext, data: Option<&[u8]>) -> Result<(), Error> {
     ctx.iter = ::core::ptr::null();
-    let (ptr, len) = core::decode_input_slice(data);
-    // SAFETY: `ctx.ctx` is an initialized decoder context. `av1_dx_iface`
-    // decodes the input buffer synchronously before returning, so `data` does
-    // not need to outlive this call.
-    let res = unsafe {
-        let raw = &raw mut ctx.ctx;
-        let res = ((*(*raw).iface).dec.decode).expect("non-null function pointer")(
-            get_alg_priv(raw),
-            ptr,
-            len,
-            ::core::ptr::null_mut(),
-        );
-        (*raw).err = res;
-        res
-    };
+    let res = call_dec_ctx(ctx, DecCtxOp::Decode(data));
+    ctx.ctx.err = res;
     if res == AOM_CODEC_OK {
         Ok(())
     } else {
@@ -200,69 +216,37 @@ pub(crate) fn dec_decode(ctx: &mut CodecContext, data: Option<&[u8]>) -> Result<
 }
 
 pub(crate) fn dec_next_picture(ctx: &mut CodecContext) -> Result<Option<Picture<'_>>, Error> {
-    // SAFETY: `ctx.ctx` is an initialized decoder context and `ctx.iter` is
-    // reset on every `dec_decode` call. The returned `Picture<'_>` borrows
-    // `&mut ctx`, preventing any decoding or teardown while the picture view
-    // is alive. When `get_frame` returns null, `pbi->error` (reset at the
-    // start of `decoder_get_frame`) distinguishes frame-retrieval errors (such
-    // as film-grain synthesis failure) from normal exhaustion.
-    let failure = unsafe {
-        let raw = &raw mut ctx.ctx;
-        let img = ((*(*raw).iface).dec.get_frame).expect("non-null function pointer")(
-            get_alg_priv(raw),
-            &raw mut ctx.iter,
-        );
-        if let Some(img) = img.as_ref() {
-            return Ok(Some(Picture::from_raw(img)));
-        }
-        let priv_ptr = (*raw).priv_0.cast::<aom_codec_alg_priv>();
-        let mut failure = None;
-        if !priv_ptr.is_null() && !(*priv_ptr).frame_worker.is_null() {
-            let worker = (*(*priv_ptr).frame_worker).data1.cast::<FrameWorkerData>();
-            if !worker.is_null() && !(*worker).pbi.is_null() {
-                let err_ptr = &raw const (*(*worker).pbi).error;
-                let code = (*err_ptr).error_code;
-                if code != AOM_CODEC_OK {
-                    (*raw).err = code;
-                    let detail = ((*err_ptr).has_detail != 0).then(|| {
-                        CStr::from_ptr((&raw const (*err_ptr).detail).cast::<c_char>())
-                            .to_string_lossy()
-                            .into_owned()
-                    });
-                    failure = Some((code, detail));
-                }
-            }
-        }
-        failure
-    };
+    let (iface, priv_0, iter) = (ctx.ctx.iface, ctx.ctx.priv_0.cast(), &raw mut ctx.iter);
+    // SAFETY: `ctx.ctx` is an initialized decoder context; returned `Picture` borrows `&mut ctx`.
+    let img = unsafe { ((*iface).dec.get_frame).expect("non-null")(priv_0, iter).as_ref() };
+    if let Some(img) = img {
+        return Ok(Some(Picture::from_raw(img)));
+    }
+    let failure = active_pbi(ctx).and_then(|pbi| {
+        let code = pbi.error.error_code;
+        (code != AOM_CODEC_OK).then(|| {
+            let detail =
+                (pbi.error.has_detail != 0).then(|| core::detail_from_c_array(&pbi.error.detail));
+            (code, detail)
+        })
+    });
     match failure {
-        Some((code, detail)) => Err(core::error_from_dec_code(code, detail)),
+        Some((code, detail)) => {
+            ctx.ctx.err = code;
+            Err(core::error_from_dec_code(code, detail))
+        }
         None => Ok(None),
     }
 }
 
 pub(crate) fn dec_qmatrix_levels(ctx: &CodecContext) -> Option<[i32; 3]> {
-    // SAFETY: `ctx` is an open AV1 decoder context and no worker threads run
-    // between decode calls, so reading `pbi->common.quant_params` fields via
-    // raw pointers is valid.
-    let (using_qmatrix, y, u, v) = unsafe {
-        let priv_ptr = ctx.raw().priv_0.cast::<aom_codec_alg_priv>();
-        if priv_ptr.is_null() || (*priv_ptr).frame_worker.is_null() {
-            return None;
-        }
-        let worker = (*(*priv_ptr).frame_worker).data1.cast::<FrameWorkerData>();
-        if worker.is_null() || (*worker).pbi.is_null() {
-            return None;
-        }
-        let quant = &raw const (*(*worker).pbi).common.quant_params;
-        (
-            (*quant).using_qmatrix,
-            (*quant).qmatrix_level_y,
-            (*quant).qmatrix_level_u,
-            (*quant).qmatrix_level_v,
-        )
-    };
-    core::qmatrix_levels(using_qmatrix, y, u, v)
+    let q = &active_pbi(ctx)?.common.quant_params;
+    core::qmatrix_levels(
+        q.using_qmatrix,
+        q.qmatrix_level_y,
+        q.qmatrix_level_u,
+        q.qmatrix_level_v,
+    )
 }
 
 #[cfg(test)]
