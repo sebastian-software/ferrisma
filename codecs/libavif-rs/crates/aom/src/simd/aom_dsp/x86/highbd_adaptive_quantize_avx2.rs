@@ -21,7 +21,6 @@
 // LOG_SCALE at compile time.
 use crate::types::{qm_val_t, tran_low_t};
 use core::arch::x86_64::*;
-use core::mem::MaybeUninit;
 
 // aom_dsp/quantize.h and aom_dsp/aom_dsp_common.h
 const EOB_FACTOR: i32 = 325;
@@ -63,21 +62,6 @@ fn load_aq_avx2_i16x16(s: &[i16; 16]) -> __m256i {
 #[target_feature(enable = "avx2")]
 fn load_aq_avx2_i32x8(s: &[tran_low_t; 8]) -> __m256i {
     _mm256_setr_epi32(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn store_aq_avx2_i32x8(dst: &mut [MaybeUninit<tran_low_t>; 8], v: __m256i) {
-    let lo = _mm256_castsi256_si128(v);
-    let hi = _mm256_extracti128_si256::<1>(v);
-    dst[0].write(_mm_extract_epi32::<0>(lo));
-    dst[1].write(_mm_extract_epi32::<1>(lo));
-    dst[2].write(_mm_extract_epi32::<2>(lo));
-    dst[3].write(_mm_extract_epi32::<3>(lo));
-    dst[4].write(_mm_extract_epi32::<0>(hi));
-    dst[5].write(_mm_extract_epi32::<1>(hi));
-    dst[6].write(_mm_extract_epi32::<2>(hi));
-    dst[7].write(_mm_extract_epi32::<3>(hi));
 }
 
 #[inline]
@@ -167,30 +151,21 @@ fn highbd_calculate_dqcoeff_avx2<const LOG_SCALE: i32>(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn highbd_store_coefficients_avx2(
-    coeff0: __m256i,
-    coeff1: __m256i,
-    dst: &mut [MaybeUninit<tran_low_t>; 16],
-) {
-    let (halves, _) = dst.as_chunks_mut::<8>();
-    store_aq_avx2_i32x8(&mut halves[0], coeff0);
-    store_aq_avx2_i32x8(&mut halves[1], coeff1);
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
-fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>(
+fn highbd_quantize_b_adaptive_core_avx2<const LOG_SCALE: i32, const QSHIFT: i32>(
     coeff: &[tran_low_t],
     zbin_s: &[i16; 8],
     round_s: &[i16; 8],
     quant_s: &[i16; 8],
     quant_shift_s: &[i16; 8],
-    qcoeff: &mut [MaybeUninit<tran_low_t>],
-    dqcoeff: &mut [MaybeUninit<tran_low_t>],
     dequant_s: &[i16; 8],
+    scan: &[i16],
     iscan: &[i16],
-) -> (i32, i32, [i32; 2]) {
+    mut store_q: impl FnMut(usize, __m256i),
+    mut store_dq: impl FnMut(usize, __m256i),
+    mut read_q: impl FnMut(usize) -> tran_low_t,
+    mut clear_q_dq: impl FnMut(usize),
+) -> u16 {
     let mut non_zero_count: i32 = 0;
     let mut non_zero_count_prescan_add_zero: i32 = 0;
     let mut is_found0: i32 = 0;
@@ -243,18 +218,12 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
         }
     };
 
-    let mut c_chunks = coeff.as_chunks::<16>().0.iter();
-    let mut q_chunks = qcoeff.as_chunks_mut::<16>().0.iter_mut();
-    let mut dq_chunks = dqcoeff.as_chunks_mut::<16>().0.iter_mut();
+    let mut c_chunks = coeff.as_chunks::<16>().0.iter().enumerate();
     let mut i_chunks = iscan.as_chunks::<16>().0.iter();
 
     // Do DC and first 15 AC.
-    if let (Some(c), Some(q), Some(dq), Some(isc)) = (
-        c_chunks.next(),
-        q_chunks.next(),
-        dq_chunks.next(),
-        i_chunks.next(),
-    ) {
+    if let (Some((idx, c)), Some(isc)) = (c_chunks.next(), i_chunks.next()) {
+        let off = idx * 16;
         let (c_halves, _) = c.as_chunks::<8>();
         let coeff0 = load_aq_avx2_i32x8(&c_halves[0]);
         let mut qcoeff0 = _mm256_abs_epi32(coeff0);
@@ -268,8 +237,10 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
         highbd_update_mask1_avx2(cmp_mask, isc, &mut is_found1, &mut mask1);
         threshold[0] = threshold[1];
         if _mm256_movemask_epi8(cmp_mask) == 0 {
-            highbd_store_coefficients_avx2(zero, zero, q);
-            highbd_store_coefficients_avx2(zero, zero, dq);
+            store_q(off, zero);
+            store_q(off + 8, zero);
+            store_dq(off, zero);
+            store_dq(off + 8, zero);
             round = broadcast_ac(round);
             quant = broadcast_ac(quant);
             shift = broadcast_ac(shift);
@@ -282,16 +253,19 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
             highbd_calculate_qcoeff_avx2::<LOG_SCALE, QSHIFT>(&mut qcoeff1, round, quant, shift);
             qcoeff0 = _mm256_and_si256(_mm256_sign_epi32(qcoeff0, coeff0), temp0);
             qcoeff1 = _mm256_and_si256(_mm256_sign_epi32(qcoeff1, coeff1), temp1);
-            highbd_store_coefficients_avx2(qcoeff0, qcoeff1, q);
+            store_q(off, qcoeff0);
+            store_q(off + 8, qcoeff1);
             let dq0 = highbd_calculate_dqcoeff_avx2::<LOG_SCALE>(qcoeff0, dequant);
             dequant = broadcast_ac(dequant);
             let dq1 = highbd_calculate_dqcoeff_avx2::<LOG_SCALE>(qcoeff1, dequant);
-            highbd_store_coefficients_avx2(dq0, dq1, dq);
+            store_dq(off, dq0);
+            store_dq(off + 8, dq1);
         }
     }
 
     // AC only loop.
-    for (((c, q), dq), isc) in c_chunks.zip(q_chunks).zip(dq_chunks).zip(i_chunks) {
+    for ((idx, c), isc) in c_chunks.zip(i_chunks) {
+        let off = idx * 16;
         let (c_halves, _) = c.as_chunks::<8>();
         let coeff0 = load_aq_avx2_i32x8(&c_halves[0]);
         let mut qcoeff0 = _mm256_abs_epi32(coeff0);
@@ -303,18 +277,22 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
         let cmp_mask = _mm256_permute4x64_epi64::<0xd8>(_mm256_packs_epi32(temp0, temp1));
         highbd_update_mask1_avx2(cmp_mask, isc, &mut is_found1, &mut mask1);
         if _mm256_movemask_epi8(cmp_mask) == 0 {
-            highbd_store_coefficients_avx2(zero, zero, q);
-            highbd_store_coefficients_avx2(zero, zero, dq);
+            store_q(off, zero);
+            store_q(off + 8, zero);
+            store_dq(off, zero);
+            store_dq(off + 8, zero);
             continue;
         }
         highbd_calculate_qcoeff_avx2::<LOG_SCALE, QSHIFT>(&mut qcoeff0, round, quant, shift);
         highbd_calculate_qcoeff_avx2::<LOG_SCALE, QSHIFT>(&mut qcoeff1, round, quant, shift);
         qcoeff0 = _mm256_and_si256(_mm256_sign_epi32(qcoeff0, coeff0), temp0);
         qcoeff1 = _mm256_and_si256(_mm256_sign_epi32(qcoeff1, coeff1), temp1);
-        highbd_store_coefficients_avx2(qcoeff0, qcoeff1, q);
+        store_q(off, qcoeff0);
+        store_q(off + 8, qcoeff1);
         let dq0 = highbd_calculate_dqcoeff_avx2::<LOG_SCALE>(qcoeff0, dequant);
         let dq1 = highbd_calculate_dqcoeff_avx2::<LOG_SCALE>(qcoeff1, dequant);
-        highbd_store_coefficients_avx2(dq0, dq1, dq);
+        store_dq(off, dq0);
+        store_dq(off + 8, dq1);
     }
 
     if is_found0 != 0 {
@@ -323,37 +301,20 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
     if is_found1 != 0 {
         non_zero_count_prescan_add_zero = aq_avx2_non_zero_count(mask1);
     }
-    (non_zero_count, non_zero_count_prescan_add_zero, zbins)
-}
 
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn finalize_adaptive_eob_avx2(
-    coeff: &[tran_low_t],
-    qcoeff: &mut [tran_low_t],
-    dqcoeff: &mut [tran_low_t],
-    dequant: &[i16; 8],
-    scan: &[i16],
-    zbins: [i32; 2],
-    non_zero_count: i32,
-    non_zero_count_prescan_add_zero: i32,
-) -> u16 {
-    let wt: qm_val_t = (1 << AOM_QM_BITS) as qm_val_t;
     let mut eob: i32 = -1;
     let mut first: i32 = -1;
 
     let mut i = non_zero_count_prescan_add_zero - 1;
     while i >= non_zero_count {
-        let rc = scan[i as usize] as usize;
-        qcoeff[rc] = 0;
-        dqcoeff[rc] = 0;
+        clear_q_dq(scan[i as usize] as usize);
         i -= 1;
     }
 
     let mut i = non_zero_count - 1;
     while i >= 0 {
         let rc = scan[i as usize] as usize;
-        if qcoeff[rc] != 0 {
+        if read_q(rc) != 0 {
             eob = i;
             break;
         }
@@ -363,23 +324,23 @@ fn finalize_adaptive_eob_avx2(
     let mut out_eob = (eob + 1) as u16;
     for i in 0..non_zero_count {
         let rc = scan[i as usize] as usize;
-        if qcoeff[rc] != 0 {
+        if read_q(rc) != 0 {
             first = i;
             break;
         }
     }
     if (out_eob as i32 - 1) >= 0 && first == (out_eob as i32 - 1) {
         let rc = scan[(out_eob as i32 - 1) as usize] as usize;
-        if qcoeff[rc] == 1 || qcoeff[rc] == -1 {
+        let qv = read_q(rc);
+        if qv == 1 || qv == -1 {
             let c: i32 = coeff[rc] * wt as i32;
             let coeff_sign: i32 = AOMSIGN!(c);
             let abs_coeff: i32 = (c ^ coeff_sign) - coeff_sign;
             let factor: i32 = EOB_FACTOR + SKIP_EOB_FACTOR_ADJUST;
             let prescan_add_val: i32 =
-                ROUND_POWER_OF_TWO!(dequant[(rc != 0) as usize] as i32 * factor, 7);
+                ROUND_POWER_OF_TWO!(dequant_s[(rc != 0) as usize] as i32 * factor, 7);
             if abs_coeff < (zbins[(rc != 0) as usize] * (1 << AOM_QM_BITS) + prescan_add_val) {
-                qcoeff[rc] = 0;
-                dqcoeff[rc] = 0;
+                clear_q_dq(rc);
                 out_eob = 0;
             }
         }
@@ -387,112 +348,52 @@ fn finalize_adaptive_eob_avx2(
     out_eob
 }
 
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_avx2(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan: *const i16,
-    iscan: *const i16,
-) {
-    // SAFETY: caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`, `scan`, and
-    // `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`),
-    // `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8
-    // initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable
-    // (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr`
-    // is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize`
-    // reads `qcoeff`/`dqcoeff`.
-    let n = n_coeffs.max(0) as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let scan_s = core::slice::from_raw_parts(scan, n);
-    let iscan_s = core::slice::from_raw_parts(iscan, n);
-    let zbin = &*(zbin_ptr as *const [i16; 8]);
-    let round = &*(round_ptr as *const [i16; 8]);
-    let quant = &*(quant_ptr as *const [i16; 8]);
-    let quant_shift = &*(quant_shift_ptr as *const [i16; 8]);
-    let dequant = &*(dequant_ptr as *const [i16; 8]);
-    let (nz, nz_zero, zbins) = highbd_quantize_b_adaptive_loop_avx2::<0, 16>(
-        coeff,
-        zbin,
-        round,
-        quant,
-        quant_shift,
-        core::slice::from_raw_parts_mut(qcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        core::slice::from_raw_parts_mut(dqcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        dequant,
-        iscan_s,
-    );
-    *eob_ptr = finalize_adaptive_eob_avx2(
-        coeff,
-        core::slice::from_raw_parts_mut(qcoeff_ptr, n),
-        core::slice::from_raw_parts_mut(dqcoeff_ptr, n),
-        dequant,
-        scan_s,
-        zbins,
-        nz,
-        nz_zero,
-    );
+macro_rules! highbd_quantize_b_adaptive_entry_avx2 {
+    ($name:ident, $log_scale:literal, $qshift:expr) => {
+        #[target_feature(enable = "avx2")]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C-unwind" fn $name(
+            coeff_ptr: *const tran_low_t,
+            n_coeffs: isize,
+            zbin_ptr: *const i16,
+            round_ptr: *const i16,
+            quant_ptr: *const i16,
+            quant_shift_ptr: *const i16,
+            qcoeff_ptr: *mut tran_low_t,
+            dqcoeff_ptr: *mut tran_low_t,
+            dequant_ptr: *const i16,
+            eob_ptr: *mut u16,
+            scan: *const i16,
+            iscan: *const i16,
+        ) {
+            // SAFETY: caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`,
+            // `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan`
+            // indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/
+            // `dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and
+            // `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized)
+            // `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a
+            // write. The loop initializes every slot in `0..n_coeffs` before `read_q` reads it.
+            let n = n_coeffs.max(0) as usize;
+            *eob_ptr = highbd_quantize_b_adaptive_core_avx2::<$log_scale, $qshift>(
+                core::slice::from_raw_parts(coeff_ptr, n),
+                &*(zbin_ptr as *const [i16; 8]),
+                &*(round_ptr as *const [i16; 8]),
+                &*(quant_ptr as *const [i16; 8]),
+                &*(quant_shift_ptr as *const [i16; 8]),
+                &*(dequant_ptr as *const [i16; 8]),
+                core::slice::from_raw_parts(scan, n),
+                core::slice::from_raw_parts(iscan, n),
+                |off, v| _mm256_storeu_si256(qcoeff_ptr.add(off) as *mut __m256i, v),
+                |off, v| _mm256_storeu_si256(dqcoeff_ptr.add(off) as *mut __m256i, v),
+                |rc| *qcoeff_ptr.add(rc),
+                |rc| {
+                    *qcoeff_ptr.add(rc) = 0;
+                    *dqcoeff_ptr.add(rc) = 0;
+                },
+            );
+        }
+    };
 }
 
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_avx2(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    scan: *const i16,
-    iscan: *const i16,
-) {
-    // SAFETY: caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`, `scan`, and
-    // `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`),
-    // `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8
-    // initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable
-    // (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr`
-    // is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize`
-    // reads `qcoeff`/`dqcoeff`.
-    let n = n_coeffs.max(0) as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let scan_s = core::slice::from_raw_parts(scan, n);
-    let iscan_s = core::slice::from_raw_parts(iscan, n);
-    let zbin = &*(zbin_ptr as *const [i16; 8]);
-    let round = &*(round_ptr as *const [i16; 8]);
-    let quant = &*(quant_ptr as *const [i16; 8]);
-    let quant_shift = &*(quant_shift_ptr as *const [i16; 8]);
-    let dequant = &*(dequant_ptr as *const [i16; 8]);
-    let (nz, nz_zero, zbins) = highbd_quantize_b_adaptive_loop_avx2::<1, { 16 - 1 }>(
-        coeff,
-        zbin,
-        round,
-        quant,
-        quant_shift,
-        core::slice::from_raw_parts_mut(qcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        core::slice::from_raw_parts_mut(dqcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        dequant,
-        iscan_s,
-    );
-    *eob_ptr = finalize_adaptive_eob_avx2(
-        coeff,
-        core::slice::from_raw_parts_mut(qcoeff_ptr, n),
-        core::slice::from_raw_parts_mut(dqcoeff_ptr, n),
-        dequant,
-        scan_s,
-        zbins,
-        nz,
-        nz_zero,
-    );
-}
+highbd_quantize_b_adaptive_entry_avx2!(aom_highbd_quantize_b_adaptive_avx2, 0, 16);
+highbd_quantize_b_adaptive_entry_avx2!(aom_highbd_quantize_b_32x32_adaptive_avx2, 1, { 16 - 1 });

@@ -12,11 +12,15 @@
 // Ported from upstream/aom/aom_dsp/sad.c.
 // Safe Rust cores with minimal `extern "C-unwind"` RTCD shims.
 
+use core::mem::MaybeUninit;
+
 use crate::aom_dsp::variance::Plane2D;
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 
 #[forbid(unsafe_code)]
 mod core_impl {
+    use core::mem::MaybeUninit;
+
     use super::Plane2D;
 
     #[inline]
@@ -58,26 +62,22 @@ mod core_impl {
     pub(super) fn sad_4d_u8<const W: usize, const H: usize>(
         src: Plane2D<'_, u8>,
         refs: [Plane2D<'_, u8>; 4],
-    ) -> [u32; 4] {
-        [
-            sad_u8::<W, H>(src, refs[0]),
-            sad_u8::<W, H>(src, refs[1]),
-            sad_u8::<W, H>(src, refs[2]),
-            sad_u8::<W, H>(src, refs[3]),
-        ]
+        out: &mut [MaybeUninit<u32>; 4],
+    ) {
+        for i in 0..4 {
+            out[i].write(sad_u8::<W, H>(src, refs[i]));
+        }
     }
 
     #[inline]
     pub(super) fn sad_skip_4d_u8<const W: usize, const HALF_H: usize>(
         src: Plane2D<'_, u8>,
         refs: [Plane2D<'_, u8>; 4],
-    ) -> [u32; 4] {
-        [
-            sad_u8::<W, HALF_H>(src, refs[0]).wrapping_mul(2),
-            sad_u8::<W, HALF_H>(src, refs[1]).wrapping_mul(2),
-            sad_u8::<W, HALF_H>(src, refs[2]).wrapping_mul(2),
-            sad_u8::<W, HALF_H>(src, refs[3]).wrapping_mul(2),
-        ]
+        out: &mut [MaybeUninit<u32>; 4],
+    ) {
+        for i in 0..4 {
+            out[i].write(sad_u8::<W, HALF_H>(src, refs[i]).wrapping_mul(2));
+        }
     }
 
     #[inline]
@@ -119,26 +119,22 @@ mod core_impl {
     pub(super) fn sad_4d_u16<const W: usize, const H: usize>(
         src: Plane2D<'_, u16>,
         refs: [Plane2D<'_, u16>; 4],
-    ) -> [u32; 4] {
-        [
-            sad_u16::<W, H>(src, refs[0]),
-            sad_u16::<W, H>(src, refs[1]),
-            sad_u16::<W, H>(src, refs[2]),
-            sad_u16::<W, H>(src, refs[3]),
-        ]
+        out: &mut [MaybeUninit<u32>; 4],
+    ) {
+        for i in 0..4 {
+            out[i].write(sad_u16::<W, H>(src, refs[i]));
+        }
     }
 
     #[inline]
     pub(super) fn sad_skip_4d_u16<const W: usize, const HALF_H: usize>(
         src: Plane2D<'_, u16>,
         refs: [Plane2D<'_, u16>; 4],
-    ) -> [u32; 4] {
-        [
-            sad_u16::<W, HALF_H>(src, refs[0]).wrapping_mul(2),
-            sad_u16::<W, HALF_H>(src, refs[1]).wrapping_mul(2),
-            sad_u16::<W, HALF_H>(src, refs[2]).wrapping_mul(2),
-            sad_u16::<W, HALF_H>(src, refs[3]).wrapping_mul(2),
-        ]
+        out: &mut [MaybeUninit<u32>; 4],
+    ) {
+        for i in 0..4 {
+            out[i].write(sad_u16::<W, HALF_H>(src, refs[i]).wrapping_mul(2));
+        }
     }
 }
 
@@ -153,9 +149,7 @@ macro_rules! define_sad_lbd {
                 ref_0: *const u8,
                 ref_stride: i32,
             ) -> u32 {
-                let ps = Plane2D::from_raw(src, src_stride as isize, $w, $h);
-                let pr = Plane2D::from_raw(ref_0, ref_stride as isize, $w, $h);
-                core_impl::sad_u8::<$w, $h>(ps, pr)
+                core_impl::sad_u8::<$w, $h>(Plane2D::from_raw(src, src_stride as isize, $w, $h), Plane2D::from_raw(ref_0, ref_stride as isize, $w, $h))
             }
 
             // SAFETY: caller guarantees `src` points to a `$w x $h` strided byte buffer,
@@ -168,18 +162,8 @@ macro_rules! define_sad_lbd {
                 ref_stride: i32,
                 sad_array: *mut u32,
             ) {
-                let ps = Plane2D::from_raw(src, src_stride as isize, $w, $h);
-                let rstride = ref_stride as isize;
-                let refs = [
-                    Plane2D::from_raw(*ref_array.add(0), rstride, $w, $h),
-                    Plane2D::from_raw(*ref_array.add(1), rstride, $w, $h),
-                    Plane2D::from_raw(*ref_array.add(2), rstride, $w, $h),
-                    Plane2D::from_raw(*ref_array.add(3), rstride, $w, $h),
-                ];
-                let out = core_impl::sad_4d_u8::<$w, $h>(ps, refs);
-                for i in 0..4 {
-                    sad_array.add(i).write(out[i]);
-                }
+                let refs = (*ref_array.cast::<[*const u8; 4]>()).map(|p| Plane2D::from_raw(p, ref_stride as isize, $w, $h));
+                core_impl::sad_4d_u8::<$w, $h>(Plane2D::from_raw(src, src_stride as isize, $w, $h), refs, &mut *sad_array.cast::<[MaybeUninit<u32>; 4]>());
             }
 
             // SAFETY: delegates directly to `$sad_4d_fn` (matching the prior translated C
@@ -210,10 +194,7 @@ macro_rules! define_sad_avg_lbd {
                 ref_stride: i32,
                 second_pred: *const u8,
             ) -> u32 {
-                let ps = Plane2D::from_raw(src, src_stride as isize, $w, $h);
-                let pr = Plane2D::from_raw(ref_0, ref_stride as isize, $w, $h);
-                let sp = core::slice::from_raw_parts(second_pred, $w * $h);
-                core_impl::sad_avg_u8::<$w, $h>(ps, pr, sp)
+                core_impl::sad_avg_u8::<$w, $h>(Plane2D::from_raw(src, src_stride as isize, $w, $h), Plane2D::from_raw(ref_0, ref_stride as isize, $w, $h), core::slice::from_raw_parts(second_pred, $w * $h))
             }
         )*
     };
@@ -230,9 +211,7 @@ macro_rules! define_sad_skip_lbd {
                 ref_0: *const u8,
                 ref_stride: i32,
             ) -> u32 {
-                let ps = Plane2D::from_raw(src, (src_stride as isize) * 2, $w, $half_h);
-                let pr = Plane2D::from_raw(ref_0, (ref_stride as isize) * 2, $w, $half_h);
-                core_impl::sad_u8::<$w, $half_h>(ps, pr).wrapping_mul(2)
+                core_impl::sad_u8::<$w, $half_h>(Plane2D::from_raw(src, (src_stride as isize) * 2, $w, $half_h), Plane2D::from_raw(ref_0, (ref_stride as isize) * 2, $w, $half_h)).wrapping_mul(2)
             }
 
             // SAFETY: caller guarantees `src` and the 4 entries of `ref_array` point to
@@ -245,18 +224,8 @@ macro_rules! define_sad_skip_lbd {
                 ref_stride: i32,
                 sad_array: *mut u32,
             ) {
-                let ps = Plane2D::from_raw(src, (src_stride as isize) * 2, $w, $half_h);
-                let rstride = (ref_stride as isize) * 2;
-                let refs = [
-                    Plane2D::from_raw(*ref_array.add(0), rstride, $w, $half_h),
-                    Plane2D::from_raw(*ref_array.add(1), rstride, $w, $half_h),
-                    Plane2D::from_raw(*ref_array.add(2), rstride, $w, $half_h),
-                    Plane2D::from_raw(*ref_array.add(3), rstride, $w, $half_h),
-                ];
-                let out = core_impl::sad_skip_4d_u8::<$w, $half_h>(ps, refs);
-                for i in 0..4 {
-                    sad_array.add(i).write(out[i]);
-                }
+                let refs = (*ref_array.cast::<[*const u8; 4]>()).map(|p| Plane2D::from_raw(p, (ref_stride as isize) * 2, $w, $half_h));
+                core_impl::sad_skip_4d_u8::<$w, $half_h>(Plane2D::from_raw(src, (src_stride as isize) * 2, $w, $half_h), refs, &mut *sad_array.cast::<[MaybeUninit<u32>; 4]>());
             }
         )*
     };
@@ -273,9 +242,7 @@ macro_rules! define_sad_hbd {
                 ref_0: *const u8,
                 ref_stride: i32,
             ) -> u32 {
-                let ps = Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), src_stride as isize, $w, $h);
-                let pr = Plane2D::from_raw(CONVERT_TO_SHORTPTR(ref_0), ref_stride as isize, $w, $h);
-                core_impl::sad_u16::<$w, $h>(ps, pr)
+                core_impl::sad_u16::<$w, $h>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), src_stride as isize, $w, $h), Plane2D::from_raw(CONVERT_TO_SHORTPTR(ref_0), ref_stride as isize, $w, $h))
             }
 
             // SAFETY: caller guarantees `src` and the 4 entries of `ref_array` are valid
@@ -288,18 +255,8 @@ macro_rules! define_sad_hbd {
                 ref_stride: i32,
                 sad_array: *mut u32,
             ) {
-                let ps = Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), src_stride as isize, $w, $h);
-                let rstride = ref_stride as isize;
-                let refs = [
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(0)), rstride, $w, $h),
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(1)), rstride, $w, $h),
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(2)), rstride, $w, $h),
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(3)), rstride, $w, $h),
-                ];
-                let out = core_impl::sad_4d_u16::<$w, $h>(ps, refs);
-                for i in 0..4 {
-                    sad_array.add(i).write(out[i]);
-                }
+                let refs = (*ref_array.cast::<[*const u8; 4]>()).map(|p| Plane2D::from_raw(CONVERT_TO_SHORTPTR(p), ref_stride as isize, $w, $h));
+                core_impl::sad_4d_u16::<$w, $h>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), src_stride as isize, $w, $h), refs, &mut *sad_array.cast::<[MaybeUninit<u32>; 4]>());
             }
 
             // SAFETY: delegates directly to `$highbd_sad_4d_fn` (matching the prior translated C
@@ -330,13 +287,7 @@ macro_rules! define_sad_avg_hbd {
                 ref_stride: i32,
                 second_pred: *const u8,
             ) -> u32 {
-                let ps = Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), src_stride as isize, $w, $h);
-                let pr = Plane2D::from_raw(CONVERT_TO_SHORTPTR(ref_0), ref_stride as isize, $w, $h);
-                let sp = core::slice::from_raw_parts(
-                    CONVERT_TO_SHORTPTR(second_pred) as *const u16,
-                    $w * $h,
-                );
-                core_impl::sad_avg_u16::<$w, $h>(ps, pr, sp)
+                core_impl::sad_avg_u16::<$w, $h>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), src_stride as isize, $w, $h), Plane2D::from_raw(CONVERT_TO_SHORTPTR(ref_0), ref_stride as isize, $w, $h), core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(second_pred) as *const u16, $w * $h))
             }
         )*
     };
@@ -353,19 +304,7 @@ macro_rules! define_sad_skip_hbd {
                 ref_0: *const u8,
                 ref_stride: i32,
             ) -> u32 {
-                let ps = Plane2D::from_raw(
-                    CONVERT_TO_SHORTPTR(src),
-                    (src_stride as isize) * 2,
-                    $w,
-                    $half_h,
-                );
-                let pr = Plane2D::from_raw(
-                    CONVERT_TO_SHORTPTR(ref_0),
-                    (ref_stride as isize) * 2,
-                    $w,
-                    $half_h,
-                );
-                core_impl::sad_u16::<$w, $half_h>(ps, pr).wrapping_mul(2)
+                core_impl::sad_u16::<$w, $half_h>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), (src_stride as isize) * 2, $w, $half_h), Plane2D::from_raw(CONVERT_TO_SHORTPTR(ref_0), (ref_stride as isize) * 2, $w, $half_h)).wrapping_mul(2)
             }
 
             // SAFETY: caller guarantees `src` and the 4 entries of `ref_array` are valid
@@ -378,23 +317,8 @@ macro_rules! define_sad_skip_hbd {
                 ref_stride: i32,
                 sad_array: *mut u32,
             ) {
-                let ps = Plane2D::from_raw(
-                    CONVERT_TO_SHORTPTR(src),
-                    (src_stride as isize) * 2,
-                    $w,
-                    $half_h,
-                );
-                let rstride = (ref_stride as isize) * 2;
-                let refs = [
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(0)), rstride, $w, $half_h),
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(1)), rstride, $w, $half_h),
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(2)), rstride, $w, $half_h),
-                    Plane2D::from_raw(CONVERT_TO_SHORTPTR(*ref_array.add(3)), rstride, $w, $half_h),
-                ];
-                let out = core_impl::sad_skip_4d_u16::<$w, $half_h>(ps, refs);
-                for i in 0..4 {
-                    sad_array.add(i).write(out[i]);
-                }
+                let refs = (*ref_array.cast::<[*const u8; 4]>()).map(|p| Plane2D::from_raw(CONVERT_TO_SHORTPTR(p), (ref_stride as isize) * 2, $w, $half_h));
+                core_impl::sad_skip_4d_u16::<$w, $half_h>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(src), (src_stride as isize) * 2, $w, $half_h), refs, &mut *sad_array.cast::<[MaybeUninit<u32>; 4]>());
             }
         )*
     };

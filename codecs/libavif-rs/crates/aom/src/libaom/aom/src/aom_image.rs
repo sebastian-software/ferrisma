@@ -14,7 +14,6 @@
 use ::core::marker::PhantomData;
 #[cfg(feature = "decode")]
 use ::core::ptr::NonNull;
-#[cfg(feature = "decode")]
 use ::core::slice;
 
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
@@ -22,7 +21,6 @@ use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
 use crate::api::Metadata;
 #[cfg(feature = "encode")]
 use crate::api::PixelFormat;
-use crate::platform::c_assert;
 use crate::types::*;
 use libc::{calloc, free, malloc};
 
@@ -35,7 +33,7 @@ mod core {
     use crate::platform::c_assert;
     use crate::types::*;
 
-    pub(super) const fn zeroed_image() -> aom_image_t {
+    pub(crate) const fn zeroed_image() -> aom_image_t {
         aom_image_t {
             fmt: AOM_IMG_FMT_NONE,
             cp: AOM_CICP_CP_RESERVED_0,
@@ -418,7 +416,54 @@ mod core {
             d_h as i32
         }
     }
+
+    pub(super) fn append_row_samples(row: &[u8], high: bool, out: &mut Vec<u16>) {
+        if high {
+            for pair in row.chunks_exact(2) {
+                out.push(u16::from_ne_bytes([pair[0], pair[1]]));
+            }
+        } else {
+            out.extend(row.iter().copied().map(u16::from));
+        }
+    }
+
+    pub(super) fn prepare_rect_offsets(
+        img: &mut aom_image_t,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        border: u32,
+    ) -> Option<RectPlaneOffsets> {
+        let offsets = compute_rect_offsets(img, x, y, w, h, border)?;
+        img.d_w = w;
+        img.d_h = h;
+        Some(offsets)
+    }
+
+    pub(super) fn finish_alloc_fields(
+        img: &mut aom_image_t,
+        owner: i32,
+        sz: usize,
+        layout: &ImageLayout,
+    ) {
+        img.img_data_owner = owner;
+        img.sz = sz;
+        apply_layout_fields(img, layout);
+    }
+
+    pub(super) fn assert_alloc_rect_ok(ret: i32) {
+        c_assert!(
+            ret == 0,
+            c"ret == 0",
+            c"upstream/aom/aom/src/aom_image.c",
+            202,
+            c"img_alloc_helper"
+        );
+    }
 }
+
+pub(crate) use self::core::zeroed_image;
 
 /// A borrowed plane of uncompressed input samples for [`Frame`](crate::Frame).
 #[cfg(feature = "encode")]
@@ -571,123 +616,45 @@ pub(crate) fn picture_metadata(img: &aom_image_t, index: usize) -> Option<Metada
     }
     // SAFETY: `img` is a valid decoded `aom_image_t`; `index` is bounds-checked
     // against `array.sz`, and the payload slice borrows `img` for `'_`.
-    unsafe {
-        let array = &*img.metadata;
-        if index >= array.sz || array.metadata_array.is_null() {
-            return None;
-        }
-        let item = (*array.metadata_array.add(index)).as_ref()?;
-        let payload = if item.payload.is_null() || item.sz == 0 {
+    let (kind, payload) = unsafe {
+        let a = &*img.metadata;
+        let item = (index < a.sz && !a.metadata_array.is_null())
+            .then(|| (*a.metadata_array.add(index)).as_ref())??;
+        let bytes = if item.payload.is_null() || item.sz == 0 {
             &[]
         } else {
             slice::from_raw_parts(item.payload, item.sz)
         };
-        Some(Metadata {
-            kind: item.type_0,
-            payload,
-        })
-    }
+        (item.type_0, bytes)
+    };
+    Some(Metadata { kind, payload })
 }
 
 pub(crate) fn image_samples(img: &aom_image_t, planes: usize) -> Vec<u16> {
     let mut out = Vec::new();
     let high = img.fmt & AOM_IMG_FMT_HIGHBITDEPTH as u32 != 0;
-    // SAFETY: `img` comes from `AV1_GET_NEW_FRAME_IMAGE` on a live codec
-    // context, so its plane pointers and strides cover `plane_width` x
-    // `plane_height` samples for each active plane.
-    unsafe {
-        for plane in 0..planes.min(3) {
-            let width = core::plane_width(img.d_w, img.x_chroma_shift, plane as i32) as usize;
-            let height = core::plane_height(img.d_h, img.y_chroma_shift, plane as i32) as usize;
-            for y in 0..height {
-                let row = img.planes[plane].offset(y as isize * img.stride[plane] as isize);
-                for x in 0..width {
-                    out.push(if high {
-                        row.cast::<u16>().add(x).read()
-                    } else {
-                        u16::from(row.add(x).read())
-                    });
-                }
-            }
+    let sample_bytes = if high { 2usize } else { 1usize };
+    for plane in 0..planes.min(3) {
+        let width = core::plane_width(img.d_w, img.x_chroma_shift, plane as i32) as usize;
+        let height = core::plane_height(img.d_h, img.y_chroma_shift, plane as i32) as usize;
+        let row_bytes = width * sample_bytes;
+        let stride = img.stride[plane] as isize;
+        let base = img.planes[plane];
+        for y in 0..height {
+            // SAFETY: `img` comes from `AV1_GET_NEW_FRAME_IMAGE` on a live
+            // codec context, so `base` at `y * stride` covers `row_bytes`
+            // initialized sample bytes for each active plane.
+            let row = unsafe { slice::from_raw_parts(base.offset(y as isize * stride), row_bytes) };
+            core::append_row_samples(row, high, &mut out);
         }
     }
     out
 }
 
 // SAFETY: caller guarantees `img` is null or valid for writes (it may point to
-// uninitialized `aom_image_t` storage), `img_data` (when non-null) covers the
-// requested layout, and `alloc_cb` (when `Some`) is safe to invoke with
-// `cb_priv` and returns null or a writable buffer of at least the requested
-// byte count.
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C-unwind" fn img_alloc_helper(
-    mut img: *mut aom_image_t,
-    fmt: aom_img_fmt_t,
-    d_w: u32,
-    d_h: u32,
-    buf_align: u32,
-    stride_align: u32,
-    size_align: u32,
-    border: u32,
-    img_data: *mut u8,
-    alloc_cb: aom_alloc_img_data_cb_fn_t,
-    cb_priv: *mut ::core::ffi::c_void,
-) -> *mut aom_image_t {
-    if !img.is_null() {
-        img.write(core::zeroed_image());
-    }
-    let Some(layout) =
-        core::compute_image_layout(fmt, d_w, d_h, buf_align, stride_align, size_align, border)
-    else {
-        aom_img_free(img);
-        return ::core::ptr::null_mut();
-    };
-
-    if img.is_null() {
-        img = calloc(1, ::core::mem::size_of::<aom_image_t>()).cast::<aom_image_t>();
-        if img.is_null() {
-            return ::core::ptr::null_mut();
-        }
-        (*img).self_allocd = 1;
-    }
-
-    (*img).img_data = img_data;
-    if img_data.is_null() {
-        if let Some(cb) = alloc_cb {
-            let raw_ptr = cb(cb_priv, layout.padded_alloc_size).cast::<u8>();
-            (*img).img_data = if raw_ptr.is_null() {
-                ::core::ptr::null_mut()
-            } else {
-                let offset = raw_ptr.align_offset(layout.buf_align as usize);
-                raw_ptr.add(offset)
-            };
-            (*img).img_data_owner = 0;
-        } else {
-            (*img).img_data =
-                aom_memalign(layout.buf_align as usize, layout.alloc_size).cast::<u8>();
-            (*img).img_data_owner = 1;
-        }
-        (*img).sz = layout.alloc_size;
-    }
-
-    if (*img).img_data.is_null() {
-        aom_img_free(img);
-        return ::core::ptr::null_mut();
-    }
-
-    core::apply_layout_fields(&mut *img, &layout);
-    let ret = aom_img_set_rect(img, 0, 0, d_w, d_h, border);
-    c_assert!(
-        ret == 0,
-        c"ret == 0",
-        c"upstream/aom/aom/src/aom_image.c",
-        202,
-        c"img_alloc_helper"
-    );
-    img
-}
-
-// SAFETY: caller upholds the preconditions of `img_alloc_helper`.
+// uninitialized `aom_image_t` storage), and `alloc_cb` (when `Some`) is safe
+// to invoke with `cb_priv` and returns null or a writable buffer of at least
+// the requested byte count.
 pub unsafe extern "C-unwind" fn aom_img_alloc_with_cb(
     img: *mut aom_image_t,
     fmt: aom_img_fmt_t,
@@ -697,19 +664,40 @@ pub unsafe extern "C-unwind" fn aom_img_alloc_with_cb(
     alloc_cb: aom_alloc_img_data_cb_fn_t,
     cb_priv: *mut ::core::ffi::c_void,
 ) -> *mut aom_image_t {
-    img_alloc_helper(
-        img,
-        fmt,
-        d_w,
-        d_h,
-        align,
-        align,
-        1,
-        0,
-        ::core::ptr::null_mut(),
-        alloc_cb,
-        cb_priv,
-    )
+    if !img.is_null() {
+        img.write(core::zeroed_image());
+    }
+    let Some(layout) = core::compute_image_layout(fmt, d_w, d_h, align, align, 1, 0) else {
+        aom_img_free(img);
+        return ::core::ptr::null_mut();
+    };
+    let img = if img.is_null() {
+        let p = calloc(1, ::core::mem::size_of::<aom_image_t>()).cast::<aom_image_t>();
+        if p.is_null() {
+            return ::core::ptr::null_mut();
+        }
+        (*p).self_allocd = 1;
+        p
+    } else {
+        img
+    };
+    let ba = layout.buf_align as usize;
+    let (raw, owner) = match alloc_cb {
+        Some(cb) => (cb(cb_priv, layout.padded_alloc_size).cast::<u8>(), 0),
+        None => (aom_memalign(ba, layout.alloc_size).cast::<u8>(), 1),
+    };
+    if raw.is_null() {
+        aom_img_free(img);
+        return ::core::ptr::null_mut();
+    }
+    (*img).img_data = if alloc_cb.is_some() {
+        raw.add(raw.align_offset(ba))
+    } else {
+        raw
+    };
+    core::finish_alloc_fields(&mut *img, owner, layout.alloc_size, &layout);
+    core::assert_alloc_rect_ok(aom_img_set_rect(img, 0, 0, d_w, d_h, 0));
+    img
 }
 
 // SAFETY: caller guarantees `img` points to a valid `aom_image_t` whose
@@ -723,21 +711,18 @@ pub unsafe extern "C-unwind" fn aom_img_set_rect(
     border: u32,
 ) -> i32 {
     let img_ref = &mut *img;
-    let Some(offsets) = core::compute_rect_offsets(img_ref, x, y, w, h, border) else {
+    let Some(offsets) = core::prepare_rect_offsets(img_ref, x, y, w, h, border) else {
         return -1;
     };
-    img_ref.d_w = w;
-    img_ref.d_h = h;
     let base = img_ref.img_data;
     match offsets {
-        core::RectPlaneOffsets::Packed { offset } => {
-            img_ref.planes[AOM_PLANE_PACKED as usize] = base.offset(offset);
-        }
+        core::RectPlaneOffsets::Packed { offset } => img_ref.planes[0] = base.offset(offset),
         core::RectPlaneOffsets::Planar { y, u, v } => {
-            img_ref.planes[AOM_PLANE_Y as usize] = base.offset(y);
-            img_ref.planes[AOM_PLANE_U as usize] = base.offset(u);
-            img_ref.planes[AOM_PLANE_V as usize] =
-                v.map_or(::core::ptr::null_mut(), |v_off| base.offset(v_off));
+            img_ref.planes = [
+                base.offset(y),
+                base.offset(u),
+                v.map_or(::core::ptr::null_mut(), |v| base.offset(v)),
+            ];
         }
     }
     0
@@ -779,32 +764,30 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_alloc(
     if data.is_null() || sz == 0 {
         return ::core::ptr::null_mut();
     }
-    let metadata = malloc(::core::mem::size_of::<aom_metadata_t>()).cast::<aom_metadata_t>();
-    if metadata.is_null() {
+    let meta = malloc(::core::mem::size_of::<aom_metadata_t>()).cast::<aom_metadata_t>();
+    if meta.is_null() {
         return ::core::ptr::null_mut();
     }
     let payload = malloc(sz).cast::<u8>();
     if payload.is_null() {
-        free(metadata.cast());
+        free(meta.cast());
         return ::core::ptr::null_mut();
     }
     ::core::ptr::copy_nonoverlapping(data, payload, sz);
-    metadata.write(aom_metadata_t {
+    meta.write(aom_metadata_t {
         type_0,
         payload,
         sz,
         insert_flag,
     });
-    metadata
+    meta
 }
 
 // SAFETY: caller guarantees `metadata` is null or was returned by
 // `aom_img_metadata_alloc` and is exclusively owned.
 pub unsafe extern "C-unwind" fn aom_img_metadata_free(metadata: *mut aom_metadata_t) {
     if !metadata.is_null() {
-        if !(*metadata).payload.is_null() {
-            free((*metadata).payload.cast());
-        }
+        free((*metadata).payload.cast());
         free(metadata.cast());
     }
 }
@@ -827,8 +810,7 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_array_alloc(
             aom_img_metadata_array_free(arr);
             return ::core::ptr::null_mut();
         }
-        (*arr).metadata_array = entries;
-        (*arr).sz = sz;
+        ((*arr).metadata_array, (*arr).sz) = (entries, sz);
     }
     arr
 }
@@ -866,39 +848,34 @@ mod tests {
         // SAFETY: Passing oversized dimensions exercises libaom's overflow
         // guards; null return is expected and checked.
         unsafe {
-            let huge = img_alloc_helper(
+            let huge = aom_img_alloc_with_cb(
                 ::core::ptr::null_mut(),
                 AOM_IMG_FMT_I420,
                 u32::MAX,
                 u32::MAX,
                 16,
-                16,
-                1,
-                0,
-                ::core::ptr::null_mut(),
                 None,
                 ::core::ptr::null_mut(),
             );
             assert!(huge.is_null(), "expected overflow rejection for u32::MAX");
-
-            let huge_border = img_alloc_helper(
+            let huge_alloc = aom_img_alloc_with_cb(
                 ::core::ptr::null_mut(),
                 AOM_IMG_FMT_I42016,
                 1 << 20,
                 1 << 20,
                 32,
-                32,
-                32,
-                128,
-                ::core::ptr::null_mut(),
                 None,
                 ::core::ptr::null_mut(),
             );
             assert!(
-                huge_border.is_null(),
-                "expected overflow rejection with border"
+                huge_alloc.is_null(),
+                "expected allocation rejection for oversized 16-bit image"
             );
         }
+        assert!(
+            core::compute_image_layout(AOM_IMG_FMT_I42016, 0x800_0001, 16, 32, 32, 32, 0).is_none()
+        );
+        assert!(core::compute_image_layout(AOM_IMG_FMT_I420, 16, 16, 32, 32, 32, 65537).is_none());
     }
 
     #[test]

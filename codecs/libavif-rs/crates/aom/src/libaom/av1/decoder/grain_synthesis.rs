@@ -18,7 +18,6 @@
 // Film-grain synthesis runs in safe Rust inside `mod core`; only the raw-plane
 // entry shim `av1_add_film_grain` crosses `unsafe`.
 
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[derive(Copy, Clone)]
@@ -159,8 +158,9 @@ mod core {
     use super::{aom_grain_rng_t, aom_grain_scaling_lut_t, gaussian_sequence};
     use crate::aom_dsp::aom_dsp_common::clamp;
     use crate::types::{
-        aom_film_grain_t, AOM_CODEC_MEM_ERROR, AOM_IMG_FMT_I420, AOM_IMG_FMT_I42016,
-        AOM_IMG_FMT_I422, AOM_IMG_FMT_I42216, AOM_IMG_FMT_I444, AOM_IMG_FMT_I44416,
+        aom_film_grain_t, aom_image_t, AOM_CICP_MC_IDENTITY, AOM_CODEC_MEM_ERROR, AOM_IMG_FMT_I420,
+        AOM_IMG_FMT_I42016, AOM_IMG_FMT_I422, AOM_IMG_FMT_I42216, AOM_IMG_FMT_I444,
+        AOM_IMG_FMT_I44416,
     };
 
     const GAUSS_BITS: i32 = 11;
@@ -1296,6 +1296,256 @@ mod core {
         }
         0
     }
+
+    enum GrainPlanes {
+        LowBd {
+            luma: Vec<u8>,
+            cb: Vec<u8>,
+            cr: Vec<u8>,
+        },
+        HighBd {
+            luma: Vec<u16>,
+            cb: Vec<u16>,
+            cr: Vec<u16>,
+        },
+    }
+
+    pub(super) struct GrainJob {
+        spec: FormatSpec,
+        d_w: usize,
+        d_h: usize,
+        width: usize,
+        height: usize,
+        ch_w: usize,
+        ch_h: usize,
+        mc_identity: bool,
+        monochrome: bool,
+        planes: GrainPlanes,
+    }
+
+    impl GrainJob {
+        pub(super) fn prepare(
+            params: &aom_film_grain_t,
+            src: &aom_image_t,
+            dst: &mut aom_image_t,
+        ) -> Result<Self, i32> {
+            let Some(spec) = parse_image_format(src.fmt as u32) else {
+                eprint!("Film grain error: input format is not supported!");
+                return Err(-1);
+            };
+            crate::platform::c_assert!(
+                params.bit_depth == src.bit_depth,
+                c"params->bit_depth == src->bit_depth",
+                c"upstream/aom/av1/decoder/grain_synthesis.c",
+                1433,
+                c"av1_add_film_grain"
+            );
+
+            dst.fmt = src.fmt;
+            dst.bit_depth = src.bit_depth;
+            dst.r_w = src.r_w;
+            dst.r_h = src.r_h;
+            dst.d_w = src.d_w;
+            dst.d_h = src.d_h;
+            dst.cp = src.cp;
+            dst.tc = src.tc;
+            dst.mc = src.mc;
+            dst.monochrome = src.monochrome;
+            dst.csp = src.csp;
+            dst.range = src.range;
+            dst.x_chroma_shift = src.x_chroma_shift;
+            dst.y_chroma_shift = src.y_chroma_shift;
+            dst.temporal_id = src.temporal_id;
+            dst.spatial_id = src.spatial_id;
+
+            let d_w = src.d_w as usize;
+            let d_h = src.d_h as usize;
+            let width = if d_w % 2 != 0 { d_w + 1 } else { d_w };
+            let height = if d_h % 2 != 0 { d_h + 1 } else { d_h };
+            let ch_w = width >> spec.chroma_subsamp_x;
+            let ch_h = height >> spec.chroma_subsamp_y;
+            let mc_identity = src.mc as u32 == AOM_CICP_MC_IDENTITY as u32;
+            let monochrome = src.monochrome != 0;
+
+            let planes = if spec.use_high_bit_depth {
+                let Some(luma) = try_alloc_zeroed::<u16>(width * height) else {
+                    return Err(AOM_CODEC_MEM_ERROR as i32);
+                };
+                let (cb, cr) = if monochrome {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let Some(u) = try_alloc_zeroed::<u16>(ch_w * ch_h) else {
+                        return Err(AOM_CODEC_MEM_ERROR as i32);
+                    };
+                    let Some(v) = try_alloc_zeroed::<u16>(ch_w * ch_h) else {
+                        return Err(AOM_CODEC_MEM_ERROR as i32);
+                    };
+                    (u, v)
+                };
+                GrainPlanes::HighBd { luma, cb, cr }
+            } else {
+                let Some(luma) = try_alloc_zeroed::<u8>(width * height) else {
+                    return Err(AOM_CODEC_MEM_ERROR as i32);
+                };
+                let (cb, cr) = if monochrome {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let Some(u) = try_alloc_zeroed::<u8>(ch_w * ch_h) else {
+                        return Err(AOM_CODEC_MEM_ERROR as i32);
+                    };
+                    let Some(v) = try_alloc_zeroed::<u8>(ch_w * ch_h) else {
+                        return Err(AOM_CODEC_MEM_ERROR as i32);
+                    };
+                    (u, v)
+                };
+                GrainPlanes::LowBd { luma, cb, cr }
+            };
+
+            Ok(Self {
+                spec,
+                d_w,
+                d_h,
+                width,
+                height,
+                ch_w,
+                ch_h,
+                mc_identity,
+                monochrome,
+                planes,
+            })
+        }
+
+        #[inline]
+        pub(super) fn plane_count(&self) -> usize {
+            if self.monochrome {
+                1
+            } else {
+                3
+            }
+        }
+
+        #[inline]
+        pub(super) fn src_plane_dims(&self, plane: usize) -> (usize, usize) {
+            let elem_bytes = if self.spec.use_high_bit_depth { 2 } else { 1 };
+            if plane == 0 {
+                (self.d_h, self.d_w * elem_bytes)
+            } else {
+                (self.ch_h, self.ch_w * elem_bytes)
+            }
+        }
+
+        #[inline]
+        pub(super) fn dst_plane_dims(&self, plane: usize) -> (usize, usize) {
+            let elem_bytes = if self.spec.use_high_bit_depth { 2 } else { 1 };
+            if plane == 0 {
+                (self.height, self.width * elem_bytes)
+            } else {
+                (self.ch_h, self.ch_w * elem_bytes)
+            }
+        }
+
+        pub(super) fn copy_row_in(&mut self, plane: usize, row: usize, src_row: &[u8]) {
+            match &mut self.planes {
+                GrainPlanes::LowBd { luma, cb, cr } => {
+                    let (buf, stride, len) = match plane {
+                        0 => (luma.as_mut_slice(), self.width, self.d_w),
+                        1 => (cb.as_mut_slice(), self.ch_w, self.ch_w),
+                        _ => (cr.as_mut_slice(), self.ch_w, self.ch_w),
+                    };
+                    let start = row * stride;
+                    buf[start..start + len].copy_from_slice(&src_row[..len]);
+                }
+                GrainPlanes::HighBd { luma, cb, cr } => {
+                    let (buf, stride, len) = match plane {
+                        0 => (luma.as_mut_slice(), self.width, self.d_w),
+                        1 => (cb.as_mut_slice(), self.ch_w, self.ch_w),
+                        _ => (cr.as_mut_slice(), self.ch_w, self.ch_w),
+                    };
+                    let start = row * stride;
+                    for (dst, bytes) in buf[start..start + len]
+                        .iter_mut()
+                        .zip(src_row.chunks_exact(2))
+                    {
+                        *dst = u16::from_ne_bytes([bytes[0], bytes[1]]);
+                    }
+                }
+            }
+        }
+
+        pub(super) fn run(&mut self, params: &aom_film_grain_t) -> i32 {
+            match &mut self.planes {
+                GrainPlanes::LowBd { luma, cb, cr } => {
+                    extend_even_plane(luma, self.width, self.d_w, self.d_h);
+                    add_film_grain_run(
+                        params,
+                        luma,
+                        cb,
+                        cr,
+                        self.height as i32,
+                        self.width as i32,
+                        self.width as i32,
+                        self.ch_w as i32,
+                        self.spec.chroma_subsamp_y,
+                        self.spec.chroma_subsamp_x,
+                        self.mc_identity,
+                    )
+                }
+                GrainPlanes::HighBd { luma, cb, cr } => {
+                    extend_even_plane(luma, self.width, self.d_w, self.d_h);
+                    add_film_grain_run(
+                        params,
+                        luma,
+                        cb,
+                        cr,
+                        self.height as i32,
+                        self.width as i32,
+                        self.width as i32,
+                        self.ch_w as i32,
+                        self.spec.chroma_subsamp_y,
+                        self.spec.chroma_subsamp_x,
+                        self.mc_identity,
+                    )
+                }
+            }
+        }
+
+        pub(super) fn copy_row_out(
+            &self,
+            plane: usize,
+            row: usize,
+            dst_row: &mut [::core::mem::MaybeUninit<u8>],
+        ) {
+            match &self.planes {
+                GrainPlanes::LowBd { luma, cb, cr } => {
+                    let (buf, stride) = match plane {
+                        0 => (luma.as_slice(), self.width),
+                        1 => (cb.as_slice(), self.ch_w),
+                        _ => (cr.as_slice(), self.ch_w),
+                    };
+                    let start = row * stride;
+                    for (dst, &src) in dst_row.iter_mut().zip(&buf[start..start + stride]) {
+                        dst.write(src);
+                    }
+                }
+                GrainPlanes::HighBd { luma, cb, cr } => {
+                    let (buf, stride) = match plane {
+                        0 => (luma.as_slice(), self.width),
+                        1 => (cb.as_slice(), self.ch_w),
+                        _ => (cr.as_slice(), self.ch_w),
+                    };
+                    let start = row * stride;
+                    for (&src, chunk) in buf[start..start + stride]
+                        .iter()
+                        .zip(dst_row.chunks_exact_mut(2))
+                    {
+                        let b = src.to_ne_bytes();
+                        chunk[0].write(b[0]);
+                        chunk[1].write(b[1]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 // SAFETY: caller guarantees `params`, `src`, and `dst` are valid pointers;
@@ -1308,245 +1558,39 @@ pub unsafe extern "C-unwind" fn av1_add_film_grain(
     src: *const aom_image_t,
     dst: *mut aom_image_t,
 ) -> i32 {
-    let params_ref = &*params;
-    let src_ref = &*src;
-    let Some(spec) = core::parse_image_format(src_ref.fmt as u32) else {
-        eprint!("Film grain error: input format is not supported!");
-        return -1;
+    let (params_ref, src_ref, dst_ref) = (&*params, &*src, &mut *dst);
+    let mut job = match core::GrainJob::prepare(params_ref, src_ref, dst_ref) {
+        Ok(job) => job,
+        Err(code) => return code,
     };
-    c_assert!(
-        params_ref.bit_depth == src_ref.bit_depth,
-        c"params->bit_depth == src->bit_depth",
-        c"upstream/aom/av1/decoder/grain_synthesis.c",
-        1433,
-        c"av1_add_film_grain"
-    );
-
-    let dst_ref = &mut *dst;
-    dst_ref.fmt = src_ref.fmt;
-    dst_ref.bit_depth = src_ref.bit_depth;
-    dst_ref.r_w = src_ref.r_w;
-    dst_ref.r_h = src_ref.r_h;
-    dst_ref.d_w = src_ref.d_w;
-    dst_ref.d_h = src_ref.d_h;
-    dst_ref.cp = src_ref.cp;
-    dst_ref.tc = src_ref.tc;
-    dst_ref.mc = src_ref.mc;
-    dst_ref.monochrome = src_ref.monochrome;
-    dst_ref.csp = src_ref.csp;
-    dst_ref.range = src_ref.range;
-    dst_ref.x_chroma_shift = src_ref.x_chroma_shift;
-    dst_ref.y_chroma_shift = src_ref.y_chroma_shift;
-    dst_ref.temporal_id = src_ref.temporal_id;
-    dst_ref.spatial_id = src_ref.spatial_id;
-
-    let d_w = src_ref.d_w as usize;
-    let d_h = src_ref.d_h as usize;
-    let width = if d_w % 2 != 0 { d_w + 1 } else { d_w };
-    let height = if d_h % 2 != 0 { d_h + 1 } else { d_h };
-    let ch_w = width >> spec.chroma_subsamp_x;
-    let ch_h = height >> spec.chroma_subsamp_y;
-    let mc_identity = src_ref.mc as u32 == AOM_CICP_MC_IDENTITY as u32;
-    let monochrome = src_ref.monochrome != 0;
-
-    let copy_from_plane = |src_ptr: *const u8,
-                           src_stride: isize,
-                           dst_bytes: *mut u8,
-                           dst_stride: usize,
-                           row_bytes: usize,
-                           rows: usize| {
-        for row in 0..rows {
-            ::core::ptr::copy_nonoverlapping(
-                src_ptr.offset((row as isize) * src_stride),
-                dst_bytes.add(row * dst_stride),
-                row_bytes,
-            );
-        }
-    };
-    let copy_to_plane = |src_bytes: *const u8,
-                         src_stride: usize,
-                         dst_ptr: *mut u8,
-                         dst_stride: isize,
-                         row_bytes: usize,
-                         rows: usize| {
-        for row in 0..rows {
-            ::core::ptr::copy_nonoverlapping(
-                src_bytes.add(row * src_stride),
-                dst_ptr.offset((row as isize) * dst_stride),
-                row_bytes,
-            );
-        }
-    };
-
-    if spec.use_high_bit_depth {
-        let Some(mut luma) = core::try_alloc_zeroed::<u16>(width * height) else {
-            return AOM_CODEC_MEM_ERROR as i32;
-        };
-        let (mut cb, mut cr) = if monochrome {
-            (Vec::new(), Vec::new())
-        } else {
-            let Some(u) = core::try_alloc_zeroed::<u16>(ch_w * ch_h) else {
-                return AOM_CODEC_MEM_ERROR as i32;
-            };
-            let Some(v) = core::try_alloc_zeroed::<u16>(ch_w * ch_h) else {
-                return AOM_CODEC_MEM_ERROR as i32;
-            };
-            (u, v)
-        };
-        copy_from_plane(
-            src_ref.planes[AOM_PLANE_Y as usize],
-            src_ref.stride[AOM_PLANE_Y as usize] as isize,
-            luma.as_mut_ptr().cast::<u8>(),
-            width * 2,
-            d_w * 2,
-            d_h,
-        );
-        core::extend_even_plane(&mut luma, width, d_w, d_h);
-        if !monochrome {
-            copy_from_plane(
-                src_ref.planes[AOM_PLANE_U as usize],
-                src_ref.stride[AOM_PLANE_U as usize] as isize,
-                cb.as_mut_ptr().cast::<u8>(),
-                ch_w * 2,
-                ch_w * 2,
-                ch_h,
-            );
-            copy_from_plane(
-                src_ref.planes[AOM_PLANE_V as usize],
-                src_ref.stride[AOM_PLANE_V as usize] as isize,
-                cr.as_mut_ptr().cast::<u8>(),
-                ch_w * 2,
-                ch_w * 2,
-                ch_h,
-            );
-        }
-        let ret = core::add_film_grain_run(
-            params_ref,
-            &mut luma,
-            &mut cb,
-            &mut cr,
-            height as i32,
-            width as i32,
-            width as i32,
-            ch_w as i32,
-            spec.chroma_subsamp_y,
-            spec.chroma_subsamp_x,
-            mc_identity,
-        );
-        if ret == 0 {
-            copy_to_plane(
-                luma.as_ptr().cast::<u8>(),
-                width * 2,
-                dst_ref.planes[AOM_PLANE_Y as usize],
-                dst_ref.stride[AOM_PLANE_Y as usize] as isize,
-                width * 2,
-                height,
-            );
-            if !monochrome {
-                copy_to_plane(
-                    cb.as_ptr().cast::<u8>(),
-                    ch_w * 2,
-                    dst_ref.planes[AOM_PLANE_U as usize],
-                    dst_ref.stride[AOM_PLANE_U as usize] as isize,
-                    ch_w * 2,
-                    ch_h,
-                );
-                copy_to_plane(
-                    cr.as_ptr().cast::<u8>(),
-                    ch_w * 2,
-                    dst_ref.planes[AOM_PLANE_V as usize],
-                    dst_ref.stride[AOM_PLANE_V as usize] as isize,
-                    ch_w * 2,
-                    ch_h,
-                );
+    for p in 0..job.plane_count() {
+        let (rows, row_bytes) = job.src_plane_dims(p);
+        if row_bytes > 0 {
+            let (ptr, stride) = (src_ref.planes[p], src_ref.stride[p] as isize);
+            for r in 0..rows {
+                let row = ::core::slice::from_raw_parts(ptr.offset(r as isize * stride), row_bytes);
+                job.copy_row_in(p, r, row);
             }
         }
-        ret
-    } else {
-        let Some(mut luma) = core::try_alloc_zeroed::<u8>(width * height) else {
-            return AOM_CODEC_MEM_ERROR as i32;
-        };
-        let (mut cb, mut cr) = if monochrome {
-            (Vec::new(), Vec::new())
-        } else {
-            let Some(u) = core::try_alloc_zeroed::<u8>(ch_w * ch_h) else {
-                return AOM_CODEC_MEM_ERROR as i32;
-            };
-            let Some(v) = core::try_alloc_zeroed::<u8>(ch_w * ch_h) else {
-                return AOM_CODEC_MEM_ERROR as i32;
-            };
-            (u, v)
-        };
-        copy_from_plane(
-            src_ref.planes[AOM_PLANE_Y as usize],
-            src_ref.stride[AOM_PLANE_Y as usize] as isize,
-            luma.as_mut_ptr(),
-            width,
-            d_w,
-            d_h,
-        );
-        core::extend_even_plane(&mut luma, width, d_w, d_h);
-        if !monochrome {
-            copy_from_plane(
-                src_ref.planes[AOM_PLANE_U as usize],
-                src_ref.stride[AOM_PLANE_U as usize] as isize,
-                cb.as_mut_ptr(),
-                ch_w,
-                ch_w,
-                ch_h,
-            );
-            copy_from_plane(
-                src_ref.planes[AOM_PLANE_V as usize],
-                src_ref.stride[AOM_PLANE_V as usize] as isize,
-                cr.as_mut_ptr(),
-                ch_w,
-                ch_w,
-                ch_h,
-            );
-        }
-        let ret = core::add_film_grain_run(
-            params_ref,
-            &mut luma,
-            &mut cb,
-            &mut cr,
-            height as i32,
-            width as i32,
-            width as i32,
-            ch_w as i32,
-            spec.chroma_subsamp_y,
-            spec.chroma_subsamp_x,
-            mc_identity,
-        );
-        if ret == 0 {
-            copy_to_plane(
-                luma.as_ptr(),
-                width,
-                dst_ref.planes[AOM_PLANE_Y as usize],
-                dst_ref.stride[AOM_PLANE_Y as usize] as isize,
-                width,
-                height,
-            );
-            if !monochrome {
-                copy_to_plane(
-                    cb.as_ptr(),
-                    ch_w,
-                    dst_ref.planes[AOM_PLANE_U as usize],
-                    dst_ref.stride[AOM_PLANE_U as usize] as isize,
-                    ch_w,
-                    ch_h,
-                );
-                copy_to_plane(
-                    cr.as_ptr(),
-                    ch_w,
-                    dst_ref.planes[AOM_PLANE_V as usize],
-                    dst_ref.stride[AOM_PLANE_V as usize] as isize,
-                    ch_w,
-                    ch_h,
-                );
-            }
-        }
-        ret
     }
+    let ret = job.run(params_ref);
+    if ret == 0 {
+        for p in 0..job.plane_count() {
+            let (rows, row_bytes) = job.dst_plane_dims(p);
+            if row_bytes > 0 {
+                let (ptr, stride) = (dst_ref.planes[p], dst_ref.stride[p] as isize);
+                for r in 0..rows {
+                    let row = ::core::slice::from_raw_parts_mut(
+                        ptr.offset(r as isize * stride)
+                            .cast::<::core::mem::MaybeUninit<u8>>(),
+                        row_bytes,
+                    );
+                    job.copy_row_out(p, r, row);
+                }
+            }
+        }
+    }
+    ret
 }
 
 #[cfg(test)]

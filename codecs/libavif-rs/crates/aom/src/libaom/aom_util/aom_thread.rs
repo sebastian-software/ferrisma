@@ -141,32 +141,27 @@ impl WorkerState {
         should_signal
     }
 
-    fn begin_reset_if_idle(&mut self, worker: &mut AVxWorker) -> Option<i32> {
-        match self.phase {
-            WorkerPhase::NotOk => {
+    fn finish_reset(&mut self, worker: &mut AVxWorker, was_working: bool) -> i32 {
+        match (was_working, self.phase) {
+            (false, WorkerPhase::NotOk) => {
                 self.drain_error_into(worker);
                 worker.status_ = AVX_WORKER_STATUS_NOT_OK;
-                Some(0)
+                0
             }
-            WorkerPhase::Ok => {
+            (false, WorkerPhase::Ok) => {
                 self.pending_error = false;
                 worker.had_error = 0;
                 worker.status_ = AVX_WORKER_STATUS_OK;
-                Some(1)
+                1
             }
-            WorkerPhase::Working => {
-                worker.had_error = 0;
-                None
+            _ => {
+                self.drain_error_into(worker);
+                worker.status_ = self.phase.to_status();
+                let ok = i32::from(worker.had_error == 0 && self.phase == WorkerPhase::Ok);
+                assert_reset_postcondition(ok, worker);
+                ok
             }
         }
-    }
-
-    fn finish_reset_after_wait(&mut self, worker: &mut AVxWorker) -> i32 {
-        self.drain_error_into(worker);
-        worker.status_ = self.phase.to_status();
-        let ok = i32::from(worker.had_error == 0 && self.phase == WorkerPhase::Ok);
-        assert_reset_postcondition(ok, worker);
-        ok
     }
 
     fn take_next_job(&mut self) -> Option<WorkerJob> {
@@ -215,41 +210,112 @@ pub struct AVxWorkerImpl {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InitFailure {
-    Alloc,
     Mutex,
     Cond,
     Thread,
 }
 
-/// Executes the four fallible worker-initialization steps in order and rolls
-/// back only already-initialized resources on failure, never destroying an
-/// uninitialized mutex or condition variable.
-fn init_resources<T>(
-    alloc: impl FnOnce() -> Option<T>,
-    init_mutex: impl FnOnce(&mut T) -> bool,
-    destroy_mutex: impl FnOnce(&mut T),
-    init_cond: impl FnOnce(&mut T) -> bool,
-    destroy_cond: impl FnOnce(&mut T),
-    spawn_thread: impl FnOnce(&mut T) -> bool,
-    free: impl FnOnce(T),
-) -> Result<T, InitFailure> {
-    let mut storage = alloc().ok_or(InitFailure::Alloc)?;
-    if !init_mutex(&mut storage) {
-        free(storage);
-        return Err(InitFailure::Mutex);
+/// Executes the three fallible post-allocation worker-initialization steps in
+/// order and rolls back only already-initialized resources on failure, never
+/// destroying an uninitialized mutex or condition variable.
+fn run_init_ops<Op>(
+    ops: [Op; 3],
+    undo: [Op; 2],
+    mut exec: impl FnMut(Op) -> bool,
+) -> Result<(), InitFailure> {
+    const FAILURES: [InitFailure; 3] = [InitFailure::Mutex, InitFailure::Cond, InitFailure::Thread];
+    for (i, op) in ops.into_iter().enumerate() {
+        if !exec(op) {
+            for rollback in undo.into_iter().take(i).rev() {
+                let _ = exec(rollback);
+            }
+            return Err(FAILURES[i]);
+        }
     }
-    if !init_cond(&mut storage) {
-        destroy_mutex(&mut storage);
-        free(storage);
-        return Err(InitFailure::Cond);
+    Ok(())
+}
+
+fn init_worker_storage(imp: &mut AVxWorkerImpl, name_bytes: &[u8]) {
+    const {
+        assert!(core::mem::align_of::<AVxWorkerImpl>() <= DEFAULT_ALIGNMENT);
     }
-    if !spawn_thread(&mut storage) {
-        destroy_cond(&mut storage);
-        destroy_mutex(&mut storage);
-        free(storage);
-        return Err(InitFailure::Thread);
+    *imp.state.get_mut() = WorkerState::new_idle();
+    imp.has_thread_name = copy_thread_name(name_bytes, &mut imp.thread_name);
+}
+
+fn plan_worker_init_ops(
+    mutex: *mut pthread_mutex_t,
+    cond: *mut pthread_cond_t,
+    thread: *mut WorkerThread,
+    arg: *mut c_void,
+) -> ([SyncOp; 3], [SyncOp; 2]) {
+    (
+        [
+            SyncOp::MutexInit(mutex, core::ptr::null()),
+            SyncOp::CondInit(cond, core::ptr::null()),
+            SyncOp::ThreadCreate(thread, thread_entry, arg, MIN_WORKER_STACK_SIZE),
+        ],
+        [SyncOp::MutexDestroy(mutex), SyncOp::CondDestroy(cond)],
+    )
+}
+
+fn plan_worker_teardown_ops(
+    thread: WorkerThread,
+    cond: *mut pthread_cond_t,
+    mutex: *mut pthread_mutex_t,
+) -> [SyncOp; 3] {
+    [
+        SyncOp::ThreadJoin(thread),
+        SyncOp::CondDestroy(cond),
+        SyncOp::MutexDestroy(mutex),
+    ]
+}
+
+enum UnattachedReset {
+    Spawn,
+    Sync,
+    AlreadyOk,
+}
+
+fn reset_unattached_action(worker: &mut AVxWorker) -> UnattachedReset {
+    worker.had_error = 0;
+    if worker.status_ < AVX_WORKER_STATUS_OK {
+        UnattachedReset::Spawn
+    } else if worker.status_ > AVX_WORKER_STATUS_OK {
+        UnattachedReset::Sync
+    } else {
+        UnattachedReset::AlreadyOk
     }
-    Ok(storage)
+}
+
+fn finish_worker_spawn(worker: &mut AVxWorker, imp: *mut AVxWorkerImpl) -> i32 {
+    worker.impl_ = imp;
+    worker.status_ = AVX_WORKER_STATUS_OK;
+    1
+}
+
+fn run_job_fail_stop(f: impl FnOnce() -> bool) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(err) => err,
+        Err(_) => {
+            // Fail-stop per ADR-0042: leaving a panicked worker dead in
+            // `NotOk` allows callers such as `launch_workers` (`ethread.rs`)
+            // to clear `had_error` and skip that worker's tiles on future
+            // frames, silently corrupting output or crashing on teardown.
+            std::process::abort();
+        }
+    }
+}
+
+fn validate_worker_interface(
+    winterface: Option<&AVxWorkerInterface>,
+) -> Option<AVxWorkerInterface> {
+    let iface = winterface?;
+    if interface_is_complete(iface) {
+        Some(*iface)
+    } else {
+        None
+    }
 }
 
 /// Copies a NUL-free byte slice into a fixed-size NUL-terminated buffer with
@@ -326,6 +392,8 @@ fn interface_is_complete(winterface: &AVxWorkerInterface) -> bool {
         && winterface.end.is_some()
 }
 
+use crate::platform::SyncOp::*;
+
 // SAFETY: `arg` is a live `*mut AVxWorkerImpl` initialized by `reset` whose
 // `mutex`, `cond`, `state`, and immutable `thread_name` stay valid until this
 // entry returns and `end` joins the thread. Any `AVxWorkerHook` submitted via
@@ -333,37 +401,25 @@ fn interface_is_complete(winterface: &AVxWorkerInterface) -> bool {
 // or `end`.
 unsafe extern "system" fn thread_entry(arg: *mut c_void) -> ThreadRet {
     let imp = arg.cast::<AVxWorkerImpl>();
+    let (m, c, st) = ((*imp).mutex.get(), (*imp).cond.get(), (*imp).state.get());
     if (*imp).has_thread_name {
-        let _ = sync_op(SyncOp::ThreadSetName((*imp).thread_name.as_ptr().cast()));
+        let _ = sync_op(ThreadSetName((*imp).thread_name.as_ptr().cast()));
     }
-    sync_op(SyncOp::MutexLock((*imp).mutex.get()));
+    sync_op(MutexLock(m));
     loop {
-        while (*(*imp).state.get()).is_idle() {
-            sync_op(SyncOp::CondWait((*imp).cond.get(), (*imp).mutex.get()));
+        while (*st).is_idle() {
+            sync_op(CondWait(c, m));
         }
-        let Some(job) = (*(*imp).state.get()).take_next_job() else {
+        let Some(j) = (*st).take_next_job() else {
             break;
         };
-        sync_op(SyncOp::MutexUnlock((*imp).mutex.get()));
-
-        let had_error = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            job.hook.is_some_and(|hook| hook(job.data1, job.data2) == 0)
-        })) {
-            Ok(err) => err,
-            Err(_) => {
-                // Fail-stop per ADR-0042: leaving a panicked worker dead in
-                // `NotOk` allows callers such as `launch_workers` (`ethread.rs`)
-                // to clear `had_error` and skip that worker's tiles on future
-                // frames, silently corrupting output or crashing on teardown.
-                std::process::abort();
-            }
-        };
-
-        sync_op(SyncOp::MutexLock((*imp).mutex.get()));
-        (*(*imp).state.get()).complete_job(had_error);
-        sync_op(SyncOp::CondSignal((*imp).cond.get()));
+        sync_op(MutexUnlock(m));
+        let err = run_job_fail_stop(|| j.hook.is_some_and(|h| h(j.data1, j.data2) == 0));
+        sync_op(MutexLock(m));
+        (*st).complete_job(err);
+        sync_op(CondSignal(c));
     }
-    sync_op(SyncOp::MutexUnlock((*imp).mutex.get()));
+    sync_op(MutexUnlock(m));
     THREAD_RET_OK
 }
 
@@ -378,17 +434,18 @@ unsafe extern "C-unwind" fn init(worker: *mut AVxWorker) {
 // `end`. No `&mut AVxWorker` reference is held across the condvar wait, so
 // nested worker hooks inspecting `worker` through raw pointers never alias an
 // active unique reference.
-unsafe extern "C-unwind" fn sync(worker: *mut AVxWorker) -> i32 {
-    let imp = (*worker).impl_;
+unsafe extern "C-unwind" fn sync(w: *mut AVxWorker) -> i32 {
+    let imp = (*w).impl_;
     if !imp.is_null() {
-        sync_op(SyncOp::MutexLock((*imp).mutex.get()));
-        while (*(*imp).state.get()).is_working() {
-            sync_op(SyncOp::CondWait((*imp).cond.get(), (*imp).mutex.get()));
+        let (m, c, st) = ((*imp).mutex.get(), (*imp).cond.get(), (*imp).state.get());
+        sync_op(MutexLock(m));
+        while (*st).is_working() {
+            sync_op(CondWait(c, m));
         }
-        (*(*imp).state.get()).sync_to_worker(&mut *worker);
-        sync_op(SyncOp::MutexUnlock((*imp).mutex.get()));
+        (*st).sync_to_worker(&mut *w);
+        sync_op(MutexUnlock(m));
     }
-    worker_sync_result(&*worker)
+    worker_sync_result(&*w)
 }
 
 // SAFETY: caller guarantees `worker` points to a valid initialized `AVxWorker`
@@ -396,88 +453,48 @@ unsafe extern "C-unwind" fn sync(worker: *mut AVxWorker) -> i32 {
 // `end`, and whose `thread_name` (if non-null) points to a valid NUL-terminated
 // C string. No `&mut AVxWorker` reference is held across the condvar wait or
 // thread creation.
-unsafe extern "C-unwind" fn reset(worker: *mut AVxWorker) -> i32 {
-    const {
-        assert!(core::mem::align_of::<AVxWorkerImpl>() <= DEFAULT_ALIGNMENT);
-    }
-    let imp = (*worker).impl_;
+unsafe extern "C-unwind" fn reset(w: *mut AVxWorker) -> i32 {
+    let imp = (*w).impl_;
     if !imp.is_null() {
-        if (*worker).status_ < AVX_WORKER_STATUS_OK {
+        if (*w).status_ < AVX_WORKER_STATUS_OK {
             return 0;
         }
-        sync_op(SyncOp::MutexLock((*imp).mutex.get()));
-        if let Some(ok) = (*(*imp).state.get()).begin_reset_if_idle(&mut *worker) {
-            sync_op(SyncOp::MutexUnlock((*imp).mutex.get()));
-            return ok;
+        let (m, c, st) = ((*imp).mutex.get(), (*imp).cond.get(), (*imp).state.get());
+        sync_op(MutexLock(m));
+        let busy = (*st).is_working();
+        if busy {
+            (*w).had_error = 0;
         }
-        while (*(*imp).state.get()).is_working() {
-            sync_op(SyncOp::CondWait((*imp).cond.get(), (*imp).mutex.get()));
+        while (*st).is_working() {
+            sync_op(CondWait(c, m));
         }
-        let ok = (*(*imp).state.get()).finish_reset_after_wait(&mut *worker);
-        sync_op(SyncOp::MutexUnlock((*imp).mutex.get()));
+        let ok = (*st).finish_reset(&mut *w, busy);
+        sync_op(MutexUnlock(m));
         return ok;
     }
-
-    (*worker).had_error = 0;
-    let ok = if (*worker).status_ < AVX_WORKER_STATUS_OK {
-        let name_ptr = (*worker).thread_name;
-        let name_bytes = if name_ptr.is_null() {
-            &[][..]
-        } else {
-            CStr::from_ptr(name_ptr).to_bytes()
-        };
-        let created = init_resources(
-            || {
-                let raw =
-                    aom_calloc(1, core::mem::size_of::<AVxWorkerImpl>()).cast::<AVxWorkerImpl>();
-                let ptr = NonNull::new(raw)?;
-                (*raw).state.get().write(WorkerState::new_idle());
-                (*raw).has_thread_name = copy_thread_name(name_bytes, &mut (*raw).thread_name);
-                Some(ptr)
-            },
-            |ptr| {
-                sync_op(SyncOp::MutexInit(
-                    (*ptr.as_ptr()).mutex.get(),
-                    core::ptr::null(),
-                )) == 0
-            },
-            |ptr| {
-                let _ = sync_op(SyncOp::MutexDestroy((*ptr.as_ptr()).mutex.get()));
-            },
-            |ptr| {
-                sync_op(SyncOp::CondInit(
-                    (*ptr.as_ptr()).cond.get(),
-                    core::ptr::null(),
-                )) == 0
-            },
-            |ptr| {
-                let _ = sync_op(SyncOp::CondDestroy((*ptr.as_ptr()).cond.get()));
-            },
-            |ptr| {
-                let raw = ptr.as_ptr();
-                sync_op(SyncOp::ThreadCreate(
-                    &raw mut (*raw).thread,
-                    thread_entry,
-                    raw.cast(),
-                    MIN_WORKER_STACK_SIZE,
-                )) == 0
-            },
-            |ptr| aom_free(ptr.as_ptr().cast()),
-        );
-        match created {
-            Ok(ptr) => {
-                (*worker).impl_ = ptr.as_ptr();
-                (*worker).status_ = AVX_WORKER_STATUS_OK;
-                1
+    let ok = match reset_unattached_action(&mut *w) {
+        UnattachedReset::AlreadyOk => 1,
+        UnattachedReset::Sync => sync(w),
+        UnattachedReset::Spawn => {
+            let np = (*w).thread_name;
+            let name = (!np.is_null())
+                .then(|| CStr::from_ptr(np).to_bytes())
+                .unwrap_or(&[]);
+            let raw = aom_calloc(1, core::mem::size_of::<AVxWorkerImpl>()).cast::<AVxWorkerImpl>();
+            let Some(ptr) = NonNull::new(raw) else {
+                return 0;
+            };
+            init_worker_storage(&mut *raw, name);
+            let (m, c) = ((*raw).mutex.get(), (*raw).cond.get());
+            let (ops, undo) = plan_worker_init_ops(m, c, &raw mut (*raw).thread, raw.cast());
+            if run_init_ops(ops, undo, |op| sync_op(op) == 0).is_err() {
+                aom_free(ptr.as_ptr().cast());
+                return 0;
             }
-            Err(_) => return 0,
+            finish_worker_spawn(&mut *w, ptr.as_ptr())
         }
-    } else if (*worker).status_ > AVX_WORKER_STATUS_OK {
-        sync(worker)
-    } else {
-        1
     };
-    assert_reset_postcondition(ok, &*worker);
+    assert_reset_postcondition(ok, &*w);
     ok
 }
 
@@ -485,14 +502,10 @@ unsafe extern "C-unwind" fn reset(worker: *mut AVxWorker) -> i32 {
 // whose `hook`, `data1`, and `data2` (when `hook` is `Some`) satisfy the
 // `AVxWorkerHook` contract for synchronous execution. Fields are accessed via
 // raw pointers so hooks that re-enter `worker` do not alias a live `&mut`.
-unsafe extern "C-unwind" fn execute(worker: *mut AVxWorker) {
-    let hook = (*worker).hook;
-    let data1 = (*worker).data1;
-    let data2 = (*worker).data2;
-    if let Some(hook) = hook {
-        if hook(data1, data2) == 0 {
-            (*worker).had_error |= 1;
-        }
+unsafe extern "C-unwind" fn execute(w: *mut AVxWorker) {
+    let (h, d1, d2) = ((*w).hook, (*w).data1, (*w).data2);
+    if h.is_some_and(|f| f(d1, d2) == 0) {
+        (*w).had_error |= 1;
     }
 }
 
@@ -501,18 +514,19 @@ unsafe extern "C-unwind" fn execute(worker: *mut AVxWorker) {
 // `end`, and whose `hook`, `data1`, and `data2` remain valid until `sync` or
 // `end` completes. No `&mut AVxWorker` reference is held across the condvar
 // wait.
-unsafe extern "C-unwind" fn launch(worker: *mut AVxWorker) {
-    let imp = (*worker).impl_;
+unsafe extern "C-unwind" fn launch(w: *mut AVxWorker) {
+    let imp = (*w).impl_;
     if !imp.is_null() {
-        let job = WorkerJob::from_worker(&*worker);
-        sync_op(SyncOp::MutexLock((*imp).mutex.get()));
-        while (*(*imp).state.get()).is_working() {
-            sync_op(SyncOp::CondWait((*imp).cond.get(), (*imp).mutex.get()));
+        let (m, c, st) = ((*imp).mutex.get(), (*imp).cond.get(), (*imp).state.get());
+        let job = WorkerJob::from_worker(&*w);
+        sync_op(MutexLock(m));
+        while (*st).is_working() {
+            sync_op(CondWait(c, m));
         }
-        if (*(*imp).state.get()).enqueue_job(&mut *worker, job) {
-            sync_op(SyncOp::CondSignal((*imp).cond.get()));
+        if (*st).enqueue_job(&mut *w, job) {
+            sync_op(CondSignal(c));
         }
-        sync_op(SyncOp::MutexUnlock((*imp).mutex.get()));
+        sync_op(MutexUnlock(m));
     }
 }
 
@@ -520,25 +534,26 @@ unsafe extern "C-unwind" fn launch(worker: *mut AVxWorker) {
 // whose `impl_` (if non-null) was created by `reset` and has not yet been
 // passed to `end`. No `&mut AVxWorker` reference is held across the condvar
 // wait or thread join.
-unsafe extern "C-unwind" fn end(worker: *mut AVxWorker) {
-    let imp = core::ptr::replace(&raw mut (*worker).impl_, core::ptr::null_mut());
+unsafe extern "C-unwind" fn end(w: *mut AVxWorker) {
+    let imp = core::ptr::replace(&raw mut (*w).impl_, core::ptr::null_mut());
     if !imp.is_null() {
-        sync_op(SyncOp::MutexLock((*imp).mutex.get()));
-        while (*(*imp).state.get()).is_working() {
-            sync_op(SyncOp::CondWait((*imp).cond.get(), (*imp).mutex.get()));
+        let (m, c, st) = ((*imp).mutex.get(), (*imp).cond.get(), (*imp).state.get());
+        sync_op(MutexLock(m));
+        while (*st).is_working() {
+            sync_op(CondWait(c, m));
         }
-        if (*(*imp).state.get()).request_stop(&mut *worker) {
-            sync_op(SyncOp::CondSignal((*imp).cond.get()));
+        if (*st).request_stop(&mut *w) {
+            sync_op(CondSignal(c));
         }
-        sync_op(SyncOp::MutexUnlock((*imp).mutex.get()));
-
-        let thread = (*imp).thread;
-        let _ = sync_op(SyncOp::ThreadJoin(thread));
-        let _ = sync_op(SyncOp::CondDestroy((*imp).cond.get()));
-        let _ = sync_op(SyncOp::MutexDestroy((*imp).mutex.get()));
+        sync_op(MutexUnlock(m));
+        plan_worker_teardown_ops((*imp).thread, c, m)
+            .into_iter()
+            .for_each(|o| {
+                let _ = sync_op(o);
+            });
         aom_free(imp.cast());
     }
-    assert_worker_ended(&*worker);
+    assert_worker_ended(&*w);
 }
 
 static mut g_worker_interface: AVxWorkerInterface = AVxWorkerInterface {
@@ -553,16 +568,11 @@ static mut g_worker_interface: AVxWorkerInterface = AVxWorkerInterface {
 // SAFETY: caller guarantees `winterface`, when non-null, is valid for reads of
 // `AVxWorkerInterface`, and synchronizes calls with any concurrent readers of
 // `aom_get_worker_interface()`.
-pub unsafe extern "C-unwind" fn aom_set_worker_interface(
-    winterface: *const AVxWorkerInterface,
-) -> i32 {
-    let Some(iface) = winterface.as_ref() else {
+pub unsafe extern "C-unwind" fn aom_set_worker_interface(w: *const AVxWorkerInterface) -> i32 {
+    let Some(i) = validate_worker_interface(w.as_ref()) else {
         return 0;
     };
-    if !interface_is_complete(iface) {
-        return 0;
-    }
-    g_worker_interface = *iface;
+    g_worker_interface = i;
     1
 }
 
@@ -769,75 +779,53 @@ mod tests {
     }
 
     #[test]
-    fn init_resources_rolls_back_only_initialized_steps() {
+    fn init_ops_roll_back_only_initialized_steps() {
         use core::cell::RefCell;
 
         for fail_at in [
             None,
-            Some(InitFailure::Alloc),
             Some(InitFailure::Mutex),
             Some(InitFailure::Cond),
             Some(InitFailure::Thread),
         ] {
             let log = RefCell::new(Vec::<&'static str>::new());
-            let result = init_resources(
-                || {
-                    log.borrow_mut().push("alloc");
-                    if fail_at == Some(InitFailure::Alloc) {
-                        None
-                    } else {
-                        Some(42u32)
+            let result = run_init_ops(
+                ["init_mutex", "init_cond", "spawn_thread"],
+                ["destroy_mutex", "destroy_cond"],
+                |op| {
+                    log.borrow_mut().push(op);
+                    match (op, fail_at) {
+                        ("init_mutex", Some(InitFailure::Mutex)) => false,
+                        ("init_cond", Some(InitFailure::Cond)) => false,
+                        ("spawn_thread", Some(InitFailure::Thread)) => false,
+                        _ => true,
                     }
                 },
-                |_| {
-                    log.borrow_mut().push("init_mutex");
-                    fail_at != Some(InitFailure::Mutex)
-                },
-                |_| log.borrow_mut().push("destroy_mutex"),
-                |_| {
-                    log.borrow_mut().push("init_cond");
-                    fail_at != Some(InitFailure::Cond)
-                },
-                |_| log.borrow_mut().push("destroy_cond"),
-                |_| {
-                    log.borrow_mut().push("spawn_thread");
-                    fail_at != Some(InitFailure::Thread)
-                },
-                |_| log.borrow_mut().push("free"),
             );
             let log = log.into_inner();
             match fail_at {
                 None => {
-                    assert_eq!(result, Ok(42));
-                    assert_eq!(log, ["alloc", "init_mutex", "init_cond", "spawn_thread"]);
-                }
-                Some(InitFailure::Alloc) => {
-                    assert_eq!(result, Err(InitFailure::Alloc));
-                    assert_eq!(log, ["alloc"]);
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(log, ["init_mutex", "init_cond", "spawn_thread"]);
                 }
                 Some(InitFailure::Mutex) => {
                     assert_eq!(result, Err(InitFailure::Mutex));
-                    assert_eq!(log, ["alloc", "init_mutex", "free"]);
+                    assert_eq!(log, ["init_mutex"]);
                 }
                 Some(InitFailure::Cond) => {
                     assert_eq!(result, Err(InitFailure::Cond));
-                    assert_eq!(
-                        log,
-                        ["alloc", "init_mutex", "init_cond", "destroy_mutex", "free"]
-                    );
+                    assert_eq!(log, ["init_mutex", "init_cond", "destroy_mutex"]);
                 }
                 Some(InitFailure::Thread) => {
                     assert_eq!(result, Err(InitFailure::Thread));
                     assert_eq!(
                         log,
                         [
-                            "alloc",
                             "init_mutex",
                             "init_cond",
                             "spawn_thread",
                             "destroy_cond",
                             "destroy_mutex",
-                            "free",
                         ]
                     );
                 }

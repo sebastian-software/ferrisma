@@ -16,7 +16,6 @@ use core::ptr;
 
 use crate::av1::encoder::pass2_strategy::av1_calc_arf_boost;
 use crate::av1::encoder::types::*;
-use crate::types::*;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -965,6 +964,80 @@ mod core_impl {
                 && arf_src_offset as i32 >= TF_LOOKAHEAD_IDX_THR,
         )
     }
+
+    #[inline]
+    pub(super) fn check_fwd_kf_idx(g: &GF_GROUP, idx: i32) -> i32 {
+        check_forward_keyframe(g.frame_type[idx as usize], g.refbuf_state[idx as usize])
+    }
+
+    #[inline]
+    pub(super) fn is_second_arf_idx(g: &GF_GROUP, idx: i32) -> i32 {
+        is_second_arf(g.update_type[idx as usize], g.arf_src_offset[idx as usize])
+    }
+
+    pub(super) fn setup_gf_group(
+        gf_group: &mut GF_GROUP,
+        rc: &RATE_CONTROL,
+        oxcf: &AV1EncoderConfig,
+        p_rc: &PRIMARY_RATE_CONTROL,
+        gf_state: &GF_STATE,
+        frame_number: u32,
+        num_fp_contexts: i32,
+        calc_boost: &mut impl FnMut(i32, i32, i32, bool) -> i32,
+    ) {
+        let cfg = GopSetupConfig {
+            frames_since_key: rc.frames_since_key,
+            frames_to_fwd_kf: rc.frames_to_fwd_kf,
+            frame_number,
+            kf_max_pyr_height: oxcf.kf_max_pyr_height,
+            arf_gf_boost_lst: gf_state.arf_gf_boost_lst,
+            sharpness: oxcf.algo_cfg.sharpness,
+            baseline_gf_interval: p_rc.baseline_gf_interval,
+            enable_keyframe_filtering: oxcf.kf_cfg.enable_keyframe_filtering,
+            sframe_dist: oxcf.kf_cfg.sframe_dist,
+            sframe_mode: oxcf.kf_cfg.sframe_mode,
+            gfu_boost: p_rc.gfu_boost,
+            num_fp_contexts,
+            mode: oxcf.mode,
+        };
+        let scale_max_boost = cfg.mode as i32 != REALTIME as i32;
+        let mut view = GfGroupMut {
+            update_type: &mut gf_group.update_type,
+            arf_src_offset: &mut gf_group.arf_src_offset,
+            cur_frame_idx: &mut gf_group.cur_frame_idx,
+            layer_depth: &mut gf_group.layer_depth,
+            arf_boost: &mut gf_group.arf_boost,
+            max_layer_depth: gf_group.max_layer_depth,
+            max_layer_depth_allowed: gf_group.max_layer_depth_allowed,
+            frame_type: &mut gf_group.frame_type,
+            refbuf_state: &mut gf_group.refbuf_state,
+            arf_index: gf_group.arf_index,
+            size: gf_group.size,
+            src_offset: &mut gf_group.src_offset,
+            display_idx: &mut gf_group.display_idx,
+            frame_parallel_level: &mut gf_group.frame_parallel_level,
+            is_frame_non_ref: &mut gf_group.is_frame_non_ref,
+            is_frame_dropped: &mut gf_group.is_frame_dropped,
+            skip_frame_refresh: &mut gf_group.skip_frame_refresh,
+            skip_frame_as_ref: &mut gf_group.skip_frame_as_ref,
+            is_sframe_due: gf_group.is_sframe_due,
+        };
+        let mut cb = |off, ff, bf| calc_boost(off, ff, bf, scale_max_boost);
+        setup_structure(&mut view, &cfg, &mut cb);
+        let (mld, mlda, ai, sz, sf) = (
+            view.max_layer_depth,
+            view.max_layer_depth_allowed,
+            view.arf_index,
+            view.size,
+            view.is_sframe_due,
+        );
+        drop(view);
+        gf_group.max_layer_depth = mld;
+        gf_group.max_layer_depth_allowed = mlda;
+        gf_group.arf_index = ai;
+        gf_group.size = sz;
+        gf_group.is_sframe_due = sf;
+    }
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`,
@@ -972,86 +1045,24 @@ mod core_impl {
 // `ppi->gf_state`, `ppi->twopass`, and `ppi->gf_group` (whose fields are disjoint
 // from the read-only `twopass`/`p_rc` pointers passed to `av1_calc_arf_boost`).
 pub unsafe extern "C-unwind" fn av1_gop_setup_structure(cpi: *mut AV1_COMP, _is_final_pass: i32) {
-    let ppi = (&raw const (*cpi).ppi).read();
-    let gf_group = &raw mut (*ppi).gf_group;
-    let twopass: *const TWO_PASS = &raw const (*ppi).twopass;
-    let twopass_frame: *const TWO_PASS_FRAME = &raw const (*cpi).twopass_frame;
-    let p_rc: *const PRIMARY_RATE_CONTROL = &raw const (*ppi).p_rc;
-    let frame_info: *mut FRAME_INFO = &raw mut (*cpi).frame_info;
-
-    let cfg = core_impl::GopSetupConfig {
-        frames_since_key: (&raw const (*cpi).rc.frames_since_key).read(),
-        frames_to_fwd_kf: (&raw const (*cpi).rc.frames_to_fwd_kf).read(),
-        frame_number: (&raw const (*cpi).common.current_frame.frame_number).read(),
-        kf_max_pyr_height: (&raw const (*cpi).oxcf.kf_max_pyr_height).read(),
-        arf_gf_boost_lst: (&raw const (*ppi).gf_state.arf_gf_boost_lst).read(),
-        sharpness: (&raw const (*cpi).oxcf.algo_cfg.sharpness).read(),
-        baseline_gf_interval: (&raw const (*ppi).p_rc.baseline_gf_interval).read(),
-        enable_keyframe_filtering: (&raw const (*cpi).oxcf.kf_cfg.enable_keyframe_filtering).read(),
-        sframe_dist: (&raw const (*cpi).oxcf.kf_cfg.sframe_dist).read(),
-        sframe_mode: (&raw const (*cpi).oxcf.kf_cfg.sframe_mode).read(),
-        gfu_boost: (&raw const (*ppi).p_rc.gfu_boost).read(),
-        num_fp_contexts: (&raw const (*ppi).num_fp_contexts).read(),
-        mode: (&raw const (*cpi).oxcf.mode).read(),
-    };
-    let scale_max_boost = cfg.mode as i32 != REALTIME as i32;
-
-    // Zero bool arrays before forming `&mut [bool; 250]` so even a fresh
-    // uninitialized `GF_GROUP` satisfies validity invariants.
-    ptr::write_bytes(&raw mut (*gf_group).is_frame_non_ref, 0, 1);
-    ptr::write_bytes(&raw mut (*gf_group).is_frame_dropped, 0, 1);
-
-    let mut view = core_impl::GfGroupMut {
-        update_type: &mut *(&raw mut (*gf_group).update_type),
-        arf_src_offset: &mut *(&raw mut (*gf_group).arf_src_offset),
-        cur_frame_idx: &mut *(&raw mut (*gf_group).cur_frame_idx),
-        layer_depth: &mut *(&raw mut (*gf_group).layer_depth),
-        arf_boost: &mut *(&raw mut (*gf_group).arf_boost),
-        max_layer_depth: (&raw const (*gf_group).max_layer_depth).read(),
-        max_layer_depth_allowed: (&raw const (*gf_group).max_layer_depth_allowed).read(),
-        frame_type: &mut *(&raw mut (*gf_group).frame_type),
-        refbuf_state: &mut *(&raw mut (*gf_group).refbuf_state),
-        arf_index: (&raw const (*gf_group).arf_index).read(),
-        size: (&raw const (*gf_group).size).read(),
-        src_offset: &mut *(&raw mut (*gf_group).src_offset),
-        display_idx: &mut *(&raw mut (*gf_group).display_idx),
-        frame_parallel_level: &mut *(&raw mut (*gf_group).frame_parallel_level),
-        is_frame_non_ref: &mut *(&raw mut (*gf_group).is_frame_non_ref),
-        is_frame_dropped: &mut *(&raw mut (*gf_group).is_frame_dropped),
-        skip_frame_refresh: &mut *(&raw mut (*gf_group).skip_frame_refresh),
-        skip_frame_as_ref: &mut *(&raw mut (*gf_group).skip_frame_as_ref),
-        is_sframe_due: (&raw const (*gf_group).is_sframe_due).read(),
-    };
-
-    let mut calc_boost = |offset: i32, f_frames: i32, b_frames: i32| -> i32 {
-        av1_calc_arf_boost(
-            twopass,
-            twopass_frame,
-            p_rc,
-            frame_info,
-            offset,
-            f_frames,
-            b_frames,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-            scale_max_boost,
-        )
-    };
-    core_impl::setup_structure(&mut view, &cfg, &mut calc_boost);
-
-    let max_layer_depth = view.max_layer_depth;
-    let max_layer_depth_allowed = view.max_layer_depth_allowed;
-    let arf_index = view.arf_index;
-    let size = view.size;
-    let is_sframe_due = view.is_sframe_due;
-    drop(view);
-
-    (&raw mut (*gf_group).max_layer_depth).write(max_layer_depth);
-    (&raw mut (*gf_group).max_layer_depth_allowed).write(max_layer_depth_allowed);
-    (&raw mut (*gf_group).arf_index).write(arf_index);
-    (&raw mut (*gf_group).size).write(size);
-    (&raw mut (*gf_group).is_sframe_due).write(is_sframe_due);
+    let ppi = *(&raw const (*cpi).ppi);
+    let gg = &raw mut (*ppi).gf_group;
+    ptr::write_bytes(&raw mut (*gg).is_frame_non_ref, 0, 1);
+    ptr::write_bytes(&raw mut (*gg).is_frame_dropped, 0, 1);
+    let (tp, tpf) = (&raw const (*ppi).twopass, &raw const (*cpi).twopass_frame);
+    let (prc, fi, n) = (
+        &raw const (*ppi).p_rc,
+        &raw mut (*cpi).frame_info,
+        ptr::null_mut(),
+    );
+    let (rc, ox) = (&*(&raw const (*cpi).rc), &*(&raw const (*cpi).oxcf));
+    let (gfs, nfp) = (
+        &*(&raw const (*ppi).gf_state),
+        *(&raw const (*ppi).num_fp_contexts),
+    );
+    let fno = *(&raw const (*cpi).common.current_frame.frame_number);
+    let mut cb = |o, f, b, s| av1_calc_arf_boost(tp, tpf, prc, fi, o, f, b, n, n, 0, s);
+    core_impl::setup_gf_group(&mut *gg, rc, ox, &*prc, gfs, fno, nfp, &mut cb);
 }
 
 // SAFETY: caller guarantees `gf_group` points to an initialized `GF_GROUP` and
@@ -1060,11 +1071,7 @@ pub unsafe extern "C-unwind" fn av1_gop_check_forward_keyframe(
     gf_group: *const GF_GROUP,
     gf_frame_index: i32,
 ) -> i32 {
-    let idx = gf_frame_index as usize;
-    core_impl::check_forward_keyframe(
-        (&raw const (*gf_group).frame_type[idx]).read(),
-        (&raw const (*gf_group).refbuf_state[idx]).read(),
-    )
+    core_impl::check_fwd_kf_idx(&*gf_group, gf_frame_index)
 }
 
 // SAFETY: caller guarantees `gf_group` points to an initialized `GF_GROUP` and
@@ -1073,16 +1080,13 @@ pub unsafe extern "C-unwind" fn av1_gop_is_second_arf(
     gf_group: *const GF_GROUP,
     gf_frame_index: i32,
 ) -> i32 {
-    let idx = gf_frame_index as usize;
-    core_impl::is_second_arf(
-        (&raw const (*gf_group).update_type[idx]).read(),
-        (&raw const (*gf_group).arf_src_offset[idx]).read(),
-    )
+    core_impl::is_second_arf_idx(&*gf_group, gf_frame_index)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{FRAME_TYPE, KEY_FRAME};
 
     #[test]
     fn gop_multi_layer_and_low_delay_structure() {

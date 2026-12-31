@@ -15,7 +15,6 @@
 
 use crate::aom_dsp::bitreader::reader_parts;
 use crate::av1::common::blockd::av1_get_block_dimensions;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -213,6 +212,72 @@ mod core {
             }
         }
     }
+
+    #[inline]
+    pub(super) fn validate_palette_plane(plane: i32) -> usize {
+        c_assert!(
+            plane == 0 || plane == 1,
+            c"plane == 0 || plane == 1",
+            c"upstream/aom/av1/decoder/detokenize.c",
+            67,
+            c"av1_decode_palette_tokens"
+        );
+        plane as usize
+    }
+
+    pub(super) fn decode_palette_entry(
+        p: usize,
+        dims: [i32; 4],
+        n_colors: i32,
+        out: &mut [::core::mem::MaybeUninit<u8>],
+        ctx: &mut FRAME_CONTEXT,
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+    ) {
+        let map_cdf = if p != 0 {
+            &mut ctx.palette_uv_color_index_cdf
+        } else {
+            &mut ctx.palette_y_color_index_cdf
+        };
+        let [w, h, rows, cols] = dims;
+        let len = out.len();
+        if len <= 64 * 64 {
+            let mut local_map = [0u8; 64 * 64];
+            decode_color_map_tokens(
+                &mut local_map[..len],
+                map_cdf,
+                n_colors,
+                w,
+                h,
+                rows,
+                cols,
+                ec,
+                buf,
+                allow_update_cdf,
+            );
+            for (dst, &src) in out.iter_mut().zip(&local_map[..len]) {
+                dst.write(src);
+            }
+        } else {
+            let mut local_map = vec![0u8; len];
+            decode_color_map_tokens(
+                &mut local_map,
+                map_cdf,
+                n_colors,
+                w,
+                h,
+                rows,
+                cols,
+                ec,
+                buf,
+                allow_update_cdf,
+            );
+            for (dst, &src) in out.iter_mut().zip(&local_map) {
+                dst.write(src);
+            }
+        }
+    }
 }
 
 // SAFETY: caller guarantees `xd` and `r` point to initialized decoder state,
@@ -224,72 +289,26 @@ pub unsafe extern "C-unwind" fn av1_decode_palette_tokens(
     plane: i32,
     r: *mut aom_reader,
 ) {
-    c_assert!(
-        plane == 0 || plane == 1,
-        c"plane == 0 || plane == 1",
-        c"upstream/aom/av1/decoder/detokenize.c",
-        67,
-        c"av1_decode_palette_tokens"
-    );
-    let color_map_ptr = (*xd).plane[plane as usize]
-        .color_index_map
-        .offset((*xd).color_index_map_offset[plane as usize] as i32 as isize);
-    let tile_ctx = &mut *(*xd).tile_ctx;
-    let map_cdf = if plane != 0 {
-        &mut tile_ctx.palette_uv_color_index_cdf
-    } else {
-        &mut tile_ctx.palette_y_color_index_cdf
-    };
+    let p = core::validate_palette_plane(plane);
     let mbmi = *(*xd).mi;
-    let n_colors = (*mbmi).palette_mode_info.palette_size[plane as usize] as i32;
-    let mut plane_width = 0i32;
-    let mut plane_height = 0i32;
-    let mut rows = 0i32;
-    let mut cols = 0i32;
+    let mut d = [0; 4];
     av1_get_block_dimensions(
         (*mbmi).bsize,
         plane,
         xd,
-        &raw mut plane_width,
-        &raw mut plane_height,
-        &raw mut rows,
-        &raw mut cols,
+        &raw mut d[0],
+        &raw mut d[1],
+        &raw mut d[2],
+        &raw mut d[3],
     );
-
-    let len = (plane_width * plane_height) as usize;
-    let allow_update_cdf = (*r).allow_update_cdf != 0;
+    let map_ptr = (*xd).plane[p]
+        .color_index_map
+        .offset((*xd).color_index_map_offset[p] as i32 as isize);
+    let out = ::core::slice::from_raw_parts_mut(map_ptr.cast(), (d[0] * d[1]) as usize);
+    let allow_upd = (*r).allow_update_cdf != 0;
     let (ec, buf) = reader_parts(r);
-    if len <= 64 * 64 {
-        let mut local_map = [0u8; 64 * 64];
-        core::decode_color_map_tokens(
-            &mut local_map[..len],
-            map_cdf,
-            n_colors,
-            plane_width,
-            plane_height,
-            rows,
-            cols,
-            ec,
-            buf,
-            allow_update_cdf,
-        );
-        ::core::ptr::copy_nonoverlapping(local_map.as_ptr(), color_map_ptr, len);
-    } else {
-        let mut local_map = vec![0u8; len];
-        core::decode_color_map_tokens(
-            &mut local_map,
-            map_cdf,
-            n_colors,
-            plane_width,
-            plane_height,
-            rows,
-            cols,
-            ec,
-            buf,
-            allow_update_cdf,
-        );
-        ::core::ptr::copy_nonoverlapping(local_map.as_ptr(), color_map_ptr, len);
-    }
+    let n = (*mbmi).palette_mode_info.palette_size[p] as i32;
+    core::decode_palette_entry(p, d, n, out, &mut *(*xd).tile_ctx, ec, buf, allow_upd);
 }
 
 #[cfg(test)]
@@ -408,5 +427,54 @@ mod tests {
         let expected_full: [u8; 16] = [2, 1, 1, 1, 2, 3, 3, 3, 0, 3, 3, 3, 0, 3, 3, 3];
         assert_eq!(decoded_map, expected_full);
         assert_eq!(dec_cdf, enc_cdf);
+    }
+
+    #[test]
+    fn av1_decode_palette_tokens_uninit_map_miri_clean() {
+        let mut encoded = [0u8; 64];
+        let mut writer = aom_writer {
+            pos: 0,
+            buffer: ::core::ptr::null_mut(),
+            size: 0,
+            ec: od_ec_enc::default(),
+            allow_update_cdf: 0,
+        };
+        aom_start_encode(&mut writer, encoded.as_mut_ptr(), encoded.len());
+        let cdf = [16384u16, 0, 0, 0, 0, 0, 0, 0, 0];
+        unsafe {
+            // 2-color palette on 8x8 block: first pixel = 1, remaining 63 pixels = sym 0.
+            aom_write_literal(&raw mut writer, 1, 1);
+            for _ in 1..64 {
+                aom_write_symbol(&raw mut writer, 0, cdf.as_ptr().cast_mut(), 2);
+            }
+            aom_stop_encode(&raw mut writer);
+        }
+        let mut reader: aom_reader = unsafe { ::core::mem::zeroed() };
+        assert_eq!(
+            unsafe { aom_reader_init(&raw mut reader, encoded.as_ptr(), writer.pos as usize) },
+            0
+        );
+
+        let mut xd: Box<MACROBLOCKD> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut mbmi: Box<MB_MODE_INFO> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut tctx: Box<FRAME_CONTEXT> = Box::new(unsafe { ::core::mem::zeroed() });
+        for row in &mut tctx.palette_y_color_index_cdf[0] {
+            *row = cdf;
+        }
+        mbmi.bsize = BLOCK_8X8 as BLOCK_SIZE;
+        mbmi.palette_mode_info.palette_size[0] = 2;
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut *mbmi;
+        xd.mi = &raw mut mi_slot;
+        xd.tile_ctx = &raw mut *tctx;
+        xd.mb_to_right_edge = 64;
+        xd.mb_to_bottom_edge = 64;
+        let mut uninit_map = [::core::mem::MaybeUninit::<u8>::uninit(); 64];
+        xd.plane[0].color_index_map = uninit_map.as_mut_ptr().cast();
+
+        unsafe { av1_decode_palette_tokens(&raw mut *xd, 0, &raw mut reader) };
+        assert_eq!(unsafe { uninit_map[0].assume_init() }, 1);
+        for cell in &uninit_map[1..] {
+            assert!(unsafe { cell.assume_init() } < 2);
+        }
     }
 }

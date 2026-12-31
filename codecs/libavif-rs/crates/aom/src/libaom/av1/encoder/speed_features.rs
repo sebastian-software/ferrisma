@@ -12,10 +12,8 @@
 // Ported from upstream/aom/av1/encoder/speed_features.c.
 // Safe Rust speed-feature presets behind narrow `// SAFETY:`-documented shims.
 
-use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::encoder::encoder::{
-    frame_is_kf_gf_arf, get_frame_update_type, has_no_stats_stage, is_lossless_requested,
-    is_one_pass_rt_lag_params, is_psnr_calc_enabled, is_stat_generation_stage,
+    has_no_stats_stage, is_psnr_calc_enabled, is_stat_generation_stage,
 };
 use crate::av1::encoder::mcomp::{
     av1_find_best_sub_pixel_tree, av1_find_best_sub_pixel_tree_pruned,
@@ -2950,6 +2948,380 @@ pub(crate) mod core_impl {
             set_good_speed_features_lc_dec_qindex_dependent(input.width, input.height, sf, speed);
         }
     }
+
+    #[inline]
+    pub(super) fn needs_lc_update_type(oxcf: &AV1EncoderConfig, speed: i32) -> bool {
+        oxcf.mode as i32 == 0 && oxcf.enable_low_complexity_decode != 0 && (1..=3).contains(&speed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_framesize_dependent(
+        oxcf: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        svc: &SVC,
+        active_map_enabled: i32,
+        refresh_frame: &RefreshFrameInfo,
+        rtc_ref: &RTC_REF,
+        gf_group: &GF_GROUP,
+        gf_idx: usize,
+        lc_update_type: FRAME_UPDATE_TYPE,
+        dims: (i32, i32),
+        cur_frame: &CurrentFrame,
+        features: &FeatureFlags,
+        use_svc: i32,
+        num_workers: i32,
+        flags: [bool; 5],
+        sf: &mut SPEED_FEATURES,
+        speed: i32,
+    ) -> (u8, u8, Option<fractional_mv_step_fp>) {
+        let (width, height) = dims;
+        let [boosted, is_intra_only, is_lossless, psnr_calc_enabled, one_pass_rt_lag] = flags;
+        let pyramid_level = cur_frame.pyramid_level;
+        let allow_screen_content_tools = features.allow_screen_content_tools;
+        let use_hbd = oxcf.use_highbitdepth;
+        match oxcf.mode as i32 {
+            0 => {
+                let input = GoodFramesizeDepInput {
+                    width,
+                    height,
+                    use_hbd,
+                    boosted,
+                    update_type: gf_group.update_type[gf_idx],
+                    lc_update_type,
+                    is_intra_only,
+                    pyramid_level,
+                    allow_screen_content_tools,
+                    under_shoot_pct: oxcf.rc_cfg.under_shoot_pct,
+                    over_shoot_pct: oxcf.rc_cfg.over_shoot_pct,
+                    enable_low_complexity_decode: oxcf.enable_low_complexity_decode != 0,
+                    tuning: oxcf.tune_cfg.tuning,
+                };
+                set_good_speed_feature_framesize_dependent(&input, sf, speed);
+            }
+            2 => set_allintra_speed_feature_framesize_dependent(width, height, use_hbd, sf, speed),
+            1 => {
+                let input = RtFramesizeDepInput {
+                    width,
+                    height,
+                    frm_dim_width: oxcf.frm_dim_cfg.width,
+                    frm_dim_height: oxcf.frm_dim_cfg.height,
+                    boosted,
+                    is_intra_only,
+                    rtc_external_ratectrl: rc.rtc_external_ratectrl,
+                    use_hbd,
+                    aq_mode: oxcf.q_cfg.aq_mode,
+                    use_svc,
+                    content: oxcf.tune_cfg.content,
+                    set_ref_frame_config: rtc_ref.set_ref_frame_config,
+                    non_reference_frame: rtc_ref.non_reference_frame,
+                    bias_recovery_frame: rtc_ref.bias_recovery_frame,
+                    ref_frame_comp: rtc_ref.ref_frame_comp,
+                    ref_golden: rtc_ref.reference[(GOLDEN_FRAME as usize) - 1],
+                    ref_last2: rtc_ref.reference[(LAST2_FRAME as usize) - 1],
+                    ref_altref: rtc_ref.reference[(ALTREF_FRAME as usize) - 1],
+                    number_temporal_layers: svc.number_temporal_layers,
+                    number_spatial_layers: svc.number_spatial_layers,
+                    temporal_layer_id: svc.temporal_layer_id,
+                    spatial_layer_id: svc.spatial_layer_id,
+                    last_layer_dropped_0: svc.last_layer_dropped[0],
+                    high_source_sad: rc.high_source_sad,
+                    frame_source_sad: rc.frame_source_sad,
+                    prev_avg_source_sad: rc.prev_avg_source_sad,
+                    drop_frames_water_mark: oxcf.rc_cfg.drop_frames_water_mark,
+                    high_motion_content_screen_rtc: rc.high_motion_content_screen_rtc,
+                    max_block_source_sad: rc.max_block_source_sad,
+                    percent_blocks_with_motion: rc.percent_blocks_with_motion,
+                    is_src_frame_alt_ref: rc.is_src_frame_alt_ref,
+                    is_lossless,
+                    enable_superres: oxcf.superres_cfg.enable_superres,
+                    psnr_calc_enabled,
+                    active_map_enabled,
+                    one_pass_rt_lag,
+                    refresh_alt_ref_frame: refresh_frame.alt_ref_frame,
+                };
+                set_rt_speed_feature_framesize_dependent(&input, sf, speed);
+            }
+            _ => {}
+        }
+        if oxcf.row_mt
+            && num_workers > 1
+            && sf.inter_sf.mv_cost_upd_level as u32 == INTERNAL_COST_UPD_SBROW_SET as u32
+        {
+            sf.inter_sf.mv_cost_upd_level = INTERNAL_COST_UPD_SBROW;
+        }
+        let m_masked = u8::from(sf.inter_sf.disable_masked_comp == 0);
+        let m_ii = u8::from(sf.inter_sf.disable_interintra_wedge_var_thresh != u32::MAX);
+        let fp = select_subpel_search_fn(
+            oxcf.unit_test_cfg.motion_vector_unit_test,
+            sf.mv_sf.subpel_search_method,
+        );
+        (m_masked, m_ii, fp)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_framesize_independent(
+        oxcf: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        svc: &SVC,
+        gf_group: &GF_GROUP,
+        gf_idx: usize,
+        lc_update_type: FRAME_UPDATE_TYPE,
+        dims: (i32, i32),
+        cur_frame: &CurrentFrame,
+        features: &FeatureFlags,
+        fr_content_type: FRAME_CONTENT_TYPE,
+        use_screen_content_tools: i32,
+        num_workers: i32,
+        flags: [bool; 6],
+        sf: &mut SPEED_FEATURES,
+        wmp: &mut WinnerModeParams,
+        speed: i32,
+    ) -> ((i32, u8, u8, u8), Option<fractional_mv_step_fp>) {
+        let (width, height) = dims;
+        let [boosted, is_intra_only, is_lossless, one_pass_rt_lag, is_stat_gen, has_no_stats] =
+            flags;
+        let frame_type = cur_frame.frame_type;
+        let allow_screen_content_tools = features.allow_screen_content_tools;
+        init_default_speed_features(sf, oxcf.algo_cfg.disable_trellis_quant, is_lossless);
+        let is_graphics_or_sc =
+            fr_content_type as i32 == FC_GRAPHICS_ANIMATION as i32 || use_screen_content_tools != 0;
+        match oxcf.mode as i32 {
+            0 => {
+                let input = GoodFramesizeIndepInput {
+                    boosted,
+                    update_type: gf_group.update_type[gf_idx],
+                    lc_update_type,
+                    frame_type: gf_group.frame_type[gf_idx],
+                    is_intra_only,
+                    allow_screen_content_tools,
+                    use_hbd: oxcf.use_highbitdepth,
+                    enable_large_scale_tile: oxcf.tile_cfg.enable_large_scale_tile,
+                    sharpness: oxcf.algo_cfg.sharpness,
+                    is_graphics_or_sc,
+                    enable_low_complexity_decode: oxcf.enable_low_complexity_decode != 0,
+                    tuning: oxcf.tune_cfg.tuning,
+                };
+                set_good_speed_features_framesize_independent(&input, sf, speed);
+            }
+            2 => set_allintra_speed_features_framesize_independent(
+                allow_screen_content_tools,
+                oxcf.use_highbitdepth,
+                is_graphics_or_sc,
+                sf,
+                speed,
+            ),
+            1 => {
+                let input = RtFramesizeIndepInput {
+                    boosted,
+                    is_intra_only,
+                    frame_type,
+                    width,
+                    height,
+                    one_pass_rt_lag,
+                    rtc_external_ratectrl: rc.rtc_external_ratectrl,
+                    rc_mode: oxcf.rc_cfg.mode,
+                    key_freq_max: oxcf.kf_cfg.key_freq_max,
+                    enable_warped_motion: oxcf.motion_mode_cfg.enable_warped_motion,
+                    number_spatial_layers: svc.number_spatial_layers,
+                    content: oxcf.tune_cfg.content,
+                    tuning: oxcf.tune_cfg.tuning,
+                };
+                set_rt_speed_features_framesize_independent(&input, sf, speed);
+            }
+            _ => {}
+        }
+        let is_one_pass_no_stats = oxcf.pass as u32 == AOM_RC_ONE_PASS as u32 && has_no_stats;
+        finalize_framesize_independent(
+            sf,
+            wmp,
+            speed,
+            oxcf.txfm_cfg.enable_tx_size_search,
+            num_workers,
+            oxcf.row_mt,
+            is_stat_gen,
+            is_one_pass_no_stats,
+            oxcf.rc_cfg.gf_cbr_boost_pct,
+        );
+        let masks = (
+            i32::from(sf.inter_sf.use_dist_wtd_comp_flag as i32 != DIST_WTD_COMP_DISABLED as i32),
+            u8::from(sf.interp_sf.disable_dual_filter == 0),
+            u8::from(!sf.lpf_sf.disable_wiener_filter || !sf.lpf_sf.disable_sgr_filter),
+            u8::from(sf.inter_sf.disable_interintra_wedge_var_thresh != u32::MAX),
+        );
+        let fp = select_subpel_search_fn(
+            oxcf.unit_test_cfg.motion_vector_unit_test,
+            sf.mv_sf.subpel_search_method,
+        );
+        (masks, fp)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_qindex_dependent(
+        oxcf: &AV1EncoderConfig,
+        dims: (i32, i32),
+        base_qindex: i32,
+        flags: [bool; 3],
+        update_type: FRAME_UPDATE_TYPE,
+        allow_screen_content_tools: bool,
+        sf: &mut SPEED_FEATURES,
+        wmp: &mut WinnerModeParams,
+        speed: i32,
+    ) -> Option<Option<fractional_mv_step_fp>> {
+        let (width, height) = dims;
+        let [boosted, is_intra_only, is_stat_gen] = flags;
+        let input = QindexDepInput {
+            width,
+            height,
+            base_qindex,
+            boosted,
+            is_intra_only,
+            is_arf2_bwd_type: update_type as i32 == INTNL_ARF_UPDATE as i32,
+            allow_screen_content_tools,
+            mode: oxcf.mode,
+            tuning: oxcf.tune_cfg.tuning,
+            is_stat_gen,
+            enable_low_complexity_decode: oxcf.enable_low_complexity_decode != 0,
+        };
+        set_speed_features_qindex_dependent(&input, sf, wmp, speed);
+        (oxcf.mode as i32 != REALTIME as i32).then(|| {
+            select_subpel_search_fn(
+                oxcf.unit_test_cfg.motion_vector_unit_test,
+                sf.mv_sf.subpel_search_method,
+            )
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_dep(
+        ox: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        sv: &SVC,
+        rf: &RefreshFrameInfo,
+        rr: &RTC_REF,
+        gg: &GF_GROUP,
+        cf: &CurrentFrame,
+        ft: &FeatureFlags,
+        s: [i32; 7],
+        psnr: bool,
+        sf: &mut SPEED_FEATURES,
+    ) -> (u8, u8, Option<fractional_mv_step_fp>) {
+        let [gi, w, h, am, us, nw, speed] = s;
+        let is_intra = cf.frame_type == KEY_FRAME as FRAME_TYPE
+            || cf.frame_type == INTRA_ONLY_FRAME as FRAME_TYPE;
+        let ut0 = gg.update_type[gi as usize];
+        let boosted = is_intra
+            || ut0 == ARF_UPDATE as FRAME_UPDATE_TYPE
+            || ut0 == GF_UPDATE as FRAME_UPDATE_TYPE;
+        let lc_ut = if needs_lc_update_type(ox, speed) {
+            ut0
+        } else {
+            0
+        };
+        let lossless = ox.rc_cfg.best_allowed_q == 0 && ox.rc_cfg.worst_allowed_q == 0;
+        let rt_lag = ox.pass == AOM_RC_ONE_PASS
+            && ox.gf_cfg.lag_in_frames > 0
+            && ox.mode == REALTIME as MODE;
+        apply_framesize_dependent(
+            ox,
+            rc,
+            sv,
+            am,
+            rf,
+            rr,
+            gg,
+            gi as usize,
+            lc_ut,
+            (w, h),
+            cf,
+            ft,
+            us,
+            nw,
+            [boosted, is_intra, lossless, psnr, rt_lag],
+            sf,
+            speed,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_indep(
+        ox: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        sv: &SVC,
+        gg: &GF_GROUP,
+        cf: &CurrentFrame,
+        ft: &FeatureFlags,
+        s: [i32; 6],
+        fct: FRAME_CONTENT_TYPE,
+        b: [bool; 2],
+        sf: &mut SPEED_FEATURES,
+        wmp: &mut WinnerModeParams,
+    ) -> ((i32, u8, u8, u8), Option<fractional_mv_step_fp>) {
+        let [gi, w, h, sct, nw, speed] = s;
+        let [stat_gen, no_stats] = b;
+        let is_intra = cf.frame_type == KEY_FRAME as FRAME_TYPE
+            || cf.frame_type == INTRA_ONLY_FRAME as FRAME_TYPE;
+        let ut0 = gg.update_type[gi as usize];
+        let boosted = is_intra
+            || ut0 == ARF_UPDATE as FRAME_UPDATE_TYPE
+            || ut0 == GF_UPDATE as FRAME_UPDATE_TYPE;
+        let lc_ut = if needs_lc_update_type(ox, speed) {
+            ut0
+        } else {
+            0
+        };
+        let lossless = ox.rc_cfg.best_allowed_q == 0 && ox.rc_cfg.worst_allowed_q == 0;
+        let rt_lag = ox.pass == AOM_RC_ONE_PASS
+            && ox.gf_cfg.lag_in_frames > 0
+            && ox.mode == REALTIME as MODE;
+        apply_framesize_independent(
+            ox,
+            rc,
+            sv,
+            gg,
+            gi as usize,
+            lc_ut,
+            (w, h),
+            cf,
+            ft,
+            fct,
+            sct,
+            nw,
+            [boosted, is_intra, lossless, rt_lag, stat_gen, no_stats],
+            sf,
+            wmp,
+            speed,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_qdep(
+        ox: &AV1EncoderConfig,
+        gg: &GF_GROUP,
+        cf: &CurrentFrame,
+        ft: &FeatureFlags,
+        s: [i32; 5],
+        stat_gen: bool,
+        sf: &mut SPEED_FEATURES,
+        wmp: &mut WinnerModeParams,
+    ) -> Option<Option<fractional_mv_step_fp>> {
+        let [gi, w, h, bq, speed] = s;
+        let is_intra = cf.frame_type == KEY_FRAME as FRAME_TYPE
+            || cf.frame_type == INTRA_ONLY_FRAME as FRAME_TYPE;
+        let ut = gg.update_type[gi as usize];
+        let boosted = is_intra
+            || ut == ARF_UPDATE as FRAME_UPDATE_TYPE
+            || ut == GF_UPDATE as FRAME_UPDATE_TYPE;
+        apply_qindex_dependent(
+            ox,
+            (w, h),
+            bq,
+            [boosted, is_intra, stat_gen],
+            ut,
+            ft.allow_screen_content_tools,
+            sf,
+            wmp,
+            speed,
+        )
+    }
 }
 
 // SAFETY: caller guarantees `cpi` is a valid initialized `AV1_COMP` called
@@ -2959,114 +3331,28 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_dependent(
     cpi: *mut AV1_COMP,
     speed: i32,
 ) {
-    let mode = (*cpi).oxcf.mode;
-    let cm = &raw const (*cpi).common;
-    let width = (*cm).width;
-    let height = (*cm).height;
-    let use_hbd = (*cpi).oxcf.use_highbitdepth;
-    let row_mt = (*cpi).oxcf.row_mt;
-    let num_workers = (*cpi).mt_info.num_workers;
-    let mv_unit_test = (*cpi).oxcf.unit_test_cfg.motion_vector_unit_test;
-    let seq_params_locked = (*(*cpi).ppi).seq_params_locked;
-
-    match mode as i32 {
-        0 => {
-            let ppi = (*cpi).ppi;
-            let gf_idx = (*cpi).gf_frame_index;
-            let enable_lc = (*cpi).oxcf.enable_low_complexity_decode != 0;
-            let lc_update_type = if enable_lc && (1..=3).contains(&speed) {
-                get_frame_update_type(&raw const (*ppi).gf_group, gf_idx as i32)
-            } else {
-                0 as FRAME_UPDATE_TYPE
-            };
-            let input = core_impl::GoodFramesizeDepInput {
-                width,
-                height,
-                use_hbd,
-                boosted: frame_is_kf_gf_arf(cpi) != 0,
-                update_type: (*ppi).gf_group.update_type[gf_idx as usize],
-                lc_update_type,
-                is_intra_only: frame_is_intra_only(cm) != 0,
-                pyramid_level: (*cm).current_frame.pyramid_level,
-                allow_screen_content_tools: (*cm).features.allow_screen_content_tools,
-                under_shoot_pct: (*cpi).oxcf.rc_cfg.under_shoot_pct,
-                over_shoot_pct: (*cpi).oxcf.rc_cfg.over_shoot_pct,
-                enable_low_complexity_decode: enable_lc,
-                tuning: (*cpi).oxcf.tune_cfg.tuning,
-            };
-            core_impl::set_good_speed_feature_framesize_dependent(&input, &mut (*cpi).sf, speed);
-        }
-        2 => {
-            core_impl::set_allintra_speed_feature_framesize_dependent(
-                width,
-                height,
-                use_hbd,
-                &mut (*cpi).sf,
-                speed,
-            );
-        }
-        1 => {
-            let ppi = (*cpi).ppi;
-            let rtc_ref = &raw const (*ppi).rtc_ref;
-            let input = core_impl::RtFramesizeDepInput {
-                width,
-                height,
-                frm_dim_width: (*cpi).oxcf.frm_dim_cfg.width,
-                frm_dim_height: (*cpi).oxcf.frm_dim_cfg.height,
-                boosted: frame_is_kf_gf_arf(cpi) != 0,
-                is_intra_only: frame_is_intra_only(cm) != 0,
-                rtc_external_ratectrl: (*cpi).rc.rtc_external_ratectrl,
-                use_hbd,
-                aq_mode: (*cpi).oxcf.q_cfg.aq_mode,
-                use_svc: (*ppi).use_svc,
-                content: (*cpi).oxcf.tune_cfg.content,
-                set_ref_frame_config: (*rtc_ref).set_ref_frame_config,
-                non_reference_frame: (*rtc_ref).non_reference_frame,
-                bias_recovery_frame: (*rtc_ref).bias_recovery_frame,
-                ref_frame_comp: (*rtc_ref).ref_frame_comp,
-                ref_golden: (*rtc_ref).reference[(GOLDEN_FRAME as usize) - 1],
-                ref_last2: (*rtc_ref).reference[(LAST2_FRAME as usize) - 1],
-                ref_altref: (*rtc_ref).reference[(ALTREF_FRAME as usize) - 1],
-                number_temporal_layers: (*cpi).svc.number_temporal_layers,
-                number_spatial_layers: (*cpi).svc.number_spatial_layers,
-                temporal_layer_id: (*cpi).svc.temporal_layer_id,
-                spatial_layer_id: (*cpi).svc.spatial_layer_id,
-                last_layer_dropped_0: (*cpi).svc.last_layer_dropped[0],
-                high_source_sad: (*cpi).rc.high_source_sad,
-                frame_source_sad: (*cpi).rc.frame_source_sad,
-                prev_avg_source_sad: (*cpi).rc.prev_avg_source_sad,
-                drop_frames_water_mark: (*cpi).oxcf.rc_cfg.drop_frames_water_mark,
-                high_motion_content_screen_rtc: (*cpi).rc.high_motion_content_screen_rtc,
-                max_block_source_sad: (*cpi).rc.max_block_source_sad,
-                percent_blocks_with_motion: (*cpi).rc.percent_blocks_with_motion,
-                is_src_frame_alt_ref: (*cpi).rc.is_src_frame_alt_ref,
-                is_lossless: is_lossless_requested(&raw const (*cpi).oxcf.rc_cfg) != 0,
-                enable_superres: (*cpi).oxcf.superres_cfg.enable_superres,
-                psnr_calc_enabled: is_psnr_calc_enabled(cpi) != 0,
-                active_map_enabled: (*cpi).active_map.enabled,
-                one_pass_rt_lag: is_one_pass_rt_lag_params(cpi) != 0,
-                refresh_alt_ref_frame: (*cpi).refresh_frame.alt_ref_frame,
-            };
-            core_impl::set_rt_speed_feature_framesize_dependent(&input, &mut (*cpi).sf, speed);
-        }
-        _ => {}
+    let (cm, ppi) = (&raw const (*cpi).common, *(&raw const (*cpi).ppi));
+    let (ox, rc) = (&*(&raw const (*cpi).oxcf), &*(&raw const (*cpi).rc));
+    let sv = &*(&raw const (*cpi).svc);
+    let rf = &*(&raw const (*cpi).refresh_frame);
+    let rr = &*(&raw const (*ppi).rtc_ref);
+    let gg = &*(&raw const (*ppi).gf_group);
+    let cf = &*(&raw const (*cm).current_frame);
+    let ft = &*(&raw const (*cm).features);
+    let (w, h) = (*(&raw const (*cm).width), *(&raw const (*cm).height));
+    let gi = i32::from(*(&raw const (*cpi).gf_frame_index));
+    let am = *(&raw const (*cpi).active_map.enabled);
+    let us = *(&raw const (*ppi).use_svc);
+    let nw = *(&raw const (*cpi).mt_info.num_workers);
+    let psnr = is_psnr_calc_enabled(cpi) != 0;
+    let (s, sf) = ([gi, w, h, am, us, nw, speed], &mut *(&raw mut (*cpi).sf));
+    let (mm, mi, fp) = core_impl::apply_dep(ox, rc, sv, rf, rr, gg, cf, ft, s, psnr, sf);
+    if *(&raw const (*ppi).seq_params_locked) == 0 {
+        let sp = *(&raw const (*cm).seq_params);
+        *(&raw mut (*sp).enable_masked_compound) &= mm;
+        *(&raw mut (*sp).enable_interintra_compound) &= mi;
     }
-
-    if seq_params_locked == 0 {
-        let seq_params = (*cpi).common.seq_params;
-        (*seq_params).enable_masked_compound &=
-            u8::from((*cpi).sf.inter_sf.disable_masked_comp == 0);
-        (*seq_params).enable_interintra_compound &=
-            u8::from((*cpi).sf.inter_sf.disable_interintra_wedge_var_thresh != u32::MAX);
-    }
-    (*cpi).mv_search_params.find_fractional_mv_step =
-        core_impl::select_subpel_search_fn(mv_unit_test, (*cpi).sf.mv_sf.subpel_search_method);
-    if row_mt
-        && num_workers > 1
-        && (*cpi).sf.inter_sf.mv_cost_upd_level as u32 == INTERNAL_COST_UPD_SBROW_SET as u32
-    {
-        (*cpi).sf.inter_sf.mv_cost_upd_level = INTERNAL_COST_UPD_SBROW;
-    }
+    *(&raw mut (*cpi).mv_search_params.find_fractional_mv_step) = fp;
 }
 
 // SAFETY: caller guarantees `cpi` is a valid initialized `AV1_COMP` called
@@ -3076,109 +3362,32 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_independent(
     cpi: *mut AV1_COMP,
     speed: i32,
 ) {
-    let disable_trellis_quant = (*cpi).oxcf.algo_cfg.disable_trellis_quant;
-    let is_lossless = is_lossless_requested(&raw const (*cpi).oxcf.rc_cfg) != 0;
-    core_impl::init_default_speed_features(&mut (*cpi).sf, disable_trellis_quant, is_lossless);
-
-    let mode = (*cpi).oxcf.mode;
-    let cm = &raw const (*cpi).common;
-    match mode as i32 {
-        0 => {
-            let ppi = (*cpi).ppi;
-            let gf_idx = (*cpi).gf_frame_index;
-            let enable_lc = (*cpi).oxcf.enable_low_complexity_decode != 0;
-            let lc_update_type = if enable_lc && (1..=3).contains(&speed) {
-                get_frame_update_type(&raw const (*ppi).gf_group, gf_idx as i32)
-            } else {
-                0 as FRAME_UPDATE_TYPE
-            };
-            let input = core_impl::GoodFramesizeIndepInput {
-                boosted: frame_is_kf_gf_arf(cpi) != 0,
-                update_type: (*ppi).gf_group.update_type[gf_idx as usize],
-                lc_update_type,
-                frame_type: (*ppi).gf_group.frame_type[gf_idx as usize],
-                is_intra_only: frame_is_intra_only(cm) != 0,
-                allow_screen_content_tools: (*cm).features.allow_screen_content_tools,
-                use_hbd: (*cpi).oxcf.use_highbitdepth,
-                enable_large_scale_tile: (*cpi).oxcf.tile_cfg.enable_large_scale_tile,
-                sharpness: (*cpi).oxcf.algo_cfg.sharpness,
-                is_graphics_or_sc: (*cpi).twopass_frame.fr_content_type as i32
-                    == FC_GRAPHICS_ANIMATION as i32
-                    || (*cpi).use_screen_content_tools != 0,
-                enable_low_complexity_decode: enable_lc,
-                tuning: (*cpi).oxcf.tune_cfg.tuning,
-            };
-            core_impl::set_good_speed_features_framesize_independent(&input, &mut (*cpi).sf, speed);
-        }
-        2 => {
-            let is_graphics_or_sc = (*cpi).twopass_frame.fr_content_type as i32
-                == FC_GRAPHICS_ANIMATION as i32
-                || (*cpi).use_screen_content_tools != 0;
-            core_impl::set_allintra_speed_features_framesize_independent(
-                (*cm).features.allow_screen_content_tools,
-                (*cpi).oxcf.use_highbitdepth,
-                is_graphics_or_sc,
-                &mut (*cpi).sf,
-                speed,
-            );
-        }
-        1 => {
-            let input = core_impl::RtFramesizeIndepInput {
-                boosted: frame_is_kf_gf_arf(cpi) != 0,
-                is_intra_only: frame_is_intra_only(cm) != 0,
-                frame_type: (*cm).current_frame.frame_type,
-                width: (*cm).width,
-                height: (*cm).height,
-                one_pass_rt_lag: is_one_pass_rt_lag_params(cpi) != 0,
-                rtc_external_ratectrl: (*cpi).rc.rtc_external_ratectrl,
-                rc_mode: (*cpi).oxcf.rc_cfg.mode,
-                key_freq_max: (*cpi).oxcf.kf_cfg.key_freq_max,
-                enable_warped_motion: (*cpi).oxcf.motion_mode_cfg.enable_warped_motion,
-                number_spatial_layers: (*cpi).svc.number_spatial_layers,
-                content: (*cpi).oxcf.tune_cfg.content,
-                tuning: (*cpi).oxcf.tune_cfg.tuning,
-            };
-            core_impl::set_rt_speed_features_framesize_independent(&input, &mut (*cpi).sf, speed);
-        }
-        _ => {}
+    let (cm, ppi) = (&raw const (*cpi).common, *(&raw const (*cpi).ppi));
+    let (ox, rc) = (&*(&raw const (*cpi).oxcf), &*(&raw const (*cpi).rc));
+    let (sv, gg) = (&*(&raw const (*cpi).svc), &*(&raw const (*ppi).gf_group));
+    let cf = &*(&raw const (*cm).current_frame);
+    let ft = &*(&raw const (*cm).features);
+    let (w, h) = (*(&raw const (*cm).width), *(&raw const (*cm).height));
+    let gi = i32::from(*(&raw const (*cpi).gf_frame_index));
+    let nw = *(&raw const (*cpi).mt_info.num_workers);
+    let fct = *(&raw const (*cpi).twopass_frame.fr_content_type);
+    let sct = *(&raw const (*cpi).use_screen_content_tools);
+    let b = [
+        is_stat_generation_stage(cpi) != 0,
+        has_no_stats_stage(cpi) != 0,
+    ];
+    let sf = &mut *(&raw mut (*cpi).sf);
+    let wmp = &mut *(&raw mut (*cpi).winner_mode_params);
+    let s = [gi, w, h, sct, nw, speed];
+    let (m, fp) = core_impl::apply_indep(ox, rc, sv, gg, cf, ft, s, fct, b, sf, wmp);
+    if *(&raw const (*ppi).seq_params_locked) == 0 {
+        let sp = *(&raw const (*cm).seq_params);
+        *(&raw mut (*sp).order_hint_info.enable_dist_wtd_comp) &= m.0;
+        *(&raw mut (*sp).enable_dual_filter) &= m.1;
+        *(&raw mut (*sp).enable_restoration) &= m.2;
+        *(&raw mut (*sp).enable_interintra_compound) &= m.3;
     }
-
-    let enable_tx_size_search = (*cpi).oxcf.txfm_cfg.enable_tx_size_search;
-    let num_workers = (*cpi).mt_info.num_workers;
-    let row_mt = (*cpi).oxcf.row_mt;
-    let is_stat_gen = is_stat_generation_stage(cpi) != 0;
-    let is_one_pass_no_stats =
-        (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as u32 && has_no_stats_stage(cpi) != 0;
-    let gf_cbr_boost_pct = (*cpi).oxcf.rc_cfg.gf_cbr_boost_pct;
-    let mv_unit_test = (*cpi).oxcf.unit_test_cfg.motion_vector_unit_test;
-    let seq_params_locked = (*(*cpi).ppi).seq_params_locked;
-
-    core_impl::finalize_framesize_independent(
-        &mut (*cpi).sf,
-        &mut (*cpi).winner_mode_params,
-        speed,
-        enable_tx_size_search,
-        num_workers,
-        row_mt,
-        is_stat_gen,
-        is_one_pass_no_stats,
-        gf_cbr_boost_pct,
-    );
-
-    if seq_params_locked == 0 {
-        let seq_params = (*cpi).common.seq_params;
-        (*seq_params).order_hint_info.enable_dist_wtd_comp &= i32::from(
-            (*cpi).sf.inter_sf.use_dist_wtd_comp_flag as i32 != DIST_WTD_COMP_DISABLED as i32,
-        );
-        (*seq_params).enable_dual_filter &= u8::from((*cpi).sf.interp_sf.disable_dual_filter == 0);
-        (*seq_params).enable_restoration &= u8::from(
-            !(*cpi).sf.lpf_sf.disable_wiener_filter || !(*cpi).sf.lpf_sf.disable_sgr_filter,
-        );
-        (*seq_params).enable_interintra_compound &=
-            u8::from((*cpi).sf.inter_sf.disable_interintra_wedge_var_thresh != u32::MAX);
-    }
-    (*cpi).mv_search_params.find_fractional_mv_step =
-        core_impl::select_subpel_search_fn(mv_unit_test, (*cpi).sf.mv_sf.subpel_search_method);
+    *(&raw mut (*cpi).mv_search_params.find_fractional_mv_step) = fp;
 }
 
 // SAFETY: caller guarantees `cpi` is a valid initialized `AV1_COMP` called
@@ -3187,33 +3396,19 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_qindex_dependent(
     cpi: *mut AV1_COMP,
     speed: i32,
 ) {
-    let cm = &raw const (*cpi).common;
-    let ppi = (*cpi).ppi;
-    let gf_idx = (*cpi).gf_frame_index as usize;
-    let input = core_impl::QindexDepInput {
-        width: (*cm).width,
-        height: (*cm).height,
-        base_qindex: (*cm).quant_params.base_qindex,
-        boosted: frame_is_kf_gf_arf(cpi) != 0,
-        is_intra_only: frame_is_intra_only(cm) != 0,
-        is_arf2_bwd_type: (*ppi).gf_group.update_type[gf_idx] as i32 == INTNL_ARF_UPDATE as i32,
-        allow_screen_content_tools: (*cm).features.allow_screen_content_tools,
-        mode: (*cpi).oxcf.mode,
-        tuning: (*cpi).oxcf.tune_cfg.tuning,
-        is_stat_gen: is_stat_generation_stage(cpi) != 0,
-        enable_low_complexity_decode: (*cpi).oxcf.enable_low_complexity_decode != 0,
-    };
-    let mv_unit_test = (*cpi).oxcf.unit_test_cfg.motion_vector_unit_test;
-    let is_realtime = input.mode as i32 == REALTIME as i32;
-    core_impl::set_speed_features_qindex_dependent(
-        &input,
-        &mut (*cpi).sf,
-        &mut (*cpi).winner_mode_params,
-        speed,
-    );
-    if !is_realtime {
-        (*cpi).mv_search_params.find_fractional_mv_step =
-            core_impl::select_subpel_search_fn(mv_unit_test, (*cpi).sf.mv_sf.subpel_search_method);
+    let (cm, ppi) = (&raw const (*cpi).common, *(&raw const (*cpi).ppi));
+    let (ox, gg) = (&*(&raw const (*cpi).oxcf), &*(&raw const (*ppi).gf_group));
+    let cf = &*(&raw const (*cm).current_frame);
+    let ft = &*(&raw const (*cm).features);
+    let (w, h) = (*(&raw const (*cm).width), *(&raw const (*cm).height));
+    let gi = i32::from(*(&raw const (*cpi).gf_frame_index));
+    let bq = *(&raw const (*cm).quant_params.base_qindex);
+    let sf = &mut *(&raw mut (*cpi).sf);
+    let wmp = &mut *(&raw mut (*cpi).winner_mode_params);
+    let sg = is_stat_generation_stage(cpi) != 0;
+    let s = [gi, w, h, bq, speed];
+    if let Some(fp) = core_impl::apply_qdep(ox, gg, cf, ft, s, sg, sf, wmp) {
+        *(&raw mut (*cpi).mv_search_params.find_fractional_mv_step) = fp;
     }
 }
 
