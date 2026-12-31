@@ -57,9 +57,9 @@ mod core {
     use crate::av1::common::blockd::{
         av1_allow_palette, av1_get_ext_tx_set_type, av1_num_ext_tx_set, compound_ref0_mode,
         compound_ref1_mode, fimode_to_intradir, get_ext_tx_set, get_ext_tx_types, get_uv_mode,
-        have_nearmv_in_inter_mode, is_comp_ref_allowed, is_inter_compound_mode,
-        is_motion_variation_allowed_bsize, mbmi_has_second_ref, mbmi_is_interintra_allowed,
-        mbmi_is_intrabc,
+        have_nearmv_in_inter_mode, interintra_allowed_ref, is_comp_ref_allowed,
+        is_inter_compound_mode, is_interintra_allowed_bsize, is_interintra_allowed_mode,
+        is_motion_variation_allowed_bsize, mbmi_has_second_ref, mbmi_is_intrabc,
     };
     use crate::av1::common::common_data::{
         mi_size_high, mi_size_wide, size_group_lookup, txsize_sqr_map,
@@ -2307,7 +2307,9 @@ mod core {
                 m.mv[1].as_mv = assigned_mvs[1];
             }
             m.set_use_wedge_interintra(0);
-            mbmi_is_interintra_allowed(m)
+            is_interintra_allowed_bsize(m.bsize) != 0
+                && is_interintra_allowed_mode(m.mode) != 0
+                && interintra_allowed_ref(&m.ref_frame)
         });
         ops.exec(MvCmd::MergeCorrupted(!mv_valid));
 

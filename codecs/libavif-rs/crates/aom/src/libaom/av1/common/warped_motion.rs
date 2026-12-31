@@ -2450,150 +2450,107 @@ fn warp_tile_origin(
     (ix4, sx4, iy4, sy4)
 }
 
-// SAFETY: caller guarantees `mat` points to 6 readable `i32` affine matrix
-// entries, `ref_0` is aligned for `T` and points to `height` readable
-// initialized rows of `width` `T` samples at `stride`, `conv_params` points to
-// an initialized `ConvolveParams`, `pred` (when single-reference or
-// `do_average != 0`) is aligned for `T` and covers `p_height` writable
-// (possibly uninitialized) rows of `p_width` `T` samples at `p_stride`, and
-// `conv_params.dst` (when `is_compound != 0`) covers `p_height` rows of
-// `p_width` `CONV_BUF_TYPE` entries at `conv_params.dst_stride` (initialized
-// when `do_average != 0`, writable when `do_average == 0`), none aliasing each
-// other.
+struct WarpShiftParams {
+    reduce_bits_horiz: i32,
+    reduce_bits_vert: i32,
+    max_bits_horiz: i32,
+    offset_bits_horiz: i32,
+    offset_bits_vert: i32,
+    round_bits: i32,
+    offset_bits: i32,
+}
+
+impl WarpShiftParams {
+    #[inline]
+    fn new(bd: i32, cp: &ConvolveParams) -> Self {
+        let reduce_bits_horiz = cp.round_0;
+        let reduce_bits_vert = if cp.is_compound != 0 {
+            cp.round_1
+        } else {
+            2 * FILTER_BITS - reduce_bits_horiz
+        };
+        Self {
+            reduce_bits_horiz,
+            reduce_bits_vert,
+            max_bits_horiz: bd + FILTER_BITS + 1 - reduce_bits_horiz,
+            offset_bits_horiz: bd + FILTER_BITS - 1,
+            offset_bits_vert: bd + 2 * FILTER_BITS - reduce_bits_horiz,
+            round_bits: 2 * FILTER_BITS - cp.round_0 - cp.round_1,
+            offset_bits: bd + 2 * FILTER_BITS - cp.round_0,
+        }
+    }
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
-unsafe fn warp_affine_raw<T: WarpPixel>(
-    mat: *const i32,
-    ref_0: *const T,
-    width: i32,
-    height: i32,
-    stride: i32,
-    pred: *mut T,
-    p_col: i32,
-    p_row: i32,
-    p_width: i32,
-    p_height: i32,
-    p_stride: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
-    bd: i32,
-    conv_params: *mut ConvolveParams,
+fn warp_horiz_tile<T: WarpPixel>(
+    ref_plane: crate::aom_dsp::variance::Plane2D<'_, T>,
+    mat: &[i32; 6],
+    i: i32,
+    j: i32,
+    ss_x: i32,
+    ss_y: i32,
     alpha: i16,
     beta: i16,
     gamma: i16,
     delta: i16,
+    sp: &WarpShiftParams,
+    tmp: &mut [[i32; 8]; 15],
+) -> i32 {
+    let height = ref_plane.height() as i32;
+    let (ix4, sx4, iy4, sy4) = warp_tile_origin(mat, i, j, ss_x, ss_y, alpha, beta, gamma, delta);
+    for (row_idx, tmp_row) in tmp.iter_mut().enumerate() {
+        let k = row_idx as i32 - 7;
+        let iy = clamp(iy4 + k, 0, height - 1) as usize;
+        warp_horiz_row(
+            ref_plane.row(iy),
+            ix4,
+            sx4 + i32::from(beta) * (k + 4),
+            alpha,
+            sp.offset_bits_horiz,
+            sp.reduce_bits_horiz,
+            sp.max_bits_horiz,
+            tmp_row,
+        );
+    }
+    sy4
+}
+
+fn warp_affine_core<T: WarpPixel>(
+    mat_arr: &[i32; 6],
+    rplane: crate::aom_dsp::variance::Plane2D<'_, T>,
+    g: [i32; 11],
+    cp: &ConvolveParams,
+    sh: [i16; 4],
+    mut emit: impl FnMut(isize, isize, &[i32], &WarpShiftParams),
 ) {
-    let cp = *conv_params;
-    T::validate_params(bd, &cp);
-    if p_width <= 0 || p_height <= 0 || width <= 0 || height <= 0 {
+    let [w, h, _, pc, pr, pw, ph, _, sx, sy, bd] = g;
+    T::validate_params(bd, cp);
+    if pw <= 0 || ph <= 0 || w <= 0 || h <= 0 {
         return;
     }
-
-    let mat_arr: [i32; 6] = core::array::from_fn(|idx| *mat.add(idx));
-    let reduce_bits_horiz = cp.round_0;
-    let reduce_bits_vert = if cp.is_compound != 0 {
-        cp.round_1
-    } else {
-        2 * FILTER_BITS - reduce_bits_horiz
-    };
-    let max_bits_horiz = bd + FILTER_BITS + 1 - reduce_bits_horiz;
-    let offset_bits_horiz = bd + FILTER_BITS - 1;
-    let offset_bits_vert = bd + 2 * FILTER_BITS - reduce_bits_horiz;
-    let round_bits = 2 * FILTER_BITS - cp.round_0 - cp.round_1;
-    let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
-
-    let stride_isize = stride as isize;
-    let p_stride_isize = p_stride as isize;
-    let dst16_stride_isize = cp.dst_stride as isize;
-    let width_usize = width as usize;
-
-    let mut tmp = [[0i32; 8]; 15];
-    let mut row_sums = [0i32; 8];
-
-    let mut i = p_row;
-    while i < p_row + p_height {
-        let tile_h = (p_row + p_height - i).min(8) as usize;
-        let mut j = p_col;
-        while j < p_col + p_width {
-            let tile_w = (p_col + p_width - j).min(8) as usize;
-            let (ix4, sx4, iy4, sy4) = warp_tile_origin(
-                &mat_arr,
-                i,
-                j,
-                subsampling_x,
-                subsampling_y,
-                alpha,
-                beta,
-                gamma,
-                delta,
+    let sp = WarpShiftParams::new(bd, cp);
+    let (mut tmp, mut sums, mut i) = ([[0i32; 8]; 15], [0i32; 8], pr);
+    while i < pr + ph {
+        let (th, mut j) = ((pr + ph - i).min(8) as usize, pc);
+        while j < pc + pw {
+            let tw = (pc + pw - j).min(8) as usize;
+            let sy4 = warp_horiz_tile(
+                rplane, mat_arr, i, j, sx, sy, sh[0], sh[1], sh[2], sh[3], &sp, &mut tmp,
             );
-
-            for (row_idx, tmp_row) in tmp.iter_mut().enumerate() {
-                let k = row_idx as i32 - 7;
-                let iy = clamp(iy4 + k, 0, height - 1);
-                let ref_row = core::slice::from_raw_parts(
-                    ref_0.offset(iy as isize * stride_isize),
-                    width_usize,
-                );
-                warp_horiz_row(
-                    ref_row,
-                    ix4,
-                    sx4 + i32::from(beta) * (k + 4),
-                    alpha,
-                    offset_bits_horiz,
-                    reduce_bits_horiz,
-                    max_bits_horiz,
-                    tmp_row,
-                );
-            }
-
-            let base_y = (i - p_row) as isize;
-            let base_x = (j - p_col) as isize;
-            for rk in 0..tile_h {
-                let out_y = base_y + rk as isize;
+            let (by, bx) = ((i - pr) as isize, (j - pc) as isize);
+            for rk in 0..th {
                 warp_vert_row_sums(
                     &tmp,
                     rk,
-                    tile_w,
-                    sy4 + i32::from(delta) * (rk as i32),
-                    gamma,
-                    offset_bits_vert,
-                    reduce_bits_vert,
-                    &mut row_sums,
+                    tw,
+                    sy4 + i32::from(sh[3]) * rk as i32,
+                    sh[2],
+                    sp.offset_bits_vert,
+                    sp.reduce_bits_vert,
+                    &mut sums,
                 );
-                let sums = &row_sums[..tile_w];
-                if cp.is_compound != 0 {
-                    let conv_ptr = cp.dst.offset(out_y * dst16_stride_isize + base_x);
-                    if cp.do_average != 0 {
-                        let conv_row = core::slice::from_raw_parts(conv_ptr, tile_w);
-                        let pred_row = core::slice::from_raw_parts_mut(
-                            pred.offset(out_y * p_stride_isize + base_x)
-                                .cast::<MaybeUninit<T>>(),
-                            tile_w,
-                        );
-                        warp_store_compound_avg(
-                            sums,
-                            conv_row,
-                            pred_row,
-                            &cp,
-                            offset_bits,
-                            round_bits,
-                            bd,
-                        );
-                    } else {
-                        let conv_row = core::slice::from_raw_parts_mut(
-                            conv_ptr.cast::<MaybeUninit<CONV_BUF_TYPE>>(),
-                            tile_w,
-                        );
-                        warp_store_compound_first(sums, conv_row);
-                    }
-                } else {
-                    let pred_row = core::slice::from_raw_parts_mut(
-                        pred.offset(out_y * p_stride_isize + base_x)
-                            .cast::<MaybeUninit<T>>(),
-                        tile_w,
-                    );
-                    warp_store_single(sums, pred_row, bd);
-                }
+                emit(by + rk as isize, bx, &sums[..tw], &sp);
             }
             j += 8;
         }
@@ -2601,247 +2558,209 @@ unsafe fn warp_affine_raw<T: WarpPixel>(
     }
 }
 
-// SAFETY: caller guarantees `mat`, `ref_0`, `pred`, and `conv_params` satisfy
-// the `warp_affine_raw::<u16>` preconditions for the specified dimensions and
-// bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
+// SAFETY: caller guarantees `mat` holds 6 `i32`s, `ref_0` covers `g[1] x g[0]`
+// at stride `g[2]`, `pred` (and `cp_ptr.dst` when compound) cover `g[6] x g[5]`
+// writable elements without aliasing `ref_0`, and `cp_ptr` is valid.
+#[inline(always)]
+unsafe fn warp_affine_raw<T: WarpPixel>(
     mat: *const i32,
-    ref_0: *const u16,
-    width: i32,
-    height: i32,
-    stride: i32,
-    pred: *mut u16,
-    p_col: i32,
-    p_row: i32,
-    p_width: i32,
-    p_height: i32,
-    p_stride: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
+    ref_0: *const T,
+    g: [i32; 11],
+    pred: *mut T,
+    cp_ptr: *mut ConvolveParams,
+    sh: [i16; 4],
+) {
+    use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+    let (cp, mat_arr) = (cp_ptr.read(), core::array::from_fn(|k| mat.add(k).read()));
+    let rp = crate::aom_dsp::variance::Plane2D::from_raw(
+        ref_0,
+        g[2] as isize,
+        g[0].max(0) as usize,
+        g[1].max(0) as usize,
+    );
+    let (ps, bd) = (g[7] as isize, g[10]);
+    warp_affine_core(&mat_arr, rp, g, &cp, sh, |oy, bx, sums, sp| {
+        let n = sums.len();
+        if cp.is_compound != 0 {
+            let p = cp.dst.offset(oy * cp.dst_stride as isize + bx);
+            if cp.do_average != 0 {
+                warp_store_compound_avg::<T>(
+                    sums,
+                    sl(p, n),
+                    slm(pred.offset(oy * ps + bx).cast(), n),
+                    &cp,
+                    sp.offset_bits,
+                    sp.round_bits,
+                    bd,
+                );
+            } else {
+                warp_store_compound_first(sums, slm(p.cast(), n));
+            }
+        } else {
+            warp_store_single::<T>(sums, slm(pred.offset(oy * ps + bx).cast(), n), bd);
+        }
+    });
+}
+
+// SAFETY: caller guarantees `m`, `r`, `p`, and `cp` satisfy `warp_affine_raw::<u16>`.
+pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
+    m: *const i32,
+    r: *const u16,
+    w: i32,
+    h: i32,
+    s: i32,
+    p: *mut u16,
+    pc: i32,
+    pr: i32,
+    pw: i32,
+    ph: i32,
+    ps: i32,
+    sx: i32,
+    sy: i32,
     bd: i32,
-    conv_params: *mut ConvolveParams,
-    alpha: i16,
-    beta: i16,
-    gamma: i16,
-    delta: i16,
+    cp: *mut ConvolveParams,
+    a: i16,
+    b: i16,
+    g: i16,
+    d: i16,
 ) {
     warp_affine_raw::<u16>(
-        mat,
-        ref_0,
-        width,
-        height,
-        stride,
-        pred,
-        p_col,
-        p_row,
-        p_width,
-        p_height,
-        p_stride,
-        subsampling_x,
-        subsampling_y,
-        bd,
-        conv_params,
-        alpha,
-        beta,
-        gamma,
-        delta,
+        m,
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, bd],
+        p,
+        cp,
+        [a, b, g, d],
     );
 }
 
-// SAFETY: caller guarantees `wm` points to an initialized `WarpedMotionParams`
-// and `ref_0`, `pred`, and `conv_params` satisfy `av1_highbd_warp_affine_c`.
+// SAFETY: caller guarantees `wm` is initialized and `r`/`p`/`cp` satisfy `av1_highbd_warp_affine_c`.
 pub unsafe extern "C-unwind" fn highbd_warp_plane(
     wm: *mut WarpedMotionParams,
-    ref_0: *const u16,
-    width: i32,
-    height: i32,
-    stride: i32,
-    pred: *mut u16,
-    p_col: i32,
-    p_row: i32,
-    p_width: i32,
-    p_height: i32,
-    p_stride: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
+    r: *const u16,
+    w: i32,
+    h: i32,
+    s: i32,
+    p: *mut u16,
+    pc: i32,
+    pr: i32,
+    pw: i32,
+    ph: i32,
+    ps: i32,
+    sx: i32,
+    sy: i32,
     bd: i32,
-    conv_params: *mut ConvolveParams,
+    cp: *mut ConvolveParams,
 ) {
-    let mat = (&raw const (*wm).wmmat).cast::<i32>();
-    let alpha = (*wm).alpha;
-    let beta = (*wm).beta;
-    let gamma = (*wm).gamma;
-    let delta = (*wm).delta;
-    av1_highbd_warp_affine_c(
-        mat,
-        ref_0,
-        width,
-        height,
-        stride,
-        pred,
-        p_col,
-        p_row,
-        p_width,
-        p_height,
-        p_stride,
-        subsampling_x,
-        subsampling_y,
-        bd,
-        conv_params,
-        alpha,
-        beta,
-        gamma,
-        delta,
+    let sh = [(*wm).alpha, (*wm).beta, (*wm).gamma, (*wm).delta];
+    warp_affine_raw::<u16>(
+        (&raw const (*wm).wmmat).cast(),
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, bd],
+        p,
+        cp,
+        sh,
     );
 }
 
-// SAFETY: caller guarantees `mat`, `ref_0`, `pred`, and `conv_params` satisfy
-// the `warp_affine_raw::<u8>` preconditions for the specified dimensions.
+// SAFETY: caller guarantees `m`, `r`, `p`, and `cp` satisfy `warp_affine_raw::<u8>`.
 pub unsafe extern "C-unwind" fn av1_warp_affine_c(
-    mat: *const i32,
-    ref_0: *const u8,
-    width: i32,
-    height: i32,
-    stride: i32,
-    pred: *mut u8,
-    p_col: i32,
-    p_row: i32,
-    p_width: i32,
-    p_height: i32,
-    p_stride: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
-    conv_params: *mut ConvolveParams,
-    alpha: i16,
-    beta: i16,
-    gamma: i16,
-    delta: i16,
+    m: *const i32,
+    r: *const u8,
+    w: i32,
+    h: i32,
+    s: i32,
+    p: *mut u8,
+    pc: i32,
+    pr: i32,
+    pw: i32,
+    ph: i32,
+    ps: i32,
+    sx: i32,
+    sy: i32,
+    cp: *mut ConvolveParams,
+    a: i16,
+    b: i16,
+    g: i16,
+    d: i16,
 ) {
     warp_affine_raw::<u8>(
-        mat,
-        ref_0,
-        width,
-        height,
-        stride,
-        pred,
-        p_col,
-        p_row,
-        p_width,
-        p_height,
-        p_stride,
-        subsampling_x,
-        subsampling_y,
-        8,
-        conv_params,
-        alpha,
-        beta,
-        gamma,
-        delta,
+        m,
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, 8],
+        p,
+        cp,
+        [a, b, g, d],
     );
 }
 
-// SAFETY: caller guarantees `wm` points to an initialized `WarpedMotionParams`
-// and `ref_0`, `pred`, and `conv_params` satisfy `av1_warp_affine_c`.
+// SAFETY: caller guarantees `wm` is initialized and `r`/`p`/`cp` satisfy `av1_warp_affine_c`.
 pub unsafe extern "C-unwind" fn warp_plane(
     wm: *mut WarpedMotionParams,
-    ref_0: *const u8,
-    width: i32,
-    height: i32,
-    stride: i32,
-    pred: *mut u8,
-    p_col: i32,
-    p_row: i32,
-    p_width: i32,
-    p_height: i32,
-    p_stride: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
-    conv_params: *mut ConvolveParams,
+    r: *const u8,
+    w: i32,
+    h: i32,
+    s: i32,
+    p: *mut u8,
+    pc: i32,
+    pr: i32,
+    pw: i32,
+    ph: i32,
+    ps: i32,
+    sx: i32,
+    sy: i32,
+    cp: *mut ConvolveParams,
 ) {
-    let mat = (&raw const (*wm).wmmat).cast::<i32>();
-    let alpha = (*wm).alpha;
-    let beta = (*wm).beta;
-    let gamma = (*wm).gamma;
-    let delta = (*wm).delta;
-    av1_warp_affine_c(
-        mat,
-        ref_0,
-        width,
-        height,
-        stride,
-        pred,
-        p_col,
-        p_row,
-        p_width,
-        p_height,
-        p_stride,
-        subsampling_x,
-        subsampling_y,
-        conv_params,
-        alpha,
-        beta,
-        gamma,
-        delta,
+    let sh = [(*wm).alpha, (*wm).beta, (*wm).gamma, (*wm).delta];
+    warp_affine_raw::<u8>(
+        (&raw const (*wm).wmmat).cast(),
+        r,
+        [w, h, s, pc, pr, pw, ph, ps, sx, sy, 8],
+        p,
+        cp,
+        sh,
     );
 }
 
-// SAFETY: caller guarantees `wm` points to an initialized `WarpedMotionParams`
-// and `ref_0`/`pred` (raw `u8` when `use_hbd == 0`, `CONVERT_TO_BYTEPTR`-
-// encoded `u16` when `use_hbd != 0`) and `conv_params` satisfy the respective
-// lowbd or highbd warp preconditions.
+// SAFETY: caller guarantees `wm` is initialized and `r`/`p`/`cp` satisfy lowbd or highbd warp preconditions.
 pub unsafe extern "C-unwind" fn av1_warp_plane(
     wm: *mut WarpedMotionParams,
-    use_hbd: i32,
+    hbd: i32,
     bd: i32,
-    ref_0: *const u8,
-    width: i32,
-    height: i32,
-    stride: i32,
-    pred: *mut u8,
-    p_col: i32,
-    p_row: i32,
-    p_width: i32,
-    p_height: i32,
-    p_stride: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
-    conv_params: *mut ConvolveParams,
+    r: *const u8,
+    w: i32,
+    h: i32,
+    s: i32,
+    p: *mut u8,
+    pc: i32,
+    pr: i32,
+    pw: i32,
+    ph: i32,
+    ps: i32,
+    sx: i32,
+    sy: i32,
+    cp: *mut ConvolveParams,
 ) {
-    if use_hbd != 0 {
+    if hbd != 0 {
         highbd_warp_plane(
             wm,
-            CONVERT_TO_SHORTPTR(ref_0),
-            width,
-            height,
-            stride,
-            CONVERT_TO_SHORTPTR(pred),
-            p_col,
-            p_row,
-            p_width,
-            p_height,
-            p_stride,
-            subsampling_x,
-            subsampling_y,
+            CONVERT_TO_SHORTPTR(r),
+            w,
+            h,
+            s,
+            CONVERT_TO_SHORTPTR(p),
+            pc,
+            pr,
+            pw,
+            ph,
+            ps,
+            sx,
+            sy,
             bd,
-            conv_params,
+            cp,
         );
     } else {
-        warp_plane(
-            wm,
-            ref_0,
-            width,
-            height,
-            stride,
-            pred,
-            p_col,
-            p_row,
-            p_width,
-            p_height,
-            p_stride,
-            subsampling_x,
-            subsampling_y,
-            conv_params,
-        );
+        warp_plane(wm, r, w, h, s, p, pc, pr, pw, ph, ps, sx, sy, cp);
     }
 }
 
@@ -2997,7 +2916,31 @@ fn find_affine_int_safe(
     0
 }
 
-// SAFETY: caller guarantees `wm_params` points to an initialized, writable
+#[allow(clippy::too_many_arguments)]
+fn find_projection_safe(
+    p1: &[i32],
+    p2: &[i32],
+    bsize: BLOCK_SIZE,
+    mvy: i32,
+    mvx: i32,
+    wm: &mut WarpedMotionParams,
+    mi_row: i32,
+    mi_col: i32,
+) -> i32 {
+    c_assert!(
+        wm.wmtype as i32 == AFFINE as i32,
+        c"wm_params->wmtype == AFFINE",
+        c"upstream/aom/av1/common/warped_motion.c",
+        909,
+        c"av1_find_projection"
+    );
+    i32::from(
+        find_affine_int_safe(p1, p2, bsize, mvy, mvx, wm, mi_row, mi_col) != 0
+            || get_shear_params(wm) == 0,
+    )
+}
+
+// SAFETY: caller guarantees `wm` points to an initialized, writable
 // `WarpedMotionParams` with `wmtype == AFFINE`, and when `np > 0`, `pts1` and
 // `pts2` each point to `2 * np` readable initialized `i32` coordinates.
 pub unsafe extern "C-unwind" fn av1_find_projection(
@@ -3007,34 +2950,20 @@ pub unsafe extern "C-unwind" fn av1_find_projection(
     bsize: BLOCK_SIZE,
     mvy: i32,
     mvx: i32,
-    wm_params: *mut WarpedMotionParams,
-    mi_row: i32,
-    mi_col: i32,
+    wm: *mut WarpedMotionParams,
+    r: i32,
+    c: i32,
 ) -> i32 {
-    let wm = &mut *wm_params;
-    c_assert!(
-        wm.wmtype as i32 == AFFINE as i32,
-        c"wm_params->wmtype == AFFINE",
-        c"upstream/aom/av1/common/warped_motion.c",
-        909,
-        c"av1_find_projection"
-    );
-    let (p1, p2) = if np > 0 {
-        let len = (np as usize) * 2;
+    let n = np.max(0) as usize * 2;
+    let (p1, p2) = if n > 0 {
         (
-            core::slice::from_raw_parts(pts1, len),
-            core::slice::from_raw_parts(pts2, len),
+            core::slice::from_raw_parts(pts1, n),
+            core::slice::from_raw_parts(pts2, n),
         )
     } else {
         (&[][..], &[][..])
     };
-    if find_affine_int_safe(p1, p2, bsize, mvy, mvx, wm, mi_row, mi_col) != 0 {
-        return 1;
-    }
-    if get_shear_params(wm) == 0 {
-        return 1;
-    }
-    0
+    find_projection_safe(p1, p2, bsize, mvy, mvx, &mut *wm, r, c)
 }
 
 #[cfg(test)]

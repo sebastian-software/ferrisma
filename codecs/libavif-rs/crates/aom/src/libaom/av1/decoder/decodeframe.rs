@@ -133,9 +133,9 @@ mod core {
     use crate::av1::common::av1_common_int::partition_cdf_length;
     use crate::av1::common::blockd::{
         av1_get_max_uv_txsize, av1_get_txb_size_index, block_signals_txsize, bsize_to_max_depth,
-        bsize_to_tx_size_cat, get_partition_subsize, get_plane_block_size, max_neighbor_obmc,
-        mbmi_has_second_ref, mbmi_is_inter, mbmi_is_interintra_pred, mbmi_is_intrabc,
-        tx_size_from_tx_mode,
+        bsize_to_tx_size_cat, get_partition_subsize, get_plane_block_size, interintra_allowed_ref,
+        is_interintra_allowed_bsize, is_interintra_allowed_mode, max_neighbor_obmc,
+        mbmi_has_second_ref, mbmi_is_inter, mbmi_is_intrabc, tx_size_from_tx_mode,
     };
     use crate::av1::common::common::get_unsigned_bits;
     use crate::av1::common::common_data::{
@@ -4458,7 +4458,12 @@ mod core {
                 mi_col * MI_SIZE,
                 mi_row * MI_SIZE,
             );
-            if mbmi_is_interintra_pred(&mbmi) {
+            if i32::from(mbmi.ref_frame[0]) > INTRA_FRAME
+                && i32::from(mbmi.ref_frame[1]) == INTRA_FRAME
+                && is_interintra_allowed_bsize(mbmi.bsize) != 0
+                && is_interintra_allowed_mode(mbmi.mode) != 0
+                && interintra_allowed_ref(&mbmi.ref_frame)
+            {
                 ops.exec(PredCmd::BuildInterIntra(plane, bsize));
             }
         }

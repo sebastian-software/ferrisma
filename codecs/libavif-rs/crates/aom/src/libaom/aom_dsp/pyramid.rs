@@ -12,13 +12,11 @@
 // Ported from upstream/aom/aom_dsp/pyramid.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use ::core::mem::MaybeUninit;
+use ::core::ptr::{null, null_mut};
 
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
-use crate::av1::common::resize::{
-    av1_resize_plane, av1_resize_plane_to_half, should_resize_by_half,
-};
-use crate::platform::{c_assert, pthread_mutexattr_t};
+use crate::av1::common::resize::{av1_resize_plane, av1_resize_plane_to_half};
+use crate::platform::{pthread_mutexattr_t, sync_op, SyncOp};
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -26,6 +24,8 @@ mod core {
     use ::core::mem::MaybeUninit;
 
     use crate::aom_ports::bitops::get_msb;
+    use crate::av1::common::resize::should_resize_by_half;
+    use crate::platform::c_assert;
     use crate::types::{ImagePyramid, PyramidLayer, PYRAMID_ALIGNMENT, PYRAMID_PADDING};
 
     pub(super) const MAX_PYRAMID_LEVELS: usize = 32;
@@ -44,6 +44,24 @@ mod core {
         pub first_allocated_level: i32,
         pub buffer_size: usize,
         pub levels: [LevelSpec; MAX_PYRAMID_LEVELS],
+    }
+
+    pub(super) struct HbdLayer0Span {
+        pub src_len: usize,
+        pub dst_back: usize,
+        pub dst_len: usize,
+        pub w: usize,
+        pub h: usize,
+        pub dst_stride: usize,
+        pub src_stride: usize,
+    }
+
+    pub(super) struct ResizeLevelSpec {
+        pub input_w: i32,
+        pub input_h: i32,
+        pub use_half: bool,
+        pub dst_back: usize,
+        pub dst_len: usize,
     }
 
     #[inline]
@@ -104,6 +122,22 @@ mod core {
         }
     }
 
+    pub(super) fn init_pyramid_layers(
+        layers: &mut [PyramidLayer],
+        buffer_alloc: *mut u8,
+        layout: &PyramidLayout,
+    ) {
+        for level in layout.first_allocated_level as usize..layout.n_levels as usize {
+            let spec = layout.levels[level];
+            layers[level] = PyramidLayer {
+                buffer: buffer_alloc.wrapping_add(spec.offset),
+                width: spec.width,
+                height: spec.height,
+                stride: spec.stride,
+            };
+        }
+    }
+
     pub(super) fn get_pyramid_alloc_size(width: i32, height: i32, image_is_16bit: bool) -> usize {
         let layout = compute_pyramid_layout(width, height, image_is_16bit);
         let mut alloc_size = ::core::mem::size_of::<ImagePyramid>();
@@ -113,13 +147,124 @@ mod core {
         alloc_size.wrapping_add(layout.buffer_size)
     }
 
-    /// Replicates edge pixels into the `PYRAMID_PADDING` border surrounding a
-    /// `width x height` image stored at offset `(PYRAMID_PADDING, PYRAMID_PADDING)`
-    /// inside `buf` (with row stride `stride`).
-    ///
-    /// Operates on `&mut [MaybeUninit<u8>]` so uninitialized alignment-padding
-    /// columns beyond `width + 2 * PYRAMID_PADDING` are never read or assumed
-    /// initialized.
+    #[inline]
+    pub(super) fn assert_pyr_nonnull(is_null: bool, line: u32, func: &::core::ffi::CStr) {
+        c_assert!(
+            !is_null,
+            c"pyr",
+            c"upstream/aom/aom_dsp/pyramid.c",
+            line,
+            func
+        );
+    }
+
+    #[inline]
+    pub(super) fn assert_filled_postcondition(result: i32, filled_levels: i32, n_levels: i32) {
+        c_assert!(
+            !(result >= 0) || filled_levels >= n_levels,
+            c"IMPLIES(result >= 0, pyr->filled_levels >= n_levels)",
+            c"upstream/aom/aom_dsp/pyramid.c",
+            405,
+            c"aom_compute_pyramid"
+        );
+    }
+
+    #[inline]
+    pub(super) fn validate_fill_dims(
+        n_levels: i32,
+        max_levels: i32,
+        frame_width: i32,
+        frame_height: i32,
+    ) {
+        c_assert!(
+            n_levels <= max_levels,
+            c"n_levels <= frame_pyr->max_levels",
+            c"upstream/aom/aom_dsp/pyramid.c",
+            262,
+            c"fill_pyramid"
+        );
+        c_assert!(
+            (frame_width >> n_levels) >= 0,
+            c"(frame_width >> n_levels) >= 0",
+            c"upstream/aom/aom_dsp/pyramid.c",
+            271,
+            c"fill_pyramid"
+        );
+        c_assert!(
+            (frame_height >> n_levels) >= 0,
+            c"(frame_height >> n_levels) >= 0",
+            c"upstream/aom/aom_dsp/pyramid.c",
+            272,
+            c"fill_pyramid"
+        );
+    }
+
+    #[inline]
+    pub(super) fn hbd_layer0_span(
+        first_layer: PyramidLayer,
+        frame_width: i32,
+        frame_height: i32,
+        frame_stride: i32,
+    ) -> HbdLayer0Span {
+        c_assert!(
+            first_layer.width == frame_width,
+            c"first_layer->width == frame_width",
+            c"upstream/aom/aom_dsp/pyramid.c",
+            279,
+            c"fill_pyramid"
+        );
+        c_assert!(
+            first_layer.height == frame_height,
+            c"first_layer->height == frame_height",
+            c"upstream/aom/aom_dsp/pyramid.c",
+            280,
+            c"fill_pyramid"
+        );
+        let pad = PYRAMID_PADDING as usize;
+        let dst_stride = first_layer.stride as usize;
+        let src_stride = frame_stride as usize;
+        let (w, h) = (frame_width as usize, frame_height as usize);
+        let src_len = if h > 0 && w > 0 {
+            (h - 1) * src_stride + w
+        } else {
+            0
+        };
+        HbdLayer0Span {
+            src_len,
+            dst_back: pad * dst_stride + pad,
+            dst_len: (h + 2 * pad) * dst_stride,
+            w,
+            h,
+            dst_stride,
+            src_stride,
+        }
+    }
+
+    #[inline]
+    pub(super) fn level_resize_spec(this_layer: PyramidLayer) -> ResizeLevelSpec {
+        let input_w = this_layer.width << 1;
+        let input_h = this_layer.height << 1;
+        let use_half = should_resize_by_half(input_h, input_w, this_layer.height, this_layer.width);
+        if use_half {
+            c_assert!(
+                input_h % 2 == 0 && input_w % 2 == 0,
+                c"input_layer_height % 2 == 0 && input_layer_width % 2 == 0 && \"Input width or height cannot be odd.\"",
+                c"upstream/aom/aom_dsp/pyramid.c",
+                346,
+                c"fill_pyramid"
+            );
+        }
+        let pad = PYRAMID_PADDING as usize;
+        let stride_u = this_layer.stride as usize;
+        ResizeLevelSpec {
+            input_w,
+            input_h,
+            use_half,
+            dst_back: pad * stride_u + pad,
+            dst_len: (this_layer.height as usize + 2 * pad) * stride_u,
+        }
+    }
+
     pub(super) fn fill_border(
         buf: &mut [MaybeUninit<u8>],
         width: usize,
@@ -153,8 +298,6 @@ mod core {
         }
     }
 
-    /// Downshifts a high-bit-depth `u16` plane into an 8-bit padded pyramid
-    /// buffer and fills its border.
     pub(super) fn downshift_hbd_plane(
         src: &[u16],
         src_stride: usize,
@@ -175,6 +318,34 @@ mod core {
         }
         fill_border(dst, width, height, dst_stride);
     }
+
+    pub(super) fn run_fill_pyramid(
+        mut filled: i32,
+        max_l: i32,
+        nl: i32,
+        fw: i32,
+        fh: i32,
+        mut fill_level0: impl FnMut(),
+        mut fill_level: impl FnMut(usize) -> bool,
+        mut set_filled: impl FnMut(i32),
+    ) -> i32 {
+        validate_fill_dims(nl, max_l, fw, fh);
+        if filled >= nl {
+            return nl;
+        }
+        if filled == 0 {
+            fill_level0();
+            filled = 1;
+        }
+        for lv in filled as usize..nl as usize {
+            if !fill_level(lv) {
+                set_filled(nl);
+                return -1;
+            }
+        }
+        set_filled(nl);
+        nl
+    }
 }
 
 pub extern "C-unwind" fn aom_get_pyramid_alloc_size(
@@ -189,282 +360,156 @@ pub extern "C-unwind" fn aom_get_pyramid_alloc_size(
 // `get_msb` precondition). Returned pyramid must be freed with
 // `aom_free_pyramid`.
 pub unsafe extern "C-unwind" fn aom_alloc_pyramid(
-    width: i32,
-    height: i32,
-    image_is_16bit: bool,
+    w: i32,
+    h: i32,
+    is_16bit: bool,
 ) -> *mut ImagePyramid {
-    let layout = core::compute_pyramid_layout(width, height, image_is_16bit);
-    let pyr = aom_calloc(1, ::core::mem::size_of::<ImagePyramid>()) as *mut ImagePyramid;
+    let l = core::compute_pyramid_layout(w, h, is_16bit);
+    let pyr = aom_calloc(1, ::core::mem::size_of::<ImagePyramid>()).cast::<ImagePyramid>();
     if pyr.is_null() {
-        return ::core::ptr::null_mut();
+        return null_mut();
     }
-    let layers = aom_calloc(
-        layout.n_levels as usize,
-        ::core::mem::size_of::<PyramidLayer>(),
-    ) as *mut PyramidLayer;
+    let layers = aom_calloc(l.n_levels as usize, ::core::mem::size_of::<PyramidLayer>())
+        .cast::<PyramidLayer>();
     if layers.is_null() {
         aom_free(pyr.cast());
-        return ::core::ptr::null_mut();
+        return null_mut();
     }
-    (*pyr).layers = layers;
-    (*pyr).max_levels = layout.n_levels;
-    (*pyr).filled_levels = 0;
-
-    let buffer_alloc = aom_memalign(PYRAMID_ALIGNMENT as usize, layout.buffer_size) as *mut u8;
-    if buffer_alloc.is_null() {
-        aom_free(layers.cast());
-        aom_free(pyr.cast());
-        return ::core::ptr::null_mut();
+    ((*pyr).layers, (*pyr).max_levels, (*pyr).filled_levels) = (layers, l.n_levels, 0);
+    let buf = aom_memalign(PYRAMID_ALIGNMENT as usize, l.buffer_size).cast::<u8>();
+    if buf.is_null() {
+        (
+            (*pyr).layers = null_mut(),
+            aom_free(layers.cast()),
+            aom_free(pyr.cast()),
+        );
+        return null_mut();
     }
-    (*pyr).buffer_alloc = buffer_alloc;
-
-    let layers_slice = ::core::slice::from_raw_parts_mut(layers, layout.n_levels as usize);
-    for level in layout.first_allocated_level as usize..layout.n_levels as usize {
-        let spec = layout.levels[level];
-        layers_slice[level] = PyramidLayer {
-            buffer: buffer_alloc.add(spec.offset),
-            width: spec.width,
-            height: spec.height,
-            stride: spec.stride,
-        };
-    }
-
-    crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+    (*pyr).buffer_alloc = buf;
+    core::init_pyramid_layers(
+        ::core::slice::from_raw_parts_mut(layers, l.n_levels as usize),
+        buf,
+        &l,
+    );
+    sync_op(SyncOp::MutexInit(
         &raw mut (*pyr).mutex,
-        ::core::ptr::null::<pthread_mutexattr_t>(),
+        null::<pthread_mutexattr_t>(),
     ));
     pyr
 }
 
-// SAFETY: caller holds `(*frame_pyr).mutex`, guarantees `frame` points to a
-// valid `YV12_BUFFER_CONFIG`, `frame_pyr` points to an allocated `ImagePyramid`,
-// and `0 < n_levels <= (*frame_pyr).max_levels`.
-//
-// Concurrency contract (`pyramid.h`): sibling worker threads may concurrently
-// read already-filled `layers[0..filled_levels]` and their buffers without
-// locking `(*frame_pyr).mutex`. Therefore this function accesses `layers`
-// strictly via raw pointers and only mutates `layers[0]` when
-// `filled_levels == 0` (before any reader can observe it) and only mutates the
-// buffers of unfilled layers `already_filled_levels..n_levels`.
+// SAFETY: caller holds `(*fp).mutex`, guarantees `f` points to a valid
+// `YV12_BUFFER_CONFIG`, `fp` points to an allocated `ImagePyramid`, and
+// `0 < n_levels <= (*fp).max_levels`. Accesses `layers` strictly via raw
+// pointers so concurrent readers on `layers[0..filled_levels]` never alias.
 #[inline]
 unsafe fn fill_pyramid_locked(
-    frame: *const YV12_BUFFER_CONFIG,
-    bit_depth: i32,
-    n_levels: i32,
-    frame_pyr: *mut ImagePyramid,
+    f: *const YV12_BUFFER_CONFIG,
+    bd: i32,
+    nl: i32,
+    fp: *mut ImagePyramid,
 ) -> i32 {
-    let mut already_filled_levels = (*frame_pyr).filled_levels;
-    c_assert!(
-        n_levels <= (*frame_pyr).max_levels,
-        c"n_levels <= frame_pyr->max_levels",
-        c"upstream/aom/aom_dsp/pyramid.c",
-        262,
-        c"fill_pyramid"
+    use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+    let (fw, fh, fs, lp) = (
+        (*f).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        (*f).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+        (*f).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+        (*fp).layers,
     );
-    if already_filled_levels >= n_levels {
-        return n_levels;
-    }
-
-    let frame_width = (*frame).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-    let frame_height = (*frame).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-    let frame_stride = (*frame).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    c_assert!(
-        (frame_width >> n_levels) >= 0,
-        c"(frame_width >> n_levels) >= 0",
-        c"upstream/aom/aom_dsp/pyramid.c",
-        271,
-        c"fill_pyramid"
-    );
-    c_assert!(
-        (frame_height >> n_levels) >= 0,
-        c"(frame_height >> n_levels) >= 0",
-        c"upstream/aom/aom_dsp/pyramid.c",
-        272,
-        c"fill_pyramid"
-    );
-
-    let pad = PYRAMID_PADDING as usize;
-    let layers_ptr = (*frame_pyr).layers;
-
-    if already_filled_levels == 0 {
-        let first_layer = layers_ptr;
-        if (*frame).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-            c_assert!(
-                (*first_layer).width == frame_width,
-                c"first_layer->width == frame_width",
-                c"upstream/aom/aom_dsp/pyramid.c",
-                279,
-                c"fill_pyramid"
-            );
-            c_assert!(
-                (*first_layer).height == frame_height,
-                c"first_layer->height == frame_height",
-                c"upstream/aom/aom_dsp/pyramid.c",
-                280,
-                c"fill_pyramid"
-            );
-            let frame_buffer = ::core::ptr::with_exposed_provenance::<u16>(
-                (*frame).c2rust_unnamed_4.c2rust_unnamed.y_buffer.addr() << 1,
-            );
-            let pyr_stride = (*first_layer).stride as usize;
-            let w = frame_width as usize;
-            let h = frame_height as usize;
-            let src_len = if h > 0 && w > 0 {
-                (h - 1) * (frame_stride as usize) + w
+    core::run_fill_pyramid(
+        (*fp).filled_levels,
+        (*fp).max_levels,
+        nl,
+        fw,
+        fh,
+        || {
+            let yb = (*f).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
+            if (*f).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
+                let (l0, s16) = (
+                    *lp,
+                    ::core::ptr::with_exposed_provenance::<u16>(yb.addr() << 1),
+                );
+                let sp = core::hbd_layer0_span(l0, fw, fh, fs);
+                core::downshift_hbd_plane(
+                    sl(s16, sp.src_len),
+                    sp.src_stride,
+                    slm(l0.buffer.sub(sp.dst_back).cast(), sp.dst_len),
+                    sp.dst_stride,
+                    sp.w,
+                    sp.h,
+                    bd - 8,
+                );
             } else {
-                0
+                lp.write(PyramidLayer {
+                    buffer: yb,
+                    width: fw,
+                    height: fh,
+                    stride: fs,
+                });
+            }
+        },
+        |lv| {
+            let (p, t) = (*lp.add(lv - 1), *lp.add(lv));
+            let rs = core::level_resize_spec(t);
+            let rfn = if rs.use_half {
+                av1_resize_plane_to_half
+            } else {
+                av1_resize_plane
             };
-            let src = ::core::slice::from_raw_parts(frame_buffer, src_len);
-            let dst_base = (*first_layer).buffer.sub(pad * pyr_stride + pad);
-            let dst = ::core::slice::from_raw_parts_mut(
-                dst_base.cast::<MaybeUninit<u8>>(),
-                (h + 2 * pad) * pyr_stride,
+            let ok = rfn(
+                p.buffer, rs.input_h, rs.input_w, p.stride, t.buffer, t.height, t.width, t.stride,
             );
-            core::downshift_hbd_plane(
-                src,
-                frame_stride as usize,
-                dst,
-                pyr_stride,
-                w,
-                h,
-                bit_depth - 8,
-            );
-        } else {
-            (*first_layer).buffer = (*frame).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-            (*first_layer).width = frame_width;
-            (*first_layer).height = frame_height;
-            (*first_layer).stride = frame_stride;
-        }
-        already_filled_levels = 1;
-    }
-
-    for level in already_filled_levels as usize..n_levels as usize {
-        // Read layer descriptors via raw pointers so already-filled layers
-        // `[0..already_filled_levels]` are never retagged `&mut`.
-        let prev_layer = *layers_ptr.add(level - 1);
-        let this_layer = *layers_ptr.add(level);
-        let prev_buffer = prev_layer.buffer;
-        let prev_stride = prev_layer.stride;
-        let this_buffer = this_layer.buffer;
-        let this_width = this_layer.width;
-        let this_height = this_layer.height;
-        let this_stride = this_layer.stride;
-        let input_layer_width = this_width << 1;
-        let input_layer_height = this_height << 1;
-        let mem_status = if should_resize_by_half(
-            input_layer_height,
-            input_layer_width,
-            this_height,
-            this_width,
-        ) {
-            c_assert!(
-                input_layer_height % 2 == 0 && input_layer_width % 2 == 0,
-                c"input_layer_height % 2 == 0 && input_layer_width % 2 == 0 && \"Input width or height cannot be odd.\"",
-                c"upstream/aom/aom_dsp/pyramid.c",
-                346,
-                c"fill_pyramid"
-            );
-            av1_resize_plane_to_half(
-                prev_buffer,
-                input_layer_height,
-                input_layer_width,
-                prev_stride,
-                this_buffer,
-                this_height,
-                this_width,
-                this_stride,
-            )
-        } else {
-            av1_resize_plane(
-                prev_buffer,
-                input_layer_height,
-                input_layer_width,
-                prev_stride,
-                this_buffer,
-                this_height,
-                this_width,
-                this_stride,
-            )
-        };
-        if !mem_status {
-            (*frame_pyr).filled_levels = n_levels;
-            return -1;
-        }
-        let stride_u = this_stride as usize;
-        let dst_base = this_buffer.sub(pad * stride_u + pad);
-        let dst = ::core::slice::from_raw_parts_mut(
-            dst_base.cast::<MaybeUninit<u8>>(),
-            (this_height as usize + 2 * pad) * stride_u,
-        );
-        core::fill_border(dst, this_width as usize, this_height as usize, stride_u);
-    }
-
-    (*frame_pyr).filled_levels = n_levels;
-    n_levels
+            if ok {
+                core::fill_border(
+                    slm(t.buffer.sub(rs.dst_back).cast(), rs.dst_len),
+                    t.width as usize,
+                    t.height as usize,
+                    t.stride as usize,
+                );
+            }
+            ok
+        },
+        |v| (*fp).filled_levels = v,
+    )
 }
 
 // SAFETY: caller guarantees `pyr` points to an allocated `ImagePyramid` and
 // `frame` points to a valid `YV12_BUFFER_CONFIG` matching `pyr`'s dimensions.
-// Access to mutable pyramid fields is serialized by `(*pyr).mutex` without
-// forming `&mut *pyr`.
 pub unsafe extern "C-unwind" fn aom_compute_pyramid(
     frame: *const YV12_BUFFER_CONFIG,
-    bit_depth: i32,
-    mut n_levels: i32,
+    bd: i32,
+    nl: i32,
     pyr: *mut ImagePyramid,
 ) -> i32 {
-    c_assert!(
-        !pyr.is_null(),
-        c"pyr",
-        c"upstream/aom/aom_dsp/pyramid.c",
-        385,
-        c"aom_compute_pyramid"
-    );
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
-    let max_levels = (*pyr).max_levels;
-    if n_levels > max_levels {
-        n_levels = max_levels;
-    }
-    let mut result = n_levels;
-    if (*pyr).filled_levels < n_levels {
-        result = fill_pyramid_locked(frame, bit_depth, n_levels, pyr);
-    }
-    c_assert!(
-        !(result >= 0) || (*pyr).filled_levels >= n_levels,
-        c"IMPLIES(result >= 0, pyr->filled_levels >= n_levels)",
-        c"upstream/aom/aom_dsp/pyramid.c",
-        405,
-        c"aom_compute_pyramid"
-    );
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
-    result
+    core::assert_pyr_nonnull(pyr.is_null(), 385, c"aom_compute_pyramid");
+    sync_op(SyncOp::MutexLock(&raw mut (*pyr).mutex));
+    let nl = nl.min((*pyr).max_levels);
+    let res = if (*pyr).filled_levels < nl {
+        fill_pyramid_locked(frame, bd, nl, pyr)
+    } else {
+        nl
+    };
+    core::assert_filled_postcondition(res, (*pyr).filled_levels, nl);
+    sync_op(SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
+    res
 }
 
 // SAFETY: caller guarantees `pyr` points to an allocated `ImagePyramid`.
-pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(
-    pyr: *mut ImagePyramid,
-    n_levels: i32,
-) -> bool {
-    c_assert!(
-        !pyr.is_null(),
-        c"pyr",
-        c"upstream/aom/aom_dsp/pyramid.c",
-        425,
-        c"aom_is_pyramid_valid"
-    );
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
-    let result = (*pyr).filled_levels >= n_levels;
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
-    result
+pub unsafe extern "C-unwind" fn aom_is_pyramid_valid(pyr: *mut ImagePyramid, nl: i32) -> bool {
+    core::assert_pyr_nonnull(pyr.is_null(), 425, c"aom_is_pyramid_valid");
+    sync_op(SyncOp::MutexLock(&raw mut (*pyr).mutex));
+    let ok = (*pyr).filled_levels >= nl;
+    sync_op(SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
+    ok
 }
 
 // SAFETY: caller guarantees `pyr` is either null or points to an allocated
 // `ImagePyramid`.
 pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
-        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(&raw mut (*pyr).mutex));
+        sync_op(SyncOp::MutexLock(&raw mut (*pyr).mutex));
         (*pyr).filled_levels = 0;
-        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
+        sync_op(SyncOp::MutexUnlock(&raw mut (*pyr).mutex));
     }
 }
 
@@ -472,15 +517,19 @@ pub unsafe extern "C-unwind" fn aom_invalidate_pyramid(pyr: *mut ImagePyramid) {
 // owned `ImagePyramid` allocated by `aom_alloc_pyramid` with no concurrent users.
 pub unsafe extern "C-unwind" fn aom_free_pyramid(pyr: *mut ImagePyramid) {
     if !pyr.is_null() {
-        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(&raw mut (*pyr).mutex));
-        aom_free((*pyr).buffer_alloc.cast());
-        aom_free((*pyr).layers.cast());
-        aom_free(pyr.cast());
+        sync_op(SyncOp::MutexDestroy(&raw mut (*pyr).mutex));
+        (
+            aom_free((*pyr).buffer_alloc.cast()),
+            aom_free((*pyr).layers.cast()),
+            aom_free(pyr.cast()),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use ::core::mem::MaybeUninit;
+
     use super::*;
 
     #[test]
@@ -503,8 +552,6 @@ mod tests {
         }
         core::downshift_hbd_plane(&src16, w, &mut buf, stride, w, h, 2);
 
-        // Verify top-left corner, interior, and bottom-right border replication.
-        // SAFETY: `downshift_hbd_plane` initialized all pixels in `[0..h+2*pad] x [0..w+2*pad]`.
         unsafe {
             let tl = buf[pad * stride + pad].assume_init();
             assert_eq!(tl, 0);
@@ -520,7 +567,6 @@ mod tests {
 
     #[test]
     fn alloc_invalidate_and_free_pyramid() {
-        // SAFETY: valid positive dimensions; freed before returning.
         unsafe {
             let pyr = aom_alloc_pyramid(64, 64, false);
             assert!(!pyr.is_null());
@@ -528,7 +574,7 @@ mod tests {
             aom_invalidate_pyramid(pyr);
             assert!(!aom_is_pyramid_valid(pyr, 1));
             aom_free_pyramid(pyr);
-            aom_free_pyramid(::core::ptr::null_mut());
+            aom_free_pyramid(null_mut());
         }
     }
 
@@ -545,21 +591,16 @@ mod tests {
                 frame_buf[(y * STRIDE + x) as usize] = ((x * 5 + y * 9) & 0xff) as u8;
             }
         }
-        // SAFETY: all-zero `YV12_BUFFER_CONFIG` with initialized Y plane metadata.
         let mut frame: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
         frame.c2rust_unnamed_1.c2rust_unnamed.y_crop_width = W;
         frame.c2rust_unnamed_2.c2rust_unnamed.y_crop_height = H;
         frame.c2rust_unnamed_3.c2rust_unnamed.y_stride = STRIDE;
-        // SAFETY: `(BORDER, BORDER)` is strictly inside `frame_buf`.
         frame.c2rust_unnamed_4.c2rust_unnamed.y_buffer = unsafe {
             frame_buf
                 .as_mut_ptr()
                 .add((BORDER * STRIDE + BORDER) as usize)
         };
 
-        // SAFETY: valid frame and pyramid pointers; thread A reads already-filled
-        // layer 0 without locking while thread B fills deeper layers 1..3 under
-        // `(*pyr).mutex` (per `pyramid.h` contract).
         unsafe {
             let pyr = aom_alloc_pyramid(W, H, false);
             assert!(!pyr.is_null());
