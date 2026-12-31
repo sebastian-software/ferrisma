@@ -18,259 +18,410 @@
 // only in highbd_intrapred_asm_sse2.asm and are not translated (ADR 0058).
 //
 // Translation notes:
-// - `(void)x;` becomes `let _ = x;`.
-// - `uint16_t **dst` parameters of the store helpers become `*mut *mut u16`.
+// - Store helpers take `dst: *mut u16` directly and index rows by `stride`.
 // - `(int16_t)` arguments of `_mm_set1_epi16` become `as i16`.
 use core::arch::x86_64::*;
+
+// -----------------------------------------------------------------------------
+// Safe SSE2 helpers
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn load_u16x4(s: &[u16; 4]) -> __m128i {
+    _mm_setr_epi16(s[0] as i16, s[1] as i16, s[2] as i16, s[3] as i16, 0, 0, 0, 0)
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn load_u16x8(s: &[u16; 8]) -> __m128i {
+    _mm_setr_epi16(
+        s[0] as i16,
+        s[1] as i16,
+        s[2] as i16,
+        s[3] as i16,
+        s[4] as i16,
+        s[5] as i16,
+        s[6] as i16,
+        s[7] as i16,
+    )
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn h_rows_4_lo(left: &[u16; 4]) -> [__m128i; 4] {
+    let v = load_u16x4(left);
+    [
+        _mm_shufflelo_epi16::<0x0>(v),
+        _mm_shufflelo_epi16::<0x55>(v),
+        _mm_shufflelo_epi16::<0xaa>(v),
+        _mm_shufflelo_epi16::<0xff>(v),
+    ]
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn h_rows_4_wide(left: &[u16; 4]) -> [__m128i; 4] {
+    let r = h_rows_4_lo(left);
+    [
+        _mm_unpacklo_epi64(r[0], r[0]),
+        _mm_unpacklo_epi64(r[1], r[1]),
+        _mm_unpacklo_epi64(r[2], r[2]),
+        _mm_unpacklo_epi64(r[3], r[3]),
+    ]
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn h_rows_8_wide(left: &[u16; 8]) -> [__m128i; 8] {
+    let v = load_u16x8(left);
+    let r0 = _mm_shufflelo_epi16::<0x0>(v);
+    let r1 = _mm_shufflelo_epi16::<0x55>(v);
+    let r2 = _mm_shufflelo_epi16::<0xaa>(v);
+    let r3 = _mm_shufflelo_epi16::<0xff>(v);
+    let r4 = _mm_shufflehi_epi16::<0x0>(v);
+    let r5 = _mm_shufflehi_epi16::<0x55>(v);
+    let r6 = _mm_shufflehi_epi16::<0xaa>(v);
+    let r7 = _mm_shufflehi_epi16::<0xff>(v);
+    [
+        _mm_unpacklo_epi64(r0, r0),
+        _mm_unpacklo_epi64(r1, r1),
+        _mm_unpacklo_epi64(r2, r2),
+        _mm_unpacklo_epi64(r3, r3),
+        _mm_unpackhi_epi64(r4, r4),
+        _mm_unpackhi_epi64(r5, r5),
+        _mm_unpackhi_epi64(r6, r6),
+        _mm_unpackhi_epi64(r7, r7),
+    ]
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_sum_4_arr(r: &[u16; 4]) -> __m128i {
+    let dcba = load_u16x4(r);
+    let xxdc = _mm_shufflelo_epi16::<0xe>(dcba);
+    let a = _mm_add_epi16(dcba, xxdc);
+    _mm_add_epi16(a, _mm_shufflelo_epi16::<0x1>(a))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_sum_8_arr(r: &[u16; 8]) -> __m128i {
+    let ref_u16 = load_u16x8(r);
+    let dcba = _mm_add_epi16(ref_u16, _mm_srli_si128::<8>(ref_u16));
+    let xxdc = _mm_shufflelo_epi16::<0xe>(dcba);
+    let a = _mm_add_epi16(dcba, xxdc);
+    _mm_add_epi16(a, _mm_shufflelo_epi16::<0x1>(a))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_sum_16_arr(r: &[u16; 16]) -> __m128i {
+    let lo = dc_sum_8_arr(r[0..8].try_into().unwrap());
+    let hi = dc_sum_8_arr(r[8..16].try_into().unwrap());
+    _mm_add_epi16(lo, hi)
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_sum_32_arr(r: &[u16; 32]) -> __m128i {
+    let zero = _mm_setzero_si128();
+    let sum_a = dc_sum_16_arr(r[0..16].try_into().unwrap());
+    let sum_b = dc_sum_16_arr(r[16..32].try_into().unwrap());
+    _mm_add_epi32(_mm_unpacklo_epi16(sum_a, zero), _mm_unpacklo_epi16(sum_b, zero))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn splat_low_u16(dc: __m128i) -> __m128i {
+    let lo = _mm_shufflelo_epi16::<0>(dc);
+    _mm_unpacklo_epi64(lo, lo)
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_avg_4(r: &[u16; 4]) -> __m128i {
+    splat_low_u16(_mm_srli_epi16::<2>(_mm_add_epi16(dc_sum_4_arr(r), _mm_cvtsi32_si128(2))))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_avg_8(r: &[u16; 8]) -> __m128i {
+    splat_low_u16(_mm_srli_epi16::<3>(_mm_add_epi16(dc_sum_8_arr(r), _mm_cvtsi32_si128(4))))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_avg_16(r: &[u16; 16]) -> __m128i {
+    splat_low_u16(_mm_srli_epi16::<4>(_mm_add_epi16(dc_sum_16_arr(r), _mm_cvtsi32_si128(8))))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_avg_32(r: &[u16; 32]) -> __m128i {
+    splat_low_u16(_mm_srli_epi32::<5>(_mm_add_epi32(dc_sum_32_arr(r), _mm_cvtsi32_si128(16))))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_128_vec(bd: i32) -> __m128i {
+    splat_low_u16(_mm_cvtsi32_si128(1 << (bd - 1)))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_rect_4_8(a: &[u16; 4], b: &[u16; 8]) -> __m128i {
+    let sum = _mm_add_epi16(dc_sum_4_arr(a), dc_sum_8_arr(b));
+    let sum32 = ((_mm_cvtsi128_si32(sum) as u32 >> 16) + 6) / 12;
+    _mm_set1_epi16(sum32 as i16)
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_rect_8_16(a: &[u16; 8], b: &[u16; 16]) -> __m128i {
+    let zero = _mm_setzero_si128();
+    let sum = _mm_add_epi32(
+        _mm_unpacklo_epi16(dc_sum_8_arr(a), zero),
+        _mm_unpacklo_epi16(dc_sum_16_arr(b), zero),
+    );
+    let sum32 = (_mm_cvtsi128_si32(sum) as u32 + 12) / 24;
+    _mm_set1_epi16(sum32 as i16)
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn dc_rect_16_32(a: &[u16; 16], b: &[u16; 32]) -> __m128i {
+    let zero = _mm_setzero_si128();
+    let sum = _mm_add_epi32(
+        _mm_unpacklo_epi16(dc_sum_16_arr(a), zero),
+        dc_sum_32_arr(b),
+    );
+    let sum32 = (_mm_cvtsi128_si32(sum) as u32 + 24) / 48;
+    _mm_set1_epi16(sum32 as i16)
+}
+
+// -----------------------------------------------------------------------------
+// Narrow store helpers
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn store_rows_4(mut dst: *mut u16, stride: isize, rows: &[__m128i]) {
+    // SAFETY: caller guarantees `dst` has `rows.len()` writable rows of 4 `u16` at `stride`.
+    for &row in rows {
+        _mm_storel_epi64(dst as *mut __m128i, row);
+        dst = dst.offset(stride);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn store_fill_4(mut dst: *mut u16, stride: isize, height: usize, val: __m128i) {
+    // SAFETY: caller guarantees `dst` has `height` writable rows of 4 `u16` at `stride`.
+    for _ in 0..height {
+        _mm_storel_epi64(dst as *mut __m128i, val);
+        dst = dst.offset(stride);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn store_rows_8n<const VECS: usize>(mut dst: *mut u16, stride: isize, rows: &[__m128i]) {
+    // SAFETY: caller guarantees `dst` has `rows.len()` 16-byte-aligned writable rows of
+    // `8 * VECS` `u16` samples at `stride`.
+    for &row in rows {
+        for v in 0..VECS {
+            _mm_store_si128(dst.add(v * 8) as *mut __m128i, row);
+        }
+        dst = dst.offset(stride);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn store_fill_8n<const VECS: usize>(
+    mut dst: *mut u16,
+    stride: isize,
+    height: usize,
+    val: __m128i,
+) {
+    // SAFETY: caller guarantees `dst` has `height` 16-byte-aligned writable rows of `8 * VECS`
+    // `u16` samples at `stride`.
+    for _ in 0..height {
+        for v in 0..VECS {
+            _mm_store_si128(dst.add(v * 8) as *mut __m128i, val);
+        }
+        dst = dst.offset(stride);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn store_v_8n<const VECS: usize>(
+    mut dst: *mut u16,
+    stride: isize,
+    height: usize,
+    row: &[__m128i; VECS],
+) {
+    // SAFETY: caller guarantees `dst` has `height` 16-byte-aligned writable rows of `8 * VECS`
+    // `u16` samples at `stride`.
+    for _ in 0..height {
+        for (v, &vec) in row.iter().enumerate() {
+            _mm_store_si128(dst.add(v * 8) as *mut __m128i, vec);
+        }
+        dst = dst.offset(stride);
+    }
+}
 
 // -----------------------------------------------------------------------------
 // H_PRED
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x4_sse2(mut dst: *mut u16, stride: isize,
-                                                                above: *const u16, left: *const u16,
-                                                                bd: i32) {
-    let left_u16 = _mm_loadl_epi64(left as *const __m128i);
-    let row0 = _mm_shufflelo_epi16::<0x0>(left_u16);
-    let row1 = _mm_shufflelo_epi16::<0x55>(left_u16);
-    let row2 = _mm_shufflelo_epi16::<0xaa>(left_u16);
-    let row3 = _mm_shufflelo_epi16::<0xff>(left_u16);
-    let _ = above;
-    let _ = bd;
-    _mm_storel_epi64(dst as *mut __m128i, row0);
-    dst = dst.offset(stride);
-    _mm_storel_epi64(dst as *mut __m128i, row1);
-    dst = dst.offset(stride);
-    _mm_storel_epi64(dst as *mut __m128i, row2);
-    dst = dst.offset(stride);
-    _mm_storel_epi64(dst as *mut __m128i, row3);
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 writable rows
+    // of 4 `u16` at `stride`.
+    store_rows_4(dst, stride, &h_rows_4_lo(&*(left as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x8_sse2(mut dst: *mut u16, stride: isize,
-                                                                above: *const u16, mut left: *const u16,
-                                                                bd: i32) {
-    aom_highbd_h_predictor_4x4_sse2(dst, stride, above, left, bd);
-    dst = dst.offset(stride << 2);
-    left = left.add(4);
-    aom_highbd_h_predictor_4x4_sse2(dst, stride, above, left, bd);
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 writable rows
+    // of 4 `u16` at `stride`.
+    store_rows_4(dst, stride, &h_rows_4_lo(&*(left as *const [u16; 4])));
+    store_rows_4(dst.offset(stride << 2), stride, &h_rows_4_lo(&*(left.add(4) as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x4_sse2(mut dst: *mut u16, stride: isize,
-                                                                above: *const u16, left: *const u16,
-                                                                bd: i32) {
-    let left_u16 = _mm_load_si128(left as *const __m128i);
-    let row0 = _mm_shufflelo_epi16::<0x0>(left_u16);
-    let row1 = _mm_shufflelo_epi16::<0x55>(left_u16);
-    let row2 = _mm_shufflelo_epi16::<0xaa>(left_u16);
-    let row3 = _mm_shufflelo_epi16::<0xff>(left_u16);
-    let _ = above;
-    let _ = bd;
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row0, row0));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row1, row1));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row2, row2));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row3, row3));
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 4 initialized `u16` and `dst` has 4
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_rows_8n::<1>(dst, stride, &h_rows_4_wide(&*(left as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x8_sse2(mut dst: *mut u16, stride: isize,
-                                                                above: *const u16, left: *const u16,
-                                                                bd: i32) {
-    let left_u16 = _mm_load_si128(left as *const __m128i);
-    let row0 = _mm_shufflelo_epi16::<0x0>(left_u16);
-    let row1 = _mm_shufflelo_epi16::<0x55>(left_u16);
-    let row2 = _mm_shufflelo_epi16::<0xaa>(left_u16);
-    let row3 = _mm_shufflelo_epi16::<0xff>(left_u16);
-    let row4 = _mm_shufflehi_epi16::<0x0>(left_u16);
-    let row5 = _mm_shufflehi_epi16::<0x55>(left_u16);
-    let row6 = _mm_shufflehi_epi16::<0xaa>(left_u16);
-    let row7 = _mm_shufflehi_epi16::<0xff>(left_u16);
-    let _ = above;
-    let _ = bd;
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row0, row0));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row1, row1));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row2, row2));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpacklo_epi64(row3, row3));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpackhi_epi64(row4, row4));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpackhi_epi64(row5, row5));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpackhi_epi64(row6, row6));
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, _mm_unpackhi_epi64(row7, row7));
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 8 initialized `u16` and `dst` has 8
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_rows_8n::<1>(dst, stride, &h_rows_8_wide(&*(left as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x16_sse2(mut dst: *mut u16, stride: isize,
-                                                                 above: *const u16, mut left: *const u16,
-                                                                 bd: i32) {
-    aom_highbd_h_predictor_8x8_sse2(dst, stride, above, left, bd);
-    dst = dst.offset(stride << 3);
-    left = left.add(8);
-    aom_highbd_h_predictor_8x8_sse2(dst, stride, above, left, bd);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_store_16_unpacklo(dst: *mut *mut u16, stride: isize, row: *const __m128i) {
-    let val = _mm_unpacklo_epi64(*row, *row);
-    _mm_store_si128(*dst as *mut __m128i, val);
-    _mm_store_si128((*dst).add(8) as *mut __m128i, val);
-    *dst = (*dst).offset(stride);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_store_16_unpackhi(dst: *mut *mut u16, stride: isize, row: *const __m128i) {
-    let val = _mm_unpackhi_epi64(*row, *row);
-    _mm_store_si128(*dst as *mut __m128i, val);
-    _mm_store_si128((*dst).add(8) as *mut __m128i, val);
-    *dst = (*dst).offset(stride);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_predictor_16x8(mut dst: *mut u16, stride: isize, left: *const u16) {
-    let left_u16 = _mm_load_si128(left as *const __m128i);
-    let row0 = _mm_shufflelo_epi16::<0x0>(left_u16);
-    let row1 = _mm_shufflelo_epi16::<0x55>(left_u16);
-    let row2 = _mm_shufflelo_epi16::<0xaa>(left_u16);
-    let row3 = _mm_shufflelo_epi16::<0xff>(left_u16);
-    let row4 = _mm_shufflehi_epi16::<0x0>(left_u16);
-    let row5 = _mm_shufflehi_epi16::<0x55>(left_u16);
-    let row6 = _mm_shufflehi_epi16::<0xaa>(left_u16);
-    let row7 = _mm_shufflehi_epi16::<0xff>(left_u16);
-    h_store_16_unpacklo(&mut dst, stride, &row0);
-    h_store_16_unpacklo(&mut dst, stride, &row1);
-    h_store_16_unpacklo(&mut dst, stride, &row2);
-    h_store_16_unpacklo(&mut dst, stride, &row3);
-    h_store_16_unpackhi(&mut dst, stride, &row4);
-    h_store_16_unpackhi(&mut dst, stride, &row5);
-    h_store_16_unpackhi(&mut dst, stride, &row6);
-    h_store_16_unpackhi(&mut dst, stride, &row7);
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 16 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_rows_8n::<1>(dst, stride, &h_rows_8_wide(&*(left as *const [u16; 8])));
+    store_rows_8n::<1>(
+        dst.offset(stride << 3),
+        stride,
+        &h_rows_8_wide(&*(left.add(8) as *const [u16; 8])),
+    );
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x8_sse2(dst: *mut u16, stride: isize,
-                                                                 above: *const u16, left: *const u16,
-                                                                 bd: i32) {
-    let _ = above;
-    let _ = bd;
-    h_predictor_16x8(dst, stride, left);
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 8 initialized `u16` and `dst` has 8
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_rows_8n::<2>(dst, stride, &h_rows_8_wide(&*(left as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x16_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, mut left: *const u16,
-                                                                  bd: i32) {
-    let _ = above;
-    let _ = bd;
-
-    let mut i = 0;
-    while i < 2 {
-        h_predictor_16x8(dst, stride, left);
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x16_sse2(
+    mut dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    mut left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 16 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    for _ in 0..2 {
+        store_rows_8n::<2>(dst, stride, &h_rows_8_wide(&*(left as *const [u16; 8])));
         dst = dst.offset(stride << 3);
-        i += 1;
         left = left.add(8);
     }
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x32_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, mut left: *const u16,
-                                                                  bd: i32) {
-    let _ = above;
-    let _ = bd;
-
-    let mut i = 0;
-    while i < 4 {
-        h_predictor_16x8(dst, stride, left);
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x32_sse2(
+    mut dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    mut left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 32 initialized `u16` and `dst` has 32
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    for _ in 0..4 {
+        store_rows_8n::<2>(dst, stride, &h_rows_8_wide(&*(left as *const [u16; 8])));
         dst = dst.offset(stride << 3);
-        i += 1;
-        left = left.add(8);
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_store_32_unpacklo(dst: *mut *mut u16, stride: isize, row: *const __m128i) {
-    let val = _mm_unpacklo_epi64(*row, *row);
-    _mm_store_si128(*dst as *mut __m128i, val);
-    _mm_store_si128((*dst).add(8) as *mut __m128i, val);
-    _mm_store_si128((*dst).add(16) as *mut __m128i, val);
-    _mm_store_si128((*dst).add(24) as *mut __m128i, val);
-    *dst = (*dst).offset(stride);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_store_32_unpackhi(dst: *mut *mut u16, stride: isize, row: *const __m128i) {
-    let val = _mm_unpackhi_epi64(*row, *row);
-    _mm_store_si128(*dst as *mut __m128i, val);
-    _mm_store_si128((*dst).add(8) as *mut __m128i, val);
-    _mm_store_si128((*dst).add(16) as *mut __m128i, val);
-    _mm_store_si128((*dst).add(24) as *mut __m128i, val);
-    *dst = (*dst).offset(stride);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_predictor_32x8(mut dst: *mut u16, stride: isize, left: *const u16) {
-    let left_u16 = _mm_load_si128(left as *const __m128i);
-    let row0 = _mm_shufflelo_epi16::<0x0>(left_u16);
-    let row1 = _mm_shufflelo_epi16::<0x55>(left_u16);
-    let row2 = _mm_shufflelo_epi16::<0xaa>(left_u16);
-    let row3 = _mm_shufflelo_epi16::<0xff>(left_u16);
-    let row4 = _mm_shufflehi_epi16::<0x0>(left_u16);
-    let row5 = _mm_shufflehi_epi16::<0x55>(left_u16);
-    let row6 = _mm_shufflehi_epi16::<0xaa>(left_u16);
-    let row7 = _mm_shufflehi_epi16::<0xff>(left_u16);
-    h_store_32_unpacklo(&mut dst, stride, &row0);
-    h_store_32_unpacklo(&mut dst, stride, &row1);
-    h_store_32_unpacklo(&mut dst, stride, &row2);
-    h_store_32_unpacklo(&mut dst, stride, &row3);
-    h_store_32_unpackhi(&mut dst, stride, &row4);
-    h_store_32_unpackhi(&mut dst, stride, &row5);
-    h_store_32_unpackhi(&mut dst, stride, &row6);
-    h_store_32_unpackhi(&mut dst, stride, &row7);
-}
-
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x16_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, mut left: *const u16,
-                                                                  bd: i32) {
-    let _ = above;
-    let _ = bd;
-
-    let mut i = 0;
-    while i < 2 {
-        h_predictor_32x8(dst, stride, left);
-        dst = dst.offset(stride << 3);
-        i += 1;
         left = left.add(8);
     }
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x32_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, mut left: *const u16,
-                                                                  bd: i32) {
-    let _ = above;
-    let _ = bd;
-
-    let mut i = 0;
-    while i < 4 {
-        h_predictor_32x8(dst, stride, left);
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x16_sse2(
+    mut dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    mut left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 16 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    for _ in 0..2 {
+        store_rows_8n::<4>(dst, stride, &h_rows_8_wide(&*(left as *const [u16; 8])));
         dst = dst.offset(stride << 3);
-        i += 1;
+        left = left.add(8);
+    }
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x32_sse2(
+    mut dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    mut left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 32 initialized `u16` and `dst` has 32
+    // 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    for _ in 0..4 {
+        store_rows_8n::<4>(dst, stride, &h_rows_8_wide(&*(left as *const [u16; 8])));
+        dst = dst.offset(stride << 3);
         left = left.add(8);
     }
 }
@@ -278,817 +429,564 @@ pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x32_sse2(mut dst: *mut 
 // -----------------------------------------------------------------------------
 // DC_TOP, DC_LEFT, DC_128
 
-// 4x4
-
-#[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn dc_sum_4(ref_: *const u16) -> __m128i {
-    let _dcba = _mm_loadl_epi64(ref_ as *const __m128i);
-    let _xxdc = _mm_shufflelo_epi16::<0xe>(_dcba);
-    let a = _mm_add_epi16(_dcba, _xxdc);
-    _mm_add_epi16(a, _mm_shufflelo_epi16::<0x1>(a))
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_4x4(mut dst: *mut u16, stride: isize, dc: *const __m128i) {
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(*dc);
-    let mut i = 0;
-    while i < 4 {
-        _mm_storel_epi64(dst as *mut __m128i, dc_dup);
-        i += 1;
-        dst = dst.offset(stride);
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_4x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 writable rows
+    // of 4 `u16` at `stride`.
+    store_fill_4(dst, stride, 4, dc_avg_4(&*(left as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_4x4_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let two = _mm_cvtsi32_si128(2);
-    let sum = dc_sum_4(left);
-    let dc = _mm_srli_epi16::<2>(_mm_add_epi16(sum, two));
-    let _ = above;
-    let _ = bd;
-    dc_store_4x4(dst, stride, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_4x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 4 initialized `u16` and `dst` has 4 writable
+    // rows of 4 `u16` at `stride`.
+    store_fill_4(dst, stride, 4, dc_avg_4(&*(above as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_4x4_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let two = _mm_cvtsi32_si128(2);
-    let sum = dc_sum_4(above);
-    let dc = _mm_srli_epi16::<2>(_mm_add_epi16(sum, two));
-    let _ = left;
-    let _ = bd;
-    dc_store_4x4(dst, stride, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_4x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 4 writable rows of 4 `u16` at `stride`.
+    store_fill_4(dst, stride, 4, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_4x4_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    let _ = above;
-    let _ = left;
-    dc_store_4x4(dst, stride, &dc_dup);
-}
-
-// -----------------------------------------------------------------------------
-// 4x8
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_4x8(mut dst: *mut u16, stride: isize, dc: *const __m128i) {
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(*dc);
-    let mut i = 0;
-    while i < 8 {
-        _mm_storel_epi64(dst as *mut __m128i, dc_dup);
-        i += 1;
-        dst = dst.offset(stride);
-    }
-}
-
-// Shared with DC 8xh
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_sum_8(ref_: *const u16) -> __m128i {
-    let ref_u16 = _mm_load_si128(ref_ as *const __m128i);
-    let _dcba = _mm_add_epi16(ref_u16, _mm_srli_si128::<8>(ref_u16));
-    let _xxdc = _mm_shufflelo_epi16::<0xe>(_dcba);
-    let a = _mm_add_epi16(_dcba, _xxdc);
-
-    _mm_add_epi16(a, _mm_shufflelo_epi16::<0x1>(a))
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_4x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 writable rows
+    // of 4 `u16` at `stride`.
+    store_fill_4(dst, stride, 8, dc_avg_8(&*(left as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_4x8_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let sum = dc_sum_8(left);
-    let four = _mm_cvtsi32_si128(4);
-    let dc = _mm_srli_epi16::<3>(_mm_add_epi16(sum, four));
-    let _ = above;
-    let _ = bd;
-    dc_store_4x8(dst, stride, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_4x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 4 initialized `u16` and `dst` has 8 writable
+    // rows of 4 `u16` at `stride`.
+    store_fill_4(dst, stride, 8, dc_avg_4(&*(above as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_4x8_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let two = _mm_cvtsi32_si128(2);
-    let sum = dc_sum_4(above);
-    let dc = _mm_srli_epi16::<2>(_mm_add_epi16(sum, two));
-    let _ = left;
-    let _ = bd;
-    dc_store_4x8(dst, stride, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_4x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 8 writable rows of 4 `u16` at `stride`.
+    store_fill_4(dst, stride, 8, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_4x8_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    let _ = above;
-    let _ = left;
-    dc_store_4x8(dst, stride, &dc_dup);
-}
-
-// -----------------------------------------------------------------------------
-// 8xh
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_8xh(mut dst: *mut u16, stride: isize, height: i32, dc: *const __m128i) {
-    let dc_dup_lo = _mm_shufflelo_epi16::<0>(*dc);
-    let dc_dup = _mm_unpacklo_epi64(dc_dup_lo, dc_dup_lo);
-    let mut i = 0;
-    while i < height {
-        _mm_store_si128(dst as *mut __m128i, dc_dup);
-        i += 1;
-        dst = dst.offset(stride);
-    }
-}
-
-// -----------------------------------------------------------------------------
-// DC_TOP
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_top_predictor_8xh(dst: *mut u16, stride: isize, height: i32, above: *const u16) {
-    let four = _mm_cvtsi32_si128(4);
-    let sum = dc_sum_8(above);
-    let dc = _mm_srli_epi16::<3>(_mm_add_epi16(sum, four));
-    dc_store_8xh(dst, stride, height, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 8 initialized `u16` and `dst` has 4
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 4, dc_avg_8(&*(above as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x4_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let _ = left;
-    let _ = bd;
-    dc_top_predictor_8xh(dst, stride, 4, above);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 8 initialized `u16` and `dst` has 8
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 8, dc_avg_8(&*(above as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x8_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let _ = left;
-    let _ = bd;
-    dc_top_predictor_8xh(dst, stride, 8, above);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 8 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 16, dc_avg_8(&*(above as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x16_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let _ = left;
-    let _ = bd;
-    dc_top_predictor_8xh(dst, stride, 16, above);
-}
-
-// -----------------------------------------------------------------------------
-// DC_LEFT
-
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x4_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let two = _mm_cvtsi32_si128(2);
-    let sum = dc_sum_4(left);
-    let dc = _mm_srli_epi16::<2>(_mm_add_epi16(sum, two));
-    let _ = above;
-    let _ = bd;
-    dc_store_8xh(dst, stride, 4, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 4 initialized `u16` and `dst` has 4
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 4, dc_avg_4(&*(left as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x8_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let four = _mm_cvtsi32_si128(4);
-    let sum = dc_sum_8(left);
-    let dc = _mm_srli_epi16::<3>(_mm_add_epi16(sum, four));
-    let _ = above;
-    let _ = bd;
-    dc_store_8xh(dst, stride, 8, &dc);
-}
-
-// Shared with DC 16xh
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_sum_16(ref_: *const u16) -> __m128i {
-    let sum_lo = dc_sum_8(ref_);
-    let sum_hi = dc_sum_8(ref_.add(8));
-    _mm_add_epi16(sum_lo, sum_hi)
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 8 initialized `u16` and `dst` has 8
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 8, dc_avg_8(&*(left as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x16_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let eight = _mm_cvtsi32_si128(8);
-    let sum = dc_sum_16(left);
-    let dc = _mm_srli_epi16::<4>(_mm_add_epi16(sum, eight));
-    let _ = above;
-    let _ = bd;
-    dc_store_8xh(dst, stride, 16, &dc);
-}
-
-// -----------------------------------------------------------------------------
-// DC_128
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_128_predictor_8xh(dst: *mut u16, stride: isize, height: i32, bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    dc_store_8xh(dst, stride, height, &dc_dup);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 16 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 16, dc_avg_16(&*(left as *const [u16; 16])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x4_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let _ = above;
-    let _ = left;
-    dc_128_predictor_8xh(dst, stride, 4, bd);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 4, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x8_sse2(dst: *mut u16, stride: isize,
-                                                                     above: *const u16, left: *const u16,
-                                                                     bd: i32) {
-    let _ = above;
-    let _ = left;
-    dc_128_predictor_8xh(dst, stride, 8, bd);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 8, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x16_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let _ = above;
-    let _ = left;
-    dc_128_predictor_8xh(dst, stride, 16, bd);
-}
-
-// -----------------------------------------------------------------------------
-// 16xh
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_16xh(mut dst: *mut u16, stride: isize, height: i32, dc: *const __m128i) {
-    let dc_dup_lo = _mm_shufflelo_epi16::<0>(*dc);
-    let dc_dup = _mm_unpacklo_epi64(dc_dup_lo, dc_dup_lo);
-    let mut i = 0;
-    while i < height {
-        _mm_store_si128(dst as *mut __m128i, dc_dup);
-        _mm_store_si128(dst.add(8) as *mut __m128i, dc_dup);
-        i += 1;
-        dst = dst.offset(stride);
-    }
-}
-
-// -----------------------------------------------------------------------------
-// DC_LEFT
-
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x8_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let four = _mm_cvtsi32_si128(4);
-    let sum = dc_sum_8(left);
-    let dc = _mm_srli_epi16::<3>(_mm_add_epi16(sum, four));
-    let _ = above;
-    let _ = bd;
-    dc_store_16xh(dst, stride, 8, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_fill_8n::<1>(dst, stride, 16, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x16_sse2(dst: *mut u16, stride: isize,
-                                                                        above: *const u16, left: *const u16,
-                                                                        bd: i32) {
-    let eight = _mm_cvtsi32_si128(8);
-    let sum = dc_sum_16(left);
-    let dc = _mm_srli_epi16::<4>(_mm_add_epi16(sum, eight));
-    let _ = above;
-    let _ = bd;
-    dc_store_16xh(dst, stride, 16, &dc);
-}
-
-// Shared with 32xh
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_sum_32(ref_: *const u16) -> __m128i {
-    let zero = _mm_setzero_si128();
-    let sum_a = dc_sum_16(ref_);
-    let sum_b = dc_sum_16(ref_.add(16));
-    // 12 bit bd will outrange, so expand to 32 bit before adding final total
-    _mm_add_epi32(_mm_unpacklo_epi16(sum_a, zero), _mm_unpacklo_epi16(sum_b, zero))
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 8 initialized `u16` and `dst` has 8
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 8, dc_avg_8(&*(left as *const [u16; 8])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x32_sse2(dst: *mut u16, stride: isize,
-                                                                        above: *const u16, left: *const u16,
-                                                                        bd: i32) {
-    let sixteen = _mm_cvtsi32_si128(16);
-    let sum = dc_sum_32(left);
-    let dc = _mm_srli_epi32::<5>(_mm_add_epi32(sum, sixteen));
-    let _ = above;
-    let _ = bd;
-    dc_store_16xh(dst, stride, 32, &dc);
-}
-
-// -----------------------------------------------------------------------------
-// DC_TOP
-
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x8_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let eight = _mm_cvtsi32_si128(8);
-    let sum = dc_sum_16(above);
-    let dc = _mm_srli_epi16::<4>(_mm_add_epi16(sum, eight));
-    let _ = left;
-    let _ = bd;
-    dc_store_16xh(dst, stride, 8, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 16 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 16, dc_avg_16(&*(left as *const [u16; 16])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x16_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let eight = _mm_cvtsi32_si128(8);
-    let sum = dc_sum_16(above);
-    let dc = _mm_srli_epi16::<4>(_mm_add_epi16(sum, eight));
-    let _ = left;
-    let _ = bd;
-    dc_store_16xh(dst, stride, 16, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 32 initialized `u16` and `dst` has 32
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 32, dc_avg_32(&*(left as *const [u16; 32])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x32_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let eight = _mm_cvtsi32_si128(8);
-    let sum = dc_sum_16(above);
-    let dc = _mm_srli_epi16::<4>(_mm_add_epi16(sum, eight));
-    let _ = left;
-    let _ = bd;
-    dc_store_16xh(dst, stride, 32, &dc);
-}
-
-// -----------------------------------------------------------------------------
-// DC_128
-
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x8_sse2(dst: *mut u16, stride: isize,
-                                                                      above: *const u16, left: *const u16,
-                                                                      bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    let _ = above;
-    let _ = left;
-    dc_store_16xh(dst, stride, 8, &dc_dup);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 16 initialized `u16` and `dst` has 8
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 8, dc_avg_16(&*(above as *const [u16; 16])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x16_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    let _ = above;
-    let _ = left;
-    dc_store_16xh(dst, stride, 16, &dc_dup);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 16 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 16, dc_avg_16(&*(above as *const [u16; 16])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x32_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    let _ = above;
-    let _ = left;
-    dc_store_16xh(dst, stride, 32, &dc_dup);
-}
-
-// -----------------------------------------------------------------------------
-// 32xh
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_32xh(mut dst: *mut u16, stride: isize, height: i32, dc: *const __m128i) {
-    let dc_dup_lo = _mm_shufflelo_epi16::<0>(*dc);
-    let dc_dup = _mm_unpacklo_epi64(dc_dup_lo, dc_dup_lo);
-    let mut i = 0;
-    while i < height {
-        _mm_store_si128(dst as *mut __m128i, dc_dup);
-        _mm_store_si128(dst.add(8) as *mut __m128i, dc_dup);
-        _mm_store_si128(dst.add(16) as *mut __m128i, dc_dup);
-        _mm_store_si128(dst.add(24) as *mut __m128i, dc_dup);
-        i += 1;
-        dst = dst.offset(stride);
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 16 initialized `u16` and `dst` has 32
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 32, dc_avg_16(&*(above as *const [u16; 16])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x16_sse2(dst: *mut u16, stride: isize,
-                                                                        above: *const u16, left: *const u16,
-                                                                        bd: i32) {
-    let eight = _mm_cvtsi32_si128(8);
-    let sum = dc_sum_16(left);
-    let dc = _mm_srli_epi16::<4>(_mm_add_epi16(sum, eight));
-    let _ = above;
-    let _ = bd;
-    dc_store_32xh(dst, stride, 16, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 8, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x32_sse2(dst: *mut u16, stride: isize,
-                                                                        above: *const u16, left: *const u16,
-                                                                        bd: i32) {
-    let sixteen = _mm_cvtsi32_si128(16);
-    let sum = dc_sum_32(left);
-    let dc = _mm_srli_epi32::<5>(_mm_add_epi32(sum, sixteen));
-    let _ = above;
-    let _ = bd;
-    dc_store_32xh(dst, stride, 32, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 16, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x16_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let sixteen = _mm_cvtsi32_si128(16);
-    let sum = dc_sum_32(above);
-    let dc = _mm_srli_epi32::<5>(_mm_add_epi32(sum, sixteen));
-    let _ = left;
-    let _ = bd;
-    dc_store_32xh(dst, stride, 16, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    store_fill_8n::<2>(dst, stride, 32, dc_128_vec(bd));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x16_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    let _ = above;
-    let _ = left;
-    dc_store_32xh(dst, stride, 16, &dc_dup);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 16 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    store_fill_8n::<4>(dst, stride, 16, dc_avg_16(&*(left as *const [u16; 16])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x32_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let sixteen = _mm_cvtsi32_si128(16);
-    let sum = dc_sum_32(above);
-    let dc = _mm_srli_epi32::<5>(_mm_add_epi32(sum, sixteen));
-    let _ = left;
-    let _ = bd;
-    dc_store_32xh(dst, stride, 32, &dc);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `left` points to 32 initialized `u16` and `dst` has 32
+    // 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    store_fill_8n::<4>(dst, stride, 32, dc_avg_32(&*(left as *const [u16; 32])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x32_sse2(dst: *mut u16, stride: isize,
-                                                                       above: *const u16, left: *const u16,
-                                                                       bd: i32) {
-    let dc = _mm_cvtsi32_si128(1 << (bd - 1));
-    let dc_dup = _mm_shufflelo_epi16::<0x0>(dc);
-    let _ = above;
-    let _ = left;
-    dc_store_32xh(dst, stride, 32, &dc_dup);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 32 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    store_fill_8n::<4>(dst, stride, 16, dc_avg_32(&*(above as *const [u16; 32])));
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    store_fill_8n::<4>(dst, stride, 16, dc_128_vec(bd));
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 32 initialized `u16` and `dst` has 32
+    // 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    store_fill_8n::<4>(dst, stride, 32, dc_avg_32(&*(above as *const [u16; 32])));
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    _above: *const u16,
+    _left: *const u16,
+    bd: i32,
+) {
+    // SAFETY: caller guarantees `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    store_fill_8n::<4>(dst, stride, 32, dc_128_vec(bd));
 }
 
 // -----------------------------------------------------------------------------
 // V_PRED
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_4x8_sse2(mut dst: *mut u16, stride: isize,
-                                                                above: *const u16, left: *const u16,
-                                                                bd: i32) {
-    let _ = left;
-    let _ = bd;
-    let above_u16 = _mm_loadl_epi64(above as *const __m128i);
-    let mut i = 0;
-    while i < 2 {
-        _mm_storel_epi64(dst as *mut __m128i, above_u16);
-        _mm_storel_epi64(dst.offset(stride) as *mut __m128i, above_u16);
-        _mm_storel_epi64(dst.offset(2 * stride) as *mut __m128i, above_u16);
-        _mm_storel_epi64(dst.offset(3 * stride) as *mut __m128i, above_u16);
-        dst = dst.offset(stride << 2);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_4x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 4 initialized `u16` and `dst` has 8 writable
+    // rows of 4 `u16` at `stride`.
+    store_fill_4(dst, stride, 8, load_u16x4(&*(above as *const [u16; 4])));
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x4_sse2(dst: *mut u16, stride: isize,
-                                                                above: *const u16, left: *const u16,
-                                                                bd: i32) {
-    let _ = left;
-    let _ = bd;
-    let above_u16 = _mm_load_si128(above as *const __m128i);
-    _mm_store_si128(dst as *mut __m128i, above_u16);
-    _mm_store_si128(dst.offset(stride) as *mut __m128i, above_u16);
-    _mm_store_si128(dst.offset(2 * stride) as *mut __m128i, above_u16);
-    _mm_store_si128(dst.offset(3 * stride) as *mut __m128i, above_u16);
+pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 8 initialized `u16` and `dst` has 4
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_v_8n(dst, stride, 4, &[load_u16x8(&*(above as *const [u16; 8]))]);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x16_sse2(mut dst: *mut u16, stride: isize,
-                                                                 above: *const u16, left: *const u16,
-                                                                 bd: i32) {
-    let _ = left;
-    let _ = bd;
-    let above_u16 = _mm_load_si128(above as *const __m128i);
-    let mut i = 0;
-    while i < 4 {
-        _mm_store_si128(dst as *mut __m128i, above_u16);
-        _mm_store_si128(dst.offset(stride) as *mut __m128i, above_u16);
-        _mm_store_si128(dst.offset(2 * stride) as *mut __m128i, above_u16);
-        _mm_store_si128(dst.offset(3 * stride) as *mut __m128i, above_u16);
-        dst = dst.offset(stride << 2);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 8 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    store_v_8n(dst, stride, 16, &[load_u16x8(&*(above as *const [u16; 8]))]);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x8_sse2(mut dst: *mut u16, stride: isize,
-                                                                 above: *const u16, left: *const u16,
-                                                                 bd: i32) {
-    let _ = left;
-    let _ = bd;
-    let above0_u16 = _mm_load_si128(above as *const __m128i);
-    let above1_u16 = _mm_load_si128(above.add(8) as *const __m128i);
-    let mut i = 0;
-    while i < 2 {
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 16 initialized `u16` and `dst` has 8
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    let row = [
+        load_u16x8(&*(above as *const [u16; 8])),
+        load_u16x8(&*(above.add(8) as *const [u16; 8])),
+    ];
+    store_v_8n(dst, stride, 8, &row);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x32_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, left: *const u16,
-                                                                  bd: i32) {
-    let _ = left;
-    let _ = bd;
-    let above0_u16 = _mm_load_si128(above as *const __m128i);
-    let above1_u16 = _mm_load_si128(above.add(8) as *const __m128i);
-    let mut i = 0;
-    while i < 8 {
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 16 initialized `u16` and `dst` has 32
+    // 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    let row = [
+        load_u16x8(&*(above as *const [u16; 8])),
+        load_u16x8(&*(above.add(8) as *const [u16; 8])),
+    ];
+    store_v_8n(dst, stride, 32, &row);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_32x16_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, left: *const u16,
-                                                                  bd: i32) {
-    let _ = left;
-    let _ = bd;
-    let above0_u16 = _mm_load_si128(above as *const __m128i);
-    let above1_u16 = _mm_load_si128(above.add(8) as *const __m128i);
-    let above2_u16 = _mm_load_si128(above.add(16) as *const __m128i);
-    let above3_u16 = _mm_load_si128(above.add(24) as *const __m128i);
-    let mut i = 0;
-    while i < 4 {
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        _mm_store_si128(dst.add(16) as *mut __m128i, above2_u16);
-        _mm_store_si128(dst.add(24) as *mut __m128i, above3_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        _mm_store_si128(dst.add(16) as *mut __m128i, above2_u16);
-        _mm_store_si128(dst.add(24) as *mut __m128i, above3_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        _mm_store_si128(dst.add(16) as *mut __m128i, above2_u16);
-        _mm_store_si128(dst.add(24) as *mut __m128i, above3_u16);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, above0_u16);
-        _mm_store_si128(dst.add(8) as *mut __m128i, above1_u16);
-        _mm_store_si128(dst.add(16) as *mut __m128i, above2_u16);
-        _mm_store_si128(dst.add(24) as *mut __m128i, above3_u16);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_32x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    _left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 32 initialized `u16` and `dst` has 16
+    // 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    let row = [
+        load_u16x8(&*(above as *const [u16; 8])),
+        load_u16x8(&*(above.add(8) as *const [u16; 8])),
+        load_u16x8(&*(above.add(16) as *const [u16; 8])),
+        load_u16x8(&*(above.add(24) as *const [u16; 8])),
+    ];
+    store_v_8n(dst, stride, 16, &row);
 }
 
 // -----------------------------------------------------------------------------
 // DC_PRED
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x8_sse2(mut dst: *mut u16, stride: isize,
-                                                                 above: *const u16, left: *const u16,
-                                                                 bd: i32) {
-    let _ = bd;
-    let sum_above = dc_sum_4(above);
-    let sum_left = dc_sum_8(left);
-    let sum = _mm_add_epi16(sum_above, sum_left);
-    let mut sum32: u32 = _mm_cvtsi128_si32(sum) as u32;
-    sum32 >>= 16;
-    sum32 += 6;
-    sum32 /= 12;
-    let row = _mm_set1_epi16(sum32 as i16);
-    let mut i = 0;
-    while i < 4 {
-        _mm_storel_epi64(dst as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_storel_epi64(dst as *mut __m128i, row);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 4 initialized `u16`, `left` points to 8
+    // initialized `u16`, and `dst` has 8 writable rows of 4 `u16` at `stride`.
+    let row = dc_rect_4_8(&*(above as *const [u16; 4]), &*(left as *const [u16; 8]));
+    store_fill_4(dst, stride, 8, row);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x4_sse2(mut dst: *mut u16, stride: isize,
-                                                                 above: *const u16, left: *const u16,
-                                                                 bd: i32) {
-    let _ = bd;
-    let sum_left = dc_sum_4(left);
-    let sum_above = dc_sum_8(above);
-    let sum = _mm_add_epi16(sum_above, sum_left);
-    let mut sum32: u32 = _mm_cvtsi128_si32(sum) as u32;
-    sum32 >>= 16;
-    sum32 += 6;
-    sum32 /= 12;
-    let row = _mm_set1_epi16(sum32 as i16);
-
-    _mm_store_si128(dst as *mut __m128i, row);
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, row);
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, row);
-    dst = dst.offset(stride);
-    _mm_store_si128(dst as *mut __m128i, row);
+pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x4_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 8 initialized `u16`, `left` points to 4
+    // initialized `u16`, and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    let row = dc_rect_4_8(&*(left as *const [u16; 4]), &*(above as *const [u16; 8]));
+    store_fill_8n::<1>(dst, stride, 4, row);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x16_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, left: *const u16,
-                                                                  bd: i32) {
-    let _ = bd;
-    let mut sum_left = dc_sum_16(left);
-    let mut sum_above = dc_sum_8(above);
-    let zero = _mm_setzero_si128();
-    sum_left = _mm_unpacklo_epi16(sum_left, zero);
-    sum_above = _mm_unpacklo_epi16(sum_above, zero);
-    let sum = _mm_add_epi32(sum_left, sum_above);
-    let mut sum32: u32 = _mm_cvtsi128_si32(sum) as u32;
-    sum32 += 12;
-    sum32 /= 24;
-    let row = _mm_set1_epi16(sum32 as i16);
-    let mut i = 0;
-    while i < 4 {
-        _mm_store_si128(dst as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 8 initialized `u16`, `left` points to 16
+    // initialized `u16`, and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`.
+    let row = dc_rect_8_16(&*(above as *const [u16; 8]), &*(left as *const [u16; 16]));
+    store_fill_8n::<1>(dst, stride, 16, row);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x8_sse2(mut dst: *mut u16, stride: isize,
-                                                                  above: *const u16, left: *const u16,
-                                                                  bd: i32) {
-    let _ = bd;
-    let mut sum_left = dc_sum_8(left);
-    let mut sum_above = dc_sum_16(above);
-    let zero = _mm_setzero_si128();
-    sum_left = _mm_unpacklo_epi16(sum_left, zero);
-    sum_above = _mm_unpacklo_epi16(sum_above, zero);
-    let sum = _mm_add_epi32(sum_left, sum_above);
-    let mut sum32: u32 = _mm_cvtsi128_si32(sum) as u32;
-    sum32 += 12;
-    sum32 /= 24;
-    let row = _mm_set1_epi16(sum32 as i16);
-    let mut i = 0;
-    while i < 2 {
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x8_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 16 initialized `u16`, `left` points to 8
+    // initialized `u16`, and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    let row = dc_rect_8_16(&*(left as *const [u16; 8]), &*(above as *const [u16; 16]));
+    store_fill_8n::<2>(dst, stride, 8, row);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x32_sse2(mut dst: *mut u16, stride: isize,
-                                                                   above: *const u16, left: *const u16,
-                                                                   bd: i32) {
-    let _ = bd;
-    let sum_left = dc_sum_32(left);
-    let mut sum_above = dc_sum_16(above);
-    let zero = _mm_setzero_si128();
-    sum_above = _mm_unpacklo_epi16(sum_above, zero);
-    let sum = _mm_add_epi32(sum_left, sum_above);
-    let mut sum32: u32 = _mm_cvtsi128_si32(sum) as u32;
-    sum32 += 24;
-    sum32 /= 48;
-    let row = _mm_set1_epi16(sum32 as i16);
-    let mut i = 0;
-    while i < 8 {
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x32_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 16 initialized `u16`, `left` points to 32
+    // initialized `u16`, and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`.
+    let row = dc_rect_16_32(&*(above as *const [u16; 16]), &*(left as *const [u16; 32]));
+    store_fill_8n::<2>(dst, stride, 32, row);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_32x16_sse2(mut dst: *mut u16, stride: isize,
-                                                                   above: *const u16, left: *const u16,
-                                                                   bd: i32) {
-    let _ = bd;
-    let mut sum_left = dc_sum_16(left);
-    let sum_above = dc_sum_32(above);
-    let zero = _mm_setzero_si128();
-    sum_left = _mm_unpacklo_epi16(sum_left, zero);
-    let sum = _mm_add_epi32(sum_left, sum_above);
-    let mut sum32: u32 = _mm_cvtsi128_si32(sum) as u32;
-    sum32 += 24;
-    sum32 /= 48;
-    let row = _mm_set1_epi16(sum32 as i16);
-    let mut i = 0;
-    while i < 4 {
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        _mm_store_si128(dst.add(16) as *mut __m128i, row);
-        _mm_store_si128(dst.add(24) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        _mm_store_si128(dst.add(16) as *mut __m128i, row);
-        _mm_store_si128(dst.add(24) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        _mm_store_si128(dst.add(16) as *mut __m128i, row);
-        _mm_store_si128(dst.add(24) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        _mm_store_si128(dst as *mut __m128i, row);
-        _mm_store_si128(dst.add(8) as *mut __m128i, row);
-        _mm_store_si128(dst.add(16) as *mut __m128i, row);
-        _mm_store_si128(dst.add(24) as *mut __m128i, row);
-        dst = dst.offset(stride);
-        i += 1;
-    }
+pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_32x16_sse2(
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    _bd: i32,
+) {
+    // SAFETY: caller guarantees `above` points to 32 initialized `u16`, `left` points to 16
+    // initialized `u16`, and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`.
+    let row = dc_rect_16_32(&*(left as *const [u16; 16]), &*(above as *const [u16; 32]));
+    store_fill_8n::<4>(dst, stride, 16, row);
 }
