@@ -1027,12 +1027,12 @@ unsafe fn cfl_store(
     if use_hbd {
         let get_fn = if sub_x == 1 {
             if sub_y == 1 {
-                cfl_get_luma_subsampling_420_hbd
+                *cfl_get_luma_subsampling_420_hbd
             } else {
-                cfl_get_luma_subsampling_422_hbd
+                *cfl_get_luma_subsampling_422_hbd
             }
         } else {
-            cfl_get_luma_subsampling_444_hbd
+            *cfl_get_luma_subsampling_444_hbd
         };
         let sub_fn =
             get_fn.expect("non-null function pointer")(tx_size).expect("non-null function pointer");
@@ -1044,12 +1044,12 @@ unsafe fn cfl_store(
     } else {
         let get_fn = if sub_x == 1 {
             if sub_y == 1 {
-                cfl_get_luma_subsampling_420_lbd
+                *cfl_get_luma_subsampling_420_lbd
             } else {
-                cfl_get_luma_subsampling_422_lbd
+                *cfl_get_luma_subsampling_422_lbd
             }
         } else {
-            cfl_get_luma_subsampling_444_lbd
+            *cfl_get_luma_subsampling_444_lbd
         };
         let sub_fn =
             get_fn.expect("non-null function pointer")(tx_size).expect("non-null function pointer");

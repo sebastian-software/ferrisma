@@ -44,24 +44,28 @@ use core::ptr;
 #[inline]
 #[target_feature(enable = "avx")]
 pub unsafe fn yy_load_256(a: *const c_void) -> __m256i {
+    // SAFETY: caller guarantees `a` is 32-byte aligned and points to 32 readable, initialized bytes.
     _mm256_load_si256(a as *const __m256i)
 }
 
 #[inline]
 #[target_feature(enable = "avx")]
 pub unsafe fn yy_loadu_256(a: *const c_void) -> __m256i {
+    // SAFETY: caller guarantees `a` points to 32 readable, initialized bytes.
     _mm256_loadu_si256(a as *const __m256i)
 }
 
 #[inline]
 #[target_feature(enable = "avx")]
 pub unsafe fn yy_store_256(a: *mut c_void, v: __m256i) {
+    // SAFETY: caller guarantees `a` is 32-byte aligned and valid for a 32-byte write.
     _mm256_store_si256(a as *mut __m256i, v);
 }
 
 #[inline]
 #[target_feature(enable = "avx")]
 pub unsafe fn yy_storeu_256(a: *mut c_void, v: __m256i) {
+    // SAFETY: caller guarantees `a` is valid for a 32-byte write.
     _mm256_storeu_si256(a as *mut __m256i, v);
 }
 
@@ -93,6 +97,8 @@ pub fn yy_set_m128i(hi: __m128i, lo: __m128i) -> __m256i {
 #[target_feature(enable = "avx")]
 pub unsafe fn yy_loadu_4x64(e3: *const c_void, e2: *const c_void, e1: *const c_void,
                             e0: *const c_void) -> __m256i {
+    // SAFETY: caller guarantees `e0`, `e1`, `e2`, and `e3` each point to 8 readable, initialized
+    // bytes.
     let v0: __m128d = _mm_castsi128_pd(_mm_loadl_epi64(e0 as *const __m128i));
     let e1_val: f64 = ptr::read_unaligned(e1 as *const f64);
     let v01: __m128d = _mm_loadh_pd(v0, &e1_val);
@@ -109,6 +115,7 @@ pub unsafe fn yy_loadu_4x64(e3: *const c_void, e2: *const c_void, e1: *const c_v
 #[inline]
 #[target_feature(enable = "avx")]
 pub unsafe fn yy_loadu2_128(hi: *const c_void, lo: *const c_void) -> __m256i {
+    // SAFETY: caller guarantees `hi` and `lo` each point to 16 readable, initialized bytes.
     let mhi = _mm_loadu_si128(hi as *const __m128i);
     let mlo = _mm_loadu_si128(lo as *const __m128i);
     yy_set_m128i(mhi, mlo)
@@ -117,6 +124,7 @@ pub unsafe fn yy_loadu2_128(hi: *const c_void, lo: *const c_void) -> __m256i {
 #[inline]
 #[target_feature(enable = "avx2")]
 pub unsafe fn yy_storeu2_128(hi: *mut c_void, lo: *mut c_void, a: __m256i) {
+    // SAFETY: caller guarantees `hi` and `lo` are each valid for a 16-byte write.
     _mm_storeu_si128(hi as *mut __m128i, _mm256_extracti128_si256::<1>(a));
     _mm_storeu_si128(lo as *mut __m128i, _mm256_castsi256_si128(a));
 }

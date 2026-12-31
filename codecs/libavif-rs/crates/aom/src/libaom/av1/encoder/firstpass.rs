@@ -788,42 +788,40 @@ pub unsafe extern "C-unwind" fn av1_end_first_pass(cpi: *mut AV1_COMP) {
     }
 }
 
-// SAFETY: reads RTCD highbd MSE function pointers initialized during codec startup.
 #[cfg(target_arch = "aarch64")]
 #[inline]
-unsafe fn highbd_get_block_variance_fn(bsize: BLOCK_SIZE, bd: i32) -> aom_variance_fn_t {
+fn highbd_get_block_variance_fn(bsize: BLOCK_SIZE, bd: i32) -> aom_variance_fn_t {
     match bd {
         10 => match bsize as u32 {
-            3 => aom_highbd_10_mse8x8,
-            5 => aom_highbd_10_mse16x8,
-            4 => aom_highbd_10_mse8x16,
-            _ => aom_highbd_10_mse16x16,
+            3 => *aom_highbd_10_mse8x8,
+            5 => *aom_highbd_10_mse16x8,
+            4 => *aom_highbd_10_mse8x16,
+            _ => *aom_highbd_10_mse16x16,
         },
         12 => match bsize as u32 {
-            3 => aom_highbd_12_mse8x8,
-            5 => aom_highbd_12_mse16x8,
-            4 => aom_highbd_12_mse8x16,
-            _ => aom_highbd_12_mse16x16,
+            3 => *aom_highbd_12_mse8x8,
+            5 => *aom_highbd_12_mse16x8,
+            4 => *aom_highbd_12_mse8x16,
+            _ => *aom_highbd_12_mse16x16,
         },
         _ => match bsize as u32 {
-            3 => aom_highbd_8_mse8x8,
-            5 => aom_highbd_8_mse16x8,
-            4 => aom_highbd_8_mse8x16,
-            _ => aom_highbd_8_mse16x16,
+            3 => *aom_highbd_8_mse8x8,
+            5 => *aom_highbd_8_mse16x8,
+            4 => *aom_highbd_8_mse8x16,
+            _ => *aom_highbd_8_mse16x16,
         },
     }
 }
 
-// SAFETY: returns highbd MSE function pointers (dispatched where x86_64 SIMD exists).
 #[cfg(target_arch = "x86_64")]
 #[inline]
-unsafe fn highbd_get_block_variance_fn(bsize: BLOCK_SIZE, bd: i32) -> aom_variance_fn_t {
+fn highbd_get_block_variance_fn(bsize: BLOCK_SIZE, bd: i32) -> aom_variance_fn_t {
     match bd {
         10 => match bsize as u32 {
             3 => Some(aom_highbd_10_mse8x8_c),
             5 => Some(aom_highbd_10_mse16x8_c),
             4 => Some(aom_highbd_10_mse8x16_c),
-            _ => aom_highbd_10_mse16x16,
+            _ => *aom_highbd_10_mse16x16,
         },
         12 => match bsize as u32 {
             3 => Some(aom_highbd_12_mse8x8_c),
@@ -840,7 +838,7 @@ unsafe fn highbd_get_block_variance_fn(bsize: BLOCK_SIZE, bd: i32) -> aom_varian
     }
 }
 
-// SAFETY: reads RTCD MSE function pointer initialized during codec startup.
+// SAFETY: caller guarantees `src` and `ref_0` point to valid buffers for `bsize`.
 unsafe fn get_prediction_error_bitdepth(
     is_high_bitdepth: i32,
     bitdepth: i32,
@@ -853,10 +851,10 @@ unsafe fn get_prediction_error_bitdepth(
         highbd_get_block_variance_fn(bsize, bitdepth)
     } else {
         match bsize as u32 {
-            3 => aom_mse8x8,
-            5 => aom_mse16x8,
-            4 => aom_mse8x16,
-            _ => aom_mse16x16,
+            3 => *aom_mse8x8,
+            5 => *aom_mse16x8,
+            4 => *aom_mse8x16,
+            _ => *aom_mse16x16,
         }
     };
     fn_0.expect("non-null function pointer")(

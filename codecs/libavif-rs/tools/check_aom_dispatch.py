@@ -11,10 +11,11 @@ requires that
    `crates/aom/rtcd/*.pl`;
 2. each `setup_rtcd_internal` holds exactly the assignments of its header, in
    order and with the same CPU guard, and nothing else; the unit imports each
-   kernel once, by its own name, and exports exactly the dispatched functions as
-   empty pointers with the type of the scalar definition; exactly one function
-   of the crate has the name of a kernel; every `HAS_*` flag has the value of
-   the original header;
+   kernel once, by its own name, exports exactly the dispatched functions as
+   `OnceLock`-backed `LazyLock` dispatch slots with the type of the scalar
+   definition, and contains no `static mut`; exactly one function of the crate
+   has the name of a kernel; every `HAS_*` flag has the value of the original
+   header;
 3. no other unit and no shared module uses the scalar `<function>_c` of a
    dispatched function, except where the original C unit uses that scalar
    function itself. The SIMD kernels may call it, but not pass it on by another name.
@@ -59,16 +60,25 @@ HEADER_SETUP = re.compile(r'static void setup_rtcd_internal\(void\)\n\{\n(.*?)\n
 HEADER_CAPS = re.compile(r'int flags = (\w+)\(\);')
 HEADER_ASSIGN = re.compile(r'(?:if \(flags & (HAS_\w+)\) )?(\w+) = (\w+);')
 
-RUST_SETUP = re.compile(r'\nunsafe extern "C-unwind" fn setup_rtcd_internal\(\) \{\n(.*?)\n\}\n', re.S)
+RUST_SETUP = re.compile(r'\nfn setup_rtcd_internal\(\)(?: -> (\w+))? \{\n(.*?)\n\}\n', re.S)
 RUST_CAPS = re.compile(r'let flags: i32 = (\w+)\(\);')
+RUST_TABLE_INIT = re.compile(r'\s*let mut rtcd = (\w+)::default\(\);')
 RUST_STATEMENT = re.compile(r'\s*(?:if flags & (HAS_\w+) != 0 \{([^;{}]*;)\s*\}|([^;{}]*;))')
 # Without white space. The compiler holds a kernel to the type of the pointer.
-RUST_ASSIGN = re.compile(r'(\w+)=Some\((\w+)\);')
+RUST_ASSIGN = re.compile(r'rtcd\.(\w+)=Some\((\w+)\);')
 
 IMPORT = re.compile(r'(?m)^use (crate(?:::\w+)+)::(\{[^{}]*\}|\w+);$')
 RENAMED_IMPORT = re.compile(r'\buse\b[^;]*\bas\b[^;]*;')
-POINTER = re.compile(r'(?m)^(?:pub )?static mut (\w+)\s*:')
-EMPTY_POINTER = re.compile(r'(?m)^pub static mut (\w+):\s*Option<\s*(unsafe extern "C-unwind" fn\([^;={}]*)>\s*=\s*None;$')
+MUT_STATIC = re.compile(r'\bstatic\s+mut\b')
+POINTER = re.compile(r'(?m)^pub static (\w+)\s*:')
+LAZY_POINTER = re.compile(
+    r'(?m)^pub static (\w+):\s*LazyLock<\s*Option<\s*(unsafe extern "C-unwind" fn\([^;={}]*)\s*>,?\s*>\s*=\s*'
+    r'LazyLock::new\(\s*\|\|\s*(\w+)\(\)\.(\w+)\s*\);$'
+)
+TABLE_ACCESSOR = re.compile(
+    r'\bfn\s+(\w+)\(\)\s*->\s*&\'static\s+(\w+)\s*\{\s*(\w+)\.get_or_init\(setup_rtcd_internal\)\s*\}'
+)
+ONCE_INIT = re.compile(r'\.get_or_init\(setup_rtcd_internal\)')
 DEFINITION = re.compile(r'(?m)^pub (?:unsafe )?extern "C-unwind" fn (\w+)_c\(([^{;]*?)\)\s*(->[^{;]*?)?\s*\{')
 C_FLAG = re.compile(r'(?m)^#define (HAS_\w+) (.+)$')
 RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): (?:i32|c_int|core::ffi::c_int) = (0x[0-9a-f]+|\d+ << \d+);')
@@ -245,11 +255,19 @@ def rust_setup(source, label):
     bodies = RUST_SETUP.findall(source)
     if len(bodies) != 1:
         raise SystemExit(f'{label}: expected one setup_rtcd_internal, found {len(bodies)}')
-    body = bodies[0].strip()
+    table_type, body = bodies[0][0], bodies[0][1].strip()
     caps = RUST_CAPS.match(body)
     if not caps:
         raise SystemExit(f'{label}: setup_rtcd_internal does not start with the CPU flags')
     position, assignments = caps.end(), []
+    if table_type:
+        init = RUST_TABLE_INIT.match(body, position)
+        if not init or init[1] != table_type:
+            raise SystemExit(f'{label}: setup_rtcd_internal does not initialize `let mut rtcd = {table_type}::default();`')
+        position = init.end()
+        if not re.search(r'(?:^|\s)rtcd$', body[position:]):
+            raise SystemExit(f'{label}: setup_rtcd_internal does not return `rtcd`')
+        body = body[:body.rfind('rtcd')].rstrip()
     while position < len(body):
         match = RUST_STATEMENT.match(body, position)
         statement = normalized(match[2] or match[3]) if match else ''
@@ -259,15 +277,18 @@ def rust_setup(source, label):
                              + ' '.join(body[position:position + 120].split()))
         assignments.append((match[1], assignment[1], assignment[2]))
         position = match.end()
-    return caps[1], assignments
+    return caps[1], table_type, assignments
 
 
 def setup_problems(source, header, label, types):
     """How a projected RTCD unit differs from its generated header."""
     expected_caps, expected = header_setup(header)
+    raw_source = source
     source = clean(source)
-    caps, actual = rust_setup(source, label)
+    caps, table_type, actual = rust_setup(source, label)
     problems = []
+    if MUT_STATIC.search(clean(raw_source, literals=True)):
+        problems.append(f'{label}: RTCD unit must not contain `static mut`')
     if caps != expected_caps:
         problems.append(f'{label}: CPU flags come from {caps}, the header uses {expected_caps}')
     if actual != expected:
@@ -283,11 +304,20 @@ def setup_problems(source, header, label, types):
     if renamed := [' '.join(match[0].split()) for match in RENAMED_IMPORT.finditer(source)]:
         problems.append(f'{label}: imports under another name: {renamed[:5]}')
     functions = sorted({function for _, function, _ in expected})
-    pointers = EMPTY_POINTER.findall(source)
-    if other := [name for name, kind in pointers if normalized(kind) != types.get(name)]:
+    pointers = LAZY_POINTER.findall(source)
+    if other := [name for name, kind, _, _ in pointers if normalized(kind) != types.get(name)]:
         problems.append(f'{label}: the scalar definition has another type: {other[:5]}')
-    if sorted(name for name, _ in pointers) != functions or sorted(POINTER.findall(source)) != functions:
-        problems.append(f'{label}: the exported pointers are not exactly the dispatched functions, each `None`')
+    if wrong_field := [name for name, _, _, field in pointers if field != name]:
+        problems.append(f'{label}: LazyLock dispatch slot reads wrong field: {wrong_field[:5]}')
+    if sorted(name for name, *_ in pointers) != functions or sorted(POINTER.findall(source)) != functions:
+        problems.append(f'{label}: the exported dispatch slots are not exactly the dispatched functions')
+    if functions:
+        accessors = TABLE_ACCESSOR.findall(source)
+        table_fns = {table_fn for _, _, table_fn, _ in pointers}
+        if len(accessors) != 1 or accessors[0][1] != table_type or table_fns != {accessors[0][0]}:
+            problems.append(f'{label}: RTCD dispatch slots do not read from a single OnceLock-backed {table_type}')
+    elif not ONCE_INIT.search(source):
+        problems.append(f'{label}: RTCD unit does not initialize setup_rtcd_internal via OnceLock')
     return problems
 
 

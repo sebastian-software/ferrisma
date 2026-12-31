@@ -72,12 +72,14 @@ pub fn v128_from_32(a: u32, b: u32, c: u32, d: u32) -> v128 {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn v128_load_aligned(p: *const core::ffi::c_void) -> v128 {
+    // SAFETY: caller guarantees `p` is 16-byte aligned and points to 16 readable, initialized bytes.
     _mm_load_si128(p as *const __m128i)
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn v128_load_unaligned(p: *const core::ffi::c_void) -> v128 {
+    // SAFETY: caller guarantees `p` points to 16 readable, initialized bytes.
     // #if defined(__SSSE3__)
     _mm_lddqu_si128(p as *const __m128i)
 }
@@ -85,6 +87,7 @@ pub unsafe fn v128_load_unaligned(p: *const core::ffi::c_void) -> v128 {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn v128_store_unaligned(p: *mut core::ffi::c_void, a: v128) {
+    // SAFETY: caller guarantees `p` is valid for a 16-byte write.
     _mm_storeu_si128(p as *mut __m128i, a);
 }
 

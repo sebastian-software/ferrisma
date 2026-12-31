@@ -977,10 +977,7 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn cdef_copy_rect8_8bit_and_16bit_handle_uninit_and_negative_stride() {
-        // SAFETY: idempotent RTCD table initialization.
-        unsafe {
-            av1_rtcd();
-        }
+        av1_rtcd();
         const SSTRIDE: usize = 12;
         const DSTRIDE: usize = 16;
         let mut src8 = [0u8; 4 * SSTRIDE];
