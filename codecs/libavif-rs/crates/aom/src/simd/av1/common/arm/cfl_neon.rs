@@ -19,6 +19,9 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(clippy::all)]
 
+use crate::simd::aom_dsp__arm__mem_neon::{
+    array_mut, array_ref, plane_span, strided_row_off, strided_slice_bounds,
+};
 use crate::simd::av1__common__arm__highbd_reconintra_neon::{load_u16x8, store_u16x8_to_array};
 use crate::simd::av1__common__arm__reconintra_neon::{
     load_u8x4_dup, load_u8x8, store_u8x8_uninit,
@@ -41,9 +44,7 @@ const CFL_BUF_LINE: usize = 32;
 #[inline]
 #[target_feature(enable = "neon")]
 pub(crate) fn load_u8x16(a: &[u8; 16]) -> uint8x16_t {
-    let lo = u64::from_ne_bytes([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]]);
-    let hi = u64::from_ne_bytes([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]);
-    vreinterpretq_u8_u64(vsetq_lane_u64::<1>(hi, vdupq_n_u64(lo)))
+    crate::simd::aom_dsp__arm__mem_neon::ld_u8x16(a)
 }
 
 #[inline]
@@ -69,15 +70,7 @@ pub(crate) fn load_s16x4(a: &[i16; 4]) -> int16x4_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn load_s16x8(a: &[i16; 8]) -> int16x8_t {
-    let lo = (a[0] as u16 as u64)
-        | ((a[1] as u16 as u64) << 16)
-        | ((a[2] as u16 as u64) << 32)
-        | ((a[3] as u16 as u64) << 48);
-    let hi = (a[4] as u16 as u64)
-        | ((a[5] as u16 as u64) << 16)
-        | ((a[6] as u16 as u64) << 32)
-        | ((a[7] as u16 as u64) << 48);
-    vreinterpretq_s16_u64(vsetq_lane_u64::<1>(hi, vdupq_n_u64(lo)))
+    crate::simd::aom_dsp__arm__mem_neon::load_s16x8(a)
 }
 
 #[inline]
@@ -175,22 +168,18 @@ fn subsample_420_lbd_row<const W: usize>(
     }
 }
 
-// SAFETY: caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`,
-// even), `input` has `H` initialized readable rows of `W` `u8` pixels at
-// stride `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H / 2`
-// writable (possibly uninitialized) rows of `W / 2` `u16` elements at stride
-// `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`.
-#[inline(always)]
-unsafe fn cfl_luma_subsampling_420_lbd_neon<const W: usize, const H: usize>(
-    input: *const u8,
-    input_stride: i32,
-    pred_buf_q3: *mut u16,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_luma_subsampling_420_lbd_slice<const W: usize, const H: usize>(
+    input: &[u8],
+    sr0: usize,
+    stride: isize,
+    pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
-    let s = input_stride as isize;
     for r in 0..(H >> 1) {
-        let top = &*(input.offset((2 * r) as isize * s) as *const [u8; W]);
-        let bot = &*(input.offset((2 * r + 1) as isize * s) as *const [u8; W]);
-        let out = core::slice::from_raw_parts_mut(pred_buf_q3.add(r * CFL_BUF_LINE).cast(), W >> 1);
+        let top = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r, stride));
+        let bot = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r + 1, stride));
+        let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_420_lbd_row::<W>(top, bot, out);
     }
 }
@@ -213,21 +202,17 @@ fn subsample_422_lbd_row<const W: usize>(top: &[u8; W], out: &mut [MaybeUninit<u
     }
 }
 
-// SAFETY: caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`),
-// `input` has `H` initialized readable rows of `W` `u8` pixels at stride
-// `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H` writable
-// (possibly uninitialized) rows of `W / 2` `u16` elements at stride
-// `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`.
-#[inline(always)]
-unsafe fn cfl_luma_subsampling_422_lbd_neon<const W: usize, const H: usize>(
-    input: *const u8,
-    input_stride: i32,
-    pred_buf_q3: *mut u16,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_luma_subsampling_422_lbd_slice<const W: usize, const H: usize>(
+    input: &[u8],
+    sr0: usize,
+    stride: isize,
+    pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
-    let s = input_stride as isize;
     for r in 0..H {
-        let top = &*(input.offset(r as isize * s) as *const [u8; W]);
-        let out = core::slice::from_raw_parts_mut(pred_buf_q3.add(r * CFL_BUF_LINE).cast(), W >> 1);
+        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_422_lbd_row::<W>(top, out);
     }
 }
@@ -257,21 +242,17 @@ fn subsample_444_lbd_row<const W: usize>(top: &[u8; W], out: &mut [MaybeUninit<u
     }
 }
 
-// SAFETY: caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`),
-// `input` has `H` initialized readable rows of `W` `u8` pixels at stride
-// `input_stride`, `pred_buf_q3` is aligned for `u16` and has `H` writable
-// (possibly uninitialized) rows of `W` `u16` elements at stride
-// `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`.
-#[inline(always)]
-unsafe fn cfl_luma_subsampling_444_lbd_neon<const W: usize, const H: usize>(
-    input: *const u8,
-    input_stride: i32,
-    pred_buf_q3: *mut u16,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_luma_subsampling_444_lbd_slice<const W: usize, const H: usize>(
+    input: &[u8],
+    sr0: usize,
+    stride: isize,
+    pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
-    let s = input_stride as isize;
     for r in 0..H {
-        let top = &*(input.offset(r as isize * s) as *const [u8; W]);
-        let out = &mut *(pred_buf_q3.add(r * CFL_BUF_LINE) as *mut [MaybeUninit<u16>; W]);
+        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let out = array_mut::<_, W>(pred_buf_q3, r * CFL_BUF_LINE);
         subsample_444_lbd_row::<W>(top, out);
     }
 }
@@ -322,22 +303,18 @@ fn subsample_420_hbd_row<const W: usize>(
     }
 }
 
-// SAFETY: caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`,
-// even), `input` is aligned for `u16` and has `H` initialized readable rows of
-// `W` `u16` pixels at stride `input_stride`, `pred_buf_q3` is aligned for
-// `u16` and has `H / 2` writable (possibly uninitialized) rows of `W / 2` `u16`
-// elements at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`.
-#[inline(always)]
-unsafe fn cfl_luma_subsampling_420_hbd_neon<const W: usize, const H: usize>(
-    input: *const u16,
-    input_stride: i32,
-    pred_buf_q3: *mut u16,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_luma_subsampling_420_hbd_slice<const W: usize, const H: usize>(
+    input: &[u16],
+    sr0: usize,
+    stride: isize,
+    pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
-    let s = input_stride as isize;
     for r in 0..(H >> 1) {
-        let top = &*(input.offset((2 * r) as isize * s) as *const [u16; W]);
-        let bot = &*(input.offset((2 * r + 1) as isize * s) as *const [u16; W]);
-        let out = core::slice::from_raw_parts_mut(pred_buf_q3.add(r * CFL_BUF_LINE).cast(), W >> 1);
+        let top = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r, stride));
+        let bot = array_ref::<_, W>(input, strided_row_off(sr0, 2 * r + 1, stride));
+        let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_420_hbd_row::<W>(top, bot, out);
     }
 }
@@ -369,21 +346,17 @@ fn subsample_422_hbd_row<const W: usize>(top: &[u16; W], out: &mut [MaybeUninit<
     }
 }
 
-// SAFETY: caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`),
-// `input` is aligned for `u16` and has `H` initialized readable rows of `W`
-// `u16` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16`
-// and has `H` writable (possibly uninitialized) rows of `W / 2` `u16` elements
-// at stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`.
-#[inline(always)]
-unsafe fn cfl_luma_subsampling_422_hbd_neon<const W: usize, const H: usize>(
-    input: *const u16,
-    input_stride: i32,
-    pred_buf_q3: *mut u16,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_luma_subsampling_422_hbd_slice<const W: usize, const H: usize>(
+    input: &[u16],
+    sr0: usize,
+    stride: isize,
+    pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
-    let s = input_stride as isize;
     for r in 0..H {
-        let top = &*(input.offset(r as isize * s) as *const [u16; W]);
-        let out = core::slice::from_raw_parts_mut(pred_buf_q3.add(r * CFL_BUF_LINE).cast(), W >> 1);
+        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let out = &mut pred_buf_q3[r * CFL_BUF_LINE..r * CFL_BUF_LINE + (W >> 1)];
         subsample_422_hbd_row::<W>(top, out);
     }
 }
@@ -402,21 +375,17 @@ fn subsample_444_hbd_row<const W: usize>(top: &[u16; W], out: &mut [MaybeUninit<
     }
 }
 
-// SAFETY: caller guarantees `W` and `H` are valid CfL dimensions (`4..=32`),
-// `input` is aligned for `u16` and has `H` initialized readable rows of `W`
-// `u16` pixels at stride `input_stride`, `pred_buf_q3` is aligned for `u16`
-// and has `H` writable (possibly uninitialized) rows of `W` `u16` elements at
-// stride `CFL_BUF_LINE`, and `input` does not alias `pred_buf_q3`.
-#[inline(always)]
-unsafe fn cfl_luma_subsampling_444_hbd_neon<const W: usize, const H: usize>(
-    input: *const u16,
-    input_stride: i32,
-    pred_buf_q3: *mut u16,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_luma_subsampling_444_hbd_slice<const W: usize, const H: usize>(
+    input: &[u16],
+    sr0: usize,
+    stride: isize,
+    pred_buf_q3: &mut [MaybeUninit<u16>],
 ) {
-    let s = input_stride as isize;
     for r in 0..H {
-        let top = &*(input.offset(r as isize * s) as *const [u16; W]);
-        let out = &mut *(pred_buf_q3.add(r * CFL_BUF_LINE) as *mut [MaybeUninit<u16>; W]);
+        let top = array_ref::<_, W>(input, strided_row_off(sr0, r, stride));
+        let out = array_mut::<_, W>(pred_buf_q3, r * CFL_BUF_LINE);
         subsample_444_hbd_row::<W>(top, out);
     }
 }
@@ -424,7 +393,7 @@ unsafe fn cfl_luma_subsampling_444_hbd_neon<const W: usize, const H: usize>(
 // CFL_SUBSAMPLE / CFL_SUBSAMPLE_FUNCTIONS / CFL_SUBSAMPLE_FUNCTION_ARRAY
 // (av1/common/cfl.h), instantiated by CFL_GET_SUBSAMPLE_FUNCTION(neon).
 macro_rules! cfl_subsample {
-    ($name:ident, $inner:ident, $ty:ty, $w:literal, $h:literal) => {
+    ($name:ident, $inner:ident, $ty:ty, $w:literal, $h:literal, $out_w:expr, $out_h:expr) => {
         // SAFETY: caller guarantees `cfl_type` and `output_q3` satisfy the
         // non-overlapping CfL subsample contract for `$w x $h` at
         // `input_stride` / `CFL_BUF_LINE`.
@@ -433,63 +402,52 @@ macro_rules! cfl_subsample {
             input_stride: i32,
             output_q3: *mut u16,
         ) {
-            $inner::<$w, $h>(cfl_type, input_stride, output_q3);
+            let (so, sr0, slen) = strided_slice_bounds($h, input_stride as isize, $w);
+            $inner::<$w, $h>(
+                core::slice::from_raw_parts(cfl_type.offset(so), slen), sr0, input_stride as isize,
+                core::slice::from_raw_parts_mut(output_q3.cast(), plane_span($out_h, CFL_BUF_LINE, $out_w)),
+            );
         }
     };
 }
 
 macro_rules! cfl_subsample_functions {
-    ($getter:ident, $fn_ty:ty, $inner:ident, $ty:ty,
+    ($getter:ident, $table:ident, $fn_ty:ty, $inner:ident, $ty:ty, $w_shift:literal, $h_shift:literal,
      [$n4x4:ident, $n8x8:ident, $n16x16:ident, $n32x32:ident, $n4x8:ident, $n8x4:ident,
       $n8x16:ident, $n16x8:ident, $n16x32:ident, $n32x16:ident, $n4x16:ident, $n16x4:ident,
       $n8x32:ident, $n32x8:ident]) => {
-        cfl_subsample!($n4x4, $inner, $ty, 4, 4);
-        cfl_subsample!($n8x8, $inner, $ty, 8, 8);
-        cfl_subsample!($n16x16, $inner, $ty, 16, 16);
-        cfl_subsample!($n32x32, $inner, $ty, 32, 32);
-        cfl_subsample!($n4x8, $inner, $ty, 4, 8);
-        cfl_subsample!($n8x4, $inner, $ty, 8, 4);
-        cfl_subsample!($n8x16, $inner, $ty, 8, 16);
-        cfl_subsample!($n16x8, $inner, $ty, 16, 8);
-        cfl_subsample!($n16x32, $inner, $ty, 16, 32);
-        cfl_subsample!($n32x16, $inner, $ty, 32, 16);
-        cfl_subsample!($n4x16, $inner, $ty, 4, 16);
-        cfl_subsample!($n16x4, $inner, $ty, 16, 4);
-        cfl_subsample!($n8x32, $inner, $ty, 8, 32);
-        cfl_subsample!($n32x8, $inner, $ty, 32, 8);
+        cfl_subsample!($n4x4, $inner, $ty, 4, 4, 4 >> $w_shift, 4 >> $h_shift);
+        cfl_subsample!($n8x8, $inner, $ty, 8, 8, 8 >> $w_shift, 8 >> $h_shift);
+        cfl_subsample!($n16x16, $inner, $ty, 16, 16, 16 >> $w_shift, 16 >> $h_shift);
+        cfl_subsample!($n32x32, $inner, $ty, 32, 32, 32 >> $w_shift, 32 >> $h_shift);
+        cfl_subsample!($n4x8, $inner, $ty, 4, 8, 4 >> $w_shift, 8 >> $h_shift);
+        cfl_subsample!($n8x4, $inner, $ty, 8, 4, 8 >> $w_shift, 4 >> $h_shift);
+        cfl_subsample!($n8x16, $inner, $ty, 8, 16, 8 >> $w_shift, 16 >> $h_shift);
+        cfl_subsample!($n16x8, $inner, $ty, 16, 8, 16 >> $w_shift, 8 >> $h_shift);
+        cfl_subsample!($n16x32, $inner, $ty, 16, 32, 16 >> $w_shift, 32 >> $h_shift);
+        cfl_subsample!($n32x16, $inner, $ty, 32, 16, 32 >> $w_shift, 16 >> $h_shift);
+        cfl_subsample!($n4x16, $inner, $ty, 4, 16, 4 >> $w_shift, 16 >> $h_shift);
+        cfl_subsample!($n16x4, $inner, $ty, 16, 4, 16 >> $w_shift, 4 >> $h_shift);
+        cfl_subsample!($n8x32, $inner, $ty, 8, 32, 8 >> $w_shift, 32 >> $h_shift);
+        cfl_subsample!($n32x8, $inner, $ty, 32, 8, 32 >> $w_shift, 8 >> $h_shift);
+
+        static $table: [$fn_ty; TX_SIZES_ALL] = [
+            Some($n4x4), Some($n8x8), Some($n16x16), Some($n32x32), None,
+            Some($n4x8), Some($n8x4), Some($n8x16), Some($n16x8), Some($n16x32), Some($n32x16),
+            None, None, Some($n4x16), Some($n16x4), Some($n8x32), Some($n32x8), None, None,
+        ];
 
         // SAFETY: pure static table lookup; RTCD signature requires `unsafe`.
         pub unsafe extern "C-unwind" fn $getter(tx_size: TX_SIZE) -> $fn_ty {
-            static subfn: [$fn_ty; TX_SIZES_ALL] = [
-                Some($n4x4),   // 4x4
-                Some($n8x8),   // 8x8
-                Some($n16x16), // 16x16
-                Some($n32x32), // 32x32
-                None,          // 64x64 (invalid CFL size)
-                Some($n4x8),   // 4x8
-                Some($n8x4),   // 8x4
-                Some($n8x16),  // 8x16
-                Some($n16x8),  // 16x8
-                Some($n16x32), // 16x32
-                Some($n32x16), // 32x16
-                None,          // 32x64 (invalid CFL size)
-                None,          // 64x32 (invalid CFL size)
-                Some($n4x16),  // 4x16
-                Some($n16x4),  // 16x4
-                Some($n8x32),  // 8x32
-                Some($n32x8),  // 32x8
-                None,          // 16x64 (invalid CFL size)
-                None,          // 64x16 (invalid CFL size)
-            ];
-            subfn[tx_size as usize]
+            $table[tx_size as usize]
         }
     };
 }
 
 // CFL_GET_SUBSAMPLE_FUNCTION(neon), CONFIG_AV1_HIGHBITDEPTH
 cfl_subsample_functions!(
-    cfl_get_luma_subsampling_420_lbd_neon, cfl_subsample_lbd_fn,
-    cfl_luma_subsampling_420_lbd_neon, u8,
+    cfl_get_luma_subsampling_420_lbd_neon, CFL_SUBFN_420_LBD, cfl_subsample_lbd_fn,
+    cfl_luma_subsampling_420_lbd_slice, u8, 1, 1,
     [cfl_subsample_lbd_420_4x4_neon, cfl_subsample_lbd_420_8x8_neon,
      cfl_subsample_lbd_420_16x16_neon, cfl_subsample_lbd_420_32x32_neon,
      cfl_subsample_lbd_420_4x8_neon, cfl_subsample_lbd_420_8x4_neon,
@@ -499,8 +457,8 @@ cfl_subsample_functions!(
      cfl_subsample_lbd_420_8x32_neon, cfl_subsample_lbd_420_32x8_neon]
 );
 cfl_subsample_functions!(
-    cfl_get_luma_subsampling_422_lbd_neon, cfl_subsample_lbd_fn,
-    cfl_luma_subsampling_422_lbd_neon, u8,
+    cfl_get_luma_subsampling_422_lbd_neon, CFL_SUBFN_422_LBD, cfl_subsample_lbd_fn,
+    cfl_luma_subsampling_422_lbd_slice, u8, 1, 0,
     [cfl_subsample_lbd_422_4x4_neon, cfl_subsample_lbd_422_8x8_neon,
      cfl_subsample_lbd_422_16x16_neon, cfl_subsample_lbd_422_32x32_neon,
      cfl_subsample_lbd_422_4x8_neon, cfl_subsample_lbd_422_8x4_neon,
@@ -510,8 +468,8 @@ cfl_subsample_functions!(
      cfl_subsample_lbd_422_8x32_neon, cfl_subsample_lbd_422_32x8_neon]
 );
 cfl_subsample_functions!(
-    cfl_get_luma_subsampling_444_lbd_neon, cfl_subsample_lbd_fn,
-    cfl_luma_subsampling_444_lbd_neon, u8,
+    cfl_get_luma_subsampling_444_lbd_neon, CFL_SUBFN_444_LBD, cfl_subsample_lbd_fn,
+    cfl_luma_subsampling_444_lbd_slice, u8, 0, 0,
     [cfl_subsample_lbd_444_4x4_neon, cfl_subsample_lbd_444_8x8_neon,
      cfl_subsample_lbd_444_16x16_neon, cfl_subsample_lbd_444_32x32_neon,
      cfl_subsample_lbd_444_4x8_neon, cfl_subsample_lbd_444_8x4_neon,
@@ -521,8 +479,8 @@ cfl_subsample_functions!(
      cfl_subsample_lbd_444_8x32_neon, cfl_subsample_lbd_444_32x8_neon]
 );
 cfl_subsample_functions!(
-    cfl_get_luma_subsampling_420_hbd_neon, cfl_subsample_hbd_fn,
-    cfl_luma_subsampling_420_hbd_neon, u16,
+    cfl_get_luma_subsampling_420_hbd_neon, CFL_SUBFN_420_HBD, cfl_subsample_hbd_fn,
+    cfl_luma_subsampling_420_hbd_slice, u16, 1, 1,
     [cfl_subsample_hbd_420_4x4_neon, cfl_subsample_hbd_420_8x8_neon,
      cfl_subsample_hbd_420_16x16_neon, cfl_subsample_hbd_420_32x32_neon,
      cfl_subsample_hbd_420_4x8_neon, cfl_subsample_hbd_420_8x4_neon,
@@ -532,8 +490,8 @@ cfl_subsample_functions!(
      cfl_subsample_hbd_420_8x32_neon, cfl_subsample_hbd_420_32x8_neon]
 );
 cfl_subsample_functions!(
-    cfl_get_luma_subsampling_422_hbd_neon, cfl_subsample_hbd_fn,
-    cfl_luma_subsampling_422_hbd_neon, u16,
+    cfl_get_luma_subsampling_422_hbd_neon, CFL_SUBFN_422_HBD, cfl_subsample_hbd_fn,
+    cfl_luma_subsampling_422_hbd_slice, u16, 1, 0,
     [cfl_subsample_hbd_422_4x4_neon, cfl_subsample_hbd_422_8x8_neon,
      cfl_subsample_hbd_422_16x16_neon, cfl_subsample_hbd_422_32x32_neon,
      cfl_subsample_hbd_422_4x8_neon, cfl_subsample_hbd_422_8x4_neon,
@@ -543,8 +501,8 @@ cfl_subsample_functions!(
      cfl_subsample_hbd_422_8x32_neon, cfl_subsample_hbd_422_32x8_neon]
 );
 cfl_subsample_functions!(
-    cfl_get_luma_subsampling_444_hbd_neon, cfl_subsample_hbd_fn,
-    cfl_luma_subsampling_444_hbd_neon, u16,
+    cfl_get_luma_subsampling_444_hbd_neon, CFL_SUBFN_444_HBD, cfl_subsample_hbd_fn,
+    cfl_luma_subsampling_444_hbd_slice, u16, 0, 0,
     [cfl_subsample_hbd_444_4x4_neon, cfl_subsample_hbd_444_8x8_neon,
      cfl_subsample_hbd_444_16x16_neon, cfl_subsample_hbd_444_32x32_neon,
      cfl_subsample_hbd_444_4x8_neon, cfl_subsample_hbd_444_8x4_neon,
@@ -684,29 +642,14 @@ fn subtract_average_slice<const W: usize, const H: usize, const NUM_PEL_LOG2: i3
     }
 }
 
-// SAFETY: caller guarantees `src` is aligned for `u16` and initialized for `H`
-// rows of `W` elements at stride `CFL_BUF_LINE`, `dst` is aligned for `i16`
-// and writable (possibly uninitialized) for the same shape, and `src` does not
-// overlap `dst`.
-#[inline(always)]
-unsafe fn subtract_average_neon<const W: usize, const H: usize, const NUM_PEL_LOG2: i32>(
-    src: *const u16,
-    dst: *mut i16,
-) {
-    let len = (H - 1) * CFL_BUF_LINE + W;
-    subtract_average_slice::<W, H, NUM_PEL_LOG2>(
-        core::slice::from_raw_parts(src, len),
-        core::slice::from_raw_parts_mut(dst.cast(), len),
-    );
-}
-
 // CFL_SUB_AVG_X / CFL_SUB_AVG_FN (av1/common/cfl.h)
 macro_rules! cfl_sub_avg_x {
     ($name:ident, $w:literal, $h:literal, $_round_offset:literal, $num_pel_log2:literal) => {
         // SAFETY: caller guarantees `src` and `dst` are non-overlapping
         // `CFL_BUF_LINE`-strided buffers covering `$w x $h`.
         pub unsafe extern "C-unwind" fn $name(src: *const u16, dst: *mut i16) {
-            subtract_average_neon::<$w, $h, $num_pel_log2>(src, dst);
+            let len = ($h - 1) * CFL_BUF_LINE + $w;
+            subtract_average_slice::<$w, $h, $num_pel_log2>(core::slice::from_raw_parts(src, len), core::slice::from_raw_parts_mut(dst.cast(), len));
         }
     };
 }
@@ -726,34 +669,19 @@ cfl_sub_avg_x!(cfl_subtract_average_32x8_neon, 32, 8, 128, 8);
 cfl_sub_avg_x!(cfl_subtract_average_32x16_neon, 32, 16, 256, 9);
 cfl_sub_avg_x!(cfl_subtract_average_32x32_neon, 32, 32, 512, 10);
 
+static CFL_SUB_AVG_TABLE: [cfl_subtract_average_fn; TX_SIZES_ALL] = [
+    Some(cfl_subtract_average_4x4_neon), Some(cfl_subtract_average_8x8_neon),
+    Some(cfl_subtract_average_16x16_neon), Some(cfl_subtract_average_32x32_neon), None,
+    Some(cfl_subtract_average_4x8_neon), Some(cfl_subtract_average_8x4_neon),
+    Some(cfl_subtract_average_8x16_neon), Some(cfl_subtract_average_16x8_neon),
+    Some(cfl_subtract_average_16x32_neon), Some(cfl_subtract_average_32x16_neon),
+    None, None, Some(cfl_subtract_average_4x16_neon), Some(cfl_subtract_average_16x4_neon),
+    Some(cfl_subtract_average_8x32_neon), Some(cfl_subtract_average_32x8_neon), None, None,
+];
+
 // SAFETY: pure static table lookup; RTCD signature requires `unsafe`.
-pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_neon(
-    tx_size: TX_SIZE,
-) -> cfl_subtract_average_fn {
-    static sub_avg: [cfl_subtract_average_fn; TX_SIZES_ALL] = [
-        Some(cfl_subtract_average_4x4_neon),   // 4x4
-        Some(cfl_subtract_average_8x8_neon),   // 8x8
-        Some(cfl_subtract_average_16x16_neon), // 16x16
-        Some(cfl_subtract_average_32x32_neon), // 32x32
-        None,                                  // 64x64 (invalid CFL size)
-        Some(cfl_subtract_average_4x8_neon),   // 4x8
-        Some(cfl_subtract_average_8x4_neon),   // 8x4
-        Some(cfl_subtract_average_8x16_neon),  // 8x16
-        Some(cfl_subtract_average_16x8_neon),  // 16x8
-        Some(cfl_subtract_average_16x32_neon), // 16x32
-        Some(cfl_subtract_average_32x16_neon), // 32x16
-        None,                                  // 32x64 (invalid CFL size)
-        None,                                  // 64x32 (invalid CFL size)
-        Some(cfl_subtract_average_4x16_neon),  // 4x16 (invalid CFL size)
-        Some(cfl_subtract_average_16x4_neon),  // 16x4 (invalid CFL size)
-        Some(cfl_subtract_average_8x32_neon),  // 8x32 (invalid CFL size)
-        Some(cfl_subtract_average_32x8_neon),  // 32x8 (invalid CFL size)
-        None,                                  // 16x64 (invalid CFL size)
-        None,                                  // 64x16 (invalid CFL size)
-    ];
-    // Modulo TX_SIZES_ALL to ensure that an attacker won't be able to
-    // index the function pointer array out of bounds.
-    sub_avg[tx_size as usize % TX_SIZES_ALL]
+pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_neon(tx_size: TX_SIZE) -> cfl_subtract_average_fn {
+    CFL_SUB_AVG_TABLE[tx_size as usize % TX_SIZES_ALL]
 }
 
 // Saturating negate 16-bit integers in a when the corresponding signed 16-bit
@@ -823,24 +751,22 @@ fn predict_lbd_row<const W: usize>(
     }
 }
 
-// SAFETY: caller guarantees `pred_buf_q3` is aligned for `i16` and initialized
-// for `H` rows of `W` elements at stride `CFL_BUF_LINE`, `dst` has an
-// initialized DC sample at `*dst` and `H` writable rows of `W` `u8` pixels at
-// stride `dst_stride`, and `pred_buf_q3` does not overlap `dst`.
-#[inline(always)]
-unsafe fn cfl_predict_lbd_neon<const W: usize, const H: usize>(
-    pred_buf_q3: *const i16,
-    dst: *mut u8,
-    dst_stride: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_predict_lbd_slice<const W: usize, const H: usize>(
+    pred_buf_q3: &[i16],
+    dst: &mut [MaybeUninit<u8>],
+    dr0: usize,
+    stride: isize,
+    dc_val: u8,
     alpha_q3: i32,
 ) {
-    let (dc_val, s) = (*dst, dst_stride as isize);
     let abs_alpha_q12: i32 = ((alpha_q3.wrapping_abs() << 9) as i16) as i32;
     let alpha_sign = vdupq_n_s16(alpha_q3 as i16);
     let dc = vdupq_n_s16(dc_val as i16);
     for j in 0..H {
-        let ac_row = &*(pred_buf_q3.add(j * CFL_BUF_LINE) as *const [i16; W]);
-        let dst_row = &mut *(dst.offset(j as isize * s) as *mut [MaybeUninit<u8>; W]);
+        let ac_row = array_ref::<_, W>(pred_buf_q3, j * CFL_BUF_LINE);
+        let dst_row = array_mut::<_, W>(dst, strided_row_off(dr0, j, stride));
         predict_lbd_row::<W>(ac_row, dst_row, alpha_sign, abs_alpha_q12, dc);
     }
 }
@@ -856,7 +782,11 @@ macro_rules! cfl_predict_lbd {
             dst_stride: i32,
             alpha_q3: i32,
         ) {
-            cfl_predict_lbd_neon::<$w, $h>(pred_buf_q3, dst, dst_stride, alpha_q3);
+            let (dc_val, (doff, dr0, dlen)) = (*dst, strided_slice_bounds($h, dst_stride as isize, $w));
+            cfl_predict_lbd_slice::<$w, $h>(
+                core::slice::from_raw_parts(pred_buf_q3, plane_span($h, CFL_BUF_LINE, $w)),
+                core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, dst_stride as isize, dc_val, alpha_q3,
+            );
         }
     };
 }
@@ -876,32 +806,19 @@ cfl_predict_lbd!(cfl_predict_lbd_32x8_neon, 32, 8);
 cfl_predict_lbd!(cfl_predict_lbd_32x16_neon, 32, 16);
 cfl_predict_lbd!(cfl_predict_lbd_32x32_neon, 32, 32);
 
+static CFL_PREDICT_LBD_TABLE: [cfl_predict_lbd_fn; TX_SIZES_ALL] = [
+    Some(cfl_predict_lbd_4x4_neon), Some(cfl_predict_lbd_8x8_neon),
+    Some(cfl_predict_lbd_16x16_neon), Some(cfl_predict_lbd_32x32_neon), None,
+    Some(cfl_predict_lbd_4x8_neon), Some(cfl_predict_lbd_8x4_neon),
+    Some(cfl_predict_lbd_8x16_neon), Some(cfl_predict_lbd_16x8_neon),
+    Some(cfl_predict_lbd_16x32_neon), Some(cfl_predict_lbd_32x16_neon),
+    None, None, Some(cfl_predict_lbd_4x16_neon), Some(cfl_predict_lbd_16x4_neon),
+    Some(cfl_predict_lbd_8x32_neon), Some(cfl_predict_lbd_32x8_neon), None, None,
+];
+
 // SAFETY: pure static table lookup; RTCD signature requires `unsafe`.
 pub unsafe extern "C-unwind" fn cfl_get_predict_lbd_fn_neon(tx_size: TX_SIZE) -> cfl_predict_lbd_fn {
-    static pred: [cfl_predict_lbd_fn; TX_SIZES_ALL] = [
-        Some(cfl_predict_lbd_4x4_neon),   // 4x4
-        Some(cfl_predict_lbd_8x8_neon),   // 8x8
-        Some(cfl_predict_lbd_16x16_neon), // 16x16
-        Some(cfl_predict_lbd_32x32_neon), // 32x32
-        None,                             // 64x64 (invalid CFL size)
-        Some(cfl_predict_lbd_4x8_neon),   // 4x8
-        Some(cfl_predict_lbd_8x4_neon),   // 8x4
-        Some(cfl_predict_lbd_8x16_neon),  // 8x16
-        Some(cfl_predict_lbd_16x8_neon),  // 16x8
-        Some(cfl_predict_lbd_16x32_neon), // 16x32
-        Some(cfl_predict_lbd_32x16_neon), // 32x16
-        None,                             // 32x64 (invalid CFL size)
-        None,                             // 64x32 (invalid CFL size)
-        Some(cfl_predict_lbd_4x16_neon),  // 4x16
-        Some(cfl_predict_lbd_16x4_neon),  // 16x4
-        Some(cfl_predict_lbd_8x32_neon),  // 8x32
-        Some(cfl_predict_lbd_32x8_neon),  // 32x8
-        None,                             // 16x64 (invalid CFL size)
-        None,                             // 64x16 (invalid CFL size)
-    ];
-    // Modulo TX_SIZES_ALL to ensure that an attacker won't be able to
-    // index the function pointer array out of bounds.
-    pred[tx_size as usize % TX_SIZES_ALL]
+    CFL_PREDICT_LBD_TABLE[tx_size as usize % TX_SIZES_ALL]
 }
 
 #[inline]
@@ -940,28 +857,25 @@ fn predict_hbd_row<const W: usize>(
     }
 }
 
-// SAFETY: caller guarantees `pred_buf_q3` is aligned for `i16` and initialized
-// for `H` rows of `W` elements at stride `CFL_BUF_LINE`, `dst` is aligned for
-// `u16` with an initialized DC sample at `*dst` and `H` writable rows of `W`
-// `u16` pixels at stride `dst_stride`, and `pred_buf_q3` does not overlap
-// `dst`.
-#[inline(always)]
-unsafe fn cfl_predict_hbd_neon<const W: usize, const H: usize>(
-    pred_buf_q3: *const i16,
-    dst: *mut u16,
-    dst_stride: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn cfl_predict_hbd_slice<const W: usize, const H: usize>(
+    pred_buf_q3: &[i16],
+    dst: &mut [MaybeUninit<u16>],
+    dr0: usize,
+    stride: isize,
+    dc_val: u16,
     alpha_q3: i32,
     bd: i32,
 ) {
-    let (dc_val, s) = (*dst, dst_stride as isize);
     let max: i32 = (1 << bd) - 1;
     let abs_alpha_q12: i32 = ((alpha_q3.wrapping_abs() << 9) as i16) as i32;
     let alpha_sign = vdupq_n_s16(alpha_q3 as i16);
     let dc = vdupq_n_s16(dc_val as i16);
     let max_16x8 = vdupq_n_s16(max as i16);
     for j in 0..H {
-        let ac_row = &*(pred_buf_q3.add(j * CFL_BUF_LINE) as *const [i16; W]);
-        let dst_row = &mut *(dst.offset(j as isize * s) as *mut [MaybeUninit<u16>; W]);
+        let ac_row = array_ref::<_, W>(pred_buf_q3, j * CFL_BUF_LINE);
+        let dst_row = array_mut::<_, W>(dst, strided_row_off(dr0, j, stride));
         predict_hbd_row::<W>(ac_row, dst_row, alpha_sign, abs_alpha_q12, dc, max_16x8);
     }
 }
@@ -978,7 +892,11 @@ macro_rules! cfl_predict_hbd {
             alpha_q3: i32,
             bd: i32,
         ) {
-            cfl_predict_hbd_neon::<$w, $h>(pred_buf_q3, dst, dst_stride, alpha_q3, bd);
+            let (dc_val, (doff, dr0, dlen)) = (*dst, strided_slice_bounds($h, dst_stride as isize, $w));
+            cfl_predict_hbd_slice::<$w, $h>(
+                core::slice::from_raw_parts(pred_buf_q3, plane_span($h, CFL_BUF_LINE, $w)),
+                core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, dst_stride as isize, dc_val, alpha_q3, bd,
+            );
         }
     };
 }
@@ -998,30 +916,17 @@ cfl_predict_hbd!(cfl_predict_hbd_32x8_neon, 32, 8);
 cfl_predict_hbd!(cfl_predict_hbd_32x16_neon, 32, 16);
 cfl_predict_hbd!(cfl_predict_hbd_32x32_neon, 32, 32);
 
+static CFL_PREDICT_HBD_TABLE: [cfl_predict_hbd_fn; TX_SIZES_ALL] = [
+    Some(cfl_predict_hbd_4x4_neon), Some(cfl_predict_hbd_8x8_neon),
+    Some(cfl_predict_hbd_16x16_neon), Some(cfl_predict_hbd_32x32_neon), None,
+    Some(cfl_predict_hbd_4x8_neon), Some(cfl_predict_hbd_8x4_neon),
+    Some(cfl_predict_hbd_8x16_neon), Some(cfl_predict_hbd_16x8_neon),
+    Some(cfl_predict_hbd_16x32_neon), Some(cfl_predict_hbd_32x16_neon),
+    None, None, Some(cfl_predict_hbd_4x16_neon), Some(cfl_predict_hbd_16x4_neon),
+    Some(cfl_predict_hbd_8x32_neon), Some(cfl_predict_hbd_32x8_neon), None, None,
+];
+
 // SAFETY: pure static table lookup; RTCD signature requires `unsafe`.
 pub unsafe extern "C-unwind" fn cfl_get_predict_hbd_fn_neon(tx_size: TX_SIZE) -> cfl_predict_hbd_fn {
-    static pred: [cfl_predict_hbd_fn; TX_SIZES_ALL] = [
-        Some(cfl_predict_hbd_4x4_neon),   // 4x4
-        Some(cfl_predict_hbd_8x8_neon),   // 8x8
-        Some(cfl_predict_hbd_16x16_neon), // 16x16
-        Some(cfl_predict_hbd_32x32_neon), // 32x32
-        None,                             // 64x64 (invalid CFL size)
-        Some(cfl_predict_hbd_4x8_neon),   // 4x8
-        Some(cfl_predict_hbd_8x4_neon),   // 8x4
-        Some(cfl_predict_hbd_8x16_neon),  // 8x16
-        Some(cfl_predict_hbd_16x8_neon),  // 16x8
-        Some(cfl_predict_hbd_16x32_neon), // 16x32
-        Some(cfl_predict_hbd_32x16_neon), // 32x16
-        None,                             // 32x64 (invalid CFL size)
-        None,                             // 64x32 (invalid CFL size)
-        Some(cfl_predict_hbd_4x16_neon),  // 4x16
-        Some(cfl_predict_hbd_16x4_neon),  // 16x4
-        Some(cfl_predict_hbd_8x32_neon),  // 8x32
-        Some(cfl_predict_hbd_32x8_neon),  // 32x8
-        None,                             // 16x64 (invalid CFL size)
-        None,                             // 64x16 (invalid CFL size)
-    ];
-    // Modulo TX_SIZES_ALL to ensure that an attacker won't be able to
-    // index the function pointer array out of bounds.
-    pred[tx_size as usize % TX_SIZES_ALL]
+    CFL_PREDICT_HBD_TABLE[tx_size as usize % TX_SIZES_ALL]
 }

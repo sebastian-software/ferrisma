@@ -20,12 +20,11 @@
 
 use core::arch::aarch64::*;
 
-use crate::aom_dsp::sum_squares::{
-    aom_sum_squares_2d_i16_c, aom_sum_squares_i16_c, aom_sum_sse_2d_i16_c, aom_var_2d_u16_c,
-    aom_var_2d_u8_c,
-};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
-use crate::simd::aom_dsp__arm__mem_neon::load_unaligned_u8;
+use crate::simd::aom_dsp__arm__mem_neon::{
+    ld_s16x4_at, ld_s16x8_at, ld_u16x4_at, ld_u16x8_at, ld_u8_4x2_at, ld_u8x16_at, ld_u8x8_at,
+    load_s16x8, plane_span,
+};
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -136,6 +135,72 @@ fn sum_squares_2d_i16_dispatch(
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn sum_squares_2d_i16_nxn_strided(src: &[i16], s: usize, width: usize, height: usize) -> u64 {
+    let mut sum_squares: uint64x2_t = vdupq_n_u64(0);
+    let strips = height / 4;
+    let strip_s = 4 * s;
+    let mut acc_strip = |strip: &[i16]| {
+        let (r0, rest) = strip.split_at(s);
+        let (r1, rest) = rest.split_at(s);
+        let (r2, r3) = rest.split_at(s);
+        let mut ss_row: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
+        for (((c0, c1), c2), c3) in r0[..width]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(r1[..width].as_chunks::<8>().0.iter())
+            .zip(r2[..width].as_chunks::<8>().0.iter())
+            .zip(r3[..width].as_chunks::<8>().0.iter())
+        {
+            let (s0, s1, s2, s3) = (load_s16x8(c0), load_s16x8(c1), load_s16x8(c2), load_s16x8(c3));
+            ss_row[0] = vmlal_s16(ss_row[0], vget_low_s16(s0), vget_low_s16(s0));
+            ss_row[0] = vmlal_s16(ss_row[0], vget_low_s16(s1), vget_low_s16(s1));
+            ss_row[0] = vmlal_s16(ss_row[0], vget_low_s16(s2), vget_low_s16(s2));
+            ss_row[0] = vmlal_s16(ss_row[0], vget_low_s16(s3), vget_low_s16(s3));
+            ss_row[1] = vmlal_s16(ss_row[1], vget_high_s16(s0), vget_high_s16(s0));
+            ss_row[1] = vmlal_s16(ss_row[1], vget_high_s16(s1), vget_high_s16(s1));
+            ss_row[1] = vmlal_s16(ss_row[1], vget_high_s16(s2), vget_high_s16(s2));
+            ss_row[1] = vmlal_s16(ss_row[1], vget_high_s16(s3), vget_high_s16(s3));
+        }
+        sum_squares = vpadalq_u32(
+            sum_squares,
+            vreinterpretq_u32_s32(vaddq_s32(ss_row[0], ss_row[1])),
+        );
+    };
+    let (head, tail) = src.split_at((strips - 1) * strip_s);
+    for strip in head.chunks_exact(strip_s) {
+        acc_strip(strip);
+    }
+    acc_strip(tail);
+    vaddvq_u64(sum_squares)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn sum_squares_2d_i16_slice(src: &[i16], s: usize, width: i32, height: i32) -> u64 {
+    if (width & 7) == 0 && (height & 3) == 0 && height > 0 && s >= width as usize {
+        return sum_squares_2d_i16_nxn_strided(src, s, width as usize, height as usize);
+    }
+    sum_squares_2d_i16_dispatch(
+        width,
+        height,
+        |r| ld_s16x4_at(src, r as usize * s),
+        |r, c| ld_s16x8_at(src, r as usize * s + c as usize),
+        || {
+            let mut ss = 0u64;
+            for r in 0..height as usize {
+                for c in 0..width as usize {
+                    let v = src[r * s + c] as i32;
+                    ss += (v * v) as u64;
+                }
+            }
+            ss
+        },
+    )
+}
+
 // SAFETY: caller guarantees `src` points to `height` readable rows of `width`
 // `i16` values separated by `stride` elements.
 pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_neon(
@@ -144,14 +209,9 @@ pub unsafe extern "C-unwind" fn aom_sum_squares_2d_i16_neon(
     width: i32,
     height: i32,
 ) -> u64 {
-    let s = stride as isize;
-    sum_squares_2d_i16_dispatch(
-        width,
-        height,
-        |r| vld1_s16(src.offset(r * s)),
-        |r, c| vld1q_s16(src.offset(r * s + c)),
-        || aom_sum_squares_2d_i16_c(src, stride, width, height),
-    )
+    let s = stride as usize;
+    let slice = core::slice::from_raw_parts(src, plane_span(height as usize, s, width as usize));
+    sum_squares_2d_i16_slice(slice, s, width, height)
 }
 
 #[inline]
@@ -282,6 +342,29 @@ fn sum_sse_2d_i16_dispatch(
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn sum_sse_2d_i16_slice(src: &[i16], s: usize, width: i32, height: i32, sum: &mut i32) -> u64 {
+    sum_sse_2d_i16_dispatch(
+        width,
+        height,
+        sum,
+        |r| ld_s16x4_at(src, r as usize * s),
+        |r, c| ld_s16x8_at(src, r as usize * s + c as usize),
+        |sum_ref| {
+            let mut ss = 0u64;
+            for r in 0..height as usize {
+                for c in 0..width as usize {
+                    let v = src[r * s + c] as i32;
+                    *sum_ref += v;
+                    ss += (v * v) as u64;
+                }
+            }
+            ss
+        },
+    )
+}
+
 // SAFETY: caller guarantees `src` points to `height` readable rows of `width`
 // `i16` values separated by `stride` elements, and `sum` is valid, aligned,
 // and non-overlapping with `src` for reads and writes.
@@ -292,15 +375,9 @@ pub unsafe extern "C-unwind" fn aom_sum_sse_2d_i16_neon(
     height: i32,
     sum: *mut i32,
 ) -> u64 {
-    let s = stride as isize;
-    sum_sse_2d_i16_dispatch(
-        width,
-        height,
-        &mut *sum,
-        |r| vld1_s16(src.offset(r * s)),
-        |r, c| vld1q_s16(src.offset(r * s + c)),
-        |sum_ref| aom_sum_sse_2d_i16_c(src, stride, width, height, sum_ref as *mut i32),
-    )
+    let s = stride as usize;
+    let slice = core::slice::from_raw_parts(src, plane_span(height as usize, s, width as usize));
+    sum_sse_2d_i16_slice(slice, s, width, height, &mut *sum)
 }
 
 #[inline]
@@ -380,15 +457,22 @@ fn sum_squares_i16_dispatch(
     }
 }
 
-// SAFETY: caller guarantees `src` points to `n` readable `i16` values.
-pub unsafe extern "C-unwind" fn aom_sum_squares_i16_neon(src: *const i16, n: u32) -> u64 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sum_squares_i16_slice(src: &[i16], n: u32) -> u64 {
     sum_squares_i16_dispatch(
         n,
-        |off| vld1q_s16(src.offset(off)),
-        |off| vld1_s16(src.offset(off)),
-        |off| *src.offset(off),
-        || aom_sum_squares_i16_c(src, n),
+        |off| ld_s16x8_at(src, off as usize),
+        |off| ld_s16x4_at(src, off as usize),
+        |off| src[off as usize],
+        || src.iter().map(|&x| (x as i32 * x as i32) as u64).sum(),
     )
+}
+
+// SAFETY: caller guarantees `src` points to `n` readable `i16` values.
+pub unsafe extern "C-unwind" fn aom_sum_squares_i16_neon(src: *const i16, n: u32) -> u64 {
+    if n == 0 { return 0; }
+    sum_squares_i16_slice(core::slice::from_raw_parts(src, n as usize), n)
 }
 
 #[inline]
@@ -595,6 +679,33 @@ fn var_2d_u8_dispatch(
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn var_2d_u8_slice(src: &[u8], ss: usize, width: i32, height: i32) -> u64 {
+    var_2d_u8_dispatch(
+        width,
+        height,
+        |r, c| ld_u8x16_at(src, r as usize * ss + c as usize),
+        |r, c| ld_u8x8_at(src, r as usize * ss + c as usize),
+        |r, c| {
+            let off = r as usize * ss + c as usize;
+            ld_u8_4x2_at(src, off, off + ss)
+        },
+        |r, c| src[r as usize * ss + c as usize],
+        || {
+            let (mut sum, mut sse) = (0u64, 0u64);
+            for r in 0..height as usize {
+                for c in 0..width as usize {
+                    let v = src[r * ss + c] as u64;
+                    sum += v;
+                    sse += v * v;
+                }
+            }
+            sse.wrapping_sub(sum.wrapping_mul(sum) / (width * height) as u64)
+        },
+    )
+}
+
 // SAFETY: caller guarantees `width > 0`, `height > 0`, and `src` points to
 // `height` readable rows of `width` `u8` values separated by `src_stride`.
 pub unsafe extern "C-unwind" fn aom_var_2d_u8_neon(
@@ -603,16 +714,9 @@ pub unsafe extern "C-unwind" fn aom_var_2d_u8_neon(
     width: i32,
     height: i32,
 ) -> u64 {
-    let ss = src_stride as isize;
-    var_2d_u8_dispatch(
-        width,
-        height,
-        |r, c| vld1q_u8(src.offset(r * ss + c)),
-        |r, c| vld1_u8(src.offset(r * ss + c)),
-        |r, c| load_unaligned_u8(src.offset(r * ss + c), ss),
-        |r, c| *src.offset(r * ss + c),
-        || aom_var_2d_u8_c(src, src_stride, width, height),
-    )
+    let ss = src_stride as usize;
+    let slice = core::slice::from_raw_parts(src, plane_span(height as usize, ss, width as usize));
+    var_2d_u8_slice(slice, ss, width, height)
 }
 
 // #if CONFIG_AV1_HIGHBITDEPTH
@@ -731,6 +835,29 @@ fn var_2d_u16_dispatch(
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn var_2d_u16_slice(src: &[u16], ss: usize, width: i32, height: i32) -> u64 {
+    var_2d_u16_dispatch(
+        width,
+        height,
+        |r, c| ld_u16x8_at(src, r as usize * ss + c as usize),
+        |r, c| ld_u16x4_at(src, r as usize * ss + c as usize),
+        |r, c| src[r as usize * ss + c as usize],
+        || {
+            let (mut sum, mut sse) = (0u64, 0u64);
+            for r in 0..height as usize {
+                for c in 0..width as usize {
+                    let v = src[r * ss + c] as u64;
+                    sum += v;
+                    sse += v * v;
+                }
+            }
+            sse.wrapping_sub(sum.wrapping_mul(sum) / (width * height) as u64)
+        },
+    )
+}
+
 // SAFETY: caller guarantees `width > 0`, `height > 0`, and `src` encodes a
 // valid `u16` pointer (via `CONVERT_TO_SHORTPTR`) to `height` readable rows of
 // `width` `u16` values separated by `src_stride`.
@@ -740,13 +867,7 @@ pub unsafe extern "C-unwind" fn aom_var_2d_u16_neon(
     width: i32,
     height: i32,
 ) -> u64 {
-    let (src_u16, ss): (*const u16, isize) = (CONVERT_TO_SHORTPTR(src), src_stride as isize);
-    var_2d_u16_dispatch(
-        width,
-        height,
-        |r, c| vld1q_u16(src_u16.offset(r * ss + c)),
-        |r, c| vld1_u16(src_u16.offset(r * ss + c)),
-        |r, c| *src_u16.offset(r * ss + c),
-        || aom_var_2d_u16_c(src, src_stride, width, height),
-    )
+    let ss = src_stride as usize;
+    let slice = core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(src), plane_span(height as usize, ss, width as usize));
+    var_2d_u16_slice(slice, ss, width, height)
 }

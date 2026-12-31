@@ -12,8 +12,12 @@
 // Translated by hand from upstream/aom/av1/encoder/arm/hybrid_fwd_txfm_neon.c
 // (ADR 0056). Intrinsic sequence, helper structure, and names follow the
 // original. C locals that the original leaves uninitialized start zeroed here.
+use crate::simd::aom_dsp__arm__mem_neon::{
+    ld_s16x4_at, st_s32x4_uninit_at, strided_row_off, strided_slice_bounds,
+};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 // aom_dsp/txfm_common.h
 const UNIT_QUANT_SHIFT: i32 = 2;
@@ -67,6 +71,21 @@ fn fwht4x4_core(rows: [int16x4_t; 4]) -> [int32x4_t; 4] {
     ]
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn fwht4x4_slice(
+    input: &[i16],
+    first_row: usize,
+    stride: isize,
+    output: &mut [MaybeUninit<tran_low_t>; 16],
+) {
+    let rows = core::array::from_fn(|r| ld_s16x4_at(input, strided_row_off(first_row, r, stride)));
+    let out = fwht4x4_core(rows);
+    for (i, &v) in out.iter().enumerate() {
+        st_s32x4_uninit_at(output, i * 4, v);
+    }
+}
+
 // SAFETY: caller guarantees `input` points to 4 readable rows of 4 `i16`
 // values separated by `stride`, and `output` points to 16 writable (possibly
 // uninitialized) `tran_low_t` values not overlapping `input`.
@@ -75,15 +94,8 @@ pub unsafe extern "C-unwind" fn av1_fwht4x4_neon(
     output: *mut tran_low_t,
     stride: i32,
 ) {
-    let rows = [
-        vld1_s16(input),
-        vld1_s16(input.offset(stride as isize)),
-        vld1_s16(input.offset((2 * stride) as isize)),
-        vld1_s16(input.offset((3 * stride) as isize)),
-    ];
-    let out = fwht4x4_core(rows);
-    vst1q_s32(output, out[0]);
-    vst1q_s32(output.add(4), out[1]);
-    vst1q_s32(output.add(8), out[2]);
-    vst1q_s32(output.add(12), out[3]);
+    let (base, first, len) = strided_slice_bounds(4, stride as isize, 4);
+    let src = core::slice::from_raw_parts(input.offset(base), len);
+    let dst = &mut *output.cast::<[MaybeUninit<tran_low_t>; 16]>();
+    fwht4x4_slice(src, first, stride as isize, dst);
 }

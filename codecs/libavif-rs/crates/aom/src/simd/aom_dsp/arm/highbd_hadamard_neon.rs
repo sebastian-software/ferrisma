@@ -17,8 +17,12 @@
 use crate::simd::aom_dsp__arm__hadamard_neon::{
     hadamard_32x32_combine, transpose_s16_8x8_inplace,
 };
+use crate::simd::aom_dsp__arm__mem_neon::{
+    ld_s16x8_at, ld_s32x4_at, plane_span, st_s32x4_at, st_s32x4_uninit_at,
+};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -99,21 +103,34 @@ fn hadamard_highbd_8x8_core(mut s: [int16x8_t; 8]) -> ([int32x4_t; 8], [int32x4_
     (lo, hi)
 }
 
-// SAFETY: caller guarantees `src_diff` points to 8 readable rows of 8 `i16`
-// elements separated by `src_stride` and `coeff` points to 64 writable
-// `tran_low_t` elements.
-pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_neon(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_hadamard_8x8_slice(
+    src: &[i16],
+    off: usize,
+    stride: usize,
+    coeff: &mut [MaybeUninit<tran_low_t>; 64],
 ) {
-    let s = core::array::from_fn(|r| vld1q_s16(src_diff.offset(r as isize * src_stride)));
+    let s = core::array::from_fn(|r| ld_s16x8_at(src, off + r * stride));
     let (lo, hi) = hadamard_highbd_8x8_core(s);
     for r in 0..8 {
-        vst1q_s32(coeff.offset((r * 4) as isize), lo[r]);
+        st_s32x4_uninit_at(coeff, r * 4, lo[r]);
     }
     for r in 0..8 {
-        vst1q_s32(coeff.offset((32 + r * 4) as isize), hi[r]);
+        st_s32x4_uninit_at(coeff, 32 + r * 4, hi[r]);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_hadamard_8x8_into_init(src: &[i16], off: usize, stride: usize, coeff: &mut [tran_low_t]) {
+    let s = core::array::from_fn(|r| ld_s16x8_at(src, off + r * stride));
+    let (lo, hi) = hadamard_highbd_8x8_core(s);
+    for r in 0..8 {
+        st_s32x4_at(coeff, r * 4, lo[r]);
+    }
+    for r in 0..8 {
+        st_s32x4_at(coeff, 32 + r * 4, hi[r]);
     }
 }
 
@@ -147,52 +164,79 @@ fn hadamard_highbd_16x16_combine(
     }
 }
 
-// SAFETY: caller guarantees `src_diff` points to 16 readable rows of 16 `i16`
-// elements separated by `src_stride` and `coeff` points to 256 writable
-// `tran_low_t` elements.
-pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_neon(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_hadamard_16x16_into_init(
+    src: &[i16],
+    off: usize,
+    stride: usize,
+    coeff: &mut [tran_low_t],
 ) {
-    // Rearrange 16x16 to 8x32 and remove stride.
-    aom_highbd_hadamard_8x8_neon(src_diff, src_stride, coeff);
-    aom_highbd_hadamard_8x8_neon(src_diff.offset(8), src_stride, coeff.offset(64));
-    aom_highbd_hadamard_8x8_neon(src_diff.offset(8 * src_stride), src_stride, coeff.offset(128));
-    aom_highbd_hadamard_8x8_neon(
-        src_diff.offset(8 * src_stride + 8),
-        src_stride,
-        coeff.offset(192),
-    );
+    let mut tmp = [0i32; 256];
+    highbd_hadamard_8x8_into_init(src, off, stride, &mut tmp[0..64]);
+    highbd_hadamard_8x8_into_init(src, off + 8, stride, &mut tmp[64..128]);
+    highbd_hadamard_8x8_into_init(src, off + 8 * stride, stride, &mut tmp[128..192]);
+    highbd_hadamard_8x8_into_init(src, off + 8 * stride + 8, stride, &mut tmp[192..256]);
     hadamard_highbd_16x16_combine(
-        |off| vld1q_s32(coeff.offset(off)),
-        |off, v| vst1q_s32(coeff.offset(off), v),
+        |o| ld_s32x4_at(&tmp, o as usize),
+        |o, v| st_s32x4_at(coeff, o as usize, v),
     );
 }
 
-// SAFETY: caller guarantees `src_diff` points to 32 readable rows of 32 `i16`
-// elements separated by `src_stride` and `coeff` points to 1024 writable
-// `tran_low_t` elements.
-pub unsafe extern "C-unwind" fn aom_highbd_hadamard_32x32_neon(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_hadamard_16x16_slice(
+    src: &[i16],
+    stride: usize,
+    coeff: &mut [MaybeUninit<tran_low_t>; 256],
 ) {
-    // Rearrange 32x32 to 16x64 and remove stride.
-    aom_highbd_hadamard_16x16_neon(src_diff, src_stride, coeff);
-    aom_highbd_hadamard_16x16_neon(src_diff.offset(16), src_stride, coeff.offset(256));
-    aom_highbd_hadamard_16x16_neon(
-        src_diff.offset(16 * src_stride),
-        src_stride,
-        coeff.offset(512),
-    );
-    aom_highbd_hadamard_16x16_neon(
-        src_diff.offset(16 * src_stride + 16),
-        src_stride,
-        coeff.offset(768),
-    );
-    hadamard_32x32_combine(
-        |off| vld1q_s32(coeff.offset(off)),
-        |off, v| vst1q_s32(coeff.offset(off), v),
+    let mut tmp = [0i32; 256];
+    highbd_hadamard_8x8_into_init(src, 0, stride, &mut tmp[0..64]);
+    highbd_hadamard_8x8_into_init(src, 8, stride, &mut tmp[64..128]);
+    highbd_hadamard_8x8_into_init(src, 8 * stride, stride, &mut tmp[128..192]);
+    highbd_hadamard_8x8_into_init(src, 8 * stride + 8, stride, &mut tmp[192..256]);
+    hadamard_highbd_16x16_combine(
+        |o| ld_s32x4_at(&tmp, o as usize),
+        |o, v| st_s32x4_uninit_at(coeff, o as usize, v),
     );
 }
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_hadamard_32x32_slice(
+    src: &[i16],
+    stride: usize,
+    coeff: &mut [MaybeUninit<tran_low_t>; 1024],
+) {
+    let mut tmp = [0i32; 1024];
+    highbd_hadamard_16x16_into_init(src, 0, stride, &mut tmp[0..256]);
+    highbd_hadamard_16x16_into_init(src, 16, stride, &mut tmp[256..512]);
+    highbd_hadamard_16x16_into_init(src, 16 * stride, stride, &mut tmp[512..768]);
+    highbd_hadamard_16x16_into_init(src, 16 * stride + 16, stride, &mut tmp[768..1024]);
+    hadamard_32x32_combine(
+        |o| ld_s32x4_at(&tmp, o as usize),
+        |o, v| st_s32x4_uninit_at(coeff, o as usize, v),
+    );
+}
+
+macro_rules! highbd_hadamard_entry {
+    ($name:ident, $n:literal, $out_len:literal, $func:expr) => {
+        // SAFETY: caller guarantees `src_diff` points to `$n` readable rows of
+        // `$n` `i16` elements separated by `src_stride` and `coeff` points to
+        // `$out_len` writable (possibly uninitialized) `tran_low_t` elements.
+        pub unsafe extern "C-unwind" fn $name(
+            src_diff: *const i16,
+            src_stride: isize,
+            coeff: *mut tran_low_t,
+        ) {
+            let s = src_stride as usize;
+            let src = core::slice::from_raw_parts(src_diff, plane_span($n, s, $n));
+            let dst = &mut *coeff.cast::<[MaybeUninit<tran_low_t>; $out_len]>();
+            $func(src, s, dst);
+        }
+    };
+}
+
+highbd_hadamard_entry!(aom_highbd_hadamard_8x8_neon, 8, 64, |src, s, dst| highbd_hadamard_8x8_slice(src, 0, s, dst));
+highbd_hadamard_entry!(aom_highbd_hadamard_16x16_neon, 16, 256, highbd_hadamard_16x16_slice);
+highbd_hadamard_entry!(aom_highbd_hadamard_32x32_neon, 32, 1024, highbd_hadamard_32x32_slice);

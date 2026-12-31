@@ -23,15 +23,13 @@
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::{
-    load_unaligned_u16_4x2, load_unaligned_u8, load_unaligned_u8_4x2,
+    for_each_row_pair, for_each_row_pair_x2, ld_u16_4x2_at, ld_u16x8, ld_u8_4x2_at, ld_u8x16,
+    ld_u8x4_x2, load_u8x8, plane_span,
 };
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn variance_4xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-) -> (u32, i32) {
+fn variance_4xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, h: usize) -> (u32, i32) {
     let mut sum_s16: int16x8_t = vdupq_n_s16(0);
     let mut sse_s32: int32x4_t = vdupq_n_s32(0);
 
@@ -39,32 +37,23 @@ fn variance_4xh_neon(
     // 32767 / 255 ~= 128, but we use an 8-wide accumulator; so 256 4-wide rows.
     debug_assert!(h <= 256);
 
-    let mut row: isize = 0;
-    loop {
-        let (s, r) = load_pair(row);
+    for_each_row_pair_x2::<u8, u8, 4>(src, ss, ref_, rs, h, |s0, s1, r0, r1| {
+        let s = ld_u8x4_x2(s0, s1);
+        let r = ld_u8x4_x2(r0, r1);
         let diff: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(s, r));
 
         sum_s16 = vaddq_s16(sum_s16, diff);
 
         sse_s32 = vmlal_s16(sse_s32, vget_low_s16(diff), vget_low_s16(diff));
         sse_s32 = vmlal_s16(sse_s32, vget_high_s16(diff), vget_high_s16(diff));
-
-        row += 2;
-        h -= 2;
-        if h == 0 {
-            break;
-        }
-    }
+    });
 
     (vaddvq_s32(sse_s32) as u32, vaddlvq_s16(sum_s16))
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn variance_8xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-) -> (u32, i32) {
+fn variance_8xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, h: usize) -> (u32, i32) {
     let mut sum_s16: int16x8_t = vdupq_n_s16(0);
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
 
@@ -72,22 +61,14 @@ fn variance_8xh_neon(
     // 32767 / 255 ~= 128
     debug_assert!(h <= 128);
 
-    let mut row: isize = 0;
-    loop {
-        let (s, r) = load_pair(row);
-        let diff: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(s, r));
+    for_each_row_pair::<u8, u8, 8>(src, ss, ref_, rs, h, |sr, rr| {
+        let diff: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(load_u8x8(sr), load_u8x8(rr)));
 
         sum_s16 = vaddq_s16(sum_s16, diff);
 
         sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff), vget_low_s16(diff));
         sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff), vget_high_s16(diff));
-
-        row += 1;
-        h -= 1;
-        if h == 0 {
-            break;
-        }
-    }
+    });
 
     (
         vaddvq_s32(vaddq_s32(sse_s32[0], sse_s32[1])) as u32,
@@ -97,10 +78,7 @@ fn variance_8xh_neon(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn variance_16xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x16_t, uint8x16_t),
-) -> (u32, i32) {
+fn variance_16xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, h: usize) -> (u32, i32) {
     let mut sum_s16: [int16x8_t; 2] = [vdupq_n_s16(0), vdupq_n_s16(0)];
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
 
@@ -108,9 +86,8 @@ fn variance_16xh_neon(
     // 32767 / 255 ~= 128, so 128 16-wide rows.
     debug_assert!(h <= 128);
 
-    let mut row: isize = 0;
-    loop {
-        let (s, r) = load_pair(row);
+    for_each_row_pair::<u8, u8, 16>(src, ss, ref_, rs, h, |sr, rr| {
+        let (s, r) = (ld_u8x16(sr), ld_u8x16(rr));
 
         let diff_l: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(s), vget_low_u8(r)));
         let diff_h: int16x8_t = vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(s), vget_high_u8(r)));
@@ -122,13 +99,7 @@ fn variance_16xh_neon(
         sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_l), vget_high_s16(diff_l));
         sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_h), vget_low_s16(diff_h));
         sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_h), vget_high_s16(diff_h));
-
-        row += 1;
-        h -= 1;
-        if h == 0 {
-            break;
-        }
-    }
+    });
 
     (
         vaddvq_s32(vaddq_s32(sse_s32[0], sse_s32[1])) as u32,
@@ -136,11 +107,14 @@ fn variance_16xh_neon(
     )
 }
 
-#[inline(never)]
+#[inline]
 #[target_feature(enable = "neon")]
-fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
-    h: i32,
-    mut load_pair: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
+fn variance_large_slice<const W: usize, const H_LIMIT: usize>(
+    src: &[u8],
+    ss: usize,
+    ref_: &[u8],
+    rs: usize,
+    h: usize,
 ) -> (u32, i32) {
     let mut sum_s32: int32x4_t = vdupq_n_s32(0);
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
@@ -148,48 +122,44 @@ fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
     // 'H_LIMIT' is the number of 'W'-width rows we can process before our 16-bit
     // accumulator overflows. After hitting this limit we accumulate into 32-bit
     // elements.
-    let mut h_tmp: i32 = if h > H_LIMIT { H_LIMIT } else { h };
-
-    let mut i: i32 = 0;
-    loop {
+    let mut rem = h;
+    let mut row_off = 0usize;
+    while rem > 0 {
+        let chunk_h = rem.min(H_LIMIT);
         let mut sum_s16: [int16x8_t; 2] = [vdupq_n_s16(0), vdupq_n_s16(0)];
-        loop {
-            let mut j: i32 = 0;
-            loop {
-                let (s, r) = load_pair(i as isize, j as isize);
+        for_each_row_pair::<u8, u8, W>(
+            &src[row_off * ss..],
+            ss,
+            &ref_[row_off * rs..],
+            rs,
+            chunk_h,
+            |sr, rr| {
+                for (sc, rc) in sr.as_chunks::<16>().0.iter().zip(rr.as_chunks::<16>().0.iter()) {
+                    let (s, r) = (ld_u8x16(sc), ld_u8x16(rc));
 
-                let diff_l: int16x8_t =
-                    vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(s), vget_low_u8(r)));
-                let diff_h: int16x8_t =
-                    vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(s), vget_high_u8(r)));
+                    let diff_l: int16x8_t =
+                        vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(s), vget_low_u8(r)));
+                    let diff_h: int16x8_t =
+                        vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(s), vget_high_u8(r)));
 
-                sum_s16[0] = vaddq_s16(sum_s16[0], diff_l);
-                sum_s16[1] = vaddq_s16(sum_s16[1], diff_h);
+                    sum_s16[0] = vaddq_s16(sum_s16[0], diff_l);
+                    sum_s16[1] = vaddq_s16(sum_s16[1], diff_h);
 
-                sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_l), vget_low_s16(diff_l));
-                sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_l), vget_high_s16(diff_l));
-                sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_h), vget_low_s16(diff_h));
-                sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_h), vget_high_s16(diff_h));
-
-                j += 16;
-                if j >= W {
-                    break;
+                    sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_l), vget_low_s16(diff_l));
+                    sse_s32[1] =
+                        vmlal_s16(sse_s32[1], vget_high_s16(diff_l), vget_high_s16(diff_l));
+                    sse_s32[0] = vmlal_s16(sse_s32[0], vget_low_s16(diff_h), vget_low_s16(diff_h));
+                    sse_s32[1] =
+                        vmlal_s16(sse_s32[1], vget_high_s16(diff_h), vget_high_s16(diff_h));
                 }
-            }
-
-            i += 1;
-            if i >= h_tmp {
-                break;
-            }
-        }
+            },
+        );
 
         sum_s32 = vpadalq_s16(sum_s32, sum_s16[0]);
         sum_s32 = vpadalq_s16(sum_s32, sum_s16[1]);
 
-        h_tmp += H_LIMIT;
-        if i >= h {
-            break;
-        }
+        row_off += chunk_h;
+        rem -= chunk_h;
     }
 
     (
@@ -198,56 +168,23 @@ fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
     )
 }
 
-#[inline(always)]
-unsafe fn variance_eval<const W: i32>(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    h: i32,
-) -> (u32, i32) {
-    // SAFETY: forwarded from the exported `aom_variance*x*_neon` entry points
-    // below, which guarantee `src` and `ref_` each point to `h` readable rows
-    // of `W` `u8` values at `src_stride`/`ref_stride`.
-    let (ss, rs) = (src_stride as isize, ref_stride as isize);
-    match W {
-        4 => variance_4xh_neon(h, move |r| {
-            (
-                load_unaligned_u8(src.wrapping_offset(r * ss), ss),
-                load_unaligned_u8(ref_.wrapping_offset(r * rs), rs),
-            )
-        }),
-        8 => variance_8xh_neon(h, move |r| {
-            (
-                vld1_u8(src.wrapping_offset(r * ss)),
-                vld1_u8(ref_.wrapping_offset(r * rs)),
-            )
-        }),
-        16 => variance_16xh_neon(h, move |r| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss)),
-                vld1q_u8(ref_.wrapping_offset(r * rs)),
-            )
-        }),
-        32 => variance_large_neon::<32, 64>(h, move |r, c| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss + c)),
-                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
-            )
-        }),
-        64 => variance_large_neon::<64, 32>(h, move |r, c| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss + c)),
-                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
-            )
-        }),
-        _ => variance_large_neon::<128, 16>(h, move |r, c| {
-            (
-                vld1q_u8(src.wrapping_offset(r * ss + c)),
-                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
-            )
-        }),
-    }
+#[inline]
+#[target_feature(enable = "neon")]
+fn variance_eval_slice<const W: usize, const H: usize, const SHIFT: i32>(
+    src: &[u8],
+    ss: usize,
+    ref_: &[u8],
+    rs: usize,
+) -> (u32, u32) {
+    let (sse_val, sum) = match W {
+        4 => variance_4xh_slice(src, ss, ref_, rs, H),
+        8 => variance_8xh_slice(src, ss, ref_, rs, H),
+        16 => variance_16xh_slice(src, ss, ref_, rs, H),
+        32 => variance_large_slice::<32, 64>(src, ss, ref_, rs, H),
+        64 => variance_large_slice::<64, 32>(src, ss, ref_, rs, H),
+        _ => variance_large_slice::<128, 16>(src, ss, ref_, rs, H),
+    };
+    (sse_val, sse_val - ((sum as i64 * sum as i64) >> SHIFT) as u32)
 }
 
 // #define VARIANCE_WXH_NEON(w, h, shift)
@@ -263,9 +200,11 @@ macro_rules! variance_wxh_neon {
             ref_stride: i32,
             sse: *mut u32,
         ) -> u32 {
-            let (sse_val, sum) = variance_eval::<$w>(src, src_stride, ref_, ref_stride, $h);
+            let (ss, rs) = (src_stride as usize, ref_stride as usize);
+            let (s_s, r_s) = (core::slice::from_raw_parts(src, plane_span($h, ss, $w)), core::slice::from_raw_parts(ref_, plane_span($h, rs, $w)));
+            let (sse_val, var) = variance_eval_slice::<$w, $h, $shift>(s_s, ss, r_s, rs);
             *sse = sse_val;
-            sse_val - ((sum as i64 * sum as i64) >> $shift) as u32
+            var
         }
     };
 }
@@ -302,8 +241,11 @@ variance_wxh_neon!(aom_variance64x16_neon, 64, 16, 10);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn get_var_sse_sum_8x8_quad_core(
-    mut load_8: impl FnMut(isize, isize) -> (uint8x8_t, uint8x8_t),
+fn get_var_sse_sum_8x8_quad_slice(
+    src: &[u8],
+    ss: usize,
+    ref_: &[u8],
+    rs: usize,
     sse8x8: &mut [u32; 4],
     sum8x8: &mut [i32; 4],
     tot_sse: &mut u32,
@@ -311,8 +253,7 @@ fn get_var_sse_sum_8x8_quad_core(
     var8x8: &mut [u32; 4],
 ) {
     for k in 0..4usize {
-        let col = (k * 8) as isize;
-        let (s_val, sum_val) = variance_8xh_neon(8, |r| load_8(r, col));
+        let (s_val, sum_val) = variance_8xh_slice(&src[k * 8..], ss, &ref_[k * 8..], rs, 8);
         sse8x8[k] = s_val;
         sum8x8[k] = sum_val;
     }
@@ -340,21 +281,18 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_neon(
     tot_sum: *mut i32,
     var8x8: *mut u32,
 ) {
-    let (ss, rs) = (src_stride as isize, ref_stride as isize);
-    get_var_sse_sum_8x8_quad_core(
-        |r, col| (vld1_u8(src.wrapping_offset(r * ss + col)), vld1_u8(ref_.wrapping_offset(r * rs + col))),
-        &mut *(sse8x8 as *mut [u32; 4]),
-        &mut *(sum8x8 as *mut [i32; 4]),
-        &mut *tot_sse,
-        &mut *tot_sum,
-        &mut *(var8x8 as *mut [u32; 4]),
-    );
+    let (ss, rs) = (src_stride as usize, ref_stride as usize);
+    let (s_s, r_s) = (core::slice::from_raw_parts(src, plane_span(8, ss, 32)), core::slice::from_raw_parts(ref_, plane_span(8, rs, 32)));
+    get_var_sse_sum_8x8_quad_slice(s_s, ss, r_s, rs, &mut *sse8x8.cast(), &mut *sum8x8.cast(), &mut *tot_sse, &mut *tot_sum, &mut *var8x8.cast());
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn get_var_sse_sum_16x16_dual_core(
-    mut load_16: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
+fn get_var_sse_sum_16x16_dual_slice(
+    src: &[u8],
+    ss: usize,
+    ref_: &[u8],
+    rs: usize,
     sse16x16: &mut [u32; 2],
     tot_sse: &mut u32,
     tot_sum: &mut i32,
@@ -362,8 +300,7 @@ fn get_var_sse_sum_16x16_dual_core(
 ) {
     let mut sum16x16 = [0i32; 2];
     for k in 0..2usize {
-        let col = (k * 16) as isize;
-        let (s_val, sum_val) = variance_16xh_neon(16, |r| load_16(r, col));
+        let (s_val, sum_val) = variance_16xh_slice(&src[k * 16..], ss, &ref_[k * 16..], rs, 16);
         sse16x16[k] = s_val;
         sum16x16[k] = sum_val;
     }
@@ -390,31 +327,19 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_neon(
     tot_sum: *mut i32,
     var16x16: *mut u32,
 ) {
-    let (ss, rs) = (src_stride as isize, ref_stride as isize);
-    get_var_sse_sum_16x16_dual_core(
-        |r, col| (vld1q_u8(src.wrapping_offset(r * ss + col)), vld1q_u8(ref_.wrapping_offset(r * rs + col))),
-        &mut *(sse16x16 as *mut [u32; 2]),
-        &mut *tot_sse,
-        &mut *tot_sum,
-        &mut *(var16x16 as *mut [u32; 2]),
-    );
+    let (ss, rs) = (src_stride as usize, ref_stride as usize);
+    let (s_s, r_s) = (core::slice::from_raw_parts(src, plane_span(16, ss, 32)), core::slice::from_raw_parts(ref_, plane_span(16, rs, 32)));
+    get_var_sse_sum_16x16_dual_slice(s_s, ss, r_s, rs, &mut *sse16x16.cast(), &mut *tot_sse, &mut *tot_sum, &mut *var16x16.cast());
 }
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse8xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-) -> u32 {
+fn mse8xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, h: usize) -> u32 {
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
-    let mut row: isize = 0;
 
-    loop {
-        let (s0, r0) = load_pair(row);
-        let (s1, r1) = load_pair(row + 1);
-
-        let diff0 = vsubl_u8(s0, r0);
-        let diff1 = vsubl_u8(s1, r1);
+    for_each_row_pair_x2::<u8, u8, 8>(src, ss, ref_, rs, h, |s0, s1, r0, r1| {
+        let diff0 = vsubl_u8(load_u8x8(s0), load_u8x8(r0));
+        let diff1 = vsubl_u8(load_u8x8(s1), load_u8x8(r1));
 
         let diff_lo0 = vreinterpret_s16_u16(vget_low_u16(diff0));
         let diff_lo1 = vreinterpret_s16_u16(vget_low_u16(diff1));
@@ -425,13 +350,7 @@ fn mse8xh_neon(
         let diff_hi1 = vreinterpret_s16_u16(vget_high_u16(diff1));
         sse_s32[0] = vmlal_s16(sse_s32[0], diff_hi0, diff_hi0);
         sse_s32[1] = vmlal_s16(sse_s32[1], diff_hi1, diff_hi1);
-
-        row += 2;
-        h -= 2;
-        if h == 0 {
-            break;
-        }
-    }
+    });
 
     sse_s32[0] = vaddq_s32(sse_s32[0], sse_s32[1]);
     vaddvq_u32(vreinterpretq_u32_s32(sse_s32[0]))
@@ -439,22 +358,16 @@ fn mse8xh_neon(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse16xh_neon(
-    mut h: i32,
-    mut load_pair: impl FnMut(isize) -> (uint8x16_t, uint8x16_t),
-) -> u32 {
+fn mse16xh_slice(src: &[u8], ss: usize, ref_: &[u8], rs: usize, h: usize) -> u32 {
     let mut sse_s32: [int32x4_t; 4] = [
         vdupq_n_s32(0),
         vdupq_n_s32(0),
         vdupq_n_s32(0),
         vdupq_n_s32(0),
     ];
-    let mut row: isize = 0;
 
-    loop {
-        let (s0, r0) = load_pair(row);
-        let (s1, r1) = load_pair(row + 1);
-
+    for_each_row_pair_x2::<u8, u8, 16>(src, ss, ref_, rs, h, |s0, s1, r0, r1| {
+        let (s0, s1, r0, r1) = (ld_u8x16(s0), ld_u8x16(s1), ld_u8x16(r0), ld_u8x16(r1));
         let diff0 = vsubl_u8(vget_low_u8(s0), vget_low_u8(r0));
         let diff1 = vsubl_u8(vget_high_u8(s0), vget_high_u8(r0));
         let diff2 = vsubl_u8(vget_low_u8(s1), vget_low_u8(r1));
@@ -479,13 +392,7 @@ fn mse16xh_neon(
         let diff_hi3 = vreinterpret_s16_u16(vget_high_u16(diff3));
         sse_s32[2] = vmlal_s16(sse_s32[2], diff_hi2, diff_hi2);
         sse_s32[3] = vmlal_s16(sse_s32[3], diff_hi3, diff_hi3);
-
-        row += 2;
-        h -= 2;
-        if h == 0 {
-            break;
-        }
-    }
+    });
 
     sse_s32[0] = vaddq_s32(sse_s32[0], sse_s32[1]);
     sse_s32[2] = vaddq_s32(sse_s32[2], sse_s32[3]);
@@ -496,11 +403,17 @@ fn mse16xh_neon(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn mse_wxh_core<const W: i32, const H: i32>(
-    load_8: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-    load_16: impl FnMut(isize) -> (uint8x16_t, uint8x16_t),
+fn mse_wxh_slice<const W: usize, const H: usize>(
+    src: &[u8],
+    ss: usize,
+    ref_: &[u8],
+    rs: usize,
 ) -> u32 {
-    if W == 8 { mse8xh_neon(H, load_8) } else { mse16xh_neon(H, load_16) }
+    if W == 8 {
+        mse8xh_slice(src, ss, ref_, rs, H)
+    } else {
+        mse16xh_slice(src, ss, ref_, rs, H)
+    }
 }
 
 // #define MSE_WXH_NEON(w, h)
@@ -516,11 +429,8 @@ macro_rules! mse_wxh_neon {
             ref_stride: i32,
             sse: *mut u32,
         ) -> u32 {
-            let (ss, rs) = (src_stride as isize, ref_stride as isize);
-            let res = mse_wxh_core::<$w, $h>(
-                |r| (vld1_u8(src.wrapping_offset(r * ss)), vld1_u8(ref_.wrapping_offset(r * rs))),
-                |r| (vld1q_u8(src.wrapping_offset(r * ss)), vld1q_u8(ref_.wrapping_offset(r * rs))),
-            );
+            let (ss, rs) = (src_stride as usize, ref_stride as usize);
+            let res = mse_wxh_slice::<$w, $h>(core::slice::from_raw_parts(src, plane_span($h, ss, $w)), ss, core::slice::from_raw_parts(ref_, plane_span($h, rs, $w)), rs);
             *sse = res;
             res
         }
@@ -601,25 +511,68 @@ fn mse_16xh_16bit_core(w: i32, mut block_mse: impl FnMut(i32) -> uint64x2_t) -> 
     vaddvq_u64(sum)
 }
 
-#[inline(always)]
-unsafe fn mse_wxh_16bit(
-    dst: *const u8,
-    dstride: i32,
-    src: *const u16,
-    sstride: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn mse_wxh_16bit_slice(
+    dst: &[u8],
+    ds: usize,
+    src: &[u16],
+    ss: usize,
     w: i32,
     h: i32,
 ) -> uint64x2_t {
-    // SAFETY: forwarded from `aom_mse_wxh_16bit_neon` and `aom_mse_16xh_16bit_neon`,
-    // which guarantee `(w, h)` is in `{4, 8} x {4, 8}` and `dst`/`src` point to
-    // `h` readable rows of `w` elements at `dstride`/`sstride`.
-    let (ds, ss) = (dstride as isize, sstride as isize);
-    mse_wxh_16bit_impl(
-        w,
-        h,
-        |r| (vld1q_u16(src.offset(r * ss)), vld1q_u16(src.offset((r + 1) * ss)), vld1_u8(dst.offset(r * ds)), vld1_u8(dst.offset((r + 1) * ds))),
-        |r| (load_unaligned_u16_4x2(src.offset(r * ss), ss), load_unaligned_u16_4x2(src.offset((r + 2) * ss), ss), load_unaligned_u8_4x2(dst.offset(r * ds), ds), load_unaligned_u8_4x2(dst.offset((r + 2) * ds), ds)),
-    )
+    let hu = h as usize;
+    if w == 8 {
+        let mut sum: uint64x2_t = vdupq_n_u64(0);
+        for_each_row_pair_x2::<u16, u8, 8>(src, ss, dst, ds, hu, |s0, s1, d0, d1| {
+            sum = mse_accumulate_u16_u8_8x2(
+                sum,
+                ld_u16x8(s0),
+                ld_u16x8(s1),
+                load_u8x8(d0),
+                load_u8x8(d1),
+            );
+        });
+        sum
+    } else {
+        mse_wxh_16bit_impl(
+            w,
+            h,
+            |_| unreachable!(),
+            |r| {
+                let r = r as usize;
+                (
+                    ld_u16_4x2_at(src, r * ss, ss),
+                    ld_u16_4x2_at(src, (r + 2) * ss, ss),
+                    ld_u8_4x2_at(dst, r * ds, (r + 1) * ds),
+                    ld_u8_4x2_at(dst, (r + 2) * ds, (r + 3) * ds),
+                )
+            },
+        )
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn mse_wxh_16bit_entry_slice(
+    dst: &[u8],
+    ds: usize,
+    src: &[u16],
+    ss: usize,
+    w: i32,
+    h: i32,
+) -> u64 {
+    vaddvq_u64(mse_wxh_16bit_slice(dst, ds, src, ss, w, h))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn mse_16xh_16bit_slice(dst: &[u8], ds: usize, src: &[u16], w: i32, h: i32) -> u64 {
+    let (wu, hu) = (w as usize, h as usize);
+    mse_16xh_16bit_core(w, |blk| {
+        let b = blk as usize;
+        mse_wxh_16bit_slice(&dst[b * wu..], ds, &src[b * wu * hu..], wu, w, h)
+    })
 }
 
 // Computes mse for a given block size. This function gets called for specific
@@ -634,7 +587,9 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_neon(
     w: i32,
     h: i32,
 ) -> u64 {
-    vaddvq_u64(mse_wxh_16bit(dst, dstride, src, sstride, w, h))
+    let (ds, ss, wu, hu) = (dstride as usize, sstride as usize, w as usize, h as usize);
+    let (d_s, s_s) = (core::slice::from_raw_parts(dst, plane_span(hu, ds, wu)), core::slice::from_raw_parts(src, plane_span(hu, ss, wu)));
+    mse_wxh_16bit_entry_slice(d_s, ds, s_s, ss, w, h)
 }
 
 // SAFETY: caller guarantees `(w, h)` is in `{4, 8} x {4, 8}`, `dst` points to
@@ -647,7 +602,7 @@ pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_neon(
     w: i32,
     h: i32,
 ) -> u64 {
-    mse_16xh_16bit_core(w, |blk| {
-        mse_wxh_16bit(dst.offset((blk * w) as isize), dstride, src.offset((blk * w * h) as isize), w, w, h)
-    })
+    let (ds, hu) = (dstride as usize, h as usize);
+    let (d_s, s_s) = (core::slice::from_raw_parts(dst, plane_span(hu, ds, 16)), core::slice::from_raw_parts(src, 16 * hu));
+    mse_16xh_16bit_slice(d_s, ds, s_s, w, h)
 }

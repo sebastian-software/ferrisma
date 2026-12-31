@@ -17,9 +17,12 @@
 
 use crate::types::WienerConvolveParams;
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 use std::cell::RefCell;
 
-use crate::simd::aom_dsp__arm__mem_neon::*;
+use crate::simd::aom_dsp__arm__mem_neon::{
+    st_u8x8_uninit_at, strided_row_off, strided_slice_bounds,
+};
 use crate::simd::av1__common__arm__highbd_reconintra_neon::{load_u16x8, store_u16x8_to_array};
 use crate::simd::av1__common__arm__reconintra_neon::load_u8x8;
 
@@ -453,6 +456,80 @@ pub(crate) fn get_wiener_filter_taps(filter: &[i16; 8]) -> i32 {
     WIENER_WIN
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn wiener_lbd_horiz_pass(
+    im: &mut [[[u16; 8]; WIENER_IM_COLS8]; WIENER_IM_ROWS],
+    src: &[u8],
+    sr0: usize,
+    src_stride: isize,
+    src_row_w: usize,
+    im_h: usize,
+    cols8: usize,
+    s: &WienerSetup,
+) {
+    let is_5h = s.x_taps == WIENER_WIN_REDUCED;
+    for (row, dst_row) in im[..im_h].iter_mut().enumerate() {
+        let roff = strided_row_off(sr0, row, src_stride);
+        let src_row = &src[roff..roff + src_row_w];
+        if is_5h {
+            convolve_add_src_horiz_5tap_row_neon(src_row, &mut dst_row[..cols8], s.x_filter, s.horiz_round, s.im_max_val);
+        } else {
+            convolve_add_src_horiz_7tap_row_neon(src_row, &mut dst_row[..cols8], s.x_filter, s.horiz_round, s.im_max_val);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn wiener_lbd_vert_pass(
+    im: &[[[u16; 8]; WIENER_IM_COLS8]; WIENER_IM_ROWS],
+    dst: &mut [MaybeUninit<u8>],
+    dr0: usize,
+    dst_stride: isize,
+    hu: usize,
+    cols8: usize,
+    s: &WienerSetup,
+) {
+    if s.y_taps == WIENER_WIN_REDUCED {
+        let (rows4, rows1) = im[4..4 + hu].as_chunks::<4>();
+        for col in 0..cols8 {
+            let mut st = wiener_vert_5tap_init(im, col);
+            let mut r = 0usize;
+            for r4 in rows4 {
+                let o = wiener_vert_5tap_step4_neon(&mut st, r4, col, s.y_filter, s.vert_round);
+                for (k, &v) in o.iter().enumerate() {
+                    st_u8x8_uninit_at(dst, strided_row_off(dr0, r + k, dst_stride) + (col << 3), v);
+                }
+                r += 4;
+            }
+            for r1 in rows1 {
+                let v = wiener_vert_5tap_step1_neon(&mut st, r1, col, s.y_filter, s.vert_round);
+                st_u8x8_uninit_at(dst, strided_row_off(dr0, r, dst_stride) + (col << 3), v);
+                r += 1;
+            }
+        }
+    } else {
+        let (rows4, rows1) = im[6..6 + hu].as_chunks::<4>();
+        for col in 0..cols8 {
+            let mut st = wiener_vert_7tap_init(im, col);
+            let mut r = 0usize;
+            for r4 in rows4 {
+                let o = wiener_vert_7tap_step4_neon(&mut st, r4, col, s.y_filter, s.vert_round);
+                for (k, &v) in o.iter().enumerate() {
+                    st_u8x8_uninit_at(dst, strided_row_off(dr0, r + k, dst_stride) + (col << 3), v);
+                }
+                r += 4;
+            }
+            for r1 in rows1 {
+                let v = wiener_vert_7tap_step1_neon(&mut st, r1, col, s.y_filter, s.vert_round);
+                st_u8x8_uninit_at(dst, strided_row_off(dr0, r, dst_stride) + (col << 3), v);
+                r += 1;
+            }
+        }
+    }
+}
+
 // Wiener filter 2D
 // Apply horizontal filter and store in a temporary buffer. When applying
 // vertical filter, overwrite the original pixel values.
@@ -472,65 +549,21 @@ pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_neon(
     dst: *mut u8,
     dst_stride: isize,
     x_filter: *const i16,
-    x_step_q4: i32,
+    _x_step_q4: i32,
     y_filter: *const i16,
-    y_step_q4: i32,
+    _y_step_q4: i32,
     w: i32,
     h: i32,
-    conv_params: *const WienerConvolveParams,
+    _conv_params: *const WienerConvolveParams,
 ) {
-    let x_flt: [i16; 8] = core::slice::from_raw_parts(x_filter, 8).try_into().unwrap();
-    let y_flt: [i16; 8] = core::slice::from_raw_parts(y_filter, 8).try_into().unwrap();
-    debug_assert!(w % 8 == 0 && (w as usize) <= MAX_SB_SIZE && (h as usize) <= MAX_SB_SIZE);
-    debug_assert!(x_step_q4 == 16 && y_step_q4 == 16);
-    debug_assert!(8 + 1 + FILTER_BITS - (*conv_params).round_0 <= 15);
-
-    let s = wiener_lbd_setup(&x_flt, &y_flt);
+    let s = wiener_lbd_setup(&*x_filter.cast(), &*y_filter.cast());
     let (wu, hu, cols8) = (w as usize, h as usize, (w as usize) >> 3);
-    assert!(hu <= MAX_SB_SIZE && cols8 <= WIENER_IM_COLS8);
-    let im_h = (h + s.y_taps - 1) as usize;
-    let src_row_w = wu + (s.x_taps - 1) as usize;
-    let src_start = src.offset(-(s.x_taps as isize / 2) - (s.y_taps as isize / 2) * src_stride);
-    let (is_5h, is_5v) = (s.x_taps == WIENER_WIN_REDUCED, s.y_taps == WIENER_WIN_REDUCED);
-
+    let (im_h, src_w) = ((h + s.y_taps - 1) as usize, wu + (s.x_taps - 1) as usize);
+    let (so, sr0, slen) = strided_slice_bounds(im_h, src_stride, src_w);
+    let (doff, dr0, dlen) = strided_slice_bounds(hu, dst_stride, wu);
+    let src_ptr = src.offset(-(s.x_taps as isize / 2) - (s.y_taps as isize / 2) * src_stride + so);
     with_wiener_im_buf(|im| {
-        for (row, dst_row) in im.0[..im_h].iter_mut().enumerate() {
-            let src_row =
-                core::slice::from_raw_parts(src_start.offset(row as isize * src_stride), src_row_w);
-            if is_5h {
-                convolve_add_src_horiz_5tap_row_neon(src_row, &mut dst_row[..cols8], s.x_filter, s.horiz_round, s.im_max_val);
-            } else {
-                convolve_add_src_horiz_7tap_row_neon(src_row, &mut dst_row[..cols8], s.x_filter, s.horiz_round, s.im_max_val);
-            }
-        }
-        if is_5v {
-            let (rows4, rows1) = im.0[4..4 + hu].as_chunks::<4>();
-            for col in 0..cols8 {
-                let (mut d, mut st) = (dst.add(col << 3), wiener_vert_5tap_init(&im.0, col));
-                for r4 in rows4 {
-                    let o = wiener_vert_5tap_step4_neon(&mut st, r4, col, s.y_filter, s.vert_round);
-                    store_u8_8x4(d, dst_stride, o[0], o[1], o[2], o[3]);
-                    d = d.wrapping_offset(4 * dst_stride);
-                }
-                for r1 in rows1 {
-                    vst1_u8(d, wiener_vert_5tap_step1_neon(&mut st, r1, col, s.y_filter, s.vert_round));
-                    d = d.wrapping_offset(dst_stride);
-                }
-            }
-        } else {
-            let (rows4, rows1) = im.0[6..6 + hu].as_chunks::<4>();
-            for col in 0..cols8 {
-                let (mut d, mut st) = (dst.add(col << 3), wiener_vert_7tap_init(&im.0, col));
-                for r4 in rows4 {
-                    let o = wiener_vert_7tap_step4_neon(&mut st, r4, col, s.y_filter, s.vert_round);
-                    store_u8_8x4(d, dst_stride, o[0], o[1], o[2], o[3]);
-                    d = d.wrapping_offset(4 * dst_stride);
-                }
-                for r1 in rows1 {
-                    vst1_u8(d, wiener_vert_7tap_step1_neon(&mut st, r1, col, s.y_filter, s.vert_round));
-                    d = d.wrapping_offset(dst_stride);
-                }
-            }
-        }
+        wiener_lbd_horiz_pass(&mut im.0, core::slice::from_raw_parts(src_ptr, slen), sr0, src_stride, src_w, im_h, cols8, &s);
+        wiener_lbd_vert_pass(&im.0, core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, dst_stride, hu, cols8, &s);
     });
 }

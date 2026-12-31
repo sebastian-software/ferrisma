@@ -128,36 +128,82 @@ fn quantize_fp_neon_impl(
     get_max_eob(v_eobmax_76543210)
 }
 
-// SAFETY: caller guarantees `count >= 16` and `count % 8 == 0`, `coeff_ptr` and
-// `iscan` point to `count` readable elements, `round_ptr`, `quant_ptr`, and
-// `dequant_ptr` each point to at least 8 readable `i16` elements, `qcoeff_ptr`
-// and `dqcoeff_ptr` each point to `count` writable (possibly uninitialized)
-// non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes.
-pub unsafe extern "C-unwind" fn av1_quantize_fp_neon(
-    coeff_ptr: *const tran_low_t,
-    count: isize,
-    _zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    _quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    debug_assert!(count >= 16 && count % 8 == 0);
-    let n = count as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let round = &*round_ptr.cast::<[i16; 8]>();
-    let quant = &*quant_ptr.cast::<[i16; 8]>();
-    let dequant = &*dequant_ptr.cast::<[i16; 8]>();
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
-    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = quantize_fp_neon_impl(coeff, round, quant, qcoeff, dqcoeff, dequant, iscan_slice);
+macro_rules! quantize_fp_entry {
+    ($name:ident, $impl_fn:ident $(, $scale:expr)?) => {
+        // SAFETY: caller guarantees `count >= 16` and `count % 8 == 0`,
+        // `coeff_ptr` and `iscan` point to `count` readable elements,
+        // `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 8
+        // readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to
+        // `count` writable (possibly uninitialized) non-aliasing `tran_low_t`
+        // elements, and `eob_ptr` is valid for writes.
+        pub unsafe extern "C-unwind" fn $name(
+            coeff_ptr: *const tran_low_t,
+            count: isize,
+            _zbin_ptr: *const i16,
+            round_ptr: *const i16,
+            quant_ptr: *const i16,
+            _quant_shift_ptr: *const i16,
+            qcoeff_ptr: *mut tran_low_t,
+            dqcoeff_ptr: *mut tran_low_t,
+            dequant_ptr: *const i16,
+            eob_ptr: *mut u16,
+            _scan: *const i16,
+            iscan: *const i16,
+        ) {
+            let n = count as usize;
+            let coeff = core::slice::from_raw_parts(coeff_ptr, n);
+            let iscan_s = core::slice::from_raw_parts(iscan, n);
+            let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
+            let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
+            *eob_ptr = $impl_fn(coeff, &*round_ptr.cast(), &*quant_ptr.cast(), qcoeff, dqcoeff, &*dequant_ptr.cast(), iscan_s $(, $scale)?);
+        }
+    };
 }
+
+macro_rules! quantize_b_entry {
+    ($name:ident, $impl_fn:ident) => {
+        // SAFETY: caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`,
+        // `coeff_ptr` and `iscan` point to `n_coeffs` readable elements,
+        // `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and
+        // `dequant_ptr` each point to at least 2 readable `i16` elements,
+        // `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable
+        // (possibly uninitialized) non-aliasing `tran_low_t` elements, and
+        // `eob_ptr` is valid for writes.
+        pub unsafe extern "C-unwind" fn $name(
+            coeff_ptr: *const tran_low_t,
+            n_coeffs: isize,
+            zbin_ptr: *const i16,
+            round_ptr: *const i16,
+            quant_ptr: *const i16,
+            quant_shift_ptr: *const i16,
+            qcoeff_ptr: *mut tran_low_t,
+            dqcoeff_ptr: *mut tran_low_t,
+            dequant_ptr: *const i16,
+            eob_ptr: *mut u16,
+            _scan: *const i16,
+            iscan: *const i16,
+        ) {
+            let n = n_coeffs as usize;
+            let coeff = core::slice::from_raw_parts(coeff_ptr, n);
+            let iscan_s = core::slice::from_raw_parts(iscan, n);
+            let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
+            let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
+            *eob_ptr = $impl_fn(
+                coeff,
+                core::slice::from_raw_parts(zbin_ptr, 2),
+                core::slice::from_raw_parts(round_ptr, 2),
+                core::slice::from_raw_parts(quant_ptr, 2),
+                core::slice::from_raw_parts(quant_shift_ptr, 2),
+                qcoeff,
+                dqcoeff,
+                core::slice::from_raw_parts(dequant_ptr, 2),
+                iscan_s,
+            );
+        }
+    };
+}
+
+quantize_fp_entry!(av1_quantize_fp_neon, quantize_fp_neon_impl);
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -253,16 +299,12 @@ pub unsafe extern "C-unwind" fn av1_quantize_lp_neon(
     _scan: *const i16,
     iscan: *const i16,
 ) {
-    debug_assert!(n_coeffs >= 16 && n_coeffs % 8 == 0);
     let n = n_coeffs as usize;
     let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let round = &*round_ptr.cast::<[i16; 8]>();
-    let quant = &*quant_ptr.cast::<[i16; 8]>();
-    let dequant = &*dequant_ptr.cast::<[i16; 8]>();
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
+    let iscan_s = core::slice::from_raw_parts(iscan, n);
     let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<i16>>(), n);
     let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<i16>>(), n);
-    *eob_ptr = quantize_lp_neon_impl(coeff, round, quant, qcoeff, dqcoeff, dequant, iscan_slice);
+    *eob_ptr = quantize_lp_neon_impl(coeff, &*round_ptr.cast(), &*quant_ptr.cast(), qcoeff, dqcoeff, &*dequant_ptr.cast(), iscan_s);
 }
 
 #[inline]
@@ -441,85 +483,8 @@ fn quantize_fp_no_qmatrix_neon(
     get_max_eob(v_eobmax_76543210)
 }
 
-// SAFETY: caller guarantees `n_coeffs > 16` and `n_coeffs % 16 == 0`,
-// `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `round_ptr`,
-// `quant_ptr`, and `dequant_ptr` each point to at least 8 readable `i16`
-// elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable
-// (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr`
-// is valid for writes.
-pub unsafe extern "C-unwind" fn av1_quantize_fp_32x32_neon(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    _zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    _quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    let n = n_coeffs as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let round = &*round_ptr.cast::<[i16; 8]>();
-    let quant = &*quant_ptr.cast::<[i16; 8]>();
-    let dequant = &*dequant_ptr.cast::<[i16; 8]>();
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
-    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = quantize_fp_no_qmatrix_neon(
-        coeff,
-        round,
-        quant,
-        qcoeff,
-        dqcoeff,
-        dequant,
-        iscan_slice,
-        1,
-    );
-}
-
-// SAFETY: caller guarantees `n_coeffs > 16` and `n_coeffs % 16 == 0`,
-// `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `round_ptr`,
-// `quant_ptr`, and `dequant_ptr` each point to at least 8 readable `i16`
-// elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable
-// (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr`
-// is valid for writes.
-pub unsafe extern "C-unwind" fn av1_quantize_fp_64x64_neon(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    _zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    _quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    let n = n_coeffs as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let round = &*round_ptr.cast::<[i16; 8]>();
-    let quant = &*quant_ptr.cast::<[i16; 8]>();
-    let dequant = &*dequant_ptr.cast::<[i16; 8]>();
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
-    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = quantize_fp_no_qmatrix_neon(
-        coeff,
-        round,
-        quant,
-        qcoeff,
-        dqcoeff,
-        dequant,
-        iscan_slice,
-        2,
-    );
-}
+quantize_fp_entry!(av1_quantize_fp_32x32_neon, quantize_fp_no_qmatrix_neon, 1);
+quantize_fp_entry!(av1_quantize_fp_64x64_neon, quantize_fp_no_qmatrix_neon, 2);
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -640,48 +605,7 @@ fn quantize_b_neon_impl(
     get_max_eob(v_eobmax_76543210)
 }
 
-// SAFETY: caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`,
-// `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`,
-// `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to
-// at least 2 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point
-// to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t`
-// elements, and `eob_ptr` is valid for writes.
-pub unsafe extern "C-unwind" fn aom_quantize_b_neon(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    let n = n_coeffs as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let zbin = core::slice::from_raw_parts(zbin_ptr, 2);
-    let round = core::slice::from_raw_parts(round_ptr, 2);
-    let quant = core::slice::from_raw_parts(quant_ptr, 2);
-    let quant_shift = core::slice::from_raw_parts(quant_shift_ptr, 2);
-    let dequant = core::slice::from_raw_parts(dequant_ptr, 2);
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
-    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = quantize_b_neon_impl(
-        coeff,
-        zbin,
-        round,
-        quant,
-        quant_shift,
-        qcoeff,
-        dqcoeff,
-        dequant,
-        iscan_slice,
-    );
-}
+quantize_b_entry!(aom_quantize_b_neon, quantize_b_neon_impl);
 
 macro_rules! QM_MULL_SHIFT {
     ($x0:expr, $x1:expr) => {
@@ -1113,6 +1037,36 @@ fn aom_quantize_b_helper_64x64_neon(
     get_max_eob(v_eobmax_76543210)
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn quantize_b_helper_dispatch(
+    coeff: &[tran_low_t],
+    zbin: &[i16],
+    round: &[i16],
+    quant: &[i16],
+    quant_shift: &[i16],
+    qcoeff: &mut [MaybeUninit<tran_low_t>],
+    dqcoeff: &mut [MaybeUninit<tran_low_t>],
+    dequant: &[i16],
+    iscan: &[i16],
+    qm: Option<&[qm_val_t]>,
+    iqm: Option<&[qm_val_t]>,
+    log_scale: i32,
+) -> u16 {
+    match log_scale {
+        0 => aom_quantize_b_helper_16x16_neon(
+            coeff, zbin, round, quant, quant_shift, qcoeff, dqcoeff, dequant, iscan, qm, iqm,
+        ),
+        1 => aom_quantize_b_helper_32x32_neon(
+            coeff, zbin, round, quant, quant_shift, qcoeff, dqcoeff, dequant, iscan, qm, iqm,
+        ),
+        2 => aom_quantize_b_helper_64x64_neon(
+            coeff, zbin, round, quant, quant_shift, qcoeff, dqcoeff, dequant, iscan, qm, iqm,
+        ),
+        _ => unreachable!(),
+    }
+}
+
 // SAFETY: caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`,
 // `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`,
 // `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to
@@ -1142,58 +1096,16 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_helper_neon(
     }
     let n = n_coeffs as usize;
     let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let zbin = core::slice::from_raw_parts(zbin_ptr, 2);
-    let round = core::slice::from_raw_parts(round_ptr, 2);
-    let quant = core::slice::from_raw_parts(quant_ptr, 2);
-    let quant_shift = core::slice::from_raw_parts(quant_shift_ptr, 2);
-    let dequant = core::slice::from_raw_parts(dequant_ptr, 2);
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
+    let iscan_s = core::slice::from_raw_parts(iscan, n);
     let qm = (!qm_ptr.is_null()).then(|| core::slice::from_raw_parts(qm_ptr, n));
     let iqm = (!iqm_ptr.is_null()).then(|| core::slice::from_raw_parts(iqm_ptr, n));
     let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
     let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = match log_scale {
-        0 => aom_quantize_b_helper_16x16_neon(
-            coeff,
-            zbin,
-            round,
-            quant,
-            quant_shift,
-            qcoeff,
-            dqcoeff,
-            dequant,
-            iscan_slice,
-            qm,
-            iqm,
-        ),
-        1 => aom_quantize_b_helper_32x32_neon(
-            coeff,
-            zbin,
-            round,
-            quant,
-            quant_shift,
-            qcoeff,
-            dqcoeff,
-            dequant,
-            iscan_slice,
-            qm,
-            iqm,
-        ),
-        2 => aom_quantize_b_helper_64x64_neon(
-            coeff,
-            zbin,
-            round,
-            quant,
-            quant_shift,
-            qcoeff,
-            dqcoeff,
-            dequant,
-            iscan_slice,
-            qm,
-            iqm,
-        ),
-        _ => unreachable!(),
-    };
+    *eob_ptr = quantize_b_helper_dispatch(
+        coeff, core::slice::from_raw_parts(zbin_ptr, 2), core::slice::from_raw_parts(round_ptr, 2),
+        core::slice::from_raw_parts(quant_ptr, 2), core::slice::from_raw_parts(quant_shift_ptr, 2),
+        qcoeff, dqcoeff, core::slice::from_raw_parts(dequant_ptr, 2), iscan_s, qm, iqm, log_scale,
+    );
 }
 
 #[inline]
@@ -1327,48 +1239,7 @@ fn quantize_b_32x32_neon_impl(
     get_max_eob(v_eobmax_76543210)
 }
 
-// SAFETY: caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`,
-// `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`,
-// `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to
-// at least 2 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point
-// to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t`
-// elements, and `eob_ptr` is valid for writes.
-pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_neon(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    let n = n_coeffs as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let zbin = core::slice::from_raw_parts(zbin_ptr, 2);
-    let round = core::slice::from_raw_parts(round_ptr, 2);
-    let quant = core::slice::from_raw_parts(quant_ptr, 2);
-    let quant_shift = core::slice::from_raw_parts(quant_shift_ptr, 2);
-    let dequant = core::slice::from_raw_parts(dequant_ptr, 2);
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
-    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = quantize_b_32x32_neon_impl(
-        coeff,
-        zbin,
-        round,
-        quant,
-        quant_shift,
-        qcoeff,
-        dqcoeff,
-        dequant,
-        iscan_slice,
-    );
-}
+quantize_b_entry!(aom_quantize_b_32x32_neon, quantize_b_32x32_neon_impl);
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -1503,45 +1374,4 @@ fn quantize_b_64x64_neon_impl(
     get_max_eob(v_eobmax_76543210)
 }
 
-// SAFETY: caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`,
-// `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`,
-// `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to
-// at least 2 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point
-// to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t`
-// elements, and `eob_ptr` is valid for writes.
-pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_neon(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    let n = n_coeffs as usize;
-    let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let zbin = core::slice::from_raw_parts(zbin_ptr, 2);
-    let round = core::slice::from_raw_parts(round_ptr, 2);
-    let quant = core::slice::from_raw_parts(quant_ptr, 2);
-    let quant_shift = core::slice::from_raw_parts(quant_shift_ptr, 2);
-    let dequant = core::slice::from_raw_parts(dequant_ptr, 2);
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
-    let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = quantize_b_64x64_neon_impl(
-        coeff,
-        zbin,
-        round,
-        quant,
-        quant_shift,
-        qcoeff,
-        dqcoeff,
-        dequant,
-        iscan_slice,
-    );
-}
+quantize_b_entry!(aom_quantize_b_64x64_neon, quantize_b_64x64_neon_impl);

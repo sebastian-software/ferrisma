@@ -21,8 +21,10 @@ use core::arch::aarch64::*;
 use core::mem::MaybeUninit;
 
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
+use crate::simd::aom_dsp__arm__mem_neon::{
+    array_mut, st_u8x8_uninit_at, strided_row_off, strided_slice_bounds,
+};
 
-const MAX_UPSAMPLE_SZ: usize = 16;
 const FILTER_INTRA_SCALE_BITS: i32 = 4;
 const FILTER_INTRA_MODES: usize = 5;
 
@@ -250,6 +252,7 @@ fn filter_intra_wide_row_pair(
     prev_row: &[u8],
     dst_row0: &mut [MaybeUninit<u8>],
     dst_row1: &mut [MaybeUninit<u8>],
+    next_prev: &mut [u8],
     top_left: u8,
     left0: u8,
     left1: u8,
@@ -260,12 +263,13 @@ fn filter_intra_wide_row_pair(
     let mut s5_lo = vdup_n_u8(left0);
     let mut s6_lo = vdup_n_u8(left1);
 
-    for ((p, d0), d1) in prev_row
+    for (((p, d0), d1), np) in prev_row
         .as_chunks::<8>()
         .0
         .iter()
         .zip(dst_row0.as_chunks_mut::<8>().0.iter_mut())
         .zip(dst_row1.as_chunks_mut::<8>().0.iter_mut())
+        .zip(next_prev.as_chunks_mut::<8>().0.iter_mut())
     {
         let s1234 = load_u8x8(p);
         let s4_lo = vdup_lane_u8::<3>(s1234);
@@ -305,12 +309,83 @@ fn filter_intra_wide_row_pair(
         );
 
         let res = vzip_u32(vreinterpret_u32_u8(res_lo), vreinterpret_u32_u8(res_hi));
+        let r1_bytes = vget_lane_u64::<0>(vreinterpret_u64_u32(res.1)).to_ne_bytes();
         store_u8x8_uninit(d0, vreinterpret_u8_u32(res.0));
-        store_u8x8_uninit(d1, vreinterpret_u8_u32(res.1));
+        d1.write_copy_of_slice(&r1_bytes);
+        *np = r1_bytes;
 
         s0_lo = s4_hi;
         s5_lo = vdup_lane_u8::<3>(res_hi);
         s6_lo = vdup_lane_u8::<7>(res_hi);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn filter_intra_predictor_slice(
+    dst: &mut [MaybeUninit<u8>],
+    dr0: usize,
+    stride: isize,
+    width: usize,
+    above: &[u8],
+    top_left_init: u8,
+    left: &[u8],
+    mode: i32,
+) {
+    let f = load_filter_intra_taps(mode as usize);
+    let left_pairs = left.as_chunks::<2>().0;
+    if left_pairs.is_empty() {
+        return;
+    }
+    let mut top_left = top_left_init;
+    if width == 4 {
+        let mut prev = load_u8x4_dup(above[..4].try_into().unwrap());
+        for (p_idx, &[l0, l1]) in left_pairs.iter().enumerate() {
+            let o0 = strided_row_off(dr0, 2 * p_idx, stride);
+            let o1 = strided_row_off(dr0, 2 * p_idx + 1, stride);
+            let mut d0 = [MaybeUninit::uninit(); 4];
+            let mut d1 = [MaybeUninit::uninit(); 4];
+            prev = filter_intra_4x2(prev, &mut d0, &mut d1, top_left, l0, l1, f);
+            array_mut::<_, 4>(dst, o0).copy_from_slice(&d0);
+            array_mut::<_, 4>(dst, o1).copy_from_slice(&d1);
+            top_left = l1;
+        }
+    } else if width == 8 {
+        let mut prev = load_u8x8(above[..8].try_into().unwrap());
+        for (p_idx, &[l0, l1]) in left_pairs.iter().enumerate() {
+            let o0 = strided_row_off(dr0, 2 * p_idx, stride);
+            let o1 = strided_row_off(dr0, 2 * p_idx + 1, stride);
+            let mut d0 = [MaybeUninit::uninit(); 8];
+            let mut d1 = [MaybeUninit::uninit(); 8];
+            prev = filter_intra_8x2(prev, &mut d0, &mut d1, top_left, l0, l1, f);
+            array_mut::<_, 8>(dst, o0).copy_from_slice(&d0);
+            array_mut::<_, 8>(dst, o1).copy_from_slice(&d1);
+            top_left = l1;
+        }
+    } else {
+        let mut prev_buf = [0u8; 32];
+        let mut next_buf = [0u8; 32];
+        prev_buf[..width].copy_from_slice(&above[..width]);
+        for (p_idx, &[l0, l1]) in left_pairs.iter().enumerate() {
+            let o0 = strided_row_off(dr0, 2 * p_idx, stride);
+            let o1 = strided_row_off(dr0, 2 * p_idx + 1, stride);
+            let mut row0 = [MaybeUninit::uninit(); 32];
+            let mut row1 = [MaybeUninit::uninit(); 32];
+            filter_intra_wide_row_pair(
+                &prev_buf[..width],
+                &mut row0[..width],
+                &mut row1[..width],
+                &mut next_buf[..width],
+                top_left,
+                l0,
+                l1,
+                f,
+            );
+            dst[o0..o0 + width].copy_from_slice(&row0[..width]);
+            dst[o1..o1 + width].copy_from_slice(&row1[..width]);
+            prev_buf[..width].copy_from_slice(&next_buf[..width]);
+            top_left = l1;
+        }
     }
 }
 
@@ -328,76 +403,12 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_neon(
     left: *const u8,
     mode: i32,
 ) {
-    let width = tx_size_wide[tx_size as usize] as usize;
-    let height = tx_size_high[tx_size as usize] as usize;
-    debug_assert!(width <= 32 && height <= 32);
-
-    let f = load_filter_intra_taps(mode as usize);
-    let left_slice = core::slice::from_raw_parts(left, height);
-    let left_pairs = left_slice.as_chunks::<2>().0;
-    if left_pairs.is_empty() {
-        return;
-    }
-    let mut top_left = *above.offset(-1);
-    if width == 4 {
-        let mut prev = load_u8x4_dup(&*(above as *const [u8; 4]));
-        let mut row_ptr = dst;
-        for &[l0, l1] in left_pairs {
-            prev = filter_intra_4x2(
-                prev,
-                &mut *(row_ptr as *mut [MaybeUninit<u8>; 4]),
-                &mut *(row_ptr.offset(stride) as *mut [MaybeUninit<u8>; 4]),
-                top_left,
-                l0,
-                l1,
-                f,
-            );
-            top_left = l1;
-            row_ptr = row_ptr.wrapping_offset(2 * stride);
-        }
-    } else if width == 8 {
-        let mut prev = load_u8x8(&*(above as *const [u8; 8]));
-        let mut row_ptr = dst;
-        for &[l0, l1] in left_pairs {
-            prev = filter_intra_8x2(
-                prev,
-                &mut *(row_ptr as *mut [MaybeUninit<u8>; 8]),
-                &mut *(row_ptr.offset(stride) as *mut [MaybeUninit<u8>; 8]),
-                top_left,
-                l0,
-                l1,
-                f,
-            );
-            top_left = l1;
-            row_ptr = row_ptr.wrapping_offset(2 * stride);
-        }
-    } else {
-        let first_left = left_pairs[0];
-        filter_intra_wide_row_pair(
-            core::slice::from_raw_parts(above, width),
-            core::slice::from_raw_parts_mut(dst.cast(), width),
-            core::slice::from_raw_parts_mut(dst.offset(stride).cast(), width),
-            top_left,
-            first_left[0],
-            first_left[1],
-            f,
-        );
-        top_left = first_left[1];
-        let mut row_ptr = dst.wrapping_offset(2 * stride);
-        for &[l0, l1] in &left_pairs[1..] {
-            filter_intra_wide_row_pair(
-                core::slice::from_raw_parts(row_ptr.offset(-stride), width),
-                core::slice::from_raw_parts_mut(row_ptr.cast(), width),
-                core::slice::from_raw_parts_mut(row_ptr.offset(stride).cast(), width),
-                top_left,
-                l0,
-                l1,
-                f,
-            );
-            top_left = l1;
-            row_ptr = row_ptr.wrapping_offset(2 * stride);
-        }
-    }
+    let (w, h) = (tx_size_wide[tx_size as usize] as usize, tx_size_high[tx_size as usize] as usize);
+    let (doff, dr0, dlen) = strided_slice_bounds(h, stride, w);
+    filter_intra_predictor_slice(
+        core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, stride, w,
+        core::slice::from_raw_parts(above, w), *above.offset(-1), core::slice::from_raw_parts(left, h), mode,
+    );
 }
 
 #[inline]
@@ -500,10 +511,9 @@ fn filter_intra_edge_neon_slice(p: &mut [u8], strength: i32) {
 // SAFETY: caller guarantees `sz` is in `0..=129` and `p` points to `sz`
 // initialized readable and writable `u8` pixels.
 pub unsafe extern "C-unwind" fn av1_filter_intra_edge_neon(p: *mut u8, sz: i32, strength: i32) {
-    if strength == 0 || sz <= 0 {
-        return;
+    if strength != 0 && sz > 0 {
+        filter_intra_edge_neon_slice(core::slice::from_raw_parts_mut(p, sz as usize), strength);
     }
-    filter_intra_edge_neon_slice(core::slice::from_raw_parts_mut(p, sz as usize), strength);
 }
 
 #[inline]
@@ -544,19 +554,28 @@ fn upsample_intra_edge_neon_core(src: &[u8], p_m1: u8) -> ([uint8x8x2_t; 2], usi
     (out, chunks)
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn upsample_write_slice(
+    dst: &mut [MaybeUninit<u8>],
+    p_m1: u8,
+    vecs: [uint8x8x2_t; 2],
+    chunks: usize,
+) {
+    dst[0].write(p_m1);
+    for (i, v) in vecs.into_iter().take(chunks).enumerate() {
+        let base = 1 + i * 16;
+        st_u8x8_uninit_at(dst, base, vzip1_u8(v.0, v.1));
+        st_u8x8_uninit_at(dst, base + 8, vzip2_u8(v.0, v.1));
+    }
+}
+
 // SAFETY: caller guarantees `sz` is in `0..=MAX_UPSAMPLE_SZ`, `p` has readable
 // initialized pixels at `[-1..sz]`, and `p` is writable for
 // `[-2..(-1 + 16 * ceil(sz / 8))]`.
 pub unsafe extern "C-unwind" fn av1_upsample_intra_edge_neon(p: *mut u8, sz: i32) {
-    if sz == 0 {
-        return;
-    }
-    debug_assert!(sz as usize <= MAX_UPSAMPLE_SZ);
+    if sz == 0 { return; }
     let p_m1 = *p.offset(-1);
-    *p.offset(-2) = p_m1;
-    let (vecs, chunks) =
-        upsample_intra_edge_neon_core(core::slice::from_raw_parts(p, sz as usize), p_m1);
-    for (i, v) in vecs.into_iter().take(chunks).enumerate() {
-        vst2_u8(p.offset(-1 + (i * 16) as isize), v);
-    }
+    let (vecs, chunks) = upsample_intra_edge_neon_core(core::slice::from_raw_parts(p, sz as usize), p_m1);
+    upsample_write_slice(core::slice::from_raw_parts_mut(p.offset(-2).cast(), 1 + chunks * 16), p_m1, vecs, chunks);
 }

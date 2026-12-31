@@ -50,10 +50,7 @@ pub(crate) fn round_shift_array_slice(arr: &mut [i32], bit: i32) {
 // `size` initialized, writable, 4-byte-aligned `i32` elements with
 // `size % 4 == 0`.
 pub unsafe extern "C-unwind" fn av1_round_shift_array_neon(arr: *mut i32, size: i32, bit: i32) {
-    debug_assert!(size % 4 == 0);
-    if bit == 0 || size <= 0 {
-        return;
+    if bit != 0 && size > 0 {
+        round_shift_array_slice(core::slice::from_raw_parts_mut(arr, size as usize), bit);
     }
-    let slice = core::slice::from_raw_parts_mut(arr, size as usize);
-    round_shift_array_slice(slice, bit);
 }

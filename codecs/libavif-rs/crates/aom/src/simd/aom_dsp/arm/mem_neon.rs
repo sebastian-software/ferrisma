@@ -9,1502 +9,866 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Translated by hand from upstream/aom/aom_dsp/arm/mem_neon.h (ADR 0056).
-// Function names, order, and intrinsic sequences follow the original; only the
-// AOM_ARCH_AARCH64 branches are retained.
-//
-// Translation notes:
-// - The vld1*_x{2,3,4} / vst1*_x{2,4} fallbacks for deficient 32-bit Clang and
-//   old GCC are omitted: core::arch::aarch64 provides those intrinsics.
-// - Vector output parameters take safe `&mut` references; raw memory pointers
-//   stay raw pointers behind `unsafe fn` with guard-page-accurate `SAFETY:` docs.
-// - Pointer increments after the last access of a sequence (dead in the C
-//   original) are dropped, so no pointer is advanced past its allocation.
-// - memcpy-based unaligned scalar accesses use ptr::read_unaligned /
-//   ptr::write_unaligned. core::arch's vld1{q}_lane_u32 dereferences its
-//   pointer as an aligned `*const u32`, while the C helpers pass arbitrary
-//   byte addresses; those lane loads go through `vld1_lane_u32_unaligned` /
-//   `vld1q_lane_u32_unaligned`, which insert a read_unaligned value into the
-//   lane (the same LD1 lane semantics without Rust's alignment requirement).
-// - The macros load_unaligned_u32_{2,4}x1_lane become const-generic functions
-//   that update `*v` in place; the #undef'd store_*_lane macros become private
-//   const-generic functions.
+// Safe slice/array NEON load/store and strided-plane helpers replacing the raw
+// pointer helpers from upstream/aom/aom_dsp/arm/mem_neon.h (ADR 0056 / L9.5).
+// Every helper operates strictly on bounded slices/arrays with release-active
+// bounds checks and zero `unsafe`.
+#![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
 
+pub(crate) use crate::simd::av1__encoder__arm__txfm_neon::{
+    array_mut, array_ref, load_s16x4, load_s16x8, load_s32x4, load_u8x16, load_u8x8,
+    store_s16q_to_tran_low_uninit, store_s16x8, store_s32x4,
+};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
-use core::ptr;
-
-
-// LD1 (single lane) from a possibly unaligned address; see the header note.
-// SAFETY: caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=1`.
-#[inline(always)]
-pub unsafe fn vld1_lane_u32_unaligned<const LANE: i32>(p: *const u32, v: uint32x2_t) -> uint32x2_t {
-    vset_lane_u32::<LANE>(ptr::read_unaligned(p), v)
-}
-
-// LD1 (single lane) from a possibly unaligned address; see the header note.
-// SAFETY: caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=3`.
-#[inline(always)]
-pub unsafe fn vld1q_lane_u32_unaligned<const LANE: i32>(p: *const u32, v: uint32x4_t) -> uint32x4_t {
-    vsetq_lane_u32::<LANE>(ptr::read_unaligned(p), v)
-}
-
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..2` stays within the same allocation and each row points to 8 exclusively writable `u8` elements.
-#[inline(always)]
-pub unsafe fn store_u8_8x2(mut s: *mut u8, p: isize, s0: uint8x8_t, s1: uint8x8_t) {
-    vst1_u8(s, s0);
-    s = s.offset(p);
-    vst1_u8(s, s1);
-}
-
-// SAFETY: caller guarantees `s` and `s.offset(p)` lie within the same allocation and each points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x2(s: *const u8, p: isize) -> uint8x16_t {
-    vcombine_u8(vld1_u8(s), vld1_u8(s.offset(p)))
-}
-
-// Load four bytes into the low half of a uint8x8_t, zero the upper half.
-// SAFETY: caller guarantees `p` is valid for an unaligned 4-byte read of initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_4x1(p: *const u8) -> uint8x8_t {
-    let mut ret = vdup_n_u8(0);
-    ret = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<0>(p as *const u32, vreinterpret_u32_u8(ret)));
-    ret
-}
-
-// SAFETY: caller guarantees `p` and `p.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte read of initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_4x2(mut p: *const u8, stride: isize) -> uint8x8_t {
-    let mut ret = vdup_n_u8(0);
-    ret = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<0>(p as *const u32, vreinterpret_u32_u8(ret)));
-    p = p.offset(stride);
-    ret = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(p as *const u32, vreinterpret_u32_u8(ret)));
-    ret
-}
-
-// SAFETY: caller guarantees `p` and `p.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte (2 `u16`) read of initialized memory.
-#[inline(always)]
-pub unsafe fn load_u16_2x2(mut p: *const u16, stride: isize) -> uint16x4_t {
-    let mut ret = vdup_n_u16(0);
-    ret = vreinterpret_u16_u32(vld1_lane_u32_unaligned::<0>(p as *const u32, vreinterpret_u32_u16(ret)));
-    p = p.offset(stride);
-    ret = vreinterpret_u16_u32(vld1_lane_u32_unaligned::<1>(p as *const u32, vreinterpret_u32_u16(ret)));
-    ret
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x8(mut s: *const u8, p: isize, s0: &mut uint8x8_t, s1: &mut uint8x8_t, s2: &mut uint8x8_t, s3: &mut uint8x8_t, s4: &mut uint8x8_t, s5: &mut uint8x8_t, s6: &mut uint8x8_t, s7: &mut uint8x8_t) {
-    *s0 = vld1_u8(s);
-    s = s.offset(p);
-    *s1 = vld1_u8(s);
-    s = s.offset(p);
-    *s2 = vld1_u8(s);
-    s = s.offset(p);
-    *s3 = vld1_u8(s);
-    s = s.offset(p);
-    *s4 = vld1_u8(s);
-    s = s.offset(p);
-    *s5 = vld1_u8(s);
-    s = s.offset(p);
-    *s6 = vld1_u8(s);
-    s = s.offset(p);
-    *s7 = vld1_u8(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x7(mut s: *const u8, p: isize, s0: &mut uint8x8_t, s1: &mut uint8x8_t, s2: &mut uint8x8_t, s3: &mut uint8x8_t, s4: &mut uint8x8_t, s5: &mut uint8x8_t, s6: &mut uint8x8_t) {
-    *s0 = vld1_u8(s);
-    s = s.offset(p);
-    *s1 = vld1_u8(s);
-    s = s.offset(p);
-    *s2 = vld1_u8(s);
-    s = s.offset(p);
-    *s3 = vld1_u8(s);
-    s = s.offset(p);
-    *s4 = vld1_u8(s);
-    s = s.offset(p);
-    *s5 = vld1_u8(s);
-    s = s.offset(p);
-    *s6 = vld1_u8(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x6(mut s: *const u8, p: isize, s0: &mut uint8x8_t, s1: &mut uint8x8_t, s2: &mut uint8x8_t, s3: &mut uint8x8_t, s4: &mut uint8x8_t, s5: &mut uint8x8_t) {
-    *s0 = vld1_u8(s);
-    s = s.offset(p);
-    *s1 = vld1_u8(s);
-    s = s.offset(p);
-    *s2 = vld1_u8(s);
-    s = s.offset(p);
-    *s3 = vld1_u8(s);
-    s = s.offset(p);
-    *s4 = vld1_u8(s);
-    s = s.offset(p);
-    *s5 = vld1_u8(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x4(mut s: *const u8, p: isize, s0: &mut uint8x8_t, s1: &mut uint8x8_t, s2: &mut uint8x8_t, s3: &mut uint8x8_t) {
-    *s0 = vld1_u8(s);
-    s = s.offset(p);
-    *s1 = vld1_u8(s);
-    s = s.offset(p);
-    *s2 = vld1_u8(s);
-    s = s.offset(p);
-    *s3 = vld1_u8(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x3(mut s: *const u8, p: isize, s0: &mut uint8x8_t, s1: &mut uint8x8_t, s2: &mut uint8x8_t) {
-    *s0 = vld1_u8(s);
-    s = s.offset(p);
-    *s1 = vld1_u8(s);
-    s = s.offset(p);
-    *s2 = vld1_u8(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_4x4(mut s: *const u16, p: isize, s0: &mut uint16x4_t, s1: &mut uint16x4_t, s2: &mut uint16x4_t, s3: &mut uint16x4_t) {
-    *s0 = vld1_u16(s);
-    s = s.offset(p);
-    *s1 = vld1_u16(s);
-    s = s.offset(p);
-    *s2 = vld1_u16(s);
-    s = s.offset(p);
-    *s3 = vld1_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_4x6(mut s: *const u16, p: isize, s0: &mut uint16x4_t, s1: &mut uint16x4_t, s2: &mut uint16x4_t, s3: &mut uint16x4_t, s4: &mut uint16x4_t, s5: &mut uint16x4_t) {
-    *s0 = vld1_u16(s);
-    s = s.offset(p);
-    *s1 = vld1_u16(s);
-    s = s.offset(p);
-    *s2 = vld1_u16(s);
-    s = s.offset(p);
-    *s3 = vld1_u16(s);
-    s = s.offset(p);
-    *s4 = vld1_u16(s);
-    s = s.offset(p);
-    *s5 = vld1_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_4x7(mut s: *const u16, p: isize, s0: &mut uint16x4_t, s1: &mut uint16x4_t, s2: &mut uint16x4_t, s3: &mut uint16x4_t, s4: &mut uint16x4_t, s5: &mut uint16x4_t, s6: &mut uint16x4_t) {
-    *s0 = vld1_u16(s);
-    s = s.offset(p);
-    *s1 = vld1_u16(s);
-    s = s.offset(p);
-    *s2 = vld1_u16(s);
-    s = s.offset(p);
-    *s3 = vld1_u16(s);
-    s = s.offset(p);
-    *s4 = vld1_u16(s);
-    s = s.offset(p);
-    *s5 = vld1_u16(s);
-    s = s.offset(p);
-    *s6 = vld1_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_4x8(mut s: *const u16, p: isize, s0: &mut uint16x4_t, s1: &mut uint16x4_t, s2: &mut uint16x4_t, s3: &mut uint16x4_t, s4: &mut uint16x4_t, s5: &mut uint16x4_t, s6: &mut uint16x4_t, s7: &mut uint16x4_t) {
-    *s0 = vld1_u16(s);
-    s = s.offset(p);
-    *s1 = vld1_u16(s);
-    s = s.offset(p);
-    *s2 = vld1_u16(s);
-    s = s.offset(p);
-    *s3 = vld1_u16(s);
-    s = s.offset(p);
-    *s4 = vld1_u16(s);
-    s = s.offset(p);
-    *s5 = vld1_u16(s);
-    s = s.offset(p);
-    *s6 = vld1_u16(s);
-    s = s.offset(p);
-    *s7 = vld1_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..14` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_4x14(mut s: *const u16, p: isize, s0: &mut uint16x4_t, s1: &mut uint16x4_t, s2: &mut uint16x4_t, s3: &mut uint16x4_t, s4: &mut uint16x4_t, s5: &mut uint16x4_t, s6: &mut uint16x4_t, s7: &mut uint16x4_t, s8: &mut uint16x4_t, s9: &mut uint16x4_t, s10: &mut uint16x4_t, s11: &mut uint16x4_t, s12: &mut uint16x4_t, s13: &mut uint16x4_t) {
-    *s0 = vld1_u16(s);
-    s = s.offset(p);
-    *s1 = vld1_u16(s);
-    s = s.offset(p);
-    *s2 = vld1_u16(s);
-    s = s.offset(p);
-    *s3 = vld1_u16(s);
-    s = s.offset(p);
-    *s4 = vld1_u16(s);
-    s = s.offset(p);
-    *s5 = vld1_u16(s);
-    s = s.offset(p);
-    *s6 = vld1_u16(s);
-    s = s.offset(p);
-    *s7 = vld1_u16(s);
-    s = s.offset(p);
-    *s8 = vld1_u16(s);
-    s = s.offset(p);
-    *s9 = vld1_u16(s);
-    s = s.offset(p);
-    *s10 = vld1_u16(s);
-    s = s.offset(p);
-    *s11 = vld1_u16(s);
-    s = s.offset(p);
-    *s12 = vld1_u16(s);
-    s = s.offset(p);
-    *s13 = vld1_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..2` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x2(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..2` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_8x2(mut s: *const u16, p: isize, s0: &mut uint16x8_t, s1: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    s = s.offset(p);
-    *s1 = vld1q_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_8x3(mut s: *const u16, p: isize, s0: &mut uint16x8_t, s1: &mut uint16x8_t, s2: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    s = s.offset(p);
-    *s1 = vld1q_u16(s);
-    s = s.offset(p);
-    *s2 = vld1q_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_8x4(mut s: *const u16, p: isize, s0: &mut uint16x8_t, s1: &mut uint16x8_t, s2: &mut uint16x8_t, s3: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    s = s.offset(p);
-    *s1 = vld1q_u16(s);
-    s = s.offset(p);
-    *s2 = vld1q_u16(s);
-    s = s.offset(p);
-    *s3 = vld1q_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..12` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x12(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t, s3: &mut int16x4_t, s4: &mut int16x4_t, s5: &mut int16x4_t, s6: &mut int16x4_t, s7: &mut int16x4_t, s8: &mut int16x4_t, s9: &mut int16x4_t, s10: &mut int16x4_t, s11: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-    s = s.offset(p);
-    *s3 = vld1_s16(s);
-    s = s.offset(p);
-    *s4 = vld1_s16(s);
-    s = s.offset(p);
-    *s5 = vld1_s16(s);
-    s = s.offset(p);
-    *s6 = vld1_s16(s);
-    s = s.offset(p);
-    *s7 = vld1_s16(s);
-    s = s.offset(p);
-    *s8 = vld1_s16(s);
-    s = s.offset(p);
-    *s9 = vld1_s16(s);
-    s = s.offset(p);
-    *s10 = vld1_s16(s);
-    s = s.offset(p);
-    *s11 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x11(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t, s3: &mut int16x4_t, s4: &mut int16x4_t, s5: &mut int16x4_t, s6: &mut int16x4_t, s7: &mut int16x4_t, s8: &mut int16x4_t, s9: &mut int16x4_t, s10: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-    s = s.offset(p);
-    *s3 = vld1_s16(s);
-    s = s.offset(p);
-    *s4 = vld1_s16(s);
-    s = s.offset(p);
-    *s5 = vld1_s16(s);
-    s = s.offset(p);
-    *s6 = vld1_s16(s);
-    s = s.offset(p);
-    *s7 = vld1_s16(s);
-    s = s.offset(p);
-    *s8 = vld1_s16(s);
-    s = s.offset(p);
-    *s9 = vld1_s16(s);
-    s = s.offset(p);
-    *s10 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_4x11(mut s: *const u16, p: isize, s0: &mut uint16x4_t, s1: &mut uint16x4_t, s2: &mut uint16x4_t, s3: &mut uint16x4_t, s4: &mut uint16x4_t, s5: &mut uint16x4_t, s6: &mut uint16x4_t, s7: &mut uint16x4_t, s8: &mut uint16x4_t, s9: &mut uint16x4_t, s10: &mut uint16x4_t) {
-    *s0 = vld1_u16(s);
-    s = s.offset(p);
-    *s1 = vld1_u16(s);
-    s = s.offset(p);
-    *s2 = vld1_u16(s);
-    s = s.offset(p);
-    *s3 = vld1_u16(s);
-    s = s.offset(p);
-    *s4 = vld1_u16(s);
-    s = s.offset(p);
-    *s5 = vld1_u16(s);
-    s = s.offset(p);
-    *s6 = vld1_u16(s);
-    s = s.offset(p);
-    *s7 = vld1_u16(s);
-    s = s.offset(p);
-    *s8 = vld1_u16(s);
-    s = s.offset(p);
-    *s9 = vld1_u16(s);
-    s = s.offset(p);
-    *s10 = vld1_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x8(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t, s3: &mut int16x4_t, s4: &mut int16x4_t, s5: &mut int16x4_t, s6: &mut int16x4_t, s7: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-    s = s.offset(p);
-    *s3 = vld1_s16(s);
-    s = s.offset(p);
-    *s4 = vld1_s16(s);
-    s = s.offset(p);
-    *s5 = vld1_s16(s);
-    s = s.offset(p);
-    *s6 = vld1_s16(s);
-    s = s.offset(p);
-    *s7 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x7(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t, s3: &mut int16x4_t, s4: &mut int16x4_t, s5: &mut int16x4_t, s6: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-    s = s.offset(p);
-    *s3 = vld1_s16(s);
-    s = s.offset(p);
-    *s4 = vld1_s16(s);
-    s = s.offset(p);
-    *s5 = vld1_s16(s);
-    s = s.offset(p);
-    *s6 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x6(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t, s3: &mut int16x4_t, s4: &mut int16x4_t, s5: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-    s = s.offset(p);
-    *s3 = vld1_s16(s);
-    s = s.offset(p);
-    *s4 = vld1_s16(s);
-    s = s.offset(p);
-    *s5 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x5(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t, s3: &mut int16x4_t, s4: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-    s = s.offset(p);
-    *s3 = vld1_s16(s);
-    s = s.offset(p);
-    *s4 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_4x5(mut s: *const u16, p: isize, s0: &mut uint16x4_t, s1: &mut uint16x4_t, s2: &mut uint16x4_t, s3: &mut uint16x4_t, s4: &mut uint16x4_t) {
-    *s0 = vld1_u16(s);
-    s = s.offset(p);
-    *s1 = vld1_u16(s);
-    s = s.offset(p);
-    *s2 = vld1_u16(s);
-    s = s.offset(p);
-    *s3 = vld1_u16(s);
-    s = s.offset(p);
-    *s4 = vld1_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x5(mut s: *const u8, p: isize, s0: &mut uint8x8_t, s1: &mut uint8x8_t, s2: &mut uint8x8_t, s3: &mut uint8x8_t, s4: &mut uint8x8_t) {
-    *s0 = vld1_u8(s);
-    s = s.offset(p);
-    *s1 = vld1_u8(s);
-    s = s.offset(p);
-    *s2 = vld1_u8(s);
-    s = s.offset(p);
-    *s3 = vld1_u8(s);
-    s = s.offset(p);
-    *s4 = vld1_u8(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_8x5(mut s: *const u16, p: isize, s0: &mut uint16x8_t, s1: &mut uint16x8_t, s2: &mut uint16x8_t, s3: &mut uint16x8_t, s4: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    s = s.offset(p);
-    *s1 = vld1q_u16(s);
-    s = s.offset(p);
-    *s2 = vld1q_u16(s);
-    s = s.offset(p);
-    *s3 = vld1q_u16(s);
-    s = s.offset(p);
-    *s4 = vld1q_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x4(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t, s3: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-    s = s.offset(p);
-    *s3 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_4x3(mut s: *const i16, p: isize, s0: &mut int16x4_t, s1: &mut int16x4_t, s2: &mut int16x4_t) {
-    *s0 = vld1_s16(s);
-    s = s.offset(p);
-    *s1 = vld1_s16(s);
-    s = s.offset(p);
-    *s2 = vld1_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 exclusively writable `u8` elements.
-#[inline(always)]
-pub unsafe fn store_u8_8x8(mut s: *mut u8, p: isize, s0: uint8x8_t, s1: uint8x8_t, s2: uint8x8_t, s3: uint8x8_t, s4: uint8x8_t, s5: uint8x8_t, s6: uint8x8_t, s7: uint8x8_t) {
-    vst1_u8(s, s0);
-    s = s.offset(p);
-    vst1_u8(s, s1);
-    s = s.offset(p);
-    vst1_u8(s, s2);
-    s = s.offset(p);
-    vst1_u8(s, s3);
-    s = s.offset(p);
-    vst1_u8(s, s4);
-    s = s.offset(p);
-    vst1_u8(s, s5);
-    s = s.offset(p);
-    vst1_u8(s, s6);
-    s = s.offset(p);
-    vst1_u8(s, s7);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 exclusively writable `u8` elements.
-#[inline(always)]
-pub unsafe fn store_u8_8x4(mut s: *mut u8, p: isize, s0: uint8x8_t, s1: uint8x8_t, s2: uint8x8_t, s3: uint8x8_t) {
-    vst1_u8(s, s0);
-    s = s.offset(p);
-    vst1_u8(s, s1);
-    s = s.offset(p);
-    vst1_u8(s, s2);
-    s = s.offset(p);
-    vst1_u8(s, s3);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 16 exclusively writable `u8` elements.
-#[inline(always)]
-pub unsafe fn store_u8_16x4(mut s: *mut u8, p: isize, s0: uint8x16_t, s1: uint8x16_t, s2: uint8x16_t, s3: uint8x16_t) {
-    vst1q_u8(s, s0);
-    s = s.offset(p);
-    vst1q_u8(s, s1);
-    s = s.offset(p);
-    vst1q_u8(s, s2);
-    s = s.offset(p);
-    vst1q_u8(s, s3);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..8` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_8x8(mut s: *mut u16, dst_stride: isize, s0: uint16x8_t, s1: uint16x8_t, s2: uint16x8_t, s3: uint16x8_t, s4: uint16x8_t, s5: uint16x8_t, s6: uint16x8_t, s7: uint16x8_t) {
-    vst1q_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s1);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s2);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s3);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s4);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s5);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s6);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s7);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..3` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_4x3(mut s: *mut u16, dst_stride: isize, s0: uint16x4_t, s1: uint16x4_t, s2: uint16x4_t) {
-    vst1_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s1);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s2);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_4x4(mut s: *mut u16, dst_stride: isize, s0: uint16x4_t, s1: uint16x4_t, s2: uint16x4_t, s3: uint16x4_t) {
-    vst1_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s1);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s2);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s3);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..6` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_4x6(mut s: *mut u16, dst_stride: isize, s0: uint16x4_t, s1: uint16x4_t, s2: uint16x4_t, s3: uint16x4_t, s4: uint16x4_t, s5: uint16x4_t) {
-    vst1_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s1);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s2);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s3);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s4);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s5);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..12` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_4x12(mut s: *mut u16, dst_stride: isize, s0: uint16x4_t, s1: uint16x4_t, s2: uint16x4_t, s3: uint16x4_t, s4: uint16x4_t, s5: uint16x4_t, s6: uint16x4_t, s7: uint16x4_t, s8: uint16x4_t, s9: uint16x4_t, s10: uint16x4_t, s11: uint16x4_t) {
-    vst1_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s1);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s2);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s3);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s4);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s5);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s6);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s7);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s8);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s9);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s10);
-    s = s.offset(dst_stride);
-    vst1_u16(s, s11);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..2` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_8x2(mut s: *mut u16, dst_stride: isize, s0: uint16x8_t, s1: uint16x8_t) {
-    vst1q_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s1);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..3` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_8x3(mut s: *mut u16, dst_stride: isize, s0: uint16x8_t, s1: uint16x8_t, s2: uint16x8_t) {
-    vst1q_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s1);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s2);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn store_u16_8x4(mut s: *mut u16, dst_stride: isize, s0: uint16x8_t, s1: uint16x8_t, s2: uint16x8_t, s3: uint16x8_t) {
-    vst1q_u16(s, s0);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s1);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s2);
-    s = s.offset(dst_stride);
-    vst1q_u16(s, s3);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..8` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn store_s16_8x8(mut s: *mut i16, dst_stride: isize, s0: int16x8_t, s1: int16x8_t, s2: int16x8_t, s3: int16x8_t, s4: int16x8_t, s5: int16x8_t, s6: int16x8_t, s7: int16x8_t) {
-    vst1q_s16(s, s0);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s1);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s2);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s3);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s4);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s5);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s6);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s7);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn store_s16_4x4(mut s: *mut i16, dst_stride: isize, s0: int16x4_t, s1: int16x4_t, s2: int16x4_t, s3: int16x4_t) {
-    vst1_s16(s, s0);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s1);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s2);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s3);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..8` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn store_s16_4x8(mut s: *mut i16, dst_stride: isize, s0: int16x4_t, s1: int16x4_t, s2: int16x4_t, s3: int16x4_t, s4: int16x4_t, s5: int16x4_t, s6: int16x4_t, s7: int16x4_t) {
-    vst1_s16(s, s0);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s1);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s2);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s3);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s4);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s5);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s6);
-    s = s.offset(dst_stride);
-    vst1_s16(s, s7);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn store_s16_8x4(mut s: *mut i16, dst_stride: isize, s0: int16x8_t, s1: int16x8_t, s2: int16x8_t, s3: int16x8_t) {
-    vst1q_s16(s, s0);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s1);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s2);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s3);
-}
-
-// SAFETY: caller guarantees `s.offset(r * dst_stride)` for `r in 0..2` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn store_s16_8x2(mut s: *mut i16, dst_stride: isize, s0: int16x8_t, s1: int16x8_t) {
-    vst1q_s16(s, s0);
-    s = s.offset(dst_stride);
-    vst1q_s16(s, s1);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 8 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_8x11(mut s: *const u8, p: isize, s0: &mut uint8x8_t, s1: &mut uint8x8_t, s2: &mut uint8x8_t, s3: &mut uint8x8_t, s4: &mut uint8x8_t, s5: &mut uint8x8_t, s6: &mut uint8x8_t, s7: &mut uint8x8_t, s8: &mut uint8x8_t, s9: &mut uint8x8_t, s10: &mut uint8x8_t) {
-    *s0 = vld1_u8(s);
-    s = s.offset(p);
-    *s1 = vld1_u8(s);
-    s = s.offset(p);
-    *s2 = vld1_u8(s);
-    s = s.offset(p);
-    *s3 = vld1_u8(s);
-    s = s.offset(p);
-    *s4 = vld1_u8(s);
-    s = s.offset(p);
-    *s5 = vld1_u8(s);
-    s = s.offset(p);
-    *s6 = vld1_u8(s);
-    s = s.offset(p);
-    *s7 = vld1_u8(s);
-    s = s.offset(p);
-    *s8 = vld1_u8(s);
-    s = s.offset(p);
-    *s9 = vld1_u8(s);
-    s = s.offset(p);
-    *s10 = vld1_u8(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..10` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x10(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t, s4: &mut int16x8_t, s5: &mut int16x8_t, s6: &mut int16x8_t, s7: &mut int16x8_t, s8: &mut int16x8_t, s9: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-    s = s.offset(p);
-    *s4 = vld1q_s16(s);
-    s = s.offset(p);
-    *s5 = vld1q_s16(s);
-    s = s.offset(p);
-    *s6 = vld1q_s16(s);
-    s = s.offset(p);
-    *s7 = vld1q_s16(s);
-    s = s.offset(p);
-    *s8 = vld1q_s16(s);
-    s = s.offset(p);
-    *s9 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x11(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t, s4: &mut int16x8_t, s5: &mut int16x8_t, s6: &mut int16x8_t, s7: &mut int16x8_t, s8: &mut int16x8_t, s9: &mut int16x8_t, s10: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-    s = s.offset(p);
-    *s4 = vld1q_s16(s);
-    s = s.offset(p);
-    *s5 = vld1q_s16(s);
-    s = s.offset(p);
-    *s6 = vld1q_s16(s);
-    s = s.offset(p);
-    *s7 = vld1q_s16(s);
-    s = s.offset(p);
-    *s8 = vld1q_s16(s);
-    s = s.offset(p);
-    *s9 = vld1q_s16(s);
-    s = s.offset(p);
-    *s10 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..12` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x12(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t, s4: &mut int16x8_t, s5: &mut int16x8_t, s6: &mut int16x8_t, s7: &mut int16x8_t, s8: &mut int16x8_t, s9: &mut int16x8_t, s10: &mut int16x8_t, s11: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-    s = s.offset(p);
-    *s4 = vld1q_s16(s);
-    s = s.offset(p);
-    *s5 = vld1q_s16(s);
-    s = s.offset(p);
-    *s6 = vld1q_s16(s);
-    s = s.offset(p);
-    *s7 = vld1q_s16(s);
-    s = s.offset(p);
-    *s8 = vld1q_s16(s);
-    s = s.offset(p);
-    *s9 = vld1q_s16(s);
-    s = s.offset(p);
-    *s10 = vld1q_s16(s);
-    s = s.offset(p);
-    *s11 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_8x11(mut s: *const u16, p: isize, s0: &mut uint16x8_t, s1: &mut uint16x8_t, s2: &mut uint16x8_t, s3: &mut uint16x8_t, s4: &mut uint16x8_t, s5: &mut uint16x8_t, s6: &mut uint16x8_t, s7: &mut uint16x8_t, s8: &mut uint16x8_t, s9: &mut uint16x8_t, s10: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    s = s.offset(p);
-    *s1 = vld1q_u16(s);
-    s = s.offset(p);
-    *s2 = vld1q_u16(s);
-    s = s.offset(p);
-    *s3 = vld1q_u16(s);
-    s = s.offset(p);
-    *s4 = vld1q_u16(s);
-    s = s.offset(p);
-    *s5 = vld1q_u16(s);
-    s = s.offset(p);
-    *s6 = vld1q_u16(s);
-    s = s.offset(p);
-    *s7 = vld1q_u16(s);
-    s = s.offset(p);
-    *s8 = vld1q_u16(s);
-    s = s.offset(p);
-    *s9 = vld1q_u16(s);
-    s = s.offset(p);
-    *s10 = vld1q_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x8(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t, s4: &mut int16x8_t, s5: &mut int16x8_t, s6: &mut int16x8_t, s7: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-    s = s.offset(p);
-    *s4 = vld1q_s16(s);
-    s = s.offset(p);
-    *s5 = vld1q_s16(s);
-    s = s.offset(p);
-    *s6 = vld1q_s16(s);
-    s = s.offset(p);
-    *s7 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_8x7(mut s: *const u16, p: isize, s0: &mut uint16x8_t, s1: &mut uint16x8_t, s2: &mut uint16x8_t, s3: &mut uint16x8_t, s4: &mut uint16x8_t, s5: &mut uint16x8_t, s6: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    s = s.offset(p);
-    *s1 = vld1q_u16(s);
-    s = s.offset(p);
-    *s2 = vld1q_u16(s);
-    s = s.offset(p);
-    *s3 = vld1q_u16(s);
-    s = s.offset(p);
-    *s4 = vld1q_u16(s);
-    s = s.offset(p);
-    *s5 = vld1q_u16(s);
-    s = s.offset(p);
-    *s6 = vld1q_u16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x7(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t, s4: &mut int16x8_t, s5: &mut int16x8_t, s6: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-    s = s.offset(p);
-    *s4 = vld1q_s16(s);
-    s = s.offset(p);
-    *s5 = vld1q_s16(s);
-    s = s.offset(p);
-    *s6 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x6(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t, s4: &mut int16x8_t, s5: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-    s = s.offset(p);
-    *s4 = vld1q_s16(s);
-    s = s.offset(p);
-    *s5 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x5(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t, s4: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-    s = s.offset(p);
-    *s4 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x4(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t, s3: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-    s = s.offset(p);
-    *s3 = vld1q_s16(s);
-}
-
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements.
-#[inline(always)]
-pub unsafe fn load_s16_8x3(mut s: *const i16, p: isize, s0: &mut int16x8_t, s1: &mut int16x8_t, s2: &mut int16x8_t) {
-    *s0 = vld1q_s16(s);
-    s = s.offset(p);
-    *s1 = vld1q_s16(s);
-    s = s.offset(p);
-    *s2 = vld1q_s16(s);
-}
-
-// #define load_unaligned_u32_2x1_lane(v, p, lane) (AOM_ARCH_AARCH64 branch)
-// SAFETY: caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=1`.
-#[inline(always)]
-pub unsafe fn load_unaligned_u32_2x1_lane<const LANE: i32, T>(v: &mut uint32x2_t, p: *const T) {
-    *v = vld1_lane_u32_unaligned::<LANE>(p as *const u32, *v);
-}
-
-// #define load_unaligned_u32_4x1_lane(v, p, lane) (AOM_ARCH_AARCH64 branch)
-// SAFETY: caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=3`.
-#[inline(always)]
-pub unsafe fn load_unaligned_u32_4x1_lane<const LANE: i32, T>(v: &mut uint32x4_t, p: *const T) {
-    *v = vld1q_lane_u32_unaligned::<LANE>(p as *const u32, *v);
-}
-
-// Load 2 sets of 4 bytes when alignment is not guaranteed.
-// SAFETY: caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte read of initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_unaligned_u8(mut buf: *const u8, stride: isize) -> uint8x8_t {
-    let mut a: u32 = ptr::read_unaligned(buf as *const u32);
-    buf = buf.offset(stride);
-    let mut a_u32 = vdup_n_u32(a);
-    a = ptr::read_unaligned(buf as *const u32);
-    a_u32 = vset_lane_u32::<1>(a, a_u32);
-    vreinterpret_u8_u32(a_u32)
-}
-
-// Load 4 sets of 4 bytes when alignment is not guaranteed.
-// SAFETY: caller guarantees `buf.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements (16 contiguous bytes when `stride == 4`).
-#[inline(always)]
-pub unsafe fn load_unaligned_u8q(mut buf: *const u8, stride: isize) -> uint8x16_t {
-    let mut a: u32;
-    let mut a_u32: uint32x4_t;
-    if stride == 4 {
-        return vld1q_u8(buf);
+use core::mem::MaybeUninit;
+
+/// Returns the required flat slice length covering `rows` rows of `width`
+/// elements separated by `stride` elements (or `0` when `rows == 0`).
+#[inline(always)]
+pub(crate) fn plane_span(rows: usize, stride: usize, width: usize) -> usize {
+    if rows == 0 {
+        0
+    } else {
+        (rows - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(width))
+            .expect("plane span overflow")
     }
-    a = ptr::read_unaligned(buf as *const u32);
-    buf = buf.offset(stride);
-    a_u32 = vdupq_n_u32(a);
-    a = ptr::read_unaligned(buf as *const u32);
-    buf = buf.offset(stride);
-    a_u32 = vsetq_lane_u32::<1>(a, a_u32);
-    a = ptr::read_unaligned(buf as *const u32);
-    buf = buf.offset(stride);
-    a_u32 = vsetq_lane_u32::<2>(a, a_u32);
-    a = ptr::read_unaligned(buf as *const u32);
-    a_u32 = vsetq_lane_u32::<3>(a, a_u32);
-    vreinterpretq_u8_u32(a_u32)
 }
 
-// SAFETY: caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 2-byte read of initialized `u8` elements.
+/// Computes `(base_offset_from_ptr, first_row_index, total_len)` for a slice
+/// covering `h` rows of `w` elements at signed `stride`.
 #[inline(always)]
-pub unsafe fn load_unaligned_u8_2x2(mut buf: *const u8, stride: isize) -> uint8x8_t {
-    let mut a: u16;
-    let mut a_u16: uint16x4_t;
-
-    a = ptr::read_unaligned(buf as *const u16);
-    buf = buf.offset(stride);
-    a_u16 = vdup_n_u16(a);
-    a = ptr::read_unaligned(buf as *const u16);
-    a_u16 = vset_lane_u16::<1>(a, a_u16);
-    vreinterpret_u8_u16(a_u16)
+pub(crate) fn strided_slice_bounds(h: usize, stride: isize, w: usize) -> (isize, usize, usize) {
+    if h == 0 || w == 0 {
+        return (0, 0, 0);
+    }
+    let abs_s = stride.unsigned_abs();
+    let span = plane_span(h, abs_s, w);
+    if stride >= 0 {
+        (0, 0, span)
+    } else {
+        let off = (h - 1)
+            .checked_mul(abs_s)
+            .expect("strided slice span overflow");
+        (-(off as isize), off, span)
+    }
 }
 
-// SAFETY: caller guarantees `buf` is valid for an unaligned 4-byte read of initialized `u8` elements.
+/// Computes the flat slice offset for `row` given `first_row` and signed `stride`.
 #[inline(always)]
-pub unsafe fn load_unaligned_u8_4x1(buf: *const u8) -> uint8x8_t {
-    let a: u32;
-    let mut a_u32: uint32x2_t;
-
-    a = ptr::read_unaligned(buf as *const u32);
-    a_u32 = vdup_n_u32(0);
-    a_u32 = vset_lane_u32::<0>(a, a_u32);
-    vreinterpret_u8_u32(a_u32)
+pub(crate) fn strided_row_off(first_row: usize, row: usize, stride: isize) -> usize {
+    (first_row as isize + row as isize * stride) as usize
 }
 
-// SAFETY: caller guarantees `buf` is valid for an unaligned 4-byte read of initialized `u8` elements.
+/// Iterates `rows` mutable rows of fixed width `W` separated by `stride` elements.
+/// Uses `chunks_exact_mut(stride)` when `stride >= W` so LLVM elides inner-loop
+/// bounds checks, falling back to indexed access when `stride < W`.
 #[inline(always)]
-pub unsafe fn load_unaligned_dup_u8_4x2(buf: *const u8) -> uint8x8_t {
-    let a: u32;
-    let a_u32: uint32x2_t;
-
-    a = ptr::read_unaligned(buf as *const u32);
-    a_u32 = vdup_n_u32(a);
-    vreinterpret_u8_u32(a_u32)
+pub(crate) fn for_each_row_mut<T, const W: usize>(
+    dst: &mut [T],
+    stride: usize,
+    rows: usize,
+    mut f: impl FnMut(&mut [T; W]),
+) {
+    if rows == 0 {
+        return;
+    }
+    if stride >= W {
+        let (head, tail) = dst.split_at_mut((rows - 1) * stride);
+        for row in head.chunks_exact_mut(stride) {
+            f(row.first_chunk_mut::<W>().unwrap());
+        }
+        f(tail.first_chunk_mut::<W>().unwrap());
+    } else {
+        for r in 0..rows {
+            f(array_mut(dst, r * stride));
+        }
+    }
 }
 
-// SAFETY: caller guarantees `buf` is valid for an unaligned 2-byte read of initialized `u8` elements.
+/// Indexed mutable counterpart to [`for_each_row_mut`] passing `(row_idx, row)`.
 #[inline(always)]
-pub unsafe fn load_unaligned_dup_u8_2x4(buf: *const u8) -> uint8x8_t {
-    let a: u16;
-    let a_u32: uint16x4_t;
-
-    a = ptr::read_unaligned(buf as *const u16);
-    a_u32 = vdup_n_u16(a);
-    vreinterpret_u8_u16(a_u32)
+pub(crate) fn for_each_row_mut_idx<T, const W: usize>(
+    dst: &mut [T],
+    stride: usize,
+    rows: usize,
+    mut f: impl FnMut(usize, &mut [T; W]),
+) {
+    if rows == 0 {
+        return;
+    }
+    if stride >= W {
+        let (head, tail) = dst.split_at_mut((rows - 1) * stride);
+        for (r, row) in head.chunks_exact_mut(stride).enumerate() {
+            f(r, row.first_chunk_mut::<W>().unwrap());
+        }
+        f(rows - 1, tail.first_chunk_mut::<W>().unwrap());
+    } else {
+        for r in 0..rows {
+            f(r, array_mut(dst, r * stride));
+        }
+    }
 }
 
-// SAFETY: caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte read of initialized `u8` elements.
+/// Iterates `rows` paired rows of fixed width `W` separated by `sa`/`sb`.
 #[inline(always)]
-pub unsafe fn load_unaligned_u8_4x2(mut buf: *const u8, stride: isize) -> uint8x8_t {
-    let mut a: u32;
-    let mut a_u32: uint32x2_t;
-
-    a = ptr::read_unaligned(buf as *const u32);
-    buf = buf.offset(stride);
-    a_u32 = vdup_n_u32(a);
-    a = ptr::read_unaligned(buf as *const u32);
-    a_u32 = vset_lane_u32::<1>(a, a_u32);
-    vreinterpret_u8_u32(a_u32)
+pub(crate) fn for_each_row_pair<A, B, const W: usize>(
+    a: &[A],
+    sa: usize,
+    b: &[B],
+    sb: usize,
+    rows: usize,
+    mut f: impl FnMut(&[A; W], &[B; W]),
+) {
+    if rows == 0 {
+        return;
+    }
+    if sa >= W && sb >= W {
+        let (ah, at) = a.split_at((rows - 1) * sa);
+        let (bh, bt) = b.split_at((rows - 1) * sb);
+        for (ra, rb) in ah.chunks_exact(sa).zip(bh.chunks_exact(sb)) {
+            f(ra.first_chunk::<W>().unwrap(), rb.first_chunk::<W>().unwrap());
+        }
+        f(at.first_chunk::<W>().unwrap(), bt.first_chunk::<W>().unwrap());
+    } else {
+        for r in 0..rows {
+            f(array_ref(a, r * sa), array_ref(b, r * sb));
+        }
+    }
 }
 
-// SAFETY: caller guarantees `buf.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements.
+/// Iterates `rows` (must be even) paired rows 2 rows at a time.
 #[inline(always)]
-pub unsafe fn load_unaligned_u8_4x4(mut buf: *const u8, stride: isize, tu0: &mut uint8x8_t,
-                                    tu1: &mut uint8x8_t) {
-    *tu0 = load_unaligned_u8_4x2(buf, stride);
-    buf = buf.offset(2 * stride);
-    *tu1 = load_unaligned_u8_4x2(buf, stride);
+pub(crate) fn for_each_row_pair_x2<A, B, const W: usize>(
+    a: &[A],
+    sa: usize,
+    b: &[B],
+    sb: usize,
+    rows: usize,
+    mut f: impl FnMut(&[A; W], &[A; W], &[B; W], &[B; W]),
+) {
+    debug_assert!(rows % 2 == 0);
+    if rows == 0 {
+        return;
+    }
+    let pairs = rows / 2;
+    if sa >= W && sb >= W {
+        let (a2, b2) = (2 * sa, 2 * sb);
+        let (ah, at) = a.split_at((pairs - 1) * a2);
+        let (bh, bt) = b.split_at((pairs - 1) * b2);
+        for (pa, pb) in ah.chunks_exact(a2).zip(bh.chunks_exact(b2)) {
+            let (a0, a1) = pa.split_at(sa);
+            let (b0, b1) = pb.split_at(sb);
+            f(
+                a0.first_chunk::<W>().unwrap(),
+                a1.first_chunk::<W>().unwrap(),
+                b0.first_chunk::<W>().unwrap(),
+                b1.first_chunk::<W>().unwrap(),
+            );
+        }
+        let (a0, a1) = at.split_at(sa);
+        let (b0, b1) = bt.split_at(sb);
+        f(
+            a0.first_chunk::<W>().unwrap(),
+            a1.first_chunk::<W>().unwrap(),
+            b0.first_chunk::<W>().unwrap(),
+            b1.first_chunk::<W>().unwrap(),
+        );
+    } else {
+        let mut r = 0;
+        while r < rows {
+            f(
+                array_ref(a, r * sa),
+                array_ref(a, (r + 1) * sa),
+                array_ref(b, r * sb),
+                array_ref(b, (r + 1) * sb),
+            );
+            r += 2;
+        }
+    }
 }
 
-// SAFETY: caller guarantees `buf.offset(r * stride)` for `r in 0..6` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements.
+/// Iterates `rows` dynamic-width paired rows of length `width` separated by `sa`/`sb`.
 #[inline(always)]
-pub unsafe fn load_unaligned_u8_3x8(mut buf: *const u8, stride: isize, tu0: &mut uint8x8_t,
-                                    tu1: &mut uint8x8_t, tu2: &mut uint8x8_t) {
-    load_unaligned_u8_4x4(buf, stride, tu0, tu1);
-    buf = buf.offset(4 * stride);
-    *tu2 = load_unaligned_u8_4x2(buf, stride);
+pub(crate) fn for_each_row_pair_dyn<A, B>(
+    a: &[A],
+    sa: usize,
+    b: &[B],
+    sb: usize,
+    width: usize,
+    rows: usize,
+    mut f: impl FnMut(&[A], &[B]),
+) {
+    if rows == 0 {
+        return;
+    }
+    if sa >= width && sb >= width {
+        let (ah, at) = a.split_at((rows - 1) * sa);
+        let (bh, bt) = b.split_at((rows - 1) * sb);
+        for (ra, rb) in ah.chunks_exact(sa).zip(bh.chunks_exact(sb)) {
+            f(&ra[..width], &rb[..width]);
+        }
+        f(&at[..width], &bt[..width]);
+    } else {
+        for r in 0..rows {
+            f(&a[r * sa..r * sa + width], &b[r * sb..r * sb + width]);
+        }
+    }
 }
 
-// SAFETY: caller guarantees `buf.offset(r * stride)` for `r in 0..8` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements.
+/// Iterates `rows` fixed-width triples `(dst, src, pred)` of length `W`.
 #[inline(always)]
-pub unsafe fn load_unaligned_u8_4x8(mut buf: *const u8, stride: isize, tu0: &mut uint8x8_t,
-                                    tu1: &mut uint8x8_t, tu2: &mut uint8x8_t,
-                                    tu3: &mut uint8x8_t) {
-    load_unaligned_u8_4x4(buf, stride, tu0, tu1);
-    buf = buf.offset(4 * stride);
-    load_unaligned_u8_4x4(buf, stride, tu2, tu3);
+pub(crate) fn for_each_row_triple<A, B, C, const W: usize>(
+    dst: &mut [A],
+    sd: usize,
+    src: &[B],
+    ss: usize,
+    pred: &[C],
+    sp: usize,
+    rows: usize,
+    mut f: impl FnMut(&mut [A; W], &[B; W], &[C; W]),
+) {
+    if rows == 0 {
+        return;
+    }
+    if sd >= W && ss >= W && sp >= W {
+        let (dh, dt) = dst.split_at_mut((rows - 1) * sd);
+        let (sh, st) = src.split_at((rows - 1) * ss);
+        let (ph, pt) = pred.split_at((rows - 1) * sp);
+        for ((rd, rs), rp) in dh
+            .chunks_exact_mut(sd)
+            .zip(sh.chunks_exact(ss))
+            .zip(ph.chunks_exact(sp))
+        {
+            f(
+                rd.first_chunk_mut::<W>().unwrap(),
+                rs.first_chunk::<W>().unwrap(),
+                rp.first_chunk::<W>().unwrap(),
+            );
+        }
+        f(
+            dt.first_chunk_mut::<W>().unwrap(),
+            st.first_chunk::<W>().unwrap(),
+            pt.first_chunk::<W>().unwrap(),
+        );
+    } else {
+        for r in 0..rows {
+            f(
+                array_mut(dst, r * sd),
+                array_ref(src, r * ss),
+                array_ref(pred, r * sp),
+            );
+        }
+    }
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 16 initialized `u8` elements.
+/// Iterates `rows` dynamic-width triples `(dst, src, pred)` of length `width`.
 #[inline(always)]
-pub unsafe fn load_u8_16x8(mut s: *const u8, p: isize, s0: &mut uint8x16_t, s1: &mut uint8x16_t, s2: &mut uint8x16_t, s3: &mut uint8x16_t, s4: &mut uint8x16_t, s5: &mut uint8x16_t, s6: &mut uint8x16_t, s7: &mut uint8x16_t) {
-    *s0 = vld1q_u8(s);
-    s = s.offset(p);
-    *s1 = vld1q_u8(s);
-    s = s.offset(p);
-    *s2 = vld1q_u8(s);
-    s = s.offset(p);
-    *s3 = vld1q_u8(s);
-    s = s.offset(p);
-    *s4 = vld1q_u8(s);
-    s = s.offset(p);
-    *s5 = vld1q_u8(s);
-    s = s.offset(p);
-    *s6 = vld1q_u8(s);
-    s = s.offset(p);
-    *s7 = vld1q_u8(s);
+pub(crate) fn for_each_row_triple_dyn<A, B, C>(
+    dst: &mut [A],
+    sd: usize,
+    src: &[B],
+    ss: usize,
+    pred: &[C],
+    sp: usize,
+    width: usize,
+    rows: usize,
+    mut f: impl FnMut(&mut [A], &[B], &[C]),
+) {
+    if rows == 0 {
+        return;
+    }
+    if sd >= width && ss >= width && sp >= width {
+        let (dh, dt) = dst.split_at_mut((rows - 1) * sd);
+        let (sh, st) = src.split_at((rows - 1) * ss);
+        let (ph, pt) = pred.split_at((rows - 1) * sp);
+        for ((rd, rs), rp) in dh
+            .chunks_exact_mut(sd)
+            .zip(sh.chunks_exact(ss))
+            .zip(ph.chunks_exact(sp))
+        {
+            f(&mut rd[..width], &rs[..width], &rp[..width]);
+        }
+        f(&mut dt[..width], &st[..width], &pt[..width]);
+    } else {
+        for r in 0..rows {
+            f(
+                &mut dst[r * sd..r * sd + width],
+                &src[r * ss..r * ss + width],
+                &pred[r * sp..r * sp + width],
+            );
+        }
+    }
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 16 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_16x5(mut s: *const u8, p: isize, s0: &mut uint8x16_t, s1: &mut uint8x16_t, s2: &mut uint8x16_t, s3: &mut uint8x16_t, s4: &mut uint8x16_t) {
-    *s0 = vld1q_u8(s);
-    s = s.offset(p);
-    *s1 = vld1q_u8(s);
-    s = s.offset(p);
-    *s2 = vld1q_u8(s);
-    s = s.offset(p);
-    *s3 = vld1q_u8(s);
-    s = s.offset(p);
-    *s4 = vld1q_u8(s);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8x4(s: &[u8; 4]) -> uint8x8_t {
+    vreinterpret_u8_u32(vset_lane_u32::<0>(u32::from_ne_bytes(*s), vdup_n_u32(0)))
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 16 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_16x4(mut s: *const u8, p: isize, s0: &mut uint8x16_t, s1: &mut uint8x16_t, s2: &mut uint8x16_t, s3: &mut uint8x16_t) {
-    *s0 = vld1q_u8(s);
-    s = s.offset(p);
-    *s1 = vld1q_u8(s);
-    s = s.offset(p);
-    *s2 = vld1q_u8(s);
-    s = s.offset(p);
-    *s3 = vld1q_u8(s);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8x4_x2(lo: &[u8; 4], hi: &[u8; 4]) -> uint8x8_t {
+    let lo_u64 = u32::from_ne_bytes(*lo) as u64;
+    let hi_u64 = u32::from_ne_bytes(*hi) as u64;
+    vreinterpret_u8_u64(vcreate_u64(lo_u64 | (hi_u64 << 32)))
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 16 initialized `u8` elements.
-#[inline(always)]
-pub unsafe fn load_u8_16x3(mut s: *const u8, p: isize, s0: &mut uint8x16_t, s1: &mut uint8x16_t, s2: &mut uint8x16_t) {
-    *s0 = vld1q_u8(s);
-    s = s.offset(p);
-    *s1 = vld1q_u8(s);
-    s = s.offset(p);
-    *s2 = vld1q_u8(s);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8x16(s: &[u8; 16]) -> uint8x16_t {
+    load_u8x16(s)
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_8x8(mut s: *const u16, p: isize, s0: &mut uint16x8_t, s1: &mut uint16x8_t, s2: &mut uint16x8_t, s3: &mut uint16x8_t, s4: &mut uint16x8_t, s5: &mut uint16x8_t, s6: &mut uint16x8_t, s7: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    s = s.offset(p);
-    *s1 = vld1q_u16(s);
-    s = s.offset(p);
-    *s2 = vld1q_u16(s);
-    s = s.offset(p);
-    *s3 = vld1q_u16(s);
-    s = s.offset(p);
-    *s4 = vld1q_u16(s);
-    s = s.offset(p);
-    *s5 = vld1q_u16(s);
-    s = s.offset(p);
-    *s6 = vld1q_u16(s);
-    s = s.offset(p);
-    *s7 = vld1q_u16(s);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4(dst: &mut [u8; 4], v: uint8x8_t) {
+    *dst = vget_lane_u32::<0>(vreinterpret_u32_u8(v)).to_ne_bytes();
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 16 contiguous, initialized, 2-byte-aligned `u16` elements.
-#[inline(always)]
-pub unsafe fn load_u16_16x4(mut s: *const u16, p: isize, s0: &mut uint16x8_t,
-                            s1: &mut uint16x8_t, s2: &mut uint16x8_t, s3: &mut uint16x8_t,
-                            s4: &mut uint16x8_t, s5: &mut uint16x8_t, s6: &mut uint16x8_t,
-                            s7: &mut uint16x8_t) {
-    *s0 = vld1q_u16(s);
-    *s1 = vld1q_u16(s.add(8));
-    s = s.offset(p);
-    *s2 = vld1q_u16(s);
-    *s3 = vld1q_u16(s.add(8));
-    s = s.offset(p);
-    *s4 = vld1q_u16(s);
-    *s5 = vld1q_u16(s.add(8));
-    s = s.offset(p);
-    *s6 = vld1q_u16(s);
-    *s7 = vld1q_u16(s.add(8));
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_hi(dst: &mut [u8; 4], v: uint8x8_t) {
+    *dst = vget_lane_u32::<1>(vreinterpret_u32_u8(v)).to_ne_bytes();
 }
 
-// SAFETY: caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte (2 `u16`) read of initialized memory.
-#[inline(always)]
-pub unsafe fn load_unaligned_u16_2x2(mut buf: *const u16, stride: isize) -> uint16x4_t {
-    let mut a: u32;
-    let mut a_u32: uint32x2_t;
-
-    a = ptr::read_unaligned(buf as *const u32);
-    buf = buf.offset(stride);
-    a_u32 = vdup_n_u32(a);
-    a = ptr::read_unaligned(buf as *const u32);
-    a_u32 = vset_lane_u32::<1>(a, a_u32);
-    vreinterpret_u16_u32(a_u32)
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x8(dst: &mut [u8; 8], v: uint8x8_t) {
+    *dst = vget_lane_u64::<0>(vreinterpret_u64_u8(v)).to_ne_bytes();
 }
 
-// SAFETY: caller guarantees `buf` is valid for an unaligned 8-byte (4 `u16`) read of initialized memory.
-#[inline(always)]
-pub unsafe fn load_unaligned_u16_4x1(buf: *const u16) -> uint16x4_t {
-    let a: u64;
-    let mut a_u64 = vdup_n_u64(0);
-    a = ptr::read_unaligned(buf as *const u64);
-    a_u64 = vset_lane_u64::<0>(a, a_u64);
-    vreinterpret_u16_u64(a_u64)
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x16(dst: &mut [u8; 16], v: uint8x16_t) {
+    let v64 = vreinterpretq_u64_u8(v);
+    dst[..8].copy_from_slice(&vgetq_lane_u64::<0>(v64).to_ne_bytes());
+    dst[8..].copy_from_slice(&vgetq_lane_u64::<1>(v64).to_ne_bytes());
 }
 
-// SAFETY: caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 8-byte (4 `u16`) read of initialized memory.
-#[inline(always)]
-pub unsafe fn load_unaligned_u16_4x2(mut buf: *const u16, stride: isize) -> uint16x8_t {
-    let mut a: u64;
-    let mut a_u64: uint64x2_t;
-
-    a = ptr::read_unaligned(buf as *const u64);
-    buf = buf.offset(stride);
-    a_u64 = vdupq_n_u64(0);
-    a_u64 = vsetq_lane_u64::<0>(a, a_u64);
-    a = ptr::read_unaligned(buf as *const u64);
-    a_u64 = vsetq_lane_u64::<1>(a, a_u64);
-    vreinterpretq_u16_u64(a_u64)
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_uninit(dst: &mut [MaybeUninit<u8>; 4], v: uint8x8_t) {
+    let b = vget_lane_u32::<0>(vreinterpret_u32_u8(v)).to_ne_bytes();
+    dst.write_copy_of_slice(&b);
 }
 
-// SAFETY: caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 8-byte (4 `i16`) read of initialized memory.
-#[inline(always)]
-pub unsafe fn load_unaligned_s16_4x2(mut buf: *const i16, stride: isize) -> int16x8_t {
-    let mut a: i64;
-    let mut a_s64: int64x2_t;
-    a = ptr::read_unaligned(buf as *const i64);
-    buf = buf.offset(stride);
-    a_s64 = vdupq_n_s64(0);
-    a_s64 = vsetq_lane_s64::<0>(a, a_s64);
-    a = ptr::read_unaligned(buf as *const i64);
-    a_s64 = vsetq_lane_s64::<1>(a, a_s64);
-    vreinterpretq_s16_s64(a_s64)
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_hi_uninit(dst: &mut [MaybeUninit<u8>; 4], v: uint8x8_t) {
+    let b = vget_lane_u32::<1>(vreinterpret_u32_u8(v)).to_ne_bytes();
+    dst.write_copy_of_slice(&b);
 }
 
-// SAFETY: caller guarantees `buf.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is valid for an unaligned 8-byte (4 `u16`) read of initialized memory.
-#[inline(always)]
-pub unsafe fn load_unaligned_u16_4x4(mut buf: *const u16, stride: isize, tu0: &mut uint16x8_t,
-                                     tu1: &mut uint16x8_t) {
-    *tu0 = load_unaligned_u16_4x2(buf, stride);
-    buf = buf.offset(2 * stride);
-    *tu1 = load_unaligned_u16_4x2(buf, stride);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x8_uninit(dst: &mut [MaybeUninit<u8>; 8], v: uint8x8_t) {
+    let b = vget_lane_u64::<0>(vreinterpret_u64_u8(v)).to_ne_bytes();
+    dst.write_copy_of_slice(&b);
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 4-byte-aligned `i32` elements.
-#[inline(always)]
-pub unsafe fn load_s32_4x4(mut s: *const i32, p: isize, s1: &mut int32x4_t, s2: &mut int32x4_t, s3: &mut int32x4_t, s4: &mut int32x4_t) {
-    *s1 = vld1q_s32(s);
-    s = s.offset(p);
-    *s2 = vld1q_s32(s);
-    s = s.offset(p);
-    *s3 = vld1q_s32(s);
-    s = s.offset(p);
-    *s4 = vld1q_s32(s);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x16_uninit(dst: &mut [MaybeUninit<u8>; 16], v: uint8x16_t) {
+    let v64 = vreinterpretq_u64_u8(v);
+    dst[..8].write_copy_of_slice(&vgetq_lane_u64::<0>(v64).to_ne_bytes());
+    dst[8..].write_copy_of_slice(&vgetq_lane_u64::<1>(v64).to_ne_bytes());
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 4-byte-aligned `i32` elements.
-#[inline(always)]
-pub unsafe fn store_s32_4x4(mut s: *mut i32, p: isize, s1: int32x4_t, s2: int32x4_t, s3: int32x4_t, s4: int32x4_t) {
-    vst1q_s32(s, s1);
-    s = s.offset(p);
-    vst1q_s32(s, s2);
-    s = s.offset(p);
-    vst1q_s32(s, s3);
-    s = s.offset(p);
-    vst1q_s32(s, s4);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16x4(s: &[u16; 4]) -> uint16x4_t {
+    let b = (s[0] as u64)
+        | ((s[1] as u64) << 16)
+        | ((s[2] as u64) << 32)
+        | ((s[3] as u64) << 48);
+    vreinterpret_u16_u64(vcreate_u64(b))
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 4-byte-aligned `u32` elements.
-#[inline(always)]
-pub unsafe fn load_u32_4x4(mut s: *const u32, p: isize, s1: &mut uint32x4_t, s2: &mut uint32x4_t, s3: &mut uint32x4_t, s4: &mut uint32x4_t) {
-    *s1 = vld1q_u32(s);
-    s = s.offset(p);
-    *s2 = vld1q_u32(s);
-    s = s.offset(p);
-    *s3 = vld1q_u32(s);
-    s = s.offset(p);
-    *s4 = vld1q_u32(s);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16x8(s: &[u16; 8]) -> uint16x8_t {
+    let v = vdupq_n_u16(s[0]);
+    let v = vsetq_lane_u16::<1>(s[1], v);
+    let v = vsetq_lane_u16::<2>(s[2], v);
+    let v = vsetq_lane_u16::<3>(s[3], v);
+    let v = vsetq_lane_u16::<4>(s[4], v);
+    let v = vsetq_lane_u16::<5>(s[5], v);
+    let v = vsetq_lane_u16::<6>(s[6], v);
+    vsetq_lane_u16::<7>(s[7], v)
 }
 
-// SAFETY: caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 4-byte-aligned `u32` elements.
-#[inline(always)]
-pub unsafe fn store_u32_4x4(mut s: *mut u32, p: isize, s1: uint32x4_t, s2: uint32x4_t, s3: uint32x4_t, s4: uint32x4_t) {
-    vst1q_u32(s, s1);
-    s = s.offset(p);
-    vst1q_u32(s, s2);
-    s = s.offset(p);
-    vst1q_u32(s, s3);
-    s = s.offset(p);
-    vst1q_u32(s, s4);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x4(dst: &mut [u16; 4], v: uint16x4_t) {
+    let b = vget_lane_u64::<0>(vreinterpret_u64_u16(v));
+    dst[0] = b as u16;
+    dst[1] = (b >> 16) as u16;
+    dst[2] = (b >> 32) as u16;
+    dst[3] = (b >> 48) as u16;
 }
 
-// SAFETY: caller guarantees `buf` points to 8 contiguous, initialized, 4-byte-aligned `tran_low_t` (`i32`) elements.
-#[inline(always)]
-pub unsafe fn load_tran_low_to_s16q(buf: *const tran_low_t) -> int16x8_t {
-    let v0 = vld1q_s32(buf);
-    let v1 = vld1q_s32(buf.add(4));
-    let s0 = vmovn_s32(v0);
-    let s1 = vmovn_s32(v1);
-    vcombine_s16(s0, s1)
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x8(dst: &mut [u16; 8], v: uint16x8_t) {
+    let (lo, hi) = dst.split_first_chunk_mut::<4>().unwrap();
+    let hi: &mut [u16; 4] = hi.try_into().unwrap();
+    st_u16x4(lo, vget_low_u16(v));
+    st_u16x4(hi, vget_high_u16(v));
 }
 
-// SAFETY: caller guarantees `buf` points to 8 contiguous, exclusively writable, 4-byte-aligned `tran_low_t` (`i32`) elements.
-#[inline(always)]
-pub unsafe fn store_s16q_to_tran_low(buf: *mut tran_low_t, a: int16x8_t) {
-    let v0 = vmovl_s16(vget_low_s16(a));
-    let v1 = vmovl_s16(vget_high_s16(a));
-    vst1q_s32(buf, v0);
-    vst1q_s32(buf.add(4), v1);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x4_uninit(dst: &mut [MaybeUninit<u16>; 4], v: uint16x4_t) {
+    let b = vget_lane_u64::<0>(vreinterpret_u64_u16(v));
+    dst[0].write(b as u16);
+    dst[1].write((b >> 16) as u16);
+    dst[2].write((b >> 32) as u16);
+    dst[3].write((b >> 48) as u16);
 }
 
-// SAFETY: caller guarantees `buf` points to 4 contiguous, exclusively writable, 4-byte-aligned `tran_low_t` (`i32`) elements.
-#[inline(always)]
-pub unsafe fn store_s16_to_tran_low(buf: *mut tran_low_t, a: int16x4_t) {
-    let v0 = vmovl_s16(a);
-    vst1q_s32(buf, v0);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x8_uninit(dst: &mut [MaybeUninit<u16>; 8], v: uint16x8_t) {
+    let (lo, hi) = dst.split_first_chunk_mut::<4>().unwrap();
+    let hi: &mut [MaybeUninit<u16>; 4] = hi.try_into().unwrap();
+    st_u16x4_uninit(lo, vget_low_u16(v));
+    st_u16x4_uninit(hi, vget_high_u16(v));
 }
 
-// SAFETY: caller guarantees `src.offset(indices[k] as isize)` for each lane `k in 0..8` lies within the same allocation as `src` and points to an initialized `u8`.
-#[inline(always)]
-pub unsafe fn load_u8_gather_s16_x8(src: *const u8, indices: int16x8_t) -> uint8x8_t {
-    // Recent Clang and GCC versions correctly identify that this zero-broadcast
-    // is redundant. Alternatively we could load and broadcast the zeroth element
-    // and then replace the other lanes, however this is slower than loading a
-    // single element without broadcast on some micro-architectures.
-    let mut ret = vdup_n_u8(0);
-    ret = vld1_lane_u8::<0>(src.offset(vget_lane_s16::<0>(vget_low_s16(indices)) as isize), ret);
-    ret = vld1_lane_u8::<1>(src.offset(vget_lane_s16::<1>(vget_low_s16(indices)) as isize), ret);
-    ret = vld1_lane_u8::<2>(src.offset(vget_lane_s16::<2>(vget_low_s16(indices)) as isize), ret);
-    ret = vld1_lane_u8::<3>(src.offset(vget_lane_s16::<3>(vget_low_s16(indices)) as isize), ret);
-    ret = vld1_lane_u8::<4>(src.offset(vget_lane_s16::<0>(vget_high_s16(indices)) as isize), ret);
-    ret = vld1_lane_u8::<5>(src.offset(vget_lane_s16::<1>(vget_high_s16(indices)) as isize), ret);
-    ret = vld1_lane_u8::<6>(src.offset(vget_lane_s16::<2>(vget_high_s16(indices)) as isize), ret);
-    ret = vld1_lane_u8::<7>(src.offset(vget_lane_s16::<3>(vget_high_s16(indices)) as isize), ret);
-    ret
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s16x4_uninit(dst: &mut [MaybeUninit<i16>; 4], v: int16x4_t) {
+    let b = vget_lane_u64::<0>(vreinterpret_u64_s16(v));
+    dst[0].write(b as i16);
+    dst[1].write((b >> 16) as i16);
+    dst[2].write((b >> 32) as i16);
+    dst[3].write((b >> 48) as i16);
 }
 
-// The `lane` parameter here must be an immediate.
-// #define store_u8_2x1_lane(dst, src, lane)
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 2-byte (`u16`) store and `LANE` is in `0..=3`.
-#[inline(always)]
-unsafe fn store_u8_2x1_lane<const LANE: i32>(dst: *mut u8, src: uint8x8_t) {
-    let a: u16 = vget_lane_u16::<LANE>(vreinterpret_u16_u8(src));
-    ptr::write_unaligned(dst as *mut u16, a);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s16x8_init(dst: &mut [i16; 8], v: int16x8_t) {
+    let v64 = vreinterpretq_u64_s16(v);
+    let lo = vgetq_lane_u64::<0>(v64);
+    let hi = vgetq_lane_u64::<1>(v64);
+    dst[0] = lo as i16;
+    dst[1] = (lo >> 16) as i16;
+    dst[2] = (lo >> 32) as i16;
+    dst[3] = (lo >> 48) as i16;
+    dst[4] = hi as i16;
+    dst[5] = (hi >> 16) as i16;
+    dst[6] = (hi >> 32) as i16;
+    dst[7] = (hi >> 48) as i16;
 }
 
-// #define store_u8_4x1_lane(dst, src, lane)
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 4-byte (`u32`) store and `LANE` is in `0..=1`.
-#[inline(always)]
-unsafe fn store_u8_4x1_lane<const LANE: i32>(dst: *mut u8, src: uint8x8_t) {
-    let a: u32 = vget_lane_u32::<LANE>(vreinterpret_u32_u8(src));
-    ptr::write_unaligned(dst as *mut u32, a);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s32x4_init(dst: &mut [i32; 4], v: int32x4_t) {
+    dst[0] = vgetq_lane_s32::<0>(v);
+    dst[1] = vgetq_lane_s32::<1>(v);
+    dst[2] = vgetq_lane_s32::<2>(v);
+    dst[3] = vgetq_lane_s32::<3>(v);
 }
 
-// #define store_u16_2x1_lane(dst, src, lane)
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 4-byte (2 `u16`) store and `LANE` is in `0..=1`.
-#[inline(always)]
-unsafe fn store_u16_2x1_lane<const LANE: i32>(dst: *mut u16, src: uint16x4_t) {
-    let a: u32 = vget_lane_u32::<LANE>(vreinterpret_u32_u16(src));
-    ptr::write_unaligned(dst as *mut u32, a);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s16_to_tran_low_uninit(dst: &mut [MaybeUninit<tran_low_t>; 4], a: int16x4_t) {
+    store_s32x4(dst, vmovl_s16(a));
 }
 
-// #define store_u16_4x1_lane(dst, src, lane)
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 8-byte (4 `u16`) store and `LANE` is in `0..=1`.
-#[inline(always)]
-unsafe fn store_u16_4x1_lane<const LANE: i32>(dst: *mut u16, src: uint16x8_t) {
-    let a: u64 = vgetq_lane_u64::<LANE>(vreinterpretq_u64_u16(src));
-    ptr::write_unaligned(dst as *mut u64, a);
+// Offset-based slice helpers (Rule A: bounds-checked via `array_ref`/`array_mut`).
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8x4_at(s: &[u8], off: usize) -> uint8x8_t {
+    ld_u8x4(array_ref(s, off))
 }
 
-// #define store_s16_4x1_lane(dst, src, lane)
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 8-byte (4 `i16`) store and `LANE` is in `0..=1`.
-#[inline(always)]
-unsafe fn store_s16_4x1_lane<const LANE: i32>(dst: *mut i16, src: int16x8_t) {
-    let a: i64 = vgetq_lane_s64::<LANE>(vreinterpretq_s64_s16(src));
-    ptr::write_unaligned(dst as *mut i64, a);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8x8_at(s: &[u8], off: usize) -> uint8x8_t {
+    load_u8x8(array_ref(s, off))
 }
 
-// Store the low 16-bits from a single vector.
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 2-byte (`u8`) store.
-#[inline(always)]
-pub unsafe fn store_u8_2x1(dst: *mut u8, src: uint8x8_t) {
-    store_u8_2x1_lane::<0>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8x16_at(s: &[u8], off: usize) -> uint8x16_t {
+    ld_u8x16(array_ref(s, off))
 }
 
-// Store the low 32-bits from a single vector.
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 4-byte (`u8`) store.
-#[inline(always)]
-pub unsafe fn store_u8_4x1(dst: *mut u8, src: uint8x8_t) {
-    store_u8_4x1_lane::<0>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8_4x2_at(s: &[u8], off0: usize, off1: usize) -> uint8x8_t {
+    ld_u8x4_x2(array_ref(s, off0), array_ref(s, off1))
 }
 
-// Store two blocks of 16-bits from a single vector.
-// SAFETY: caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 2-byte store.
-#[inline(always)]
-pub unsafe fn store_u8x2_strided_x2(mut dst: *mut u8, dst_stride: isize, src: uint8x8_t) {
-    store_u8_2x1_lane::<0>(dst, src);
-    dst = dst.offset(dst_stride);
-    store_u8_2x1_lane::<1>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16x4_at(s: &[u16], off: usize) -> uint16x4_t {
+    ld_u16x4(array_ref(s, off))
 }
 
-// SAFETY: caller guarantees `dst.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row is exclusively writable for an unaligned 2-byte store.
-#[inline(always)]
-pub unsafe fn store_u8x2_strided_x4(mut dst: *mut u8, dst_stride: isize, src: uint8x8_t) {
-    store_u8_2x1_lane::<0>(dst, src);
-    dst = dst.offset(dst_stride);
-    store_u8_2x1_lane::<1>(dst, src);
-    dst = dst.offset(dst_stride);
-    store_u8_2x1_lane::<2>(dst, src);
-    dst = dst.offset(dst_stride);
-    store_u8_2x1_lane::<3>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16x8_at(s: &[u16], off: usize) -> uint16x8_t {
+    ld_u16x8(array_ref(s, off))
 }
 
-// Store two blocks of 32-bits from a single vector.
-// SAFETY: caller guarantees `dst` and `dst.offset(stride)` lie within the same allocation and each is exclusively writable for an unaligned 4-byte store.
-#[inline(always)]
-pub unsafe fn store_u8x4_strided_x2(mut dst: *mut u8, stride: isize, src: uint8x8_t) {
-    store_u8_4x1_lane::<0>(dst, src);
-    dst = dst.offset(stride);
-    store_u8_4x1_lane::<1>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16_4x2_at(s: &[u16], off: usize, stride: usize) -> uint16x8_t {
+    vcombine_u16(ld_u16x4_at(s, off), ld_u16x4_at(s, off + stride))
 }
 
-// Store four blocks of 32-bits from a single vector.
-// SAFETY: caller guarantees `dst.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is exclusively writable for an unaligned 4-byte store.
-#[inline(always)]
-pub unsafe fn store_u8x4_strided_x4(mut dst: *mut u8, stride: isize, src: uint8x16_t) {
-    store_u8_4x1_lane::<0>(dst, vget_low_u8(src));
-    dst = dst.offset(stride);
-    store_u8_4x1_lane::<1>(dst, vget_low_u8(src));
-    dst = dst.offset(stride);
-    store_u8_4x1_lane::<0>(dst, vget_high_u8(src));
-    dst = dst.offset(stride);
-    store_u8_4x1_lane::<1>(dst, vget_high_u8(src));
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_s16x4_at(s: &[i16], off: usize) -> int16x4_t {
+    load_s16x4(array_ref(s, off))
 }
 
-// Store the low 32-bits from a single vector.
-// SAFETY: caller guarantees `dst` is exclusively writable for an unaligned 4-byte (2 `u16`) store.
-#[inline(always)]
-pub unsafe fn store_u16_2x1(dst: *mut u16, src: uint16x4_t) {
-    store_u16_2x1_lane::<0>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_s16x8_at(s: &[i16], off: usize) -> int16x8_t {
+    load_s16x8(array_ref(s, off))
 }
 
-// Store two blocks of 32-bits from a single vector.
-// SAFETY: caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 4-byte (2 `u16`) store.
-#[inline(always)]
-pub unsafe fn store_u16x2_strided_x2(mut dst: *mut u16, dst_stride: isize, src: uint16x4_t) {
-    store_u16_2x1_lane::<0>(dst, src);
-    dst = dst.offset(dst_stride);
-    store_u16_2x1_lane::<1>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_s32x4_at(s: &[i32], off: usize) -> int32x4_t {
+    load_s32x4(array_ref(s, off))
 }
 
-// Store two blocks of 64-bits from a single vector.
-// SAFETY: caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 8-byte (4 `u16`) store.
-#[inline(always)]
-pub unsafe fn store_u16x4_strided_x2(mut dst: *mut u16, dst_stride: isize, src: uint16x8_t) {
-    store_u16_4x1_lane::<0>(dst, src);
-    dst = dst.offset(dst_stride);
-    store_u16_4x1_lane::<1>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_x2_at(s: &mut [u8], off0: usize, off1: usize, v: uint8x8_t) {
+    st_u8x4(array_mut(s, off0), v);
+    st_u8x4_hi(array_mut(s, off1), v);
 }
 
-// Store two blocks of 64-bits from a single vector.
-// SAFETY: caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 8-byte (4 `i16`) store.
-#[inline(always)]
-pub unsafe fn store_s16x4_strided_x2(mut dst: *mut i16, dst_stride: isize, src: int16x8_t) {
-    store_s16_4x1_lane::<0>(dst, src);
-    dst = dst.offset(dst_stride);
-    store_s16_4x1_lane::<1>(dst, src);
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x8_at(s: &mut [u8], off: usize, v: uint8x8_t) {
+    st_u8x8(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x16_at(s: &mut [u8], off: usize, v: uint8x16_t) {
+    st_u8x16(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_uninit_at(s: &mut [MaybeUninit<u8>], off: usize, v: uint8x8_t) {
+    st_u8x4_uninit(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_x2_uninit_at(
+    s: &mut [MaybeUninit<u8>],
+    off0: usize,
+    off1: usize,
+    v: uint8x8_t,
+) {
+    st_u8x4_uninit(array_mut(s, off0), v);
+    st_u8x4_hi_uninit(array_mut(s, off1), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x8_uninit_at(s: &mut [MaybeUninit<u8>], off: usize, v: uint8x8_t) {
+    st_u8x8_uninit(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x16_uninit_at(s: &mut [MaybeUninit<u8>], off: usize, v: uint8x16_t) {
+    st_u8x16_uninit(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x4_at(s: &mut [u16], off: usize, v: uint16x4_t) {
+    st_u16x4(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x8_at(s: &mut [u16], off: usize, v: uint16x8_t) {
+    st_u16x8(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x4_uninit_at(s: &mut [MaybeUninit<u16>], off: usize, v: uint16x4_t) {
+    st_u16x4_uninit(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16x8_uninit_at(s: &mut [MaybeUninit<u16>], off: usize, v: uint16x8_t) {
+    st_u16x8_uninit(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s16x8_uninit_at(s: &mut [MaybeUninit<i16>], off: usize, v: int16x8_t) {
+    store_s16x8(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s16x8_at(s: &mut [i16], off: usize, v: int16x8_t) {
+    st_s16x8_init(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s32x4_at(s: &mut [i32], off: usize, v: int32x4_t) {
+    st_s32x4_init(array_mut(s, off), v);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_s32x4_uninit_at(s: &mut [MaybeUninit<i32>], off: usize, v: int32x4_t) {
+    store_s32x4(array_mut(s, off), v);
+}
+
+// Strided multi-row slice helpers (supporting both positive and negative strides).
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8_8x4_slice(s: &[u8], off: usize, stride: isize) -> [uint8x8_t; 4] {
+    core::array::from_fn(|r| ld_u8x8_at(s, strided_row_off(off, r, stride)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8_8x4_slice(s: &mut [u8], off: usize, stride: isize, v: [uint8x8_t; 4]) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u8x8_at(s, strided_row_off(off, r, stride), row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u8_16x4_slice(s: &[u8], off: usize, stride: isize) -> [uint8x16_t; 4] {
+    core::array::from_fn(|r| ld_u8x16_at(s, strided_row_off(off, r, stride)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8_16x4_slice(s: &mut [u8], off: usize, stride: isize, v: [uint8x16_t; 4]) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u8x16_at(s, strided_row_off(off, r, stride), row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16_4xn_slice<const N: usize>(
+    s: &[u16],
+    off: usize,
+    stride: isize,
+) -> [uint16x4_t; N] {
+    core::array::from_fn(|r| ld_u16x4_at(s, strided_row_off(off, r, stride)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16_4xn_slice<const N: usize>(
+    s: &mut [u16],
+    off: usize,
+    stride: isize,
+    v: [uint16x4_t; N],
+) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u16x4_at(s, strided_row_off(off, r, stride), row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld_u16_8x4_slice(s: &[u16], off: usize, stride: isize) -> [uint16x8_t; 4] {
+    core::array::from_fn(|r| ld_u16x8_at(s, strided_row_off(off, r, stride)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u16_8x4_slice(s: &mut [u16], off: usize, stride: isize, v: [uint16x8_t; 4]) {
+    for (r, &row) in v.iter().enumerate() {
+        st_u16x8_at(s, strided_row_off(off, r, stride), row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld2_u8_at(s: &[u8], off: usize) -> uint8x8x2_t {
+    let v = ld_u8x16_at(s, off);
+    vuzp_u8(vget_low_u8(v), vget_high_u8(v))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld2_u16_at(s: &[u16], off: usize) -> uint16x4x2_t {
+    let v = ld_u16x8_at(s, off);
+    vuzp_u16(vget_low_u16(v), vget_high_u16(v))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld2q_u16_at(s: &[u16], off: usize) -> uint16x8x2_t {
+    vuzpq_u16(ld_u16x8_at(s, off), ld_u16x8_at(s, off + 8))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn ld1q_u16_x2_at(s: &[u16], off: usize) -> uint16x8x2_t {
+    uint16x8x2_t(ld_u16x8_at(s, off), ld_u16x8_at(s, off + 8))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn st_u8x4_x4_uninit_at(
+    s: &mut [MaybeUninit<u8>],
+    off: usize,
+    stride: usize,
+    v: uint8x16_t,
+) {
+    let lo = vget_low_u8(v);
+    let hi = vget_high_u8(v);
+    st_u8x4_uninit_at(s, off, lo);
+    st_u8x4_hi_uninit(array_mut(s, off + stride), lo);
+    st_u8x4_uninit_at(s, off + 2 * stride, hi);
+    st_u8x4_hi_uninit(array_mut(s, off + 3 * stride), hi);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plane_span_basic() {
+        assert_eq!(plane_span(0, 64, 16), 0);
+        assert_eq!(plane_span(1, 64, 16), 16);
+        assert_eq!(plane_span(4, 16, 8), 56);
+    }
+
+    #[test]
+    #[should_panic(expected = "plane span overflow")]
+    fn plane_span_overflow_panics() {
+        let _ = plane_span(usize::MAX, 2, 1);
+    }
+
+    #[test]
+    fn strided_slice_bounds_pos_and_neg() {
+        assert_eq!(strided_slice_bounds(0, 16, 8), (0, 0, 0));
+        assert_eq!(strided_slice_bounds(4, 16, 0), (0, 0, 0));
+        assert_eq!(strided_slice_bounds(4, 16, 8), (0, 0, 56));
+        assert_eq!(strided_slice_bounds(4, -16, 8), (-48, 48, 56));
+        assert_eq!(strided_row_off(48, 0, -16), 48);
+        assert_eq!(strided_row_off(48, 3, -16), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "plane span overflow")]
+    fn strided_slice_bounds_overflow_panics() {
+        let _ = strided_slice_bounds(usize::MAX, -2, 1);
+    }
+
+    #[test]
+    fn array_ref_and_mut_bounds_ok() {
+        let src: [u8; 16] = core::array::from_fn(|i| i as u8);
+        assert_eq!(array_ref::<u8, 4>(&src, 12), &[12, 13, 14, 15]);
+        assert_eq!(array_ref::<u8, 8>(&src, 8), &[8, 9, 10, 11, 12, 13, 14, 15]);
+        assert_eq!(array_ref::<u8, 16>(&src, 0), &src);
+
+        let mut dst = [0u16; 12];
+        *array_mut::<u16, 4>(&mut dst, 8) = [1, 2, 3, 4];
+        assert_eq!(&dst[8..12], &[1, 2, 3, 4]);
+
+        let mut uninit = [MaybeUninit::<u8>::uninit(); 8];
+        array_mut::<MaybeUninit<u8>, 8>(&mut uninit, 0).write_copy_of_slice(&src[..8]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn array_ref_u8x4_panics_on_short_slice() {
+        let _ = array_ref::<u8, 4>(&[0u8; 3], 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn array_ref_u8x8_panics_on_short_slice() {
+        let _ = array_ref::<u8, 8>(&[0u8; 7], 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn array_ref_u8x16_panics_on_short_slice() {
+        let _ = array_ref::<u8, 16>(&[0u8; 15], 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn array_mut_u8x8_panics_on_short_slice() {
+        let mut buf = [0u8; 7];
+        let _ = array_mut::<u8, 8>(&mut buf, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn array_ref_u16x8_panics_on_short_slice() {
+        let _ = array_ref::<u16, 8>(&[0u16; 7], 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn array_mut_uninit_u16x8_panics_on_short_slice() {
+        let mut buf = [MaybeUninit::<u16>::uninit(); 7];
+        let _ = array_mut::<MaybeUninit<u16>, 8>(&mut buf, 0);
+    }
+
+    #[test]
+    fn for_each_row_helpers_cover_strided_zero_and_overlap() {
+        let src: [u8; 20] = core::array::from_fn(|i| i as u8);
+        let mut dst = [0u8; 16];
+        for_each_row_mut_idx::<u8, 4>(&mut dst, 6, 3, |r, row| row.fill(r as u8 + 1));
+        assert_eq!(&dst[0..4], &[1, 1, 1, 1]);
+        assert_eq!(&dst[6..10], &[2, 2, 2, 2]);
+        assert_eq!(&dst[12..16], &[3, 3, 3, 3]);
+
+        // Stride < W fallback and rows == 0 no-op.
+        let mut sum = 0u32;
+        for_each_row_pair::<u8, u8, 4>(&src, 2, &dst, 2, 3, |a, b| sum += (a[0] + b[0]) as u32);
+        assert_eq!(sum, (0 + 1) + (2 + 1) + (4 + 0));
+        for_each_row_mut::<u8, 4>(&mut [], 4, 0, |_| panic!("should not run"));
+
+        // Pair_x2 and triple helpers.
+        let mut pair_acc = 0u32;
+        for_each_row_pair_x2::<u8, u8, 4>(&src, 4, &dst, 4, 4, |a0, a1, b0, b1| {
+            pair_acc += (a0[0] + a1[0] + b0[0] + b1[0]) as u32;
+        });
+        assert!(pair_acc > 0);
+
+        let mut out = [0u16; 12];
+        for_each_row_triple::<u16, u8, u8, 4>(&mut out, 4, &src, 4, &dst, 4, 3, |d, s, p| {
+            for i in 0..4 {
+                d[i] = s[i] as u16 + p[i] as u16;
+            }
+        });
+        assert_eq!(out[0], 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn for_each_row_panics_on_short_slice() {
+        for_each_row_pair::<u8, u8, 4>(&[0u8; 9], 4, &[0u8; 12], 4, 3, |_, _| {});
+    }
 }

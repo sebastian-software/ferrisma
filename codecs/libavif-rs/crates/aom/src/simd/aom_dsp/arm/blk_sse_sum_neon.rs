@@ -12,6 +12,7 @@
 // Translated by hand from upstream/aom/aom_dsp/arm/blk_sse_sum_neon.c
 // (ADR 0056). Intrinsic sequences, helper structure, and names follow the
 // original.
+use crate::simd::aom_dsp__arm__mem_neon::{ld_s16x4_at, ld_s16x8_at, plane_span};
 use core::arch::aarch64::*;
 
 #[inline]
@@ -129,6 +130,27 @@ fn get_blk_sse_sum_large_neon(
     (vaddvq_s32(sum), vaddvq_s64(sse))
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn get_blk_sse_sum_slice(data: &[i16], stride: usize, bw: i32, bh: i32) -> (i32, i64) {
+    if bw == 4 {
+        get_blk_sse_sum_4xh_neon(bh, |r| {
+            let r = r as usize;
+            vcombine_s16(
+                ld_s16x4_at(data, r * stride),
+                ld_s16x4_at(data, (r + 1) * stride),
+            )
+        })
+    } else if bw == 8 {
+        get_blk_sse_sum_8xh_neon(bh, |r| ld_s16x8_at(data, r as usize * stride))
+    } else {
+        debug_assert!(bw % 8 == 0);
+        get_blk_sse_sum_large_neon(bw, bh, |r, c| {
+            ld_s16x8_at(data, r as usize * stride + c as usize)
+        })
+    }
+}
+
 // SAFETY: caller guarantees `x_sum` and `x2_sum` are valid for writes,
 // `bh > 0` (and even when `bw == 4`), `bw` is 4 or a positive multiple of 8,
 // and `data` points to `bh` readable rows of `bw` `i16` values at `stride`.
@@ -140,20 +162,7 @@ pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_neon(
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
-    let s = stride as isize;
-    let (sum, sse) = if bw == 4 {
-        get_blk_sse_sum_4xh_neon(bh, |r| {
-            vcombine_s16(
-                vld1_s16(data.offset(r * s)),
-                vld1_s16(data.offset((r + 1) * s)),
-            )
-        })
-    } else if bw == 8 {
-        get_blk_sse_sum_8xh_neon(bh, |r| vld1q_s16(data.offset(r * s)))
-    } else {
-        debug_assert!(bw % 8 == 0);
-        get_blk_sse_sum_large_neon(bw, bh, |r, c| vld1q_s16(data.offset(r * s + c)))
-    };
-    *x_sum = sum;
-    *x2_sum = sse;
+    let s = stride as usize;
+    let slice = core::slice::from_raw_parts(data, plane_span(bh as usize, s, bw as usize));
+    (*x_sum, *x2_sum) = get_blk_sse_sum_slice(slice, s, bw, bh);
 }

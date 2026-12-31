@@ -3052,19 +3052,13 @@ pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_neon(
         return;
     }
     let (w, h, out_len) = lowbd_fwd_txfm_dims(param.tx_size);
-    let stride = diff_stride as usize;
-    let src_slice = core::slice::from_raw_parts(src_diff, (h - 1) * stride + w);
-    let out_slice = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), out_len);
-    match lowbd_fwd_txfm_dispatch(param.tx_size, src_slice, out_slice, stride, param.tx_type) {
+    let s = diff_stride as usize;
+    let src = core::slice::from_raw_parts(src_diff, (h - 1) * s + w);
+    let out = core::slice::from_raw_parts_mut(coeff.cast::<MaybeUninit<i32>>(), out_len);
+    match lowbd_fwd_txfm_dispatch(param.tx_size, src, out, s, param.tx_type) {
         Fallback::Done => {}
-        Fallback::C16x32 => {
-            av1_fwd_txfm2d_16x32_c(src_diff, coeff, diff_stride, param.tx_type, param.bd);
-        }
-        Fallback::C32x16 => {
-            av1_fwd_txfm2d_32x16_c(src_diff, coeff, diff_stride, param.tx_type, param.bd);
-        }
-        Fallback::C32x32 => {
-            av1_fwd_txfm2d_32x32_c(src_diff, coeff, diff_stride, param.tx_type, param.bd);
-        }
+        Fallback::C16x32 => av1_fwd_txfm2d_16x32_c(src_diff, coeff, diff_stride, param.tx_type, param.bd),
+        Fallback::C32x16 => av1_fwd_txfm2d_32x16_c(src_diff, coeff, diff_stride, param.tx_type, param.bd),
+        Fallback::C32x32 => av1_fwd_txfm2d_32x32_c(src_diff, coeff, diff_stride, param.tx_type, param.bd),
     }
 }

@@ -21,7 +21,11 @@ use core::mem::MaybeUninit;
 use crate::aom_dsp::aom_dsp_common::AOMMAX;
 use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::cdef_block::{cdef_dir, cdef_pri_taps, cdef_sec_taps};
-use crate::simd::aom_dsp__arm__mem_neon::*;
+use crate::simd::aom_dsp__arm__mem_neon::{
+    array_mut, array_ref, ld_u16x4, ld_u16x4_at, ld_u16x8, ld_u16x8_at, plane_span,
+    st_u16x4_uninit_at, st_u16x8_uninit_at, st_u8x4_x2_uninit_at, st_u8x8_uninit_at,
+    strided_row_off, strided_slice_bounds,
+};
 use crate::simd::av1__common__arm__cfl_neon::{
     load_u16x4, load_u8x16, store_u16x4_uninit, store_u16x8_uninit,
 };
@@ -67,6 +71,33 @@ fn cdef_copy_rect8_8bit_to_16bit_row(dst_row: &mut [MaybeUninit<u16>], src_row: 
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_copy_rect8_8bit_to_16bit_slice(
+    dst: &mut [MaybeUninit<u16>],
+    dr0: usize,
+    ds: isize,
+    src: &[u8],
+    sr0: usize,
+    ss: isize,
+    w: usize,
+    h: usize,
+) {
+    if w == 8 {
+        for r in 0..h {
+            let so = strided_row_off(sr0, r, ss);
+            let doff = strided_row_off(dr0, r, ds);
+            cdef_copy_rect8_8bit_to_16bit_w8_row(array_mut(dst, doff), array_ref(src, so));
+        }
+    } else {
+        for r in 0..h {
+            let so = strided_row_off(sr0, r, ss);
+            let doff = strided_row_off(dr0, r, ds);
+            cdef_copy_rect8_8bit_to_16bit_row(&mut dst[doff..doff + w], &src[so..so + w]);
+        }
+    }
+}
+
 // SAFETY: caller guarantees `src` has `height` initialized readable rows of
 // `width` `u8` pixels at stride `sstride`, `dst` is aligned for `u16` and has
 // `height` writable (possibly uninitialized) rows of `width` `u16` elements at
@@ -79,25 +110,10 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_neon(
     width: i32,
     height: i32,
 ) {
-    let (w, ss, ds) = (width as usize, sstride as isize, dstride as isize);
-    if w == 8 {
-        let (mut s, mut d, mut rem) = (src, dst, height);
-        while rem > 0 {
-            cdef_copy_rect8_8bit_to_16bit_w8_row(
-                &mut *(d as *mut [MaybeUninit<u16>; 8]),
-                &*(s as *const [u8; 8]),
-            );
-            s = s.wrapping_offset(ss);
-            d = d.wrapping_offset(ds);
-            rem -= 1;
-        }
-        return;
-    }
-    for r in 0..height as usize {
-        let src_row = core::slice::from_raw_parts(src.offset(r as isize * ss), w);
-        let dst_row = core::slice::from_raw_parts_mut(dst.offset(r as isize * ds).cast(), w);
-        cdef_copy_rect8_8bit_to_16bit_row(dst_row, src_row);
-    }
+    if width <= 0 || height <= 0 { return; }
+    let (w, h, ss, ds) = (width as usize, height as usize, sstride as isize, dstride as isize);
+    let ((so, sr0, slen), (doff, dr0, dlen)) = (strided_slice_bounds(h, ss, w), strided_slice_bounds(h, ds, w));
+    cdef_copy_rect8_8bit_to_16bit_slice(core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, ds, core::slice::from_raw_parts(src.offset(so), slen), sr0, ss, w, h);
 }
 
 #[inline]
@@ -124,6 +140,33 @@ fn cdef_copy_rect8_16bit_to_16bit_row(dst_row: &mut [MaybeUninit<u16>], src_row:
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_copy_rect8_16bit_to_16bit_slice(
+    dst: &mut [MaybeUninit<u16>],
+    dr0: usize,
+    ds: isize,
+    src: &[u16],
+    sr0: usize,
+    ss: isize,
+    w: usize,
+    h: usize,
+) {
+    if w == 8 {
+        for r in 0..h {
+            let so = strided_row_off(sr0, r, ss);
+            let doff = strided_row_off(dr0, r, ds);
+            cdef_copy_rect8_16bit_to_16bit_w8_row(array_mut(dst, doff), array_ref(src, so));
+        }
+    } else {
+        for r in 0..h {
+            let so = strided_row_off(sr0, r, ss);
+            let doff = strided_row_off(dr0, r, ds);
+            cdef_copy_rect8_16bit_to_16bit_row(&mut dst[doff..doff + w], &src[so..so + w]);
+        }
+    }
+}
+
 // CONFIG_AV1_HIGHBITDEPTH
 // SAFETY: caller guarantees `src` is aligned for `u16` and has `height`
 // initialized readable rows of `width` `u16` pixels at stride `sstride`, `dst`
@@ -138,25 +181,10 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_neon(
     width: i32,
     height: i32,
 ) {
-    let (w, ss, ds) = (width as usize, sstride as isize, dstride as isize);
-    if w == 8 {
-        let (mut s, mut d, mut rem) = (src, dst, height);
-        while rem > 0 {
-            cdef_copy_rect8_16bit_to_16bit_w8_row(
-                &mut *(d as *mut [MaybeUninit<u16>; 8]),
-                &*(s as *const [u16; 8]),
-            );
-            s = s.wrapping_offset(ss);
-            d = d.wrapping_offset(ds);
-            rem -= 1;
-        }
-        return;
-    }
-    for r in 0..height as usize {
-        let src_row = core::slice::from_raw_parts(src.offset(r as isize * ss), w);
-        let dst_row = core::slice::from_raw_parts_mut(dst.offset(r as isize * ds).cast(), w);
-        cdef_copy_rect8_16bit_to_16bit_row(dst_row, src_row);
-    }
+    if width <= 0 || height <= 0 { return; }
+    let (w, h, ss, ds) = (width as usize, height as usize, sstride as isize, dstride as isize);
+    let ((so, sr0, slen), (doff, dr0, dlen)) = (strided_slice_bounds(h, ss, w), strided_slice_bounds(h, ds, w));
+    cdef_copy_rect8_16bit_to_16bit_slice(core::slice::from_raw_parts_mut(dst.offset(doff).cast(), dlen), dr0, ds, core::slice::from_raw_parts(src.offset(so), slen), sr0, ss, w, h);
 }
 
 #[inline]
@@ -477,6 +505,14 @@ fn cdef_find_dir_core(rows: [uint16x8_t; 8], coeff_shift: i32) -> (i32, i32) {
     (best_dir, var)
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_find_dir_slice(img: &[u16], sr0: usize, stride: isize, coeff_shift: i32) -> (i32, i32) {
+    let rows: [uint16x8_t; 8] =
+        core::array::from_fn(|i| ld_u16x8_at(img, strided_row_off(sr0, i, stride)));
+    cdef_find_dir_core(rows, coeff_shift)
+}
+
 // SAFETY: caller guarantees `img` is aligned for `u16` and has 8 initialized
 // readable rows of 8 `u16` samples at stride `stride`, and `var` points to a
 // writable `i32`.
@@ -486,9 +522,8 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_neon(
     var: *mut i32,
     coeff_shift: i32,
 ) -> i32 {
-    let rows: [uint16x8_t; 8] =
-        core::array::from_fn(|i| vld1q_u16(img.offset(i as isize * stride as isize)));
-    let (best_dir, out_var) = cdef_find_dir_core(rows, coeff_shift);
+    let (so, sr0, slen) = strided_slice_bounds(8, stride as isize, 8);
+    let (best_dir, out_var) = cdef_find_dir_slice(core::slice::from_raw_parts(img.offset(so), slen), sr0, stride as isize, coeff_shift);
     *var = out_var;
     best_dir
 }
@@ -876,81 +911,193 @@ fn cdef_filter_dispatch_16<const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
     }
 }
 
-// SAFETY: caller guarantees `dest` is aligned for `u8` (when `!HIGHBD`) or
-// `u16` (when `HIGHBD`) and has `block_height` writable (possibly
-// uninitialized) rows of `block_width` (4 or 8) pixels at stride `dstride`
-// without aliasing `in_`, `in_` is aligned for `u16` and has `block_height`
-// initialized rows of `block_width` samples at stride `CDEF_BSTRIDE` (plus a
-// 2-pixel readable border on all four sides whenever `ENABLE_PRI ||
-// ENABLE_SEC`), and `dir` is in `0..8` whenever `ENABLE_PRI || ENABLE_SEC`.
-#[inline(always)]
+#[inline]
+#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn cdef_filter_block_neon<
+fn cdef_filter_block_slice<
     const HIGHBD: bool,
     const ENABLE_PRI: bool,
     const ENABLE_SEC: bool,
     const W8: bool,
 >(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
+    dst8: &mut [MaybeUninit<u8>],
+    dst16: &mut [MaybeUninit<u16>],
+    dr0: usize,
+    ds: isize,
+    in_slice: &[u16],
+    in_origin: usize,
     pri_strength: i32,
     sec_strength: i32,
     dir: i32,
     pri_damping: i32,
     sec_damping: i32,
     coeff_shift: i32,
-    block_height: i32,
+    block_height: usize,
 ) {
     let cfg = cdef_filter_cfg::<ENABLE_PRI, ENABLE_SEC>(
         pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift,
     );
-    let step_h: i32 = if W8 { 1 } else { 2 };
-    let (mut dst8, mut dst16, mut h, ds) = (dest as *mut u8, dest as *mut u16, block_height, dstride as isize);
-
-    loop {
-        let load = |off: isize| -> uint16x8_t {
-            if W8 { vld1q_u16(in_.offset(off)) } else { load_unaligned_u16_4x2(in_.offset(off), CDEF_BSTRIDE) }
-        };
-        let s = load(0);
-        let pri = if ENABLE_PRI { [load(cfg.po[0]), load(-cfg.po[0]), load(cfg.po[1]), load(-cfg.po[1])] } else { [s; 4] };
-        let sec = if ENABLE_SEC {
-            [load(cfg.so[0]), load(-cfg.so[0]), load(cfg.so[1]), load(-cfg.so[1]),
-             load(cfg.so[2]), load(-cfg.so[2]), load(cfg.so[3]), load(-cfg.so[3])]
+    const CENTER: usize = 2 * CDEF_BSTRIDE as usize + 2;
+    const WIN_W8: usize = 4 * CDEF_BSTRIDE as usize + 12;
+    const WIN_W4: usize = 5 * CDEF_BSTRIDE as usize + 8;
+    let use_win = (ENABLE_PRI || ENABLE_SEC) && in_origin == CENTER;
+    let p_idx = [
+        (CENTER as isize + cfg.po[0]) as usize,
+        (CENTER as isize - cfg.po[0]) as usize,
+        (CENTER as isize + cfg.po[1]) as usize,
+        (CENTER as isize - cfg.po[1]) as usize,
+    ];
+    let s_idx = [
+        (CENTER as isize + cfg.so[0]) as usize,
+        (CENTER as isize - cfg.so[0]) as usize,
+        (CENTER as isize + cfg.so[1]) as usize,
+        (CENTER as isize - cfg.so[1]) as usize,
+        (CENTER as isize + cfg.so[2]) as usize,
+        (CENTER as isize - cfg.so[2]) as usize,
+        (CENTER as isize + cfg.so[3]) as usize,
+        (CENTER as isize - cfg.so[3]) as usize,
+    ];
+    if use_win {
+        assert!(p_idx.iter().all(|&i| i <= 2 * CENTER));
+        assert!(s_idx.iter().all(|&i| i <= 2 * CENTER));
+    }
+    let step_h: usize = if W8 { 1 } else { 2 };
+    let mut r = 0usize;
+    while r < block_height {
+        let (s, pri, sec) = if use_win {
+            let row_start = r * CDEF_BSTRIDE as usize;
+            if W8 {
+                let win: &[u16; WIN_W8] = array_ref(in_slice, row_start);
+                let ld = |idx: usize| ld_u16x8(array_ref(win, idx));
+                let s = ld(CENTER);
+                let pri = if ENABLE_PRI {
+                    [ld(p_idx[0]), ld(p_idx[1]), ld(p_idx[2]), ld(p_idx[3])]
+                } else {
+                    [s; 4]
+                };
+                let sec = if ENABLE_SEC {
+                    [
+                        ld(s_idx[0]), ld(s_idx[1]), ld(s_idx[2]), ld(s_idx[3]),
+                        ld(s_idx[4]), ld(s_idx[5]), ld(s_idx[6]), ld(s_idx[7]),
+                    ]
+                } else {
+                    [s; 8]
+                };
+                (s, pri, sec)
+            } else {
+                let win: &[u16; WIN_W4] = array_ref(in_slice, row_start);
+                let ld = |idx: usize| {
+                    vcombine_u16(
+                        ld_u16x4(array_ref(win, idx)),
+                        ld_u16x4(array_ref(win, idx + CDEF_BSTRIDE as usize)),
+                    )
+                };
+                let s = ld(CENTER);
+                let pri = if ENABLE_PRI {
+                    [ld(p_idx[0]), ld(p_idx[1]), ld(p_idx[2]), ld(p_idx[3])]
+                } else {
+                    [s; 4]
+                };
+                let sec = if ENABLE_SEC {
+                    [
+                        ld(s_idx[0]), ld(s_idx[1]), ld(s_idx[2]), ld(s_idx[3]),
+                        ld(s_idx[4]), ld(s_idx[5]), ld(s_idx[6]), ld(s_idx[7]),
+                    ]
+                } else {
+                    [s; 8]
+                };
+                (s, pri, sec)
+            }
         } else {
-            [s; 8]
+            let base = in_origin as isize + r as isize * CDEF_BSTRIDE;
+            let load = |off: isize| -> uint16x8_t {
+                let idx = (base + off) as usize;
+                if W8 {
+                    ld_u16x8_at(in_slice, idx)
+                } else {
+                    vcombine_u16(ld_u16x4_at(in_slice, idx), ld_u16x4_at(in_slice, idx + CDEF_BSTRIDE as usize))
+                }
+            };
+            let s = load(0);
+            let pri = if ENABLE_PRI { [load(cfg.po[0]), load(-cfg.po[0]), load(cfg.po[1]), load(-cfg.po[1])] } else { [s; 4] };
+            let sec = if ENABLE_SEC {
+                [load(cfg.so[0]), load(-cfg.so[0]), load(cfg.so[1]), load(-cfg.so[1]),
+                 load(cfg.so[2]), load(-cfg.so[2]), load(cfg.so[3]), load(-cfg.so[3])]
+            } else {
+                [s; 8]
+            };
+            (s, pri, sec)
         };
+        let d0 = strided_row_off(dr0, r, ds);
         if HIGHBD {
             let out = cdef_filter_dispatch_16::<ENABLE_PRI, ENABLE_SEC>(s, &pri, &sec, &cfg);
-            if W8 { vst1q_u16(dst16, out); } else { store_u16x4_strided_x2(dst16, ds, out); }
-            dst16 = dst16.wrapping_offset(step_h as isize * ds);
+            if W8 {
+                st_u16x8_uninit_at(dst16, d0, out);
+            } else {
+                let d1 = strided_row_off(dr0, r + 1, ds);
+                st_u16x4_uninit_at(dst16, d0, vget_low_u16(out));
+                st_u16x4_uninit_at(dst16, d1, vget_high_u16(out));
+            }
         } else {
             let out = cdef_filter_dispatch_8::<ENABLE_PRI, ENABLE_SEC>(s, &pri, &sec, &cfg);
-            if W8 { vst1_u8(dst8, out); } else { store_u8x4_strided_x2(dst8, ds, out); }
-            dst8 = dst8.wrapping_offset(step_h as isize * ds);
+            if W8 {
+                st_u8x8_uninit_at(dst8, d0, out);
+            } else {
+                let d1 = strided_row_off(dr0, r + 1, ds);
+                st_u8x4_x2_uninit_at(dst8, d0, d1, out);
+            }
         }
-        in_ = in_.wrapping_offset(step_h as isize * CDEF_BSTRIDE);
-        h -= step_h;
-        if h == 0 {
-            break;
-        }
+        r += step_h;
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn cdef_filter_block_dispatch<const HIGHBD: bool, const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
+    dst8: &mut [MaybeUninit<u8>],
+    dst16: &mut [MaybeUninit<u16>],
+    dr0: usize,
+    ds: isize,
+    in_slice: &[u16],
+    in_origin: usize,
+    pri_strength: i32,
+    sec_strength: i32,
+    dir: i32,
+    pri_damping: i32,
+    sec_damping: i32,
+    coeff_shift: i32,
+    block_width: usize,
+    block_height: usize,
+) {
+    if block_width == 8 {
+        cdef_filter_block_slice::<HIGHBD, ENABLE_PRI, ENABLE_SEC, true>(
+            dst8, dst16, dr0, ds, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
+        );
+    } else {
+        cdef_filter_block_slice::<HIGHBD, ENABLE_PRI, ENABLE_SEC, false>(
+            dst8, dst16, dr0, ds, in_slice, in_origin, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height,
+        );
     }
 }
 
 macro_rules! cdef_filter_entry {
     ($name:ident, $highbd:literal, $pri:literal, $sec:literal) => {
-        // SAFETY: caller guarantees `dest`, `in_`, and `dir` satisfy
-        // `cdef_filter_block_neon`.
+        // SAFETY: caller guarantees `dest` is aligned for `u8`/`u16` and has
+        // `block_height` writable rows of `block_width` (4 or 8) pixels at
+        // stride `dstride` disjoint from `in_`, `in_` has `block_height`
+        // initialized rows at stride `CDEF_BSTRIDE` (plus 2-pixel border on
+        // all 4 sides when `$pri || $sec`), and `dir` is in `0..8`.
         pub unsafe extern "C-unwind" fn $name(
             dest: *mut c_void, dstride: i32, in_: *const u16, pri_strength: i32,
             sec_strength: i32, dir: i32, pri_damping: i32, sec_damping: i32,
             coeff_shift: i32, block_width: i32, block_height: i32,
         ) {
-            if block_width == 8 {
-                cdef_filter_block_neon::<$highbd, $pri, $sec, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-            } else {
-                cdef_filter_block_neon::<$highbd, $pri, $sec, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
-            }
+            let (bw, bh, ds, border) = (block_width as usize, block_height as usize, dstride as isize, if $pri || $sec { 2usize } else { 0 });
+            let in_s = core::slice::from_raw_parts(in_.offset(-(border as isize * CDEF_BSTRIDE + border as isize)), plane_span(bh + 2 * border, CDEF_BSTRIDE as usize, bw + 2 * border));
+            let (doff, dr0, dlen) = strided_slice_bounds(bh, ds, bw);
+            let (d8, d16) = if $highbd { (&mut [][..], core::slice::from_raw_parts_mut((dest as *mut u16).offset(doff).cast(), dlen)) } else { (core::slice::from_raw_parts_mut((dest as *mut u8).offset(doff).cast(), dlen), &mut [][..]) };
+            cdef_filter_block_dispatch::<$highbd, $pri, $sec>(d8, d16, dr0, ds, in_s, border * CDEF_BSTRIDE as usize + border, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, bw, bh);
         }
     };
 }

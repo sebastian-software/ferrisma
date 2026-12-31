@@ -170,23 +170,10 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_neon(
     iscan: *const i16,
     log_scale: i32,
 ) {
-    debug_assert!(count >= 16 && count % 8 == 0);
     let n = count as usize;
     let coeff = core::slice::from_raw_parts(coeff_ptr, n);
-    let round = &*round_ptr.cast::<[i16; 4]>();
-    let quant = &*quant_ptr.cast::<[i16; 4]>();
-    let dequant = &*dequant_ptr.cast::<[i16; 4]>();
-    let iscan_slice = core::slice::from_raw_parts(iscan, n);
+    let iscan_s = core::slice::from_raw_parts(iscan, n);
     let qcoeff = core::slice::from_raw_parts_mut(qcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
     let dqcoeff = core::slice::from_raw_parts_mut(dqcoeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n);
-    *eob_ptr = highbd_quantize_fp_neon_impl(
-        coeff,
-        round,
-        quant,
-        qcoeff,
-        dqcoeff,
-        dequant,
-        iscan_slice,
-        log_scale,
-    );
+    *eob_ptr = highbd_quantize_fp_neon_impl(coeff, &*round_ptr.cast(), &*quant_ptr.cast(), qcoeff, dqcoeff, &*dequant_ptr.cast(), iscan_s, log_scale);
 }

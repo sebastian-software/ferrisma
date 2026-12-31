@@ -24,7 +24,12 @@ use crate::av1::common::av1_txfm::{
     cospi_slice, flip_cfg, get_log_range, get_log_range_out, get_rect_tx_log_ratio, sinpi_slice,
 };
 use crate::av1::common::blockd::av1_ext_tx_used;
-use crate::av1::common::idct::{av1_highbd_iwht4x4_add, cast_to_int32};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
+use crate::av1::common::idct::av1_highbd_iwht4x4_add;
+use crate::simd::aom_dsp__arm__mem_neon::{
+    for_each_row_mut_idx, ld_u16x4, ld_u16x4_at, ld_u16x8, ld_u16x8_at, st_u16x4, st_u16x4_at,
+    st_u16x8, st_u16x8_at, strided_row_off, strided_slice_bounds,
+};
 use crate::simd::av1__common__arm__av1_txfm_neon::load_s32x4;
 use crate::simd::av1__common__inv_txfm_tables::{
     av1_eob_to_eobxy_default, hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, tx_size_wide_log2_eob,
@@ -402,50 +407,55 @@ fn recon_buffer_8x8(
     ]
 }
 
-// SAFETY: caller guarantees `output` covers `H` rows of 4 initialized, writable
-// `u16` pixels at row stride `stride`.
 #[inline]
-unsafe fn highbd_write_buffer_4xn_neon<const H: usize>(
+#[target_feature(enable = "neon")]
+fn highbd_write_buffer_4xn_slice<const H: usize>(
     col0: &[int32x4_t; H],
-    output: *mut u16,
-    stride: i32,
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
     flipud: i32,
     bd: i32,
 ) {
-    let s = stride as isize;
-    let (base, step) = if flipud != 0 {
-        (output.offset(((H - 1) as isize) * s), -s)
+    if stride >= 0 {
+        for_each_row_mut_idx::<u16, 4>(output, stride as usize, H, |r, row| {
+            let i = if flipud != 0 { H - 1 - r } else { r };
+            st_u16x4(row, highbd_get_recon_4xn_neon(ld_u16x4(row), col0[i], bd));
+        });
     } else {
-        (output, s)
-    };
-    for i in 0..H {
-        let row_ptr = base.offset((i as isize) * step);
-        let v = vld1_u16(row_ptr);
-        vst1_u16(row_ptr, highbd_get_recon_4xn_neon(v, col0[i], bd));
+        for i in 0..H {
+            let r = if flipud != 0 { H - 1 - i } else { i };
+            let off = strided_row_off(or0, r, stride);
+            let v = ld_u16x4_at(output, off);
+            st_u16x4_at(output, off, highbd_get_recon_4xn_neon(v, col0[i], bd));
+        }
     }
 }
 
-// SAFETY: caller guarantees `output` covers `H` rows of 8 initialized, writable
-// `u16` pixels at row stride `stride`.
 #[inline]
-unsafe fn highbd_write_buffer_8xn_neon<const H: usize>(
+#[target_feature(enable = "neon")]
+fn highbd_write_buffer_8xn_slice<const H: usize>(
     col0: &[int32x4_t; H],
     col1: &[int32x4_t; H],
-    output: *mut u16,
-    stride: i32,
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
+    col_off: usize,
     flipud: i32,
     bd: i32,
 ) {
-    let s = stride as isize;
-    let (base, step) = if flipud != 0 {
-        (output.offset(((H - 1) as isize) * s), -s)
+    if stride >= 0 {
+        for_each_row_mut_idx::<u16, 8>(&mut output[col_off..], stride as usize, H, |r, row| {
+            let i = if flipud != 0 { H - 1 - r } else { r };
+            st_u16x8(row, highbd_get_recon_8x8_neon(ld_u16x8(row), col0[i], col1[i], bd));
+        });
     } else {
-        (output, s)
-    };
-    for i in 0..H {
-        let row_ptr = base.offset((i as isize) * step);
-        let v = vld1q_u16(row_ptr);
-        vst1q_u16(row_ptr, highbd_get_recon_8x8_neon(v, col0[i], col1[i], bd));
+        for i in 0..H {
+            let r = if flipud != 0 { H - 1 - i } else { i };
+            let off = strided_row_off(or0, r, stride) + col_off;
+            let v = ld_u16x8_at(output, off);
+            st_u16x8_at(output, off, highbd_get_recon_8x8_neon(v, col0[i], col1[i], bd));
+        }
     }
 }
 
@@ -4549,6 +4559,28 @@ fn inv_txfm2d_4x4_core(input: &[i32; 16], tx_type: TX_TYPE, bd: i32, in_: &mut [
     true
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn inv_txfm2d_add_4x4_slice(
+    input_arr: &[i32; 16],
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
+    tx_type: TX_TYPE,
+    shift1: i32,
+    bd: i32,
+) {
+    let mut buf = [vdupq_n_s32(0); 4];
+    if inv_txfm2d_4x4_core(input_arr, tx_type, bd, &mut buf) {
+        let pred: [uint16x4_t; 4] =
+            core::array::from_fn(|r| ld_u16x4_at(output, strided_row_off(or0, r, stride)));
+        let out = recon_buffer_4x4(&mut buf, pred, shift1, bd);
+        for (r, &row) in out.iter().enumerate() {
+            st_u16x4_at(output, strided_row_off(or0, r, stride), row);
+        }
+    }
+}
+
 // SAFETY: caller guarantees `input` points to 16 initialized `i32` coefficients
 // and `output` covers 4 rows of 4 initialized, writable `u16` pixels at row
 // stride `stride`.
@@ -4559,22 +4591,9 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_neon(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let input_arr = &*(input as *const [i32; 16]);
+    let (off, or0, olen) = strided_slice_bounds(4, stride as isize, 4);
     let shift1 = -(*av1_inv_txfm_shift_ls[TX_4X4 as usize].add(1) as i32);
-    let mut buf = [vdupq_n_s32(0); 4];
-    if inv_txfm2d_4x4_core(input_arr, tx_type, bd, &mut buf) {
-        let s = stride as isize;
-        let pred = [
-            vld1_u16(output),
-            vld1_u16(output.offset(s)),
-            vld1_u16(output.offset(2 * s)),
-            vld1_u16(output.offset(3 * s)),
-        ];
-        let out = recon_buffer_4x4(&mut buf, pred, shift1, bd);
-        for (r, &row) in out.iter().enumerate() {
-            vst1_u16(output.offset((r as isize) * s), row);
-        }
-    }
+    inv_txfm2d_add_4x4_slice(&*input.cast(), core::slice::from_raw_parts_mut(output.offset(off), olen), or0, stride as isize, tx_type, shift1, bd);
 }
 
 #[inline]
@@ -4656,6 +4675,36 @@ fn inv_txfm2d_8x8_core(
     true
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn inv_txfm2d_add_8x8_slice(
+    input_arr: &[i32; 64],
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
+    tx_type: TX_TYPE,
+    shift: [i8; 2],
+    bd: i32,
+) {
+    let mut out = [vdupq_n_s32(0); 16];
+    if inv_txfm2d_8x8_core(input_arr, tx_type, bd, -(shift[0] as i32), &mut out) {
+        if stride >= 0 {
+            let su = stride as usize;
+            let mut pred = [vdupq_n_u16(0); 8];
+            for_each_row_mut_idx::<u16, 8>(output, su, 8, |r, row| pred[r] = ld_u16x8(row));
+            let recon = recon_buffer_8x8(&mut out, pred, -(shift[1] as i32), bd);
+            for_each_row_mut_idx::<u16, 8>(output, su, 8, |r, row| st_u16x8(row, recon[r]));
+        } else {
+            let pred: [uint16x8_t; 8] =
+                core::array::from_fn(|r| ld_u16x8_at(output, strided_row_off(or0, r, stride)));
+            let recon = recon_buffer_8x8(&mut out, pred, -(shift[1] as i32), bd);
+            for (r, &row) in recon.iter().enumerate() {
+                st_u16x8_at(output, strided_row_off(or0, r, stride), row);
+            }
+        }
+    }
+}
+
 // SAFETY: caller guarantees `input` points to 64 initialized `i32` coefficients
 // and `output` covers 8 rows of 8 initialized, writable `u16` pixels at row
 // stride `stride`.
@@ -4666,28 +4715,9 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_neon(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let input_arr = &*(input as *const [i32; 64]);
-    let shift_ptr = av1_inv_txfm_shift_ls[TX_8X8 as usize];
-    let shift0 = -(*shift_ptr as i32);
-    let shift1 = -(*shift_ptr.add(1) as i32);
-    let mut out = [vdupq_n_s32(0); 16];
-    if inv_txfm2d_8x8_core(input_arr, tx_type, bd, shift0, &mut out) {
-        let s = stride as isize;
-        let pred = [
-            vld1q_u16(output),
-            vld1q_u16(output.offset(s)),
-            vld1q_u16(output.offset(2 * s)),
-            vld1q_u16(output.offset(3 * s)),
-            vld1q_u16(output.offset(4 * s)),
-            vld1q_u16(output.offset(5 * s)),
-            vld1q_u16(output.offset(6 * s)),
-            vld1q_u16(output.offset(7 * s)),
-        ];
-        let recon = recon_buffer_8x8(&mut out, pred, shift1, bd);
-        for (r, &row) in recon.iter().enumerate() {
-            vst1q_u16(output.offset((r as isize) * s), row);
-        }
-    }
+    let (off, or0, olen) = strided_slice_bounds(8, stride as isize, 8);
+    let sp = av1_inv_txfm_shift_ls[TX_8X8 as usize];
+    inv_txfm2d_add_8x8_slice(&*input.cast(), core::slice::from_raw_parts_mut(output.offset(off), olen), or0, stride as isize, tx_type, [*sp, *sp.add(1)], bd);
 }
 
 #[inline]
@@ -4724,24 +4754,6 @@ fn inv_txfm2d_4x8_core(
     ud_flip
 }
 
-// SAFETY: caller guarantees `input` points to 32 initialized `tran_low_t`
-// coefficients and `output` covers 8 rows of 4 initialized, writable `u16`
-// pixels at row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x8_neon(
-    input: *const tran_low_t,
-    output: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let input_arr = &*(input as *const [i32; 32]);
-    let shift_ptr = av1_inv_txfm_shift_ls[TX_4X8 as usize];
-    let shift = [*shift_ptr, *shift_ptr.add(1)];
-    let mut buf1 = [vdupq_n_s32(0); 8];
-    let ud_flip = inv_txfm2d_4x8_core(input_arr, tx_type, shift, bd, &mut buf1);
-    highbd_write_buffer_4xn_neon::<8>(&buf1, output, stride, ud_flip, bd);
-}
-
 #[inline]
 #[target_feature(enable = "neon")]
 fn inv_txfm2d_8x4_core(
@@ -4769,25 +4781,6 @@ fn inv_txfm2d_8x4_core(
         round_shift_array_32_neon(col, -(shift[1] as i32));
     }
     ud_flip
-}
-
-// SAFETY: caller guarantees `input` points to 32 initialized `i32` coefficients
-// and `output` covers 4 rows of 8 initialized, writable `u16` pixels at row
-// stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x4_neon(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let input_arr = &*(input as *const [i32; 32]);
-    let shift_ptr = av1_inv_txfm_shift_ls[TX_8X4 as usize];
-    let shift = [*shift_ptr, *shift_ptr.add(1)];
-    let mut buf0 = [vdupq_n_s32(0); 8];
-    let ud_flip = inv_txfm2d_8x4_core(input_arr, tx_type, shift, bd, &mut buf0);
-    let (cols, _) = buf0.as_chunks::<4>();
-    highbd_write_buffer_8xn_neon::<4>(&cols[0], &cols[1], output, stride, ud_flip, bd);
 }
 
 #[inline]
@@ -4821,24 +4814,6 @@ fn inv_txfm2d_4x16_core(
     ud_flip
 }
 
-// SAFETY: caller guarantees `input` points to 64 initialized `i32` coefficients
-// and `output` covers 16 rows of 4 initialized, writable `u16` pixels at row
-// stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x16_neon(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    let input_arr = &*(input as *const [i32; 64]);
-    let shift_ptr = av1_inv_txfm_shift_ls[TX_4X16 as usize];
-    let shift = [*shift_ptr, *shift_ptr.add(1)];
-    let mut buf1 = [vdupq_n_s32(0); 16];
-    let ud_flip = inv_txfm2d_4x16_core(input_arr, tx_type, shift, bd, &mut buf1);
-    highbd_write_buffer_4xn_neon::<16>(&buf1, output, stride, ud_flip, bd);
-}
-
 #[inline]
 #[target_feature(enable = "neon")]
 fn inv_txfm2d_16x4_core(
@@ -4867,25 +4842,96 @@ fn inv_txfm2d_16x4_core(
     ud_flip
 }
 
-// SAFETY: caller guarantees `input` points to 64 initialized `i32` coefficients
-// and `output` covers 4 rows of 16 initialized, writable `u16` pixels at row
-// stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x4_neon(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn inv_txfm2d_add_4x8_slice(
+    input_arr: &[i32; 32],
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
     tx_type: TX_TYPE,
+    shift: [i8; 2],
     bd: i32,
 ) {
-    let input_arr = &*(input as *const [i32; 64]);
-    let shift_ptr = av1_inv_txfm_shift_ls[TX_16X4 as usize];
-    let shift = [*shift_ptr, *shift_ptr.add(1)];
+    let mut buf1 = [vdupq_n_s32(0); 8];
+    let ud_flip = inv_txfm2d_4x8_core(input_arr, tx_type, shift, bd, &mut buf1);
+    highbd_write_buffer_4xn_slice::<8>(&buf1, output, or0, stride, ud_flip, bd);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn inv_txfm2d_add_8x4_slice(
+    input_arr: &[i32; 32],
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
+    tx_type: TX_TYPE,
+    shift: [i8; 2],
+    bd: i32,
+) {
+    let mut buf0 = [vdupq_n_s32(0); 8];
+    let ud_flip = inv_txfm2d_8x4_core(input_arr, tx_type, shift, bd, &mut buf0);
+    let (cols, _) = buf0.as_chunks::<4>();
+    highbd_write_buffer_8xn_slice::<4>(&cols[0], &cols[1], output, or0, stride, 0, ud_flip, bd);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn inv_txfm2d_add_4x16_slice(
+    input_arr: &[i32; 64],
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
+    tx_type: TX_TYPE,
+    shift: [i8; 2],
+    bd: i32,
+) {
+    let mut buf1 = [vdupq_n_s32(0); 16];
+    let ud_flip = inv_txfm2d_4x16_core(input_arr, tx_type, shift, bd, &mut buf1);
+    highbd_write_buffer_4xn_slice::<16>(&buf1, output, or0, stride, ud_flip, bd);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn inv_txfm2d_add_16x4_slice(
+    input_arr: &[i32; 64],
+    output: &mut [u16],
+    or0: usize,
+    stride: isize,
+    tx_type: TX_TYPE,
+    shift: [i8; 2],
+    bd: i32,
+) {
     let mut buf0 = [vdupq_n_s32(0); 16];
     let ud_flip = inv_txfm2d_16x4_core(input_arr, tx_type, shift, bd, &mut buf0);
     let (cols, _) = buf0.as_chunks::<4>();
-    highbd_write_buffer_8xn_neon::<4>(&cols[0], &cols[1], output, stride, ud_flip, bd);
-    highbd_write_buffer_8xn_neon::<4>(&cols[2], &cols[3], output.add(8), stride, ud_flip, bd);
+    highbd_write_buffer_8xn_slice::<4>(&cols[0], &cols[1], output, or0, stride, 0, ud_flip, bd);
+    highbd_write_buffer_8xn_slice::<4>(&cols[2], &cols[3], output, or0, stride, 8, ud_flip, bd);
 }
+
+macro_rules! highbd_inv_txfm2d_small_entry {
+    ($name:ident, $w:literal, $h:literal, $tx:ident, $slice_fn:ident) => {
+        // SAFETY: caller guarantees `input` points to `$w * $h` initialized
+        // `i32` coefficients and `output` covers `$h` rows of `$w` initialized,
+        // writable `u16` pixels at row stride `stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            input: *const i32,
+            output: *mut u16,
+            stride: i32,
+            tx_type: TX_TYPE,
+            bd: i32,
+        ) {
+            let (off, or0, olen) = strided_slice_bounds($h, stride as isize, $w);
+            let sp = av1_inv_txfm_shift_ls[$tx as usize];
+            $slice_fn(&*input.cast(), core::slice::from_raw_parts_mut(output.offset(off), olen), or0, stride as isize, tx_type, [*sp, *sp.add(1)], bd);
+        }
+    };
+}
+
+highbd_inv_txfm2d_small_entry!(av1_inv_txfm2d_add_4x8_neon, 4, 8, TX_4X8, inv_txfm2d_add_4x8_slice);
+highbd_inv_txfm2d_small_entry!(av1_inv_txfm2d_add_8x4_neon, 8, 4, TX_8X4, inv_txfm2d_add_8x4_slice);
+highbd_inv_txfm2d_small_entry!(av1_inv_txfm2d_add_4x16_neon, 4, 16, TX_4X16, inv_txfm2d_add_4x16_slice);
+highbd_inv_txfm2d_small_entry!(av1_inv_txfm2d_add_16x4_neon, 16, 4, TX_16X4, inv_txfm2d_add_16x4_slice);
 
 #[inline(always)]
 fn highbd_get_eobx_eoby_scan_default(tx_size: TX_SIZE, eob: i32) -> (i32, i32) {
@@ -4921,7 +4967,7 @@ fn inv_txfm2d_h_identity_rows<
     tx_type: TX_TYPE,
     shift: [i8; 2],
     bd: i32,
-    buf1: &mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4],
+    buf1: &mut [[int32x4_t; H]; W_DIV4],
 ) -> (i32, i32, i32, usize) {
     let buf_size_w_div4: usize = W_IN >> 2;
     let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
@@ -4941,19 +4987,8 @@ fn inv_txfm2d_h_identity_rows<
         let (b0_chunks, _) = buf0.as_chunks_mut::<4>();
         for j in 0..buf_size_w_div4 {
             transpose_4x4(&mut b0_chunks[j]);
-            let (b1_chunks, _) = buf1[j].as_chunks_mut::<4>();
-            b1_chunks[i][0].write(b0_chunks[j][0]);
-            b1_chunks[i][1].write(b0_chunks[j][1]);
-            b1_chunks[i][2].write(b0_chunks[j][2]);
-            b1_chunks[i][3].write(b0_chunks[j][3]);
-        }
-    }
-    if buf_size_w_div4 < W_DIV4 {
-        let zero = vdupq_n_s32(0);
-        for col in &mut buf1[buf_size_w_div4..] {
-            for slot in col.iter_mut() {
-                slot.write(zero);
-            }
+            let (b1_chunks, _) = buf1[j][..H_IN].as_chunks_mut::<4>();
+            b1_chunks[i] = b0_chunks[j];
         }
     }
     (ud_flip, col_tx_type, fun_idx, buf_size_w_div4)
@@ -4972,7 +5007,7 @@ fn inv_txfm2d_v_identity_rows<
     tx_type: TX_TYPE,
     shift: [i8; 2],
     bd: i32,
-    buf1: &mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4],
+    buf1: &mut [[int32x4_t; H]; W_DIV4],
 ) -> (i32, i32, i32, usize) {
     let buf_size_w_div4: usize = W_IN >> 2;
     let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
@@ -4992,35 +5027,17 @@ fn inv_txfm2d_v_identity_rows<
         let (b0_chunks, _) = buf0.as_chunks::<4>();
         if lr_flip != 0 {
             for j in 0..buf_size_w_div4 {
-                let (b1_chunks, _) = buf1[buf_size_w_div4 - 1 - j].as_chunks_mut::<4>();
+                let (b1_chunks, _) = buf1[buf_size_w_div4 - 1 - j][..H_IN].as_chunks_mut::<4>();
                 let src = &b0_chunks[j];
-                let (d0, d1, d2, d3);
-                TRANSPOSE_4X4!(src[3], src[2], src[1], src[0], d0, d1, d2, d3);
                 let dst = &mut b1_chunks[i];
-                dst[0].write(d0);
-                dst[1].write(d1);
-                dst[2].write(d2);
-                dst[3].write(d3);
+                TRANSPOSE_4X4!(src[3], src[2], src[1], src[0], dst[0], dst[1], dst[2], dst[3]);
             }
         } else {
             for j in 0..buf_size_w_div4 {
-                let (b1_chunks, _) = buf1[j].as_chunks_mut::<4>();
+                let (b1_chunks, _) = buf1[j][..H_IN].as_chunks_mut::<4>();
                 let src = &b0_chunks[j];
-                let (d0, d1, d2, d3);
-                TRANSPOSE_4X4!(src[0], src[1], src[2], src[3], d0, d1, d2, d3);
                 let dst = &mut b1_chunks[i];
-                dst[0].write(d0);
-                dst[1].write(d1);
-                dst[2].write(d2);
-                dst[3].write(d3);
-            }
-        }
-    }
-    if buf_size_w_div4 < W_DIV4 {
-        let zero = vdupq_n_s32(0);
-        for col in &mut buf1[buf_size_w_div4..] {
-            for slot in col.iter_mut() {
-                slot.write(zero);
+                TRANSPOSE_4X4!(src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3]);
             }
         }
     }
@@ -5040,7 +5057,7 @@ fn inv_txfm2d_idtx_rows<
     tx_type: TX_TYPE,
     shift: [i8; 2],
     bd: i32,
-    buf1: &mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4],
+    buf1: &mut [[int32x4_t; H]; W_DIV4],
 ) -> (i32, i32, i32, usize) {
     let buf_size_w_div4: usize = W_IN >> 2;
     let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
@@ -5058,19 +5075,8 @@ fn inv_txfm2d_idtx_rows<
         let (b0_chunks, _) = buf0.as_chunks_mut::<4>();
         for j in 0..buf_size_w_div4 {
             transpose_4x4(&mut b0_chunks[j]);
-            let (b1_chunks, _) = buf1[j].as_chunks_mut::<4>();
-            b1_chunks[i][0].write(b0_chunks[j][0]);
-            b1_chunks[i][1].write(b0_chunks[j][1]);
-            b1_chunks[i][2].write(b0_chunks[j][2]);
-            b1_chunks[i][3].write(b0_chunks[j][3]);
-        }
-    }
-    if buf_size_w_div4 < W_DIV4 {
-        let zero = vdupq_n_s32(0);
-        for col in &mut buf1[buf_size_w_div4..] {
-            for slot in col.iter_mut() {
-                slot.write(zero);
-            }
+            let (b1_chunks, _) = buf1[j][..H_IN].as_chunks_mut::<4>();
+            b1_chunks[i] = b0_chunks[j];
         }
     }
     (0, col_tx_type, 0, buf_size_w_div4)
@@ -5089,7 +5095,7 @@ fn inv_txfm2d_no_identity_rows<
     tx_type: TX_TYPE,
     shift: [i8; 2],
     bd: i32,
-    buf1: &mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4],
+    buf1: &mut [[int32x4_t; H]; W_DIV4],
 ) -> (i32, i32, i32, usize) {
     let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
     let fun_idx_x: i32 = fun_idx_for_extent(W_IN);
@@ -5109,27 +5115,17 @@ fn inv_txfm2d_no_identity_rows<
         let (b0_chunks, _) = buf0.as_chunks::<4>();
         if lr_flip != 0 {
             for j in 0..W_DIV4 {
-                let (b1_chunks, _) = buf1[W_DIV4 - 1 - j].as_chunks_mut::<4>();
+                let (b1_chunks, _) = buf1[W_DIV4 - 1 - j][..H_IN].as_chunks_mut::<4>();
                 let src = &b0_chunks[j];
-                let (d0, d1, d2, d3);
-                TRANSPOSE_4X4!(src[3], src[2], src[1], src[0], d0, d1, d2, d3);
                 let dst = &mut b1_chunks[i];
-                dst[0].write(d0);
-                dst[1].write(d1);
-                dst[2].write(d2);
-                dst[3].write(d3);
+                TRANSPOSE_4X4!(src[3], src[2], src[1], src[0], dst[0], dst[1], dst[2], dst[3]);
             }
         } else {
             for j in 0..W_DIV4 {
-                let (b1_chunks, _) = buf1[j].as_chunks_mut::<4>();
+                let (b1_chunks, _) = buf1[j][..H_IN].as_chunks_mut::<4>();
                 let src = &b0_chunks[j];
-                let (d0, d1, d2, d3);
-                TRANSPOSE_4X4!(src[0], src[1], src[2], src[3], d0, d1, d2, d3);
                 let dst = &mut b1_chunks[i];
-                dst[0].write(d0);
-                dst[1].write(d1);
-                dst[2].write(d2);
-                dst[3].write(d3);
+                TRANSPOSE_4X4!(src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3]);
             }
         }
     }
@@ -5151,7 +5147,7 @@ fn highbd_inv_txfm2d_no_identity_rows<
     eob: i32,
     shift: [i8; 2],
     bd: i32,
-    buf1: &mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4],
+    buf1: &mut [[int32x4_t; H]; W_DIV4],
 ) -> (i32, i32, i32, usize) {
     let (eobx, eoby) = highbd_get_eobx_eoby_scan_default(tx_size, eob);
     let buf_size_nonzero_w_div4: usize = ((((eobx + 8) >> 3) << 1) as usize).min(W_IN / 4);
@@ -5179,59 +5175,21 @@ fn highbd_inv_txfm2d_no_identity_rows<
         let (b0_chunks, _) = buf0.as_chunks::<4>();
         if lr_flip != 0 {
             for j in 0..W_DIV4 {
-                let (b1_chunks, _) = buf1[W_DIV4 - 1 - j].as_chunks_mut::<4>();
+                let (b1_chunks, _) = buf1[W_DIV4 - 1 - j][..H_IN].as_chunks_mut::<4>();
                 let src = &b0_chunks[j];
-                let (d0, d1, d2, d3);
-                TRANSPOSE_4X4!(src[3], src[2], src[1], src[0], d0, d1, d2, d3);
                 let dst = &mut b1_chunks[i];
-                dst[0].write(d0);
-                dst[1].write(d1);
-                dst[2].write(d2);
-                dst[3].write(d3);
+                TRANSPOSE_4X4!(src[3], src[2], src[1], src[0], dst[0], dst[1], dst[2], dst[3]);
             }
         } else {
             for j in 0..W_DIV4 {
-                let (b1_chunks, _) = buf1[j].as_chunks_mut::<4>();
+                let (b1_chunks, _) = buf1[j][..H_IN].as_chunks_mut::<4>();
                 let src = &b0_chunks[j];
-                let (d0, d1, d2, d3);
-                TRANSPOSE_4X4!(src[0], src[1], src[2], src[3], d0, d1, d2, d3);
                 let dst = &mut b1_chunks[i];
-                dst[0].write(d0);
-                dst[1].write(d1);
-                dst[2].write(d2);
-                dst[3].write(d3);
-            }
-        }
-    }
-    if buf_size_nonzero_h_div4 < (H_IN >> 2) {
-        let zero = vdupq_n_s32(0);
-        for col in buf1.iter_mut() {
-            for slot in &mut col[buf_size_nonzero_h_div4 * 4..] {
-                slot.write(zero);
+                TRANSPOSE_4X4!(src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3]);
             }
         }
     }
     (ud_flip, col_tx_type, fun_idx_y, W_DIV4)
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn highbd_finish_col_pair<const H: usize, const H_IN: usize>(
-    in0: &[int32x4_t; H_IN],
-    in1: &[int32x4_t; H_IN],
-    col0: &mut [int32x4_t; H],
-    col1: &mut [int32x4_t; H],
-    col_tx_type: i32,
-    fun_idx_y: i32,
-    bd: i32,
-    shift1: i32,
-) {
-    col0[..H_IN].copy_from_slice(in0);
-    col1[..H_IN].copy_from_slice(in1);
-    highbd_txfm_1d_neon(col0, col_tx_type, fun_idx_y, INV_COS_BIT, 1, bd, 0);
-    round_shift_array_32_neon(col0, shift1);
-    highbd_txfm_1d_neon(col1, col_tx_type, fun_idx_y, INV_COS_BIT, 1, bd, 0);
-    round_shift_array_32_neon(col1, shift1);
 }
 
 #[inline]
@@ -5265,48 +5223,26 @@ fn inv_txfm2d_rows_dispatch<
     eob: Option<i32>,
     shift: [i8; 2],
     bd: i32,
-    buf1_slots: &mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4],
+    buf1: &mut [[int32x4_t; H]; W_DIV4],
 ) -> Option<(i32, i32, i32, usize)> {
     let res = match tx_type as i32 {
         DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST | FLIPADST_DCT | DCT_FLIPADST
         | FLIPADST_FLIPADST | ADST_FLIPADST | FLIPADST_ADST => match eob {
             Some(eob) => highbd_inv_txfm2d_no_identity_rows::<W, H, W_DIV4, W_IN, H_IN>(
-                input_slice,
-                tx_type,
-                tx_size,
-                eob,
-                shift,
-                bd,
-                buf1_slots,
+                input_slice, tx_type, tx_size, eob, shift, bd, buf1,
             ),
             None => inv_txfm2d_no_identity_rows::<W, H, W_DIV4, W_IN, H_IN>(
-                input_slice,
-                tx_type,
-                shift,
-                bd,
-                buf1_slots,
+                input_slice, tx_type, shift, bd, buf1,
             ),
         },
         V_DCT | V_ADST | V_FLIPADST => inv_txfm2d_h_identity_rows::<W, H, W_DIV4, W_IN, H_IN>(
-            input_slice,
-            tx_type,
-            shift,
-            bd,
-            buf1_slots,
+            input_slice, tx_type, shift, bd, buf1,
         ),
         H_DCT | H_ADST | H_FLIPADST => inv_txfm2d_v_identity_rows::<W, H, W_DIV4, W_IN, H_IN>(
-            input_slice,
-            tx_type,
-            shift,
-            bd,
-            buf1_slots,
+            input_slice, tx_type, shift, bd, buf1,
         ),
         IDTX => inv_txfm2d_idtx_rows::<W, H, W_DIV4, W_IN, H_IN>(
-            input_slice,
-            tx_type,
-            shift,
-            bd,
-            buf1_slots,
+            input_slice, tx_type, shift, bd, buf1,
         ),
         _ => {
             debug_assert!(false);
@@ -5316,313 +5252,116 @@ fn inv_txfm2d_rows_dispatch<
     Some(res)
 }
 
-// SAFETY: caller guarantees `input` points to at least the full initialized
-// `W_IN * H_IN` (`min(32, W) * min(32, H)`) block of `i32` coefficients, and
-// `output` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized,
-// writable `u16` destination block of `H` rows by `W` columns at row stride
-// `stride`. Every slot of `buf1_uninit` (`[0..W_DIV4][0..H_IN]`) is written by
-// `inv_txfm2d_rows_dispatch` whenever it returns `Some(...)` before
-// `assume_init_mut()`.
 #[inline]
-unsafe fn inv_txfm2d_add_universe_neon<
+#[target_feature(enable = "neon")]
+fn inv_txfm2d_add_universe_slice<
     const W: usize,
     const H: usize,
     const W_DIV4: usize,
     const W_IN: usize,
     const H_IN: usize,
 >(
-    input: *const i32,
-    output: *mut u8,
-    stride: i32,
+    input_slice: &[i32],
+    dst: &mut [u16],
+    or0: usize,
+    stride: isize,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     eob: Option<i32>,
+    shift: [i8; 2],
     bd: i32,
 ) {
-    let input_slice = core::slice::from_raw_parts(input, W_IN * H_IN);
-    let shift_ptr = av1_inv_txfm_shift_ls[tx_size as usize];
-    let shift = [*shift_ptr, *shift_ptr.add(1)];
-    let dst = CONVERT_TO_SHORTPTR(output);
-    let mut buf1_uninit = core::mem::MaybeUninit::<[[int32x4_t; H_IN]; W_DIV4]>::uninit();
-    let buf1_slots: &mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4] =
-        &mut *(buf1_uninit.as_mut_ptr()
-            as *mut [[core::mem::MaybeUninit<int32x4_t>; H_IN]; W_DIV4]);
+    let mut buf1 = [[vdupq_n_s32(0); H]; W_DIV4];
     let Some((ud_flip, col_tx_type, fun_idx_y, active_cols)) =
         inv_txfm2d_rows_dispatch::<W, H, W_DIV4, W_IN, H_IN>(
-            input_slice, tx_type, tx_size, eob, shift, bd, buf1_slots,
+            input_slice, tx_type, tx_size, eob, shift, bd, &mut buf1,
         )
     else {
         return;
     };
-
-    let buf1 = buf1_uninit.assume_init_mut();
-    let shift1 = -(shift[1] as i32);
-    if H == H_IN {
-        let buf1_h: &mut [[int32x4_t; H]; W_DIV4] =
-            &mut *(buf1.as_mut_ptr() as *mut [[int32x4_t; H]; W_DIV4]);
-        highbd_finish_cols_in_place::<H, W_DIV4>(buf1_h, active_cols, col_tx_type, fun_idx_y, bd, shift1);
-        for i in 0..(W >> 3) {
-            highbd_write_buffer_8xn_neon::<H>(&buf1_h[2 * i], &buf1_h[2 * i + 1], dst.add(8 * i), stride, ud_flip, bd);
-        }
-    } else {
-        let (mut col0, mut col1) = ([vdupq_n_s32(0); H], [vdupq_n_s32(0); H]);
-        for i in 0..(W >> 3) {
-            highbd_finish_col_pair::<H, H_IN>(&buf1[2 * i], &buf1[2 * i + 1], &mut col0, &mut col1, col_tx_type, fun_idx_y, bd, shift1);
-            highbd_write_buffer_8xn_neon::<H>(&col0, &col1, dst.add(8 * i), stride, ud_flip, bd);
-        }
+    highbd_finish_cols_in_place::<H, W_DIV4>(&mut buf1, active_cols, col_tx_type, fun_idx_y, bd, -(shift[1] as i32));
+    for i in 0..(W >> 3) {
+        highbd_write_buffer_8xn_slice::<H>(&buf1[2 * i], &buf1[2 * i + 1], dst, or0, stride, 8 * i, ud_flip, bd);
     }
 }
 
-// SAFETY: caller guarantees `input` points to 128 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 8x16 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x16_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<8, 16, 2, 8, 16>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_8X16 as TX_SIZE,
-        None,
-        bd,
-    );
+macro_rules! highbd_inv_txfm2d_universe_entry {
+    ($name:ident, $w:literal, $h:literal, $w4:literal, $wi:literal, $hi:literal, $tx:ident) => {
+        // SAFETY: caller guarantees `input` points to `$wi * $hi` initialized
+        // `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded
+        // pointer to an initialized, writable `$w x $h` `u16` block at `stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            input: *const tran_low_t,
+            dest: *mut u16,
+            stride: i32,
+            tx_type: TX_TYPE,
+            bd: i32,
+        ) {
+            let ((off, or0, olen), sp) = (strided_slice_bounds($h, stride as isize, $w), av1_inv_txfm_shift_ls[$tx as usize]);
+            let dst = CONVERT_TO_SHORTPTR(dest as *mut u8);
+            inv_txfm2d_add_universe_slice::<$w, $h, $w4, $wi, $hi>(
+                core::slice::from_raw_parts(input, $wi * $hi),
+                core::slice::from_raw_parts_mut(dst.offset(off), olen),
+                or0, stride as isize, tx_type, $tx as TX_SIZE, None, [*sp, *sp.add(1)], bd,
+            );
+        }
+    };
 }
 
-// SAFETY: caller guarantees `input` points to 128 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 16x8 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x8_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<16, 8, 4, 16, 8>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_16X8 as TX_SIZE,
-        None,
-        bd,
-    );
-}
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_8x16_neon, 8, 16, 2, 8, 16, TX_8X16);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_16x8_neon, 16, 8, 4, 16, 8, TX_16X8);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_16x32_neon, 16, 32, 4, 16, 32, TX_16X32);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_32x16_neon, 32, 16, 8, 32, 16, TX_32X16);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_32x32_neon, 32, 32, 8, 32, 32, TX_32X32);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_64x64_neon, 64, 64, 16, 32, 32, TX_64X64);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_32x64_neon, 32, 64, 8, 32, 32, TX_32X64);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_64x32_neon, 64, 32, 16, 32, 32, TX_64X32);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_64x16_neon, 64, 16, 16, 32, 16, TX_64X16);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_16x64_neon, 16, 64, 4, 16, 32, TX_16X64);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_32x8_neon, 32, 8, 8, 32, 8, TX_32X8);
+highbd_inv_txfm2d_universe_entry!(av1_inv_txfm2d_add_8x32_neon, 8, 32, 2, 8, 32, TX_8X32);
 
-// SAFETY: caller guarantees `input` points to 512 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 16x32 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x32_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm_add_slice(
+    input: &[i32],
+    dst: &mut [u16],
+    or0: usize,
+    stride: isize,
+    tx_size: TX_SIZE,
     tx_type: TX_TYPE,
+    eob: i32,
+    shift: [i8; 2],
     bd: i32,
 ) {
-    inv_txfm2d_add_universe_neon::<16, 32, 4, 16, 32>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_16X32 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 512 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 32x16 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x16_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<32, 16, 8, 32, 16>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_32X16 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 1024 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 32x32 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x32_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<32, 32, 8, 32, 32>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_32X32 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 1024 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 64x64 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x64_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<64, 64, 16, 32, 32>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_64X64 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 1024 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 32x64 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x64_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<32, 64, 8, 32, 32>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_32X64 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 1024 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 64x32 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x32_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<64, 32, 16, 32, 32>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_64X32 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 512 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 64x16 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_64x16_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<64, 16, 16, 32, 16>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_64X16 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 512 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 16x64 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_16x64_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<16, 64, 4, 16, 32>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_16X64 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 256 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 32x8 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_32x8_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<32, 8, 8, 32, 8>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_32X8 as TX_SIZE,
-        None,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `input` points to 256 initialized `tran_low_t`
-// coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an
-// initialized, writable 8x32 `u16` destination block with row stride `stride`.
-pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x32_neon(
-    input: *const tran_low_t,
-    dest: *mut u16,
-    stride: i32,
-    tx_type: TX_TYPE,
-    bd: i32,
-) {
-    inv_txfm2d_add_universe_neon::<8, 32, 2, 8, 32>(
-        input,
-        dest as *mut u8,
-        stride,
-        tx_type,
-        TX_8X32 as TX_SIZE,
-        None,
-        bd,
-    );
+    match tx_size as i32 {
+        TX_4X4 => inv_txfm2d_add_4x4_slice(input[..16].try_into().unwrap(), dst, or0, stride, tx_type, -(shift[1] as i32), bd),
+        TX_8X8 => match tx_type as i32 {
+            IDTX | H_DCT | H_ADST | H_FLIPADST | V_DCT | V_ADST | V_FLIPADST => {
+                inv_txfm2d_add_universe_slice::<8, 8, 2, 8, 8>(input, dst, or0, stride, tx_type, tx_size, Some(eob), shift, bd);
+            }
+            _ => inv_txfm2d_add_8x8_slice(input[..64].try_into().unwrap(), dst, or0, stride, tx_type, shift, bd),
+        },
+        TX_4X8 => inv_txfm2d_add_4x8_slice(input[..32].try_into().unwrap(), dst, or0, stride, tx_type, shift, bd),
+        TX_8X4 => inv_txfm2d_add_8x4_slice(input[..32].try_into().unwrap(), dst, or0, stride, tx_type, shift, bd),
+        TX_4X16 => inv_txfm2d_add_4x16_slice(input[..64].try_into().unwrap(), dst, or0, stride, tx_type, shift, bd),
+        TX_16X4 => inv_txfm2d_add_16x4_slice(input[..64].try_into().unwrap(), dst, or0, stride, tx_type, shift, bd),
+        TX_8X16 => inv_txfm2d_add_universe_slice::<8, 16, 2, 8, 16>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_16X8 => inv_txfm2d_add_universe_slice::<16, 8, 4, 16, 8>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_16X16 => inv_txfm2d_add_universe_slice::<16, 16, 4, 16, 16>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_16X32 => inv_txfm2d_add_universe_slice::<16, 32, 4, 16, 32>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_32X16 => inv_txfm2d_add_universe_slice::<32, 16, 8, 32, 16>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_32X32 => inv_txfm2d_add_universe_slice::<32, 32, 8, 32, 32>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_64X64 => inv_txfm2d_add_universe_slice::<64, 64, 16, 32, 32>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_32X64 => inv_txfm2d_add_universe_slice::<32, 64, 8, 32, 32>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_64X32 => inv_txfm2d_add_universe_slice::<64, 32, 16, 32, 32>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_64X16 => inv_txfm2d_add_universe_slice::<64, 16, 16, 32, 16>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_16X64 => inv_txfm2d_add_universe_slice::<16, 64, 4, 16, 32>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_32X8 => inv_txfm2d_add_universe_slice::<32, 8, 8, 32, 8>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        TX_8X32 => inv_txfm2d_add_universe_slice::<8, 32, 2, 8, 32>(input, dst, or0, stride, tx_type, tx_size, None, shift, bd),
+        _ => {}
+    }
 }
 
 // SAFETY: caller guarantees `txfm_param` points to a valid `TxfmParam`, `input`
@@ -5638,74 +5377,17 @@ pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_neon(
     stride: i32,
     txfm_param: *const TxfmParam,
 ) {
-    let tx_size: TX_SIZE = (*txfm_param).tx_size;
-    let tx_type: TX_TYPE = (*txfm_param).tx_type;
-    let bd: i32 = (*txfm_param).bd;
-    match tx_size as i32 {
-        TX_8X8 => match tx_type as i32 {
-            IDTX | H_DCT | H_ADST | H_FLIPADST | V_DCT | V_ADST | V_FLIPADST => {
-                inv_txfm2d_add_universe_neon::<8, 8, 2, 8, 8>(
-                    input,
-                    dest,
-                    stride,
-                    tx_type,
-                    tx_size,
-                    Some((*txfm_param).eob),
-                    bd,
-                );
-            }
-            _ => {
-                av1_inv_txfm2d_add_8x8_neon(
-                    cast_to_int32(input),
-                    CONVERT_TO_SHORTPTR(dest),
-                    stride,
-                    tx_type,
-                    bd,
-                );
-            }
-        },
-        TX_4X8 => av1_inv_txfm2d_add_4x8_neon(input, CONVERT_TO_SHORTPTR(dest), stride, tx_type, bd),
-        TX_8X4 => av1_inv_txfm2d_add_8x4_neon(input, CONVERT_TO_SHORTPTR(dest), stride, tx_type, bd),
-        TX_4X4 => {
-            debug_assert!(
-                av1_ext_tx_used[(*txfm_param).tx_set_type as usize][tx_type as usize] != 0
-            );
-            if (*txfm_param).lossless != 0 {
-                debug_assert!((tx_type as i32) == DCT_DCT);
-                av1_highbd_iwht4x4_add(input, dest, stride, (*txfm_param).eob, bd);
-                return;
-            }
-            av1_inv_txfm2d_add_4x4_neon(
-                cast_to_int32(input),
-                CONVERT_TO_SHORTPTR(dest),
-                stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_16X4 => av1_inv_txfm2d_add_16x4_neon(input, CONVERT_TO_SHORTPTR(dest), stride, tx_type, bd),
-        TX_4X16 => av1_inv_txfm2d_add_4x16_neon(input, CONVERT_TO_SHORTPTR(dest), stride, tx_type, bd),
-        TX_8X16 => av1_inv_txfm2d_add_8x16_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_16X8 => av1_inv_txfm2d_add_16x8_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_16X32 => av1_inv_txfm2d_add_16x32_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_32X16 => av1_inv_txfm2d_add_32x16_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_16X16 => inv_txfm2d_add_universe_neon::<16, 16, 4, 16, 16>(
-            input,
-            dest,
-            stride,
-            tx_type,
-            TX_16X16 as TX_SIZE,
-            None,
-            bd,
-        ),
-        TX_32X32 => av1_inv_txfm2d_add_32x32_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_64X64 => av1_inv_txfm2d_add_64x64_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_32X64 => av1_inv_txfm2d_add_32x64_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_64X32 => av1_inv_txfm2d_add_64x32_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_16X64 => av1_inv_txfm2d_add_16x64_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_64X16 => av1_inv_txfm2d_add_64x16_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_32X8 => av1_inv_txfm2d_add_32x8_neon(input, dest as *mut u16, stride, tx_type, bd),
-        TX_8X32 => av1_inv_txfm2d_add_8x32_neon(input, dest as *mut u16, stride, tx_type, bd),
-        _ => {}
+    let p = &*txfm_param;
+    if p.tx_size as i32 == TX_4X4 && p.lossless != 0 {
+        debug_assert!(av1_ext_tx_used[p.tx_set_type as usize][p.tx_type as usize] != 0 && p.tx_type as i32 == DCT_DCT);
+        av1_highbd_iwht4x4_add(input, dest, stride, p.eob, p.bd);
+        return;
     }
+    let (w, h) = (tx_size_wide[p.tx_size as usize] as usize, tx_size_high[p.tx_size as usize] as usize);
+    let ((off, or0, olen), sp) = (strided_slice_bounds(h, stride as isize, w), av1_inv_txfm_shift_ls[p.tx_size as usize]);
+    highbd_inv_txfm_add_slice(
+        core::slice::from_raw_parts(input, w.min(32) * h.min(32)),
+        core::slice::from_raw_parts_mut(CONVERT_TO_SHORTPTR(dest).offset(off), olen),
+        or0, stride as isize, p.tx_size, p.tx_type, p.eob, [*sp, *sp.add(1)], p.bd,
+    );
 }
