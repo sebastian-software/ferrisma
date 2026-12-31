@@ -376,7 +376,7 @@ fn accum_sec_4taps_sse4<const IS_LOWBD: bool, const CLIP: bool>(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn finalize_filter_sse4<const HAS_PRI: bool, const HAS_SEC: bool>(
+fn finalize_filter_sse4<const APPLY_PRI: bool, const APPLY_SEC: bool>(
     row: v256,
     mut sum: v256,
     min: v256,
@@ -384,7 +384,7 @@ fn finalize_filter_sse4<const HAS_PRI: bool, const HAS_SEC: bool>(
 ) -> v256 {
     sum = v256_add_16(sum, v256_cmplt_s16(sum, v256_zero()));
     let mut res = v256_add_16(row, v256_shr_n_s16::<4>(v256_add_16(sum, v256_dup_16(8))));
-    if HAS_PRI && HAS_SEC {
+    if APPLY_PRI && APPLY_SEC {
         res = v256_min_s16(v256_max_s16(res, min), max);
     }
     res
@@ -417,7 +417,7 @@ unsafe fn load_8x2_v256_sse4(in_: *const u16, base_row: i32, off: i32) -> v256 {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_SEC: bool>(
+unsafe fn filter_block_4x4<const IS_LOWBD: bool, const APPLY_PRI: bool, const APPLY_SEC: bool>(
     dest: *mut c_void,
     dstride: i32,
     in_: *const u16,
@@ -444,10 +444,10 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
     let pri_weights = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize];
     let sec_weights = cdef_sec_taps;
     let cdef_large_value_mask = v256_dup_16((!CDEF_VERY_LARGE) as u16);
-    if HAS_PRI && pri_strength != 0 {
+    if APPLY_PRI && pri_strength != 0 {
         pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
-    if HAS_SEC && sec_strength != 0 {
+    if APPLY_SEC && sec_strength != 0 {
         sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
     let mut i: i32 = 0;
@@ -461,8 +461,8 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
         let mut sum = v256_zero();
         let mut min = row;
         let mut max = row;
-        if HAS_PRI {
-            accum_pri_4taps_sse4::<IS_LOWBD, HAS_SEC>(
+        if APPLY_PRI {
+            accum_pri_4taps_sse4::<IS_LOWBD, APPLY_SEC>(
                 row,
                 load_4x4_v256_sse4(in_, i, po1),
                 load_4x4_v256_sse4(in_, i, -po1),
@@ -477,8 +477,8 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
                 &mut max,
             );
         }
-        if HAS_SEC {
-            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+        if APPLY_SEC {
+            accum_sec_4taps_sse4::<IS_LOWBD, APPLY_PRI>(
                 row,
                 load_4x4_v256_sse4(in_, i, s1o1),
                 load_4x4_v256_sse4(in_, i, -s1o1),
@@ -492,7 +492,7 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
                 &mut min,
                 &mut max,
             );
-            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+            accum_sec_4taps_sse4::<IS_LOWBD, APPLY_PRI>(
                 row,
                 load_4x4_v256_sse4(in_, i, s1o2),
                 load_4x4_v256_sse4(in_, i, -s1o2),
@@ -507,7 +507,7 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
                 &mut max,
             );
         }
-        let res = finalize_filter_sse4::<HAS_PRI, HAS_SEC>(row, sum, min, max);
+        let res = finalize_filter_sse4::<APPLY_PRI, APPLY_SEC>(row, sum, min, max);
         if IS_LOWBD {
             let res_128 = v256_low_v128(v256_pack_s16_u8(res, res));
             u32_store_aligned(
@@ -551,7 +551,7 @@ unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
 #[inline]
 #[target_feature(enable = "sse4.1")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn filter_block_8x8<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_SEC: bool>(
+unsafe fn filter_block_8x8<const IS_LOWBD: bool, const APPLY_PRI: bool, const APPLY_SEC: bool>(
     dest: *mut c_void,
     dstride: i32,
     in_: *const u16,
@@ -578,10 +578,10 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
     let pri_weights = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize];
     let sec_weights = cdef_sec_taps;
     let cdef_large_value_mask = v256_dup_16((!CDEF_VERY_LARGE) as u16);
-    if HAS_PRI && pri_strength != 0 {
+    if APPLY_PRI && pri_strength != 0 {
         pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
-    if HAS_SEC && sec_strength != 0 {
+    if APPLY_SEC && sec_strength != 0 {
         sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
     let mut i: i32 = 0;
@@ -593,8 +593,8 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
         let mut sum = v256_zero();
         let mut min = row;
         let mut max = row;
-        if HAS_PRI {
-            accum_pri_4taps_sse4::<IS_LOWBD, HAS_SEC>(
+        if APPLY_PRI {
+            accum_pri_4taps_sse4::<IS_LOWBD, APPLY_SEC>(
                 row,
                 load_8x2_v256_sse4(in_, i, po1),
                 load_8x2_v256_sse4(in_, i, -po1),
@@ -609,8 +609,8 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
                 &mut max,
             );
         }
-        if HAS_SEC {
-            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+        if APPLY_SEC {
+            accum_sec_4taps_sse4::<IS_LOWBD, APPLY_PRI>(
                 row,
                 load_8x2_v256_sse4(in_, i, s1o1),
                 load_8x2_v256_sse4(in_, i, -s1o1),
@@ -624,7 +624,7 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
                 &mut min,
                 &mut max,
             );
-            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+            accum_sec_4taps_sse4::<IS_LOWBD, APPLY_PRI>(
                 row,
                 load_8x2_v256_sse4(in_, i, s1o2),
                 load_8x2_v256_sse4(in_, i, -s1o2),
@@ -639,7 +639,7 @@ unsafe fn filter_block_8x8<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_
                 &mut max,
             );
         }
-        let res = finalize_filter_sse4::<HAS_PRI, HAS_SEC>(row, sum, min, max);
+        let res = finalize_filter_sse4::<APPLY_PRI, APPLY_SEC>(row, sum, min, max);
         if IS_LOWBD {
             let res_128 = v256_low_v128(v256_pack_s16_u8(res, res));
             v64_store_aligned(
