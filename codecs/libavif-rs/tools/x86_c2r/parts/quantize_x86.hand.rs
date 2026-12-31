@@ -18,14 +18,14 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn invert_sign_32_sse2(mut a: __m128i, sign: __m128i) -> __m128i {
+pub fn invert_sign_32_sse2(mut a: __m128i, sign: __m128i) -> __m128i {
     a = _mm_xor_si128(a, sign);
     _mm_sub_epi32(a, sign)
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn calculate_non_zero_count(mask: __m128i) -> i32 {
+pub fn calculate_non_zero_count(mask: __m128i) -> i32 {
     let mut mask0: __m128i;
     let mut mask1: __m128i;
     let non_zero_count: i32;
