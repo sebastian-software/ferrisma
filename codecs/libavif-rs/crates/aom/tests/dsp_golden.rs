@@ -49,18 +49,10 @@ const SEED_GENERATOR_DESCRIPTION: &str =
 const FLOATING_POINT_DESCRIPTION: &str =
     "Rust default non-contracting IEEE-754 code generation (ADR 0021, ADR 0024); floating-point SIMD kernels with vector reduction order differing from _c are checked against _c within upstream test tolerances";
 
-/// Initialize the RTCD pointers that scalar `_c` transform functions invoke
-/// internally (`av1_round_shift_array`, `av1_highbd_inv_txfm_add`) to their
-/// `_c` implementations so scalar references stay purely scalar without calling
-/// `av1_rtcd()`.
+/// Initialize the RTCD dispatch tables before running golden checks.
 pub(crate) fn init_scalar_rtcd_pointers() {
-    use aom::av1::common::av1_txfm::av1_round_shift_array_c;
-    use aom::av1::common::idct::av1_highbd_inv_txfm_add_c;
-    // SAFETY: idempotent stores of `_c` functions into their RTCD pointers.
-    unsafe {
-        aom::av1::common::av1_rtcd::av1_round_shift_array = Some(av1_round_shift_array_c);
-        aom::av1::common::av1_rtcd::av1_highbd_inv_txfm_add = Some(av1_highbd_inv_txfm_add_c);
-    }
+    aom::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
+    aom::av1::common::av1_rtcd::av1_rtcd();
 }
 
 /// Convert a 16-bit buffer pointer into libaom's `CONVERT_TO_BYTEPTR` encoding.
@@ -560,24 +552,13 @@ fn sha256_nist_vectors() {
     );
 }
 
-/// Initialize x86-64 RTCD pointers that `intra_filter` SIMD kernels invoke
+/// Initialize x86-64 RTCD tables that `intra_filter` SIMD kernels invoke
 /// internally (`aom_lpf_horizontal_{6,8,14}_quad` in `loopfilter_sse2` and
-/// `cdef_find_dir` in `cdef_find_dir_dual_sse4_1`), matching
-/// `tests/simd/loopfilter.rs` and `tests/simd/cdef.rs` without disturbing
-/// `av1_round_shift_array` or `av1_highbd_inv_txfm_add`.
+/// `cdef_find_dir` in `cdef_find_dir_dual_sse4_1`).
 #[cfg(target_arch = "x86_64")]
 fn init_x86_intra_filter_rtcd_pointers() {
-    use aom::simd::av1__common__x86__cdef_block_avx2::cdef_find_dir_avx2;
-    use aom::simd::av1__common__x86__cdef_block_sse4::cdef_find_dir_sse4_1;
-    // SAFETY: idempotent RTCD initialization for x86-64 SIMD helpers.
-    unsafe {
-        aom::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
-        if std::arch::is_x86_feature_detected!("avx2") {
-            aom::av1::common::av1_rtcd::cdef_find_dir = Some(cdef_find_dir_avx2);
-        } else {
-            aom::av1::common::av1_rtcd::cdef_find_dir = Some(cdef_find_dir_sse4_1);
-        }
-    }
+    aom::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
+    aom::av1::common::av1_rtcd::av1_rtcd();
 }
 
 #[test]

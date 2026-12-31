@@ -1574,110 +1574,108 @@ define_highbd_obmc_sad_wrappers!(
     ),
 );
 
-// SAFETY: Must be called after `aom_dsp_rtcd()` has initialized the RTCD variance globals.
-unsafe fn load_lowbd_vf_table() -> [aom_variance_fn_t; 22] {
+fn load_lowbd_vf_table() -> [aom_variance_fn_t; 22] {
     let mut vf: [aom_variance_fn_t; 22] = [None; 22];
-    vf[BLOCK_4X4 as usize] = aom_variance4x4;
-    vf[BLOCK_4X8 as usize] = aom_variance4x8;
-    vf[BLOCK_8X4 as usize] = aom_variance8x4;
-    vf[BLOCK_8X8 as usize] = aom_variance8x8;
-    vf[BLOCK_8X16 as usize] = aom_variance8x16;
-    vf[BLOCK_16X8 as usize] = aom_variance16x8;
-    vf[BLOCK_16X16 as usize] = aom_variance16x16;
-    vf[BLOCK_16X32 as usize] = aom_variance16x32;
-    vf[BLOCK_32X16 as usize] = aom_variance32x16;
-    vf[BLOCK_32X32 as usize] = aom_variance32x32;
-    vf[BLOCK_32X64 as usize] = aom_variance32x64;
-    vf[BLOCK_64X32 as usize] = aom_variance64x32;
-    vf[BLOCK_64X64 as usize] = aom_variance64x64;
-    vf[BLOCK_64X128 as usize] = aom_variance64x128;
-    vf[BLOCK_128X64 as usize] = aom_variance128x64;
-    vf[BLOCK_128X128 as usize] = aom_variance128x128;
-    vf[BLOCK_4X16 as usize] = aom_variance4x16;
-    vf[BLOCK_16X4 as usize] = aom_variance16x4;
-    vf[BLOCK_8X32 as usize] = aom_variance8x32;
-    vf[BLOCK_32X8 as usize] = aom_variance32x8;
-    vf[BLOCK_16X64 as usize] = aom_variance16x64;
-    vf[BLOCK_64X16 as usize] = aom_variance64x16;
+    vf[BLOCK_4X4 as usize] = *aom_variance4x4;
+    vf[BLOCK_4X8 as usize] = *aom_variance4x8;
+    vf[BLOCK_8X4 as usize] = *aom_variance8x4;
+    vf[BLOCK_8X8 as usize] = *aom_variance8x8;
+    vf[BLOCK_8X16 as usize] = *aom_variance8x16;
+    vf[BLOCK_16X8 as usize] = *aom_variance16x8;
+    vf[BLOCK_16X16 as usize] = *aom_variance16x16;
+    vf[BLOCK_16X32 as usize] = *aom_variance16x32;
+    vf[BLOCK_32X16 as usize] = *aom_variance32x16;
+    vf[BLOCK_32X32 as usize] = *aom_variance32x32;
+    vf[BLOCK_32X64 as usize] = *aom_variance32x64;
+    vf[BLOCK_64X32 as usize] = *aom_variance64x32;
+    vf[BLOCK_64X64 as usize] = *aom_variance64x64;
+    vf[BLOCK_64X128 as usize] = *aom_variance64x128;
+    vf[BLOCK_128X64 as usize] = *aom_variance128x64;
+    vf[BLOCK_128X128 as usize] = *aom_variance128x128;
+    vf[BLOCK_4X16 as usize] = *aom_variance4x16;
+    vf[BLOCK_16X4 as usize] = *aom_variance16x4;
+    vf[BLOCK_8X32 as usize] = *aom_variance8x32;
+    vf[BLOCK_32X8 as usize] = *aom_variance32x8;
+    vf[BLOCK_16X64 as usize] = *aom_variance16x64;
+    vf[BLOCK_64X16 as usize] = *aom_variance64x16;
     vf
 }
 
 #[cfg(target_arch = "aarch64")]
-// SAFETY: Must be called after `aom_dsp_rtcd()` has initialized the RTCD high-bitdepth variance globals.
-unsafe fn load_highbd_vf_table(bit_depth: u32) -> [aom_variance_fn_t; 22] {
+fn load_highbd_vf_table(bit_depth: u32) -> [aom_variance_fn_t; 22] {
     let mut vf: [aom_variance_fn_t; 22] = [None; 22];
     match bit_depth {
         8 => {
-            vf[BLOCK_4X4 as usize] = aom_highbd_8_variance4x4;
-            vf[BLOCK_4X8 as usize] = aom_highbd_8_variance4x8;
-            vf[BLOCK_8X4 as usize] = aom_highbd_8_variance8x4;
-            vf[BLOCK_8X8 as usize] = aom_highbd_8_variance8x8;
-            vf[BLOCK_8X16 as usize] = aom_highbd_8_variance8x16;
-            vf[BLOCK_16X8 as usize] = aom_highbd_8_variance16x8;
-            vf[BLOCK_16X16 as usize] = aom_highbd_8_variance16x16;
-            vf[BLOCK_16X32 as usize] = aom_highbd_8_variance16x32;
-            vf[BLOCK_32X16 as usize] = aom_highbd_8_variance32x16;
-            vf[BLOCK_32X32 as usize] = aom_highbd_8_variance32x32;
-            vf[BLOCK_32X64 as usize] = aom_highbd_8_variance32x64;
-            vf[BLOCK_64X32 as usize] = aom_highbd_8_variance64x32;
-            vf[BLOCK_64X64 as usize] = aom_highbd_8_variance64x64;
-            vf[BLOCK_64X128 as usize] = aom_highbd_8_variance64x128;
-            vf[BLOCK_128X64 as usize] = aom_highbd_8_variance128x64;
-            vf[BLOCK_128X128 as usize] = aom_highbd_8_variance128x128;
-            vf[BLOCK_4X16 as usize] = aom_highbd_8_variance4x16;
-            vf[BLOCK_16X4 as usize] = aom_highbd_8_variance16x4;
-            vf[BLOCK_8X32 as usize] = aom_highbd_8_variance8x32;
-            vf[BLOCK_32X8 as usize] = aom_highbd_8_variance32x8;
-            vf[BLOCK_16X64 as usize] = aom_highbd_8_variance16x64;
-            vf[BLOCK_64X16 as usize] = aom_highbd_8_variance64x16;
+            vf[BLOCK_4X4 as usize] = *aom_highbd_8_variance4x4;
+            vf[BLOCK_4X8 as usize] = *aom_highbd_8_variance4x8;
+            vf[BLOCK_8X4 as usize] = *aom_highbd_8_variance8x4;
+            vf[BLOCK_8X8 as usize] = *aom_highbd_8_variance8x8;
+            vf[BLOCK_8X16 as usize] = *aom_highbd_8_variance8x16;
+            vf[BLOCK_16X8 as usize] = *aom_highbd_8_variance16x8;
+            vf[BLOCK_16X16 as usize] = *aom_highbd_8_variance16x16;
+            vf[BLOCK_16X32 as usize] = *aom_highbd_8_variance16x32;
+            vf[BLOCK_32X16 as usize] = *aom_highbd_8_variance32x16;
+            vf[BLOCK_32X32 as usize] = *aom_highbd_8_variance32x32;
+            vf[BLOCK_32X64 as usize] = *aom_highbd_8_variance32x64;
+            vf[BLOCK_64X32 as usize] = *aom_highbd_8_variance64x32;
+            vf[BLOCK_64X64 as usize] = *aom_highbd_8_variance64x64;
+            vf[BLOCK_64X128 as usize] = *aom_highbd_8_variance64x128;
+            vf[BLOCK_128X64 as usize] = *aom_highbd_8_variance128x64;
+            vf[BLOCK_128X128 as usize] = *aom_highbd_8_variance128x128;
+            vf[BLOCK_4X16 as usize] = *aom_highbd_8_variance4x16;
+            vf[BLOCK_16X4 as usize] = *aom_highbd_8_variance16x4;
+            vf[BLOCK_8X32 as usize] = *aom_highbd_8_variance8x32;
+            vf[BLOCK_32X8 as usize] = *aom_highbd_8_variance32x8;
+            vf[BLOCK_16X64 as usize] = *aom_highbd_8_variance16x64;
+            vf[BLOCK_64X16 as usize] = *aom_highbd_8_variance64x16;
         }
         10 => {
-            vf[BLOCK_4X4 as usize] = aom_highbd_10_variance4x4;
-            vf[BLOCK_4X8 as usize] = aom_highbd_10_variance4x8;
-            vf[BLOCK_8X4 as usize] = aom_highbd_10_variance8x4;
-            vf[BLOCK_8X8 as usize] = aom_highbd_10_variance8x8;
-            vf[BLOCK_8X16 as usize] = aom_highbd_10_variance8x16;
-            vf[BLOCK_16X8 as usize] = aom_highbd_10_variance16x8;
-            vf[BLOCK_16X16 as usize] = aom_highbd_10_variance16x16;
-            vf[BLOCK_16X32 as usize] = aom_highbd_10_variance16x32;
-            vf[BLOCK_32X16 as usize] = aom_highbd_10_variance32x16;
-            vf[BLOCK_32X32 as usize] = aom_highbd_10_variance32x32;
-            vf[BLOCK_32X64 as usize] = aom_highbd_10_variance32x64;
-            vf[BLOCK_64X32 as usize] = aom_highbd_10_variance64x32;
-            vf[BLOCK_64X64 as usize] = aom_highbd_10_variance64x64;
-            vf[BLOCK_64X128 as usize] = aom_highbd_10_variance64x128;
-            vf[BLOCK_128X64 as usize] = aom_highbd_10_variance128x64;
-            vf[BLOCK_128X128 as usize] = aom_highbd_10_variance128x128;
-            vf[BLOCK_4X16 as usize] = aom_highbd_10_variance4x16;
-            vf[BLOCK_16X4 as usize] = aom_highbd_10_variance16x4;
-            vf[BLOCK_8X32 as usize] = aom_highbd_10_variance8x32;
-            vf[BLOCK_32X8 as usize] = aom_highbd_10_variance32x8;
-            vf[BLOCK_16X64 as usize] = aom_highbd_10_variance16x64;
-            vf[BLOCK_64X16 as usize] = aom_highbd_10_variance64x16;
+            vf[BLOCK_4X4 as usize] = *aom_highbd_10_variance4x4;
+            vf[BLOCK_4X8 as usize] = *aom_highbd_10_variance4x8;
+            vf[BLOCK_8X4 as usize] = *aom_highbd_10_variance8x4;
+            vf[BLOCK_8X8 as usize] = *aom_highbd_10_variance8x8;
+            vf[BLOCK_8X16 as usize] = *aom_highbd_10_variance8x16;
+            vf[BLOCK_16X8 as usize] = *aom_highbd_10_variance16x8;
+            vf[BLOCK_16X16 as usize] = *aom_highbd_10_variance16x16;
+            vf[BLOCK_16X32 as usize] = *aom_highbd_10_variance16x32;
+            vf[BLOCK_32X16 as usize] = *aom_highbd_10_variance32x16;
+            vf[BLOCK_32X32 as usize] = *aom_highbd_10_variance32x32;
+            vf[BLOCK_32X64 as usize] = *aom_highbd_10_variance32x64;
+            vf[BLOCK_64X32 as usize] = *aom_highbd_10_variance64x32;
+            vf[BLOCK_64X64 as usize] = *aom_highbd_10_variance64x64;
+            vf[BLOCK_64X128 as usize] = *aom_highbd_10_variance64x128;
+            vf[BLOCK_128X64 as usize] = *aom_highbd_10_variance128x64;
+            vf[BLOCK_128X128 as usize] = *aom_highbd_10_variance128x128;
+            vf[BLOCK_4X16 as usize] = *aom_highbd_10_variance4x16;
+            vf[BLOCK_16X4 as usize] = *aom_highbd_10_variance16x4;
+            vf[BLOCK_8X32 as usize] = *aom_highbd_10_variance8x32;
+            vf[BLOCK_32X8 as usize] = *aom_highbd_10_variance32x8;
+            vf[BLOCK_16X64 as usize] = *aom_highbd_10_variance16x64;
+            vf[BLOCK_64X16 as usize] = *aom_highbd_10_variance64x16;
         }
         12 => {
-            vf[BLOCK_4X4 as usize] = aom_highbd_12_variance4x4;
-            vf[BLOCK_4X8 as usize] = aom_highbd_12_variance4x8;
-            vf[BLOCK_8X4 as usize] = aom_highbd_12_variance8x4;
-            vf[BLOCK_8X8 as usize] = aom_highbd_12_variance8x8;
-            vf[BLOCK_8X16 as usize] = aom_highbd_12_variance8x16;
-            vf[BLOCK_16X8 as usize] = aom_highbd_12_variance16x8;
-            vf[BLOCK_16X16 as usize] = aom_highbd_12_variance16x16;
-            vf[BLOCK_16X32 as usize] = aom_highbd_12_variance16x32;
-            vf[BLOCK_32X16 as usize] = aom_highbd_12_variance32x16;
-            vf[BLOCK_32X32 as usize] = aom_highbd_12_variance32x32;
-            vf[BLOCK_32X64 as usize] = aom_highbd_12_variance32x64;
-            vf[BLOCK_64X32 as usize] = aom_highbd_12_variance64x32;
-            vf[BLOCK_64X64 as usize] = aom_highbd_12_variance64x64;
-            vf[BLOCK_64X128 as usize] = aom_highbd_12_variance64x128;
-            vf[BLOCK_128X64 as usize] = aom_highbd_12_variance128x64;
-            vf[BLOCK_128X128 as usize] = aom_highbd_12_variance128x128;
-            vf[BLOCK_4X16 as usize] = aom_highbd_12_variance4x16;
-            vf[BLOCK_16X4 as usize] = aom_highbd_12_variance16x4;
-            vf[BLOCK_8X32 as usize] = aom_highbd_12_variance8x32;
-            vf[BLOCK_32X8 as usize] = aom_highbd_12_variance32x8;
-            vf[BLOCK_16X64 as usize] = aom_highbd_12_variance16x64;
-            vf[BLOCK_64X16 as usize] = aom_highbd_12_variance64x16;
+            vf[BLOCK_4X4 as usize] = *aom_highbd_12_variance4x4;
+            vf[BLOCK_4X8 as usize] = *aom_highbd_12_variance4x8;
+            vf[BLOCK_8X4 as usize] = *aom_highbd_12_variance8x4;
+            vf[BLOCK_8X8 as usize] = *aom_highbd_12_variance8x8;
+            vf[BLOCK_8X16 as usize] = *aom_highbd_12_variance8x16;
+            vf[BLOCK_16X8 as usize] = *aom_highbd_12_variance16x8;
+            vf[BLOCK_16X16 as usize] = *aom_highbd_12_variance16x16;
+            vf[BLOCK_16X32 as usize] = *aom_highbd_12_variance16x32;
+            vf[BLOCK_32X16 as usize] = *aom_highbd_12_variance32x16;
+            vf[BLOCK_32X32 as usize] = *aom_highbd_12_variance32x32;
+            vf[BLOCK_32X64 as usize] = *aom_highbd_12_variance32x64;
+            vf[BLOCK_64X32 as usize] = *aom_highbd_12_variance64x32;
+            vf[BLOCK_64X64 as usize] = *aom_highbd_12_variance64x64;
+            vf[BLOCK_64X128 as usize] = *aom_highbd_12_variance64x128;
+            vf[BLOCK_128X64 as usize] = *aom_highbd_12_variance128x64;
+            vf[BLOCK_128X128 as usize] = *aom_highbd_12_variance128x128;
+            vf[BLOCK_4X16 as usize] = *aom_highbd_12_variance4x16;
+            vf[BLOCK_16X4 as usize] = *aom_highbd_12_variance16x4;
+            vf[BLOCK_8X32 as usize] = *aom_highbd_12_variance8x32;
+            vf[BLOCK_32X8 as usize] = *aom_highbd_12_variance32x8;
+            vf[BLOCK_16X64 as usize] = *aom_highbd_12_variance16x64;
+            vf[BLOCK_64X16 as usize] = *aom_highbd_12_variance64x16;
         }
         _ => {}
     }
@@ -1685,12 +1683,11 @@ unsafe fn load_highbd_vf_table(bit_depth: u32) -> [aom_variance_fn_t; 22] {
 }
 
 #[cfg(target_arch = "x86_64")]
-// SAFETY: Must be called after `aom_dsp_rtcd()` has initialized the RTCD high-bitdepth variance globals.
-unsafe fn load_highbd_vf_table(bit_depth: u32) -> [aom_variance_fn_t; 22] {
+fn load_highbd_vf_table(bit_depth: u32) -> [aom_variance_fn_t; 22] {
     let mut vf: [aom_variance_fn_t; 22] = [None; 22];
     match bit_depth {
         8 => {
-            vf[BLOCK_4X4 as usize] = aom_highbd_8_variance4x4;
+            vf[BLOCK_4X4 as usize] = *aom_highbd_8_variance4x4;
             vf[BLOCK_4X8 as usize] = Some(aom_highbd_8_variance4x8_c);
             vf[BLOCK_8X4 as usize] = Some(aom_highbd_8_variance8x4_c);
             vf[BLOCK_8X8 as usize] = Some(aom_highbd_8_variance8x8_c);
@@ -1714,31 +1711,31 @@ unsafe fn load_highbd_vf_table(bit_depth: u32) -> [aom_variance_fn_t; 22] {
             vf[BLOCK_64X16 as usize] = Some(aom_highbd_8_variance64x16_c);
         }
         10 => {
-            vf[BLOCK_4X4 as usize] = aom_highbd_10_variance4x4;
+            vf[BLOCK_4X4 as usize] = *aom_highbd_10_variance4x4;
             vf[BLOCK_4X8 as usize] = Some(aom_highbd_10_variance4x8_c);
             vf[BLOCK_8X4 as usize] = Some(aom_highbd_10_variance8x4_c);
-            vf[BLOCK_8X8 as usize] = aom_highbd_10_variance8x8;
-            vf[BLOCK_8X16 as usize] = aom_highbd_10_variance8x16;
-            vf[BLOCK_16X8 as usize] = aom_highbd_10_variance16x8;
-            vf[BLOCK_16X16 as usize] = aom_highbd_10_variance16x16;
-            vf[BLOCK_16X32 as usize] = aom_highbd_10_variance16x32;
-            vf[BLOCK_32X16 as usize] = aom_highbd_10_variance32x16;
-            vf[BLOCK_32X32 as usize] = aom_highbd_10_variance32x32;
-            vf[BLOCK_32X64 as usize] = aom_highbd_10_variance32x64;
-            vf[BLOCK_64X32 as usize] = aom_highbd_10_variance64x32;
-            vf[BLOCK_64X64 as usize] = aom_highbd_10_variance64x64;
-            vf[BLOCK_64X128 as usize] = aom_highbd_10_variance64x128;
-            vf[BLOCK_128X64 as usize] = aom_highbd_10_variance128x64;
-            vf[BLOCK_128X128 as usize] = aom_highbd_10_variance128x128;
+            vf[BLOCK_8X8 as usize] = *aom_highbd_10_variance8x8;
+            vf[BLOCK_8X16 as usize] = *aom_highbd_10_variance8x16;
+            vf[BLOCK_16X8 as usize] = *aom_highbd_10_variance16x8;
+            vf[BLOCK_16X16 as usize] = *aom_highbd_10_variance16x16;
+            vf[BLOCK_16X32 as usize] = *aom_highbd_10_variance16x32;
+            vf[BLOCK_32X16 as usize] = *aom_highbd_10_variance32x16;
+            vf[BLOCK_32X32 as usize] = *aom_highbd_10_variance32x32;
+            vf[BLOCK_32X64 as usize] = *aom_highbd_10_variance32x64;
+            vf[BLOCK_64X32 as usize] = *aom_highbd_10_variance64x32;
+            vf[BLOCK_64X64 as usize] = *aom_highbd_10_variance64x64;
+            vf[BLOCK_64X128 as usize] = *aom_highbd_10_variance64x128;
+            vf[BLOCK_128X64 as usize] = *aom_highbd_10_variance128x64;
+            vf[BLOCK_128X128 as usize] = *aom_highbd_10_variance128x128;
             vf[BLOCK_4X16 as usize] = Some(aom_highbd_10_variance4x16_c);
             vf[BLOCK_16X4 as usize] = Some(aom_highbd_10_variance16x4_c);
-            vf[BLOCK_8X32 as usize] = aom_highbd_10_variance8x32;
-            vf[BLOCK_32X8 as usize] = aom_highbd_10_variance32x8;
-            vf[BLOCK_16X64 as usize] = aom_highbd_10_variance16x64;
-            vf[BLOCK_64X16 as usize] = aom_highbd_10_variance64x16;
+            vf[BLOCK_8X32 as usize] = *aom_highbd_10_variance8x32;
+            vf[BLOCK_32X8 as usize] = *aom_highbd_10_variance32x8;
+            vf[BLOCK_16X64 as usize] = *aom_highbd_10_variance16x64;
+            vf[BLOCK_64X16 as usize] = *aom_highbd_10_variance64x16;
         }
         12 => {
-            vf[BLOCK_4X4 as usize] = aom_highbd_12_variance4x4;
+            vf[BLOCK_4X4 as usize] = *aom_highbd_12_variance4x4;
             vf[BLOCK_4X8 as usize] = Some(aom_highbd_12_variance4x8_c);
             vf[BLOCK_8X4 as usize] = Some(aom_highbd_12_variance8x4_c);
             vf[BLOCK_8X8 as usize] = Some(aom_highbd_12_variance8x8_c);

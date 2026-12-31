@@ -67,19 +67,12 @@ mod restoration;
 #[path = "simd/cfl.rs"]
 mod cfl;
 
-/// The original's C references (`av1_fwd_txfm2d_*_c`, the C inverse 2D
-/// transforms) call `av1_round_shift_array` through its RTCD pointer, which
-/// `av1_rtcd()` sets up in the original's test main. The transcriptions call
-/// those references without that setup, so they select the `_c` round shift,
-/// as `AOM_SIMD_CAPS_MASK=0` does, and keep the reference scalar throughout.
-/// The store is idempotent, so concurrent tests may repeat it.
+/// Initialize the `av1_rtcd` dispatch table (idempotent via `OnceLock`) so
+/// reference functions that call `av1_round_shift_array` through RTCD work
+/// cleanly without manually mutating dispatch slots.
 pub(crate) fn scalar_round_shift_reference() {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
-        use aom::av1::common::av1_txfm::av1_round_shift_array_c;
-        // SAFETY: a plain store of the `_c` function into its RTCD pointer.
-        unsafe {
-            aom::av1::common::av1_rtcd::av1_round_shift_array = Some(av1_round_shift_array_c);
-        }
+        aom::av1::common::av1_rtcd::av1_rtcd();
     }
 }

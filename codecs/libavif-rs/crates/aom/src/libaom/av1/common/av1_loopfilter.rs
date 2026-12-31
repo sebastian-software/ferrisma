@@ -1138,10 +1138,10 @@ unsafe fn dispatch_lpf_vert(
         let dst_short = CONVERT_TO_SHORTPTR(dst_base).offset(elem_offset);
         if filter_type == USE_QUAD || filter_type == USE_DUAL {
             let func = match filter_length {
-                4 => aom_highbd_lpf_vertical_4_dual,
-                6 => aom_highbd_lpf_vertical_6_dual,
-                8 => aom_highbd_lpf_vertical_8_dual,
-                14 => aom_highbd_lpf_vertical_14_dual,
+                4 => *aom_highbd_lpf_vertical_4_dual,
+                6 => *aom_highbd_lpf_vertical_6_dual,
+                8 => *aom_highbd_lpf_vertical_8_dual,
+                14 => *aom_highbd_lpf_vertical_14_dual,
                 _ => return,
             }
             .expect("non-null function pointer");
@@ -1163,10 +1163,10 @@ unsafe fn dispatch_lpf_vert(
                 c"filter_vert"
             );
             let func = match filter_length {
-                4 => aom_highbd_lpf_vertical_4,
-                6 => aom_highbd_lpf_vertical_6,
-                8 => aom_highbd_lpf_vertical_8,
-                14 => aom_highbd_lpf_vertical_14,
+                4 => *aom_highbd_lpf_vertical_4,
+                6 => *aom_highbd_lpf_vertical_6,
+                8 => *aom_highbd_lpf_vertical_8,
+                14 => *aom_highbd_lpf_vertical_14,
                 _ => return,
             }
             .expect("non-null function pointer");
@@ -1178,20 +1178,20 @@ unsafe fn dispatch_lpf_vert(
     let dst = dst_base.offset(elem_offset);
     if filter_type == USE_QUAD {
         let func = match filter_length {
-            4 => aom_lpf_vertical_4_quad,
-            6 => aom_lpf_vertical_6_quad,
-            8 => aom_lpf_vertical_8_quad,
-            14 => aom_lpf_vertical_14_quad,
+            4 => *aom_lpf_vertical_4_quad,
+            6 => *aom_lpf_vertical_6_quad,
+            8 => *aom_lpf_vertical_8_quad,
+            14 => *aom_lpf_vertical_14_quad,
             _ => return,
         }
         .expect("non-null function pointer");
         func(dst, dst_stride, mblim, lim, hev_thr);
     } else if filter_type == USE_DUAL {
         let func = match filter_length {
-            4 => aom_lpf_vertical_4_dual,
-            6 => aom_lpf_vertical_6_dual,
-            8 => aom_lpf_vertical_8_dual,
-            14 => aom_lpf_vertical_14_dual,
+            4 => *aom_lpf_vertical_4_dual,
+            6 => *aom_lpf_vertical_6_dual,
+            8 => *aom_lpf_vertical_8_dual,
+            14 => *aom_lpf_vertical_14_dual,
             _ => return,
         }
         .expect("non-null function pointer");
@@ -1205,10 +1205,10 @@ unsafe fn dispatch_lpf_vert(
             c"filter_vert"
         );
         let func = match filter_length {
-            4 => aom_lpf_vertical_4,
-            6 => aom_lpf_vertical_6,
-            8 => aom_lpf_vertical_8,
-            14 => aom_lpf_vertical_14,
+            4 => *aom_lpf_vertical_4,
+            6 => *aom_lpf_vertical_6,
+            8 => *aom_lpf_vertical_8,
+            14 => *aom_lpf_vertical_14,
             _ => return,
         }
         .expect("non-null function pointer");
@@ -1246,10 +1246,10 @@ unsafe fn dispatch_lpf_horz(
         let dst_short = CONVERT_TO_SHORTPTR(dst_base).offset(elem_offset);
         if filter_type == USE_QUAD || filter_type == USE_DUAL {
             let func = match filter_length {
-                4 => aom_highbd_lpf_horizontal_4_dual,
-                6 => aom_highbd_lpf_horizontal_6_dual,
-                8 => aom_highbd_lpf_horizontal_8_dual,
-                14 => aom_highbd_lpf_horizontal_14_dual,
+                4 => *aom_highbd_lpf_horizontal_4_dual,
+                6 => *aom_highbd_lpf_horizontal_6_dual,
+                8 => *aom_highbd_lpf_horizontal_8_dual,
+                14 => *aom_highbd_lpf_horizontal_14_dual,
                 _ => return,
             }
             .expect("non-null function pointer");
@@ -1271,10 +1271,10 @@ unsafe fn dispatch_lpf_horz(
                 c"filter_horz"
             );
             let func = match filter_length {
-                4 => aom_highbd_lpf_horizontal_4,
-                6 => aom_highbd_lpf_horizontal_6,
-                8 => aom_highbd_lpf_horizontal_8,
-                14 => aom_highbd_lpf_horizontal_14,
+                4 => *aom_highbd_lpf_horizontal_4,
+                6 => *aom_highbd_lpf_horizontal_6,
+                8 => *aom_highbd_lpf_horizontal_8,
+                14 => *aom_highbd_lpf_horizontal_14,
                 _ => return,
             }
             .expect("non-null function pointer");
@@ -1286,20 +1286,20 @@ unsafe fn dispatch_lpf_horz(
     let dst = dst_base.offset(elem_offset);
     if filter_type == USE_QUAD {
         let func = match filter_length {
-            4 => aom_lpf_horizontal_4_quad,
-            6 => aom_lpf_horizontal_6_quad,
-            8 => aom_lpf_horizontal_8_quad,
-            14 => aom_lpf_horizontal_14_quad,
+            4 => *aom_lpf_horizontal_4_quad,
+            6 => *aom_lpf_horizontal_6_quad,
+            8 => *aom_lpf_horizontal_8_quad,
+            14 => *aom_lpf_horizontal_14_quad,
             _ => return,
         }
         .expect("non-null function pointer");
         func(dst, dst_stride, mblim, lim, hev_thr);
     } else if filter_type == USE_DUAL {
         let func = match filter_length {
-            4 => aom_lpf_horizontal_4_dual,
-            6 => aom_lpf_horizontal_6_dual,
-            8 => aom_lpf_horizontal_8_dual,
-            14 => aom_lpf_horizontal_14_dual,
+            4 => *aom_lpf_horizontal_4_dual,
+            6 => *aom_lpf_horizontal_6_dual,
+            8 => *aom_lpf_horizontal_8_dual,
+            14 => *aom_lpf_horizontal_14_dual,
             _ => return,
         }
         .expect("non-null function pointer");
@@ -1313,10 +1313,10 @@ unsafe fn dispatch_lpf_horz(
             c"filter_horz"
         );
         let func = match filter_length {
-            4 => aom_lpf_horizontal_4,
-            6 => aom_lpf_horizontal_6,
-            8 => aom_lpf_horizontal_8,
-            14 => aom_lpf_horizontal_14,
+            4 => *aom_lpf_horizontal_4,
+            6 => *aom_lpf_horizontal_6,
+            8 => *aom_lpf_horizontal_8,
+            14 => *aom_lpf_horizontal_14,
             _ => return,
         }
         .expect("non-null function pointer");
@@ -1868,67 +1868,9 @@ mod tests {
         assert_eq!(cm.lf_info.lvl[1][0][0][INTRA_FRAME as usize][0], 18);
     }
 
-    #[cfg(miri)]
-    unsafe extern "C-unwind" fn miri_lpf_vertical_8(
-        s: *mut u8,
-        pitch: i32,
-        _blimit: *const u8,
-        _limit: *const u8,
-        _thresh: *const u8,
-    ) {
-        let p = pitch as isize;
-        for r in 0..4isize {
-            let p0 = s.offset(r * p - 1);
-            let q0 = s.offset(r * p);
-            let a = p0.read();
-            let b = q0.read();
-            if b > a + 2 {
-                p0.write(a + 1);
-                q0.write(b - 1);
-            }
-        }
-    }
-
-    #[cfg(miri)]
-    unsafe extern "C-unwind" fn miri_lpf_horizontal_8(
-        s: *mut u8,
-        pitch: i32,
-        _blimit: *const u8,
-        _limit: *const u8,
-        _thresh: *const u8,
-    ) {
-        let p = pitch as isize;
-        for c in 0..4isize {
-            let p0 = s.offset(-p + c);
-            let q0 = s.offset(c);
-            let a = p0.read();
-            let b = q0.read();
-            if b > a + 2 {
-                p0.write(a + 1);
-                q0.write(b - 1);
-            }
-        }
-    }
-
     #[test]
     fn filter_block_plane_vert_and_horz_smooth_step_edge_and_negative_stride() {
-        #[cfg(not(miri))]
-        // SAFETY: idempotent RTCD table initialization.
-        unsafe {
-            aom_dsp_rtcd();
-        }
-        #[cfg(miri)]
-        {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| {
-                // SAFETY: initialized once under `Once` before concurrent reads under Miri.
-                unsafe {
-                    crate::aom_dsp::aom_dsp_rtcd::aom_lpf_vertical_8 = Some(miri_lpf_vertical_8);
-                    crate::aom_dsp::aom_dsp_rtcd::aom_lpf_horizontal_8 =
-                        Some(miri_lpf_horizontal_8);
-                }
-            });
-        }
+        aom_dsp_rtcd();
         // SAFETY: zero-initialized boxed POD structs.
         let mut cm: Box<AV1_COMMON> = unsafe { Box::new(core::mem::zeroed()) };
         let mut seq: Box<SequenceHeader> = unsafe { Box::new(core::mem::zeroed()) };

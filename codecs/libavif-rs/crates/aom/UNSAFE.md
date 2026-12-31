@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 24.61 % |
-| Function-body lines | 273,551 |
-| Safe function-body lines | 67,341 |
-| `unsafe` function-body lines | 206,210 |
-| `unsafe` regions | 5,805 |
-| Regions without a `SAFETY:` comment | 3,132 |
+| Safe share of function-body lines | 26.42 % |
+| Function-body lines | 273,476 |
+| Safe function-body lines | 72,276 |
+| `unsafe` function-body lines | 201,200 |
+| `unsafe` regions | 5,778 |
+| Regions without a `SAFETY:` comment | 3,113 |
 | Modules | 324 |
-| Modules without an `unsafe` region | 38 |
-| Modules under `#![forbid(unsafe_code)]` | 36 |
+| Modules without an `unsafe` region | 43 |
+| Modules under `#![forbid(unsafe_code)]` | 41 |
 
 ## Categories
 
@@ -45,9 +45,9 @@ No region is a measured exception so far.
 | Category | Regions | Without `SAFETY:` | Rule |
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
-| CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
+| CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,987 | 321 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,977 | 319 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -898,7 +898,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_mem/aom_mem.rs` | `fn aom_free` | translated C | `memblk` must either be null or a live pointer previously returned by `aom_memalign`, `aom_malloc`, or `aom_calloc` that has not yet been freed. |
 | `libaom/aom_mem/aom_mem.rs` | `fn aom_memset16` | translated C | caller guarantees that when `length > 0`, `dest` is non-null, 2-byte aligned, and valid for writing `length` (possibly uninitialized) `u16` elements. |
 | `libaom/aom_ports/mem_ops.rs` | `fn mem_get_le32_as_int` | translated C | caller guarantees `vmem` is non-null and points to at least 4 readable, initialized bytes (no alignment requirement). |
-| `libaom/aom_ports/x86.rs` | `fn xgetbv` | translated C | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_free_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` whose owned `buffer_alloc` (when `buffer_alloc_sz > 0`), `y_pyramid`, `corners`, and `metadata` pointers were allocated by their corresponding libaom allocators. |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_realloc_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG`. When `cb` is `Some`, caller guarantees `fb` is a valid writable `aom_codec_frame_buffer_t` not aliasing `ybf`, and `cb` upholds the libaom external frame buffer callback contract for `cb_priv`. |
 | `libaom/aom_scale/generic/yv12config.rs` | `fn aom_alloc_frame_buffer` | translated C | caller guarantees `ybf` is either null or points to a valid `YV12_BUFFER_CONFIG` (zero-initialized or previously allocated). |
@@ -1359,8 +1358,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/reconinter.rs` | `fn init_subpel_params` | translated C | caller guarantees `src_mv` and `inter_pred_params` (with a valid `scale_factors`) are readable and `subpel_params` is writable (possibly uninitialized). |
 | `libaom/av1/common/reconinter.rs` | `fn is_sub8x8_inter` | translated C | caller guarantees `xd` is readable, `plane` is in `0..3`, and when `bsize` has sub-8x8 chroma, `(*xd).mi` covers the `[-1..=0] x [-1..=0]` neighbors. |
 | `libaom/av1/common/reconinter.rs` | `fn set_default_interp_filters` | translated C | caller guarantees `mbmi` points to a writable `MB_MODE_INFO`. |
-| `libaom/av1/common/reconintra.rs` | `fn resolve_predictors` | translated C | caller guarantees `aom_dsp_rtcd()` has already completed (synchronizing all `aom_dsp` RTCD static function pointers via `std::sync::Once`), so dereferencing every `PredEntry::Rtcd` pointer is valid and race-free. |
-| `libaom/av1/common/reconintra.rs` | `unsafe` block in `predictors` | translated C | `aom_dsp_rtcd()` initializes all `aom_dsp` RTCD static function pointers once under `std::sync::Once`, establishing a happens-before edge before `resolve_predictors` reads those statics. |
 | `libaom/av1/common/reconintra.rs` | `fn dr_prediction_z1_raw` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements separated by `stride`, `above` is aligned for `T` and initialized for `((bw + bh - 1) << upsample_above) + 1` elements, and `dst` does not overlap `above`. |
 | `libaom/av1/common/reconintra.rs` | `fn dr_prediction_z2_raw` | translated C | caller guarantees `dst`, `above`, and `left` are aligned for `T`, `dst` has `bh` writable (possibly uninitialized) rows of `bw` elements at `stride`, `above` is initialized from `-(1 << upsample_above)` through `(bw << upsample_above) - (1 << upsample_above)`, `left` is initialized from `-(1 << upsample_left)` through `(bh << upsample_left) - (1 << upsample_left)`, and `dst` does not overlap `above` or `left`. |
 | `libaom/av1/common/reconintra.rs` | `fn dr_prediction_z3_raw` | translated C | caller guarantees `dst` is aligned for `T` and has `bh` writable (possibly uninitialized) rows of `bw` elements separated by `stride`, `left` is aligned for `T` and initialized for `((bw + bh - 1) << upsample_left) + 1` elements, and `dst` does not overlap `left`. |
@@ -1804,9 +1801,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encoder.rs` | `fn $bits12` | translated C | Caller supplies valid high-bitdepth source, reference, second_pred, and mask buffers and strides satisfying the block dimensions of `$inner`. |
 | `libaom/av1/encoder/encoder.rs` | `fn $bits10` | translated C | Caller supplies valid high-bitdepth reference, weighted source, and mask buffers satisfying the block dimensions of `$inner`. |
 | `libaom/av1/encoder/encoder.rs` | `fn $bits12` | translated C | Caller supplies valid high-bitdepth reference, weighted source, and mask buffers satisfying the block dimensions of `$inner`. |
-| `libaom/av1/encoder/encoder.rs` | `fn load_lowbd_vf_table` | translated C | Must be called after `aom_dsp_rtcd()` has initialized the RTCD variance globals. |
-| `libaom/av1/encoder/encoder.rs` | `fn load_highbd_vf_table` | translated C | Must be called after `aom_dsp_rtcd()` has initialized the RTCD high-bitdepth variance globals. |
-| `libaom/av1/encoder/encoder.rs` | `fn load_highbd_vf_table` | translated C | Must be called after `aom_dsp_rtcd()` has initialized the RTCD high-bitdepth variance globals. |
 | `libaom/av1/encoder/encoder.rs` | `fn report_oom` | translated C | `error` must point to a valid `aom_internal_error_info` with an active `jump::scope` (`setjmp != 0`). `debug_msg`, `release_msg`, and `file` must be NUL-terminated C strings. |
 | `libaom/av1/encoder/encoder.rs` | `fn checked_aom_calloc` | translated C | `error` must point to a valid `aom_internal_error_info` with `setjmp != 0`. Returns a non-null zeroed allocation from `aom_calloc` or unwinds via `aom_internal_error`. |
 | `libaom/av1/encoder/encoder.rs` | `fn checked_aom_malloc` | translated C | `error` must point to a valid `aom_internal_error_info` with `setjmp != 0`. Returns a non-null (uninitialized) allocation from `aom_malloc` or unwinds via `aom_internal_error`. |
@@ -2054,9 +2048,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/firstpass.rs` | `fn av1_twopass_zero_stats` | translated C | caller guarantees `section` is valid for writes (it may be uninitialized). |
 | `libaom/av1/encoder/firstpass.rs` | `fn av1_accumulate_stats` | translated C | caller guarantees `section` and `frame` point to initialized `FIRSTPASS_STATS` that do not alias each other mutably (read `frame` by copy so `section == frame` is also sound). |
 | `libaom/av1/encoder/firstpass.rs` | `fn av1_end_first_pass` | translated C | caller guarantees `cpi` points to an initialized `AV1_COMP` with valid `ppi` and `ppi->twopass.stats_buf_ctx`. |
-| `libaom/av1/encoder/firstpass.rs` | `fn highbd_get_block_variance_fn` | translated C | reads RTCD highbd MSE function pointers initialized during codec startup. |
-| `libaom/av1/encoder/firstpass.rs` | `fn highbd_get_block_variance_fn` | translated C | returns highbd MSE function pointers (dispatched where x86_64 SIMD exists). |
-| `libaom/av1/encoder/firstpass.rs` | `fn get_prediction_error_bitdepth` | translated C | reads RTCD MSE function pointer initialized during codec startup. |
+| `libaom/av1/encoder/firstpass.rs` | `fn get_prediction_error_bitdepth` | translated C | caller guarantees `src` and `ref_0` point to valid buffers for `bsize`. |
 | `libaom/av1/encoder/firstpass.rs` | `fn first_pass_motion_search` | translated C | caller guarantees `cpi` is valid for shared reads, `x` is exclusively owned by the current worker thread, and `ref_mv`, `best_mv`, `best_motion_err` are valid pointers. |
 | `libaom/av1/encoder/firstpass.rs` | `fn first_pass_intra_pred_and_calc_diff` | translated C | invoked by `av1_foreach_transformed_block_in_plane` with `arg` pointing to a valid `intra_pred_block_pass1_args` for the worker's `MACROBLOCK`. |
 | `libaom/av1/encoder/firstpass.rs` | `fn firstpass_intra_prediction` | translated C | caller guarantees `cpi` is valid for shared reads, `td` and `stats` belong exclusively to the current worker's block, and `this_frame` covers the block at `y_offset`/`uv_offset`. |
@@ -2740,7 +2732,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_encoder.rs` | 9 | 0 | 110 | 134 | translated C |
 | `libaom/aom/src/aom_image.rs` | 16 | 0 | 327 | 186 | translated C |
 | `libaom/aom_dsp/aom_convolve.rs` | 11 | 0 | 86 | 114 | translated C |
-| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 4 | 4 | 0 | 3,865 | CPU feature dispatch |
 | `libaom/aom_dsp/avg.rs` | 22 | 0 | 246 | 181 | translated C |
 | `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 51 | translated C |
 | `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
@@ -2775,8 +2766,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/variance.rs` | 136 | 0 | 607 | 411 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 4 | 0 | 31 | 27 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 0 | 7 | 1 | translated C |
-| `libaom/aom_ports/x86.rs` | 3 | 2 | 0 | 120 | translated C |
-| `libaom/aom_scale/aom_scale_rtcd.rs` | 4 | 4 | 0 | 8 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 188 | 205 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 61 | 255 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
@@ -2788,7 +2777,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,472 | 138 | translated C |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 13 | 0 | 420 | 864 | translated C |
-| `libaom/av1/common/av1_rtcd.rs` | 4 | 4 | 0 | 731 | CPU feature dispatch |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
 | `libaom/av1/common/blockd.rs` | 27 | 0 | 487 | 206 | translated C |
 | `libaom/av1/common/cdef.rs` | 12 | 0 | 91 | 531 | translated C |
@@ -2805,7 +2793,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/pred_common.rs` | 44 | 0 | 377 | 176 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 42 | 0 | 326 | 1,141 | translated C |
-| `libaom/av1/common/reconintra.rs` | 29 | 0 | 1,626 | 969 | translated C |
+| `libaom/av1/common/reconintra.rs` | 27 | 0 | 1,648 | 945 | translated C |
 | `libaom/av1/common/resize.rs` | 17 | 0 | 338 | 633 | translated C |
 | `libaom/av1/common/restoration.rs` | 27 | 0 | 380 | 1,238 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
@@ -2841,13 +2829,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodeframe_utils.rs` | 36 | 0 | 1,064 | 1,454 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 23 | 0 | 369 | 728 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 366 | 59 | translated C |
-| `libaom/av1/encoder/encoder.rs` | 142 | 0 | 2,819 | 4,816 | translated C |
+| `libaom/av1/encoder/encoder.rs` | 139 | 0 | 2,997 | 4,638 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 383 | 1,121 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 565 | 694 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 69 | 0 | 686 | 2,489 | translated C |
 | `libaom/av1/encoder/extend.rs` | 2 | 0 | 30 | 193 | translated C |
-| `libaom/av1/encoder/firstpass.rs` | 27 | 0 | 430 | 1,213 | translated C |
+| `libaom/av1/encoder/firstpass.rs` | 25 | 0 | 470 | 1,173 | translated C |
 | `libaom/av1/encoder/global_motion.rs` | 5 | 0 | 214 | 210 | translated C |
 | `libaom/av1/encoder/global_motion_facade.rs` | 4 | 0 | 107 | 368 | translated C |
 | `libaom/av1/encoder/gop_structure.rs` | 3 | 0 | 721 | 82 | translated C |
@@ -2955,7 +2943,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 21 | 9 | 211 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 42 | 42 | 0 | 678 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 49 | 49 | 0 | 654 | SIMD kernel |
-| `simd/aom_ports/aarch64_cpudetect.rs` | 5 | 5 | 11 | 44 | CPU feature dispatch |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 48 | 48 | 22 | 3,332 | SIMD kernel |
 | `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 1 | 0 | 13 | SIMD kernel |
 | `simd/av1/common/arm/cdef_block_neon.rs` | 19 | 19 | 2 | 854 | SIMD kernel |
@@ -3032,6 +3019,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `lib.rs` | 0 | no |
 | `libaom/aom/src/aom_integer.rs` | 52 | yes |
 | `libaom/aom_dsp/aom_dsp_common.rs` | 58 | yes |
+| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 3,865 | yes |
 | `libaom/aom_dsp/binary_codes_reader.rs` | 26 | yes |
 | `libaom/aom_dsp/binary_codes_writer.rs` | 67 | yes |
 | `libaom/aom_dsp/entcode.rs` | 19 | yes |
@@ -3042,7 +3030,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/recenter.rs` | 28 | yes |
 | `libaom/aom_ports/bitops.rs` | 12 | yes |
 | `libaom/aom_ports/mem.rs` | 1 | yes |
+| `libaom/aom_ports/x86.rs` | 62 | yes |
+| `libaom/aom_scale/aom_scale_rtcd.rs` | 3 | yes |
 | `libaom/av1/arg_defs.rs` | 0 | yes |
+| `libaom/av1/common/av1_rtcd.rs` | 733 | yes |
 | `libaom/av1/common/common.rs` | 5 | yes |
 | `libaom/av1/common/common_data.rs` | 0 | yes |
 | `libaom/av1/common/entropy.rs` | 166 | yes |
@@ -3061,6 +3052,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 21 | yes |
 | `simd/aom_dsp/x86/txfm_common_sse2.rs` | 6 | yes |
+| `simd/aom_ports/aarch64_cpudetect.rs` | 43 | yes |
 | `simd/av1/common/av1_txfm.rs` | 3 | yes |
 | `simd/av1/common/inv_txfm_tables.rs` | 0 | yes |
 | `simd/mod.rs` | 0 | no |

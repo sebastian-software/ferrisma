@@ -2643,10 +2643,7 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn selfguided_restoration_8bit_dual_and_single_radius_and_negative_stride() {
-        // SAFETY: idempotent RTCD table initialization.
-        unsafe {
-            crate::av1::common::av1_rtcd::av1_rtcd();
-        }
+        crate::av1::common::av1_rtcd::av1_rtcd();
         // Width = 16 matches AVX2's 16-pixel batch size so `flt0`/`flt1` reads never overrun
         // past `width * height`; strides >= 32 with guard rows and 32-byte alignment keep
         // AVX2 16-byte stores and over-reads strictly within allocation bounds.

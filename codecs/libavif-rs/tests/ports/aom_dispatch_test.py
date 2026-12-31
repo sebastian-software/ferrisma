@@ -25,21 +25,32 @@ HEADER = '''static void setup_rtcd_internal(void)
 
 
 def assignment(kernel):
-    return f'foo = Some({kernel});'
+    return f'rtcd.foo = Some({kernel});'
 
 
 SSE2 = f'    if flags & HAS_SSE2 != 0 {{\n        {assignment("foo_sse2")}\n    }}\n'
 AVX2 = f'    if flags & HAS_AVX2 != 0 {{\n        {assignment("foo_avx2")}\n    }}\n'
-UNIT = f'''use crate::scalar::{{bar_c, foo_c}};
+UNIT = f'''use std::sync::{{LazyLock, OnceLock}};
+use crate::scalar::{{bar_c, foo_c}};
 use crate::simd::foo_avx2;
 use crate::simd::foo_sse2;
-pub static mut foo: Option<
-    {FTYPE},
-> = None;
-unsafe extern "C-unwind" fn setup_rtcd_internal() {{
+#[derive(Default)]
+struct TestRtcd {{
+    foo: Option<{FTYPE}>,
+}}
+static TEST_RTCD: OnceLock<TestRtcd> = OnceLock::new();
+fn test_rtcd_table() -> &'static TestRtcd {{
+    TEST_RTCD.get_or_init(setup_rtcd_internal)
+}}
+pub static foo: LazyLock<Option<
+    {FTYPE}
+>> = LazyLock::new(|| test_rtcd_table().foo);
+fn setup_rtcd_internal() -> TestRtcd {{
     let flags: i32 = x86_simd_caps();
+    let mut rtcd = TestRtcd::default();
     {assignment("foo_c")}
-{SSE2}{AVX2}}}
+{SSE2}{AVX2}    rtcd
+}}
 '''
 SCALAR = '''pub unsafe extern "C-unwind" fn foo_c(
     mut a: *const u8,
@@ -97,11 +108,11 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace(SSE2, '    // ' + SSE2.lstrip()),
             UNIT.replace('HAS_SSE2 != 0', 'HAS_SSE2 == 0'),
             UNIT.replace(assignment('foo_avx2'), assignment('foo_avx2').replace(
-                ';', '.filter(|_| cfg!(debug_assertions)).or(foo);')),
-            UNIT.replace(assignment('foo_c'), 'foo = Some(foo_c).or(foo);'),
+                ';', '.filter(|_| cfg!(debug_assertions)).or(rtcd.foo);')),
+            UNIT.replace(assignment('foo_c'), 'rtcd.foo = Some(foo_c).or(rtcd.foo);'),
             UNIT.replace('fn setup_rtcd_internal', 'fn other'),
             UNIT + UNIT,
-            # Each kernel is imported by its own name, and each pointer starts empty.
+            # Each kernel is imported by its own name, and each dispatch slot reads its own OnceLock field.
             UNIT.replace('simd::foo_avx2', 'simd::other'),
             UNIT.replace('simd::foo_avx2', 'simd::foo_sse2'),
             UNIT.replace('simd::foo_avx2', 'scalar::foo_c as foo_avx2'),
@@ -109,12 +120,14 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace('{bar_c, foo_c}', '{bar_c as foo_c}'),
             UNIT.replace('use crate::simd::foo_avx2;', '// use crate::simd::foo_avx2;'),
             UNIT.replace('use crate::simd::foo_avx2;', '/*\nuse crate::simd::foo_avx2;\n*/'),
-            UNIT.replace('> = None;', '> = Some(foo_sse2);'),
-            UNIT.replace('pub static mut foo:', 'static mut foo:'),
-            UNIT.replace('unsafe extern "C-unwind" fn setup', '/*\nunsafe extern "C-unwind" fn setup')
-            + '*/\nunsafe extern "C-unwind" fn setup_rtcd_internal() {}\n',
-            UNIT.replace('*const u8', '*mut u8'),
+            UNIT.replace('LazyLock::new(|| test_rtcd_table().foo)', 'LazyLock::new(|| Some(foo_sse2))'),
+            UNIT.replace('LazyLock::new(|| test_rtcd_table().foo)', 'LazyLock::new(|| test_rtcd_table().bar)'),
+            UNIT.replace('pub static foo:', 'static foo:'),
             UNIT + 'pub static mut bar: Option<fn()> = None;\n',
+            UNIT.replace('fn setup_rtcd_internal', '/*\nfn setup_rtcd_internal')
+            + '*/\nfn setup_rtcd_internal() -> TestRtcd {}\n',
+            UNIT.replace('*const u8', '*mut u8'),
+            UNIT + 'pub static bar: LazyLock<Option<fn()>> = LazyLock::new(|| test_rtcd_table().bar);\n',
         ):
             self.assertNotEqual(changed, UNIT)
             self.assertNotEqual(self.problems(changed), [], changed)
