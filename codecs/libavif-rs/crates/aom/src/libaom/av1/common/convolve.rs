@@ -13,12 +13,9 @@
 
 use core::mem::MaybeUninit;
 
-use crate::aom_dsp::aom_convolve::{
-    aom_convolve_copy_c, aom_highbd_convolve_copy_c, get_filter_base, get_filter_offset,
-};
+use crate::aom_dsp::aom_convolve::{aom_convolve_copy_c, aom_highbd_convolve_copy_c};
 use crate::aom_dsp::aom_dsp_common::{clamp, clip_pixel, clip_pixel_highbd};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
-use crate::av1::common::filter::av1_get_interp_filter_subpel_kernel;
 use crate::platform::c_assert;
 use crate::types::*;
 
@@ -27,6 +24,23 @@ trait ConvPixel: Copy {
     fn to_i32(self) -> i32;
     fn clip(v: i32, bd: i32) -> Self;
     fn finalize_2d_sr(res: i32, bits: i32, bd: i32) -> Self;
+    fn intrabc_2d_horiz(src_row: &[Self], im_row: &mut [i16], bd: i32, round_0: i32);
+    fn intrabc_2d_vert(
+        row0: &[i16],
+        row1: &[i16],
+        dst_row: &mut [MaybeUninit<Self>],
+        offset_bits: i32,
+        round_1: i32,
+        bits: i32,
+        bd: i32,
+    );
+    fn intrabc_x(
+        src_row: &[Self],
+        dst_row: &mut [MaybeUninit<Self>],
+        round_0: i32,
+        bits: i32,
+        bd: i32,
+    );
 }
 
 impl ConvPixel for u8 {
@@ -46,6 +60,35 @@ impl ConvPixel for u8 {
     fn finalize_2d_sr(res: i32, bits: i32, _bd: i32) -> Self {
         clip_pixel((i32::from(res as i16) + ((1 << bits) >> 1)) >> bits)
     }
+
+    #[inline]
+    fn intrabc_2d_horiz(src_row: &[Self], im_row: &mut [i16], _bd: i32, _round_0: i32) {
+        intrabc_2d_horiz_u8(src_row, im_row);
+    }
+
+    #[inline]
+    fn intrabc_2d_vert(
+        row0: &[i16],
+        row1: &[i16],
+        dst_row: &mut [MaybeUninit<Self>],
+        _offset_bits: i32,
+        _round_1: i32,
+        _bits: i32,
+        _bd: i32,
+    ) {
+        intrabc_2d_vert_u8(row0, row1, dst_row);
+    }
+
+    #[inline]
+    fn intrabc_x(
+        src_row: &[Self],
+        dst_row: &mut [MaybeUninit<Self>],
+        _round_0: i32,
+        _bits: i32,
+        _bd: i32,
+    ) {
+        intrabc_x_row_u8(src_row, dst_row);
+    }
 }
 
 impl ConvPixel for u16 {
@@ -64,6 +107,35 @@ impl ConvPixel for u16 {
     #[inline(always)]
     fn finalize_2d_sr(res: i32, bits: i32, bd: i32) -> Self {
         clip_pixel_highbd((res + ((1 << bits) >> 1)) >> bits, bd)
+    }
+
+    #[inline]
+    fn intrabc_2d_horiz(src_row: &[Self], im_row: &mut [i16], bd: i32, round_0: i32) {
+        intrabc_2d_horiz_u16(src_row, im_row, bd, round_0);
+    }
+
+    #[inline]
+    fn intrabc_2d_vert(
+        row0: &[i16],
+        row1: &[i16],
+        dst_row: &mut [MaybeUninit<Self>],
+        offset_bits: i32,
+        round_1: i32,
+        bits: i32,
+        bd: i32,
+    ) {
+        intrabc_2d_vert_u16(row0, row1, dst_row, offset_bits, round_1, bits, bd);
+    }
+
+    #[inline]
+    fn intrabc_x(
+        src_row: &[Self],
+        dst_row: &mut [MaybeUninit<Self>],
+        round_0: i32,
+        bits: i32,
+        bd: i32,
+    ) {
+        intrabc_x_row_u16(src_row, dst_row, round_0, bits, bd);
     }
 }
 
@@ -669,20 +741,490 @@ fn col_span(
     (min_col, (max_col - min_col + 1) as usize)
 }
 
-// SAFETY: caller guarantees `src` is aligned for `T` and covers `h` readable
-// rows spanning the resampled columns at `src_stride`, `dst` is aligned for `T`
-// and covers `h` writable (possibly uninitialized) rows of `w` `T` at
-// `dst_stride` not aliasing `src`, and `x_filters` points to `64 *
-// UPSCALE_NORMATIVE_TAPS` readable `i16` coefficients.
+mod raw_conv {
+    use core::marker::PhantomData;
+    use core::mem::MaybeUninit;
+
+    use crate::aom_dsp::aom_convolve::{get_filter_base, get_filter_offset};
+    use crate::av1::common::filter::av1_get_interp_filter_subpel_kernel;
+    use crate::types::{InterpFilterParams, InterpKernel, CONV_BUF_TYPE};
+
+    pub(super) struct SrcRows<'a, T> {
+        ptr: *const T,
+        stride: isize,
+        min_y: isize,
+        end_y: isize,
+        col_off: isize,
+        row_len: usize,
+        _marker: PhantomData<&'a [T]>,
+    }
+
+    pub(super) struct DstRows<'a, T> {
+        ptr: *mut T,
+        stride: isize,
+        h: usize,
+        w: usize,
+        _marker: PhantomData<&'a mut [T]>,
+    }
+
+    pub(super) struct ConvBufRows<'a> {
+        ptr: *mut CONV_BUF_TYPE,
+        stride: isize,
+        h: usize,
+        w: usize,
+        has_conv: bool,
+        conv_init: bool,
+        _marker: PhantomData<&'a mut [CONV_BUF_TYPE]>,
+    }
+
+    pub(super) struct ConvSpec<T> {
+        pub(super) src: *const T,
+        pub(super) src_stride: isize,
+        pub(super) src_min_y: isize,
+        pub(super) src_end_y: isize,
+        pub(super) src_col_off: isize,
+        pub(super) src_row_len: usize,
+        pub(super) dst: *mut T,
+        pub(super) dst_stride: isize,
+        pub(super) dst_h: usize,
+        pub(super) dst_w: usize,
+        pub(super) conv: *mut CONV_BUF_TYPE,
+        pub(super) conv_stride: isize,
+        pub(super) has_conv: bool,
+        pub(super) conv_init: bool,
+    }
+
+    pub(super) enum WienerFilter<'a> {
+        Fixed([i16; 8]),
+        Table {
+            offset_q4: i32,
+            table: &'a [InterpKernel; 16],
+        },
+    }
+
+    #[inline]
+    fn from_spec<'a, T>(s: ConvSpec<T>) -> (SrcRows<'a, T>, DstRows<'a, T>, ConvBufRows<'a>) {
+        (
+            SrcRows {
+                ptr: s.src,
+                stride: s.src_stride,
+                min_y: s.src_min_y,
+                end_y: s.src_end_y,
+                col_off: s.src_col_off,
+                row_len: s.src_row_len,
+                _marker: PhantomData,
+            },
+            DstRows {
+                ptr: s.dst,
+                stride: s.dst_stride,
+                h: s.dst_h,
+                w: s.dst_w,
+                _marker: PhantomData,
+            },
+            ConvBufRows {
+                ptr: s.conv,
+                stride: s.conv_stride,
+                h: s.dst_h,
+                w: s.dst_w,
+                has_conv: s.has_conv,
+                conv_init: s.conv_init,
+                _marker: PhantomData,
+            },
+        )
+    }
+
+    // SAFETY: caller guarantees `spec.src` covers readable rows `src_min_y..src_end_y` of
+    // length `src_row_len` starting at `src_col_off` with stride `src_stride`; `spec.dst`
+    // covers `dst_h x dst_w` writable elements at `dst_stride` not aliasing `src` or `conv`;
+    // and when `has_conv`, `spec.conv` covers `dst_h x dst_w` `CONV_BUF_TYPE` entries at
+    // `conv_stride` (initialized if `conv_init`).
+    #[inline]
+    pub(super) unsafe fn open<'a, T>(
+        spec: ConvSpec<T>,
+    ) -> (SrcRows<'a, T>, DstRows<'a, T>, ConvBufRows<'a>) {
+        from_spec(spec)
+    }
+
+    impl<'a, T: Copy> SrcRows<'a, T> {
+        #[inline]
+        pub(super) fn row(&self, y: isize) -> &'a [T] {
+            assert!(y >= self.min_y && y < self.end_y);
+            // SAFETY: `y` is within `[min_y, end_y)` validated by `raw_conv::open`.
+            unsafe {
+                core::slice::from_raw_parts(
+                    self.ptr.offset(y * self.stride + self.col_off),
+                    self.row_len,
+                )
+            }
+        }
+    }
+
+    impl<'a, T: Copy> DstRows<'a, T> {
+        #[inline]
+        pub(super) fn row_mut(&mut self, y: usize) -> &mut [MaybeUninit<T>] {
+            assert!(y < self.h);
+            // SAFETY: `y < h` and `dst` is exclusively writable per `raw_conv::open`.
+            unsafe {
+                core::slice::from_raw_parts_mut(
+                    self.ptr
+                        .offset(y as isize * self.stride)
+                        .cast::<MaybeUninit<T>>(),
+                    self.w,
+                )
+            }
+        }
+    }
+
+    impl<'a> ConvBufRows<'a> {
+        #[inline]
+        pub(super) fn row(&self, y: usize) -> &[CONV_BUF_TYPE] {
+            assert!(self.has_conv && self.conv_init && y < self.h);
+            // SAFETY: `y < h` and `conv` is initialized per `raw_conv::open`.
+            unsafe {
+                core::slice::from_raw_parts(self.ptr.offset(y as isize * self.stride), self.w)
+            }
+        }
+
+        #[inline]
+        pub(super) fn row_mut(&mut self, y: usize) -> &mut [MaybeUninit<CONV_BUF_TYPE>] {
+            assert!(self.has_conv && y < self.h);
+            // SAFETY: `y < h` and `conv` is exclusively writable per `raw_conv::open`.
+            unsafe {
+                core::slice::from_raw_parts_mut(
+                    self.ptr
+                        .offset(y as isize * self.stride)
+                        .cast::<MaybeUninit<CONV_BUF_TYPE>>(),
+                    self.w,
+                )
+            }
+        }
+    }
+
+    // SAFETY: caller guarantees `params` is valid and covers `subpel_idx..subpel_idx + count`.
+    #[inline]
+    pub(super) unsafe fn subpel_slice<'a>(
+        params: *const InterpFilterParams,
+        subpel_idx: i32,
+        count: usize,
+    ) -> &'a [i16] {
+        let ptr = av1_get_interp_filter_subpel_kernel(params, subpel_idx);
+        core::slice::from_raw_parts(ptr, (*params).taps as usize * count)
+    }
+
+    // SAFETY: caller guarantees `filter` points to 8 readable `i16`s when `(step_q4 & 15) == 0`,
+    // or into a 256-byte-aligned `[InterpKernel; 16]` table otherwise.
+    #[inline]
+    pub(super) unsafe fn wiener_filter<'a>(filter: *const i16, step_q4: i32) -> WienerFilter<'a> {
+        if (step_q4 & 15) == 0 {
+            WienerFilter::Fixed(*(filter as *const [i16; 8]))
+        } else {
+            let base = get_filter_base(filter);
+            WienerFilter::Table {
+                offset_q4: get_filter_offset(filter, base),
+                table: &*(base as *const [InterpKernel; 16]),
+            }
+        }
+    }
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
-unsafe fn convolve_horiz_rs_raw<T: ConvPixel>(
+fn make_spec<T>(
     src: *const T,
-    src_stride: i32,
+    src_stride: isize,
+    src_min_y: isize,
+    src_end_y: isize,
+    src_col_off: isize,
+    src_row_len: usize,
     dst: *mut T,
-    dst_stride: i32,
+    dst_stride: isize,
     w: i32,
     h: i32,
-    x_filters: *const i16,
+    cp: Option<&ConvolveParams>,
+) -> raw_conv::ConvSpec<T> {
+    let (conv, conv_stride, has_conv, conv_init) = match cp {
+        Some(c) => (c.dst, c.dst_stride as isize, true, c.do_average != 0),
+        None => (core::ptr::null_mut(), 0, false, false),
+    };
+    if w <= 0 || h <= 0 {
+        return raw_conv::ConvSpec {
+            src: core::ptr::null(),
+            src_stride: 0,
+            src_min_y: 0,
+            src_end_y: 0,
+            src_col_off: 0,
+            src_row_len: 0,
+            dst: core::ptr::null_mut(),
+            dst_stride: 0,
+            dst_h: 0,
+            dst_w: 0,
+            conv: core::ptr::null_mut(),
+            conv_stride: 0,
+            has_conv: false,
+            conv_init: false,
+        };
+    }
+    raw_conv::ConvSpec {
+        src,
+        src_stride,
+        src_min_y,
+        src_end_y,
+        src_col_off,
+        src_row_len,
+        dst,
+        dst_stride,
+        dst_h: h as usize,
+        dst_w: w as usize,
+        conv,
+        conv_stride,
+        has_conv,
+        conv_init,
+    }
+}
+
+type Buf2d<T> = (*const T, i32, *mut T, i32, i32, i32);
+
+#[inline]
+fn spec_rect<T>(
+    b: Buf2d<T>,
+    extra_h: isize,
+    extra_w: usize,
+    cp: Option<&ConvolveParams>,
+) -> raw_conv::ConvSpec<T> {
+    let (src, ss, dst, ds, w, h) = b;
+    make_spec(
+        src,
+        ss as isize,
+        0,
+        h as isize + extra_h,
+        0,
+        w.max(0) as usize + extra_w,
+        dst,
+        ds as isize,
+        w,
+        h,
+        cp,
+    )
+}
+
+#[inline]
+fn spec_2d<T>(
+    b: Buf2d<T>,
+    tx: usize,
+    ty: usize,
+    cp: Option<&ConvolveParams>,
+) -> raw_conv::ConvSpec<T> {
+    let (src, ss, dst, ds, w, h) = b;
+    let (fv, fh) = (ty as isize / 2 - 1, tx as isize / 2 - 1);
+    let len = (w.max(0) as usize) + tx.saturating_sub(1);
+    make_spec(
+        src,
+        ss as isize,
+        -fv,
+        h as isize + ty as isize - 1 - fv,
+        -fh,
+        len,
+        dst,
+        ds as isize,
+        w,
+        h,
+        cp,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn spec_y<T>(
+    src: *const T,
+    ss: i32,
+    dst: *mut T,
+    ds: i32,
+    w: i32,
+    h: i32,
+    ty: usize,
+    cp: Option<&ConvolveParams>,
+) -> raw_conv::ConvSpec<T> {
+    let fv = ty as isize / 2 - 1;
+    make_spec(
+        src,
+        ss as isize,
+        -fv,
+        h as isize + ty as isize - 1 - fv,
+        0,
+        w.max(0) as usize,
+        dst,
+        ds as isize,
+        w,
+        h,
+        cp,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn spec_x<T>(
+    src: *const T,
+    ss: i32,
+    dst: *mut T,
+    ds: i32,
+    w: i32,
+    h: i32,
+    tx: usize,
+    cp: Option<&ConvolveParams>,
+) -> raw_conv::ConvSpec<T> {
+    let fh = tx as isize / 2 - 1;
+    let len = (w.max(0) as usize) + tx.saturating_sub(1);
+    make_spec(
+        src,
+        ss as isize,
+        0,
+        h as isize,
+        -fh,
+        len,
+        dst,
+        ds as isize,
+        w,
+        h,
+        cp,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn spec_rs<T>(
+    src: *const T,
+    ss: i32,
+    dst: *mut T,
+    ds: i32,
+    w: i32,
+    h: i32,
+    x0_qn: i32,
+    x_step_qn: i32,
+) -> (isize, raw_conv::ConvSpec<T>) {
+    if w <= 0 || h <= 0 {
+        return (0, make_spec(src, 0, 0, 0, 0, 0, dst, 0, w, h, None));
+    }
+    let (mc, span) = col_span(
+        x0_qn,
+        x_step_qn,
+        w as usize,
+        RS_SCALE_SUBPEL_BITS,
+        (UPSCALE_NORMATIVE_TAPS / 2 - 1) as isize,
+        UPSCALE_NORMATIVE_TAPS as usize,
+    );
+    (
+        mc,
+        make_spec(
+            src,
+            ss as isize,
+            0,
+            h as isize,
+            mc,
+            span,
+            dst,
+            ds as isize,
+            w,
+            h,
+            None,
+        ),
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn spec_scale<T>(
+    b: Buf2d<T>,
+    taps: (usize, usize),
+    q: (i32, i32, i32, i32),
+    cp: &ConvolveParams,
+) -> (isize, raw_conv::ConvSpec<T>) {
+    let (src, ss, dst, ds, w, h) = b;
+    let ((tx, ty), (x0, xs, y0, ys)) = (taps, q);
+    if w <= 0 || h <= 0 {
+        return (0, make_spec(src, 0, 0, 0, 0, 0, dst, 0, w, h, None));
+    }
+    let (fv, fh) = (ty as isize / 2 - 1, tx as isize / 2 - 1);
+    let im_h = ((((h - 1) * ys + y0) >> SCALE_SUBPEL_BITS) + ty as i32) as isize;
+    let (mc, span) = col_span(x0, xs, w as usize, SCALE_SUBPEL_BITS, fh, tx);
+    let copt = (cp.is_compound != 0).then_some(cp);
+    (
+        mc,
+        make_spec(
+            src,
+            ss as isize,
+            -fv,
+            im_h - fv,
+            mc,
+            span,
+            dst,
+            ds as isize,
+            w,
+            h,
+            copt,
+        ),
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn spec_wiener<T: ConvPixel>(
+    src: *const T,
+    ss: isize,
+    dst: *mut T,
+    ds: isize,
+    w: i32,
+    h: i32,
+    fx: &raw_conv::WienerFilter<'_>,
+    x_step_q4: i32,
+    fy: &raw_conv::WienerFilter<'_>,
+    y_step_q4: i32,
+) -> (isize, usize, raw_conv::ConvSpec<T>) {
+    let x0 = match fx {
+        raw_conv::WienerFilter::Fixed(_) => 0,
+        raw_conv::WienerFilter::Table { offset_q4, .. } => *offset_q4,
+    };
+    let y0 = match fy {
+        raw_conv::WienerFilter::Fixed(_) => 0,
+        raw_conv::WienerFilter::Table { offset_q4, .. } => *offset_q4,
+    };
+    let extra = if T::IS_HIGHBD {
+        SUBPEL_TAPS
+    } else {
+        SUBPEL_TAPS - 1
+    };
+    let im_h = ((((h - 1) * y_step_q4 + y0) >> SUBPEL_BITS) + extra).max(0) as usize;
+    if w <= 0 || h <= 0 {
+        return (0, im_h, make_spec(src, 0, 0, 0, 0, 0, dst, 0, w, h, None));
+    }
+    let half = (SUBPEL_TAPS / 2 - 1) as isize;
+    let (mc, span) = col_span(x0, x_step_q4, w as usize, SUBPEL_BITS, half, 8);
+    (
+        mc,
+        im_h,
+        make_spec(
+            src,
+            ss,
+            -half,
+            im_h as isize - half,
+            mc,
+            span,
+            dst,
+            ds,
+            w,
+            h,
+            None,
+        ),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convolve_horiz_rs_safe<T: ConvPixel>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
+    w: i32,
+    h: i32,
+    min_col: isize,
+    x_filters: &[i16],
     x0_qn: i32,
     x_step_qn: i32,
     bd: i32,
@@ -690,32 +1232,12 @@ unsafe fn convolve_horiz_rs_raw<T: ConvPixel>(
     if w <= 0 || h <= 0 {
         return;
     }
-    let w_usize = w as usize;
-    let h_usize = h as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    let taps = UPSCALE_NORMATIVE_TAPS as usize;
-    let (min_col, span_len) = col_span(
-        x0_qn,
-        x_step_qn,
-        w_usize,
-        RS_SCALE_SUBPEL_BITS,
-        (UPSCALE_NORMATIVE_TAPS / 2 - 1) as isize,
-        taps,
-    );
-    let x_filters_slice = core::slice::from_raw_parts(x_filters, (1 << 6) * taps);
-    for y in 0..h_usize {
-        let src_row =
-            core::slice::from_raw_parts(src.offset(y as isize * src_stride + min_col), span_len);
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-            w_usize,
-        );
+    for y in 0..h as usize {
         convolve_horiz_rs_row(
-            src_row,
+            src.row(y as isize),
             min_col,
-            dst_row,
-            x_filters_slice,
+            dst.row_mut(y),
+            x_filters,
             x0_qn,
             x_step_qn,
             bd,
@@ -723,8 +1245,7 @@ unsafe fn convolve_horiz_rs_raw<T: ConvPixel>(
     }
 }
 
-// SAFETY: caller guarantees `src`, `dst`, and `x_filters` satisfy
-// `convolve_horiz_rs_raw::<u8>` preconditions.
+// SAFETY: caller guarantees `src`, `dst`, and `x_filters` satisfy 8-bit horizontal RS preconditions.
 pub unsafe extern "C-unwind" fn av1_convolve_horiz_rs_c(
     src: *const u8,
     src_stride: i32,
@@ -736,13 +1257,13 @@ pub unsafe extern "C-unwind" fn av1_convolve_horiz_rs_c(
     x0_qn: i32,
     x_step_qn: i32,
 ) {
-    convolve_horiz_rs_raw::<u8>(
-        src, src_stride, dst, dst_stride, w, h, x_filters, x0_qn, x_step_qn, 8,
-    );
+    let (mc, spec) = spec_rs(src, src_stride, dst, dst_stride, w, h, x0_qn, x_step_qn);
+    let (s, mut d, _) = raw_conv::open(spec);
+    let xf = core::slice::from_raw_parts(x_filters, 64 * UPSCALE_NORMATIVE_TAPS as usize);
+    convolve_horiz_rs_safe(&s, &mut d, w, h, mc, xf, x0_qn, x_step_qn, 8);
 }
 
-// SAFETY: caller guarantees `src`, `dst`, and `x_filters` satisfy
-// `convolve_horiz_rs_raw::<u16>` preconditions for bit depth `bd`.
+// SAFETY: caller guarantees `src`, `dst`, and `x_filters` satisfy highbd horizontal RS preconditions.
 pub unsafe extern "C-unwind" fn av1_highbd_convolve_horiz_rs_c(
     src: *const u16,
     src_stride: i32,
@@ -755,34 +1276,62 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_horiz_rs_c(
     x_step_qn: i32,
     bd: i32,
 ) {
-    convolve_horiz_rs_raw::<u16>(
-        src, src_stride, dst, dst_stride, w, h, x_filters, x0_qn, x_step_qn, bd,
-    );
+    let (mc, spec) = spec_rs(src, src_stride, dst, dst_stride, w, h, x0_qn, x_step_qn);
+    let (s, mut d, _) = raw_conv::open(spec);
+    let xf = core::slice::from_raw_parts(x_filters, 64 * UPSCALE_NORMATIVE_TAPS as usize);
+    convolve_horiz_rs_safe(&s, &mut d, w, h, mc, xf, x0_qn, x_step_qn, bd);
 }
 
-// SAFETY: caller guarantees `filter_params_x`, `filter_params_y`, and
-// `conv_params` point to valid initialized structs, `src` covers `h + taps_y -
-// 1` readable rows of `w + taps_x - 1` `T` starting at `(-fo_vert, -fo_horiz)`,
-// and `dst` / `conv_params.dst` cover `h x w` writable/readable rows per
-// `IS_DIST_WTD` and `do_average`, not aliasing `src`.
+#[inline]
+fn with_scratch_i16(need: usize, f: impl FnOnce(&mut [i16])) {
+    #[cold]
+    #[inline(never)]
+    fn large(f: impl FnOnce(&mut [i16])) {
+        let mut buf = [0i16; 34304];
+        f(&mut buf);
+    }
+    if need <= 512 {
+        let mut buf = [0i16; 512];
+        f(&mut buf[..need]);
+    } else if need <= 4096 {
+        let mut buf = [0i16; 4096];
+        f(&mut buf[..need]);
+    } else {
+        large(f);
+    }
+}
+
+#[inline]
+fn with_scratch_u16(need: usize, f: impl FnOnce(&mut [u16])) {
+    #[cold]
+    #[inline(never)]
+    fn large(f: impl FnOnce(&mut [u16])) {
+        let mut buf = [0u16; 33664];
+        f(&mut buf);
+    }
+    if need <= 1024 {
+        let mut buf = [0u16; 1024];
+        f(&mut buf[..need]);
+    } else if need <= 4096 {
+        let mut buf = [0u16; 4096];
+        f(&mut buf[..need]);
+    } else {
+        large(f);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-unsafe fn convolve_2d_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
-    src: *const T,
-    src_stride: i32,
-    dst: *mut T,
-    dst_stride: i32,
+fn convolve_2d_safe<T: ConvPixel, const IS_DIST_WTD: bool>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
+    conv: &mut raw_conv::ConvBufRows<'_>,
     w: i32,
     h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
+    x_filter: &[i16],
+    y_filter: &[i16],
+    cp: ConvolveParams,
     bd: i32,
 ) {
-    let cp = *conv_params;
-    let taps_x = (*filter_params_x).taps as usize;
-    let taps_y = (*filter_params_y).taps as usize;
     let bits = FILTER_BITS * 2 - cp.round_0 - cp.round_1;
     if !IS_DIST_WTD {
         c_assert!(
@@ -808,148 +1357,84 @@ unsafe fn convolve_2d_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
 
     let w_usize = w as usize;
     let h_usize = h as usize;
-    let im_h = h_usize + taps_y - 1;
-    let fo_vert = (taps_y as isize) / 2 - 1;
-    let fo_horiz = (taps_x as isize) / 2 - 1;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    let dst16_stride = cp.dst_stride as isize;
+    let im_h = h_usize + y_filter.len() - 1;
+    let fo_vert = (y_filter.len() as isize) / 2 - 1;
 
-    let x_filter_ptr =
-        av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
-    let y_filter_ptr =
-        av1_get_interp_filter_subpel_kernel(filter_params_y, subpel_y_qn & SUBPEL_MASK);
-    let x_filter = core::slice::from_raw_parts(x_filter_ptr, taps_x);
-    let y_filter = core::slice::from_raw_parts(y_filter_ptr, taps_y);
-
-    let mut im_block = [0i16; 17792];
-    let src_row_len = w_usize + taps_x - 1;
-    for y in 0..im_h {
-        let src_row = core::slice::from_raw_parts(
-            src.offset((y as isize - fo_vert) * src_stride - fo_horiz),
-            src_row_len,
-        );
-        let im_row = &mut im_block[y * w_usize..(y + 1) * w_usize];
-        convolve_2d_horiz_row(src_row, im_row, x_filter, bd, cp.round_0);
-    }
-
-    let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
-    if IS_DIST_WTD {
-        let round_offset =
-            (1 << (offset_bits - cp.round_1)) + (1 << (offset_bits - cp.round_1 - 1));
-        let mut row_res = [0i32; MAX_SB_SIZE as usize];
-        for y in 0..h_usize {
-            convolve_2d_dist_wtd_vert_sums(
-                &im_block,
-                w_usize,
-                y,
-                w_usize,
-                y_filter,
-                offset_bits,
-                cp.round_1,
-                &mut row_res,
+    with_scratch_i16(im_h * w_usize, |im_block| {
+        for y in 0..im_h {
+            let im_row = &mut im_block[y * w_usize..(y + 1) * w_usize];
+            convolve_2d_horiz_row(
+                src.row(y as isize - fo_vert),
+                im_row,
+                x_filter,
+                bd,
+                cp.round_0,
             );
-            let conv_ptr = cp.dst.offset(y as isize * dst16_stride);
-            if cp.do_average != 0 {
-                let conv_row = core::slice::from_raw_parts(conv_ptr, w_usize);
-                let dst_row = core::slice::from_raw_parts_mut(
-                    dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
+        }
+
+        let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
+        if IS_DIST_WTD {
+            let round_offset =
+                (1 << (offset_bits - cp.round_1)) + (1 << (offset_bits - cp.round_1 - 1));
+            let mut row_res = [0i32; MAX_SB_SIZE as usize];
+            for y in 0..h_usize {
+                convolve_2d_dist_wtd_vert_sums(
+                    im_block,
                     w_usize,
+                    y,
+                    w_usize,
+                    y_filter,
+                    offset_bits,
+                    cp.round_1,
+                    &mut row_res,
                 );
-                convolve_dist_wtd_combine_row(
-                    &row_res[..w_usize],
-                    conv_row,
-                    dst_row,
-                    &cp,
-                    round_offset,
+                if cp.do_average != 0 {
+                    convolve_dist_wtd_combine_row(
+                        &row_res[..w_usize],
+                        conv.row(y),
+                        dst.row_mut(y),
+                        &cp,
+                        round_offset,
+                        bits,
+                        bd,
+                    );
+                } else {
+                    store_conv_row(&row_res[..w_usize], conv.row_mut(y));
+                }
+            }
+        } else {
+            for y in 0..h_usize {
+                convolve_2d_sr_vert_row(
+                    im_block,
+                    w_usize,
+                    y,
+                    dst.row_mut(y),
+                    y_filter,
+                    offset_bits,
+                    cp.round_1,
                     bits,
                     bd,
                 );
-            } else {
-                let conv_row = core::slice::from_raw_parts_mut(
-                    conv_ptr.cast::<MaybeUninit<CONV_BUF_TYPE>>(),
-                    w_usize,
-                );
-                store_conv_row(&row_res[..w_usize], conv_row);
             }
         }
-    } else {
-        for y in 0..h_usize {
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                w_usize,
-            );
-            convolve_2d_sr_vert_row(
-                &im_block,
-                w_usize,
-                y,
-                dst_row,
-                y_filter,
-                offset_bits,
-                cp.round_1,
-                bits,
-                bd,
-            );
-        }
-    }
+    });
 }
 
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`,
-// and `conv_params` satisfy `convolve_2d_raw::<u8, false>` preconditions.
-pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    convolve_2d_raw::<u8, false>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        filter_params_y,
-        subpel_x_qn,
-        subpel_y_qn,
-        conv_params,
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `filter_params_y` is valid with `taps <= 12`, `src`
-// covers `h + taps - 1` readable rows of `w` `T` starting at `-fo_vert`, and
-// `dst` / `conv_params.dst` cover `h x w` rows per `IS_DIST_WTD` and
-// `do_average`, not aliasing `src`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn convolve_y_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
-    src: *const T,
-    src_stride: i32,
-    dst: *mut T,
-    dst_stride: i32,
+fn convolve_y_safe<T: ConvPixel, const IS_DIST_WTD: bool>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
+    conv: &mut raw_conv::ConvBufRows<'_>,
     w: i32,
     h: i32,
-    filter_params_y: *const InterpFilterParams,
-    subpel_y_qn: i32,
-    conv_params: *const ConvolveParams,
+    y_filter: &[i16],
+    conv_params: Option<ConvolveParams>,
     bd: i32,
 ) {
-    let taps_y = (*filter_params_y).taps as usize;
+    let taps_y = y_filter.len();
     let fo_vert = (taps_y as isize) / 2 - 1;
-    let y_filter_ptr =
-        av1_get_interp_filter_subpel_kernel(filter_params_y, subpel_y_qn & SUBPEL_MASK);
-    let y_filter = core::slice::from_raw_parts(y_filter_ptr, taps_y);
-
     if IS_DIST_WTD {
-        let cp = *conv_params;
+        let cp = conv_params.expect("dist_wtd requires conv_params");
         let bits = FILTER_BITS - cp.round_0;
         let round_bits = 2 * FILTER_BITS - cp.round_0 - cp.round_1;
         if T::IS_HIGHBD {
@@ -972,21 +1457,14 @@ unsafe fn convolve_y_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
             return;
         }
         let w_usize = w as usize;
-        let h_usize = h as usize;
-        let src_stride = src_stride as isize;
-        let dst_stride = dst_stride as isize;
-        let dst16_stride = cp.dst_stride as isize;
         let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
         let round_offset =
             (1 << (offset_bits - cp.round_1)) + (1 << (offset_bits - cp.round_1 - 1));
         let mut row_res = [0i32; MAX_SB_SIZE as usize];
         let mut src_rows: [&[T]; 12] = [&[]; 12];
-        for y in 0..h_usize {
+        for y in 0..h as usize {
             for (k, slot) in src_rows.iter_mut().enumerate().take(taps_y) {
-                *slot = core::slice::from_raw_parts(
-                    src.offset((y as isize - fo_vert + k as isize) * src_stride),
-                    w_usize,
-                );
+                *slot = src.row(y as isize - fo_vert + k as isize);
             }
             convolve_y_dist_wtd_sums(
                 &src_rows[..taps_y],
@@ -997,102 +1475,45 @@ unsafe fn convolve_y_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
                 round_offset,
                 &mut row_res,
             );
-            let conv_ptr = cp.dst.offset(y as isize * dst16_stride);
             if cp.do_average != 0 {
-                let conv_row = core::slice::from_raw_parts(conv_ptr, w_usize);
-                let dst_row = core::slice::from_raw_parts_mut(
-                    dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                    w_usize,
-                );
                 convolve_dist_wtd_combine_row(
                     &row_res[..w_usize],
-                    conv_row,
-                    dst_row,
+                    conv.row(y),
+                    dst.row_mut(y),
                     &cp,
                     round_offset,
                     round_bits,
                     bd,
                 );
             } else {
-                let conv_row = core::slice::from_raw_parts_mut(
-                    conv_ptr.cast::<MaybeUninit<CONV_BUF_TYPE>>(),
-                    w_usize,
-                );
-                store_conv_row(&row_res[..w_usize], conv_row);
+                store_conv_row(&row_res[..w_usize], conv.row_mut(y));
             }
         }
     } else {
         if w <= 0 || h <= 0 {
             return;
         }
-        let w_usize = w as usize;
-        let h_usize = h as usize;
-        let src_stride = src_stride as isize;
-        let dst_stride = dst_stride as isize;
         let mut src_rows: [&[T]; 12] = [&[]; 12];
-        for y in 0..h_usize {
+        for y in 0..h as usize {
             for (k, slot) in src_rows.iter_mut().enumerate().take(taps_y) {
-                *slot = core::slice::from_raw_parts(
-                    src.offset((y as isize - fo_vert + k as isize) * src_stride),
-                    w_usize,
-                );
+                *slot = src.row(y as isize - fo_vert + k as isize);
             }
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                w_usize,
-            );
-            convolve_y_sr_row(&src_rows[..taps_y], dst_row, y_filter, bd);
+            convolve_y_sr_row(&src_rows[..taps_y], dst.row_mut(y), y_filter, bd);
         }
     }
 }
 
-// SAFETY: caller guarantees `src`, `dst`, and `filter_params_y` satisfy
-// `convolve_y_raw::<u8, false>` preconditions.
-pub unsafe extern "C-unwind" fn av1_convolve_y_sr_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_y: *const InterpFilterParams,
-    subpel_y_qn: i32,
-) {
-    convolve_y_raw::<u8, false>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_y,
-        subpel_y_qn,
-        core::ptr::null(),
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `filter_params_x` and `conv_params` are valid,
-// `src` covers `h` readable rows of `w + taps - 1` `T` starting at `-fo_horiz`,
-// and `dst` / `conv_params.dst` cover `h x w` rows per `IS_DIST_WTD` and
-// `do_average`, not aliasing `src`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn convolve_x_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
-    src: *const T,
-    src_stride: i32,
-    dst: *mut T,
-    dst_stride: i32,
+fn convolve_x_safe<T: ConvPixel, const IS_DIST_WTD: bool>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
+    conv: &mut raw_conv::ConvBufRows<'_>,
     w: i32,
     h: i32,
-    filter_params_x: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    conv_params: *mut ConvolveParams,
+    x_filter: &[i16],
+    cp: ConvolveParams,
     bd: i32,
 ) {
-    let cp = *conv_params;
-    let taps_x = (*filter_params_x).taps as usize;
-    let fo_horiz = (taps_x as isize) / 2 - 1;
-
     if IS_DIST_WTD {
         let bits = FILTER_BITS - cp.round_1;
         let round_bits = 2 * FILTER_BITS - cp.round_0 - cp.round_1;
@@ -1116,25 +1537,13 @@ unsafe fn convolve_x_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
             return;
         }
         let w_usize = w as usize;
-        let h_usize = h as usize;
-        let src_stride = src_stride as isize;
-        let dst_stride = dst_stride as isize;
-        let dst16_stride = cp.dst_stride as isize;
         let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
         let round_offset =
             (1 << (offset_bits - cp.round_1)) + (1 << (offset_bits - cp.round_1 - 1));
-        let x_filter_ptr =
-            av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
-        let x_filter = core::slice::from_raw_parts(x_filter_ptr, taps_x);
-        let src_row_len = w_usize + taps_x - 1;
         let mut row_res = [0i32; MAX_SB_SIZE as usize];
-        for y in 0..h_usize {
-            let src_row = core::slice::from_raw_parts(
-                src.offset(y as isize * src_stride - fo_horiz),
-                src_row_len,
-            );
+        for y in 0..h as usize {
             convolve_x_dist_wtd_sums(
-                src_row,
+                src.row(y as isize),
                 w_usize,
                 x_filter,
                 cp.round_0,
@@ -1142,28 +1551,18 @@ unsafe fn convolve_x_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
                 round_offset,
                 &mut row_res,
             );
-            let conv_ptr = cp.dst.offset(y as isize * dst16_stride);
             if cp.do_average != 0 {
-                let conv_row = core::slice::from_raw_parts(conv_ptr, w_usize);
-                let dst_row = core::slice::from_raw_parts_mut(
-                    dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                    w_usize,
-                );
                 convolve_dist_wtd_combine_row(
                     &row_res[..w_usize],
-                    conv_row,
-                    dst_row,
+                    conv.row(y),
+                    dst.row_mut(y),
                     &cp,
                     round_offset,
                     round_bits,
                     bd,
                 );
             } else {
-                let conv_row = core::slice::from_raw_parts_mut(
-                    conv_ptr.cast::<MaybeUninit<CONV_BUF_TYPE>>(),
-                    w_usize,
-                );
-                store_conv_row(&row_res[..w_usize], conv_row);
+                store_conv_row(&row_res[..w_usize], conv.row_mut(y));
             }
         }
     } else {
@@ -1185,73 +1584,42 @@ unsafe fn convolve_x_raw<T: ConvPixel, const IS_DIST_WTD: bool>(
         if w <= 0 || h <= 0 {
             return;
         }
-        let w_usize = w as usize;
-        let h_usize = h as usize;
-        let src_stride = src_stride as isize;
-        let dst_stride = dst_stride as isize;
-        let x_filter_ptr =
-            av1_get_interp_filter_subpel_kernel(filter_params_x, subpel_x_qn & SUBPEL_MASK);
-        let x_filter = core::slice::from_raw_parts(x_filter_ptr, taps_x);
-        let src_row_len = w_usize + taps_x - 1;
-        for y in 0..h_usize {
-            let src_row = core::slice::from_raw_parts(
-                src.offset(y as isize * src_stride - fo_horiz),
-                src_row_len,
+        for y in 0..h as usize {
+            convolve_x_sr_row(
+                src.row(y as isize),
+                dst.row_mut(y),
+                x_filter,
+                cp.round_0,
+                bits,
+                bd,
             );
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                w_usize,
-            );
-            convolve_x_sr_row(src_row, dst_row, x_filter, cp.round_0, bits, bd);
         }
     }
 }
 
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, and `conv_params`
-// satisfy `convolve_x_raw::<u8, false>` preconditions.
-pub unsafe extern "C-unwind" fn av1_convolve_x_sr_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
+#[allow(clippy::too_many_arguments)]
+fn convolve_2d_sr_intrabc_safe<T: ConvPixel>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
     w: i32,
     h: i32,
-    filter_params_x: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    convolve_x_raw::<u8, false>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        subpel_x_qn,
-        conv_params,
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `filter_params_x`, `filter_params_y`, and
-// `conv_params` are valid for 2-tap IntraBC convolution, `src` covers `h + 1`
-// readable rows of `w + 1` `u8` at `src_stride`, and `dst` covers `h` writable
-// (possibly uninitialized) rows of `w` `u8` at `dst_stride` not aliasing `src`.
-pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
+    taps_x: i32,
+    taps_y: i32,
     subpel_x_qn: i32,
     subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
+    cp: ConvolveParams,
+    bd: i32,
 ) {
-    let cp = *conv_params;
+    let bits = FILTER_BITS * 2 - cp.round_0 - cp.round_1;
+    if T::IS_HIGHBD {
+        c_assert!(
+            bits >= 0,
+            c"bits >= 0",
+            c"upstream/aom/av1/common/convolve.c",
+            806,
+            c"av1_highbd_convolve_2d_sr_intrabc_c"
+        );
+    }
     c_assert!(
         subpel_x_qn == 8,
         c"subpel_x_qn == 8",
@@ -1267,7 +1635,7 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
         c"av1_convolve_2d_sr_intrabc_c"
     );
     c_assert!(
-        (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
+        taps_x == 2 && taps_y == 2,
         c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
         c"upstream/aom/av1/common/convolve.c",
         200,
@@ -1292,38 +1660,32 @@ pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
     }
     let w_usize = w as usize;
     let h_usize = h as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    let mut im_block = [0i16; 17792];
-    for y in 0..=h_usize {
-        let src_row = core::slice::from_raw_parts(src.offset(y as isize * src_stride), w_usize + 1);
-        intrabc_2d_horiz_u8(src_row, &mut im_block[y * w_usize..(y + 1) * w_usize]);
-    }
-    for y in 0..h_usize {
-        let row0 = &im_block[y * w_usize..(y + 1) * w_usize];
-        let row1 = &im_block[(y + 1) * w_usize..(y + 2) * w_usize];
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(y as isize * dst_stride)
-                .cast::<MaybeUninit<u8>>(),
-            w_usize,
-        );
-        intrabc_2d_vert_u8(row0, row1, dst_row);
-    }
+    with_scratch_i16((h_usize + 1) * w_usize, |im_block| {
+        for y in 0..=h_usize {
+            T::intrabc_2d_horiz(
+                src.row(y as isize),
+                &mut im_block[y * w_usize..(y + 1) * w_usize],
+                bd,
+                cp.round_0,
+            );
+        }
+        let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
+        for y in 0..h_usize {
+            let r0 = &im_block[y * w_usize..(y + 1) * w_usize];
+            let r1 = &im_block[(y + 1) * w_usize..(y + 2) * w_usize];
+            T::intrabc_2d_vert(r0, r1, dst.row_mut(y), offset_bits, cp.round_1, bits, bd);
+        }
+    });
 }
 
-// SAFETY: caller guarantees `filter_params_y` is valid for 2-tap IntraBC, `src`
-// covers `h + 1` readable rows of `w` `u8` at `src_stride`, and `dst` covers
-// `h` writable (possibly uninitialized) rows of `w` `u8` at `dst_stride` not
-// aliasing `src`.
-pub unsafe extern "C-unwind" fn av1_convolve_y_sr_intrabc_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
+fn convolve_y_sr_intrabc_safe<T: ConvPixel>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
     w: i32,
     h: i32,
-    filter_params_y: *const InterpFilterParams,
+    taps_y: i32,
     subpel_y_qn: i32,
+    bd: i32,
 ) {
     c_assert!(
         subpel_y_qn == 8,
@@ -1333,7 +1695,7 @@ pub unsafe extern "C-unwind" fn av1_convolve_y_sr_intrabc_c(
         c"av1_convolve_y_sr_intrabc_c"
     );
     c_assert!(
-        (*filter_params_y).taps as i32 == 2,
+        taps_y == 2,
         c"filter_params_y->taps == 2",
         c"upstream/aom/av1/common/convolve.c",
         251,
@@ -1342,37 +1704,37 @@ pub unsafe extern "C-unwind" fn av1_convolve_y_sr_intrabc_c(
     if w <= 0 || h <= 0 {
         return;
     }
-    let w_usize = w as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
     for y in 0..h as usize {
-        let row0 = core::slice::from_raw_parts(src.offset(y as isize * src_stride), w_usize);
-        let row1 = core::slice::from_raw_parts(src.offset((y as isize + 1) * src_stride), w_usize);
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(y as isize * dst_stride)
-                .cast::<MaybeUninit<u8>>(),
-            w_usize,
+        intrabc_y_row(
+            src.row(y as isize),
+            src.row(y as isize + 1),
+            dst.row_mut(y),
+            bd,
         );
-        intrabc_y_row(row0, row1, dst_row, 8);
     }
 }
 
-// SAFETY: caller guarantees `filter_params_x` and `conv_params` are valid for
-// 2-tap IntraBC, `src` covers `h` readable rows of `w + 1` `u8` at
-// `src_stride`, and `dst` covers `h` writable (possibly uninitialized) rows of
-// `w` `u8` at `dst_stride` not aliasing `src`.
-pub unsafe extern "C-unwind" fn av1_convolve_x_sr_intrabc_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
+#[allow(clippy::too_many_arguments)]
+fn convolve_x_sr_intrabc_safe<T: ConvPixel>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
     w: i32,
     h: i32,
-    filter_params_x: *const InterpFilterParams,
+    taps_x: i32,
     subpel_x_qn: i32,
-    conv_params: *mut ConvolveParams,
+    cp: ConvolveParams,
+    bd: i32,
 ) {
-    let cp = *conv_params;
+    let bits = FILTER_BITS - cp.round_0;
+    if T::IS_HIGHBD {
+        c_assert!(
+            bits >= 0,
+            c"bits >= 0",
+            c"upstream/aom/av1/common/convolve.c",
+            886,
+            c"av1_highbd_convolve_x_sr_intrabc_c"
+        );
+    }
     c_assert!(
         subpel_x_qn == 8,
         c"subpel_x_qn == 8",
@@ -1381,7 +1743,7 @@ pub unsafe extern "C-unwind" fn av1_convolve_x_sr_intrabc_c(
         c"av1_convolve_x_sr_intrabc_c"
     );
     c_assert!(
-        (*filter_params_x).taps as i32 == 2,
+        taps_x == 2,
         c"filter_params_x->taps == 2",
         c"upstream/aom/av1/common/convolve.c",
         275,
@@ -1397,122 +1759,20 @@ pub unsafe extern "C-unwind" fn av1_convolve_x_sr_intrabc_c(
     if w <= 0 || h <= 0 {
         return;
     }
-    let w_usize = w as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
     for y in 0..h as usize {
-        let src_row = core::slice::from_raw_parts(src.offset(y as isize * src_stride), w_usize + 1);
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(y as isize * dst_stride)
-                .cast::<MaybeUninit<u8>>(),
-            w_usize,
-        );
-        intrabc_x_row_u8(src_row, dst_row);
+        T::intrabc_x(src.row(y as isize), dst.row_mut(y), cp.round_0, bits, bd);
     }
 }
 
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`,
-// and `conv_params` satisfy `convolve_2d_raw::<u8, true>` preconditions.
-pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
+fn dist_wtd_convolve_2d_copy_safe<T: ConvPixel>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
+    conv: &mut raw_conv::ConvBufRows<'_>,
     w: i32,
     h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    convolve_2d_raw::<u8, true>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        filter_params_y,
-        subpel_x_qn,
-        subpel_y_qn,
-        conv_params,
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_y`, and `conv_params`
-// satisfy `convolve_y_raw::<u8, true>` preconditions.
-pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_y_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_y: *const InterpFilterParams,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    convolve_y_raw::<u8, true>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_y,
-        subpel_y_qn,
-        conv_params,
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, and `conv_params`
-// satisfy `convolve_x_raw::<u8, true>` preconditions.
-pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_x_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    convolve_x_raw::<u8, true>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        subpel_x_qn,
-        conv_params,
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `conv_params` is valid, `src` covers `h` readable
-// rows of `w` `T` at `src_stride`, `conv_params.dst` covers `h x w`
-// `CONV_BUF_TYPE` entries at `conv_params.dst_stride` (initialized when
-// `do_average != 0`), and `dst` covers `h x w` writable `T` rows when
-// `do_average != 0`, none aliasing each other.
-#[allow(clippy::too_many_arguments)]
-unsafe fn dist_wtd_convolve_2d_copy_raw<T: ConvPixel>(
-    src: *const T,
-    src_stride: i32,
-    dst: *mut T,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    conv_params: *mut ConvolveParams,
+    cp: ConvolveParams,
     bd: i32,
 ) {
-    let cp = *conv_params;
     let bits = FILTER_BITS * 2 - cp.round_1 - cp.round_0;
     if T::IS_HIGHBD {
         c_assert!(
@@ -1527,77 +1787,51 @@ unsafe fn dist_wtd_convolve_2d_copy_raw<T: ConvPixel>(
         return;
     }
     let w_usize = w as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    let dst16_stride = cp.dst_stride as isize;
     let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
     let round_offset = (1 << (offset_bits - cp.round_1)) + (1 << (offset_bits - cp.round_1 - 1));
     let mut row_res = [0i32; MAX_SB_SIZE as usize];
     for y in 0..h as usize {
-        let src_row = core::slice::from_raw_parts(src.offset(y as isize * src_stride), w_usize);
-        convolve_copy_dist_wtd_sums(src_row, bits, round_offset, &mut row_res[..w_usize]);
-        let conv_ptr = cp.dst.offset(y as isize * dst16_stride);
+        convolve_copy_dist_wtd_sums(
+            src.row(y as isize),
+            bits,
+            round_offset,
+            &mut row_res[..w_usize],
+        );
         if cp.do_average != 0 {
-            let conv_row = core::slice::from_raw_parts(conv_ptr, w_usize);
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                w_usize,
-            );
             convolve_dist_wtd_combine_row(
                 &row_res[..w_usize],
-                conv_row,
-                dst_row,
+                conv.row(y),
+                dst.row_mut(y),
                 &cp,
                 round_offset,
                 bits,
                 bd,
             );
         } else {
-            let conv_row = core::slice::from_raw_parts_mut(
-                conv_ptr.cast::<MaybeUninit<CONV_BUF_TYPE>>(),
-                w_usize,
-            );
-            store_conv_row(&row_res[..w_usize], conv_row);
+            store_conv_row(&row_res[..w_usize], conv.row_mut(y));
         }
     }
 }
 
-// SAFETY: caller guarantees `src`, `dst`, and `conv_params` satisfy
-// `dist_wtd_convolve_2d_copy_raw::<u8>` preconditions.
-pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_copy_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    dist_wtd_convolve_2d_copy_raw::<u8>(src, src_stride, dst, dst_stride, w, h, conv_params, 8);
-}
-
-// SAFETY: caller guarantees `filter_params_x`, `filter_params_y`, and
-// `conv_params` are valid, `src` covers the scaled input window across `im_h`
-// rows at `src_stride`, `dst` / `conv_params.dst` cover `h x w` rows per
-// `is_compound` and `do_average`, and none alias `src`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn convolve_2d_scale_raw<T: ConvPixel>(
-    src: *const T,
-    src_stride: i32,
-    dst: *mut T,
-    dst_stride: i32,
+fn convolve_2d_scale_safe<T: ConvPixel>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
+    conv: &mut raw_conv::ConvBufRows<'_>,
     w: i32,
     h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
+    x_filters_table: &[i16],
+    y_filters_table: &[i16],
+    taps_x: usize,
+    taps_y: usize,
+    min_col: isize,
     subpel_x_qn: i32,
     x_step_qn: i32,
     subpel_y_qn: i32,
     y_step_qn: i32,
-    conv_params: *mut ConvolveParams,
+    cp: ConvolveParams,
     bd: i32,
 ) {
-    let cp = *conv_params;
     let bits = FILTER_BITS * 2 - cp.round_0 - cp.round_1;
     c_assert!(
         bits >= 0,
@@ -1612,992 +1846,98 @@ unsafe fn convolve_2d_scale_raw<T: ConvPixel>(
 
     let w_usize = w as usize;
     let h_usize = h as usize;
-    let taps_x = (*filter_params_x).taps as usize;
-    let taps_y = (*filter_params_y).taps as usize;
     let fo_vert = (taps_y as isize) / 2 - 1;
     let fo_horiz = (taps_x as isize) / 2 - 1;
     let im_h =
         ((((h - 1) * y_step_qn + subpel_y_qn) >> SCALE_SUBPEL_BITS) + taps_y as i32) as usize;
 
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    let dst16_stride = cp.dst_stride as isize;
+    with_scratch_i16(im_h * w_usize, |im_block| {
+        for y in 0..im_h {
+            let im_row = &mut im_block[y * w_usize..(y + 1) * w_usize];
+            convolve_2d_scale_horiz_row(
+                src.row(y as isize - fo_vert),
+                min_col,
+                im_row,
+                x_filters_table,
+                taps_x,
+                fo_horiz,
+                subpel_x_qn,
+                x_step_qn,
+                bd,
+                cp.round_0,
+            );
+        }
 
-    let x_filters_base = av1_get_interp_filter_subpel_kernel(filter_params_x, 0);
-    let x_filters_table = core::slice::from_raw_parts(x_filters_base, (1 << 4) * taps_x);
-    let (min_col, span_len) = col_span(
-        subpel_x_qn,
-        x_step_qn,
-        w_usize,
-        SCALE_SUBPEL_BITS,
-        fo_horiz,
-        taps_x,
-    );
-
-    let mut im_block = [0i16; 34304];
-    for y in 0..im_h {
-        let src_row = core::slice::from_raw_parts(
-            src.offset((y as isize - fo_vert) * src_stride + min_col),
-            span_len,
-        );
-        let im_row = &mut im_block[y * w_usize..(y + 1) * w_usize];
-        convolve_2d_scale_horiz_row(
-            src_row,
-            min_col,
-            im_row,
-            x_filters_table,
-            taps_x,
-            fo_horiz,
-            subpel_x_qn,
-            x_step_qn,
-            bd,
-            cp.round_0,
-        );
-    }
-
-    let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
-    let round_offset = (1 << (offset_bits - cp.round_1)) + (1 << (offset_bits - cp.round_1 - 1));
-    let mut row_res = [0i32; MAX_SB_SIZE as usize];
-    let mut y_qn = subpel_y_qn;
-    for y in 0..h_usize {
-        let y_base = (y_qn >> SCALE_SUBPEL_BITS) as usize;
-        let y_filter_idx = (y_qn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS;
-        c_assert!(
-            y_filter_idx < (1 << 4),
-            c"y_filter_idx < SUBPEL_SHIFTS",
-            c"upstream/aom/av1/common/convolve.c",
-            540,
-            c"convolve_2d_scale_raw"
-        );
-        let y_filter_ptr = av1_get_interp_filter_subpel_kernel(filter_params_y, y_filter_idx);
-        let y_filter = core::slice::from_raw_parts(y_filter_ptr, taps_y);
-        convolve_2d_scale_vert_sums(
-            &im_block,
-            w_usize,
-            y_base,
-            w_usize,
-            y_filter,
-            offset_bits,
-            cp.round_1,
-            &mut row_res,
-        );
-        if cp.is_compound != 0 {
-            let conv_ptr = cp.dst.offset(y as isize * dst16_stride);
-            if cp.do_average != 0 {
-                let conv_row = core::slice::from_raw_parts(conv_ptr, w_usize);
-                let dst_row = core::slice::from_raw_parts_mut(
-                    dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                    w_usize,
-                );
-                convolve_dist_wtd_combine_row(
+        let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
+        let round_offset =
+            (1 << (offset_bits - cp.round_1)) + (1 << (offset_bits - cp.round_1 - 1));
+        let mut row_res = [0i32; MAX_SB_SIZE as usize];
+        let mut y_qn = subpel_y_qn;
+        for y in 0..h_usize {
+            let y_base = (y_qn >> SCALE_SUBPEL_BITS) as usize;
+            let y_filter_idx = (y_qn & SCALE_SUBPEL_MASK) >> SCALE_EXTRA_BITS;
+            c_assert!(
+                y_filter_idx < (1 << 4),
+                c"y_filter_idx < SUBPEL_SHIFTS",
+                c"upstream/aom/av1/common/convolve.c",
+                540,
+                c"convolve_2d_scale_raw"
+            );
+            let y_off = (y_filter_idx as usize) * taps_y;
+            let y_filter = &y_filters_table[y_off..y_off + taps_y];
+            convolve_2d_scale_vert_sums(
+                im_block,
+                w_usize,
+                y_base,
+                w_usize,
+                y_filter,
+                offset_bits,
+                cp.round_1,
+                &mut row_res,
+            );
+            if cp.is_compound != 0 {
+                if cp.do_average != 0 {
+                    convolve_dist_wtd_combine_row(
+                        &row_res[..w_usize],
+                        conv.row(y),
+                        dst.row_mut(y),
+                        &cp,
+                        round_offset,
+                        bits,
+                        bd,
+                    );
+                } else {
+                    store_conv_row(&row_res[..w_usize], conv.row_mut(y));
+                }
+            } else {
+                convolve_scale_store_single(
                     &row_res[..w_usize],
-                    conv_row,
-                    dst_row,
-                    &cp,
+                    dst.row_mut(y),
                     round_offset,
                     bits,
                     bd,
                 );
-            } else {
-                let conv_row = core::slice::from_raw_parts_mut(
-                    conv_ptr.cast::<MaybeUninit<CONV_BUF_TYPE>>(),
-                    w_usize,
-                );
-                store_conv_row(&row_res[..w_usize], conv_row);
             }
-        } else {
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                w_usize,
-            );
-            convolve_scale_store_single(&row_res[..w_usize], dst_row, round_offset, bits, bd);
+            y_qn += y_step_qn;
         }
-        y_qn += y_step_qn;
-    }
+    });
 }
 
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`,
-// and `conv_params` satisfy `convolve_2d_scale_raw::<u8>` preconditions.
-pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    x_step_qn: i32,
-    subpel_y_qn: i32,
-    y_step_qn: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    convolve_2d_scale_raw::<u8>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        filter_params_y,
-        subpel_x_qn,
-        x_step_qn,
-        subpel_y_qn,
-        y_step_qn,
-        conv_params,
-        8,
-    );
-}
-
-// SAFETY: caller guarantees `interp_filters` points to 2 valid
-// `*const InterpFilterParams` pointers, `conv_params` is valid, and `src`/`dst`
-// satisfy the selected 8-bit convolution kernel's preconditions.
-pub unsafe extern "C-unwind" fn av1_convolve_2d_facade(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    interp_filters: *mut *const InterpFilterParams,
-    subpel_x_qn: i32,
-    x_step_q4: i32,
-    subpel_y_qn: i32,
-    y_step_q4: i32,
-    scaled: i32,
-    conv_params: *mut ConvolveParams,
-) {
-    let filter_params_x = *interp_filters.offset(0);
-    let filter_params_y = *interp_filters.offset(1);
-    if (*filter_params_x).taps as i32 == 2 || (*filter_params_y).taps as i32 == 2 {
-        c_assert!(
-            (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
-            c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
-            c"upstream/aom/av1/common/convolve.c",
-            655,
-            c"av1_convolve_2d_facade"
-        );
-        c_assert!(
-            scaled == 0,
-            c"!scaled",
-            c"upstream/aom/av1/common/convolve.c",
-            656,
-            c"av1_convolve_2d_facade"
-        );
-        if subpel_x_qn != 0 && subpel_y_qn != 0 {
-            av1_convolve_2d_sr_intrabc_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                filter_params_y,
-                subpel_x_qn,
-                subpel_y_qn,
-                conv_params,
-            );
-            return;
-        } else if subpel_x_qn != 0 {
-            av1_convolve_x_sr_intrabc_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                subpel_x_qn,
-                conv_params,
-            );
-            return;
-        } else if subpel_y_qn != 0 {
-            av1_convolve_y_sr_intrabc_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_y,
-                subpel_y_qn,
-            );
-            return;
-        }
-    }
-    if scaled != 0 {
-        if (*conv_params).is_compound != 0 {
-            c_assert!(
-                !(*conv_params).dst.is_null(),
-                c"conv_params->dst != NULL",
-                c"upstream/aom/av1/common/convolve.c",
-                585,
-                c"convolve_2d_scale_wrapper"
-            );
-        }
-        av1_convolve_2d_scale_c(
-            src,
-            src_stride,
-            dst,
-            dst_stride,
-            w,
-            h,
-            filter_params_x,
-            filter_params_y,
-            subpel_x_qn,
-            x_step_q4,
-            subpel_y_qn,
-            y_step_q4,
-            conv_params,
-        );
-    } else if (*conv_params).is_compound != 0 {
-        match (subpel_x_qn != 0, subpel_y_qn != 0) {
-            (false, false) => {
-                av1_dist_wtd_convolve_2d_copy_c(src, src_stride, dst, dst_stride, w, h, conv_params)
-            }
-            (true, false) => av1_dist_wtd_convolve_x_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                subpel_x_qn,
-                conv_params,
-            ),
-            (false, true) => av1_dist_wtd_convolve_y_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_y,
-                subpel_y_qn,
-                conv_params,
-            ),
-            (true, true) => av1_dist_wtd_convolve_2d_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                filter_params_y,
-                subpel_x_qn,
-                subpel_y_qn,
-                conv_params,
-            ),
-        }
-    } else {
-        match (subpel_x_qn != 0, subpel_y_qn != 0) {
-            (false, false) => {
-                aom_convolve_copy_c(src, src_stride as isize, dst, dst_stride as isize, w, h)
-            }
-            (true, false) => av1_convolve_x_sr_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                subpel_x_qn,
-                conv_params,
-            ),
-            (false, true) => av1_convolve_y_sr_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_y,
-                subpel_y_qn,
-            ),
-            (true, true) => av1_convolve_2d_sr_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                filter_params_y,
-                subpel_x_qn,
-                subpel_y_qn,
-                conv_params,
-            ),
-        }
-    }
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, and `conv_params`
-// satisfy `convolve_x_raw::<u16, false>` preconditions for bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    convolve_x_raw::<u16, false>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        subpel_x_qn,
-        conv_params,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `src`, `dst`, and `filter_params_y` satisfy
-// `convolve_y_raw::<u16, false>` preconditions for bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_y: *const InterpFilterParams,
-    subpel_y_qn: i32,
-    bd: i32,
-) {
-    convolve_y_raw::<u16, false>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_y,
-        subpel_y_qn,
-        core::ptr::null(),
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`,
-// and `conv_params` satisfy `convolve_2d_raw::<u16, false>` preconditions for
-// bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    convolve_2d_raw::<u16, false>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        filter_params_y,
-        subpel_x_qn,
-        subpel_y_qn,
-        conv_params,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `filter_params_x`, `filter_params_y`, and
-// `conv_params` are valid for highbd 2-tap IntraBC, `src` covers `h + 1`
-// readable rows of `w + 1` `u16` at `src_stride`, and `dst` covers `h` writable
-// (possibly uninitialized) rows of `w` `u16` at `dst_stride` not aliasing `src`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_intrabc_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    let cp = *conv_params;
-    let bits = FILTER_BITS * 2 - cp.round_0 - cp.round_1;
-    c_assert!(
-        bits >= 0,
-        c"bits >= 0",
-        c"upstream/aom/av1/common/convolve.c",
-        806,
-        c"av1_highbd_convolve_2d_sr_intrabc_c"
-    );
-    c_assert!(
-        subpel_x_qn == 8,
-        c"subpel_x_qn == 8",
-        c"upstream/aom/av1/common/convolve.c",
-        807,
-        c"av1_highbd_convolve_2d_sr_intrabc_c"
-    );
-    c_assert!(
-        subpel_y_qn == 8,
-        c"subpel_y_qn == 8",
-        c"upstream/aom/av1/common/convolve.c",
-        808,
-        c"av1_highbd_convolve_2d_sr_intrabc_c"
-    );
-    c_assert!(
-        (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
-        c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
-        c"upstream/aom/av1/common/convolve.c",
-        809,
-        c"av1_highbd_convolve_2d_sr_intrabc_c"
-    );
-    c_assert!(
-        cp.round_0 + cp.round_1 == 2 * 7,
-        c"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS",
-        c"upstream/aom/av1/common/convolve.c",
-        810,
-        c"av1_highbd_convolve_2d_sr_intrabc_c"
-    );
-    c_assert!(
-        w <= (1 << 7) && h <= (1 << 7),
-        c"w <= MAX_SB_SIZE && h <= MAX_SB_SIZE",
-        c"upstream/aom/av1/common/convolve.c",
-        820,
-        c"av1_highbd_convolve_2d_sr_intrabc_c"
-    );
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let w_usize = w as usize;
-    let h_usize = h as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    let mut im_block = [0i16; 17792];
-    for y in 0..=h_usize {
-        let src_row = core::slice::from_raw_parts(src.offset(y as isize * src_stride), w_usize + 1);
-        intrabc_2d_horiz_u16(
-            src_row,
-            &mut im_block[y * w_usize..(y + 1) * w_usize],
-            bd,
-            cp.round_0,
-        );
-    }
-    let offset_bits = bd + 2 * FILTER_BITS - cp.round_0;
-    for y in 0..h_usize {
-        let row0 = &im_block[y * w_usize..(y + 1) * w_usize];
-        let row1 = &im_block[(y + 1) * w_usize..(y + 2) * w_usize];
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(y as isize * dst_stride)
-                .cast::<MaybeUninit<u16>>(),
-            w_usize,
-        );
-        intrabc_2d_vert_u16(row0, row1, dst_row, offset_bits, cp.round_1, bits, bd);
-    }
-}
-
-// SAFETY: caller guarantees `filter_params_y` is valid for 2-tap IntraBC, `src`
-// covers `h + 1` readable rows of `w` `u16` at `src_stride`, and `dst` covers
-// `h` writable (possibly uninitialized) rows of `w` `u16` at `dst_stride` not
-// aliasing `src`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_intrabc_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_y: *const InterpFilterParams,
-    subpel_y_qn: i32,
-    bd: i32,
-) {
-    c_assert!(
-        subpel_y_qn == 8,
-        c"subpel_y_qn == 8",
-        c"upstream/aom/av1/common/convolve.c",
-        862,
-        c"av1_highbd_convolve_y_sr_intrabc_c"
-    );
-    c_assert!(
-        (*filter_params_y).taps as i32 == 2,
-        c"filter_params_y->taps == 2",
-        c"upstream/aom/av1/common/convolve.c",
-        863,
-        c"av1_highbd_convolve_y_sr_intrabc_c"
-    );
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let w_usize = w as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    for y in 0..h as usize {
-        let row0 = core::slice::from_raw_parts(src.offset(y as isize * src_stride), w_usize);
-        let row1 = core::slice::from_raw_parts(src.offset((y as isize + 1) * src_stride), w_usize);
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(y as isize * dst_stride)
-                .cast::<MaybeUninit<u16>>(),
-            w_usize,
-        );
-        intrabc_y_row(row0, row1, dst_row, bd);
-    }
-}
-
-// SAFETY: caller guarantees `filter_params_x` and `conv_params` are valid for
-// highbd 2-tap IntraBC, `src` covers `h` readable rows of `w + 1` `u16` at
-// `src_stride`, and `dst` covers `h` writable (possibly uninitialized) rows of
-// `w` `u16` at `dst_stride` not aliasing `src`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_intrabc_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    let cp = *conv_params;
-    let bits = FILTER_BITS - cp.round_0;
-    c_assert!(
-        bits >= 0,
-        c"bits >= 0",
-        c"upstream/aom/av1/common/convolve.c",
-        886,
-        c"av1_highbd_convolve_x_sr_intrabc_c"
-    );
-    c_assert!(
-        subpel_x_qn == 8,
-        c"subpel_x_qn == 8",
-        c"upstream/aom/av1/common/convolve.c",
-        887,
-        c"av1_highbd_convolve_x_sr_intrabc_c"
-    );
-    c_assert!(
-        (*filter_params_x).taps as i32 == 2,
-        c"filter_params_x->taps == 2",
-        c"upstream/aom/av1/common/convolve.c",
-        888,
-        c"av1_highbd_convolve_x_sr_intrabc_c"
-    );
-    c_assert!(
-        cp.round_0 + cp.round_1 == 2 * 7,
-        c"(conv_params->round_0 + conv_params->round_1) == 2 * FILTER_BITS",
-        c"upstream/aom/av1/common/convolve.c",
-        889,
-        c"av1_highbd_convolve_x_sr_intrabc_c"
-    );
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let w_usize = w as usize;
-    let src_stride = src_stride as isize;
-    let dst_stride = dst_stride as isize;
-    for y in 0..h as usize {
-        let src_row = core::slice::from_raw_parts(src.offset(y as isize * src_stride), w_usize + 1);
-        let dst_row = core::slice::from_raw_parts_mut(
-            dst.offset(y as isize * dst_stride)
-                .cast::<MaybeUninit<u16>>(),
-            w_usize,
-        );
-        intrabc_x_row_u16(src_row, dst_row, cp.round_0, bits, bd);
-    }
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`,
-// and `conv_params` satisfy `convolve_2d_raw::<u16, true>` preconditions for
-// bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    convolve_2d_raw::<u16, true>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        filter_params_y,
-        subpel_x_qn,
-        subpel_y_qn,
-        conv_params,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, and `conv_params`
-// satisfy `convolve_x_raw::<u16, true>` preconditions for bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_x_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    convolve_x_raw::<u16, true>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        subpel_x_qn,
-        conv_params,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_y`, and `conv_params`
-// satisfy `convolve_y_raw::<u16, true>` preconditions for bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_y_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_y: *const InterpFilterParams,
-    subpel_y_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    convolve_y_raw::<u16, true>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_y,
-        subpel_y_qn,
-        conv_params,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `src`, `dst`, and `conv_params` satisfy
-// `dist_wtd_convolve_2d_copy_raw::<u16>` preconditions for bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_copy_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    dist_wtd_convolve_2d_copy_raw::<u16>(src, src_stride, dst, dst_stride, w, h, conv_params, bd);
-}
-
-// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`,
-// and `conv_params` satisfy `convolve_2d_scale_raw::<u16>` preconditions for
-// bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
-    src: *const u16,
-    src_stride: i32,
-    dst: *mut u16,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    filter_params_x: *const InterpFilterParams,
-    filter_params_y: *const InterpFilterParams,
-    subpel_x_qn: i32,
-    x_step_qn: i32,
-    subpel_y_qn: i32,
-    y_step_qn: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    convolve_2d_scale_raw::<u16>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        w,
-        h,
-        filter_params_x,
-        filter_params_y,
-        subpel_x_qn,
-        x_step_qn,
-        subpel_y_qn,
-        y_step_qn,
-        conv_params,
-        bd,
-    );
-}
-
-// SAFETY: caller guarantees `interp_filters` points to 2 valid
-// `*const InterpFilterParams` pointers, `conv_params` is valid, and `src8`/
-// `dst8` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers satisfying the selected
-// highbd convolution kernel's preconditions for bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_facade(
-    src8: *const u8,
-    src_stride: i32,
-    dst8: *mut u8,
-    dst_stride: i32,
-    w: i32,
-    h: i32,
-    interp_filters: *mut *const InterpFilterParams,
-    subpel_x_qn: i32,
-    x_step_q4: i32,
-    subpel_y_qn: i32,
-    y_step_q4: i32,
-    scaled: i32,
-    conv_params: *mut ConvolveParams,
-    bd: i32,
-) {
-    let src = CONVERT_TO_SHORTPTR(src8);
-    let dst = CONVERT_TO_SHORTPTR(dst8);
-    let filter_params_x = *interp_filters.offset(0);
-    let filter_params_y = *interp_filters.offset(1);
-    if (*filter_params_x).taps as i32 == 2 || (*filter_params_y).taps as i32 == 2 {
-        c_assert!(
-            (*filter_params_x).taps as i32 == 2 && (*filter_params_y).taps as i32 == 2,
-            c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
-            c"upstream/aom/av1/common/convolve.c",
-            1264,
-            c"av1_highbd_convolve_2d_facade"
-        );
-        c_assert!(
-            scaled == 0,
-            c"!scaled",
-            c"upstream/aom/av1/common/convolve.c",
-            1265,
-            c"av1_highbd_convolve_2d_facade"
-        );
-        if subpel_x_qn != 0 && subpel_y_qn != 0 {
-            av1_highbd_convolve_2d_sr_intrabc_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                filter_params_y,
-                subpel_x_qn,
-                subpel_y_qn,
-                conv_params,
-                bd,
-            );
-            return;
-        } else if subpel_x_qn != 0 {
-            av1_highbd_convolve_x_sr_intrabc_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                subpel_x_qn,
-                conv_params,
-                bd,
-            );
-            return;
-        } else if subpel_y_qn != 0 {
-            av1_highbd_convolve_y_sr_intrabc_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_y,
-                subpel_y_qn,
-                bd,
-            );
-            return;
-        }
-    }
-    if scaled != 0 {
-        if (*conv_params).is_compound != 0 {
-            c_assert!(
-                !(*conv_params).dst.is_null(),
-                c"conv_params->dst != NULL",
-                c"upstream/aom/av1/common/convolve.c",
-                1285,
-                c"av1_highbd_convolve_2d_facade"
-            );
-        }
-        av1_highbd_convolve_2d_scale_c(
-            src,
-            src_stride,
-            dst,
-            dst_stride,
-            w,
-            h,
-            filter_params_x,
-            filter_params_y,
-            subpel_x_qn,
-            x_step_q4,
-            subpel_y_qn,
-            y_step_q4,
-            conv_params,
-            bd,
-        );
-    } else if (*conv_params).is_compound != 0 {
-        match (subpel_x_qn != 0, subpel_y_qn != 0) {
-            (false, false) => av1_highbd_dist_wtd_convolve_2d_copy_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                conv_params,
-                bd,
-            ),
-            (true, false) => av1_highbd_dist_wtd_convolve_x_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                subpel_x_qn,
-                conv_params,
-                bd,
-            ),
-            (false, true) => av1_highbd_dist_wtd_convolve_y_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_y,
-                subpel_y_qn,
-                conv_params,
-                bd,
-            ),
-            (true, true) => av1_highbd_dist_wtd_convolve_2d_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                filter_params_y,
-                subpel_x_qn,
-                subpel_y_qn,
-                conv_params,
-                bd,
-            ),
-        }
-    } else {
-        match (subpel_x_qn != 0, subpel_y_qn != 0) {
-            (false, false) => {
-                aom_highbd_convolve_copy_c(src, src_stride as isize, dst, dst_stride as isize, w, h)
-            }
-            (true, false) => av1_highbd_convolve_x_sr_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                subpel_x_qn,
-                conv_params,
-                bd,
-            ),
-            (false, true) => av1_highbd_convolve_y_sr_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_y,
-                subpel_y_qn,
-                bd,
-            ),
-            (true, true) => av1_highbd_convolve_2d_sr_c(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                w,
-                h,
-                filter_params_x,
-                filter_params_y,
-                subpel_x_qn,
-                subpel_y_qn,
-                conv_params,
-                bd,
-            ),
-        }
-    }
-}
-
-// SAFETY: caller guarantees `src` is aligned for `T` and covers the Wiener
-// 8-tap padded input neighborhood around `w x h` at `src_stride`, `dst` is
-// aligned for `T` and covers `h` writable (possibly uninitialized) rows of `w`
-// `T` at `dst_stride` not aliasing `src`, `filter_x` and `filter_y` point to 8
-// readable `i16` taps (or into a 256-byte-aligned `[InterpKernel; 16]` table
-// when `x_step_q4`/`y_step_q4` is not a multiple of 16), and `conv_params` is
-// valid.
 #[allow(clippy::too_many_arguments)]
-unsafe fn wiener_convolve_add_src_raw<T: ConvPixel>(
-    src: *const T,
-    src_stride: isize,
-    dst: *mut T,
-    dst_stride: isize,
-    filter_x: *const i16,
+fn wiener_convolve_add_src_safe<T: ConvPixel>(
+    src: &raw_conv::SrcRows<'_, T>,
+    dst: &mut raw_conv::DstRows<'_, T>,
+    fx: raw_conv::WienerFilter<'_>,
     x_step_q4: i32,
-    filter_y: *const i16,
+    fy: raw_conv::WienerFilter<'_>,
     y_step_q4: i32,
     w: i32,
     h: i32,
-    conv_params: *const WienerConvolveParams,
+    min_col: isize,
+    intermediate_height: usize,
+    cp: WienerConvolveParams,
     bd: i32,
 ) {
-    let cp = *conv_params;
     c_assert!(
         w <= (1 << 7),
         c"w <= MAX_SB_SIZE",
@@ -2642,158 +1982,738 @@ unsafe fn wiener_convolve_add_src_raw<T: ConvPixel>(
     let w_usize = w as usize;
     let h_usize = h as usize;
     let half_tap = (SUBPEL_TAPS / 2 - 1) as isize;
-    let temp_stride = MAX_SB_SIZE as usize;
-    let mut temp = [0u16; 33664];
-
-    let fixed_x = (x_step_q4 & SUBPEL_MASK) == 0;
-    let fixed_y = (y_step_q4 & SUBPEL_MASK) == 0;
-    let (y0_q4, y_filters_ptr) = if fixed_y {
-        (0i32, core::ptr::null())
-    } else {
-        let base = get_filter_base(filter_y);
-        (get_filter_offset(filter_y, base), base)
-    };
-    let intermediate_height = if T::IS_HIGHBD {
-        (((h - 1) * y_step_q4 + y0_q4) >> SUBPEL_BITS) + SUBPEL_TAPS
-    } else {
-        (((h - 1) * y_step_q4 + y0_q4) >> SUBPEL_BITS) + SUBPEL_TAPS - 1
-    } as usize;
-
-    if fixed_x {
-        let x_kernel: [i16; 8] = *(filter_x as *const [i16; 8]);
-        let x_step_px = (x_step_q4 >> SUBPEL_BITS) as isize;
-        let (min_col, span_len) = col_span(0, x_step_q4, w_usize, SUBPEL_BITS, half_tap, 8);
-        for y in 0..intermediate_height {
-            let src_row = core::slice::from_raw_parts(
-                src.offset((y as isize - half_tap) * src_stride + min_col),
-                span_len,
-            );
-            let temp_row = &mut temp[y * temp_stride..y * temp_stride + w_usize];
-            wiener_horiz_row_fixed(
-                src_row, min_col, temp_row, &x_kernel, x_step_px, cp.round_0, bd,
-            );
+    let temp_stride = w_usize;
+    with_scratch_u16((intermediate_height + 1) * temp_stride, |temp| {
+        match fx {
+            raw_conv::WienerFilter::Fixed(x_kernel) => {
+                let x_step_px = (x_step_q4 >> SUBPEL_BITS) as isize;
+                for y in 0..intermediate_height {
+                    let temp_row = &mut temp[y * temp_stride..y * temp_stride + w_usize];
+                    wiener_horiz_row_fixed(
+                        src.row(y as isize - half_tap),
+                        min_col,
+                        temp_row,
+                        &x_kernel,
+                        x_step_px,
+                        cp.round_0,
+                        bd,
+                    );
+                }
+            }
+            raw_conv::WienerFilter::Table { offset_q4, table } => {
+                for y in 0..intermediate_height {
+                    let temp_row = &mut temp[y * temp_stride..y * temp_stride + w_usize];
+                    wiener_horiz_row_table(
+                        src.row(y as isize - half_tap),
+                        min_col,
+                        temp_row,
+                        table,
+                        offset_q4,
+                        x_step_q4,
+                        cp.round_0,
+                        bd,
+                    );
+                }
+            }
         }
-    } else {
-        let x_base = get_filter_base(filter_x);
-        let x0_q4 = get_filter_offset(filter_x, x_base);
-        let x_filters = &*(x_base as *const [InterpKernel; 16]);
-        let (min_col, span_len) = col_span(x0_q4, x_step_q4, w_usize, SUBPEL_BITS, half_tap, 8);
-        for y in 0..intermediate_height {
-            let src_row = core::slice::from_raw_parts(
-                src.offset((y as isize - half_tap) * src_stride + min_col),
-                span_len,
-            );
-            let temp_row = &mut temp[y * temp_stride..y * temp_stride + w_usize];
-            wiener_horiz_row_table(
-                src_row, min_col, temp_row, x_filters, x0_q4, x_step_q4, cp.round_0, bd,
-            );
+
+        match fy {
+            raw_conv::WienerFilter::Fixed(y_kernel) => {
+                let y_step_px = (y_step_q4 >> SUBPEL_BITS) as usize;
+                for y in 0..h_usize {
+                    wiener_vert_row(
+                        temp,
+                        temp_stride,
+                        y * y_step_px,
+                        dst.row_mut(y),
+                        &y_kernel,
+                        cp.round_1,
+                        bd,
+                    );
+                }
+            }
+            raw_conv::WienerFilter::Table { offset_q4, table } => {
+                let mut y_q4 = offset_q4;
+                for y in 0..h_usize {
+                    let y_base = (y_q4 >> SUBPEL_BITS) as usize;
+                    let y_kernel = &table[(y_q4 & SUBPEL_MASK) as usize];
+                    wiener_vert_row(
+                        temp,
+                        temp_stride,
+                        y_base,
+                        dst.row_mut(y),
+                        y_kernel,
+                        cp.round_1,
+                        bd,
+                    );
+                    y_q4 += y_step_q4;
+                }
+            }
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+enum FacadeKind {
+    Intrabc2d,
+    IntrabcX,
+    IntrabcY,
+    Scale,
+    DistWtdCopy,
+    DistWtdX,
+    DistWtdY,
+    DistWtd2d,
+    Copy,
+    SrX,
+    SrY,
+    Sr2d,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_facade_kind(
+    taps_x: i32,
+    taps_y: i32,
+    subpel_x_qn: i32,
+    subpel_y_qn: i32,
+    scaled: i32,
+    is_compound: i32,
+    conv_dst_is_null: bool,
+    highbd: bool,
+) -> FacadeKind {
+    if taps_x == 2 || taps_y == 2 {
+        let (line_taps, line_scaled, fn_name) = if highbd {
+            (1264, 1265, c"av1_highbd_convolve_2d_facade")
+        } else {
+            (655, 656, c"av1_convolve_2d_facade")
+        };
+        c_assert!(
+            taps_x == 2 && taps_y == 2,
+            c"filter_params_x->taps == 2 && filter_params_y->taps == 2",
+            c"upstream/aom/av1/common/convolve.c",
+            line_taps,
+            fn_name
+        );
+        c_assert!(
+            scaled == 0,
+            c"!scaled",
+            c"upstream/aom/av1/common/convolve.c",
+            line_scaled,
+            fn_name
+        );
+        match (subpel_x_qn != 0, subpel_y_qn != 0) {
+            (true, true) => return FacadeKind::Intrabc2d,
+            (true, false) => return FacadeKind::IntrabcX,
+            (false, true) => return FacadeKind::IntrabcY,
+            (false, false) => {}
         }
     }
-
-    if fixed_y {
-        let y_kernel: [i16; 8] = *(filter_y as *const [i16; 8]);
-        let y_step_px = (y_step_q4 >> SUBPEL_BITS) as usize;
-        for y in 0..h_usize {
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                w_usize,
-            );
-            wiener_vert_row(
-                &temp,
-                temp_stride,
-                y * y_step_px,
-                dst_row,
-                &y_kernel,
-                cp.round_1,
-                bd,
+    if scaled != 0 {
+        if is_compound != 0 {
+            let (line, fn_name) = if highbd {
+                (1285, c"av1_highbd_convolve_2d_facade")
+            } else {
+                (585, c"convolve_2d_scale_wrapper")
+            };
+            c_assert!(
+                !conv_dst_is_null,
+                c"conv_params->dst != NULL",
+                c"upstream/aom/av1/common/convolve.c",
+                line,
+                fn_name
             );
         }
+        FacadeKind::Scale
+    } else if is_compound != 0 {
+        match (subpel_x_qn != 0, subpel_y_qn != 0) {
+            (false, false) => FacadeKind::DistWtdCopy,
+            (true, false) => FacadeKind::DistWtdX,
+            (false, true) => FacadeKind::DistWtdY,
+            (true, true) => FacadeKind::DistWtd2d,
+        }
     } else {
-        let y_filters = &*(y_filters_ptr as *const [InterpKernel; 16]);
-        let mut y_q4 = y0_q4;
-        for y in 0..h_usize {
-            let y_base = (y_q4 >> SUBPEL_BITS) as usize;
-            let y_kernel = &y_filters[(y_q4 & SUBPEL_MASK) as usize];
-            let dst_row = core::slice::from_raw_parts_mut(
-                dst.offset(y as isize * dst_stride).cast::<MaybeUninit<T>>(),
-                w_usize,
-            );
-            wiener_vert_row(
-                &temp,
-                temp_stride,
-                y_base,
-                dst_row,
-                y_kernel,
-                cp.round_1,
-                bd,
-            );
-            y_q4 += y_step_q4;
+        match (subpel_x_qn != 0, subpel_y_qn != 0) {
+            (false, false) => FacadeKind::Copy,
+            (true, false) => FacadeKind::SrX,
+            (false, true) => FacadeKind::SrY,
+            (true, true) => FacadeKind::Sr2d,
         }
     }
 }
 
-// SAFETY: caller guarantees `src`, `dst`, `filter_x`, `filter_y`, and
-// `conv_params` satisfy `wiener_convolve_add_src_raw::<u8>` preconditions.
-pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_c(
-    src: *const u8,
-    src_stride: isize,
-    dst: *mut u8,
-    dst_stride: isize,
-    filter_x: *const i16,
-    x_step_q4: i32,
-    filter_y: *const i16,
-    y_step_q4: i32,
+// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, `filter_params_y`,
+// and `conv_params` satisfy 8-bit 2D SR convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
     w: i32,
     h: i32,
-    conv_params: *const WienerConvolveParams,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x: i32,
+    y: i32,
+    cp_p: *mut ConvolveParams,
 ) {
-    wiener_convolve_add_src_raw::<u8>(
-        src,
-        src_stride,
-        dst,
-        dst_stride,
-        filter_x,
-        x_step_q4,
-        filter_y,
-        y_step_q4,
-        w,
-        h,
-        conv_params,
-        8,
+    let (cp, xf, yf) = (
+        *cp_p,
+        raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1),
+        raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1),
+    );
+    let (sv, mut dv, mut cv) =
+        raw_conv::open(spec_2d((s, ss, d, ds, w, h), xf.len(), yf.len(), None));
+    convolve_2d_safe::<u8, false>(&sv, &mut dv, &mut cv, w, h, xf, yf, cp, 8);
+}
+
+// SAFETY: caller guarantees `src`, `dst`, and `filter_params_y` satisfy 8-bit vertical SR preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_y_sr_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fy: *const InterpFilterParams,
+    y: i32,
+) {
+    let yf = raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1);
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_y(s, ss, d, ds, w, h, yf.len(), None));
+    convolve_y_safe::<u8, false>(&sv, &mut dv, &mut cv, w, h, yf, None, 8);
+}
+
+// SAFETY: caller guarantees `src`, `dst`, `filter_params_x`, and `conv_params` satisfy 8-bit horizontal SR preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_x_sr_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    x: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let (cp, xf) = (*cp_p, raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1));
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_x(s, ss, d, ds, w, h, xf.len(), None));
+    convolve_x_safe::<u8, false>(&sv, &mut dv, &mut cv, w, h, xf, cp, 8);
+}
+
+// SAFETY: caller guarantees 8-bit 2D IntraBC convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_2d_sr_intrabc_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x: i32,
+    y: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let (cp, tx, ty) = (*cp_p, (*fx).taps as i32, (*fy).taps as i32);
+    let (sv, mut dv, _) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 1, 1, None));
+    convolve_2d_sr_intrabc_safe(&sv, &mut dv, w, h, tx, ty, x, y, cp, 8);
+}
+
+// SAFETY: caller guarantees 8-bit vertical IntraBC convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_y_sr_intrabc_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fy: *const InterpFilterParams,
+    y: i32,
+) {
+    let (sv, mut dv, _) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 1, 0, None));
+    convolve_y_sr_intrabc_safe(&sv, &mut dv, w, h, (*fy).taps as i32, y, 8);
+}
+
+// SAFETY: caller guarantees 8-bit horizontal IntraBC convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_x_sr_intrabc_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    x: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let (sv, mut dv, _) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 0, 1, None));
+    convolve_x_sr_intrabc_safe(&sv, &mut dv, w, h, (*fx).taps as i32, x, *cp_p, 8);
+}
+
+// SAFETY: caller guarantees 8-bit 2D dist-weighted convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x: i32,
+    y: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let (cp, xf, yf) = (
+        *cp_p,
+        raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1),
+        raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1),
+    );
+    let (sv, mut dv, mut cv) =
+        raw_conv::open(spec_2d((s, ss, d, ds, w, h), xf.len(), yf.len(), Some(&cp)));
+    convolve_2d_safe::<u8, true>(&sv, &mut dv, &mut cv, w, h, xf, yf, cp, 8);
+}
+
+// SAFETY: caller guarantees 8-bit vertical dist-weighted convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_y_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fy: *const InterpFilterParams,
+    y: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let (cp, yf) = (*cp_p, raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1));
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_y(s, ss, d, ds, w, h, yf.len(), Some(&cp)));
+    convolve_y_safe::<u8, true>(&sv, &mut dv, &mut cv, w, h, yf, Some(cp), 8);
+}
+
+// SAFETY: caller guarantees 8-bit horizontal dist-weighted convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_x_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    x: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let (cp, xf) = (*cp_p, raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1));
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_x(s, ss, d, ds, w, h, xf.len(), Some(&cp)));
+    convolve_x_safe::<u8, true>(&sv, &mut dv, &mut cv, w, h, xf, cp, 8);
+}
+
+// SAFETY: caller guarantees 8-bit dist-weighted 2D copy preconditions.
+pub unsafe extern "C-unwind" fn av1_dist_wtd_convolve_2d_copy_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let cp = *cp_p;
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 0, 0, Some(&cp)));
+    dist_wtd_convolve_2d_copy_safe(&sv, &mut dv, &mut cv, w, h, cp, 8);
+}
+
+// SAFETY: caller guarantees 8-bit 2D scaled convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_2d_scale_c(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x0: i32,
+    xs: i32,
+    y0: i32,
+    ys: i32,
+    cp_p: *mut ConvolveParams,
+) {
+    let (cp, tx, ty) = (*cp_p, (*fx).taps as usize, (*fy).taps as usize);
+    let (xf, yf) = (
+        raw_conv::subpel_slice(fx, 0, 16),
+        raw_conv::subpel_slice(fy, 0, 16),
+    );
+    let (mc, sp) = spec_scale((s, ss, d, ds, w, h), (tx, ty), (x0, xs, y0, ys), &cp);
+    let (sv, mut dv, mut cv) = raw_conv::open(sp);
+    convolve_2d_scale_safe(
+        &sv, &mut dv, &mut cv, w, h, xf, yf, tx, ty, mc, x0, xs, y0, ys, cp, 8,
     );
 }
 
-// SAFETY: caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded
-// `u16` buffers and, with `filter_x`, `filter_y`, and `conv_params`, satisfy
-// `wiener_convolve_add_src_raw::<u16>` preconditions for bit depth `bd`.
-pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_c(
-    src: *const u8,
-    src_stride: isize,
-    dst: *mut u8,
-    dst_stride: isize,
-    filter_x: *const i16,
-    x_step_q4: i32,
-    filter_y: *const i16,
-    y_step_q4: i32,
+// SAFETY: caller guarantees `interp_filters` points to 2 valid filter params, `conv_params` is valid,
+// and `src`/`dst` satisfy the selected 8-bit convolution kernel's preconditions.
+pub unsafe extern "C-unwind" fn av1_convolve_2d_facade(
+    s: *const u8,
+    ss: i32,
+    d: *mut u8,
+    ds: i32,
     w: i32,
     h: i32,
-    conv_params: *const WienerConvolveParams,
+    flts: *mut *const InterpFilterParams,
+    x: i32,
+    xs: i32,
+    y: i32,
+    ys: i32,
+    sc: i32,
+    cp: *mut ConvolveParams,
+) {
+    let (fx, fy) = (*flts, *flts.add(1));
+    let k = select_facade_kind(
+        (*fx).taps as i32,
+        (*fy).taps as i32,
+        x,
+        y,
+        sc,
+        (*cp).is_compound,
+        (*cp).dst.is_null(),
+        false,
+    );
+    match k {
+        FacadeKind::Intrabc2d => av1_convolve_2d_sr_intrabc_c(s, ss, d, ds, w, h, fx, fy, x, y, cp),
+        FacadeKind::IntrabcX => av1_convolve_x_sr_intrabc_c(s, ss, d, ds, w, h, fx, x, cp),
+        FacadeKind::IntrabcY => av1_convolve_y_sr_intrabc_c(s, ss, d, ds, w, h, fy, y),
+        FacadeKind::Scale => av1_convolve_2d_scale_c(s, ss, d, ds, w, h, fx, fy, x, xs, y, ys, cp),
+        FacadeKind::DistWtdCopy => av1_dist_wtd_convolve_2d_copy_c(s, ss, d, ds, w, h, cp),
+        FacadeKind::DistWtdX => av1_dist_wtd_convolve_x_c(s, ss, d, ds, w, h, fx, x, cp),
+        FacadeKind::DistWtdY => av1_dist_wtd_convolve_y_c(s, ss, d, ds, w, h, fy, y, cp),
+        FacadeKind::DistWtd2d => av1_dist_wtd_convolve_2d_c(s, ss, d, ds, w, h, fx, fy, x, y, cp),
+        FacadeKind::Copy => aom_convolve_copy_c(s, ss as isize, d, ds as isize, w, h),
+        FacadeKind::SrX => av1_convolve_x_sr_c(s, ss, d, ds, w, h, fx, x, cp),
+        FacadeKind::SrY => av1_convolve_y_sr_c(s, ss, d, ds, w, h, fy, y),
+        FacadeKind::Sr2d => av1_convolve_2d_sr_c(s, ss, d, ds, w, h, fx, fy, x, y, cp),
+    }
+}
+
+// SAFETY: caller guarantees highbd horizontal SR convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    x: i32,
+    cp_p: *mut ConvolveParams,
     bd: i32,
 ) {
-    wiener_convolve_add_src_raw::<u16>(
-        CONVERT_TO_SHORTPTR(src),
-        src_stride,
-        CONVERT_TO_SHORTPTR(dst),
-        dst_stride,
-        filter_x,
-        x_step_q4,
-        filter_y,
-        y_step_q4,
-        w,
-        h,
-        conv_params,
-        bd,
+    let (cp, xf) = (*cp_p, raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1));
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_x(s, ss, d, ds, w, h, xf.len(), None));
+    convolve_x_safe::<u16, false>(&sv, &mut dv, &mut cv, w, h, xf, cp, bd);
+}
+
+// SAFETY: caller guarantees highbd vertical SR convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fy: *const InterpFilterParams,
+    y: i32,
+    bd: i32,
+) {
+    let yf = raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1);
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_y(s, ss, d, ds, w, h, yf.len(), None));
+    convolve_y_safe::<u16, false>(&sv, &mut dv, &mut cv, w, h, yf, None, bd);
+}
+
+// SAFETY: caller guarantees highbd 2D SR convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x: i32,
+    y: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let (cp, xf, yf) = (
+        *cp_p,
+        raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1),
+        raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1),
     );
+    let (sv, mut dv, mut cv) =
+        raw_conv::open(spec_2d((s, ss, d, ds, w, h), xf.len(), yf.len(), None));
+    convolve_2d_safe::<u16, false>(&sv, &mut dv, &mut cv, w, h, xf, yf, cp, bd);
+}
+
+// SAFETY: caller guarantees highbd 2D IntraBC convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_sr_intrabc_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x: i32,
+    y: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let (cp, tx, ty) = (*cp_p, (*fx).taps as i32, (*fy).taps as i32);
+    let (sv, mut dv, _) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 1, 1, None));
+    convolve_2d_sr_intrabc_safe(&sv, &mut dv, w, h, tx, ty, x, y, cp, bd);
+}
+
+// SAFETY: caller guarantees highbd vertical IntraBC convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_y_sr_intrabc_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fy: *const InterpFilterParams,
+    y: i32,
+    bd: i32,
+) {
+    let (sv, mut dv, _) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 1, 0, None));
+    convolve_y_sr_intrabc_safe(&sv, &mut dv, w, h, (*fy).taps as i32, y, bd);
+}
+
+// SAFETY: caller guarantees highbd horizontal IntraBC convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_x_sr_intrabc_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    x: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let (sv, mut dv, _) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 0, 1, None));
+    convolve_x_sr_intrabc_safe(&sv, &mut dv, w, h, (*fx).taps as i32, x, *cp_p, bd);
+}
+
+// SAFETY: caller guarantees highbd 2D dist-weighted convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x: i32,
+    y: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let (cp, xf, yf) = (
+        *cp_p,
+        raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1),
+        raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1),
+    );
+    let (sv, mut dv, mut cv) =
+        raw_conv::open(spec_2d((s, ss, d, ds, w, h), xf.len(), yf.len(), Some(&cp)));
+    convolve_2d_safe::<u16, true>(&sv, &mut dv, &mut cv, w, h, xf, yf, cp, bd);
+}
+
+// SAFETY: caller guarantees highbd horizontal dist-weighted convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_x_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    x: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let (cp, xf) = (*cp_p, raw_conv::subpel_slice(fx, x & SUBPEL_MASK, 1));
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_x(s, ss, d, ds, w, h, xf.len(), Some(&cp)));
+    convolve_x_safe::<u16, true>(&sv, &mut dv, &mut cv, w, h, xf, cp, bd);
+}
+
+// SAFETY: caller guarantees highbd vertical dist-weighted convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_y_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fy: *const InterpFilterParams,
+    y: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let (cp, yf) = (*cp_p, raw_conv::subpel_slice(fy, y & SUBPEL_MASK, 1));
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_y(s, ss, d, ds, w, h, yf.len(), Some(&cp)));
+    convolve_y_safe::<u16, true>(&sv, &mut dv, &mut cv, w, h, yf, Some(cp), bd);
+}
+
+// SAFETY: caller guarantees highbd dist-weighted 2D copy preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_dist_wtd_convolve_2d_copy_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let cp = *cp_p;
+    let (sv, mut dv, mut cv) = raw_conv::open(spec_rect((s, ss, d, ds, w, h), 0, 0, Some(&cp)));
+    dist_wtd_convolve_2d_copy_safe(&sv, &mut dv, &mut cv, w, h, cp, bd);
+}
+
+// SAFETY: caller guarantees highbd 2D scaled convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_scale_c(
+    s: *const u16,
+    ss: i32,
+    d: *mut u16,
+    ds: i32,
+    w: i32,
+    h: i32,
+    fx: *const InterpFilterParams,
+    fy: *const InterpFilterParams,
+    x0: i32,
+    xs: i32,
+    y0: i32,
+    ys: i32,
+    cp_p: *mut ConvolveParams,
+    bd: i32,
+) {
+    let (cp, tx, ty) = (*cp_p, (*fx).taps as usize, (*fy).taps as usize);
+    let (xf, yf) = (
+        raw_conv::subpel_slice(fx, 0, 16),
+        raw_conv::subpel_slice(fy, 0, 16),
+    );
+    let (mc, sp) = spec_scale((s, ss, d, ds, w, h), (tx, ty), (x0, xs, y0, ys), &cp);
+    let (sv, mut dv, mut cv) = raw_conv::open(sp);
+    convolve_2d_scale_safe(
+        &sv, &mut dv, &mut cv, w, h, xf, yf, tx, ty, mc, x0, xs, y0, ys, cp, bd,
+    );
+}
+
+// SAFETY: caller guarantees `interp_filters` points to 2 valid filter params, `conv_params` is valid,
+// and `src8`/`dst8` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers satisfying highbd preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_facade(
+    s8: *const u8,
+    ss: i32,
+    d8: *mut u8,
+    ds: i32,
+    w: i32,
+    h: i32,
+    flts: *mut *const InterpFilterParams,
+    x: i32,
+    xs: i32,
+    y: i32,
+    ys: i32,
+    sc: i32,
+    cp: *mut ConvolveParams,
+    bd: i32,
+) {
+    use self::{
+        av1_highbd_convolve_2d_scale_c as h_sc, av1_highbd_convolve_2d_sr_c as h_2d,
+        av1_highbd_convolve_2d_sr_intrabc_c as h_i2d, av1_highbd_convolve_x_sr_c as h_x,
+        av1_highbd_convolve_x_sr_intrabc_c as h_ix, av1_highbd_convolve_y_sr_c as h_y,
+        av1_highbd_convolve_y_sr_intrabc_c as h_iy, av1_highbd_dist_wtd_convolve_2d_c as h_d2,
+        av1_highbd_dist_wtd_convolve_2d_copy_c as h_dc, av1_highbd_dist_wtd_convolve_x_c as h_dx,
+        av1_highbd_dist_wtd_convolve_y_c as h_dy,
+    };
+    let (s, d, fx, fy) = (
+        CONVERT_TO_SHORTPTR(s8),
+        CONVERT_TO_SHORTPTR(d8),
+        *flts,
+        *flts.add(1),
+    );
+    let (tx, ty, ic, dn) = (
+        (*fx).taps as i32,
+        (*fy).taps as i32,
+        (*cp).is_compound,
+        (*cp).dst.is_null(),
+    );
+    match select_facade_kind(tx, ty, x, y, sc, ic, dn, true) {
+        FacadeKind::Intrabc2d => h_i2d(s, ss, d, ds, w, h, fx, fy, x, y, cp, bd),
+        FacadeKind::IntrabcX => h_ix(s, ss, d, ds, w, h, fx, x, cp, bd),
+        FacadeKind::IntrabcY => h_iy(s, ss, d, ds, w, h, fy, y, bd),
+        FacadeKind::Scale => h_sc(s, ss, d, ds, w, h, fx, fy, x, xs, y, ys, cp, bd),
+        FacadeKind::DistWtdCopy => h_dc(s, ss, d, ds, w, h, cp, bd),
+        FacadeKind::DistWtdX => h_dx(s, ss, d, ds, w, h, fx, x, cp, bd),
+        FacadeKind::DistWtdY => h_dy(s, ss, d, ds, w, h, fy, y, cp, bd),
+        FacadeKind::DistWtd2d => h_d2(s, ss, d, ds, w, h, fx, fy, x, y, cp, bd),
+        FacadeKind::Copy => aom_highbd_convolve_copy_c(s, ss as isize, d, ds as isize, w, h),
+        FacadeKind::SrX => h_x(s, ss, d, ds, w, h, fx, x, cp, bd),
+        FacadeKind::SrY => h_y(s, ss, d, ds, w, h, fy, y, bd),
+        FacadeKind::Sr2d => h_2d(s, ss, d, ds, w, h, fx, fy, x, y, cp, bd),
+    }
+}
+
+// SAFETY: caller guarantees 8-bit Wiener convolution preconditions.
+pub unsafe extern "C-unwind" fn av1_wiener_convolve_add_src_c(
+    s: *const u8,
+    ss: isize,
+    d: *mut u8,
+    ds: isize,
+    fx: *const i16,
+    xs: i32,
+    fy: *const i16,
+    ys: i32,
+    w: i32,
+    h: i32,
+    cp_p: *const WienerConvolveParams,
+) {
+    let (cp, x, y) = (
+        *cp_p,
+        raw_conv::wiener_filter(fx, xs),
+        raw_conv::wiener_filter(fy, ys),
+    );
+    let (mc, ih, sp) = spec_wiener(s, ss, d, ds, w, h, &x, xs, &y, ys);
+    let (sv, mut dv, _) = raw_conv::open(sp);
+    wiener_convolve_add_src_safe(&sv, &mut dv, x, xs, y, ys, w, h, mc, ih, cp, 8);
+}
+
+// SAFETY: caller guarantees `src`/`dst` are `CONVERT_TO_BYTEPTR`-encoded `u16` buffers satisfying highbd Wiener preconditions.
+pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_c(
+    s: *const u8,
+    ss: isize,
+    d: *mut u8,
+    ds: isize,
+    fx: *const i16,
+    xs: i32,
+    fy: *const i16,
+    ys: i32,
+    w: i32,
+    h: i32,
+    cp_p: *const WienerConvolveParams,
+    bd: i32,
+) {
+    let (cp, x, y) = (
+        *cp_p,
+        raw_conv::wiener_filter(fx, xs),
+        raw_conv::wiener_filter(fy, ys),
+    );
+    let (s16, d16) = (CONVERT_TO_SHORTPTR(s), CONVERT_TO_SHORTPTR(d));
+    let (mc, ih, sp) = spec_wiener(s16, ss, d16, ds, w, h, &x, xs, &y, ys);
+    let (sv, mut dv, _) = raw_conv::open(sp);
+    wiener_convolve_add_src_safe(&sv, &mut dv, x, xs, y, ys, w, h, mc, ih, cp, bd);
 }
 
 #[inline]
@@ -2867,6 +2787,35 @@ mod tests {
     use super::*;
     use crate::av1::common::filter::av1_get_interp_filter_params_with_block_size;
 
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn wiener_convolve_add_src_raw<T: ConvPixel>(
+        src: *const T,
+        src_stride: isize,
+        dst: *mut T,
+        dst_stride: isize,
+        filter_x: *const i16,
+        x_step_q4: i32,
+        filter_y: *const i16,
+        y_step_q4: i32,
+        w: i32,
+        h: i32,
+        conv_params: *const WienerConvolveParams,
+        bd: i32,
+    ) {
+        let (cp, fx, fy) = (
+            *conv_params,
+            raw_conv::wiener_filter(filter_x, x_step_q4),
+            raw_conv::wiener_filter(filter_y, y_step_q4),
+        );
+        let (mc, im_h, sp) = spec_wiener(
+            src, src_stride, dst, dst_stride, w, h, &fx, x_step_q4, &fy, y_step_q4,
+        );
+        let (s, mut d, _) = raw_conv::open(sp);
+        wiener_convolve_add_src_safe(
+            &s, &mut d, fx, x_step_q4, fy, y_step_q4, w, h, mc, im_h, cp, bd,
+        );
+    }
+
     #[test]
     fn convolve_sr_x_y_2d_and_intrabc_8_10_12bit_negative_stride() {
         const W: usize = 8;
@@ -2875,10 +2824,7 @@ mod tests {
         const SSTRIDE: usize = W + 2 * PAD;
         const DSTRIDE: usize = 12;
 
-        // SAFETY: `EIGHTTAP_REGULAR` is a valid `InterpFilter` value.
-        let fp = unsafe {
-            av1_get_interp_filter_params_with_block_size(EIGHTTAP_REGULAR as InterpFilter, 8)
-        };
+        let fp = av1_get_interp_filter_params_with_block_size(EIGHTTAP_REGULAR as InterpFilter, 8);
         let fp_bc_val = InterpFilterParams {
             filter_ptr: core::ptr::null(),
             taps: 2,
@@ -3308,5 +3254,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[should_panic]
+    fn conv_rows_reject_uninitialized_conv_buf_read() {
+        let src = [0u8; 16];
+        let mut dst = [0u8; 16];
+        let spec = make_spec(src.as_ptr(), 4, 0, 4, 0, 4, dst.as_mut_ptr(), 4, 4, 4, None);
+        // SAFETY: `src` and `dst` are disjoint 4x4 buffers; `has_conv` is false.
+        let (_, _, conv) = unsafe { raw_conv::open(spec) };
+        let _ = conv.row(0);
     }
 }
