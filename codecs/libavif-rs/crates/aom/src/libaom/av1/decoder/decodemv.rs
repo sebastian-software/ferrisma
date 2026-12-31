@@ -2554,8 +2554,8 @@ mod env {
 
     #[cold]
     #[inline(never)]
-    fn oob_panic(msg: &'static str) -> ! {
-        panic!("{msg}")
+    fn mv_oob_panic(msg: &'static str) -> ! {
+        panic!("MvEnv: {msg}")
     }
 
     #[inline]
@@ -2569,7 +2569,7 @@ mod env {
         mvs_ok: bool,
     ) {
         if xm < 0 || ym < 0 {
-            oob_panic("CopyFrameMvs negative extent");
+            mv_oob_panic("CopyFrameMvs negative extent");
         }
         let (xh, yh) = ((i64::from(xm) + 1) >> 1, (i64::from(ym) + 1) >> 1);
         if xh > 0 && yh > 0 {
@@ -2586,7 +2586,7 @@ mod env {
                     .checked_mul(mv_cols)
                     .is_some_and(|n| isize::try_from(n).is_ok());
             if !ok {
-                oob_panic("CopyFrameMvs out of bounds or null mvs");
+                mv_oob_panic("CopyFrameMvs out of bounds or null mvs");
             }
         }
     }
@@ -3252,13 +3252,13 @@ mod env {
                 C::CollectNeighborsRefCounts => self.ffi(F::CollectNeighborsRefCounts),
                 C::FindMvRefs(rf, mv, cx) => {
                     if !(0..29).contains(&rf) {
-                        oob_panic("FindMvRefs ref_frame out of bounds");
+                        mv_oob_panic("FindMvRefs ref_frame out of bounds");
                     }
                     self.ffi(F::FindMvRefs(rf, mv, cx))
                 }
                 C::ModeContextAnalyzer(cx, o) => {
                     if !(0..29).contains(&self.query(core::MvQuery::RefFrameType)) {
-                        oob_panic("ModeContextAnalyzer ref_frame_type out of bounds");
+                        mv_oob_panic("ModeContextAnalyzer ref_frame_type out of bounds");
                     }
                     self.ffi(F::ModeContextAnalyzer(cx, o))
                 }
