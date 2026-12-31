@@ -5003,10 +5003,13 @@ mod core {
         FinalizeRefDv(&'a mut int_mv, i32, i32),
         InitFullpelMs(BLOCK_SIZE, &'a MV, FULLPEL_MV),
         SetMvSearchRange(&'a mut FullMvLimits, &'a MV),
-        HashSearch(&'a mut FULLPEL_MOTION_SEARCH_PARAMS, &'a mut FULLPEL_MV),
+        HashSearch(
+            &'a super::raw_rdopt::IntrabcParamsHandle,
+            &'a mut FULLPEL_MV,
+        ),
         FullPixelSearch(
             FULLPEL_MV,
-            &'a mut FULLPEL_MOTION_SEARCH_PARAMS,
+            &'a super::raw_rdopt::IntrabcParamsHandle,
             i32,
             &'a mut FULLPEL_MV,
             &'a mut FULLPEL_MV_STATS,
@@ -5016,7 +5019,7 @@ mod core {
 
     pub(super) enum IntrabcResult {
         RefMvs(int_mv, int_mv),
-        FullpelParams(FULLPEL_MOTION_SEARCH_PARAMS),
+        FullpelParams(super::raw_rdopt::IntrabcParamsHandle),
         Sme(i32),
         ValidDvCost(Option<i32>),
         Unit,
@@ -5633,7 +5636,7 @@ mod core {
                 let mut bestsme = i32::MAX;
                 if cfg.sf_hash_max_8x8_intrabc_blocks == 0 || bsize as i32 <= BLOCK_8X8 as i32 {
                     let IntrabcResult::Sme(s) =
-                        ops.intrabc_op(IntrabcOp::HashSearch(&mut fullms_params, &mut best_fullmv))
+                        ops.intrabc_op(IntrabcOp::HashSearch(&fullms_params, &mut best_fullmv))
                     else {
                         unreachable!()
                     };
@@ -5643,7 +5646,7 @@ mod core {
                     let mut best_pixel_mv = FULLPEL_MV { row: 0, col: 0 };
                     let IntrabcResult::Sme(pixelsme) = ops.intrabc_op(IntrabcOp::FullPixelSearch(
                         start_mv,
-                        &mut fullms_params,
+                        &fullms_params,
                         cfg.mv_step_param,
                         &mut best_pixel_mv,
                         &mut best_mv_stats,
@@ -9785,18 +9788,11 @@ mod core {
 mod raw_rdopt {
     use super::core;
     use super::*;
+    use crate::av1::common::blockd::av1_allow_palette;
+    use crate::av1::common::common_data::{block_size_high, block_size_wide};
+    use crate::av1::encoder::rdopt_utils::winner_mode_count_allowed;
 
-    #[derive(Copy, Clone)]
-    struct Field<S, T>(usize, ::core::marker::PhantomData<fn(&S) -> &T>);
-
-    macro_rules! fld {
-        ($S:ty, $($p:tt)+) => {{
-            const fn mk<T>(off: usize, _: fn(&$S) -> &T) -> Field<$S, T> {
-                Field(off, ::core::marker::PhantomData)
-            }
-            mk(::core::mem::offset_of!($S, $($p)+), |s: &$S| &s.$($p)+)
-        }};
-    }
+    use crate::av1::encoder::encoder::field::{fld, Element as _, Field, Project as _};
 
     trait RdRoot: Sized {
         fn root_ptr(ops: &RawRdoptOps) -> *const Self;
@@ -9840,65 +9836,469 @@ mod raw_rdopt {
     #[derive(Copy, Clone)]
     pub(super) struct DstBufHandle(BUFFER_SET);
 
+    /// Search parameters for the current block. `params` points at the caller's reference vector,
+    /// so each use points it at a copy of `ref_mv` instead.
+    pub(super) struct IntrabcParamsHandle {
+        pub(super) mv_limits: FullMvLimits,
+        params: FULLPEL_MOTION_SEARCH_PARAMS,
+        ref_mv: MV,
+    }
+
+    /// Number of single and compound reference types with their own motion vector stack.
+    const REF_TYPES: i8 = 29;
+
     pub(super) struct RawRdoptOps {
         cpi: *const AV1_COMP,
         cpi_mut: *mut AV1_COMP,
         tile_data: *mut TileDataEnc,
         x: *mut MACROBLOCK,
         ctx: *mut PICK_MODE_CONTEXT,
+        /// Size and position (row, column) of the current block.
+        block: BLOCK_SIZE,
+        pos: (i32, i32),
+        num_planes: i32,
+        /// Destination of the current block when the search started.
+        orig_dst: BUFFER_SET,
+        /// Reference blocks that `SetupPredAndMvPred` handed out.
+        refs: [[buf_2d; 3]; 8],
+        /// Last block vector that `av1_is_dv_valid` accepted.
+        valid_dv: Option<MV>,
+        /// Number of candidates in `inter_modes_info`, once the search has reset it.
+        num_modes: Option<i32>,
+        /// Number of candidates that the last sort put in order; adding one makes it 0 again.
+        num_sorted: i32,
+        /// Number of initialized entries in the OBMC source and mask buffers.
+        obmc_len: usize,
     }
 
     impl RawRdoptOps {
+        // SAFETY: for as long as the adapter lives, the caller guarantees that
+        // - `cpi` is valid and set up for the current frame; other threads may read it, and nothing
+        //   writes the fields that the search reads. `cpi_mut` is null or the same pointer, valid
+        //   for the writes of the mode search.
+        // - `tile_data` is null or valid and, like `x` and `ctx`, used by this thread only. The
+        //   three are disjoint from each other and from the frame state in `cpi`.
+        // - `x` is set up for a block of size `bsize` in the current tile, as the encoder leaves it
+        //   before the mode search: `mi`, neighbor and context pointers, segment, quantizer, cost
+        //   tables and scratch buffers. Source, reconstruction and reference planes are readable for
+        //   a whole superblock from the block, and the reconstruction of the block is writable.
+        // - the `tx_type_map` of `x` and that of `ctx` are disjoint and hold `(*ctx).num_4x4_blk`
+        //   initialized bytes each.
         #[inline(always)]
-        fn from_raw(
+        pub(super) unsafe fn new(
             cpi: *const AV1_COMP,
             cpi_mut: *mut AV1_COMP,
             tile_data: *mut TileDataEnc,
             x: *mut MACROBLOCK,
             ctx: *mut PICK_MODE_CONTEXT,
+            bsize: BLOCK_SIZE,
         ) -> Self {
+            assert!(bsize < BLOCK_SIZES_ALL, "block size out of range");
+            let xd = &raw const (*x).e_mbd;
+            let mono = (*(*cpi).common.seq_params).monochrome != 0;
             Self {
                 cpi,
                 cpi_mut,
                 tile_data,
                 x,
                 ctx,
+                block: bsize,
+                pos: ((*xd).mi_row, (*xd).mi_col),
+                num_planes: if mono { 1 } else { MAX_MB_PLANE as i32 },
+                orig_dst: BUFFER_SET {
+                    plane: ::core::array::from_fn(|i| (*xd).plane[i].dst.buf),
+                    stride: ::core::array::from_fn(|i| (*xd).plane[i].dst.stride),
+                },
+                refs: [[core::ZERO_BUF_2D; 3]; 8],
+                valid_dv: None,
+                num_modes: None,
+                num_sorted: 0,
+                obmc_len: 0,
             }
         }
 
-        // SAFETY: caller guarantees `cpi` is valid for concurrent read access across tile threads
-        // for the duration of this adapter (and when `cpi_mut` is non-null, `cpi_mut == cpi` is
-        // valid for encoder mode-search writes outside `x`), `tile_data` (when non-null) is valid
-        // for tile-local `inter_mode_rd_models` access, and `x` and `ctx` are exclusively owned by
-        // this tile thread and disjoint from each other and from `(*cpi).common`/`sf`/`oxcf`.
+        /// Width and height of the current block in luma samples.
         #[inline(always)]
-        pub(super) unsafe fn new(
-            a: *const AV1_COMP,
-            b: *mut AV1_COMP,
-            c: *mut TileDataEnc,
-            x: *mut MACROBLOCK,
-            y: *mut PICK_MODE_CONTEXT,
-        ) -> Self {
-            Self::from_raw(a, b, c, x, y)
+        fn dims(&self) -> (i32, i32) {
+            (
+                i32::from(block_size_wide[self.block as usize]),
+                i32::from(block_size_high[self.block as usize]),
+            )
+        }
+
+        /// Whether `bs` at (`r`, `c`) is the current block.
+        #[inline(always)]
+        fn is_current(&self, bs: BLOCK_SIZE, r: i32, c: i32) -> bool {
+            bs == self.block && (r, c) == self.pos
+        }
+
+        /// Size of the current block in plane `p`.
+        #[inline(always)]
+        fn plane_block(&self, p: i32) -> Option<BLOCK_SIZE> {
+            (0..self.num_planes).contains(&p).then(|| {
+                let (sx, sy) = self.with_x_ref(|x| {
+                    let pd = &x.e_mbd.plane[p as usize];
+                    (pd.subsampling_x, pd.subsampling_y)
+                });
+                get_plane_block_size(self.block, sx, sy)
+            })
+        }
+
+        /// Whether the frame has a buffer for reference `rf`.
+        #[inline(always)]
+        fn has_ref(&self, rf: i8) -> bool {
+            (1..=7).contains(&rf) && {
+                let i = self.rd_cpi(fld!(AV1_COMP, common.remapped_ref_idx))[rf as usize - 1];
+                let map = self.rd_cpi(fld!(AV1_COMP, common.ref_frame_map));
+                usize::try_from(i).is_ok_and(|i| map.get(i).is_some_and(|b| !b.is_null()))
+            }
+        }
+
+        /// Whether the current mode info can be predicted from: its references have buffers and
+        /// scale factors in `x`, and a block vector was accepted before. The predictor clamps other
+        /// vectors to the reference and sets the mask pointer itself.
+        #[inline(always)]
+        fn can_predict(&self, from: i32, to: i32) -> bool {
+            use core::RdoptOps as _;
+            let mi = self.read_mbmi();
+            let refs = if mi.use_intrabc() != 0 {
+                let dv = mv_bits(mi.mv[0]).1;
+                if !self
+                    .valid_dv
+                    .is_some_and(|v| (v.row, v.col) == (dv.row, dv.col))
+                {
+                    return false;
+                }
+                1
+            } else if mi.ref_frame[0] >= LAST_FRAME as i8 {
+                1 + usize::from(mi.ref_frame[1] > INTRA_FRAME as i8)
+            } else {
+                return false;
+            };
+            from >= 0
+                && to < self.num_planes
+                && self.with_x_ref(|x| {
+                    let xd = &x.e_mbd;
+                    (0..refs).all(|i| {
+                        (mi.use_intrabc() != 0 || !xd.block_ref_scale_factors[i].is_null())
+                            && (from..=to).all(|p| !xd.plane[p as usize].pre[i].buf.is_null())
+                    })
+                })
+        }
+
+        /// The scratch destination next to the original one.
+        #[inline(always)]
+        fn tmp_dst(&self) -> BUFFER_SET {
+            let raw = self.with_x_ref(|x| x.tmp_pred_bufs[0]);
+            let buf = if self.is_hbd() {
+                ((raw as usize) >> 1) as *mut u8
+            } else {
+                raw
+            };
+            BUFFER_SET {
+                plane: [
+                    buf,
+                    buf.wrapping_offset(MAX_SB_SQUARE as isize),
+                    buf.wrapping_offset((2 * MAX_SB_SQUARE) as isize),
+                ],
+                stride: [MAX_SB_SIZE; 3],
+            }
+        }
+
+        /// Whether `d` is a destination of the current block.
+        #[inline(always)]
+        fn owns(&self, d: &DstBufHandle) -> bool {
+            let same = |b: &BUFFER_SET| (b.plane, b.stride) == (d.0.plane, d.0.stride);
+            same(&self.orig_dst) || same(&self.tmp_dst())
+        }
+
+        /// Where the predictions from the above and left neighbors are stored.
+        #[inline(always)]
+        fn obmc_bufs(&self) -> [[*mut u8; 3]; 2] {
+            let hbd = self.is_hbd();
+            let raw = self.with_x_ref(|x| [x.obmc_buffer.above_pred, x.obmc_buffer.left_pred]);
+            raw.map(|p| {
+                [0, MAX_SB_SQUARE as isize >> 1, MAX_SB_SQUARE as isize].map(|off| {
+                    if hbd {
+                        ((p.wrapping_offset(off * 2) as usize) >> 1) as *mut u8
+                    } else {
+                        p.wrapping_offset(off)
+                    }
+                })
+            })
+        }
+
+        /// Whether `a` points at the neighbor predictions of `x`.
+        #[inline(always)]
+        fn holds_obmc(&self, a: &HandleInterModeArgs) -> bool {
+            [a.above_pred_buf, a.left_pred_buf] == self.obmc_bufs()
+                && [a.above_pred_stride, a.left_pred_stride]
+                    == [[MAX_SB_SIZE; 3], [MAX_SB_SIZE >> 1; 3]]
+        }
+
+        /// Whether the counts and indices in `a` stay inside its arrays.
+        #[inline(always)]
+        fn holds_args(&self, a: &HandleInterModeArgs) -> bool {
+            usize::try_from(a.start_mv_cnt).is_ok_and(|n| {
+                a.ref_mv_idx_stack
+                    .get(..n)
+                    .is_some_and(|v| v.iter().all(|&i| i32::from(i) < MAX_REF_MV_SEARCH))
+            }) && usize::try_from(a.interp_filter_stats_idx)
+                .is_ok_and(|n| n <= a.interp_filter_stats.len())
+        }
+
+        /// Whether the difference of `a` and `b` stays inside the cost tables.
+        #[inline(always)]
+        fn near(a: &MV, b: &MV) -> bool {
+            (i32::from(a.row) - i32::from(b.row)).abs() <= MV_MAX
+                && (i32::from(a.col) - i32::from(b.col)).abs() <= MV_MAX
+        }
+
+        /// Whether `lim` keeps the current block inside its tile.
+        #[inline(always)]
+        fn holds_limits(&self, lim: &FullMvLimits) -> bool {
+            let (tile, (r, c), (w, h)) = (self.with_x_ref(|x| x.e_mbd.tile), self.pos, self.dims());
+            lim.col_min >= (tile.mi_col_start - c) * MI_SIZE
+                && lim.col_max <= (tile.mi_col_end - c) * MI_SIZE - w
+                && lim.row_min >= (tile.mi_row_start - r) * MI_SIZE
+                && lim.row_max <= (tile.mi_row_end - r) * MI_SIZE - h
+        }
+
+        /// Whether query `q` stays inside the current block and its references.
+        fn check_query(&self, q: &core::RdoptQuery) -> bool {
+            use core::RdoptQuery as Q;
+            match q {
+                Q::IsRefScaled(rf) => self.has_ref(*rf),
+                Q::TxSizeCost(bs, tx) => *bs == self.block && u32::from(*tx) < TX_SIZES_ALL,
+                Q::IntraModeInfoCostUv(bs, _)
+                | Q::InterModeRdModelReady(bs)
+                | Q::BlockTempVar(bs, _)
+                | Q::IsAnyMaskedCompoundUsed(bs) => *bs == self.block,
+                Q::PickedRefFramesMask(bs, mib) => *bs == self.block && matches!(mib, 16 | 32),
+                _ => true,
+            }
+        }
+
+        /// Whether `op` names motion vectors that the stacks and cost tables hold.
+        fn check_mv(&self, op: &core::MvOp<'_>) -> bool {
+            use core::{MvOp as M, RdoptOps as _};
+            match op {
+                M::GetRefMv(i) | M::ClampInRange(_, i) => {
+                    (0..=1).contains(i) && self.read_mbmi().ref_frame[0] >= 0
+                }
+                M::GetRefMvFromStack(i, rf, idx) => {
+                    (0..=1).contains(i) && rf[0] >= 0 && is_ref_pair(*rf) && *idx >= 0
+                }
+                M::MvBitCost(mv, rmv) => Self::near(mv, rmv),
+                M::IsFullMvInRangeFromMv(_) | M::ClampAndCheck(..) => true,
+            }
+        }
+
+        /// Whether prediction `op` stays inside the current block and its buffers.
+        fn check_pred(&self, op: &core::PredOp<'_>) -> bool {
+            use core::PredOp as P;
+            let (bw, bh) = self.dims();
+            let area = (bw * bh) as usize;
+            match op {
+                P::SetDefaultInterpFilters(..) => true,
+                P::SetRefPtrsAndPre(a, b, yv, np) => {
+                    // Only buffers that the adapter handed out may become predictions.
+                    let known = |rf: i8| {
+                        let i = rf as usize;
+                        (0..self.num_planes as usize).all(|p| {
+                            let (g, w) = (&yv[i][p], &self.refs[i][p]);
+                            (g.buf, g.buf0, g.width, g.height, g.stride)
+                                == (w.buf, w.buf0, w.width, w.height, w.stride)
+                        })
+                    };
+                    *np == self.num_planes
+                        && (0..=7).contains(a)
+                        && (-1..=7).contains(b)
+                        && known(*a)
+                        && (*b <= 0 || known(*b))
+                }
+                P::RestoreDstBuf(d, np) => (0..=self.num_planes).contains(np) && self.owns(d),
+                P::EncBuildInterPredictor(r, c, d, bs, from, to) => {
+                    self.is_current(*bs, *r, *c)
+                        && d.is_none_or(|d| self.owns(d))
+                        && self.can_predict(*from, *to)
+                }
+                P::EncBuildInterPredictorY(r, c) => (*r, *c) == self.pos && self.can_predict(0, 0),
+                P::CopyYPred(w, h) => (*w, *h) == (bw, bh),
+                P::BuildObmcInterPrediction(a) => self.holds_obmc(a),
+                P::BuildObmcInterPredictorsSb
+                | P::ObmcPrepAndCount(_)
+                | P::CollectNeighborsRefCounts => true,
+                P::ObmcBuildNeighborPreds(bs, r, c, a) => {
+                    self.is_current(*bs, *r, *c) && self.holds_obmc(a)
+                }
+                P::ObmcInitWsrcMask(n) => *n == area,
+                P::ObmcScaleWsrcMask(n) => *n == area && self.obmc_len == area,
+                P::ObmcForeach(above, limit, stride, overlap) => {
+                    *limit >= 0
+                        && *stride == MAX_SB_SIZE >> i32::from(!*above)
+                        && *overlap == (if *above { bh } else { bw }).min(64) >> 1
+                        && self.obmc_len == area
+                }
+                P::ObmcFinalizeWsrc(w, h) => {
+                    (*w, *h) == (bw as usize, bh as usize) && self.obmc_len == area
+                }
+                P::SetTxfmCtxs(tx, _) => u32::from(*tx) < TX_SIZES_ALL,
+            }
+        }
+
+        /// Whether warped motion `op` stays inside the current block and the sample arrays.
+        fn check_warp(&self, op: &core::WarpOp<'_>) -> bool {
+            use core::{RdoptOps as _, WarpOp as W};
+            let mi = self.read_mbmi();
+            let count = 0..=LEAST_SQUARES_SAMPLES_MAX;
+            match op {
+                W::MotionModeAllowed(_) => {
+                    mi.ref_frame[0] >= 0
+                        && self.with_x_ref(|x| !x.e_mbd.block_ref_scale_factors[0].is_null())
+                }
+                W::FindSamples(rf) => *rf < REF_FRAMES as usize && mi.ref_frame[0] >= 0,
+                W::SelectAndProject(rf, n, bs, r, c, m) => {
+                    *rf < REF_FRAMES as usize
+                        && count.contains(n)
+                        && count.contains(&i32::from(m.num_proj_ref))
+                        && self.is_current(*bs, *r, *c)
+                }
+                W::RefineWarpedMv(rf, n, bs, rmv, ..) => {
+                    *rf < REF_FRAMES as usize
+                        && count.contains(n)
+                        && *bs == self.block
+                        && Self::near(&mv_bits(mi.mv[0]).1, rmv)
+                        && self.can_predict(0, 0)
+                }
+                W::SegSkipGmAndWarp(bs, r, c, rf, ..) => {
+                    self.is_current(*bs, *r, *c) && (0..=7).contains(rf) && mi.ref_frame[0] >= 0
+                }
+            }
+        }
+
+        /// Whether `op` on the winner candidates and the mode context stays inside their arrays.
+        fn check_winner(&self, op: &core::WinnerCtxOp<'_>) -> bool {
+            use core::WinnerCtxOp as W;
+            let kind = self.rd_cpi(fld!(AV1_COMP, sf.winner_mode_sf.multi_winner_mode_type));
+            match op {
+                W::StoreWinner(m, _, _, _, _, bs, _, mt, _) => {
+                    *bs == self.block
+                        && *mt == i32::from(kind)
+                        && m.ref_frame[0] >= 0
+                        && mode_info_in_range(m, *bs)
+                }
+                W::ZeroWinner(bs, n) => {
+                    *bs == self.block && *n <= winner_mode_count_allowed[kind as usize]
+                }
+                W::UpdateRdThreshFact(_, bs, _, start, end) => {
+                    *bs == self.block && start <= end && u32::from(*end) <= MAX_MODES
+                }
+                W::GetWinner(_)
+                | W::SetModeEvalParams(_)
+                | W::StoreCodingContext(_)
+                | W::StoreIntraPickContext => true,
+            }
+        }
+
+        /// Whether distortion `op` covers the current block.
+        fn check_distortion(&self, op: &core::DistortionOp<'_>) -> bool {
+            use core::DistortionOp as D;
+            match op {
+                D::VarianceStatsRaw(w, h) => (*w, *h) == self.dims(),
+                D::PlaneSse(p, bs, w, h) => {
+                    self.plane_block(*p) == Some(*bs)
+                        && *w == i32::from(block_size_wide[*bs as usize])
+                        && *h == i32::from(block_size_high[*bs as usize])
+                }
+                D::VfSse(bs, i) => {
+                    *bs == self.block
+                        && *i < 2
+                        && self.with_x_ref(|x| !x.e_mbd.plane[0].pre[*i].buf.is_null())
+                }
+                D::SubtractAndPixelDiffDist(p, bs) => {
+                    *bs == self.block && self.plane_block(*p).is_some()
+                }
+                D::ModelRdSb(_, bs, from, to, ..) => {
+                    *bs == self.block && *from >= 0 && *to < self.num_planes
+                }
+            }
+        }
+
+        /// Whether `op` reads neighbors that are coded, and statistics of the current block.
+        fn check_neighbor(&self, op: &core::TplNbOp<'_>) -> bool {
+            use core::TplNbOp as T;
+            let ((r, c), (w, h)) = (self.pos, self.dims());
+            let (up, left) = self.with_x_ref(|x| (x.e_mbd.up_available, x.e_mbd.left_available));
+            match op {
+                T::ReadAboveMbmi(col) => up && (c..c + w / MI_SIZE).contains(col),
+                T::ReadLeftMbmi(row) => left && (r..r + h / MI_SIZE).contains(row),
+                T::BlockLevelTplStats(bs, r, c, ..) | T::CostFromTplData(bs, r, c, ..) => {
+                    self.is_current(*bs, *r, *c)
+                }
+            }
+        }
+
+        /// Whether intra search `op` covers the current block.
+        fn check_intra(&self, op: &core::IntraOp<'_>) -> bool {
+            use core::IntraOp as I;
+            match op {
+                I::PickSby(bs, _)
+                | I::PickSbuv(bs)
+                | I::HandleIntraY(_, bs, ..)
+                | I::SearchIntraUv(_, bs, ..) => *bs == self.block,
+                I::SearchPalette(_, bs, ..) => *bs == self.block && av1_allow_palette(1, *bs) != 0,
+                I::SetYModeAndDeltaAngle(m, _) => (0..INTRA_MODES as i32 + 48).contains(m),
+                I::RestoreUvColorMap => true,
+            }
+        }
+
+        /// Whether block vector search `op` stays inside the tile of the current block.
+        fn check_intrabc(&self, op: &core::IntrabcOp<'_>) -> bool {
+            use core::IntrabcOp as O;
+            let costs = || self.with_x_ref(|x| !x.dv_costs.is_null());
+            let params = |p: &IntrabcParamsHandle| {
+                p.params.bsize == self.block && self.holds_limits(&p.mv_limits) && costs()
+            };
+            match op {
+                O::SetupAndFindRefMvs(np) => *np == self.num_planes,
+                O::FinalizeRefDv(_, mib, r) => matches!(mib, 16 | 32) && *r == self.pos.0,
+                O::InitFullpelMs(bs, ..) => {
+                    *bs == self.block
+                        && costs()
+                        && self.with_x_ref(|x| !x.e_mbd.plane[0].pre[0].buf.is_null())
+                }
+                O::SetMvSearchRange(..) => true,
+                O::HashSearch(p, _) => params(p),
+                O::FullPixelSearch(_, p, step, ..) => {
+                    params(p) && (0..MAX_MVSEARCH_STEPS).contains(step)
+                }
+                O::ValidateAndDvCost(dv, rmv, _, r, c, bs, log2) => {
+                    self.is_current(*bs, *r, *c)
+                        && matches!(log2, 4 | 5)
+                        && costs()
+                        && Self::near(dv, rmv)
+                }
+            }
         }
 
         #[inline(always)]
-        fn x_mut<F>(&self, off: usize) -> *mut F {
-            self.x.wrapping_byte_add(off).cast()
+        fn x_mut<F>(&self, f: Field<MACROBLOCK, F>) -> *mut F {
+            self.x.at(f)
         }
 
         #[inline(always)]
-        fn x_const<F>(&self, off: usize) -> *const F {
-            self.x.wrapping_byte_add(off).cast()
+        fn x_const<F>(&self, f: Field<MACROBLOCK, F>) -> *const F {
+            self.x.cast_const().at(f)
         }
 
         #[inline(always)]
         fn rd<S: RdRoot, T: Copy>(&self, f: Field<S, T>) -> T {
             let base = S::root_ptr(self);
             assert!(!base.is_null(), "rd root pointer is null");
-            // SAFETY: `base` is valid per `RawRdoptOps::new` and `f` is a typed leaf offset into `S`;
+            // SAFETY: `base` is valid per `RawRdoptOps::new` and `f` names a field of `S`;
             // leaf `ptr::read` forms no whole-struct reference to `AV1_COMP`, `AV1_COMMON`, or `AV1_PRIMARY`.
-            unsafe { base.byte_add(f.0).cast::<T>().read() }
+            unsafe { base.at(f).read() }
         }
 
         #[inline(always)]
@@ -9989,20 +10389,14 @@ mod raw_rdopt {
                 "update_type out of bounds"
             );
             let ob_p: *const i32 = ppi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_PRIMARY, frame_probs.obmc_probs))
-                .cast::<i32>()
-                .wrapping_add(ut_idx * (BLOCK_SIZES_ALL as usize) + bs_idx);
-            let td_p: *const TplParams = ppi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_PRIMARY, tpl_data))
-                .cast();
+                .at(fld!(AV1_PRIMARY, frame_probs.obmc_probs))
+                .elem(ut_idx)
+                .elem(bs_idx);
+            let td_p: *const TplParams = ppi.at(fld!(AV1_PRIMARY, tpl_data));
             let rh_p: *const [u32; 7] = if cf.is_null() {
                 ptr::null()
             } else {
-                cf.wrapping_byte_add(::core::mem::offset_of!(
-                    RefCntBuffer,
-                    ref_display_order_hint
-                ))
-                .cast()
+                cf.at(fld!(RefCntBuffer, ref_display_order_hint))
             };
             let (f_tr, gfi) = (av1_tpl_stats_ready, gf_idx as i32);
             // SAFETY: `ppi` is valid (checked by `rd_ppi`), `ut_idx` and `bs_idx` are in bounds,
@@ -10306,6 +10700,10 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn write_mbmi(&mut self, mbmi: &MB_MODE_INFO) {
+            assert!(
+                mode_info_in_range(mbmi, self.block),
+                "mode info out of range"
+            );
             // SAFETY: `self.x` is owned exclusively by this tile thread and `e_mbd.mi[0]` is writable.
             unsafe { ptr::write(*(*self.x).e_mbd.mi, *mbmi) };
         }
@@ -10316,6 +10714,10 @@ mod raw_rdopt {
                 .expect("negative num_4x4_blk");
             let xd_p = self.with_x_ref(|x| x.e_mbd.tx_type_map);
             let ctx_p = self.rd_ctx(fld!(PICK_MODE_CONTEXT, tx_type_map));
+            assert!(
+                !xd_p.is_null() && !ctx_p.is_null(),
+                "transform type map is null"
+            );
             let (src, k) = match &op {
                 core::TxMapOp::Restore(s) => {
                     let (b, l) = s.as_uninit_slice();
@@ -10324,8 +10726,8 @@ mod raw_rdopt {
                 _ => (ptr::NonNull::<u8>::dangling().as_ptr().cast_const(), 0),
             };
             use slice::{from_raw_parts as sl, from_raw_parts_mut as sm};
-            // SAFETY: `xd_p` and `ctx_p` point to disjoint `[u8; n4]` owned by this thread;
-            // when `k > 0`, `src[..k]` holds bytes previously initialized by `Save`.
+            // SAFETY: `new` guarantees that `xd_p` and `ctx_p` point to disjoint initialized
+            // `[u8; n4]` owned by this thread; when `k > 0`, `src[..k]` holds bytes previously initialized by `Save`.
             let (xd_m, ctx_m, r_m) = unsafe { (sm(xd_p, n4), sm(ctx_p, n4), sl(src, k)) };
             match op {
                 core::TxMapOp::Restore(_) => xd_m[..k].copy_from_slice(r_m),
@@ -10347,6 +10749,7 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn query_i32(&self, q: core::RdoptQuery) -> i32 {
+            assert!(self.check_query(&q), "query outside the current block");
             self.raw_query_both(Some(q), None).0
         }
 
@@ -10392,30 +10795,14 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn read_xd_bufs(&self) -> (DstBufHandle, DstBufHandle) {
-            let (bufs, tmp_raw) = self.with_x_ref(|x| {
+            let bufs = self.with_x_ref(|x| {
                 let p = &x.e_mbd.plane;
-                (
-                    BUFFER_SET {
-                        plane: [p[0].dst.buf, p[1].dst.buf, p[2].dst.buf],
-                        stride: [p[0].dst.stride, p[1].dst.stride, p[2].dst.stride],
-                    },
-                    x.tmp_pred_bufs[0],
-                )
+                BUFFER_SET {
+                    plane: [p[0].dst.buf, p[1].dst.buf, p[2].dst.buf],
+                    stride: [p[0].dst.stride, p[1].dst.stride, p[2].dst.stride],
+                }
             });
-            let tmp_buf = if self.is_hbd() {
-                ((tmp_raw as usize) >> 1) as *mut u8
-            } else {
-                tmp_raw
-            };
-            let tmp_dst = BUFFER_SET {
-                plane: [
-                    tmp_buf,
-                    tmp_buf.wrapping_offset(MAX_SB_SQUARE as isize),
-                    tmp_buf.wrapping_offset((2 * MAX_SB_SQUARE) as isize),
-                ],
-                stride: [MAX_SB_SIZE; 3],
-            };
-            (DstBufHandle(bufs), DstBufHandle(tmp_dst))
+            (DstBufHandle(bufs), DstBufHandle(self.tmp_dst()))
         }
 
         #[inline(always)]
@@ -10442,32 +10829,30 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn update_x_state(&mut self, op: core::XStateUpdate) {
-            if let Some((dst, bytes, n)) = match op {
-                core::XStateUpdate::SetInterModesNum(v) => {
-                    let imi = self.with_x_ref(|x| x.inter_modes_info);
-                    assert!(!imi.is_null(), "inter_modes_info is null");
-                    Some((
-                        imi.wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, num))
-                            .cast::<u8>(),
-                        v.to_ne_bytes(),
-                        4usize,
-                    ))
-                }
-                core::XStateUpdate::SetCtxSkipTxfm(v) => Some((
-                    self.ctx
-                        .wrapping_byte_add(::core::mem::offset_of!(
-                            PICK_MODE_CONTEXT,
-                            rd_stats.skip_txfm
-                        ))
-                        .cast::<u8>(),
-                    [v, 0, 0, 0],
-                    1usize,
-                )),
-                _ => None,
-            } {
-                // SAFETY: `dst` points to thread-local `inter_modes_info.num` (`i32`) or `ctx.rd_stats.skip_txfm` (`u8`).
-                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), dst, n) };
+            if let core::XStateUpdate::SetInterModesNum(v) = op {
+                let imi = self.with_x_ref(|x| x.inter_modes_info);
+                assert!(!imi.is_null(), "inter_modes_info is null");
+                assert!(
+                    v == 0 || v > 0 && self.num_modes.is_some_and(|n| v <= n),
+                    "more candidates than were stored"
+                );
+                (self.num_modes, self.num_sorted) = (Some(v), self.num_sorted.min(v));
+                // SAFETY: `imi` is the non-null `inter_modes_info` buffer of this tile thread.
+                unsafe { imi.at(fld!(InterModesInfo, num)).write(v) };
                 return;
+            }
+            if let core::XStateUpdate::SetCtxSkipTxfm(v) = op {
+                assert!(!self.ctx.is_null(), "pick mode context is null");
+                // SAFETY: `self.ctx` is non-null and exclusively owned by this tile thread.
+                unsafe {
+                    self.ctx
+                        .at(fld!(PICK_MODE_CONTEXT, rd_stats.skip_txfm))
+                        .write(v)
+                };
+                return;
+            }
+            if let core::XStateUpdate::SetWinnerModeCount(n) = op {
+                assert!(n == 0, "winner candidates are only added by storing them");
             }
             self.with_x(|x| match op {
                 core::XStateUpdate::SetSkipTxfm(v) => x.txfm_search_info.skip_txfm = v,
@@ -10512,7 +10897,7 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn ref_frame_cost_ctxs(&self) -> core::RefFrameCostCtxs {
-            let xd = self.x_const::<MACROBLOCKD>(::core::mem::offset_of!(MACROBLOCK, e_mbd));
+            let xd = self.x_const::<MACROBLOCKD>(fld!(MACROBLOCK, e_mbd));
             let call = |f: unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> i32| -> usize {
                 // SAFETY: `xd` points to a valid thread-local `MACROBLOCKD`.
                 unsafe { f(xd) as usize }
@@ -10543,11 +10928,16 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn mv_op(&self, op: core::MvOp<'_>) -> core::MvOpResult {
+            assert!(
+                self.check_mv(&op),
+                "motion vector outside the current block"
+            );
             self.raw_aux_op(None, None, Some(op), None, None, None).2
         }
 
         #[inline(always)]
         fn pred_op(&mut self, op: core::PredOp<'_>) {
+            assert!(self.check_pred(&op), "prediction outside the current block");
             use core::PredOp as P;
             const OBMC_FOREACH: [(
                 unsafe extern "C-unwind" fn(
@@ -10585,18 +10975,6 @@ mod raw_rdopt {
                     );
                     return;
                 }
-                P::ObmcInitWsrcMask(n) | P::ObmcScaleWsrcMask(n) => {
-                    assert!(n <= MAX_SB_SQUARE as usize);
-                }
-                P::ObmcFinalizeWsrc(bw, bh) => {
-                    assert!(
-                        bw > 0
-                            && bh > 0
-                            && bw
-                                .checked_mul(bh)
-                                .is_some_and(|n| n <= MAX_SB_SQUARE as usize)
-                    );
-                }
                 _ => {}
             }
             let (mut dw1, mut dw2, mut dh1, mut dh2) = (
@@ -10612,9 +10990,9 @@ mod raw_rdopt {
                 dh2.as_mut_ptr(),
             );
             let (xd, xd_pl, ob_ptr) = (
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, e_mbd)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, e_mbd.plane)),
-                self.x_const(::core::mem::offset_of!(MACROBLOCK, obmc_buffer)),
+                self.x_mut(fld!(MACROBLOCK, e_mbd)),
+                self.x_mut(fld!(MACROBLOCK, e_mbd.plane)),
+                self.x_const(fld!(MACROBLOCK, obmc_buffer)),
             );
             let (w_xd, h_xd, ob_w, ob_m, ob_ap_raw, ob_lp_raw, src0, dst0, tmp0_raw) = self
                 .with_x_ref(|x| {
@@ -10631,10 +11009,7 @@ mod raw_rdopt {
                     )
                 });
             let hbd = self.is_hbd();
-            let cm = self
-                .cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, common))
-                .cast::<AV1_COMMON>();
+            let cm = self.cpi.at::<AV1_COMMON>(fld!(AV1_COMP, common));
             let cur_f = self.rd_cpi(fld!(AV1_COMP, common.cur_frame));
             let np = if self.rd_seq(fld!(SequenceHeader, monochrome)) != 0 {
                 1
@@ -10731,9 +11106,7 @@ mod raw_rdopt {
                 _ => OBMC_FOREACH[0],
             };
             let f_srp = set_ref_ptrs;
-            let cb_p: *mut YV12_BUFFER_CONFIG = cur_f
-                .wrapping_byte_add(::core::mem::offset_of!(RefCntBuffer, buf))
-                .cast();
+            let cb_p: *mut YV12_BUFFER_CONFIG = cur_f.at(fld!(RefCntBuffer, buf));
             let (mut pk, mut a0, mut a1, mut a2, mut a3, mut bs0, mut r0, mut r1) =
                 (0u8, 0i32, 0i32, 0i32, 0i32, 0u8, 0i8, 0i8);
             let (mut n_ob, mut bw0, mut bh0) = (0usize, 0usize, 0usize);
@@ -10768,7 +11141,9 @@ mod raw_rdopt {
             let _ = (f_os, f_oc);
             use slice::{from_raw_parts as sl, from_raw_parts_mut as sm};
             let (mut pi, mut ps, mut pfl, mut pfh) = (None, None, None, None);
-            // SAFETY: `cm`, `xd`, `cur_f`, and OBMC/plane buffers satisfy libaom prediction invariants.
+            // SAFETY: `new` guarantees that `cm` and `xd` are set up for the current block, and
+            // `check_pred` holds the size, the position, the planes, the references and the OBMC
+            // buffers to it, with `n_ob` entries initialized before arms 10 to 13 read them.
             unsafe {
                 match pk {
                     0 => f_srp(cm, xd, r0, r1),
@@ -10781,7 +11156,7 @@ mod raw_rdopt {
                     8 => {
                         f_oa(cm, xd, ap, dw1p, dh1p, as_);
                         f_ol(cm, xd, lp, dw2p, dh2p, ls);
-                        f_sd(xd_pl, bs0, cb_p, a0, a1, 0, np);
+                        f_sd(xd_pl.elem(0), bs0, cb_p, a0, a1, 0, np);
                     }
                     9 => pi = Some((sm(ob_w.cast(), n_ob), sm(ob_m.cast(), n_ob))),
                     10 => fe_f(cm, xd, a0, fe_cb, ob_cp),
@@ -10795,6 +11170,7 @@ mod raw_rdopt {
             (post_init, post_scale, post_fin_lbd, post_fin_hbd) = (pi, ps, pfl, pfh);
             if let Some((w, m)) = post_init {
                 core::init_obmc_wsrc_mask(w, m);
+                self.obmc_len = n_ob;
             }
             if let Some((w, m)) = post_scale {
                 core::scale_obmc_wsrc_mask(w, m);
@@ -10806,28 +11182,7 @@ mod raw_rdopt {
                 core::finalize_obmc_wsrc_2d_hbd(w, s, bw, bh, fin_ss);
             }
             if let Some(args) = post_obmc_args {
-                let sc = if hbd { 2isize } else { 1isize };
-                let offs = [
-                    0isize,
-                    (MAX_SB_SQUARE >> 1) as isize * sc,
-                    MAX_SB_SQUARE as isize * sc,
-                ];
-                for i in 0..3 {
-                    let (a, l) = (
-                        ob_ap_raw.wrapping_offset(offs[i]),
-                        ob_lp_raw.wrapping_offset(offs[i]),
-                    );
-                    args.above_pred_buf[i] = if hbd {
-                        ((a as usize) >> 1) as *mut u8
-                    } else {
-                        a
-                    };
-                    args.left_pred_buf[i] = if hbd {
-                        ((l as usize) >> 1) as *mut u8
-                    } else {
-                        l
-                    };
-                }
+                [args.above_pred_buf, args.left_pred_buf] = self.obmc_bufs();
             }
             if let Some((rf0, rf1, yv12_mb, n)) = post_pre {
                 let is_comp = rf1 as i32 > INTRA_FRAME as i32;
@@ -10849,6 +11204,7 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn warp_op(&mut self, op: core::WarpOp<'_>) -> core::WarpOpResult {
+            assert!(self.check_warp(&op), "warp outside the current block");
             self.raw_ibc_refmvs(None, None, None, None, None, Some(op))
                 .2
         }
@@ -10884,8 +11240,8 @@ mod raw_rdopt {
             let imi = self.with_x_ref(|x| x.inter_modes_info);
             let md_base: *mut InterModeRdModel = self
                 .tile_data
-                .wrapping_byte_add(::core::mem::offset_of!(TileDataEnc, inter_mode_rd_models))
-                .cast();
+                .at(fld!(TileDataEnc, inter_mode_rd_models))
+                .elem(0);
             match &op {
                 O::GetEstRateDist(bs, _) | O::DataPush(bs, ..) => {
                     assert!(!self.tile_data.is_null(), "tile_data is null");
@@ -10893,34 +11249,30 @@ mod raw_rdopt {
                 }
                 O::ReadCand(j) => {
                     assert!(!imi.is_null(), "inter_modes_info is null");
-                    assert!(usize::try_from(*j).is_ok(), "negative candidate index");
+                    assert!(
+                        self.num_modes.is_some() && (0..self.num_sorted).contains(j),
+                        "candidate was not sorted"
+                    );
+                }
+                O::InfoPush(..) | O::SortAndCap(_) => {
+                    assert!(!imi.is_null(), "inter_modes_info is null");
+                    assert!(self.num_modes.is_some(), "candidates were not reset");
                 }
                 _ => assert!(!imi.is_null(), "inter_modes_info is null"),
             }
-            let mb: *mut [MaybeUninit<MB_MODE_INFO>; 1024] = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, mbmi_arr))
-                .cast();
-            let mr: *mut [MaybeUninit<i32>; 1024] = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, mode_rate_arr))
-                .cast();
-            let se: *mut [MaybeUninit<i64>; 1024] = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, sse_arr))
-                .cast();
-            let es: *mut [MaybeUninit<i64>; 1024] = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, est_rd_arr))
-                .cast();
-            let rc: *mut [MaybeUninit<RD_STATS>; 1024] = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, rd_cost_arr))
-                .cast();
-            let ry: *mut [MaybeUninit<RD_STATS>; 1024] = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, rd_cost_y_arr))
-                .cast();
-            let rv: *mut [MaybeUninit<RD_STATS>; 1024] = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, rd_cost_uv_arr))
-                .cast();
-            let pr: *mut RdIdxPair = imi
-                .wrapping_byte_add(::core::mem::offset_of!(InterModesInfo, rd_idx_pair_arr))
-                .cast();
+            let mb: *mut [MaybeUninit<MB_MODE_INFO>; 1024] =
+                imi.at(fld!(InterModesInfo, mbmi_arr)).cast();
+            let mr: *mut [MaybeUninit<i32>; 1024] =
+                imi.at(fld!(InterModesInfo, mode_rate_arr)).cast();
+            let se: *mut [MaybeUninit<i64>; 1024] = imi.at(fld!(InterModesInfo, sse_arr)).cast();
+            let es: *mut [MaybeUninit<i64>; 1024] = imi.at(fld!(InterModesInfo, est_rd_arr)).cast();
+            let rc: *mut [MaybeUninit<RD_STATS>; 1024] =
+                imi.at(fld!(InterModesInfo, rd_cost_arr)).cast();
+            let ry: *mut [MaybeUninit<RD_STATS>; 1024] =
+                imi.at(fld!(InterModesInfo, rd_cost_y_arr)).cast();
+            let rv: *mut [MaybeUninit<RD_STATS>; 1024] =
+                imi.at(fld!(InterModesInfo, rd_cost_uv_arr)).cast();
+            let pr: *mut RdIdxPair = imi.at(fld!(InterModesInfo, rd_idx_pair_arr)).elem(0);
             let (mb_p, es_p, mr_p, se_p) = (
                 mb.cast::<MB_MODE_INFO>(),
                 es.cast::<i64>(),
@@ -11016,6 +11368,7 @@ mod raw_rdopt {
                     rcya[idx].write(cy);
                     rcuva[idx].write(cv);
                     *num = n + 1;
+                    (self.num_modes, self.num_sorted) = (Some(n + 1), 0);
                     R::Unit
                 }
                 Post::Sort(pairs_u, est, cap) => {
@@ -11037,6 +11390,7 @@ mod raw_rdopt {
                     } else {
                         i64::MAX
                     };
+                    self.num_sorted = n as i32;
                     self.update_x_state(core::XStateUpdate::SetInterModesNum(capped));
                     R::Sorted(capped, top)
                 }
@@ -11045,21 +11399,37 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn winner_ctx_op(&mut self, op: core::WinnerCtxOp<'_>) -> Option<core::WinnerModeEntry> {
+            assert!(
+                self.check_winner(&op),
+                "winner candidate outside the current block"
+            );
             self.raw_aux_op(None, None, None, Some(op), None, None).3
         }
 
         #[inline(always)]
         fn distortion_op(&mut self, op: core::DistortionOp<'_>) -> core::DistortionResult {
+            assert!(
+                self.check_distortion(&op),
+                "distortion outside the current block"
+            );
             self.dist_or_refine(Some(op), None, None)
         }
 
         #[inline(always)]
         fn tpl_nb_op(&self, op: core::TplNbOp<'_>) -> core::TplNbResult {
+            assert!(
+                self.check_neighbor(&op),
+                "neighbor outside the current block"
+            );
             self.raw_aux_op(None, None, None, None, None, Some(op)).5
         }
 
         #[inline(always)]
         fn intra_op(&mut self, op: core::IntraOp<'_>) -> core::IntraOpResult {
+            assert!(
+                self.check_intra(&op),
+                "intra search outside the current block"
+            );
             self.raw_aux_op(None, None, None, None, Some(op), None).4
         }
 
@@ -11078,6 +11448,20 @@ mod raw_rdopt {
                 &mut [INTERINTRA_MODE; 8],
             )>,
         ) {
+            let mi = self.read_mbmi();
+            assert!(
+                bsize == self.block
+                    && (0..=1).contains(&ref_idx)
+                    && self.has_ref(mi.ref_frame[ref_idx as usize])
+                    && self.can_predict(0, 0)
+                    && i32::from(mi.ref_mv_idx()) < MAX_REF_MV_SEARCH
+                    && match &args {
+                        Some((a, ..)) => mode_info.is_some() && self.holds_args(a),
+                        // Only the OBMC search does without them.
+                        None => u32::from(mi.motion_mode) == OBMC_CAUSAL,
+                    },
+                "motion search outside the current block"
+            );
             let mi_p = mode_info.map_or(ptr::null_mut(), |m| m.as_mut_ptr());
             let ap = match args {
                 Some((a, s, ii)) => {
@@ -11093,7 +11477,8 @@ mod raw_rdopt {
                 best_mv as *mut _,
                 search_range,
             );
-            // SAFETY: `cpi`, `x`, `mi_p`, `mp`, and freshly bound `ap` are valid.
+            // SAFETY: `new` and the checks above cover `cpi`, `x` and the current block; the other
+            // pointers come from references, and `ap` was bound to the live arrays above.
             unsafe { av1_single_motion_search(cpi, x, bsize, ref_idx, rp, sr, mi_p, mp, ap) }
         }
 
@@ -11109,6 +11494,13 @@ mod raw_rdopt {
             rate2: &mut i32,
             orig_dst: &super::raw_rdopt::DstBufHandle,
         ) -> i32 {
+            assert!(
+                bsize == self.block
+                    && self.can_predict(0, self.num_planes - 1)
+                    && self.holds_args(args)
+                    && self.owns(orig_dst),
+                "interintra search outside the current block"
+            );
             Self::bind_args(args, search_state, interintra_modes);
             let (f, c, x, mp, r, ap, rm, r2, od) = (
                 av1_handle_inter_intra_mode,
@@ -11121,7 +11513,8 @@ mod raw_rdopt {
                 rate2 as *mut _,
                 ptr::from_ref(&orig_dst.0),
             );
-            // SAFETY: `c`, `x`, `mp`, `od`, and freshly bound `ap` are valid.
+            // SAFETY: `new` and the check above cover the encoder pointers for the current block, and
+            // the other pointers come from references or were bound to live arrays above.
             unsafe { f(c, x, bsize, *mp, ap, r, rm, r2, od) }
         }
 
@@ -11145,6 +11538,16 @@ mod raw_rdopt {
             is_luma_interp_done: &mut i32,
             rd_thresh: i64,
         ) -> i32 {
+            assert!(
+                bsize == self.block
+                    && !self.cpi_mut.is_null()
+                    && self.read_mbmi().ref_frame[1] > INTRA_FRAME as i8
+                    && self.can_predict(0, self.num_planes - 1)
+                    && self.holds_args(args)
+                    && self.owns(orig_dst)
+                    && self.owns(tmp_dst),
+                "compound search outside the current block"
+            );
             Self::bind_args(args, search_state, interintra_modes);
             let (ap, mv, od, td, rm, br, rs, li) = (
                 args as *mut _,
@@ -11160,7 +11563,7 @@ mod raw_rdopt {
                 av1_compound_type_rd,
                 self.cpi_mut,
                 self.x,
-                self.x_const(::core::mem::offset_of!(MACROBLOCK, comp_rd_buffer)),
+                self.x_const(fld!(MACROBLOCK, comp_rd_buffer)),
                 mode_search_mask,
                 masked_compound_used,
                 ref_best_rd,
@@ -11168,7 +11571,8 @@ mod raw_rdopt {
                 rd_thresh,
                 bsize,
             );
-            // SAFETY: `c`, `x`, `cb`, `od`, `td`, and freshly bound `ap` are valid.
+            // SAFETY: `new` and the check above cover the encoder pointers for the current block, and
+            // the other pointers come from references or were bound to live arrays above.
             unsafe {
                 f(
                     c, x, ap, bs, mv, m, mc, od, td, cb, rm, br, rs, r, s1, li, rt,
@@ -11190,6 +11594,16 @@ mod raw_rdopt {
             interintra_modes: &mut [INTERINTRA_MODE; 8],
             ref_best_rd: i64,
         ) -> i64 {
+            assert!(
+                bsize == self.block
+                    && !self.cpi_mut.is_null()
+                    && !self.tile_data.is_null()
+                    && self.can_predict(0, self.num_planes - 1)
+                    && self.holds_args(args)
+                    && self.owns(orig_dst)
+                    && self.owns(tmp_dst),
+                "filter search outside the current block"
+            );
             Self::bind_args(args, search_state, interintra_modes);
             let (f, td, od, r, s, sb, ap) = (
                 av1_interpolation_filter_search,
@@ -11201,7 +11615,8 @@ mod raw_rdopt {
                 args as *mut _,
             );
             let (x, c, tl, rb, bs) = (self.x, self.cpi_mut, self.tile_data, ref_best_rd, bsize);
-            // SAFETY: `c`, `tl`, `x`, `td`, `od`, and freshly bound `ap` are valid.
+            // SAFETY: `new` and the check above cover the encoder pointers for the current block, and
+            // the other pointers come from references or were bound to live arrays above.
             unsafe { f(x, c, tl, bs, td, od, r, s, sb, ap, rb) }
         }
 
@@ -11215,6 +11630,10 @@ mod raw_rdopt {
             mode_rate: i32,
             ref_best_rd: i64,
         ) -> bool {
+            assert!(
+                bsize == self.block,
+                "transform search outside the current block"
+            );
             let (f, c, x, bs, r, ry, ru, mr, rb) = (
                 av1_txfm_search,
                 self.cpi,
@@ -11232,16 +11651,32 @@ mod raw_rdopt {
 
         #[inline(always)]
         fn refine_tx_op(&mut self, op: core::RefineTxOp<'_>) {
+            use core::RefineTxOp as F;
+            let ok = match &op {
+                F::SubtractY(bs) | F::PickYrd(bs, ..) => *bs == self.block,
+                F::PickUvrd(bs, _) => *bs == self.block && self.num_planes > 1,
+            };
+            assert!(ok, "transform search outside the current block");
             self.dist_or_refine(None, Some(op), None);
         }
 
         #[inline(always)]
         fn setup_ref_mvs_op(&mut self, op: core::SetupRefMvsOp<'_>) {
+            use core::SetupRefMvsOp as S;
+            let ok = match &op {
+                S::FindAndCopy(rf) => (0..REF_TYPES).contains(rf),
+                S::SetupPredAndMvPred(rf, bs, _) => (1..=7).contains(rf) && *bs == self.block,
+            };
+            assert!(ok, "reference outside the current block");
             self.raw_ibc_refmvs(None, Some(op), None, None, None, None);
         }
 
         #[inline(always)]
         fn intrabc_op(&mut self, op: core::IntrabcOp<'_>) -> core::IntrabcResult {
+            assert!(
+                self.check_intrabc(&op),
+                "block vector search outside the current block"
+            );
             self.raw_ibc_refmvs(Some(op), None, None, None, None, None)
                 .0
         }
@@ -11475,10 +11910,8 @@ mod raw_rdopt {
                 assert!(!mc_p.is_null(), "mv_costs is null");
             }
             let (cpi, x, ctx, td) = (self.cpi, self.x, self.ctx, self.tile_data);
-            let cm = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, common))
-                .cast::<AV1_COMMON>();
-            let xd = self.x_const::<MACROBLOCKD>(::core::mem::offset_of!(MACROBLOCK, e_mbd));
+            let cm = cpi.at::<AV1_COMMON>(fld!(AV1_COMP, common));
+            let xd = self.x_const::<MACROBLOCKD>(fld!(MACROBLOCK, e_mbd));
             let (mr, mc, mi_s, vl, mi_p, wms, wmc) = self.with_x_ref(|x| {
                 (
                     x.e_mbd.mi_row,
@@ -11491,14 +11924,12 @@ mod raw_rdopt {
                 )
             });
             let (me, mvl, limp, tff) = (
-                self.x_const(::core::mem::offset_of!(MACROBLOCK, mbmi_ext)),
-                self.x_const(::core::mem::offset_of!(MACROBLOCK, mv_limits)),
+                self.x_const(fld!(MACROBLOCK, mbmi_ext)),
+                self.x_const(fld!(MACROBLOCK, mv_limits)),
                 &raw mut lim,
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, thresh_freq_fact)),
+                self.x_mut(fld!(MACROBLOCK, thresh_freq_fact)).elem(0),
             );
-            let jc_p = mc_p
-                .wrapping_byte_add(::core::mem::offset_of!(MvCosts, nmv_joint_cost))
-                .cast::<i32>();
+            let jc_p = mc_p.at(fld!(MvCosts, nmv_joint_cost)).elem(0);
             let (mut bsi, mut qk, mut qi, mut rf0, mut fl0, mut di0) =
                 (0usize, 0u8, 0usize, 0i8, 0u8, 0i32);
             let (mut bs0, mut txs0, mut uv0, mut sm0) = (0u8, 0u8, 0i32, 0usize);
@@ -11667,11 +12098,9 @@ mod raw_rdopt {
                 }
             }
             let rdy_p = td
-                .wrapping_byte_add(::core::mem::offset_of!(TileDataEnc, inter_mode_rd_models))
-                .cast::<InterModeRdModel>()
-                .wrapping_add(bsi)
-                .wrapping_byte_add(::core::mem::offset_of!(InterModeRdModel, ready))
-                .cast::<i32>();
+                .at(fld!(TileDataEnc, inter_mode_rd_models))
+                .elem(bsi)
+                .at::<i32>(fld!(InterModeRdModel, ready));
             let (f_cfl, f_sc, f_rsf, f_sw, f_tsc, f_ic, f_rdo) = (
                 is_cfl_allowed,
                 av1_is_scaled,
@@ -11771,9 +12200,7 @@ mod raw_rdopt {
                     TO::CostFromTplData(..) => unreachable!(),
                 }
             }
-            let tpl_td: *const TplParams = tpl_ppi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_PRIMARY, tpl_data))
-                .cast();
+            let tpl_td: *const TplParams = tpl_ppi.at(fld!(AV1_PRIMARY, tpl_data));
             let tpl_span = |st: i32, sh: u8| {
                 let sh_c = u32::from(sh.min(30));
                 let rows = i64::from(mi_rows)
@@ -11999,12 +12426,8 @@ mod raw_rdopt {
                 }
             }
             let (cpi, x) = (self.cpi, self.x);
-            let cm = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, common))
-                .cast::<AV1_COMMON>();
-            let mv_sf = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, sf.mv_sf))
-                .cast::<MV_SPEED_FEATURES>();
+            let cm = cpi.at::<AV1_COMMON>(fld!(AV1_COMP, common));
+            let mv_sf = cpi.at::<MV_SPEED_FEATURES>(fld!(AV1_COMP, sf.mv_sf));
             let np_f = if self.rd_seq(fld!(SequenceHeader, monochrome)) != 0 {
                 1
             } else {
@@ -12032,7 +12455,7 @@ mod raw_rdopt {
             );
             let (mut rec_u, mut rs_p, mut mx) = (0usize, ptr::null_mut::<RD_STATS>(), i64::MAX);
             let wsi_base: *mut WARP_SAMPLE_INFO =
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, warp_sample_info));
+                self.x_mut(fld!(MACROBLOCK, warp_sample_info)).elem(0);
             let (w_pp, w_prp, w_spp, w_z) = (
                 pts.as_mut_ptr(),
                 pts_r.as_mut_ptr(),
@@ -12042,15 +12465,11 @@ mod raw_rdopt {
             let wsi_ptrs = |rf: usize| {
                 let w = wsi_base.wrapping_add(rf);
                 (
-                    w.wrapping_byte_add(::core::mem::offset_of!(WARP_SAMPLE_INFO, pts))
-                        .cast::<i32>(),
-                    w.wrapping_byte_add(::core::mem::offset_of!(WARP_SAMPLE_INFO, pts_inref))
-                        .cast::<i32>(),
+                    w.at(fld!(WARP_SAMPLE_INFO, pts)).elem(0),
+                    w.at(fld!(WARP_SAMPLE_INFO, pts_inref)).elem(0),
                 )
             };
-            let gm_base: *const WarpedMotionParams = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, global_motion))
-                .cast();
+            let gm_base: *const WarpedMotionParams = cm.at(fld!(AV1_COMMON, global_motion)).elem(0);
             let (mut p_wp, mut p_wr, mut p_wm, mut p_mvp, mut p_gm) = (
                 ptr::null_mut::<i32>(),
                 ptr::null_mut::<i32>(),
@@ -12060,6 +12479,13 @@ mod raw_rdopt {
             );
             let (mut mv_v, mut npr, mut wm0, mut flg) = (MV { row: 0, col: 0 }, 0u8, 0u8, false);
             let mut p_u = MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed();
+            let mut ibc_ref = MV { row: 0, col: 0 };
+            if let Some(O::HashSearch(p, _) | O::FullPixelSearch(_, p, ..)) = &ibc_opt {
+                ibc_ref = p.ref_mv;
+                let q = p_u.write(p.params);
+                q.mv_limits = p.mv_limits;
+                q.mv_cost_params.ref_mv = &raw const ibc_ref;
+            }
             let (mut n0, mut n1, mut yv) = (
                 int_mv { as_int: 0 },
                 int_mv { as_int: 0 },
@@ -12083,15 +12509,15 @@ mod raw_rdopt {
                 }
             }
             let (xd, me, tile, ih, rmc, rms, wt, gmvs, mc) = (
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, e_mbd)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, mbmi_ext)),
-                self.x_const(::core::mem::offset_of!(MACROBLOCK, e_mbd.tile)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, intrabc_hash_info)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, mbmi_ext.ref_mv_count)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, e_mbd.ref_mv_stack)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, e_mbd.weight)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, mbmi_ext.global_mvs)),
-                self.x_mut(::core::mem::offset_of!(MACROBLOCK, mbmi_ext.mode_context)),
+                self.x_mut(fld!(MACROBLOCK, e_mbd)),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext)),
+                self.x_const(fld!(MACROBLOCK, e_mbd.tile)),
+                self.x_mut(fld!(MACROBLOCK, intrabc_hash_info)),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext.ref_mv_count)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, e_mbd.ref_mv_stack)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, e_mbd.weight)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext.global_mvs)).elem(0),
+                self.x_mut(fld!(MACROBLOCK, mbmi_ext.mode_context)).elem(0),
             );
             let (dvc, cb, mi_p) = self.with_x_ref(|x| (x.dv_costs, x.e_mbd.cur_buf, x.e_mbd.mi));
             let (pp, yvp, n0p, n1p, z, zn) = (
@@ -12127,12 +12553,8 @@ mod raw_rdopt {
                 get_ref_frame_yv12_buf,
                 av1_mv_pred,
             );
-            let jc_p: *const i32 = dvc
-                .wrapping_byte_add(::core::mem::offset_of!(IntraBCMVCosts, joint_mv))
-                .cast();
-            let dc_p: *const *mut i32 = dvc
-                .wrapping_byte_add(::core::mem::offset_of!(IntraBCMVCosts, dv_costs))
-                .cast();
+            let jc_p: *const i32 = dvc.at(fld!(IntraBCMVCosts, joint_mv)).elem(0);
+            let dc_p: *const *mut i32 = dvc.at(fld!(IntraBCMVCosts, dv_costs)).elem(0);
             let (mut ibc_k, mut a0, mut a1, mut a2, mut bs0, mut rf0) =
                 (0u8, 0i32, 0i32, 0i32, 0u8, 0i8);
             let (mut p_dv, mut p_dvmv, mut p_lim, mut sl_p) = (
@@ -12141,8 +12563,7 @@ mod raw_rdopt {
                 ptr::null_mut::<FullMvLimits>(),
                 ptr::null_mut::<buf_2d>(),
             );
-            let (mut p_fp, mut p_bm, mut p_st, mut mv0, mut fmv0) = (
-                ptr::null::<FULLPEL_MOTION_SEARCH_PARAMS>(),
+            let (mut p_bm, mut p_st, mut mv0, mut fmv0) = (
                 ptr::null_mut::<FULLPEL_MV>(),
                 ptr::null_mut::<FULLPEL_MV_STATS>(),
                 MV { row: 0, col: 0 },
@@ -12163,12 +12584,10 @@ mod raw_rdopt {
                     O::SetMvSearchRange(lim, dvmv) => {
                         (ibc_k, p_lim, p_dvmv) = (3, *lim as *mut _, *dvmv);
                     }
-                    O::HashSearch(p, bm) => {
-                        (ibc_k, p_fp, p_bm) = (4, *p as *const _, *bm as *mut _);
-                    }
-                    O::FullPixelSearch(s, p, st, bm, stats) => {
-                        (ibc_k, fmv0, p_fp, a0, p_bm, p_st) =
-                            (5, *s, *p as *const _, *st, *bm as *mut _, *stats as *mut _);
+                    O::HashSearch(_, bm) => (ibc_k, p_bm) = (4, *bm as *mut _),
+                    O::FullPixelSearch(s, _, st, bm, stats) => {
+                        (ibc_k, fmv0, a0, p_bm, p_st) =
+                            (5, *s, *st, *bm as *mut _, *stats as *mut _);
                     }
                     O::ValidateAndDvCost(dv, dvmv, _, r, c, bs, ml2) => {
                         (ibc_k, mv0, p_dvmv, a0, a1, bs0, a2) = (6, *dv, *dvmv, *r, *c, *bs, *ml2);
@@ -12340,7 +12759,10 @@ mod raw_rdopt {
             if ibc_k == 6 {
                 res = R::ValidDvCost(None);
             }
-            // SAFETY: `cpi`, `cm`, `x`, `xd`, `dvc`, `me`, `warp_sample_info`, and caller-validated refs are valid.
+            // SAFETY: `new` guarantees that `cpi` and `x` are set up for the current block, and the
+            // trait methods hold every argument to that block and to references that have a buffer.
+            // `pp` holds initialized parameters in arms 4 and 5. The other pointers come from
+            // references that outlive the call.
             unsafe {
                 match ibc_k {
                     0 => {
@@ -12351,11 +12773,17 @@ mod raw_rdopt {
                     2 => {
                         let m = f_dm(x, mv_sf, b0);
                         f_fp(pp, cpi, x, b0, s0, s1, f_sc(cpi, x, m), m, 0);
-                        (f_mi(pp, dvc), res = R::FullpelParams(p_u.assume_init()));
+                        f_mi(pp, dvc);
+                        let params = p_u.assume_init();
+                        res = R::FullpelParams(IntrabcParamsHandle {
+                            mv_limits: params.mv_limits,
+                            params,
+                            ref_mv: *s0,
+                        });
                     }
                     3 => f_sr(p_lim, s0),
-                    4 => res = R::Sme(f_hs(cpi, xd, p_fp, ih, p_bm)),
-                    5 => res = R::Sme(f_fs(s1, p_fp, a0, z, p_bm, p_st, z.cast())),
+                    4 => res = R::Sme(f_hs(cpi, xd, pp, ih, p_bm)),
+                    5 => res = R::Sme(f_fs(s1, pp, a0, z, p_bm, p_st, z.cast())),
                     6 if f_dv(mv0, cm, xd, a0, a1, b0, a2) != 0 => {
                         res = R::ValidDvCost(Some(f_mc(&mv0, s0, jc, dc, ws)));
                     }
@@ -12402,6 +12830,10 @@ mod raw_rdopt {
                     _ => {}
                 }
             }
+            if let (Some(O::ValidateAndDvCost(dv, ..)), R::ValidDvCost(Some(_))) = (&ibc_opt, &res)
+            {
+                self.valid_dv = Some(*dv);
+            }
             if ibc_k == 12 {
                 d_res = DR::U32(sse_u);
             } else if ibc_k == 19 {
@@ -12428,6 +12860,11 @@ mod raw_rdopt {
                     1060,
                     c"setup_buffer_ref_mvs_inter"
                 );
+                if ibc_k == 8 {
+                    // SAFETY: `sl_p` points at the array of three that the caller lent for this call,
+                    // and nothing used that reference since.
+                    self.refs[rf0 as usize] = unsafe { *sl_p.cast::<[buf_2d; 3]>() };
+                }
                 return (R::Unit, DR::Unit, WR::Unit);
             }
             if ibc_k == 0 {
@@ -12595,6 +13032,34 @@ pub(crate) fn ref_frame_type_safe(rf: [MV_REFERENCE_FRAME; 2]) -> i32 {
     i32::from(core::ref_frame_type(rf))
 }
 
+/// Whether `rf` names no, one or a codable pair of references.
+#[inline(always)]
+pub(crate) fn is_ref_pair(rf: [MV_REFERENCE_FRAME; 2]) -> bool {
+    (-1..=7).contains(&rf[0])
+        && (-1..=7).contains(&rf[1])
+        && (rf[1] <= INTRA_FRAME as MV_REFERENCE_FRAME
+            || rf[0] > INTRA_FRAME as MV_REFERENCE_FRAME
+                && (REF_FRAMES as i32..29).contains(&ref_frame_type_safe(rf)))
+}
+
+/// Whether the fields of `m` that the encoder uses as table indices or lengths are in range, for a
+/// block of size `bs`.
+#[inline(always)]
+pub(crate) fn mode_info_in_range(m: &MB_MODE_INFO, bs: BLOCK_SIZE) -> bool {
+    m.bsize == bs
+        && u32::from(m.mode) < MB_MODE_COUNT
+        && u32::from(m.uv_mode) <= UV_MODE_INVALID
+        && is_ref_pair(m.ref_frame)
+        && u32::from(m.motion_mode) < MOTION_MODES
+        && i32::from(m.num_proj_ref) <= LEAST_SQUARES_SAMPLES_MAX
+        && u32::from(m.tx_size) < TX_SIZES_ALL
+        && m.inter_tx_size.iter().all(|&t| u32::from(t) < TX_SIZES_ALL)
+        && m.palette_mode_info
+            .palette_size
+            .iter()
+            .all(|&n| i32::from(n) <= PALETTE_MAX_SIZE)
+}
+
 #[inline(always)]
 pub(crate) fn copy_mbmi_ext_safe(d: &mut MB_MODE_INFO_EXT_FRAME, s: &MB_MODE_INFO_EXT, rft: u8) {
     let i = rft as usize;
@@ -12744,7 +13209,7 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_intra_mode_sb(
     ctx: *mut PICK_MODE_CONTEXT,
     best_rd: i64,
 ) {
-    let mut o = RawRdoptOps::new(cpi, ptr::null_mut(), ptr::null_mut(), x, ctx);
+    let mut o = RawRdoptOps::new(cpi, ptr::null_mut(), ptr::null_mut(), x, ctx, bs);
     rd.write(run_pick_intra(&mut o, *rd, bs, best_rd));
 }
 
@@ -12758,7 +13223,7 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_inter_mode(
     ctx: *mut PICK_MODE_CONTEXT,
     best_rd: i64,
 ) {
-    let mut o = RawRdoptOps::new(cpi.cast_const(), cpi, td, x, ctx);
+    let mut o = RawRdoptOps::new(cpi.cast_const(), cpi, td, x, ctx, bs);
     rd.write(run_pick_inter(&mut o, bs, best_rd));
 }
 
@@ -12774,7 +13239,7 @@ pub unsafe extern "C-unwind" fn av1_rd_pick_inter_mode_sb_seg_skip(
     ctx: *mut PICK_MODE_CONTEXT,
     best_rd: i64,
 ) {
-    let mut o = RawRdoptOps::new(cpi, ptr::null_mut(), td, x, ctx);
+    let mut o = RawRdoptOps::new(cpi, ptr::null_mut(), td, x, ctx, bs);
     rd.write(run_pick_seg_skip(&mut o, r, c, *rd, bs, best_rd));
 }
 
@@ -13729,6 +14194,8 @@ mod tests {
         x.e_mbd.tile.mi_col_end = 4;
         x.e_mbd.global_motion = cpi.common.global_motion.as_ptr();
         let mut yv12_mb = [[core::ZERO_BUF_2D; 3]; 8];
+        // SAFETY: zeroed C POD struct on the heap.
+        let mut ctx = unsafe { box_zeroed::<PICK_MODE_CONTEXT>() };
         // SAFETY: `cpi`, `x`, `ref_buf`, and `yv12_mb` are valid disjoint allocations for 8x8.
         let mut ops = unsafe {
             RawRdoptOps::new(
@@ -13736,7 +14203,8 @@ mod tests {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 x.as_mut(),
-                ptr::null_mut(),
+                ctx.as_mut(),
+                BLOCK_8X8 as BLOCK_SIZE,
             )
         };
         core::RdoptOps::setup_ref_mvs_op(
@@ -13752,13 +14220,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "ReadLeftMbmi out of MI grid bounds")]
+    #[should_panic(expected = "neighbor outside the current block")]
     fn read_left_mbmi_rejects_overflow_rule_a_miri() {
         // SAFETY: zeroed C POD structs on the heap.
         let mut cpi = unsafe { box_zeroed::<AV1_COMP>() };
         let mut x = unsafe { box_zeroed::<MACROBLOCK>() };
         let mut mi = unsafe { box_zeroed::<MB_MODE_INFO>() };
+        // SAFETY: zeroed C POD structs on the heap.
+        let (mut ctx, seq) = unsafe { (box_zeroed::<PICK_MODE_CONTEXT>(), box_zeroed()) };
+        cpi.common.seq_params = Box::leak(seq);
         let mut mi_grid = [mi.as_mut() as *mut MB_MODE_INFO; 4];
+        (x.e_mbd.up_available, x.e_mbd.left_available) = (true, true);
         cpi.common.mi_params.mi_rows = 4;
         cpi.common.mi_params.mi_cols = 4;
         cpi.common.mi_params.mi_stride = 4;
@@ -13773,20 +14245,25 @@ mod tests {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 x.as_mut(),
-                ptr::null_mut(),
+                ctx.as_mut(),
+                BLOCK_8X8 as BLOCK_SIZE,
             )
         };
         let _ = core::RdoptOps::tpl_nb_op(&mut ops, core::TplNbOp::ReadLeftMbmi(i32::MAX));
     }
 
     #[test]
-    #[should_panic(expected = "ReadAboveMbmi out of MI grid bounds")]
+    #[should_panic(expected = "neighbor outside the current block")]
     fn read_above_mbmi_rejects_oob_rule_a_miri() {
         // SAFETY: zeroed C POD structs on the heap.
         let mut cpi = unsafe { box_zeroed::<AV1_COMP>() };
         let mut x = unsafe { box_zeroed::<MACROBLOCK>() };
         let mut mi = unsafe { box_zeroed::<MB_MODE_INFO>() };
+        // SAFETY: zeroed C POD structs on the heap.
+        let (mut ctx, seq) = unsafe { (box_zeroed::<PICK_MODE_CONTEXT>(), box_zeroed()) };
+        cpi.common.seq_params = Box::leak(seq);
         let mut mi_grid = [mi.as_mut() as *mut MB_MODE_INFO; 4];
+        (x.e_mbd.up_available, x.e_mbd.left_available) = (true, true);
         cpi.common.mi_params.mi_rows = 4;
         cpi.common.mi_params.mi_cols = 4;
         cpi.common.mi_params.mi_stride = 4;
@@ -13801,9 +14278,72 @@ mod tests {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 x.as_mut(),
-                ptr::null_mut(),
+                ctx.as_mut(),
+                BLOCK_8X8 as BLOCK_SIZE,
             )
         };
         let _ = core::RdoptOps::tpl_nb_op(&mut ops, core::TplNbOp::ReadAboveMbmi(i32::MAX));
+    }
+
+    fn with_ops_8x8(f: impl FnOnce(&mut RawRdoptOps)) {
+        // SAFETY: zeroed C POD structs on the heap.
+        let (mut cpi, mut seq, mut x, mut ctx, mut mi) = unsafe {
+            (
+                box_zeroed::<AV1_COMP>(),
+                box_zeroed::<SequenceHeader>(),
+                box_zeroed::<MACROBLOCK>(),
+                box_zeroed::<PICK_MODE_CONTEXT>(),
+                box_zeroed::<MB_MODE_INFO>(),
+            )
+        };
+        let mut grid = [mi.as_mut() as *mut MB_MODE_INFO];
+        cpi.common.seq_params = seq.as_mut();
+        x.e_mbd.mi = grid.as_mut_ptr();
+        // SAFETY: all structs outlive the adapter and are used through it only.
+        f(&mut unsafe {
+            let (cpi, none) = (cpi.as_ref(), ptr::null_mut());
+            RawRdoptOps::new(
+                cpi,
+                none,
+                ptr::null_mut(),
+                x.as_mut(),
+                ctx.as_mut(),
+                BLOCK_8X8,
+            )
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "prediction outside the current block")]
+    fn inter_prediction_rejects_another_block_size() {
+        with_ops_8x8(|ops| {
+            let op = core::PredOp::EncBuildInterPredictor(0, 0, None, BLOCK_64X64, 0, 0);
+            core::RdoptOps::pred_op(ops, op);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "prediction outside the current block")]
+    fn obmc_scaling_needs_initialized_buffers() {
+        with_ops_8x8(|ops| core::RdoptOps::pred_op(ops, core::PredOp::ObmcScaleWsrcMask(64)));
+    }
+
+    #[test]
+    #[should_panic(expected = "distortion outside the current block")]
+    fn variance_rejects_more_than_the_block() {
+        with_ops_8x8(|ops| {
+            let op = core::DistortionOp::VarianceStatsRaw(1 << 20, 8);
+            let _ = core::RdoptOps::distortion_op(ops, op);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "mode info out of range")]
+    fn write_mbmi_rejects_an_unknown_reference() {
+        with_ops_8x8(|ops| {
+            let mut mi = core::RdoptOps::read_mbmi(ops);
+            mi.ref_frame[0] = 100;
+            core::RdoptOps::write_mbmi(ops, &mi);
+        });
     }
 }

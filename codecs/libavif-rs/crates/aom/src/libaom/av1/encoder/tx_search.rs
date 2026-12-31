@@ -13015,15 +13015,21 @@ pub(crate) unsafe extern "C-unwind" fn tx_size_cost(
     core::tx_size_cost_core(&*x, (**(*xd).mi).bsize, b, t, get_tx_size_context(xd))
 }
 
+// SAFETY: Caller guarantees `scores` holds 16 initialized, 32-byte-aligned `f32` values.
+#[cfg(target_arch = "aarch64")]
 #[inline]
-fn nn_fast_softmax_16(scores: &mut Aligned32<[f32; 16]>) {
-    #[cfg(target_arch = "aarch64")]
-    let f = av1_nn_fast_softmax_16_c;
-    #[cfg(target_arch = "x86_64")]
-    let f = av1_nn_fast_softmax_16.expect("non-null");
+unsafe fn nn_fast_softmax_16(scores: &mut Aligned32<[f32; 16]>) {
     let p = scores.0.as_mut_ptr();
-    // SAFETY: `scores` is a `&mut Aligned32<[f32; 16]>`, so `p` points to 16 initialized, 32-byte-aligned `f32` values.
-    unsafe { f(p, p) };
+    av1_nn_fast_softmax_16_c(p, p);
+}
+
+// SAFETY: Caller guarantees `scores` holds 16 initialized, 32-byte-aligned `f32` values
+// meeting `av1_nn_fast_softmax_16` SIMD alignment preconditions.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn nn_fast_softmax_16(scores: &mut Aligned32<[f32; 16]>) {
+    let p = scores.0.as_mut_ptr();
+    av1_nn_fast_softmax_16.expect("non-null function pointer")(p, p);
 }
 
 type MuU32 = ::core::mem::MaybeUninit<u32>;
@@ -13106,23 +13112,14 @@ mod raw_tx {
             _ => unreachable!("mode < INTRA_MODES"),
         }
     }
-    use crate::av1::common::common_data::{mi_size_high, mi_size_wide, txsize_to_bsize};
+    use crate::av1::common::common_data::{
+        mi_size_high, mi_size_wide, tx_size_high_unit, tx_size_wide_unit, txsize_to_bsize,
+    };
     use crate::av1::common::quant_common::{get_iqmatrix, get_qmatrix, use_qmatrix};
     use crate::av1::common::txb_common::compute_txb_ctx;
     use crate::av1::encoder::encodemb::core_impl::build_quant_param;
 
-    #[derive(Copy, Clone)]
-    struct Field<S, T>(usize, ::core::marker::PhantomData<fn(&S) -> &T>);
-    impl<S, T> Field<S, T> {
-        const fn new(off: usize, _: fn(&S) -> &T) -> Self {
-            Self(off, ::core::marker::PhantomData)
-        }
-    }
-    macro_rules! fld {
-        ($S:ty, $($p:tt)+) => {
-            Field::new(::core::mem::offset_of!($S, $($p)+), |s: &$S| &s.$($p)+)
-        };
-    }
+    use crate::av1::encoder::encoder::field::{fld, Element as _, Field, Project as _};
 
     pub(super) struct RawTxSearchOps {
         cpi: *const AV1_COMP,
@@ -13131,27 +13128,41 @@ mod raw_tx {
         mi_w: usize,
         mi_h: usize,
         eob_cap: usize,
-        last_qmatrix: *const qm_val_t,
+        last_qm: (*const qm_val_t, *const qm_val_t),
+        last_qm_tx: TX_SIZE,
     }
 
     impl RawTxSearchOps {
+        // SAFETY: caller guarantees `cpi` (when non-null) is valid for concurrent read access
+        // across tile threads, `x` is exclusively owned by this tile thread and disjoint from
+        // `(*cpi).common`/`sf`/`oxcf`, `(*x).e_mbd.tx_type_map` (when non-null) has at least
+        // `(mi_size_high[b] - 1) * tx_type_map_stride + mi_size_wide[b]` writable bytes for `bs`
+        // and for the size `b` of the current block `*(*x).e_mbd.mi` (when non-null),
+        // `(*x).plane[p].eobs` / `txb_entropy_ctx` have at least `mi_size_wide[bs] * mi_size_high[bs]`
+        // entries, `src_diff` / `coeff` / `dqcoeff` at least 16 samples for each of them, the source and
+        // destination buffers of each plane contain the block, and `above_txfm_context` /
+        // `left_txfm_context` cover `mi_size_wide[bs]` / `mi_size_high[bs]`.
         #[inline(always)]
-        fn from_raw_parts(
-            cpi: *const AV1_COMP,
-            x: *mut MACROBLOCK,
-            bs: BLOCK_SIZE,
-            has_map: bool,
-            stride: i32,
-        ) -> Self {
-            let (h, w) = (
-                mi_size_high[bs as usize] as usize,
-                mi_size_wide[bs as usize] as usize,
-            );
+        pub(super) unsafe fn new(cpi: *const AV1_COMP, x: *mut MACROBLOCK, bs: BLOCK_SIZE) -> Self {
+            let d = &raw const (*x).e_mbd;
+            let (has_map, stride) = (!(*d).tx_type_map.is_null(), (*d).tx_type_map_stride);
+            let units = |b: BLOCK_SIZE| {
+                (
+                    usize::from(mi_size_high[b as usize]),
+                    usize::from(mi_size_wide[b as usize]),
+                )
+            };
+            let map_len = |(h, w): (usize, usize)| (h - 1) * stride.max(0) as usize + w;
+            let (h, w) = units(bs);
             let cap = if has_map {
-                h.saturating_sub(1)
-                    .saturating_mul(stride.max(0) as usize)
-                    .saturating_add(w)
-                    .max(w.saturating_mul(h))
+                // `bs` may be a chroma block, while the map always covers the whole luma block.
+                let mi = (*d).mi;
+                let whole = if mi.is_null() || (*mi).is_null() {
+                    bs
+                } else {
+                    (**mi).bsize
+                };
+                map_len((h, w)).max(map_len(units(whole)))
             } else {
                 0
             };
@@ -13162,62 +13173,112 @@ mod raw_tx {
                 mi_w: w,
                 mi_h: h,
                 eob_cap: w.saturating_mul(h).max(1),
-                last_qmatrix: ::core::ptr::null(),
+                last_qm: (::core::ptr::null(), ::core::ptr::null()),
+                last_qm_tx: TX_4X4 as TX_SIZE,
             }
         }
 
-        // SAFETY: caller guarantees `cpi` (when non-null) is valid for concurrent read access
-        // across tile threads, `x` is exclusively owned by this tile thread and disjoint from
-        // `(*cpi).common`/`sf`/`oxcf`, `(*x).e_mbd.tx_type_map` (when non-null) has at least
-        // `(mi_size_high[bs] - 1) * tx_type_map_stride + mi_size_wide[bs]` writable bytes,
-        // `(*x).plane[p].eobs` / `txb_entropy_ctx` have at least `mi_size_wide[bs] * mi_size_high[bs]`
-        // entries, and `above_txfm_context` / `left_txfm_context` cover `mi_size_wide[bs]` / `mi_size_high[bs]`.
+        /// Whether plane `p` exists and transform block `blk` of size `tx` lies inside the
+        /// per-plane coefficient and end-of-block arrays.
         #[inline(always)]
-        pub(super) unsafe fn new(cpi: *const AV1_COMP, x: *mut MACROBLOCK, bs: BLOCK_SIZE) -> Self {
-            let d = &raw const (*x).e_mbd;
-            let (m, s) = (!(*d).tx_type_map.is_null(), (*d).tx_type_map_stride);
-            Self::from_raw_parts(cpi, x, bs, m, s)
+        fn holds_txb(&self, p: i32, blk: i32, tx: TX_SIZE) -> bool {
+            let ts = tx as usize;
+            (0..MAX_MB_PLANE as i32).contains(&p)
+                && blk >= 0
+                && ts < TX_SIZES_ALL as usize
+                && blk as usize + (tx_size_wide_unit[ts] * tx_size_high_unit[ts]) as usize
+                    <= self.eob_cap
+        }
+
+        /// Whether a plane block of size `bs` fits the block this adapter was created for.
+        #[inline(always)]
+        fn holds_block(&self, bs: BLOCK_SIZE) -> bool {
+            let b = bs as usize;
+            b < BLOCK_SIZES_ALL as usize
+                && mi_size_wide[b] as usize <= self.mi_w
+                && mi_size_high[b] as usize <= self.mi_h
+        }
+
+        /// Whether `w4` x `h4` 4x4 units at `(row, col)` lie inside a block of `bw4` x `bh4` units.
+        #[inline(always)]
+        fn holds_units(row: i32, col: i32, w4: i32, h4: i32, bw4: usize, bh4: usize) -> bool {
+            row >= 0
+                && col >= 0
+                && i64::from(row) + i64::from(h4) <= bh4 as i64
+                && i64::from(col) + i64::from(w4) <= bw4 as i64
+        }
+
+        /// Whether transform `tx` at 4x4 position `(row, col)` lies inside plane block `bs`.
+        #[inline(always)]
+        fn holds_tx_at(&self, row: i32, col: i32, tx: TX_SIZE, bs: BLOCK_SIZE) -> bool {
+            let (ts, b) = (tx as usize, bs as usize);
+            self.holds_block(bs)
+                && ts < TX_SIZES_ALL as usize
+                && Self::holds_units(
+                    row,
+                    col,
+                    tx_size_wide_unit[ts],
+                    tx_size_high_unit[ts],
+                    mi_size_wide[b] as usize,
+                    mi_size_high[b] as usize,
+                )
+        }
+
+        /// Whether `rows` x `cols` samples from `off` at `stride` lie inside a `src_diff` buffer.
+        #[inline(always)]
+        fn holds_diff(&self, off: isize, stride: i32, cols: i32, rows: i32) -> bool {
+            let end = i64::try_from(off).ok().and_then(|o| {
+                (i64::from(rows) - 1)
+                    .checked_mul(i64::from(stride))?
+                    .checked_add(i64::from(cols))?
+                    .checked_add(o)
+            });
+            off >= 0
+                && rows > 0
+                && cols > 0
+                && stride >= cols
+                && end.is_some_and(|e| e <= (self.mi_w * self.mi_h * 16) as i64)
+        }
+
+        /// Whether the matrices of `qp` are unset, or the ones last selected for size `tx`.
+        #[inline(always)]
+        fn holds_qmatrix(&self, qp: &QUANT_PARAM, tx: TX_SIZE) -> bool {
+            (qp.qmatrix.is_null() && qp.iqmatrix.is_null())
+                || ((qp.qmatrix, qp.iqmatrix) == self.last_qm && tx == self.last_qm_tx)
+        }
+
+        /// Whether the current frame buffer stores 16-bit samples.
+        #[inline(always)]
+        fn is_hbd(&self) -> bool {
+            // SAFETY: `self.x` is a valid `MACROBLOCK` with a valid `e_mbd.cur_buf` per `new`.
+            unsafe { is_cur_buf_hbd(self.xd_ptr()) != 0 }
         }
 
         #[cfg(test)]
         #[inline(always)]
-        pub(super) fn set_test_qmatrix(&mut self, qm: &[qm_val_t]) {
-            self.last_qmatrix = qm.as_ptr();
+        pub(super) fn set_test_qmatrix(&mut self, qm: &'static [qm_val_t], tx: TX_SIZE) {
+            assert!(qm.len() >= av1_get_max_eob(tx) as usize);
+            (self.last_qm, self.last_qm_tx) = ((qm.as_ptr(), ::core::ptr::null()), tx);
         }
 
         #[inline(always)]
         fn rd_cpi<T: Copy>(&self, f: Field<AV1_COMP, T>) -> T {
             assert!(!self.cpi.is_null());
-            // SAFETY: `self.cpi` is valid for concurrent leaf-field reads; `f` is a verified `offset_of!`.
-            unsafe { self.cpi.wrapping_byte_add(f.0).cast::<T>().read() }
+            // SAFETY: `self.cpi` is valid for concurrent leaf-field reads; `f` names a field of `AV1_COMP`.
+            unsafe { self.cpi.at(f).read() }
         }
 
         #[cfg(test)]
         #[inline(always)]
-        pub(super) fn mb_rd_find_hash(&self, rec: *const MB_RD_RECORD, ref_rd: i64, h: u32) -> i32 {
-            assert!(!rec.is_null());
-            let entries = rec
-                .wrapping_byte_add(::core::mem::offset_of!(MB_RD_RECORD, mb_rd_info))
-                .cast::<MB_RD_INFO>();
-            let n_p = rec
-                .wrapping_byte_add(::core::mem::offset_of!(MB_RD_RECORD, num))
-                .cast::<i32>();
-            let s_p = rec
-                .wrapping_byte_add(::core::mem::offset_of!(MB_RD_RECORD, index_start))
-                .cast::<i32>();
-            // SAFETY: `rec` has initialized `num`, `index_start`, and active slot `hash_value`s.
-            unsafe {
-                core::find_mb_rd_info(n_p.read(), s_p.read(), ref_rd, h, |s| {
-                    (&raw const (*entries.add(s)).hash_value).read()
-                })
-            }
+        pub(super) fn mb_rd_find_hash(&self, rec: &MB_RD_RECORD, ref_rd: i64, h: u32) -> i32 {
+            core::find_mb_rd_info(rec.num, rec.index_start, ref_rd, h, |s| {
+                rec.mb_rd_info[s].hash_value
+            })
         }
 
         #[inline(always)]
         fn xd_ptr(&self) -> *mut MACROBLOCKD {
-            self.x
-                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCK, e_mbd))
-                .cast()
+            self.x.at(fld!(MACROBLOCK, e_mbd))
         }
 
         #[inline(always)]
@@ -13229,10 +13290,20 @@ mod raw_tx {
             plane_bsize: BLOCK_SIZE,
             tx_bsize: BLOCK_SIZE,
         ) -> (i64, u32) {
+            let (pb, tb) = (plane_bsize as usize, tx_bsize as usize);
             assert!(
                 (0..MAX_MB_PLANE as i32).contains(&plane)
-                    && (plane_bsize as usize) < BLOCK_SIZES_ALL as usize
-                    && (tx_bsize as usize) < BLOCK_SIZES_ALL as usize
+                    && self.holds_block(plane_bsize)
+                    && self.holds_block(tx_bsize)
+                    && Self::holds_units(
+                        blk_row,
+                        blk_col,
+                        i32::from(mi_size_wide[tb]),
+                        i32::from(mi_size_high[tb]),
+                        mi_size_wide[pb] as usize,
+                        mi_size_high[pb] as usize,
+                    ),
+                "pixel_diff_dist: block outside the plane"
             );
             let f = aom_sum_squares_2d_i16.expect("non-null");
             self.with_x(|x_ref| {
@@ -13246,7 +13317,8 @@ mod raw_tx {
                     plane_bsize,
                     tx_bsize,
                     |o, st, vc, vr| {
-                        // SAFETY: `sd` covers the visible `(vc, vr)` sub-block at stride `st` from `o`.
+                        // SAFETY: the transform block lies inside the plane block (checked above) and
+                        // `(vc, vr)` is its visible part, so `sd` covers it at stride `st` from `o`.
                         unsafe { f(sd.offset(o), st, vc, vr) }
                     },
                 )
@@ -13433,12 +13505,9 @@ mod raw_tx {
             assert!((0..MAX_MB_PLANE as i32).contains(&p));
             let dq_p = self
                 .x
-                .wrapping_byte_add(
-                    ::core::mem::offset_of!(MACROBLOCK, plane)
-                        + (p as usize) * ::core::mem::size_of::<macroblock_plane>()
-                        + ::core::mem::offset_of!(macroblock_plane, dequant_QTX),
-                )
-                .cast::<*const i16>();
+                .at(fld!(MACROBLOCK, plane))
+                .elem(p as usize)
+                .at(fld!(macroblock_plane, dequant_QTX));
             // SAFETY: `p` is checked above and `(*self.x).plane[p].dequant_QTX` holds at least 2 `i16`s.
             unsafe {
                 let q = *dq_p;
@@ -13452,13 +13521,9 @@ mod raw_tx {
             let ppi = self.rd_cpi(fld!(AV1_COMP, ppi));
             let seq = self.rd_cpi(fld!(AV1_COMP, common.seq_params));
             let gfi = self.rd_cpi(fld!(AV1_COMP, gf_frame_index)) as i32;
-            assert!(!ppi.is_null() && !seq.is_null());
-            let gfg = ppi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_PRIMARY, gf_group))
-                .cast::<GF_GROUP>();
-            let mono_p = seq
-                .wrapping_byte_add(::core::mem::offset_of!(SequenceHeader, monochrome))
-                .cast::<i32>();
+            assert!(!ppi.is_null() && !seq.is_null() && gfi < MAX_STATIC_GF_GROUP_LENGTH as i32);
+            let gfg = ppi.at::<GF_GROUP>(fld!(AV1_PRIMARY, gf_group));
+            let mono_p = seq.at(fld!(SequenceHeader, monochrome));
             // SAFETY: `ppi.gf_group` and `seq_params.monochrome` are immutable during tile search.
             let (ut, mono) = unsafe { (get_frame_update_type(gfg, gfi), mono_p.read()) };
             core::TxFrameCfg {
@@ -13504,10 +13569,7 @@ mod raw_tx {
             vs: &mut [f32; 4],
         ) -> bool {
             assert!(
-                (bs as usize) < BLOCK_SIZES_ALL as usize
-                    && (tx as usize) < TX_SIZES_ALL as usize
-                    && r >= 0
-                    && c >= 0
+                self.holds_tx_at(r, c, tx, bs)
                     && hfn >= 1
                     && (hfn as usize) <= hf.len()
                     && vfn >= 1
@@ -13533,7 +13595,8 @@ mod raw_tx {
             let sd_base = self.with_x(|x| x.plane[0].src_diff);
             assert!(!sd_base.is_null());
             let sd = sd_base.wrapping_offset(off);
-            // SAFETY: `src_diff` covers the block at `off` with `len` initialized `i16` samples.
+            // SAFETY: the transform block lies inside the luma block (checked above), so `src_diff`
+            // holds `len` initialized `i16` samples from `off`.
             let diff_slice = unsafe { ::core::slice::from_raw_parts(sd, len) };
             core::get_energy_distribution_finer(
                 diff_slice,
@@ -13546,7 +13609,7 @@ mod raw_tx {
             self.raw_tx_exec(
                 None,
                 Some(ExtraTx::Prune2d(
-                    diff_slice.as_ptr(),
+                    diff_slice,
                     stride,
                     bw,
                     bh,
@@ -13580,9 +13643,6 @@ mod raw_tx {
             best_rd: i64,
             ftxs: FAST_TX_SEARCH_MODE,
         ) -> (RD_STATS, i32, i32) {
-            assert!(
-                (0..MAX_MB_PLANE as i32).contains(&p) && (pbs as usize) < BLOCK_SIZES_ALL as usize
-            );
             let mut args = rdcost_block_args {
                 cpi: self.cpi,
                 x: self.x,
@@ -13614,15 +13674,13 @@ mod raw_tx {
             tx: TX_SIZE,
             tt: TX_TYPE,
         ) -> Option<(i64, i64)> {
-            let qm = self.last_qmatrix;
+            let qm = self.last_qm.0;
             if qm.is_null() {
                 return None;
             }
             assert!(
-                (0..MAX_MB_PLANE as i32).contains(&p)
-                    && blk >= 0
-                    && usize::try_from(blk).is_ok_and(|b| b < self.eob_cap)
-                    && (tx as usize) < TX_SIZES_ALL as usize
+                self.holds_txb(p, blk, tx)
+                    && tx == self.last_qm_tx
                     && (tt as usize) < TX_TYPES as usize
             );
             let (n, off) = (av1_get_max_eob(tx) as usize, (blk as isize) << 4);
@@ -13636,7 +13694,8 @@ mod raw_tx {
             });
             let sc = get_scan(tx, tt);
             use ::core::slice::from_raw_parts as sl;
-            // SAFETY: `cop`, `dqp`, adapter-recorded `qm`, and `(*sc).scan` each hold `n` entries.
+            // SAFETY: the transform block lies inside `coeff` / `dqcoeff`, `qm` was selected for this
+            // `tx`, and `(*sc).scan` belongs to it, so each holds `n` entries.
             let (co, dq, qm_s, sc_s) =
                 unsafe { (sl(cop, n), sl(dqp, n), sl(qm, n), sl((*sc).scan, n)) };
             Some(crate::fast_paths::block_error_qm(co, dq, qm_s, sc_s))
@@ -13650,12 +13709,6 @@ mod raw_tx {
             tx: TX_SIZE,
             hbd: bool,
         ) -> (i64, i64) {
-            assert!(
-                (0..MAX_MB_PLANE as i32).contains(&p)
-                    && blk >= 0
-                    && usize::try_from(blk).is_ok_and(|b| b < self.eob_cap)
-                    && (tx as usize) < TX_SIZES_ALL as usize
-            );
             let (mut d, mut sse) = (0i64, 0i64);
             self.raw_tx_exec(
                 None,
@@ -13683,14 +13736,6 @@ mod raw_tx {
             hbd: bool,
             r16: &mut Aligned32<::core::mem::MaybeUninit<[u16; 4096]>>,
         ) -> u32 {
-            assert!(
-                (0..MAX_MB_PLANE as i32).contains(&p)
-                    && blk >= 0
-                    && usize::try_from(blk).is_ok_and(|b| b < self.eob_cap)
-                    && (tx as usize) < TX_SIZES_ALL as usize
-                    && (tt as usize) < TX_TYPES as usize
-                    && (tbs as usize) < BLOCK_SIZES_ALL as usize
-            );
             let mut out = 0u32;
             self.raw_tx_exec(
                 None,
@@ -13713,19 +13758,11 @@ mod raw_tx {
             eob: i32,
             red: i32,
         ) {
-            assert!(
-                (0..MAX_MB_PLANE as i32).contains(&p)
-                    && blk >= 0
-                    && usize::try_from(blk).is_ok_and(|b| b < self.eob_cap)
-                    && (tx as usize) < TX_SIZES_ALL as usize
-                    && (tt as usize) < TX_TYPES as usize
-            );
             self.raw_tx_exec(None, Some(ExtraTx::InvTxfm(p, blk, r, c, tx, tt, eob, red)));
         }
 
         #[inline(always)]
         fn model_rd_prune(&mut self, bs: BLOCK_SIZE) -> (i32, i64, u8) {
-            assert!((bs as usize) < BLOCK_SIZES_ALL as usize);
             let (mut r, mut d, mut s) = (0i32, 0i64, 0u8);
             self.raw_tx_exec(None, Some(ExtraTx::ModelPrune(bs, &mut r, &mut d, &mut s)));
             (r, d, s)
@@ -13733,7 +13770,6 @@ mod raw_tx {
 
         #[inline(always)]
         fn mb_rd_lookup(&mut self, bs: BLOCK_SIZE, ref_rd: i64) -> (u32, i32) {
-            assert!((bs as usize) < BLOCK_SIZES_ALL as usize);
             let (mut h, mut idx) = (0u32, -1i32);
             self.raw_tx_exec(None, Some(ExtraTx::MbLookup(bs, ref_rd, &mut h, &mut idx)));
             (h, idx)
@@ -13746,7 +13782,7 @@ mod raw_tx {
     }
 
     enum ExtraTx<'a> {
-        Prune2d(*const i16, i32, i32, i32, &'a mut f32, &'a mut f32),
+        Prune2d(&'a [i16], i32, i32, i32, &'a mut f32, &'a mut f32),
         NnSplit(&'a [f32], &'a NN_CONFIG, &'a mut [f32]),
         ForeachRd(i32, BLOCK_SIZE, &'a mut rdcost_block_args),
         DistRaw(i32, i32, TX_SIZE, bool, &'a mut i64, &'a mut i64),
@@ -13814,7 +13850,7 @@ mod raw_tx {
                     }
                     F::SetupQuantOnly(tx, opt, qm, qba, qp) => {
                         *qp = build_quant_param(tx, opt, qm, qba);
-                        self.last_qmatrix = qp.qmatrix;
+                        self.last_qm = (qp.qmatrix, qp.iqmatrix);
                         return R::Unit;
                     }
                     F::SetupQmatrix(p, tx, tt, qp, chk) => {
@@ -13846,8 +13882,10 @@ mod raw_tx {
                         });
                         if ok {
                             (qp.qmatrix, qp.iqmatrix) = (qm_p, iqm_p);
+                            (self.last_qm, self.last_qm_tx) = ((qm_p, iqm_p), tx);
+                        } else if (qp.qmatrix, qp.iqmatrix) != self.last_qm {
+                            self.last_qm = (::core::ptr::null(), ::core::ptr::null());
                         }
-                        self.last_qmatrix = qp.qmatrix;
                         return R::Unit;
                     }
                     F::Query(Q::MaxBlockHigh(bs, p)) => {
@@ -13886,7 +13924,7 @@ mod raw_tx {
                     }
                     F::SetupXformQuant(tx, tt, opt, qm, qba, tp, qp) => {
                         *qp = build_quant_param(tx, opt, qm, qba);
-                        self.last_qmatrix = qp.qmatrix;
+                        self.last_qm = (qp.qmatrix, qp.iqmatrix);
                         let mi = self.with_mi(|m| *m);
                         let (ll, bd) = self
                             .with_x(|x| (x.e_mbd.lossless[mi.segment_id() as usize], x.e_mbd.bd));
@@ -13903,7 +13941,8 @@ mod raw_tx {
                         return R::Unit;
                     }
                     F::NnSoftmax16(scores) => {
-                        nn_fast_softmax_16(scores);
+                        // SAFETY: `Aligned32<[f32; 16]>` is 16 initialized, 32-byte-aligned `f32` values.
+                        unsafe { nn_fast_softmax_16(scores) };
                         return R::Unit;
                     }
                     other => op_opt = Some(other),
@@ -13915,9 +13954,7 @@ mod raw_tx {
                 get_tx_size_context,
             ];
             let (cpi, x, xd) = (self.cpi, self.x, self.xd_ptr());
-            let cm = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, common))
-                .cast::<AV1_COMMON>();
+            let cm = cpi.at::<AV1_COMMON>(fld!(AV1_COMP, common));
             let (mut sum, mut xs, mut x2s) = (0i32, 0i32, 0i64);
             let (sump, xsp, x2sp) = (&raw mut sum, &raw mut xs, &raw mut x2s);
             let (mut out_i32, mut out_u64, mut out_probs) = (0i32, 0u64, None);
@@ -13987,21 +14024,32 @@ mod raw_tx {
             let tag: u8 = if let Some(op) = op_opt.as_mut() {
                 match op {
                     F::FwdTxfmAt(r, c, bw, co, p) => {
-                        let off = (i64::from(*r) * i64::from(*bw) + i64::from(*c)) as isize;
+                        let off = isize::try_from(i64::from(*r) * i64::from(*bw) + i64::from(*c))
+                            .expect("src_diff offset overflow");
+                        let ts = p.tx_size as usize;
+                        assert!(
+                            ts < TX_SIZES_ALL as usize
+                                && (p.tx_type as usize) < TX_TYPES as usize
+                                && self.holds_diff(off, *bw, tx_size_wide[ts], tx_size_high[ts]),
+                            "forward transform block"
+                        );
                         p_sd = self.with_x(|x| x.plane[0].src_diff).wrapping_offset(off);
                         (a0, p_co_m, p_tp, tx_k) = (*bw, co.as_mut_ptr(), *p as *mut _, 0);
                         0
                     }
                     F::GetEntropyContexts(b, pl, a, l) => {
-                        assert!((0..MAX_MB_PLANE as i32).contains(pl));
-                        p_pd = xd
-                            .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, plane))
-                            .cast::<macroblockd_plane>()
-                            .wrapping_add(*pl as usize);
+                        assert!((0..MAX_MB_PLANE as i32).contains(pl) && self.holds_block(*b));
+                        p_pd = xd.at(fld!(MACROBLOCKD, plane)).elem(*pl as usize);
                         (u0, p_a_i8, p_l_i8, tx_k) = (*b, a.as_mut_ptr(), l.as_mut_ptr(), 1);
                         0
                     }
                     F::SetTxbContext(p, b, t, a, l) => {
+                        assert!(
+                            self.holds_txb(*p, *b, *t)
+                                && a.len() as i64 >= i64::from(tx_size_wide_unit[*t as usize])
+                                && l.len() as i64 >= i64::from(tx_size_high_unit[*t as usize]),
+                            "transform block context"
+                        );
                         (a0, a1, u0, p_a_i8, p_l_i8, tx_k) =
                             (*p, *b, *t, a.as_mut_ptr(), l.as_mut_ptr(), 2);
                         0
@@ -14022,11 +14070,24 @@ mod raw_tx {
                         0
                     }
                     F::XformQuant(p, b, r, c, s, t, q) => {
+                        assert!(
+                            self.holds_txb(*p, *b, t.tx_size)
+                                && self.holds_tx_at(*r, *c, t.tx_size, *s)
+                                && (t.tx_type as usize) < TX_TYPES as usize
+                                && self.holds_qmatrix(q, t.tx_size),
+                            "transform and quantize arguments"
+                        );
                         (a0, a1, a2, a3, u0, p_tp, p_qp, tx_k) =
                             (*p, *b, *r, *c, *s, *t as *mut _, *q as *mut _, 4);
                         0
                     }
                     F::Xform(p, b, r, c, s, t, m) => {
+                        assert!(
+                            self.holds_txb(*p, *b, t.tx_size)
+                                && self.holds_tx_at(*r, *c, t.tx_size, *s)
+                                && (t.tx_type as usize) < TX_TYPES as usize,
+                            "transform arguments"
+                        );
                         (a0, a1, a2, a3, u0, p_tp) = (*p, *b, *r, *c, *s, *t as *mut _);
                         if let Some(mv) = *m {
                             (a4_i64, tx_k) = (mv, 5);
@@ -14036,10 +14097,24 @@ mod raw_tx {
                         0
                     }
                     F::Quant(p, b, t, q) => {
+                        assert!(
+                            self.holds_txb(*p, *b, t.tx_size)
+                                && (t.tx_type as usize) < TX_TYPES as usize
+                                && self.holds_qmatrix(q, t.tx_size),
+                            "quantize arguments"
+                        );
                         (a0, a1, p_tp, p_qp, tx_k) = (*p, *b, *t as *mut _, *q as *mut _, 7);
                         0
                     }
                     F::OptimizeB(p, b, t, y, k, r, l) => {
+                        assert!(
+                            self.holds_txb(*p, *b, *t)
+                                && (*y as usize) < TX_TYPES as usize
+                                && (0..TXB_SKIP_CONTEXTS as i32).contains(&k.txb_skip_ctx)
+                                && (0..DC_SIGN_CONTEXTS as i32).contains(&k.dc_sign_ctx)
+                                && !self.cpi.is_null(),
+                            "coefficient cost arguments"
+                        );
                         (a0, a1, u0, u1, p_tc, p_rc) =
                             (*p, *b, *t, *y, *k as *const _ as *mut _, *r as *mut _);
                         if let Some(lv) = *l {
@@ -14050,6 +14125,13 @@ mod raw_tx {
                         0
                     }
                     F::CostCoeffsTxb(p, b, t, y, k, r, lap) => {
+                        assert!(
+                            self.holds_txb(*p, *b, *t)
+                                && (*y as usize) < TX_TYPES as usize
+                                && (0..TXB_SKIP_CONTEXTS as i32).contains(&k.txb_skip_ctx)
+                                && (0..DC_SIGN_CONTEXTS as i32).contains(&k.dc_sign_ctx),
+                            "coefficient cost arguments"
+                        );
                         (a0, a1, u0, u1, p_tc, a2, tx_k) = (
                             *p,
                             *b,
@@ -14062,23 +14144,48 @@ mod raw_tx {
                         3
                     }
                     F::SubtractTxb(p, s, c, r, t, y, d) => {
+                        assert!(
+                            (0..MAX_MB_PLANE as i32).contains(p)
+                                && self.holds_tx_at(*r, *c, *t, *s),
+                            "subtract: transform block outside the plane"
+                        );
                         (a0, u0, a1, a2, u1, u2, b_pad, tx_k) = (*p, *s, *c, *r, *t, *y, *d, 12);
                         0
                     }
                     F::SubtractPlane(s, p, d) => {
+                        assert!((0..MAX_MB_PLANE as i32).contains(p) && self.holds_block(*s));
                         (u0, a0, b_pad, tx_k) = (*s, *p, *d, 13);
                         0
                     }
                     F::PredictIntra(p, c, r, t) => {
+                        assert!(
+                            (0..MAX_MB_PLANE as i32).contains(p)
+                                && (*t as usize) < TX_SIZES_ALL as usize
+                                && Self::holds_units(
+                                    *r,
+                                    *c,
+                                    tx_size_wide_unit[*t as usize],
+                                    tx_size_high_unit[*t as usize],
+                                    self.mi_w,
+                                    self.mi_h,
+                                )
+                                && !self.cpi.is_null(),
+                            "intra prediction: transform block outside the plane"
+                        );
                         (a0, a1, a2, u0, tx_k) = (*p, *c, *r, *t, 14);
                         0
                     }
                     F::CflStoreTx(r, c, t, s) => {
+                        assert!(self.holds_tx_at(*r, *c, *t, *s), "CfL: transform block");
                         (a0, a1, u0, u1, tx_k) = (*r, *c, *t, *s, 15);
                         0
                     }
                     F::SumSse2dAt(pl, off, s, c, r) => {
-                        assert!((0..MAX_MB_PLANE as i32).contains(pl));
+                        assert!(
+                            (0..MAX_MB_PLANE as i32).contains(pl)
+                                && self.holds_diff(*off, *s, *c, *r),
+                            "residual area"
+                        );
                         p_sd = self
                             .with_x(|x| x.plane[*pl as usize].src_diff)
                             .wrapping_offset(*off);
@@ -14086,12 +14193,13 @@ mod raw_tx {
                         1
                     }
                     F::BlkSseSumCell(off, s, w, h) => {
+                        assert!(self.holds_diff(*off, *s, *w, *h), "residual area");
                         p_sd = self.with_x(|x| x.plane[0].src_diff).wrapping_offset(*off);
                         (a0, a1, a2, tx_k) = (*s, *w, *h, 17);
                         2
                     }
                     F::SatdBlock(pl, blk, t, d) => {
-                        assert!((0..MAX_MB_PLANE as i32).contains(pl) && *blk >= 0);
+                        assert!(self.holds_txb(*pl, *blk, *t), "transform block index");
                         p_co = self
                             .with_x(|x| x.plane[*pl as usize].coeff)
                             .wrapping_offset((*blk as isize) << 4);
@@ -14133,14 +14241,9 @@ mod raw_tx {
                         let ppi = self.rd_cpi(fld!(AV1_COMP, ppi));
                         assert!(!ppi.is_null());
                         p_probs = ppi
-                            .wrapping_byte_add(::core::mem::offset_of!(
-                                AV1_PRIMARY,
-                                frame_probs.tx_type_probs
-                            ))
-                            .cast::<[[i32; 16]; TX_SIZES_ALL as usize]>()
-                            .wrapping_add(*ut as usize)
-                            .cast::<[i32; 16]>()
-                            .wrapping_add(*tx as usize);
+                            .at(fld!(AV1_PRIMARY, frame_probs.tx_type_probs))
+                            .elem(*ut as usize)
+                            .elem(*tx as usize);
                         tx_k = 22;
                         4
                     }
@@ -14152,6 +14255,23 @@ mod raw_tx {
                                 (u0, u1, a0, tx_k) = (*b, *t, 2, 23);
                             }
                             Q::GetTxType(p, r, c, t, d) => {
+                                let uv = get_plane_type(*p) as usize;
+                                let ((sx, sy), st) = self.with_x(|x| {
+                                    let pd = &x.e_mbd.plane[uv];
+                                    (
+                                        (pd.subsampling_x, pd.subsampling_y),
+                                        x.e_mbd.tx_type_map_stride,
+                                    )
+                                });
+                                let cell = (i64::from(*r) << (sy & 1)) * i64::from(st)
+                                    + (i64::from(*c) << (sx & 1));
+                                assert!(
+                                    *r >= 0
+                                        && *c >= 0
+                                        && cell < self.tx_type_map_cap as i64
+                                        && (*t as usize) < TX_SIZES_ALL as usize,
+                                    "transform type map position"
+                                );
                                 (p_opt_u, a0, a1, u0, a2, tx_k) =
                                     (get_plane_type(*p) as u8, *r, *c, *t, *d, 25);
                             }
@@ -14159,6 +14279,9 @@ mod raw_tx {
                                 (p_atx, p_ltx) = self.with_x(|x| {
                                     (x.e_mbd.above_txfm_context, x.e_mbd.left_txfm_context)
                                 });
+                                assert!(
+                                    self.holds_block(*b) && (*t as usize) < TX_SIZES_ALL as usize
+                                );
                                 (u0, u1, tx_k) = (*b, *t, 26);
                             }
                             _ => unreachable!(),
@@ -14170,16 +14293,27 @@ mod raw_tx {
             } else {
                 match ext_opt.unwrap() {
                     ExtraTx::Prune2d(dp, st, bw, bh, ho, vo) => {
-                        (p_sd, a0, a1, a2, ex_ho, ex_vo, tx_k) = (dp, st, bw, bh, ho, vo, 28);
+                        let need = (i64::from(bh) - 1) * i64::from(st) + i64::from(bw);
+                        assert!(st >= bw && bw > 0 && bh > 0 && need <= dp.len() as i64);
+                        (p_sd, a0, a1, a2, ex_ho, ex_vo, tx_k) =
+                            (dp.as_ptr(), st, bw, bh, ho, vo, 28);
                     }
                     ExtraTx::NnSplit(feats, nn, sc) => {
+                        assert!(
+                            i64::from(nn.num_inputs) <= feats.len() as i64
+                                && i64::from(nn.num_outputs) <= sc.len() as i64,
+                            "NN layer sizes"
+                        );
                         (ex_hf, ex_nh, ex_hs, tx_k) = (feats.as_ptr(), nn, sc.as_mut_ptr(), 29);
                     }
                     ExtraTx::ForeachRd(p, pbs, args) => {
+                        assert!((0..MAX_MB_PLANE as i32).contains(&p) && self.holds_block(pbs));
+                        (args.cpi, args.x) = (self.cpi, self.x);
                         (a0, u0, ex_args, tx_k) =
                             (p, pbs, (args as *mut rdcost_block_args).cast(), 30);
                     }
                     ExtraTx::DistRaw(p, blk, tx, hbd, out_d, out_s) => {
+                        assert!(self.holds_txb(p, blk, tx), "transform block index");
                         let off = (blk as isize) << 4;
                         let (co, dq, bd) = self.with_x(|x| {
                             let pl = &x.plane[p as usize];
@@ -14219,6 +14353,29 @@ mod raw_tx {
                         r16,
                         out,
                     ) => {
+                        let (ts, tb) = (tx as usize, tbs as usize);
+                        assert!(
+                            self.holds_txb(p, blk, tx)
+                                && self.holds_block(tbs)
+                                && Self::holds_units(
+                                    r,
+                                    c,
+                                    tx_size_wide_unit[ts],
+                                    tx_size_high_unit[ts],
+                                    self.mi_w,
+                                    self.mi_h,
+                                )
+                                && (bsw, bsh) == (tx_size_wide[ts], tx_size_high[ts])
+                                && i32::from(block_size_wide[tb]) == bsw
+                                && i32::from(block_size_high[tb]) == bsh
+                                && (0..=bsh).contains(&vr)
+                                && (0..=bsw).contains(&vc)
+                                && (0..=av1_get_max_eob(tx)).contains(&eob)
+                                && (tt as usize) < TX_TYPES as usize
+                                && hbd == self.is_hbd()
+                                && !self.cpi.is_null(),
+                            "pixel-domain reconstruction arguments"
+                        );
                         let boff = (blk as isize) << 4;
                         let p16 = r16.0.as_mut_ptr().cast::<u16>();
                         let p8 = p16.cast::<u8>();
@@ -14259,6 +14416,21 @@ mod raw_tx {
                         );
                     }
                     ExtraTx::InvTxfm(p, blk, r, c, tx, tt, eob, red) => {
+                        let ts = tx as usize;
+                        assert!(
+                            self.holds_txb(p, blk, tx)
+                                && Self::holds_units(
+                                    r,
+                                    c,
+                                    tx_size_wide_unit[ts],
+                                    tx_size_high_unit[ts],
+                                    self.mi_w,
+                                    self.mi_h,
+                                )
+                                && (0..=av1_get_max_eob(tx)).contains(&eob)
+                                && (tt as usize) < TX_TYPES as usize,
+                            "inverse transform arguments"
+                        );
                         let (dst, ds, dq) = self.with_x(|x| {
                             let pd = &x.e_mbd.plane[p as usize];
                             let ds = pd.dst.stride;
@@ -14274,10 +14446,12 @@ mod raw_tx {
                             (p, tx, tt, dst, ds, dq, eob, red, 34);
                     }
                     ExtraTx::ModelPrune(bs, r, d, s) => {
+                        assert!(self.holds_block(bs) && !self.cpi.is_null());
                         (u0, p_rc, ex_out_d, ex_u8_p, tx_k) =
                             (bs, r as *mut _, d as *mut _, s as *mut _, 35);
                     }
                     ExtraTx::MbLookup(bs, ref_rd, out_h, out_i) => {
+                        assert!(self.holds_block(bs));
                         w_s = 2
                             * (block_size_high[bs as usize] as usize)
                             * (block_size_wide[bs as usize] as usize);
@@ -14334,17 +14508,11 @@ mod raw_tx {
             );
             let (mb_info, mb_num, mb_ist, mb_crc) = if !p_rec.is_null() {
                 (
+                    p_rec.at(fld!(MB_RD_RECORD, mb_rd_info)).elem(0),
+                    p_rec.at::<i32>(fld!(MB_RD_RECORD, num)),
+                    p_rec.at::<i32>(fld!(MB_RD_RECORD, index_start)),
                     p_rec
-                        .wrapping_byte_add(::core::mem::offset_of!(MB_RD_RECORD, mb_rd_info))
-                        .cast::<MB_RD_INFO>(),
-                    p_rec
-                        .wrapping_byte_add(::core::mem::offset_of!(MB_RD_RECORD, num))
-                        .cast::<i32>(),
-                    p_rec
-                        .wrapping_byte_add(::core::mem::offset_of!(MB_RD_RECORD, index_start))
-                        .cast::<i32>(),
-                    p_rec
-                        .wrapping_byte_add(::core::mem::offset_of!(MB_RD_RECORD, crc_calculator))
+                        .at(fld!(MB_RD_RECORD, crc_calculator))
                         .cast::<::core::ffi::c_void>(),
                 )
             } else {
@@ -14375,8 +14543,9 @@ mod raw_tx {
             let (e4, e5, e6, es, ed, ep, eu, edp, e8, el) = (
                 ex_a4, ex_a5, ex_a6, ex_ss, ex_ds, ex_p16, ex_u32_p, ex_out_d, ex_u8_p, ex_len,
             );
-            // SAFETY: `cpi`, `cm`, `x`, `xd`, and all pre-checked plane/context/record pointers
-            // satisfy each libaom helper's alignment, bounds, and non-aliasing preconditions.
+            // SAFETY: `cpi` (checked non-null where used), `x`, and the buffers they own are valid per
+            // `new`. The arm that set `tx_k` checked every plane, position, size, and slice length
+            // against the block recorded there; all other pointers are live, distinct borrows.
             unsafe {
                 match tx_k {
                     0 => f_ft(p_sd, p_co_m, a0, p_tp),
@@ -14903,6 +15072,7 @@ mod tests {
         let tx_type_map_ptr = tx_type_map.as_mut_ptr();
         x.e_mbd.mi = &raw mut mi_ptr;
         x.e_mbd.tx_type_map = tx_type_map_ptr;
+        x.e_mbd.tx_type_map_stride = 4;
         x.txfm_search_info.mb_rd_record = rec_ptr;
 
         let n4 = 16;
@@ -14942,11 +15112,11 @@ mod tests {
         unsafe {
             assert_eq!((&raw const (*rec_ptr).num).read(), RD_RECORD_BUFFER_LEN);
             // Oldest entries (1, 2, 3) were evicted; latest entry is found.
-            assert_eq!(ops.mb_rd_find_hash(rec_ptr, 1000, 1), -1);
+            assert_eq!(ops.mb_rd_find_hash(&*rec_ptr, 1000, 1), -1);
             let latest_hash = (RD_RECORD_BUFFER_LEN + 3) as u32;
-            let hit = ops.mb_rd_find_hash(rec_ptr, 1000, latest_hash);
+            let hit = ops.mb_rd_find_hash(&*rec_ptr, 1000, latest_hash);
             assert_ne!(hit, -1);
-            assert_eq!(ops.mb_rd_find_hash(rec_ptr, i64::MAX, latest_hash), -1);
+            assert_eq!(ops.mb_rd_find_hash(&*rec_ptr, i64::MAX, latest_hash), -1);
 
             // Clobber `mbmi` and `tx_type_map`, then restore via `MbRdFetch`
             // without touching uninitialized `tx_type_map[16..]` or `blk_skip`.
@@ -14991,7 +15161,8 @@ mod tests {
             0.0f32, 1.0, -1.0, 2.0, 0.5, -0.5, 0.25, -0.25, 1.5, -1.5, 0.1, 0.2, 0.3, 0.4, -0.1,
             -0.2,
         ]);
-        nn_fast_softmax_16(&mut scores);
+        // SAFETY: this target always has NEON.
+        unsafe { nn_fast_softmax_16(&mut scores) };
         let sum: f32 = scores.0.iter().sum();
         assert!((sum - 1.0).abs() < 1e-3, "softmax sum={sum}");
         assert!(scores.0.iter().all(|&v| v.is_finite() && v > 0.0));
@@ -15160,7 +15331,7 @@ mod tests {
     fn dist_block_tx_domain_qm_path_is_miri_clean() {
         let mut coeff = Aligned32([0 as tran_low_t; 32]);
         let mut dqcoeff = Aligned32([0 as tran_low_t; 32]);
-        let qmatrix = Aligned32([16 as qm_val_t; 32]);
+        static QMATRIX: Aligned32<[qm_val_t; 32]> = Aligned32([16; 32]);
         for i in 0..16 {
             coeff.0[i] = (i as tran_low_t + 1) * 4;
             dqcoeff.0[i] = (i as tran_low_t + 1) * 3;
@@ -15175,7 +15346,7 @@ mod tests {
         let mut ops = unsafe {
             RawTxSearchOps::new(::core::ptr::null(), &raw mut x, BLOCK_4X4 as BLOCK_SIZE)
         };
-        ops.set_test_qmatrix(&qmatrix.0);
+        ops.set_test_qmatrix(&QMATRIX.0, TX_4X4 as TX_SIZE);
         let (out_dist, out_sse) =
             core::dist_block_tx_domain(&mut ops, 0, 0, TX_4X4 as TX_SIZE, DCT_DCT as TX_TYPE);
         assert!(out_dist > 0);
@@ -15343,5 +15514,53 @@ mod tests {
             &mut r16,
         );
         assert_eq!(dist16, 16 * 16);
+    }
+
+    fn ops_8x8(src_diff: &mut Aligned32<[i16; 64]>, x: &mut MACROBLOCK) -> RawTxSearchOps {
+        crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        x.plane[0].src_diff = src_diff.0.as_mut_ptr();
+        // SAFETY: `x` describes an 8x8 block with a full residual; `cpi` is null and unused.
+        unsafe { RawTxSearchOps::new(::core::ptr::null(), x, BLOCK_8X8 as BLOCK_SIZE) }
+    }
+
+    #[test]
+    #[should_panic(expected = "self.holds_tx_at(r, c, tx, bs)")]
+    fn prune_2d_eval_rejects_a_block_outside_the_residual() {
+        let mut src_diff = Aligned32([0i16; 64]);
+        // SAFETY: `MACROBLOCK` is POD.
+        let mut x: Box<MACROBLOCK> = unsafe { box_zeroed() };
+        let mut ops = ops_8x8(&mut src_diff, &mut x);
+        let (mut hf, mut vf, mut hs, mut vs) = ([0.0; 16], [0.0; 16], [0.0; 4], [0.0; 4]);
+        let (bs, tx) = (BLOCK_8X8 as BLOCK_SIZE, TX_8X8 as TX_SIZE);
+        core::TxSearchOps::prune_2d_eval(
+            &mut ops, bs, tx, 1000, 0, &mut hf, &mut vf, 16, 16, &mut hs, &mut vs,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "pixel_diff_dist: block outside the plane")]
+    fn pixel_diff_dist_rejects_a_block_outside_the_residual() {
+        let mut src_diff = Aligned32([0i16; 64]);
+        // SAFETY: `MACROBLOCK` is POD.
+        let mut x: Box<MACROBLOCK> = unsafe { box_zeroed() };
+        let bs = BLOCK_8X8 as BLOCK_SIZE;
+        ops_8x8(&mut src_diff, &mut x).pixel_diff_dist(0, 1000, 1000, bs, bs);
+    }
+
+    #[test]
+    fn read_frame_cfg_reads_monochrome_as_one_byte() {
+        // SAFETY: all four are POD.
+        let (mut x, mut cpi): (Box<MACROBLOCK>, Box<AV1_COMP>) =
+            unsafe { (box_zeroed(), box_zeroed()) };
+        let (mut ppi, mut seq): (Box<AV1_PRIMARY>, Box<SequenceHeader>) =
+            unsafe { (box_zeroed(), box_zeroed()) };
+        // The field behind `monochrome`, which a wider read would include.
+        seq.color_primaries = 2;
+        cpi.ppi = ppi.as_mut();
+        cpi.common.seq_params = seq.as_mut();
+        // SAFETY: all structs outlive `ops`.
+        let ops = unsafe { RawTxSearchOps::new(cpi.as_ref(), x.as_mut(), BLOCK_8X8 as BLOCK_SIZE) };
+        assert_eq!(core::TxSearchOps::read_frame_cfg(&ops).num_planes, 3);
     }
 }

@@ -81,9 +81,7 @@ use crate::av1::encoder::encodeframe_utils::{
 };
 use crate::av1::encoder::encodemb::{av1_encode_intra_block_plane, av1_encode_sb};
 use crate::av1::encoder::encodemv::{av1_get_ref_mv, av1_update_mv_stats};
-use crate::av1::encoder::encoder::{
-    get_ref_frame_yv12_buf, set_mode_info_offsets, set_pixels_to_frame_edge, set_ref_ptrs,
-};
+use crate::av1::encoder::encoder::{get_ref_frame_yv12_buf, set_mode_info_offsets, set_ref_ptrs};
 use crate::av1::encoder::encodetxb::av1_update_intra_mb_txb_context;
 use crate::av1::encoder::intra_mode_search::av1_calc_normalized_variance;
 use crate::av1::encoder::mcomp::av1_set_mv_limits;
@@ -1628,7 +1626,7 @@ mod core {
         pub(super) mic_uv_mode: UV_PREDICTION_MODE,
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq)]
     pub(super) enum PmcSlot {
         None,
         Horz(usize),
@@ -4770,12 +4768,25 @@ mod core {
 
 mod search_env {
     use super::*;
+    use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit};
 
-    #[derive(Clone, Copy)]
-    pub(super) struct PcNode(*mut PC_TREE);
+    /// Number of single and compound reference types with their own motion vector stack.
+    const REF_TYPES: usize = 29;
 
-    #[derive(Clone, Copy)]
-    pub(super) struct Pmc(*mut PICK_MODE_CONTEXT);
+    /// Position of a node below the root of the partition tree: `depth` child indices of two bits
+    /// each. The node is looked up from the root on every use, so a handle to a freed node never
+    /// reaches memory.
+    #[derive(Clone, Copy, PartialEq)]
+    pub(super) struct PcNode {
+        depth: u8,
+        path: u16,
+    }
+
+    const PC_ROOT: PcNode = PcNode { depth: 0, path: 0 };
+
+    /// A mode context slot of a partition tree node.
+    #[derive(Clone, Copy, PartialEq)]
+    pub(super) struct Pmc(PcNode, core::PmcSlot);
 
     #[derive(Clone, Copy)]
     pub(super) struct SmsNode(*mut SIMPLE_MOTION_DATA_TREE);
@@ -4784,22 +4795,12 @@ mod search_env {
     pub(super) struct MibPtr(*mut *mut MB_MODE_INFO);
 
     #[derive(Clone, Copy)]
-    pub(super) struct ModeCache([*const MB_MODE_INFO; 3]);
+    pub(super) struct ModeCache([Option<Pmc>; 3]);
 
-    pub(super) struct SavedCtx(RD_SEARCH_MACROBLOCK_CONTEXT);
+    /// Contexts saved for the block and plane count stored next to them.
+    pub(super) struct SavedCtx(RD_SEARCH_MACROBLOCK_CONTEXT, (i32, i32, BLOCK_SIZE, i32));
 
-    #[derive(Copy, Clone)]
-    struct Field<S, T>(usize, ::core::marker::PhantomData<fn(&S) -> &T>);
-    impl<S, T> Field<S, T> {
-        const fn new(off: usize, _: fn(&S) -> &T) -> Self {
-            Self(off, ::core::marker::PhantomData)
-        }
-    }
-    macro_rules! fld {
-        ($S:ty, $($p:tt)+) => {
-            Field::new(::core::mem::offset_of!($S, $($p)+), |s: &$S| &s.$($p)+)
-        };
-    }
+    use crate::av1::encoder::encoder::field::{fld, Element as _, Field, Project as _};
 
     /// Private invariant-carrying boundary handle for `partition_search` entry
     /// points. Only constructed via `unsafe fn SearchEnv::new` once caller
@@ -4811,12 +4812,47 @@ mod search_env {
         td: *mut ThreadData,
         tile_data: *mut TileDataEnc,
         tp: *mut *mut TokenExtra,
+        pc_root: *mut PC_TREE,
+        /// The mode context whose buffers `td` currently points at.
+        attached: Option<Pmc>,
+        /// Prediction planes of the last frame, set by `zeromv` checks.
+        last_pred: Option<[buf_2d; 3]>,
+        /// Allocated size of the above contexts.
+        ctx_rows: i32,
+        ctx_cols: i32,
         cfg: core::FrameCfg<'a>,
         _marker: ::core::marker::PhantomData<&'a mut ()>,
     }
 
     const ERR_ALLOC_PMC: &::core::ffi::CStr = c"Failed to allocate PICK_MODE_CONTEXT";
     const ERR_ALLOC_PC: &::core::ffi::CStr = c"Failed to allocate PC_TREE";
+
+    enum PruneOp<'p> {
+        BeforeSearch,
+        MaxMinBsize,
+        Breakout(&'p RD_STATS, u32, i32),
+        EarlyTermNone(&'p RD_STATS),
+        AfterSplit(i64, i64, i64, &'p mut [i64; 4]),
+        Rect(i64, i64, &'p [i64; 4]),
+        Ab(
+            PcNode,
+            i32,
+            i64,
+            Option<&'p RD_RECT_PART_WIN_INFO>,
+            bool,
+            &'p mut [i32; 4],
+        ),
+        Four(i32, i64, &'p mut [i32; 2], u32),
+    }
+
+    enum TreeOp {
+        Reset(Pmc),
+        Copy(Pmc, Pmc),
+        Free(PcNode, i32, bool, PARTITION_SEARCH_TYPE),
+        AllocPmc(BLOCK_SIZE),
+        AllocNode(BLOCK_SIZE),
+        Oom(&'static ::core::ffi::CStr),
+    }
 
     const REF_CDF_FNS: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> *mut aom_cdf_prob; 16] = [
         av1_get_reference_mode_cdf,
@@ -4847,48 +4883,40 @@ mod search_env {
     impl<'a> SearchEnv<'a> {
         #[inline(always)]
         fn rd_cpi<T: Copy>(&self, f: Field<AV1_COMP, T>) -> T {
-            assert!(!self.cpi.is_null());
-            // SAFETY: `self.cpi` is valid for concurrent immutable leaf reads; `f` is a verified `offset_of!`.
-            unsafe { self.cpi.wrapping_byte_add(f.0).cast::<T>().read() }
+            // SAFETY: `self.cpi` is valid for concurrent immutable leaf reads per `new`; `f` names a field of type `T`.
+            unsafe { self.cpi.at(f).read() }
         }
 
         #[inline(always)]
         fn rd_td<T: Copy>(&self, f: Field<ThreadData, T>) -> T {
-            assert!(!self.td.is_null());
-            // SAFETY: `self.td` is exclusively owned by this tile thread; `f` is a verified `offset_of!`.
-            unsafe { self.td.wrapping_byte_add(f.0).cast::<T>().read() }
+            // SAFETY: `self.td` is exclusively owned by this tile thread per `new`; `f` names a field of type `T`.
+            unsafe { self.td.at(f).read() }
         }
 
         #[inline(always)]
         fn wr_td<T: Copy>(&mut self, f: Field<ThreadData, T>, v: T) {
-            assert!(!self.td.is_null());
-            // SAFETY: `self.td` is exclusively owned by this tile thread; `f` is a verified `offset_of!`.
-            unsafe { self.td.wrapping_byte_add(f.0).cast::<T>().write(v) }
+            // SAFETY: `self.td` is exclusively owned by this tile thread per `new`; `f` names a field of type `T`.
+            unsafe { self.td.at(f).write(v) }
         }
 
         #[inline(always)]
         fn cm_ptr(&self) -> *mut AV1_COMMON {
-            self.cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, common))
-                .cast()
+            self.cpi.at(fld!(AV1_COMP, common))
         }
 
         #[inline(always)]
         fn mb_ptr(&self) -> *mut MACROBLOCK {
-            self.td
-                .wrapping_byte_add(::core::mem::offset_of!(ThreadData, mb))
-                .cast()
+            self.td.at(fld!(ThreadData, mb))
         }
 
         #[inline(always)]
         fn xd_ptr(&self) -> *mut MACROBLOCKD {
-            self.td
-                .wrapping_byte_add(::core::mem::offset_of!(ThreadData, mb.e_mbd))
-                .cast()
+            self.td.at(fld!(ThreadData, mb.e_mbd))
         }
 
+        // SAFETY: same contract as `new`, which is the only caller.
         #[inline(always)]
-        fn init_from_raw(
+        unsafe fn init_from_raw(
             cpi: *mut AV1_COMP,
             td: *mut ThreadData,
             t: *mut TileDataEnc,
@@ -4981,9 +5009,19 @@ mod search_env {
                 td,
                 tile_data: t,
                 tp,
+                pc_root: pc,
+                attached: None,
+                last_pred: None,
+                ctx_rows: 0,
+                ctx_cols: 0,
                 cfg: stub,
                 _marker: ::core::marker::PhantomData,
             };
+            env.ctx_rows = env.rd_cpi(fld!(AV1_COMP, common.above_contexts.num_tile_rows));
+            env.ctx_cols = env
+                .rd_cpi(fld!(AV1_COMP, common.above_contexts.num_mi_cols))
+                .saturating_add(MAX_MIB_MASK)
+                & !MAX_MIB_MASK;
             let mi_p = env.rd_cpi(fld!(AV1_COMP, common.mi_params));
             let feat = env.rd_cpi(fld!(AV1_COMP, common.features));
             let seg = env.rd_cpi(fld!(AV1_COMP, common.seg));
@@ -5038,7 +5076,7 @@ mod search_env {
             (
                 env,
                 MibPtr(mib),
-                PcNode(pc),
+                PC_ROOT,
                 (!sms.is_null()).then_some(SmsNode(sms)),
             )
         }
@@ -5049,7 +5087,13 @@ mod search_env {
         // - `td` points to a valid initialized `ThreadData` exclusively owned by this thread.
         // - `t` points to a valid initialized `TileDataEnc` whose `tile_info` and
         //   `allow_update_cdf` are immutable for `'a` (disjoint from `row_mt_sync`/`tctx`).
-        // - `tp`, `mib`, `pc`, and optional `sms` are valid exclusively-owned handles.
+        // - `tp`, `mib`, `pc`, and `sms` are null or valid and exclusively owned, with everything
+        //   reachable from the two trees. Only this value changes or frees the `pc` tree.
+        // - The buffers, tables and mode info arrays that `cpi` and `td` point to match the frame
+        //   dimensions stored next to them, and the current block pointers of `td` are null or
+        //   as the encoder left them for its current position.
+        // - A whole superblock is readable in the source, reference and reconstruction planes at
+        //   every position inside the frame, because their borders are at least that wide.
         #[inline]
         #[allow(clippy::too_many_arguments)]
         pub(super) unsafe fn new(
@@ -5077,7 +5121,7 @@ mod search_env {
         #[inline(always)]
         fn with_mi_cur<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO, MV) -> R) -> R {
             let mi_slot = self.rd_td(fld!(ThreadData, mb.e_mbd.mi));
-            assert!(!mi_slot.is_null());
+            assert!(!mi_slot.is_null(), "current mode info");
             // SAFETY: `(*xd).mi[0]` points to the current block's exclusively-owned `MB_MODE_INFO`.
             let (m, mv0) = unsafe {
                 let p = mi_slot.read();
@@ -5104,7 +5148,11 @@ mod search_env {
                 self.rd_td(fld!(ThreadData, mb.e_mbd.above_mbmi)),
             );
             // SAFETY: `left_mbmi`/`above_mbmi` are valid when `left_available`/`up_available`.
-            unsafe { (la.then(|| (*lm).bsize), ua.then(|| (*am).bsize)) }
+            let (l, a) = unsafe { (lm.as_ref(), am.as_ref()) };
+            (
+                l.filter(|_| la).map(|m| m.bsize),
+                a.filter(|_| ua).map(|m| m.bsize),
+            )
         }
 
         #[cfg(debug_assertions)]
@@ -5115,17 +5163,35 @@ mod search_env {
         }
 
         #[inline]
+        fn pc_ptr(&self, n: PcNode) -> *mut PC_TREE {
+            let mut p = self.pc_root;
+            for level in 0..n.depth {
+                assert!(!p.is_null(), "partition tree node");
+                let i = usize::from(n.path >> (2 * level)) & 3;
+                // SAFETY: `p` is a live node of the tree owned by `self` per `new`.
+                p = unsafe { (*p).split[i] };
+            }
+            assert!(!p.is_null(), "partition tree node");
+            p
+        }
+
+        #[inline]
         fn with_pc<R>(&mut self, n: PcNode, f: impl FnOnce(&mut PC_TREE) -> R) -> R {
-            // SAFETY: `n.0` is a valid non-self-referential `PC_TREE` owned by this thread.
-            let r = unsafe { &mut *n.0 };
-            f(r)
+            // SAFETY: `pc_ptr` returns a live node of the tree owned by `self`, and `f` is the only
+            // code that accesses it.
+            f(unsafe { &mut *self.pc_ptr(n) })
+        }
+
+        #[inline]
+        fn pmc_ptr(&mut self, p: Pmc) -> *mut PICK_MODE_CONTEXT {
+            self.with_pc(p.0, |n| *Self::pc_slot_ptr(n, p.1))
         }
 
         #[inline]
         fn with_pmc<R>(&mut self, p: Pmc, f: impl FnOnce(&mut PICK_MODE_CONTEXT) -> R) -> R {
-            // SAFETY: `p.0` is a valid non-self-referential `PICK_MODE_CONTEXT` owned by this thread.
-            let r = unsafe { &mut *p.0 };
-            f(r)
+            let ptr = self.pmc_ptr(p);
+            // SAFETY: a non-null slot of a live tree node points to a context owned by `self`.
+            f(unsafe { ptr.as_mut() }.expect("mode context"))
         }
 
         #[inline]
@@ -5152,9 +5218,10 @@ mod search_env {
             } else {
                 self.mib_offset(m, off)
             };
-            // SAFETY: `slot.0` points to a checked MI grid cell within `mi_grid_base[..mi_grid_size]`.
+            // SAFETY: `slot.0` is a cell of the mode info grid: `new` got it from its caller or
+            // `mib_offset` has checked it.
             let (v, i, fl, r) = unsafe {
-                let r = &mut *slot.0.read();
+                let r = slot.0.read().as_mut().expect("mode info");
                 (r.mv[0].as_mv, r.mv[0].as_int, r.interp_filters.as_int, r)
             };
             f(r, v, i, fl)
@@ -5261,9 +5328,15 @@ mod search_env {
                 core::MbWrite::ForceZeromvBlk(v) => {
                     self.wr_td(fld!(ThreadData, mb.force_zeromv_skip_for_blk), v)
                 }
-                core::MbWrite::CbOffset(v) => self.wr_td(fld!(ThreadData, mb.cb_offset), v),
+                core::MbWrite::CbOffset(v) => {
+                    assert!(v.iter().all(|&o| u32::from(o) <= MAX_SB_SQUARE as u32));
+                    self.wr_td(fld!(ThreadData, mb.cb_offset), v);
+                }
                 core::MbWrite::ModeCache(cache, idx) => {
-                    let ptr = cache.map_or(::core::ptr::null(), |c| c.0[idx]);
+                    let ptr = match cache.and_then(|c| c.0[idx]) {
+                        Some(p) => self.with_pmc(p, |c| &raw const c.mic),
+                        None => ::core::ptr::null(),
+                    };
                     self.wr_td(
                         fld!(ThreadData, mb.use_mb_mode_cache),
                         i32::from(!ptr.is_null()),
@@ -5295,12 +5368,21 @@ mod search_env {
                 core::MbWrite::QuadTreeIdx(v) => {
                     self.wr_td(fld!(ThreadData, mb.part_search_info.quad_tree_idx), v)
                 }
-                core::MbWrite::MbmiBsize(v) => self.with_mi_cur(|m, _| m.bsize = v),
+                core::MbWrite::MbmiBsize(v) => {
+                    assert!(v < BLOCK_SIZES_ALL);
+                    self.with_mi_cur(|m, _| m.bsize = v);
+                }
                 core::MbWrite::MbmiPartition(v) => self.with_mi_cur(|m, _| m.partition = v),
                 core::MbWrite::MbmiSkipTxfm(v) => self.with_mi_cur(|m, _| m.skip_txfm = v),
                 core::MbWrite::MbmiSkipMode(v) => self.with_mi_cur(|m, _| m.set_skip_mode(v)),
-                core::MbWrite::MbmiSegmentId(v) => self.with_mi_cur(|m, _| m.set_segment_id(v)),
-                core::MbWrite::MbmiTxSize(v) => self.with_mi_cur(|m, _| m.tx_size = v),
+                core::MbWrite::MbmiSegmentId(v) if v < MAX_SEGMENTS as u8 => {
+                    self.with_mi_cur(|m, _| m.set_segment_id(v))
+                }
+                core::MbWrite::MbmiSegmentId(_) => panic!("segment out of range"),
+                core::MbWrite::MbmiTxSize(v) if v < TX_SIZES_ALL as TX_SIZE => {
+                    self.with_mi_cur(|m, _| m.tx_size = v)
+                }
+                core::MbWrite::MbmiTxSize(_) => panic!("transform size out of range"),
                 core::MbWrite::MbmiCompGroupIdx(v) => {
                     self.with_mi_cur(|m, _| m.set_comp_group_idx(v))
                 }
@@ -5382,8 +5464,12 @@ mod search_env {
             self.with_pc(n, |p| p.index = idx);
         }
         #[inline]
-        pub(super) fn pc_split_child(&mut self, n: PcNode, idx: usize) -> PcNode {
-            self.with_pc(n, |p| PcNode(p.split[idx]))
+        pub(super) fn pc_split_child(&self, n: PcNode, idx: usize) -> PcNode {
+            assert!(idx < 4 && n.depth < 8);
+            PcNode {
+                depth: n.depth + 1,
+                path: n.path | (idx as u16) << (2 * n.depth),
+            }
         }
         #[inline]
         fn pc_slot_ptr(p: &mut PC_TREE, slot: core::PmcSlot) -> &mut *mut PICK_MODE_CONTEXT {
@@ -5400,13 +5486,13 @@ mod search_env {
             }
         }
         #[inline]
-        pub(super) fn pc_get_pmc(&mut self, n: PcNode, slot: core::PmcSlot) -> Pmc {
-            self.with_pc(n, |p| Pmc(*Self::pc_slot_ptr(p, slot)))
+        pub(super) fn pc_get_pmc(&self, n: PcNode, slot: core::PmcSlot) -> Pmc {
+            Pmc(n, slot)
         }
         #[inline]
         pub(super) fn pc_none_info(&mut self, n: PcNode) -> Option<core::PmcInfo> {
             let p = self.pc_get_pmc(n, core::PmcSlot::None);
-            (!p.0.is_null()).then(|| self.pmc_info(p))
+            (!self.pmc_ptr(p).is_null()).then(|| self.pmc_info(p))
         }
         #[inline]
         pub(super) fn pmc_info(&mut self, ctx: Pmc) -> core::PmcInfo {
@@ -5486,26 +5572,17 @@ mod search_env {
             [rd(0), rd(hbs), rd(hbs * ms), rd(hbs * ms + hbs)]
         }
         #[inline]
-        fn pc_cache_ptr(&mut self, p: Pmc) -> *const MB_MODE_INFO {
-            if p.0.is_null() {
-                return ::core::ptr::null();
-            }
-            self.with_pmc(p, |c| {
-                if c.rd_stats.rate < i32::MAX {
-                    &raw const c.mic
-                } else {
-                    ::core::ptr::null()
-                }
-            })
+        fn pc_cache(&mut self, p: Pmc) -> Option<Pmc> {
+            let ready =
+                !self.pmc_ptr(p).is_null() && self.with_pmc(p, |c| c.rd_stats.rate < i32::MAX);
+            ready.then_some(p)
         }
         #[inline]
-        fn pc_split_none_cache(&mut self, n: PcNode, idx: usize) -> *const MB_MODE_INFO {
-            let ch = self.pc_split_child(n, idx);
-            if ch.0.is_null() {
-                return ::core::ptr::null();
+        fn pc_split_none_cache(&mut self, n: PcNode, idx: usize) -> Option<Pmc> {
+            if self.with_pc(n, |p| p.split[idx].is_null()) {
+                return None;
             }
-            let p = self.pc_get_pmc(ch, core::PmcSlot::None);
-            self.pc_cache_ptr(p)
+            self.pc_cache(self.pc_get_pmc(self.pc_split_child(n, idx), core::PmcSlot::None))
         }
         #[inline]
         pub(super) fn pc_build_ab_mode_cache(&mut self, n: PcNode, ab: AB_PART_TYPE) -> ModeCache {
@@ -5515,13 +5592,13 @@ mod search_env {
                     [
                         self.pc_split_none_cache(n, 0),
                         self.pc_split_none_cache(n, 1),
-                        self.pc_cache_ptr(h1),
+                        self.pc_cache(h1),
                     ]
                 }
                 HORZ_B => {
                     let h0 = self.pc_get_pmc(n, core::PmcSlot::Horz(0));
                     [
-                        self.pc_cache_ptr(h0),
+                        self.pc_cache(h0),
                         self.pc_split_none_cache(n, 2),
                         self.pc_split_none_cache(n, 3),
                     ]
@@ -5531,13 +5608,13 @@ mod search_env {
                     [
                         self.pc_split_none_cache(n, 0),
                         self.pc_split_none_cache(n, 2),
-                        self.pc_cache_ptr(v1),
+                        self.pc_cache(v1),
                     ]
                 }
                 VERT_B => {
                     let v0 = self.pc_get_pmc(n, core::PmcSlot::Vert(0));
                     [
-                        self.pc_cache_ptr(v0),
+                        self.pc_cache(v0),
                         self.pc_split_none_cache(n, 1),
                         self.pc_split_none_cache(n, 3),
                     ]
@@ -5550,7 +5627,7 @@ mod search_env {
                         3766,
                         c"set_mode_cache_for_partition_ab"
                     );
-                    [::core::ptr::null(); 3]
+                    [None; 3]
                 }
             };
             ModeCache(arr)
@@ -5564,9 +5641,9 @@ mod search_env {
             reset: bool,
         ) -> Pmc {
             let cur = self.pc_get_pmc(n, slot);
-            if !cur.0.is_null() {
+            if !self.pmc_ptr(cur).is_null() {
                 if reset {
-                    self.raw_tree_op(0, n, cur, cur, bs, 0, PARTITION_NONE as PARTITION_TYPE);
+                    self.raw_tree_op(TreeOp::Reset(cur));
                 }
                 return cur;
             }
@@ -5579,22 +5656,21 @@ mod search_env {
             slot: core::PmcSlot,
             bs: BLOCK_SIZE,
         ) -> Pmc {
-            let np = self.raw_tree_alloc_pmc(bs);
-            self.with_pc(n, |p| *Self::pc_slot_ptr(p, slot) = np.0);
-            if np.0.is_null() {
-                self.oom_error(ERR_ALLOC_PMC);
+            let new = self.raw_tree_op(TreeOp::AllocPmc(bs)).1;
+            self.with_pc(n, |p| *Self::pc_slot_ptr(p, slot) = new);
+            if new.is_null() {
+                self.raw_tree_op(TreeOp::Oom(ERR_ALLOC_PMC));
             }
-            np
+            Pmc(n, slot)
         }
         #[inline]
         pub(super) fn pc_ensure_splits(&mut self, n: PcNode, sub: BLOCK_SIZE, reuse: bool) {
             for i in 0..SUB_PARTITIONS_SPLIT as usize {
-                let cur = self.pc_split_child(n, i);
-                if !reuse || cur.0.is_null() {
-                    let ch = self.raw_tree_alloc_node(sub);
-                    self.with_pc(n, |p| p.split[i] = ch.0);
-                    if ch.0.is_null() {
-                        self.oom_error(ERR_ALLOC_PC);
+                if !reuse || self.with_pc(n, |p| p.split[i].is_null()) {
+                    let new = self.raw_tree_op(TreeOp::AllocNode(sub)).0;
+                    self.with_pc(n, |p| p.split[i] = new);
+                    if new.is_null() {
+                        self.raw_tree_op(TreeOp::Oom(ERR_ALLOC_PC));
                     }
                 }
                 let ch = self.pc_split_child(n, i);
@@ -5647,7 +5723,7 @@ mod search_env {
                     1 => self.pc_get_pmc(n, core::PmcSlot::Horz(0)),
                     _ => self.pc_get_pmc(n, core::PmcSlot::Vert(0)),
                 };
-                self.raw_tree_op(1, n, out[0], src0, BLOCK_4X4, 0, pt);
+                self.raw_tree_op(TreeOp::Copy(out[0], src0));
                 self.with_pmc(out[0], |c| {
                     c.mic.partition = pt;
                     c.rd_mode_is_ready = 1;
@@ -5655,7 +5731,7 @@ mod search_env {
                 if ready[1] != 0 {
                     let ch = self.pc_split_child(n, 1);
                     let src1 = self.pc_get_pmc(ch, core::PmcSlot::None);
-                    self.raw_tree_op(1, n, out[1], src1, BLOCK_4X4, 0, pt);
+                    self.raw_tree_op(TreeOp::Copy(out[1], src1));
                     self.with_pmc(out[1], |c| {
                         c.mic.partition = pt;
                         c.rd_mode_is_ready = 1;
@@ -5667,268 +5743,146 @@ mod search_env {
 
         // ---- Compact documented external-call boundary groups ----
         #[inline]
-        fn raw_tree_alloc_pmc(&mut self, bs: BLOCK_SIZE) -> Pmc {
-            self.raw_tree_op(
-                3,
-                PcNode(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                bs,
-                0,
-                0,
-            )
-            .1
-        }
-        #[inline]
-        fn raw_tree_alloc_node(&mut self, sub: BLOCK_SIZE) -> PcNode {
-            self.raw_tree_op(
-                4,
-                PcNode(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                sub,
-                0,
-                0,
-            )
-            .0
-        }
-        #[inline]
-        fn oom_error(&mut self, msg: &'static ::core::ffi::CStr) {
-            self.raw_tree_op_msg(
-                5,
-                PcNode(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                BLOCK_4X4,
-                0,
-                0,
-                Some(msg),
-            );
-        }
-        #[inline]
-        fn raw_tree_op(
-            &mut self,
-            k: u8,
-            n: PcNode,
-            dst: Pmc,
-            src: Pmc,
-            bs: BLOCK_SIZE,
-            a: i32,
-            pt: PARTITION_TYPE,
-        ) -> (PcNode, Pmc) {
-            self.raw_tree_op_msg(k, n, dst, src, bs, a, pt, None)
-        }
-        #[inline]
-        #[allow(clippy::too_many_arguments)]
-        fn exec_op(
-            &mut self,
-            op: u8,
-            n: PcNode,
-            p0: Pmc,
-            p1: Pmc,
-            bs: BLOCK_SIZE,
-            a: i32,
-            b: i32,
-            c: i32,
-            pt: PARTITION_TYPE,
-            msg: Option<&::core::ffi::CStr>,
-            rdc_m: Option<&mut RD_STATS>,
-            rdc_r: Option<&RD_STATS>,
-            best: i64,
-            sms: Option<SmsNode>,
-            st: Option<&mut PartitionSearchState>,
-            c0: i64,
-            c1: i64,
-            c2: i64,
-            arr_m: Option<&mut [i64; 4]>,
-            arr_r: Option<&[i64; 4]>,
-            pc_o: Option<PcNode>,
-            win: Option<&RD_RECT_PART_WIN_INFO>,
-            al: Option<&mut [i32; 2]>,
-            ab_o: Option<&mut [i32; 4]>,
-            sctx_r: Option<&SavedCtx>,
-            sctx_w: Option<&mut MaybeUninit<RD_SEARCH_MACROBLOCK_CONTEXT>>,
-            edge_inv: Option<(bool, usize, &mut [i32])>,
-        ) -> (PcNode, Pmc) {
-            const BOT_INV_MAP: [i32; 2] = [PARTITION_HORZ as i32, PARTITION_SPLIT as i32];
-            const RHS_INV_MAP: [i32; 2] = [PARTITION_VERT as i32, PARTITION_SPLIT as i32];
-            const GATHER: [unsafe extern "C-unwind" fn(
-                *mut aom_cdf_prob,
-                *const aom_cdf_prob,
-                BLOCK_SIZE,
-            ); 2] = [partition_gather_horz_alike, partition_gather_vert_alike];
-            let (cpi, td, tdata, x) = (self.cpi, self.td, self.tile_data, self.mb_ptr());
-            let scb = td
-                .wrapping_byte_add(::core::mem::offset_of!(ThreadData, shared_coeff_buf))
-                .cast();
-            let err = if op == 5 {
-                self.rd_td(fld!(ThreadData, mb.e_mbd.error_info))
-            } else {
-                ::core::ptr::null_mut()
-            };
-            let msg_p = msg.map_or(::core::ptr::null(), ::core::ffi::CStr::as_ptr);
-            let (nr, fc) = (i32::from(pt == 0), self.rd_cpi(fld!(AV1_COMP, common.fc)));
-            let rdc_mp = rdc_m.map_or(::core::ptr::null_mut(), |r| r as *mut RD_STATS);
-            let rdc_rp = rdc_r.map_or(::core::ptr::null(), |r| r as *const RD_STATS);
-            let sp = sms.map_or(::core::ptr::null_mut(), |s| s.0);
-            let stp = st.map_or(::core::ptr::null_mut(), |s| s as *mut PartitionSearchState);
-            let mp = arr_m.map_or(::core::ptr::null_mut(), |v| v.as_mut_ptr());
-            let arp = arr_r.map_or(::core::ptr::null(), |v| v.as_ptr());
-            let pcp = pc_o.map_or(::core::ptr::null(), |v| v.0);
-            let wp = win.map_or(::core::ptr::null(), |w| w as *const _);
-            let alp = al.map_or(::core::ptr::null_mut(), |v| v.as_mut_ptr());
-            let abp = ab_o.map_or(::core::ptr::null_mut(), |v| v.as_mut_ptr());
-            let scr = sctx_r.map_or(::core::ptr::null(), |s| &raw const s.0);
-            let scw = sctx_w.map_or(::core::ptr::null_mut(), |s| s.as_mut_ptr());
-            let mut cdf = [0 as aom_cdf_prob; 2];
-            let (inv_p, gi, orig, dst_p) = match edge_inv {
-                Some((hc, idx, dst)) => {
+        fn raw_tree_op(&mut self, op: TreeOp) -> (*mut PC_TREE, *mut PICK_MODE_CONTEXT) {
+            let (mut node, mut pmc) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
+            let cpi = self.cpi;
+            let bufs = self.td.at(fld!(ThreadData, shared_coeff_buf));
+            let err = self.rd_td(fld!(ThreadData, mb.e_mbd.error_info));
+            let (mut dst, mut src) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
+            match op {
+                TreeOp::Reset(p) => dst = self.pmc_ptr(p),
+                TreeOp::Copy(d, s) => {
+                    let size = |c: &mut PICK_MODE_CONTEXT| c.num_4x4_blk;
                     assert!(
-                        idx < PARTITION_CONTEXTS as usize && dst.len() >= PARTITION_TYPES as usize,
-                        "partition_cdf ctx or dst out of bounds"
+                        d != s && self.with_pmc(d, size) >= self.with_pmc(s, size),
+                        "mode context too small"
                     );
-                    let inv = if hc {
-                        BOT_INV_MAP.as_ptr()
-                    } else {
-                        RHS_INV_MAP.as_ptr()
-                    };
-                    (
-                        inv,
-                        usize::from(hc),
-                        fc.wrapping_byte_add(::core::mem::offset_of!(FRAME_CONTEXT, partition_cdf))
-                            .cast::<[aom_cdf_prob; 11]>()
-                            .wrapping_add(idx)
-                            .cast::<aom_cdf_prob>()
-                            .cast_const(),
-                        dst.as_mut_ptr(),
-                    )
+                    (dst, src) = (self.pmc_ptr(d), self.pmc_ptr(s));
                 }
-                None => (
-                    ::core::ptr::null(),
-                    0,
-                    ::core::ptr::null(),
-                    ::core::ptr::null_mut(),
-                ),
-            };
-            let (mut out_n, mut out_p) = (
-                PcNode(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-            );
-            let (f0, f1, f2, f3, f4) = (
-                av1_rd_pick_intra_mode_sb,
-                av1_rd_pick_inter_mode_sb_seg_skip,
-                av1_rd_pick_inter_mode,
-                av1_nonrd_pick_intra_mode,
-                av1_nonrd_pick_inter_mode_sb,
-            );
-            let (p0f, p1f, p2f, p3f, p4f, p5f, p6f, p7f) = (
-                av1_prune_partitions_before_search,
-                av1_prune_partitions_by_max_min_bsize,
-                av1_ml_predict_breakout,
-                av1_simple_motion_search_early_term_none,
-                av1_ml_early_term_after_split,
-                av1_ml_prune_rect_partition,
-                av1_prune_ab_partitions,
-                av1_ml_prune_4_partition,
-            );
-            let (f_sv, f_rs, f_ct) = (
-                av1_save_context,
-                av1_restore_context,
-                av1_cost_tokens_from_cdf,
-            );
-            let cdfp = cdf.as_mut_ptr();
-            // SAFETY: `self.cpi`, `self.td`, `self.tile_data`, and all caller-validated refs/handles are valid.
+                TreeOp::Free(n, np, ..) => {
+                    assert!((0..=MAX_MB_PLANE as i32).contains(&np));
+                    node = self.pc_ptr(n);
+                    // Buffers and modes of freed contexts must not be used any more.
+                    self.attached = None;
+                    self.wr_td(fld!(ThreadData, mb.use_mb_mode_cache), 0);
+                    self.wr_td(fld!(ThreadData, mb.mb_mode_cache), ::core::ptr::null());
+                }
+                TreeOp::AllocPmc(bs) | TreeOp::AllocNode(bs) => assert!(bs < BLOCK_SIZES_ALL),
+                TreeOp::Oom(_) => assert!(!err.is_null()),
+            }
+            // SAFETY: `dst`, `src` and `node` are live parts of the tree owned by `self` (checked
+            // above), `cpi`, `bufs` and a non-null `err` are valid per `new`, and the error text
+            // takes no arguments.
             unsafe {
                 match op {
-                    0 => av1_reset_pmc(p0.0),
-                    1 => av1_copy_tree_context(p0.0, p1.0),
-                    2 => av1_free_pc_tree_recursive(n.0, a, nr, nr, bs as PARTITION_SEARCH_TYPE),
-                    3 => out_p = Pmc(av1_alloc_pmc(cpi, bs, scb)),
-                    4 => out_n = PcNode(av1_alloc_pc_tree_node(bs)),
-                    5 => aom_internal_error(err, AOM_CODEC_MEM_ERROR, msg_p),
-                    10 => f0(cpi, x, rdc_mp, bs, p0.0, best),
-                    11 => f1(cpi, tdata, x, a, b, rdc_mp, bs, p0.0, best),
-                    12 => f2(cpi, tdata, x, rdc_mp, bs, p0.0, best),
-                    13 => f3(cpi, x, rdc_mp, bs, p0.0),
-                    14 => f4(cpi, tdata, x, rdc_mp, bs, p0.0),
-                    20 => p0f(cpi, x, sp, stp),
-                    21 => p1f(&raw mut (*x).sb_enc, stp),
-                    22 => p2f(cpi, x, rdc_rp, a as u32, b, stp),
-                    23 => p3f(cpi, x, sp, rdc_rp, stp),
-                    24 => p4f(cpi, x, sp, c0, c1, c2, mp, stp),
-                    25 => p5f(cpi, x, c0, c1, arp, stp),
-                    26 => p6f(cpi, x, pcp, a, c0, wp, b != 0, stp, abp),
-                    27 => p7f(cpi, x, a, c0, stp, alp, b as u32),
-                    30 => f_sv(x, scw, a, b, bs, c),
-                    31 => f_rs(x, scr, a, b, bs, c),
-                    _ => _ = (GATHER[gi](cdfp, orig, bs), f_ct(dst_p, cdfp, inv_p)),
+                    TreeOp::Reset(_) => av1_reset_pmc(dst),
+                    TreeOp::Copy(..) => av1_copy_tree_context(dst, src),
+                    TreeOp::Free(_, np, keep, st) => {
+                        let keep = i32::from(keep);
+                        av1_free_pc_tree_recursive(node, np, keep, keep, st);
+                    }
+                    TreeOp::AllocPmc(bs) => pmc = av1_alloc_pmc(cpi, bs, bufs),
+                    TreeOp::AllocNode(bs) => node = av1_alloc_pc_tree_node(bs),
+                    TreeOp::Oom(msg) => aom_internal_error(err, AOM_CODEC_MEM_ERROR, msg.as_ptr()),
                 }
             }
-            if op == 2 && pt != 0 {
-                self.wr_td(fld!(ThreadData, pc_root), ::core::ptr::null_mut());
-            }
-            (out_n, out_p)
+            (node, pmc)
         }
-        #[inline]
-        #[allow(clippy::too_many_arguments)]
-        fn raw_tree_op_msg(
-            &mut self,
-            k: u8,
-            n: PcNode,
-            dst: Pmc,
-            src: Pmc,
-            bs: BLOCK_SIZE,
-            a: i32,
-            pt: PARTITION_TYPE,
-            msg: Option<&::core::ffi::CStr>,
-        ) -> (PcNode, Pmc) {
-            self.exec_op(
-                k, n, dst, src, bs, a, 0, 0, pt, msg, None, None, 0, None, None, 0, 0, 0, None,
-                None, None, None, None, None, None, None, None,
+        /// Whether (`r`, `c`) lies inside the frame.
+        #[inline(always)]
+        fn holds_mi(&self, r: i32, c: i32) -> bool {
+            (0..self.cfg.mi_rows).contains(&r) && (0..self.cfg.mi_cols).contains(&c)
+        }
+
+        /// Whether the above and left contexts at (`r`, `c`) hold `w` by `h` mode info units.
+        #[inline(always)]
+        fn holds_ctx(&self, r: i32, c: i32, w: i32, h: i32) -> bool {
+            self.holds_mi(r, c)
+                && w >= 0
+                && h >= 0
+                && i64::from(c) + i64::from(w) <= i64::from(self.ctx_cols)
+                && i64::from(r & MAX_MIB_MASK) + i64::from(h) <= i64::from(MAX_MIB_SIZE)
+        }
+
+        /// Whether a block of size `bs` starts at (`r`, `c`), aligned and inside the frame.
+        #[inline(always)]
+        fn holds_block(&self, r: i32, c: i32, bs: BLOCK_SIZE) -> bool {
+            bs < BLOCK_SIZES_ALL && {
+                let (w, h) = Self::mi_dims(bs);
+                r & (h - 1) == 0 && c & (w - 1) == 0 && self.holds_ctx(r, c, w, h)
+            }
+        }
+
+        #[inline(always)]
+        fn mi_dims(bs: BLOCK_SIZE) -> (i32, i32) {
+            (
+                i32::from(mi_size_wide[bs as usize]),
+                i32::from(mi_size_high[bs as usize]),
             )
+        }
+
+        /// Whether `td` currently points at a block of size `bs` inside the frame.
+        #[inline(always)]
+        fn is_current(&self, bs: BLOCK_SIZE) -> bool {
+            let (r, c) = self.position();
+            self.holds_block(r, c, bs)
+                && Self::mi_dims(bs)
+                    == (
+                        i32::from(self.rd_td(fld!(ThreadData, mb.e_mbd.width))),
+                        i32::from(self.rd_td(fld!(ThreadData, mb.e_mbd.height))),
+                    )
+                && !self.rd_td(fld!(ThreadData, mb.e_mbd.mi)).is_null()
+        }
+
+        /// Position of the current block of `td`.
+        #[inline(always)]
+        fn position(&self) -> (i32, i32) {
+            (
+                self.rd_td(fld!(ThreadData, mb.e_mbd.mi_row)),
+                self.rd_td(fld!(ThreadData, mb.e_mbd.mi_col)),
+            )
+        }
+
+        /// Whether a source block of size `bs`, `x` by `y` pixels into the current one, stays
+        /// inside the superblock that `new` guarantees to be readable.
+        #[inline(always)]
+        fn holds_source(&self, y: i32, x: i32, bs: BLOCK_SIZE) -> bool {
+            let sb = usize::from(self.cfg.sb_size);
+            bs < BLOCK_SIZES_ALL
+                && y >= 0
+                && x >= 0
+                && y.saturating_add(i32::from(block_size_high[bs as usize]))
+                    <= i32::from(block_size_high[sb])
+                && x.saturating_add(i32::from(block_size_wide[bs as usize]))
+                    <= i32::from(block_size_wide[sb])
         }
         #[inline]
         pub(super) fn pc_is_root(&mut self, n: PcNode) -> bool {
-            n.0 == self.rd_td(fld!(ThreadData, pc_root))
+            self.pc_ptr(n) == self.rd_td(fld!(ThreadData, pc_root))
         }
         #[inline]
         pub(super) fn pc_free_root(&mut self, n: PcNode, np: i32, st: PARTITION_SEARCH_TYPE) {
-            self.raw_tree_op(
-                2,
-                n,
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                st as BLOCK_SIZE,
-                np,
-                1,
-            );
+            assert!(n == PC_ROOT, "only the root can be freed");
+            self.raw_tree_op(TreeOp::Free(n, np, false, st));
+            self.pc_root = ::core::ptr::null_mut();
+            self.wr_td(fld!(ThreadData, pc_root), ::core::ptr::null_mut());
         }
         #[inline]
         pub(super) fn pc_free_children(&mut self, n: PcNode, np: i32, st: PARTITION_SEARCH_TYPE) {
-            self.raw_tree_op(
-                2,
-                n,
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                st as BLOCK_SIZE,
-                np,
-                0,
-            );
+            self.raw_tree_op(TreeOp::Free(n, np, true, st));
         }
         #[inline]
         pub(super) fn attach_ctx_plane_buffers_ext(&mut self, p: Pmc, bs: BLOCK_SIZE, np: usize) {
             let tmap = self
                 .td
-                .wrapping_byte_add(::core::mem::offset_of!(
-                    ThreadData,
-                    mb.txfm_search_info.tx_type_map_
-                ))
-                .cast::<u8>();
+                .at(fld!(ThreadData, mb.txfm_search_info.tx_type_map_))
+                .elem(0);
             self.wr_td(fld!(ThreadData, mb.e_mbd.tx_type_map), tmap);
             self.wr_td(
                 fld!(ThreadData, mb.e_mbd.tx_type_map_stride),
                 i32::from(mi_size_wide[bs as usize]),
             );
+            self.attached = Some(p);
             let (co, qc, dq, eo, ec, cm0, cm1) = self.with_pmc(p, |d| {
                 (
                     d.coeff,
@@ -5957,16 +5911,7 @@ mod search_env {
         }
 
         #[inline]
-        fn query_ext(
-            &mut self,
-            k: u8,
-            a: i32,
-            b: i32,
-            bs: BLOCK_SIZE,
-            st: Option<&PartitionSearchState>,
-            bp: Option<&PartitionBlkParams>,
-        ) -> i32 {
-            let _ = bp;
+        fn query_ext(&mut self, k: u8, a: i32, b: i32, bs: BLOCK_SIZE) -> i32 {
             self.raw_misc_ext(
                 4,
                 k,
@@ -5983,14 +5928,13 @@ mod search_env {
                 0,
                 0,
                 None,
-                st,
-                None,
                 None,
             )
         }
         #[inline]
         pub(super) fn tp_addr(&mut self) -> usize {
-            // SAFETY: `self.tp` points to a readable `*mut TokenExtra` slot.
+            assert!(!self.tp.is_null());
+            // SAFETY: a non-null `self.tp` is a readable `*mut TokenExtra` slot per `new`.
             unsafe { self.tp.read() as usize }
         }
         #[inline]
@@ -5998,7 +5942,11 @@ mod search_env {
             if state.partition_cost.is_null() {
                 state.tmp_partition_cost[p as usize]
             } else {
-                self.query_ext(0, p as i32, 0, BLOCK_4X4, Some(state), None)
+                let table = self.td.at(fld!(ThreadData, mb.mode_costs.partition_cost));
+                let row = table.elem(usize::try_from(state.pl_ctx_idx).expect("partition context"));
+                assert!(::core::ptr::eq(state.partition_cost, row.elem(0)));
+                // SAFETY: the element lies inside the cost table of `td` (checked by `elem`).
+                unsafe { row.elem(p as usize).read() }
             }
         }
         #[inline]
@@ -6008,7 +5956,7 @@ mod search_env {
             c: i32,
             bs: BLOCK_SIZE,
         ) -> i32 {
-            self.query_ext(1, r, c, bs, None, None)
+            self.query_ext(1, r, c, bs)
         }
         #[inline]
         pub(super) fn get_partition_ext(
@@ -6017,11 +5965,11 @@ mod search_env {
             c: i32,
             bs: BLOCK_SIZE,
         ) -> PARTITION_TYPE {
-            self.query_ext(2, r, c, bs, None, None) as PARTITION_TYPE
+            self.query_ext(2, r, c, bs) as PARTITION_TYPE
         }
         #[inline]
         pub(super) fn active_edge_ext(&mut self, is_h: bool, pos: i32, step: i32) -> bool {
-            self.query_ext(3, pos, step, u8::from(is_h), None, None) != 0
+            self.query_ext(3, pos, step, u8::from(is_h)) != 0
         }
         #[inline]
         pub(super) fn is_leaf_split_partition_ext(
@@ -6030,7 +5978,7 @@ mod search_env {
             c: i32,
             bs: BLOCK_SIZE,
         ) -> bool {
-            self.query_ext(4, r, c, bs, None, None) != 0
+            self.query_ext(4, r, c, bs) != 0
         }
         #[inline]
         pub(super) fn is_whole_blk_in_frame_ext(&mut self, bp: &PartitionBlkParams) -> bool {
@@ -6039,7 +5987,7 @@ mod search_env {
         }
         #[inline]
         pub(super) fn get_model_rd_flag_ext(&mut self, bs: BLOCK_SIZE) -> bool {
-            self.query_ext(6, 0, 0, bs, None, None) != 0
+            self.query_ext(6, 0, 0, bs) != 0
         }
         #[inline]
         pub(super) fn is_rect_tx_allowed_cur(&mut self) -> bool {
@@ -6049,37 +5997,111 @@ mod search_env {
         }
         #[inline]
         pub(super) fn motion_mode_allowed_cur(&mut self, aw: i32) -> MOTION_MODE {
-            self.query_ext(8, aw, 0, BLOCK_4X4, None, None) as MOTION_MODE
+            self.query_ext(8, aw, 0, BLOCK_4X4) as MOTION_MODE
         }
         #[inline]
         pub(super) fn stats_ref_mv_count(&mut self) -> (usize, i32) {
-            let rft = self.query_ext(9, 0, 0, BLOCK_4X4, None, None);
-            let cnt = self.query_ext(10, rft, 0, BLOCK_4X4, None, None);
+            let rft = self.query_ext(9, 0, 0, BLOCK_4X4);
+            let cnt = self.query_ext(10, rft, 0, BLOCK_4X4);
             (rft as usize, cnt)
         }
         #[inline]
         pub(super) fn read_sb_cdef_strength(&mut self, r: i32, c: i32) -> i8 {
-            self.query_ext(11, r, c, BLOCK_4X4, None, None) as i8
+            self.query_ext(11, r, c, BLOCK_4X4) as i8
         }
         #[inline]
         pub(super) fn log_block_var_ext(&mut self, bs: BLOCK_SIZE) -> i32 {
-            self.query_ext(12, 0, 0, bs, None, None)
+            self.query_ext(12, 0, 0, bs)
         }
         #[inline]
         pub(super) fn compute_set_rdmult(&mut self, s: i32) -> i32 {
-            self.query_ext(13, s, 0, BLOCK_4X4, None, None)
+            self.query_ext(13, s, 0, BLOCK_4X4)
         }
         #[inline]
         pub(super) fn cyclic_refresh_rdmult(&mut self) -> i32 {
-            self.query_ext(14, 0, 0, BLOCK_4X4, None, None)
+            self.query_ext(14, 0, 0, BLOCK_4X4)
         }
         #[inline]
         pub(super) fn get_cb_rdmult_ext(&mut self, bs: BLOCK_SIZE, r: i32, c: i32) -> i32 {
-            self.query_ext(15, r, c, bs, None, None)
+            self.query_ext(15, r, c, bs)
         }
         #[inline]
         pub(super) fn perpixel_variance_y(&mut self, bs: BLOCK_SIZE) -> u32 {
-            self.query_ext(16, 0, 0, bs, None, None) as u32
+            self.query_ext(16, 0, 0, bs) as u32
+        }
+
+        /// Checks the arguments of command `k` that become addresses, lengths or table indices, and
+        /// the pointers the command reads.
+        #[inline]
+        fn check_cmd(
+            &mut self,
+            k: u8,
+            a: i32,
+            b: i32,
+            c: i32,
+            bs: BLOCK_SIZE,
+            pt: PARTITION_TYPE,
+            p: Option<Pmc>,
+        ) -> bool {
+            let planes = 1..=self.cfg.num_planes;
+            let dry = |v: i32| (0..=DRY_RUN_COSTCOEFFS as i32).contains(&v);
+            let has_mi = !self.rd_td(fld!(ThreadData, mb.e_mbd.mi)).is_null();
+            let has_ctx = !self.rd_td(fld!(ThreadData, mb.e_mbd.tile_ctx)).is_null();
+            match k {
+                0 | 1 => self.holds_block(a, b, bs),
+                2 => (0..self.ctx_rows).contains(&a) && self.holds_mi(b, c),
+                3 => {
+                    bs < BLOCK_SIZES_ALL
+                        && self.holds_mi(a, b)
+                        && planes.contains(&c)
+                        && !self.rd_cpi(fld!(AV1_COMP, source)).is_null()
+                }
+                5 => {
+                    let sync = self.tile_data.at(fld!(TileDataEnc, row_mt_sync));
+                    // SAFETY: `tile_data` is valid per `new`; `rows` is a plain integer that does
+                    // not change while the tile is encoded.
+                    let rows = unsafe { sync.at(fld!(AV1EncRowMultiThreadSync, rows)).read() };
+                    let row_mt = self.rd_cpi(fld!(AV1_COMP, mt_info.row_mt_enabled));
+                    a >= 0 && (!row_mt || a <= rows)
+                }
+                6 => {
+                    c >= 0
+                        && c < i32::from(BLOCK_SIZES_ALL)
+                        && u32::from(pt) < EXT_PARTITION_TYPES
+                        && self.holds_block(a, b, bs)
+                }
+                7 => has_mi && !self.rd_td(fld!(ThreadData, mb.mbmi_ext_frame)).is_null(),
+                8 => {
+                    self.holds_block(a, b, bs)
+                        && dry(c)
+                        && !self.rd_cpi(fld!(AV1_COMP, cyclic_refresh)).is_null()
+                }
+                9 => {
+                    let f = self.rd_cpi(fld!(AV1_COMP, ssim_rdmult_scaling_factors));
+                    self.holds_block(a, b, bs) && !f.is_null()
+                }
+                11 => self.holds_block(a, b, bs) && has_mi,
+                12 => self.holds_block(a, b, bs) && c == self.cfg.mib_size && p.is_some(),
+                13 => self.holds_mi(a, b) && p.is_some(),
+                14 => {
+                    dry(c)
+                        && self.is_current(bs)
+                        && self.position() == (a, b)
+                        && p.is_some_and(|p| self.with_pmc(p, |m| m.mic.bsize) == bs)
+                }
+                15 | 16 | 19 => {
+                    has_mi && has_ctx && !self.rd_td(fld!(ThreadData, counts)).is_null()
+                }
+                17 => has_mi && has_ctx && (0..=1).contains(&a) && (-1..=1).contains(&b),
+                18 => self.with_mi_cur(|m, _| m.ref_frame.iter().all(|r| (-1..=7).contains(r))),
+                20 => {
+                    let tr = self.rd_td(fld!(ThreadData, mb.e_mbd.tile.tile_row));
+                    let (r, c) = self.position();
+                    (0..self.ctx_rows).contains(&tr) && self.holds_mi(r, c)
+                }
+                21 => has_mi,
+                _ => true,
+            }
         }
 
         #[inline]
@@ -6091,7 +6113,7 @@ mod search_env {
             c: i32,
             bs: BLOCK_SIZE,
             pt: PARTITION_TYPE,
-            p: Pmc,
+            p: Option<Pmc>,
         ) {
             if k == 10 {
                 self.wr_td(
@@ -6100,6 +6122,10 @@ mod search_env {
                 );
                 return;
             }
+            assert!(
+                self.check_cmd(k, a, b, c, bs, pt, p),
+                "argument out of range"
+            );
             let rft_s = crate::av1::encoder::rdopt::ref_frame_type_safe;
             let (mut rft_cur, mut m0_mv, mut rf_pair) = (0usize, MV { row: 0, col: 0 }, [0i8; 2]);
             if matches!(k, 7 | 16 | 18 | 19) {
@@ -6107,7 +6133,7 @@ mod search_env {
                     self.with_mi_cur(|m, mv0| (rft_s(m.ref_frame) as usize, mv0, m.ref_frame));
             }
             if k == 12 {
-                rft_cur = self.with_pmc(p, |pm| rft_s(pm.mic.ref_frame) as usize);
+                rft_cur = self.with_pmc(p.unwrap(), |pm| rft_s(pm.mic.ref_frame) as usize);
             }
             let (cs, nnc) = (
                 (a - NEAREST_NEARESTMV as i32) as u8 as i8,
@@ -6121,12 +6147,8 @@ mod search_env {
                 self.mb_ptr(),
                 self.xd_ptr(),
             );
-            let ti = tdata
-                .wrapping_byte_add(::core::mem::offset_of!(TileDataEnc, tile_info))
-                .cast::<TileInfo>();
-            let sync = tdata
-                .wrapping_byte_add(::core::mem::offset_of!(TileDataEnc, row_mt_sync))
-                .cast::<AV1EncRowMultiThreadSync>();
+            let ti = tdata.at::<TileInfo>(fld!(TileDataEnc, tile_info));
+            let sync = tdata.at::<AV1EncRowMultiThreadSync>(fld!(TileDataEnc, row_mt_sync));
             let de = DEFAULT_EVAL as MODE_EVAL_TYPE;
             let src_p = self.rd_cpi(fld!(AV1_COMP, source));
             let sync_f = self.rd_cpi(fld!(AV1_COMP, mt_info.enc_row_mt.sync_read_ptr));
@@ -6137,15 +6159,9 @@ mod search_env {
                 self.rd_td(fld!(ThreadData, mb.e_mbd.left_mbmi)),
             );
             let mext_f = self.rd_td(fld!(ThreadData, mb.mbmi_ext_frame));
-            let mext = x
-                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCK, mbmi_ext))
-                .cast::<MB_MODE_INFO_EXT>();
-            let epb_p = x
-                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCK, errorperbit))
-                .cast::<i32>();
-            let rdm_p = x
-                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCK, rdmult))
-                .cast::<i32>();
+            let mext = x.at::<MB_MODE_INFO_EXT>(fld!(MACROBLOCK, mbmi_ext));
+            let epb_p = x.at::<i32>(fld!(MACROBLOCK, errorperbit));
+            let rdm_p = x.at::<i32>(fld!(MACROBLOCK, rdmult));
             let mi_slot = self.rd_td(fld!(ThreadData, mb.e_mbd.mi));
             let (tr_x, mr_x, mc_x) = if k >= 20 {
                 (
@@ -6156,8 +6172,9 @@ mod search_env {
             } else {
                 (0, 0, 0)
             };
+            let pmc_p = p.map_or(::core::ptr::null_mut(), |p| self.pmc_ptr(p));
             let grid_p = if k == 13 {
-                self.with_pmc(p, |pm| pm.mic.set_cdef_strength(c as i8));
+                self.with_pmc(p.unwrap(), |pm| pm.mic.set_cdef_strength(c as i8));
                 let mp = self.rd_cpi(fld!(AV1_COMP, common.mi_params));
                 mp.mi_grid_base
                     .wrapping_offset(mi_grid_idx_safe(&mp, a, b) as isize)
@@ -6190,32 +6207,22 @@ mod search_env {
                 set_ref_ptrs,
                 av1_get_ref_mv,
             );
-            let mext_mc: *const i16 = mext
-                .wrapping_byte_add(::core::mem::offset_of!(MB_MODE_INFO_EXT, mode_context))
-                .cast();
-            let ndvc_p: *mut nmv_context = fc
-                .wrapping_byte_add(::core::mem::offset_of!(FRAME_CONTEXT, ndvc))
-                .cast();
-            let nmvc_p: *mut nmv_context = fc
-                .wrapping_byte_add(::core::mem::offset_of!(FRAME_CONTEXT, nmvc))
-                .cast();
+            let mext_mc: *const i16 = mext.at(fld!(MB_MODE_INFO_EXT, mode_context)).elem(0);
+            let ndvc_p: *mut nmv_context = fc.at(fld!(FRAME_CONTEXT, ndvc));
+            let nmvc_p: *mut nmv_context = fc.at(fld!(FRAME_CONTEXT, nmvc));
             let sp_none = MV_SUBPEL_NONE as MvSubpelPrecision;
             let rmv_p: *const int_mv = mext
-                .wrapping_byte_add(::core::mem::offset_of!(MB_MODE_INFO_EXT, ref_mv_stack))
-                .cast::<[CANDIDATE_MV; 8]>()
-                .wrapping_add(rft_cur)
-                .cast::<int_mv>();
+                .at(fld!(MB_MODE_INFO_EXT, ref_mv_stack))
+                .elem(rft_cur)
+                .elem(0)
+                .at(fld!(CANDIDATE_MV, this_mv));
             let (atx_r, atx_c, ltx_p) = (
                 self.rd_cpi(fld!(AV1_COMP, common.above_contexts.txfm))
                     .wrapping_offset((if k == 2 { a } else { tr_x }) as isize),
                 (if k == 2 { c } else { mc_x }) as isize,
                 self.td
-                    .wrapping_byte_add(::core::mem::offset_of!(
-                        ThreadData,
-                        mb.e_mbd.left_txfm_context_buffer
-                    ))
-                    .cast::<TXFM_CONTEXT>()
-                    .wrapping_offset(((if k == 2 { b } else { mr_x }) & MAX_MIB_MASK) as isize),
+                    .at(fld!(ThreadData, mb.e_mbd.left_txfm_context_buffer))
+                    .elem(((if k == 2 { b } else { mr_x }) & MAX_MIB_MASK) as usize),
             );
             const SO_FNS: [unsafe extern "C-unwind" fn(
                 *const AV1_COMP,
@@ -6238,14 +6245,13 @@ mod search_env {
             let (rft_u, rft_i, ai, mut upd_m) = (rft_cur as u8, rft_cur as i32, a as usize, None);
             let (ar, ac, lp) = (atx_r, atx_c, ltx_p);
             let (wmp_p, tsp_p, f_stsm) = (
-                cpi.wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, winner_mode_params))
-                    .cast(),
-                td.wrapping_byte_add(::core::mem::offset_of!(ThreadData, mb.txfm_search_params))
-                    .cast(),
+                cpi.at(fld!(AV1_COMP, winner_mode_params)),
+                td.at(fld!(ThreadData, mb.txfm_search_params)),
                 set_tx_size_search_method,
             );
             let k = if k == 19 && b != 0 { 22 } else { k };
-            // SAFETY: `cpi`, `td`, `tdata`, `p`, and checked sub-pointers are valid for this block.
+            // SAFETY: `cpi`, `td` and `tdata` are valid per `new`, `pmc_p` is a live context where it is
+            // used, and `check_cmd` has checked the arguments and the pointers each command reads.
             unsafe {
                 match k {
                     0 | 1 => so_f(cpi, ti, x, a, b, bs),
@@ -6258,8 +6264,11 @@ mod search_env {
                     9 => f_ss(cpi, epb_p, bs, a, b, rdm_p),
                     11 => f_cq(cpi, x, bs, a, b, c),
                     12 => f_up(x, rft_i, bs, c, a, b),
-                    13 => (*grid_p.read()).set_cdef_strength(c as i8),
-                    14 => f_us(cpi, td, p.0, a, b, bs, c as RUN_TYPE),
+                    13 => {
+                        let m = grid_p.read().as_mut().expect("mode info");
+                        m.set_cdef_strength(c as i8);
+                    }
+                    14 => f_us(cpi, td, pmc_p, a, b, bs, c as RUN_TYPE),
                     15 => f_si(cm, counts, xd, mi_slot.read(), ab_m, lf_m, a),
                     16 => f_mv(&m0_mv, &(*rmv_p).as_mv, nd, sp_none),
                     17 => f_mv(&(**mi_slot).mv[ai].as_mv, &f_rmv(x, a).as_mv, nm, sp_b),
@@ -6273,6 +6282,12 @@ mod search_env {
                     }
                 }
             }
+            if k <= 1 {
+                // The planes and buffers of the previous block are out of date.
+                (self.attached, self.last_pred) = (None, None);
+            } else if k == 14 {
+                self.attached = p;
+            }
             if let Some(mc) = upd_m {
                 self.with_tile_ctx(|fc| {
                     update_cdf_slice(
@@ -6285,31 +6300,23 @@ mod search_env {
         }
         #[inline]
         pub(super) fn set_offsets_ext(&mut self, r: i32, c: i32, bs: BLOCK_SIZE, with_seg: bool) {
-            self.cmd_ext(
-                u8::from(with_seg),
-                r,
-                c,
-                0,
-                bs,
-                0,
-                Pmc(::core::ptr::null_mut()),
-            );
+            self.cmd_ext(u8::from(with_seg), r, c, 0, bs, 0, None);
         }
         #[inline]
         pub(super) fn set_txfm_context_ptrs_ext(&mut self, tr: i32, r: i32, c: i32) {
-            self.cmd_ext(2, tr, r, c, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(2, tr, r, c, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn setup_src_planes_ext(&mut self, r: i32, c: i32, np: i32, bs: BLOCK_SIZE) {
-            self.cmd_ext(3, r, c, np, bs, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(3, r, c, np, bs, 0, None);
         }
         #[inline]
         pub(super) fn set_mode_eval_default(&mut self) {
-            self.cmd_ext(4, 0, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(4, 0, 0, 0, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn sync_read_top_right(&mut self, sr: i32, sc: i32) {
-            self.cmd_ext(5, sr, sc, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(5, sr, sc, 0, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn update_ext_partition_context_ext(
@@ -6320,11 +6327,11 @@ mod search_env {
             bs: BLOCK_SIZE,
             p: PARTITION_TYPE,
         ) {
-            self.cmd_ext(6, r, c, i32::from(sub), bs, p, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(6, r, c, i32::from(sub), bs, p, None);
         }
         #[inline]
         pub(super) fn copy_mbmi_ext_to_frame(&mut self) {
-            self.cmd_ext(7, 0, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(7, 0, 0, 0, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn cyclic_reset_segment_skip_ext(
@@ -6334,19 +6341,19 @@ mod search_env {
             bs: BLOCK_SIZE,
             dry: RUN_TYPE,
         ) {
-            self.cmd_ext(8, r, c, i32::from(dry), bs, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(8, r, c, i32::from(dry), bs, 0, None);
         }
         #[inline]
         pub(super) fn set_ssim_rdmult_ext(&mut self, bs: BLOCK_SIZE, r: i32, c: i32) {
-            self.cmd_ext(9, r, c, 0, bs, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(9, r, c, 0, bs, 0, None);
         }
         #[inline]
         pub(super) fn set_error_per_bit_ext(&mut self, rm: i32) {
-            self.cmd_ext(10, rm, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(10, rm, 0, 0, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn caq_select_segment_ext(&mut self, bs: BLOCK_SIZE, r: i32, c: i32, rt: i32) {
-            self.cmd_ext(11, r, c, rt, bs, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(11, r, c, rt, bs, 0, None);
         }
         #[inline]
         pub(super) fn update_picked_ref_frames_mask_ext(
@@ -6357,11 +6364,11 @@ mod search_env {
             r: i32,
             c: i32,
         ) {
-            self.cmd_ext(12, r, c, mib, bs, 0, p);
+            self.cmd_ext(12, r, c, mib, bs, 0, Some(p));
         }
         #[inline]
         pub(super) fn set_sb_cdef_strength(&mut self, r: i32, c: i32, p: Pmc, s: i8) {
-            self.cmd_ext(13, r, c, i32::from(s), BLOCK_4X4, 0, p);
+            self.cmd_ext(13, r, c, i32::from(s), BLOCK_4X4, 0, Some(p));
         }
         #[inline]
         pub(super) fn update_state_ext(
@@ -6372,38 +6379,22 @@ mod search_env {
             bs: BLOCK_SIZE,
             dry: RUN_TYPE,
         ) {
-            self.cmd_ext(14, r, c, i32::from(dry), bs, 0, p);
+            self.cmd_ext(14, r, c, i32::from(dry), bs, 0, Some(p));
         }
         #[inline]
         pub(super) fn stats_sum_intra(&mut self, io: bool) {
-            self.cmd_ext(
-                15,
-                i32::from(io),
-                0,
-                0,
-                BLOCK_4X4,
-                0,
-                Pmc(::core::ptr::null_mut()),
-            );
+            self.cmd_ext(15, i32::from(io), 0, 0, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn stats_update_mv(&mut self, r: i32, hp: MvSubpelPrecision) {
-            self.cmd_ext(
-                17,
-                r,
-                hp as i32,
-                0,
-                BLOCK_4X4,
-                0,
-                Pmc(::core::ptr::null_mut()),
-            );
+            self.cmd_ext(17, r, hp as i32, 0, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn set_ref_ptrs_cur(&mut self, cn: bool) {
             if cn {
-                self.cmd_ext(21, 0, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+                self.cmd_ext(21, 0, 0, 0, BLOCK_4X4, 0, None);
             }
-            self.cmd_ext(18, 0, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(18, 0, 0, 0, BLOCK_4X4, 0, None);
         }
         #[inline]
         pub(super) fn stats_update_inter_mode(&mut self, mode: PREDICTION_MODE, is_comp: bool) {
@@ -6414,7 +6405,7 @@ mod search_env {
                 0,
                 BLOCK_4X4,
                 0,
-                Pmc(::core::ptr::null_mut()),
+                None,
             );
         }
 
@@ -6437,9 +6428,129 @@ mod search_env {
                 0,
                 None,
                 None,
-                None,
-                None,
             );
+        }
+
+        /// Like [`Self::check_cmd`], for `raw_misc_ext`.
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        fn check_misc(
+            &mut self,
+            grp: u8,
+            k: u8,
+            idx: usize,
+            a: i32,
+            b: i32,
+            c: i32,
+            ns: i32,
+            tx: TX_SIZE,
+            pt: TX_SIZE,
+            bs: BLOCK_SIZE,
+            m: MibPtr,
+            dry: RUN_TYPE,
+            cdf: u8,
+        ) -> bool {
+            let planes = self.cfg.num_planes;
+            let is_tx = |t: TX_SIZE| u32::from(t) < TX_SIZES_ALL;
+            let has_mi = !self.rd_td(fld!(ThreadData, mb.e_mbd.mi)).is_null();
+            // Contexts `row` and `col` units into the current block.
+            let holds_ctx = |s: &Self, row: i32, col: i32, w: i32, h: i32| {
+                let (r, c) = s.position();
+                (0..MAX_MIB_SIZE).contains(&row)
+                    && (0..MAX_MIB_SIZE).contains(&col)
+                    && s.holds_ctx(r, c, col.saturating_add(w), row.saturating_add(h))
+            };
+            match (grp, k) {
+                // Symbol statistics.
+                (0, 2 | 5..=10 | 13 | 14) => true,
+                (0, 16) => idx < REF_TYPES && (0..=2).contains(&a),
+                (0, 17) => has_mi && (0..=1).contains(&a),
+                (0, 4 | 18..) => has_mi && ns == 2,
+                (0, _) => has_mi,
+                // Transform partition contexts of the current block.
+                (1, 2) => has_mi && is_tx(tx) && holds_ctx(self, a, b, 1, 1),
+                (1, 3) => {
+                    has_mi && is_tx(tx) && is_tx(pt) && {
+                        let (w, h) = (
+                            tx_size_wide_unit[pt as usize],
+                            tx_size_high_unit[pt as usize],
+                        );
+                        holds_ctx(self, a, b, w, h)
+                    }
+                }
+                (1, 4) => has_mi && is_tx(tx),
+                (1, 5) => is_tx(tx) && holds_ctx(self, 0, 0, a, b),
+                (1, 6) => has_mi,
+                (1, 7) => {
+                    is_tx(tx)
+                        && self.is_current(bs)
+                        && block_size_wide[bs as usize] <= 32
+                        && block_size_high[bs as usize] <= 32
+                }
+                // Direct merge.
+                (2, 0) => {
+                    self.is_current(bs)
+                        && self.with_mib_at(m, 0, |m, _, _, _| (1..=7).contains(&m.ref_frame[0]))
+                }
+                (2, 1) => (1..=7).contains(&a) && !m.0.is_null(),
+                (2, 3) => self.is_current(bs) && (1..=planes).contains(&b),
+                (2, 6) => has_mi,
+                (2, _) => !m.0.is_null(),
+                // Encoding of the current block.
+                (3, 0) => has_mi,
+                (3, 1..=4 | 7) => {
+                    self.attached.is_some()
+                        && self.is_current(bs)
+                        && u32::from(dry) <= DRY_RUN_COSTCOEFFS
+                        && match k {
+                            1 => (0..planes).contains(&a),
+                            2 | 3 => {
+                                (0..planes.min(2)).contains(&a)
+                                    && self.with_mi_cur(|m, _| {
+                                        m.palette_mode_info.palette_size[a as usize]
+                                    }) > 0
+                            }
+                            _ => true,
+                        }
+                        && (k == 3 || !self.tp.is_null())
+                }
+                (3, 5) => {
+                    let refs =
+                        |m: &mut MB_MODE_INFO, _| m.ref_frame.iter().all(|r| (-1..=7).contains(r));
+                    (0..=1).contains(&a)
+                        && self.holds_mi(b, c)
+                        && (1..=planes).contains(&i32::from(cdf))
+                        && self.with_mi_cur(refs)
+                }
+                (3, 6) => {
+                    self.is_current(bs)
+                        && self.position() == (a, b)
+                        && c >= 0
+                        && (1..=planes).contains(&i32::from(cdf))
+                }
+                (3, 8 | 9) => has_mi,
+                // Queries.
+                // Blocks past the frame edge have contexts too, and no partition.
+                (4, 1) => bs < BLOCK_SIZES_ALL && a >= 0 && (0..self.ctx_cols).contains(&b),
+                (4, 2) => bs < BLOCK_SIZES_ALL && a >= 0 && b >= 0,
+                (4, 4 | 15) => bs < BLOCK_SIZES_ALL && self.holds_mi(a, b),
+                (4, 11) => self.holds_mi(a, b),
+                (4, 6) => self.is_current(bs),
+                (4, 8 | 9 | 17) => has_mi,
+                (4, 10) => (0..REF_TYPES as i32).contains(&a),
+                (4, 12 | 16) => self.holds_source(0, 0, bs),
+                (4, 13) => (-1..MAX_SEGMENTS).contains(&a),
+                (4, 14) => !self.rd_cpi(fld!(AV1_COMP, cyclic_refresh)).is_null(),
+                (4, _) => true,
+                // Variance and SAD of source blocks.
+                (5, 0) => (1..=planes).contains(&a) && bs < BLOCK_SIZES_ALL,
+                (5, 1) => (0..planes).contains(&a) && self.holds_source(0, 0, bs),
+                (5, 2) => (1..=planes).contains(&c) && self.holds_mi(a, b),
+                (5, 3) => self.holds_source(a.saturating_mul(4), b.saturating_mul(4), bs),
+                (5, 4) => self.holds_source(a, b, BLOCK_4X4),
+                (5, _) => self.holds_block(a, b, bs) && (1..=7).contains(&c),
+                _ => false,
+            }
         }
 
         #[inline]
@@ -6461,10 +6572,13 @@ mod search_env {
             dry: RUN_TYPE,
             cdf: u8,
             rt: Option<&mut i32>,
-            st_opt: Option<&PartitionSearchState>,
+
             sms_opt: Option<SmsNode>,
-            ym_opt: Option<&mut [buf_2d; 3]>,
         ) -> i32 {
+            assert!(
+                self.check_misc(grp, k, idx, a, b, c, ns, tx, pt, bs, m, dry, cdf),
+                "argument out of range for operation {grp}.{k}"
+            );
             if grp == 4 {
                 if k == 9 {
                     return self.with_mi_cur(|m0, _| {
@@ -6504,7 +6618,7 @@ mod search_env {
                 return 0;
             }
             if grp == 3 && k == 8 {
-                self.cmd_ext(18, 0, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+                self.cmd_ext(18, 0, 0, 0, BLOCK_4X4, 0, None);
                 return 0;
             }
             let (cpi, td, cm, x, xd) = (
@@ -6516,10 +6630,10 @@ mod search_env {
             );
             let wt_p = if grp == 0 && k == 16 {
                 self.td
-                    .wrapping_byte_add(::core::mem::offset_of!(ThreadData, mb.mbmi_ext.weight))
-                    .cast::<[u16; 8]>()
-                    .wrapping_add(idx)
-                    .cast::<u16>()
+                    .at(fld!(ThreadData, mb.mbmi_ext.weight))
+                    .elem(idx)
+                    .elem(0)
+                    .cast_const()
             } else {
                 ::core::ptr::null()
             };
@@ -6667,11 +6781,9 @@ mod search_env {
             const EDGE_FNS: [unsafe extern "C-unwind" fn(*const AV1_COMP, i32, i32) -> i32; 2] =
                 [av1_active_v_edge, av1_active_h_edge];
             let src0 = x
-                .wrapping_byte_add(
-                    ::core::mem::offset_of!(MACROBLOCK, plane)
-                        + ::core::mem::offset_of!(macroblock_plane, src),
-                )
-                .cast::<buf_2d>();
+                .at(fld!(MACROBLOCK, plane))
+                .elem(0)
+                .at(fld!(macroblock_plane, src));
             let cr = self.rd_cpi(fld!(AV1_COMP, cyclic_refresh));
             let gm = self.rd_td(fld!(ThreadData, mb.e_mbd.global_motion));
             let mi_p = if grp == 4 && matches!(k, 7 | 8) {
@@ -6686,9 +6798,7 @@ mod search_env {
             } else {
                 ::core::ptr::null_mut()
             };
-            let st_p = st_opt.map_or(::core::ptr::null(), |s| {
-                s.partition_cost.wrapping_add(a as usize)
-            });
+
             let ei = usize::from(bs != 0);
             let ppi = self.rd_cpi(fld!(AV1_COMP, ppi));
             let thresh = if grp == 5 && k == 0 {
@@ -6697,10 +6807,9 @@ mod search_env {
                 0
             };
             let (mut mse, mut sse, mut pv, mut ss, mut ps) = (0u32, 0u32, 0u32, ZB, ZB);
+            let mut last_pred = [ZB; 3];
             let (yp_v, sp_v, pp_v, nl_v, lf_v) = (
-                ym_opt
-                    .as_deref()
-                    .map_or(::core::ptr::null_mut(), |y| y.as_ptr().cast_mut()),
+                last_pred.as_mut_ptr(),
                 &raw mut ss,
                 &raw mut ps,
                 ::core::ptr::null(),
@@ -6712,7 +6821,7 @@ mod search_env {
                     self.rd_td(fld!(ThreadData, mb.e_mbd.plane))[a as usize],
                 );
                 let pb = if b != 0 {
-                    ym_opt.as_deref().unwrap()[a as usize]
+                    self.last_pred.expect("last frame planes")[a as usize]
                 } else {
                     pd.pre[0]
                 };
@@ -6799,7 +6908,7 @@ mod search_env {
                 (3, 6) => 22,
                 (3, 9) => 23,
                 (3, _) => 24,
-                (4, 0) => 25,
+
                 (4, 1) => 26,
                 (4, 2) => 27,
                 (4, 3) => 28,
@@ -6830,7 +6939,8 @@ mod search_env {
             let (mut ref_sl, mut ab_lf_vals, mut out) = (None::<&mut [aom_cdf_prob]>, None, 0i32);
             let mut pmv = MV { row: 0, col: 0 };
             use ::core::slice::from_raw_parts_mut as sm;
-            // SAFETY: `cpi`, `td`, `cm`, `x`, `xd`, `tp`, `m`, and checked MI/context pointers are valid per `SearchEnv::new`.
+            // SAFETY: `cpi`, `td`, `cm`, `x`, `xd` and `tp` are valid per `new`. `check_misc` has checked
+            // the arguments, the block and the pointers each operation reads.
             unsafe {
                 match tag {
                     0 => out = xd_f(xd),
@@ -6840,7 +6950,10 @@ mod search_env {
                     4 => ref_sl = Some(sm(ref_f(xd), n_sl)),
                     5 => ab_lf_vals = Some((*ab, *lf)),
                     6 => f_tu(ab, lf, tx, pt),
-                    7 => (*gb.add(chk_idx(mc.offset_from(gb))).read()).tx_size = tx,
+                    7 => {
+                        let m = gb.add(chk_idx(mc.offset_from(gb))).read();
+                        m.as_mut().expect("mode info").tx_size = tx;
+                    }
                     8 => f_st(tx, a, b, c, xd),
                     9 => out = i32::from(f_cfl(xd)),
                     10 => f_csb(xd, bs, tx),
@@ -6848,7 +6961,11 @@ mod search_env {
                         f_fp(cpi, x, rf, fp, yp, bs, 0, sk0, usrp);
                         pmv = fmv[nm_i][rf_i].as_mv;
                     }
-                    12 => out = f_sc(f_sf(cm, a as MV_REFERENCE_FRAME)),
+                    12 => {
+                        let sf = f_sf(cm, a as MV_REFERENCE_FRAME);
+                        assert!(!sf.is_null(), "reference scale");
+                        out = f_sc(sf);
+                    }
                     13 => f_re(xd, bs, b),
                     14 => out = i32::from(f_fs(cm, xd, pp, rp)),
                     15 => dm_dst.0.write(m.0.read()),
@@ -6865,14 +6982,17 @@ mod search_env {
                     22 => f_ip(cm, xd, a, b, nl, bs, c, ci1),
                     23 => f_ob(cm, xd),
                     24 => _ = (f_esb(cpi, x, bs, dry), f_tk(cpi, td, dry, bs, rt_p, cdf)),
-                    25 => out = st_p.read(),
+
                     26 => out = f_pp(xd, a, b, bs),
                     27 => out = i32::from(f_gp(cm, a, b, bs)),
                     28 => out = EDGE_FNS[ei](cpi, a, b),
                     29 => out = f_ls(cm, a, b, bs),
                     30 => out = f_mr(cpi, xd, bs),
                     31 => out = f_mm(gm, xd, mi_p.read(), a) as i32,
-                    32 => out = i32::from((*grid_p.read()).cdef_strength()),
+                    32 => {
+                        let m = grid_p.read().as_ref().expect("mode info");
+                        out = i32::from(m.cdef_strength());
+                    }
                     33 => out = f_lv(cpi, x, bs),
                     34 => out = set_rdmult(cpi, x, a),
                     35 => out = f_cr(cr),
@@ -6880,9 +7000,16 @@ mod search_env {
                     37 => out = f_pv(cpi, xd, src0, bs, AOM_PLANE_Y) as i32,
                     39 => {
                         let (g, sf) = (f_rfb(cm, lf_v), f_sfc(cm, lf_v));
+                        assert!(!g.is_null(), "last frame");
                         f_spb(xd, yp_v, g, sf, sf, a);
                     }
-                    40 => out = (*ppi).fn_ptr[pbs1].sdf.unwrap()(s1b, s1s, p1b, p1s) as i32,
+                    40 => {
+                        assert!(
+                            !s1b.is_null() && !p1b.is_null(),
+                            "source or prediction plane"
+                        );
+                        out = (*ppi).fn_ptr[pbs1].sdf.unwrap()(s1b, s1s, p1b, p1s) as i32;
+                    }
                     41 => f_sp(xd, 0, f_rfb(cm, lf_v), a, b, f_sfc(cm, lf_v), c),
                     42 => {
                         f_spp(sp_v, bs, s3b, s3w, s3h, s3s, a, b, nl_v, 0, 0);
@@ -6895,6 +7022,7 @@ mod search_env {
                 }
             }
             if grp == 5 && k == 0 {
+                self.last_pred = Some(last_pred);
                 return thresh as i32;
             }
             if grp == 5 && k >= 5 {
@@ -6952,7 +7080,7 @@ mod search_env {
         pub(super) fn stats_update_intrabc(&mut self, ibc: bool) {
             self.cdf_ext(2, 0, 0, i8::from(ibc), 2);
             if ibc {
-                self.cmd_ext(16, 0, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+                self.cmd_ext(16, 0, 0, 0, BLOCK_4X4, 0, None);
             }
         }
         #[inline]
@@ -7052,7 +7180,7 @@ mod search_env {
         }
         #[inline]
         pub(super) fn stats_update_interp_filter_if_needed(&mut self, dual: i32) {
-            if self.query_ext(17, 0, 0, BLOCK_4X4, None, None) != 0 {
+            if self.query_ext(17, 0, 0, BLOCK_4X4) != 0 {
                 for dir in 0..2 {
                     if dir != 0 && dual == 0 {
                         break;
@@ -7114,8 +7242,6 @@ mod search_env {
                     0,
                     None,
                     None,
-                    None,
-                    None,
                 ),
                 0,
                 0,
@@ -7123,7 +7249,7 @@ mod search_env {
         }
         #[inline]
         pub(super) fn txfm_begin(&mut self, pb: BLOCK_SIZE) -> TX_SIZE {
-            self.cmd_ext(20, 0, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(20, 0, 0, 0, BLOCK_4X4, 0, None);
             self.txfm_ext(0, 0, 0, 0, 0, 0, pb).2
         }
         #[inline]
@@ -7182,38 +7308,16 @@ mod search_env {
 
         #[inline]
         pub(super) fn save_context(&mut self, r: i32, c: i32, bs: BLOCK_SIZE, np: i32) -> SavedCtx {
-            let mut ctx = MaybeUninit::<RD_SEARCH_MACROBLOCK_CONTEXT>::uninit();
-            self.exec_op(
-                30,
-                PcNode(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                bs,
-                r,
-                c,
-                np,
-                0,
-                None,
-                None,
-                None,
-                0,
-                None,
-                None,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(&mut ctx),
-                None,
-            );
-            // SAFETY: `av1_save_context` fully initializes `ctx` above.
-            SavedCtx(unsafe { ctx.assume_init() })
+            assert!(self.holds_block(r, c, bs) && (1..=self.cfg.num_planes).contains(&np));
+            let mut ctx = MaybeUninit::<RD_SEARCH_MACROBLOCK_CONTEXT>::zeroed();
+            // SAFETY: `td` is valid per `new` and its contexts hold the block (checked above).
+            // `av1_save_context` only fills the part the block covers; the rest stays zero, which
+            // is a valid value for the integers and pointers of the struct.
+            let ctx = unsafe {
+                av1_save_context(self.mb_ptr(), ctx.as_mut_ptr(), r, c, bs, np);
+                ctx.assume_init()
+            };
+            SavedCtx(ctx, (r, c, bs, np))
         }
         #[inline]
         pub(super) fn restore_context(
@@ -7224,35 +7328,9 @@ mod search_env {
             bs: BLOCK_SIZE,
             np: i32,
         ) {
-            self.exec_op(
-                31,
-                PcNode(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                bs,
-                r,
-                c,
-                np,
-                0,
-                None,
-                None,
-                None,
-                0,
-                None,
-                None,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(ctx),
-                None,
-                None,
-            );
+            assert!(ctx.1 == (r, c, bs, np), "contexts of another block");
+            // SAFETY: `td` is valid per `new`, and `save_context` has checked the same block.
+            unsafe { av1_restore_context(self.mb_ptr(), &raw const ctx.0, r, c, bs, np) }
         }
 
         #[inline]
@@ -7285,9 +7363,7 @@ mod search_env {
                     as i32;
             }
             let _ = (r, c);
-            self.raw_misc_ext(
-                2, k, 0, a, b, 0, 0, 0, 0, 0, bs, m, 0, 0, None, None, None, None,
-            )
+            self.raw_misc_ext(2, k, 0, a, b, 0, 0, 0, 0, 0, bs, m, 0, 0, None, None)
         }
         #[inline]
         #[allow(clippy::too_many_arguments)]
@@ -7378,7 +7454,6 @@ mod search_env {
             c: i32,
             bs: BLOCK_SIZE,
             sms: Option<SmsNode>,
-            ym: &mut [buf_2d; 3],
         ) -> u32 {
             self.raw_misc_ext(
                 5,
@@ -7396,9 +7471,7 @@ mod search_env {
                 0,
                 0,
                 None,
-                None,
                 sms,
-                Some(ym),
             ) as u32
         }
         #[inline]
@@ -7410,19 +7483,12 @@ mod search_env {
                 2219,
                 c"get_force_zeromv_skip_flag_for_blk"
             );
-            const ZB: buf_2d = buf_2d {
-                buf: ::core::ptr::null_mut(),
-                buf0: ::core::ptr::null_mut(),
-                width: 0,
-                height: 0,
-                stride: 0,
-            };
-            let mut ym = [ZB; 3];
-            let ty = self.var_sad_ext(0, np as i32, 0, 0, bs, None, &mut ym);
+
+            let ty = self.var_sad_ext(0, np as i32, 0, 0, bs, None);
             let tuv = ty.wrapping_mul(3) >> 2;
             let th = [ty, tuv, tuv];
             for pl in 0..np {
-                if self.var_sad_ext(1, pl as i32, 1, 0, bs, None, &mut ym) >= th[pl] {
+                if self.var_sad_ext(1, pl as i32, 1, 0, bs, None) >= th[pl] {
                     return 0;
                 }
             }
@@ -7436,19 +7502,11 @@ mod search_env {
             bs: BLOCK_SIZE,
             np: i32,
         ) -> i32 {
-            const ZB: buf_2d = buf_2d {
-                buf: ::core::ptr::null_mut(),
-                buf0: ::core::ptr::null_mut(),
-                width: 0,
-                height: 0,
-                stride: 0,
-            };
-            let mut ym = [ZB; 3];
-            self.cmd_ext(3, r, c, np, bs, 0, Pmc(::core::ptr::null_mut()));
-            self.var_sad_ext(2, r, c, np, bs, None, &mut ym);
+            self.cmd_ext(3, r, c, np, bs, 0, None);
+            self.var_sad_ext(2, r, c, np, bs, None);
             let mut tot = 0u32;
             for pl in 0..np {
-                tot = tot.wrapping_add(self.var_sad_ext(1, pl, 0, 0, bs, None, &mut ym));
+                tot = tot.wrapping_add(self.var_sad_ext(1, pl, 0, 0, bs, None));
             }
             tot as i32
         }
@@ -7462,40 +7520,24 @@ mod search_env {
             mc: i32,
             sub: BLOCK_SIZE,
         ) -> Option<[u32; 4]> {
-            const ZB: buf_2d = buf_2d {
-                buf: ::core::ptr::null_mut(),
-                buf0: ::core::ptr::null_mut(),
-                width: 0,
-                height: 0,
-                stride: 0,
-            };
-            let mut ym = [ZB; 3];
             let mut vars = [0u32; 4];
             for (i, slot) in vars.iter_mut().enumerate() {
                 let (xi, yi) = (((i as i32) & 1) * hbs, ((i as i32) >> 1) * hbs);
                 if r + yi >= mr || c + xi >= mc {
                     return None;
                 }
-                *slot = self.var_sad_ext(3, yi, xi, 0, sub, None, &mut ym);
+                *slot = self.var_sad_ext(3, yi, xi, 0, sub, None);
             }
             Some(vars)
         }
         #[inline]
         pub(super) fn scan_4x4_norm_vars(&mut self, bw: i32, bh: i32) -> (f64, f64) {
-            const ZB: buf_2d = buf_2d {
-                buf: ::core::ptr::null_mut(),
-                buf0: ::core::ptr::null_mut(),
-                width: 0,
-                height: 0,
-                stride: 0,
-            };
-            let mut ym = [ZB; 3];
             let (mut mn, mut mx) = (f64::from(i32::MAX), 0.0f64);
             let mut i = 0;
             while i < bh {
                 let mut j = 0;
                 while j < bw {
-                    let vf = f64::from(self.var_sad_ext(4, i, j, 0, BLOCK_4X4, None, &mut ym));
+                    let vf = f64::from(self.var_sad_ext(4, i, j, 0, BLOCK_4X4, None));
                     if vf < mn {
                         mn = vf;
                     }
@@ -7517,15 +7559,7 @@ mod search_env {
             bs: BLOCK_SIZE,
             rf: i32,
         ) -> u32 {
-            const ZB: buf_2d = buf_2d {
-                buf: ::core::ptr::null_mut(),
-                buf0: ::core::ptr::null_mut(),
-                width: 0,
-                height: 0,
-                stride: 0,
-            };
-            let mut ym = [ZB; 3];
-            self.var_sad_ext(5, r, c, rf, bs, Some(sms), &mut ym)
+            self.var_sad_ext(5, r, c, rf, bs, Some(sms))
         }
 
         #[inline]
@@ -7557,8 +7591,6 @@ mod search_env {
                 dry,
                 cdf,
                 rt,
-                None,
-                None,
                 None,
             )
         }
@@ -7661,35 +7693,24 @@ mod search_env {
             ctx: Pmc,
             best: i64,
         ) {
-            self.exec_op(
-                10 + k,
-                PcNode(::core::ptr::null_mut()),
-                ctx,
-                Pmc(::core::ptr::null_mut()),
-                bs,
-                r,
-                c,
-                0,
-                0,
-                None,
-                Some(rdc),
-                None,
-                best,
-                None,
-                None,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+            assert!(
+                self.is_current(bs)
+                    && self.attached == Some(ctx)
+                    && (k != 1 || self.position() == (r, c)),
+                "mode search outside the current block"
             );
+            let (cpi, tile, x, pmc) = (self.cpi, self.tile_data, self.mb_ptr(), self.pmc_ptr(ctx));
+            // SAFETY: `cpi`, `tile` and `x` are valid per `new`; `x` points at the block of size
+            // `bs` and at the buffers of the live context `pmc` (checked above).
+            unsafe {
+                match k {
+                    0 => av1_rd_pick_intra_mode_sb(cpi, x, rdc, bs, pmc, best),
+                    1 => av1_rd_pick_inter_mode_sb_seg_skip(cpi, tile, x, r, c, rdc, bs, pmc, best),
+                    2 => av1_rd_pick_inter_mode(cpi, tile, x, rdc, bs, pmc, best),
+                    3 => av1_nonrd_pick_intra_mode(cpi, x, rdc, bs, pmc),
+                    _ => av1_nonrd_pick_inter_mode_sb(cpi, tile, x, rdc, bs, pmc),
+                }
+            }
         }
         #[inline]
         #[allow(clippy::too_many_arguments)]
@@ -7754,17 +7775,12 @@ mod search_env {
             let (ssx, ssy) = (p1.subsampling_x, p1.subsampling_y);
             let ipi = self
                 .td
-                .wrapping_byte_add(::core::mem::offset_of!(ThreadData, mb.part_search_info))
-                .cast::<PartitionSearchInfo>();
+                .at::<PartitionSearchInfo>(fld!(ThreadData, mb.part_search_info));
             let pcost = self
                 .td
-                .wrapping_byte_add(::core::mem::offset_of!(
-                    ThreadData,
-                    mb.mode_costs.partition_cost
-                ))
-                .cast::<[i32; 10]>()
-                .wrapping_add(pl as usize)
-                .cast::<i32>();
+                .at(fld!(ThreadData, mb.mode_costs.partition_cost))
+                .elem(pl as usize)
+                .elem(0);
             core::build_partition_search_state(
                 r,
                 c,
@@ -7794,39 +7810,36 @@ mod search_env {
             if bp.has_cols == 0 && bp.has_rows == 0 {
                 st.tmp_partition_cost[PARTITION_SPLIT as usize] = 0;
             } else {
-                self.exec_op(
-                    32,
-                    PcNode(::core::ptr::null_mut()),
-                    Pmc(::core::ptr::null_mut()),
-                    Pmc(::core::ptr::null_mut()),
-                    bp.bsize,
-                    0,
-                    0,
-                    0,
-                    0,
-                    None,
-                    None,
-                    None,
-                    0,
-                    None,
-                    None,
-                    0,
-                    0,
-                    0,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some((
-                        bp.has_cols != 0,
-                        st.pl_ctx_idx as usize,
-                        &mut st.tmp_partition_cost[..],
-                    )),
-                );
+                let has_cols = bp.has_cols != 0;
+                let (gather, inv): (
+                    unsafe extern "C-unwind" fn(*mut aom_cdf_prob, *const aom_cdf_prob, BLOCK_SIZE),
+                    [i32; 2],
+                ) = if has_cols {
+                    (
+                        partition_gather_vert_alike,
+                        [PARTITION_HORZ as i32, PARTITION_SPLIT as i32],
+                    )
+                } else {
+                    (
+                        partition_gather_horz_alike,
+                        [PARTITION_VERT as i32, PARTITION_SPLIT as i32],
+                    )
+                };
+                let fc = self.rd_cpi(fld!(AV1_COMP, common.fc)).cast_const();
+                assert!(!fc.is_null() && bp.bsize < BLOCK_SIZES_ALL);
+                let full = fc
+                    .at(fld!(FRAME_CONTEXT, partition_cdf))
+                    .elem(st.pl_ctx_idx as usize)
+                    .elem(0);
+                let mut cdf = [0 as aom_cdf_prob; 2];
+                let cost = &mut st.tmp_partition_cost;
+                assert!(cost.len() >= PARTITION_TYPES as usize);
+                // SAFETY: `full` is a complete partition CDF of the non-null frame context, `cdf`
+                // has its two entries, and `inv` names two partitions inside `cost`.
+                unsafe {
+                    gather(cdf.as_mut_ptr(), full, bp.bsize);
+                    av1_cost_tokens_from_cdf(cost.as_mut_ptr(), cdf.as_ptr(), inv.as_ptr());
+                }
             }
             st.partition_cost = ::core::ptr::null_mut();
         }
@@ -7835,52 +7848,48 @@ mod search_env {
         #[allow(clippy::too_many_arguments)]
         fn prune_ext(
             &mut self,
-            k: u8,
+            op: PruneOp<'_>,
             sms: Option<SmsNode>,
             st: &mut PartitionSearchState,
-            rdc: Option<&RD_STATS>,
-            a: i32,
-            b: i32,
-            c0: i64,
-            c1: i64,
-            c2: i64,
-            arr_m: Option<&mut [i64; 4]>,
-            arr_r: Option<&[i64; 4]>,
-            pc: Option<PcNode>,
-            win: Option<&RD_RECT_PART_WIN_INFO>,
-            al: Option<&mut [i32; 2]>,
-        ) -> [i32; 4] {
-            let mut ab = [0i32; 4];
-            self.exec_op(
-                20 + k,
-                PcNode(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                Pmc(::core::ptr::null_mut()),
-                BLOCK_4X4,
-                a,
-                b,
-                0,
-                0,
-                None,
-                None,
-                rdc,
-                0,
-                sms,
-                Some(st),
-                c0,
-                c1,
-                c2,
-                arr_m,
-                arr_r,
-                pc,
-                win,
-                al,
-                Some(&mut ab),
-                None,
-                None,
-                None,
-            );
-            ab
+        ) {
+            let (cpi, x) = (self.cpi, self.mb_ptr());
+            let sms = sms.map_or(::core::ptr::null_mut(), |s| s.0);
+            let pc = match &op {
+                PruneOp::Ab(n, ..) => self.pc_ptr(*n),
+                _ => ::core::ptr::null_mut(),
+            };
+            // SAFETY: `cpi`, `x` and `sms` are valid or null per `new`, `pc` is a live node where
+            // it is used, and all other arguments are references. The callees check the block
+            // position in `st` against the frame.
+            unsafe {
+                match op {
+                    PruneOp::BeforeSearch => av1_prune_partitions_before_search(cpi, x, sms, st),
+                    PruneOp::MaxMinBsize => {
+                        av1_prune_partitions_by_max_min_bsize(&raw mut (*x).sb_enc, st);
+                    }
+                    PruneOp::Breakout(rdc, var, bd) => {
+                        av1_ml_predict_breakout(cpi, x, rdc, var, bd, st);
+                    }
+                    PruneOp::EarlyTermNone(rdc) => {
+                        av1_simple_motion_search_early_term_none(cpi, x, sms, rdc, st);
+                    }
+                    PruneOp::AfterSplit(best, none, split, rds) => {
+                        let rds = rds.as_mut_ptr();
+                        av1_ml_early_term_after_split(cpi, x, sms, best, none, split, rds, st);
+                    }
+                    PruneOp::Rect(best, none, rds) => {
+                        av1_ml_prune_rect_partition(cpi, x, best, none, rds.as_ptr(), st);
+                    }
+                    PruneOp::Ab(_, var, best, win, ext, out) => {
+                        let win = win.map_or(::core::ptr::null(), ::core::ptr::from_ref);
+                        let out = out.as_mut_ptr();
+                        av1_prune_ab_partitions(cpi, x, pc, var, best, win, ext, st, out);
+                    }
+                    PruneOp::Four(ctx, best, allowed, var) => {
+                        av1_ml_prune_4_partition(cpi, x, ctx, best, st, allowed.as_mut_ptr(), var);
+                    }
+                }
+            }
         }
         #[inline]
         pub(super) fn prune_before_search_ext(
@@ -7888,15 +7897,11 @@ mod search_env {
             sms: Option<SmsNode>,
             st: &mut PartitionSearchState,
         ) {
-            self.prune_ext(
-                0, sms, st, None, 0, 0, 0, 0, 0, None, None, None, None, None,
-            );
+            self.prune_ext(PruneOp::BeforeSearch, sms, st);
         }
         #[inline]
         pub(super) fn prune_by_max_min_bsize_ext(&mut self, st: &mut PartitionSearchState) {
-            self.prune_ext(
-                1, None, st, None, 0, 0, 0, 0, 0, None, None, None, None, None,
-            );
+            self.prune_ext(PruneOp::MaxMinBsize, None, st);
         }
         #[inline]
         pub(super) fn ml_predict_breakout_ext(
@@ -7906,22 +7911,7 @@ mod search_env {
             bd: i32,
             st: &mut PartitionSearchState,
         ) {
-            self.prune_ext(
-                2,
-                None,
-                st,
-                Some(rdc),
-                v as i32,
-                bd,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                None,
-            );
+            self.prune_ext(PruneOp::Breakout(rdc, v, bd), None, st);
         }
         #[inline]
         pub(super) fn sms_early_term_none_ext(
@@ -7930,22 +7920,7 @@ mod search_env {
             rdc: &RD_STATS,
             st: &mut PartitionSearchState,
         ) {
-            self.prune_ext(
-                3,
-                sms,
-                st,
-                Some(rdc),
-                0,
-                0,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                None,
-            );
+            self.prune_ext(PruneOp::EarlyTermNone(rdc), sms, st);
         }
         #[inline]
         pub(super) fn ml_early_term_after_split_ext(
@@ -7957,22 +7932,7 @@ mod search_env {
             arr: &mut [i64; 4],
             st: &mut PartitionSearchState,
         ) {
-            self.prune_ext(
-                4,
-                sms,
-                st,
-                None,
-                0,
-                0,
-                b,
-                nr,
-                sr,
-                Some(arr),
-                None,
-                None,
-                None,
-                None,
-            );
+            self.prune_ext(PruneOp::AfterSplit(b, nr, sr, arr), sms, st);
         }
         #[inline]
         pub(super) fn ml_prune_rect_partition_ext(
@@ -7982,22 +7942,7 @@ mod search_env {
             arr: &[i64; 4],
             st: &mut PartitionSearchState,
         ) {
-            self.prune_ext(
-                5,
-                None,
-                st,
-                None,
-                0,
-                0,
-                b,
-                nr,
-                0,
-                None,
-                Some(arr),
-                None,
-                None,
-                None,
-            );
+            self.prune_ext(PruneOp::Rect(b, nr, arr), None, st);
         }
         #[inline]
         pub(super) fn prune_ab_partitions_ext(
@@ -8009,22 +7954,9 @@ mod search_env {
             ext: bool,
             st: &mut PartitionSearchState,
         ) -> [i32; 4] {
-            self.prune_ext(
-                6,
-                None,
-                st,
-                None,
-                v,
-                i32::from(ext),
-                b,
-                0,
-                0,
-                None,
-                None,
-                Some(pc),
-                win,
-                None,
-            )
+            let mut ab = [0i32; 4];
+            self.prune_ext(PruneOp::Ab(pc, v, b, win, ext, &mut ab), None, st);
+            ab
         }
         #[inline]
         pub(super) fn ml_prune_4_partition_ext(
@@ -8035,22 +7967,7 @@ mod search_env {
             al: &mut [i32; 2],
             v: u32,
         ) {
-            self.prune_ext(
-                7,
-                None,
-                st,
-                None,
-                pc,
-                v as i32,
-                b,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                Some(al),
-            );
+            self.prune_ext(PruneOp::Four(pc, b, al, v), None, st);
         }
 
         #[inline]
@@ -8059,7 +7976,7 @@ mod search_env {
                 AV1_COMP,
                 sf.winner_mode_sf.enable_winner_mode_for_tx_size_srch
             ));
-            self.cmd_ext(23, en, 0, 0, BLOCK_4X4, 0, Pmc(::core::ptr::null_mut()));
+            self.cmd_ext(23, en, 0, 0, BLOCK_4X4, 0, None);
             self.rd_td(fld!(ThreadData, mb.txfm_search_params.tx_mode_search_type))
         }
         #[inline]
@@ -8292,6 +8209,7 @@ pub(crate) unsafe extern "C-unwind" fn set_cb_offsets(cb_offset: *mut u16, y: u1
 
 mod offsets_env {
     use super::*;
+    use crate::av1::encoder::encoder::field::{fld, Element as _, Project as _};
 
     pub(super) struct OffsetsEnv {
         cpi: *const AV1_COMP,
@@ -8300,7 +8218,9 @@ mod offsets_env {
     }
 
     impl OffsetsEnv {
-        // SAFETY: caller guarantees `cpi`, `tile`, and `x` are valid for the duration of `run`.
+        // SAFETY: caller guarantees that `cpi`, `tile`, and `x` are valid for as long as the returned
+        // value is used, and that the buffers and mode info arrays `cpi` points to match the frame
+        // dimensions stored next to them.
         #[inline(always)]
         pub(super) unsafe fn new(
             cpi: *const AV1_COMP,
@@ -8314,43 +8234,27 @@ mod offsets_env {
         pub(super) fn run(&mut self, r: i32, c: i32, bs: BLOCK_SIZE, with_seg: bool) {
             let (w, h) = validate_offsets_args(bs, r, c);
             let (cpi, tile, x) = (self.cpi, self.tile, self.x);
-            let cm: *const AV1_COMMON = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, common))
-                .cast();
-            let mip: *const CommonModeInfoParams = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, common.mi_params))
-                .cast();
-            let ext: *const MBMIExtFrameBufferInfo = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, mbmi_ext_info))
-                .cast();
-            let xd: *mut MACROBLOCKD = x
-                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCK, e_mbd))
-                .cast();
-            let mvl: *mut FullMvLimits = x
-                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCK, mv_limits))
-                .cast();
-            let pl: *mut macroblockd_plane = x
-                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCK, e_mbd.plane))
-                .cast();
-            let (f_np, f_mi, f_ec, f_dp, f_ml, f_rc, f_pe, f_sp, f_gs, f_iq) = (
+            assert!(!cpi.is_null() && !tile.is_null() && !x.is_null());
+            let cm: *const AV1_COMMON = cpi.at(fld!(AV1_COMP, common));
+            let mip: *const CommonModeInfoParams = cpi.at(fld!(AV1_COMP, common.mi_params));
+            let ext: *const MBMIExtFrameBufferInfo = cpi.at(fld!(AV1_COMP, mbmi_ext_info));
+            let xd: *mut MACROBLOCKD = x.at(fld!(MACROBLOCK, e_mbd));
+            let mvl: *mut FullMvLimits = x.at(fld!(MACROBLOCK, mv_limits));
+            let pl: *mut macroblockd_plane = x.at(fld!(MACROBLOCK, e_mbd.plane)).elem(0);
+            let (f_np, f_mi, f_ec, f_dp, f_ml, f_rc, f_sp, f_gs, f_iq) = (
                 av1_num_planes,
                 set_mode_info_offsets,
                 set_entropy_context,
                 av1_setup_dst_planes,
                 av1_set_mv_limits,
                 set_mi_row_col,
-                set_pixels_to_frame_edge,
                 av1_setup_src_planes,
                 get_segment_id,
                 av1_init_plane_quantizers,
             );
             let ltx_p = x
-                .wrapping_byte_add(::core::mem::offset_of!(
-                    MACROBLOCK,
-                    e_mbd.left_txfm_context_buffer
-                ))
-                .cast::<TXFM_CONTEXT>()
-                .wrapping_offset((r & MAX_MIB_MASK) as isize);
+                .at(fld!(MACROBLOCK, e_mbd.left_txfm_context_buffer))
+                .elem((r & MAX_MIB_MASK) as usize);
             let pick_seg_map = |en: u8, vaq: i32, upd: u8, enc: *const u8, last: *const u8| {
                 if en == 0 || vaq != 0 {
                     ::core::ptr::null()
@@ -8360,43 +8264,20 @@ mod offsets_env {
                     last
                 }
             };
-            let (f_pn, cs) = (set_plane_n4_xd, c as isize);
-            let atx_p: *const *mut *mut TXFM_CONTEXT = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, above_contexts.txfm))
-                .cast();
-            let cf_p: *const *mut RefCntBuffer = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, cur_frame))
-                .cast();
-            let bip_p: *const i32 = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, oxcf.border_in_pixels))
-                .cast();
-            let cw_p: *const i32 = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, width))
-                .cast();
-            let ch_p: *const i32 = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, height))
-                .cast();
-            let bp_p: *const bool = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, do_border_pad))
-                .cast();
-            let src_p: *const *mut YV12_BUFFER_CONFIG = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, source))
-                .cast();
-            let se_p: *const u8 = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, seg.enabled))
-                .cast();
-            let su_p: *const u8 = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, seg.update_map))
-                .cast();
-            let vaq_p: *const i32 = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, vaq_refresh))
-                .cast();
-            let es_p: *const *mut u8 = cpi
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMP, enc_seg.map))
-                .cast();
-            let ls_p: *const *mut u8 = cm
-                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, last_frame_seg_map))
-                .cast();
+            let cs = c as isize;
+            let atx_p: *const *mut *mut TXFM_CONTEXT = cm.at(fld!(AV1_COMMON, above_contexts.txfm));
+            let rows_p = cm.at(fld!(AV1_COMMON, above_contexts.num_tile_rows));
+            let cf_p: *const *mut RefCntBuffer = cm.at(fld!(AV1_COMMON, cur_frame));
+            let bip_p: *const i32 = cpi.at(fld!(AV1_COMP, oxcf.border_in_pixels));
+            let cw_p: *const i32 = cm.at(fld!(AV1_COMMON, width));
+            let ch_p: *const i32 = cm.at(fld!(AV1_COMMON, height));
+            let bp_p: *const bool = cpi.at(fld!(AV1_COMP, do_border_pad));
+            let src_p: *const *mut YV12_BUFFER_CONFIG = cpi.at(fld!(AV1_COMP, source));
+            let se_p: *const u8 = cm.at(fld!(AV1_COMMON, seg.enabled));
+            let su_p: *const u8 = cm.at(fld!(AV1_COMMON, seg.update_map));
+            let vaq_p: *const i32 = cpi.at(fld!(AV1_COMP, vaq_refresh));
+            let es_p: *const *mut u8 = cpi.at(fld!(AV1_COMP, enc_seg.map));
+            let ls_p: *const *mut u8 = cm.at(fld!(AV1_COMMON, last_frame_seg_map));
             let finish_x =
                 |mb: &mut MACROBLOCK, mc: i32, mr: i32, cw: i32, ch: i32, bp: bool, np: i32| {
                     set_plane_n4_xd(&mut mb.e_mbd, w, h, np);
@@ -8410,12 +8291,24 @@ mod offsets_env {
                         mb.last_set_offsets_loc.bsize = bs;
                     }
                 };
-            let _ = (f_pe, f_pn);
+
             // SAFETY: `self.cpi`, `self.tile`, and `self.x` are valid per `OffsetsEnv::new` for `(r, c, bs)`.
             // `&mut *x` is formed only after all `xd`/`pl`/`mvl` raw uses finish; `with_seg` re-derives `mi` from `x`.
             unsafe {
-                let (np, cb, t) = (f_np(cm), &raw mut (**cf_p).buf, *tile);
-                let (mr, mc) = ((*mip).mi_rows, (*mip).mi_cols);
+                let (mr, mc, t) = ((*mip).mi_rows, (*mip).mi_cols, *tile);
+                assert!(
+                    (0..mr).contains(&r)
+                        && (0..mc).contains(&c)
+                        && r & (h - 1) == 0
+                        && c & (w - 1) == 0
+                        && (0..*rows_p).contains(&t.tile_row)
+                        && t.mi_row_start >= 0
+                        && t.mi_col_start >= 0
+                        && !(*cf_p).is_null()
+                        && !(*src_p).is_null(),
+                    "block outside the frame"
+                );
+                let (np, cb) = (f_np(cm), &raw mut (**cf_p).buf);
                 (*xd).above_txfm_context = (*(*atx_p).offset(t.tile_row as isize)).offset(cs);
                 ((*xd).left_txfm_context, (*xd).tile) = (ltx_p, t);
                 (f_mi(mip, ext, x, xd, r, c), f_ec(xd, r, c, np));
@@ -8916,6 +8809,7 @@ mod tests {
         td.mb.e_mbd.above_partition_context = above_part_ctx.as_mut_ptr();
         cpi.common.seq_params = &raw mut *seq;
         cpi.common.fc = &raw mut *fc;
+        cpi.common.above_contexts.num_mi_cols = above_part_ctx.len() as i32;
 
         // Helper that reborrows `&mut PartitionSearchState` (which previously
         // invalidated a self-referential `state.partition_cost` pointer under
@@ -9152,23 +9046,14 @@ mod tests {
         assert_eq!(left_txfm, orig_left_txfm);
     }
 
-    #[test]
-    #[should_panic(expected = "mib_offset out of MI grid bounds")]
-    fn partition_search_mib_offset_rejects_overflow_rule_a_miri() {
+    fn with_env(f: impl FnOnce(&mut SearchEnv, MibPtr, PcNode)) {
         fn zbox<T>() -> Box<T> {
-            let layout = std::alloc::Layout::new::<T>();
-            // SAFETY: zeroed allocation of C POD struct `T`.
-            let p = unsafe { std::alloc::alloc_zeroed(layout).cast::<T>() };
-            assert!(!p.is_null());
-            // SAFETY: `p` was allocated with `Layout::new::<T>()`.
-            unsafe { Box::from_raw(p) }
+            // SAFETY: only used with C structs that are valid when zeroed.
+            unsafe { Box::<T>::new_zeroed().assume_init() }
         }
-        let mut cpi = zbox::<AV1_COMP>();
-        let mut ppi = zbox::<AV1_PRIMARY>();
-        let mut td = zbox::<ThreadData>();
-        let mut tdata = zbox::<TileDataEnc>();
-        let mut pc = zbox::<PC_TREE>();
-        let mut mi = zbox::<MB_MODE_INFO>();
+        let (mut cpi, mut ppi) = (zbox::<AV1_COMP>(), zbox::<AV1_PRIMARY>());
+        let (mut td, mut tdata) = (zbox::<ThreadData>(), zbox::<TileDataEnc>());
+        let (mut pc, mut mi) = (zbox::<PC_TREE>(), zbox::<MB_MODE_INFO>());
         let mut grid = [mi.as_mut() as *mut MB_MODE_INFO; 4];
         cpi.ppi = ppi.as_mut();
         cpi.common.seq_params = &raw mut ppi.seq_params;
@@ -9177,7 +9062,7 @@ mod tests {
         td.mb.e_mbd.mi = grid.as_mut_ptr();
         let mut tp = ::core::ptr::null_mut();
         // SAFETY: `cpi`, `td`, `tdata`, `tp`, `grid`, and `pc` are valid disjoint allocations.
-        let (mut env, mib, _, _) = unsafe {
+        let (mut env, mib, root, _) = unsafe {
             SearchEnv::new(
                 cpi.as_mut(),
                 td.as_mut(),
@@ -9188,6 +9073,22 @@ mod tests {
                 ::core::ptr::null_mut(),
             )
         };
-        let _ = env.mib_offset(mib, i32::MAX);
+        f(&mut env, mib, root);
+    }
+
+    #[test]
+    #[should_panic(expected = "mib_offset out of MI grid bounds")]
+    fn partition_search_mib_offset_rejects_overflow_rule_a_miri() {
+        with_env(|env, mib, _| _ = env.mib_offset(mib, i32::MAX));
+    }
+
+    #[test]
+    #[should_panic(expected = "partition tree node")]
+    fn partition_tree_rejects_a_missing_node() {
+        with_env(|env, _, root| {
+            assert!(!env.pc_is_root(root));
+            let child = env.pc_split_child(root, 0);
+            env.pc_is_root(child);
+        });
     }
 }
