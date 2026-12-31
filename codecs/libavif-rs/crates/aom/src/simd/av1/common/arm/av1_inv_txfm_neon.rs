@@ -15,7 +15,7 @@
 // branches are retained. Value-based NEON intrinsics and all 1D/2D transform
 // cores run in safe Rust over fixed-size arrays; `unsafe` is confined to
 // raw-pointer boundary loads/stores and calls into external `unsafe fn`s
-// (`transpose_arrays_s16_8x8`, `av1_inv_txfm_add_c`).
+// (`av1_inv_txfm_add_c`).
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
@@ -174,13 +174,10 @@ fn get_eobx_eoby_scan_h_identity(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
 
 // ---------------------------------------------------------------------------
 
-#[inline(always)]
+#[inline]
+#[target_feature(enable = "neon")]
 fn transpose_s16_8x8(src: &[int16x8_t; 8], dst: &mut [int16x8_t; 8]) {
-    // SAFETY: `src` and `dst` are fixed-size 8-element `int16x8_t` arrays and
-    // Rust's aliasing rules guarantee they do not overlap.
-    unsafe {
-        transpose_arrays_s16_8x8(src.as_ptr(), dst.as_mut_ptr());
-    }
+    transpose_arrays_s16_8x8(src, dst);
 }
 
 #[inline]
