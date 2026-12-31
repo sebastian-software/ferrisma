@@ -2301,7 +2301,10 @@ mod env {
         // SAFETY: caller guarantees every non-null pointer in `p` satisfies the
         // preconditions of the `pub unsafe extern "C-unwind" fn` entrypoint
         // constructing this adapter, with concurrent workers touching only
-        // disjoint per-row slots and thread-local scratch buffers.
+        // disjoint per-row slots and thread-local scratch buffers, and with
+        // non-null `coeff`, `qcoeff`, `dqcoeff`, and `pred_buffer` scratch
+        // buffers 32-byte aligned (as required by x86-64 AVX2 quantize/txfm
+        // kernels and satisfied by `Aligned32` / `aom_memalign(32, ...)`).
         pub(super) unsafe fn new(p: EnvPtrs) -> Self {
             let caps = if p.cpi.is_null() {
                 EnvCaps::default()
@@ -3177,38 +3180,38 @@ mod tests {
         xd.cur_buf = &raw const cur_buf;
         xd.mi = &raw mut mi_ptr;
         xd.bd = 8;
-        let mut zbin = [0i16; 8];
-        let mut round_fp = [8i16; 8];
-        let mut quant_fp = [16384i16; 8];
-        let mut quant_shift = [0i16; 8];
-        let mut dequant = [8i16; 8];
-        x.plane[0].zbin_QTX = zbin.as_mut_ptr();
-        x.plane[0].round_fp_QTX = round_fp.as_mut_ptr();
-        x.plane[0].quant_fp_QTX = quant_fp.as_mut_ptr();
-        x.plane[0].quant_shift_QTX = quant_shift.as_mut_ptr();
-        x.plane[0].dequant_QTX = dequant.as_mut_ptr();
+        let mut zbin = crate::platform::Aligned32([0i16; 8]);
+        let mut round_fp = crate::platform::Aligned32([8i16; 8]);
+        let mut quant_fp = crate::platform::Aligned32([16384i16; 8]);
+        let mut quant_shift = crate::platform::Aligned32([0i16; 8]);
+        let mut dequant = crate::platform::Aligned32([8i16; 8]);
+        x.plane[0].zbin_QTX = zbin.0.as_mut_ptr();
+        x.plane[0].round_fp_QTX = round_fp.0.as_mut_ptr();
+        x.plane[0].quant_fp_QTX = quant_fp.0.as_mut_ptr();
+        x.plane[0].quant_shift_QTX = quant_shift.0.as_mut_ptr();
+        x.plane[0].dequant_QTX = dequant.0.as_mut_ptr();
 
-        let mut coeff = [0 as tran_low_t; 1024];
-        coeff[0] = 64;
-        let mut qcoeff = [0 as tran_low_t; 1024];
-        let mut dqcoeff = [0 as tran_low_t; 1024];
-        let mut pred = [128u8; 32 * 32];
+        let mut coeff = crate::platform::Aligned32([0 as tran_low_t; 1024]);
+        coeff.0[0] = 64;
+        let mut qcoeff = crate::platform::Aligned32([0 as tran_low_t; 1024]);
+        let mut dqcoeff = crate::platform::Aligned32([0 as tran_low_t; 1024]);
+        let mut pred = crate::platform::Aligned32([128u8; 32 * 32]);
         let mut e = unsafe {
             super::env::AllIntraEnv::new(super::env::EnvPtrs::row(
                 &raw mut *cpi,
                 &raw mut *x,
                 &raw mut *xd,
                 core::ptr::null_mut(),
-                coeff.as_mut_ptr(),
-                qcoeff.as_mut_ptr(),
-                dqcoeff.as_mut_ptr(),
-                pred.as_mut_ptr(),
+                coeff.0.as_mut_ptr(),
+                qcoeff.0.as_mut_ptr(),
+                dqcoeff.0.as_mut_ptr(),
+                pred.0.as_mut_ptr(),
             ))
         };
         let layout = super::env::WienerRowLayout::new(BLOCK_8X8, 0, 16);
         let rate = e.row_quant_and_inv_txfm(&layout, true);
         assert!(rate > 0);
-        assert_ne!(qcoeff[0], 0);
+        assert_ne!(qcoeff.0[0], 0);
     }
 
     // Upstream libaom's `reconintra.c:1260` has a debug-only `c_assert!(n_left_px >= 0)`
