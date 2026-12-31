@@ -11,39 +11,16 @@
 
 // Ported from upstream/aom/av1/encoder/allintra_vis.c.
 
-use core::ffi::CStr;
-
-use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::avg::aom_satd_c;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
-use crate::aom_scale::generic::yv12config::{aom_free_frame_buffer, aom_realloc_frame_buffer};
+use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
 use crate::av1::common::av1_common_int::{av1_num_planes, set_mi_row_col, set_plane_n4};
 use crate::av1::common::blockd::{get_bit_depth_info, is_cur_buf_hbd};
-use crate::av1::common::common_data::{
-    max_txsize_lookup, mi_size_high, mi_size_wide, num_pels_log2_lookup, tx_size_wide,
-    txsize_to_bsize,
-};
-use crate::av1::common::idct::av1_inverse_transform_block;
-use crate::av1::common::reconintra::av1_predict_intra_block;
 use crate::av1::common::scan::av1_scan_orders;
-use crate::av1::encoder::aq_variance::av1_get_variance_boost_block_variance;
-use crate::av1::encoder::av1_quantize::{
-    av1_frame_init_quantizer, av1_highbd_quantize_fp_facade, av1_quantize_fp_facade,
-};
-use crate::av1::encoder::encodeframe::av1_get_perpixel_variance_facade;
-use crate::av1::encoder::encodemb::{av1_setup_quant, av1_subtract_block};
-use crate::av1::encoder::encoder::set_mode_info_offsets;
-use crate::av1::encoder::ethread::{
-    av1_calc_mb_wiener_var_mt, av1_row_mt_sync_read, av1_row_mt_sync_read_dummy,
-    av1_row_mt_sync_write, av1_row_mt_sync_write_dummy,
-};
-use crate::av1::encoder::hybrid_fwd_txfm::av1_quick_txfm;
+use crate::av1::encoder::av1_quantize::av1_frame_init_quantizer;
 use crate::av1::encoder::model_rd::model_rd_sse_fn;
-use crate::av1::encoder::ratectrl::{av1_convert_q_to_qindex, av1_convert_qindex_to_q};
-use crate::av1::encoder::rd::av1_get_deltaq_offset;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 pub const MB_WIENER_PRED_BUF_STRIDE: i32 = 128;
@@ -51,15 +28,20 @@ pub const VAR_BOOST_MAX_BOOST: f64 = 8.0f64;
 
 #[forbid(unsafe_code)]
 mod safe {
+    use core::ffi::CStr;
+
     use super::VAR_BOOST_MAX_BOOST;
     use crate::aom_dsp::aom_dsp_common::fclamp;
     use crate::av1::common::common_data::{
-        block_size_high, block_size_wide, mi_size_high, mi_size_wide, num_pels_log2_lookup,
-        txsize_to_bsize,
+        block_size_high, block_size_wide, max_txsize_lookup, mi_size_high, mi_size_wide,
+        num_pels_log2_lookup, tx_size_wide, txsize_to_bsize,
     };
-    use crate::av1::encoder::types::{WeberStats, AV1_PROB_COST_SHIFT};
+    use crate::av1::encoder::ratectrl::{av1_convert_q_to_qindex, av1_convert_qindex_to_q};
+    use crate::av1::encoder::types::{WeberStats, AV1_PROB_COST_SHIFT, AV1_XFORM_QUANT_FP};
     use crate::platform::c_assert;
     use crate::types::*;
+
+    pub(super) const SOURCE_FILE: &CStr = c"upstream/aom/av1/encoder/allintra_vis.c";
 
     #[derive(Clone, Copy)]
     pub(super) struct WeberGrid<'a> {
@@ -278,6 +260,7 @@ mod safe {
         rate_cost << AV1_PROB_COST_SHIFT
     }
 
+    #[derive(Clone, Copy)]
     pub(super) struct WeberBlockAccum {
         pub(super) rec_pix_max: i16,
         pub(super) rec_variance: i64,
@@ -712,62 +695,1464 @@ mod safe {
         }
         (base_qindex - boost).max(1)
     }
-}
 
-// SAFETY: caller guarantees `error` points to an initialized
-// `aom_internal_error_info` with `setjmp != 0`.
-unsafe fn alloc_calloc_checked<T>(
-    error: *mut aom_internal_error_info,
-    count: usize,
-    debug_fmt: &CStr,
-    release_msg: &CStr,
-    line: u32,
-    func: &CStr,
-) -> *mut T {
-    c_assert!(
-        (*error).setjmp != 0,
-        c"((cm)->error)->setjmp",
-        c"upstream/aom/av1/encoder/allintra_vis.c",
-        line,
-        func
-    );
-    let ptr = aom_calloc(count, core::mem::size_of::<T>()) as *mut T;
-    if ptr.is_null() {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                error,
-                AOM_CODEC_MEM_ERROR,
-                debug_fmt.as_ptr(),
-                c"upstream/aom/av1/encoder/allintra_vis.c".as_ptr(),
-                line as i32,
-            );
-        } else {
-            aom_internal_error(error, AOM_CODEC_MEM_ERROR, release_msg.as_ptr());
+    #[inline]
+    pub(super) fn check_alloc_or_report(
+        setjmp: i32,
+        ok: bool,
+        debug_fmt: &'static CStr,
+        release_msg: &'static CStr,
+        line: u32,
+        func: &'static CStr,
+        mut report_err: impl FnMut(&'static CStr, Option<i32>),
+    ) {
+        c_assert!(
+            setjmp != 0,
+            c"((cm)->error)->setjmp",
+            SOURCE_FILE,
+            line,
+            func
+        );
+        if !ok {
+            if cfg!(debug_assertions) {
+                report_err(debug_fmt, Some(line as i32));
+            } else {
+                report_err(release_msg, None);
+            }
         }
     }
-    ptr
+
+    #[derive(Clone, Copy)]
+    pub(super) struct WienerRowLayout {
+        pub(super) tx_size: TX_SIZE,
+        pub(super) block_size: i32,
+        pub(super) coeff_count: i32,
+        pub(super) mb_step: i32,
+        pub(super) mi_width: i32,
+        pub(super) mi_height: i32,
+        pub(super) pix_num: i32,
+        pub(super) mt_thread_id: i32,
+        pub(super) mt_unit_step: i32,
+        pub(super) mt_unit_cols: i32,
+    }
+
+    #[inline]
+    pub(super) fn wiener_row_layout(
+        bsize: BLOCK_SIZE,
+        mi_row: i32,
+        mi_cols: i32,
+    ) -> WienerRowLayout {
+        let tx_size = max_txsize_lookup[bsize as usize];
+        let block_size = tx_size_wide[tx_size as usize];
+        let mb_step = mi_size_wide[bsize as usize] as i32;
+        let mt_unit_step = mi_size_wide[BLOCK_64X64 as usize] as i32;
+        WienerRowLayout {
+            tx_size,
+            block_size,
+            coeff_count: block_size * block_size,
+            mb_step,
+            mi_width: mb_step,
+            mi_height: mi_size_high[bsize as usize] as i32,
+            pix_num: 1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32,
+            mt_thread_id: mi_row / mb_step,
+            mt_unit_step,
+            mt_unit_cols: (mi_cols + (mt_unit_step >> 1)) / mt_unit_step,
+        }
+    }
+
+    pub(super) fn load_ext_rate_distribution(
+        path: Option<&str>,
+        mi_rows: i32,
+        mi_cols: i32,
+        weber_bsize: BLOCK_SIZE,
+        prep: &[i32],
+        ext: &mut [f64],
+    ) -> Option<f64> {
+        let Some(contents) = path.and_then(|p| std::fs::read_to_string(p).ok()) else {
+            c_assert!(
+                false,
+                c"pfile != NULL",
+                SOURCE_FILE,
+                553,
+                c"ext_rate_guided_quantization"
+            );
+            return None;
+        };
+        let Some(scale) =
+            parse_ext_rate_distribution(&contents, mi_rows, mi_cols, weber_bsize, prep, ext)
+        else {
+            c_assert!(
+                false,
+                c"fields_converted == 1",
+                SOURCE_FILE,
+                563,
+                c"ext_rate_guided_quantization"
+            );
+            return None;
+        };
+        Some(scale)
+    }
+
+    #[inline]
+    pub(super) fn ur_grid_dims(
+        sb_size: BLOCK_SIZE,
+        mi_rows: i32,
+        mi_cols: i32,
+    ) -> (i32, i32, i32, i32, usize) {
+        let num_mi_w = mi_size_wide[sb_size as usize] as i32;
+        let num_mi_h = mi_size_high[sb_size as usize] as i32;
+        let num_cols = (mi_cols + num_mi_w - 1) / num_mi_w;
+        let num_rows = (mi_rows + num_mi_h - 1) / num_mi_h;
+        (
+            num_mi_w,
+            num_mi_h,
+            num_cols,
+            num_rows,
+            (num_rows * num_cols) as usize,
+        )
+    }
+
+    #[inline]
+    pub(super) fn alloc_pred_buf_safe(e: &mut super::env::AllIntraEnv) {
+        let (ok, setjmp) = e.alloc_pred_buf();
+        check_alloc_or_report(
+            setjmp,
+            ok,
+            c"Failed to allocate td->wiener_tmp_pred_buf at %s:%d",
+            c"Failed to allocate td->wiener_tmp_pred_buf",
+            52,
+            c"av1_alloc_mb_wiener_var_pred_buf",
+            |msg, l| e.report_mem_error(msg, l),
+        );
+    }
+
+    pub(super) fn init_wiener_var_buffer_safe(e: &mut super::env::AllIntraEnv) {
+        let s = e.read_setup();
+        e.set_weber_bsize(BLOCK_8X8);
+        if s.has_weber_stats && (!s.enable_rg || (s.has_prep_rate && s.has_ext_rate)) {
+            return;
+        }
+        let count = s.frame_grid_len;
+        let func = c"av1_init_mb_wiener_var_buffer";
+        let specs: [(u8, &CStr, &CStr, u32); 3] = [
+            (
+                0,
+                c"Failed to allocate cpi->mb_weber_stats at %s:%d",
+                c"Failed to allocate cpi->mb_weber_stats",
+                78,
+            ),
+            (
+                1,
+                c"Failed to allocate cpi->prep_rate_estimates at %s:%d",
+                c"Failed to allocate cpi->prep_rate_estimates",
+                84,
+            ),
+            (
+                2,
+                c"Failed to allocate cpi->ext_rate_distribution at %s:%d",
+                c"Failed to allocate cpi->ext_rate_distribution",
+                89,
+            ),
+        ];
+        let n = if s.enable_rg { 3 } else { 1 };
+        for &(slot, dfmt, rmsg, line) in &specs[..n] {
+            let (ok, setjmp) = e.alloc_zeroed_slot(slot, count);
+            check_alloc_or_report(setjmp, ok, dfmt, rmsg, line, func, |msg, l| {
+                e.report_mem_error(msg, l)
+            });
+        }
+    }
+
+    pub(super) fn init_ur_var_buffer_safe(e: &mut super::env::AllIntraEnv) {
+        let s = e.read_setup();
+        if s.has_mb_delta_q {
+            return;
+        }
+        let (ok, setjmp) = e.alloc_zeroed_slot(3, s.ur_mb_len);
+        check_alloc_or_report(
+            setjmp,
+            ok,
+            c"Failed to allocate cpi->mb_delta_q at %s:%d",
+            c"Failed to allocate cpi->mb_delta_q",
+            782,
+            c"av1_init_mb_ur_var_buffer",
+            |msg, l| e.report_mem_error(msg, l),
+        );
+    }
+
+    pub(super) fn calc_mb_wiener_var_row_safe(
+        e: &mut super::env::AllIntraEnv,
+        mi_row: i32,
+        qcoeff: &mut [tran_low_t],
+        sum_dist: &mut f64,
+        sum_rate: &mut f64,
+    ) {
+        let s = e.read_setup();
+        let layout = wiener_row_layout(s.weber_bsize, mi_row, s.mi_cols);
+        let mut mt_unit_col = 0i32;
+        let mut mi_col = 0i32;
+        while mi_col < s.mi_cols {
+            if mi_col % layout.mt_unit_step == 0
+                && e.row_sync_read(layout.mt_thread_id, mt_unit_col)
+            {
+                break;
+            }
+            e.row_setup_block(mi_row, mi_col, layout.mi_width, layout.mi_height);
+            let mut best_mode = DC_PRED as PREDICTION_MODE;
+            let mut best_intra_cost = i32::MAX;
+            let mut mode = INTRA_MODE_START as PREDICTION_MODE;
+            while (mode as i32) < INTRA_MODE_END as i32 {
+                let cost = e.row_predict_txfm(mi_row, mi_col, &layout, mode);
+                if cost < best_intra_cost {
+                    best_intra_cost = cost;
+                    best_mode = mode;
+                }
+                mode = mode.wrapping_add(1);
+            }
+            let _ = e.row_predict_txfm(mi_row, mi_col, &layout, best_mode);
+            let grid_offset =
+                (mi_row / layout.mb_step * s.frame_mi_cols + mi_col / layout.mb_step) as usize;
+            if grid_offset < s.frame_grid_len {
+                let mut qp = crate::av1::encoder::encodemb::core_impl::build_quant_param(
+                    layout.tx_size,
+                    0,
+                    AV1_XFORM_QUANT_FP as i32,
+                    0,
+                );
+                let rate = e.row_quant_and_inv_txfm(&layout, &mut qp, s.enable_rg);
+                if s.enable_rg {
+                    e.store_prep_rate(grid_offset, rate);
+                }
+                let mut acc = WeberBlockAccum::new();
+                e.row_accum_block(mi_row, mi_col, layout.block_size as usize, &mut acc);
+                if s.auto_intra_tools_off {
+                    *sum_dist += acc.distortion as f64;
+                    *sum_rate += e.model_rd_est_rate(acc.distortion, layout.pix_num) as f64;
+                }
+                let mut ws = WeberStats {
+                    rec_pix_max: 0,
+                    rec_variance: 0,
+                    src_pix_max: 0,
+                    src_variance: 0,
+                    distortion: 0,
+                    satd: 0,
+                    max_scale: 0.0,
+                    mb_wiener_variance: 0,
+                };
+                acc.write_into(
+                    &mut ws,
+                    layout.pix_num as i64,
+                    best_intra_cost as i64,
+                    &mut qcoeff[..layout.coeff_count as usize],
+                );
+                e.store_weber_stats(grid_offset, ws);
+            }
+            if (mi_col + layout.mb_step) % layout.mt_unit_step == 0
+                || mi_col + layout.mb_step >= s.mi_cols
+            {
+                e.row_sync_write(layout.mt_thread_id, mt_unit_col, layout.mt_unit_cols);
+                mt_unit_col += 1;
+            }
+            mi_col += layout.mb_step;
+        }
+    }
+
+    pub(super) fn set_mb_wiener_variance_safe(e: &mut super::env::AllIntraEnv) {
+        let s = e.read_setup();
+        if !e.wiener_frame_setup() {
+            e.report_mem_error(c"Failed to allocate frame buffer", None);
+        }
+        let (mut dist, mut rate) = (0.0f64, 0.0f64);
+        if s.use_mt_wiener {
+            e.wiener_run_mt(&mut dist, &mut rate);
+        } else {
+            let step = mi_size_wide[s.weber_bsize as usize] as i32;
+            let mut sd = crate::platform::Aligned32([0i16; 1024]);
+            let mut co = crate::platform::Aligned32([0 as tran_low_t; 1024]);
+            let mut qc = crate::platform::Aligned32([0 as tran_low_t; 1024]);
+            let mut dq = crate::platform::Aligned32([0 as tran_low_t; 1024]);
+            e.wiener_set_dummy_sync();
+            let mut r = 0i32;
+            while r < s.frame_mi_rows {
+                e.wiener_run_st_row(
+                    r, &mut sd.0, &mut co.0, &mut qc.0, &mut dq.0, &mut dist, &mut rate,
+                );
+                r += step;
+            }
+        }
+        let s2 = e.read_setup();
+        if s2.auto_intra_tools_off
+            && should_turn_off_intra_tools(s2.base_qindex, s2.cm_w, s2.cm_h, dist, rate)
+        {
+            e.disable_intra_tools();
+        }
+        if s.enable_rg {
+            e.load_ext_rate_dist(s.frame_mi_rows, s.frame_mi_cols, s.weber_bsize);
+        }
+        let norm = e.with_weber_grid(|grid, _, _| {
+            refine_wiener_var_norm(&grid, s.sb_size, estimate_wiener_var_norm(&grid, s.sb_size))
+        });
+        e.wiener_finish(norm);
+    }
+
+    pub(super) fn get_sbq_perceptual_ai_safe(
+        e: &super::env::AllIntraEnv,
+        bsize: BLOCK_SIZE,
+        mi_row: i32,
+        mi_col: i32,
+    ) -> i32 {
+        let s = e.read_setup();
+        e.with_weber_grid(|grid, ext, prep| {
+            if s.enable_rg {
+                let scale = rate_guided_scale(
+                    &grid,
+                    ext.unwrap_or(&[]),
+                    prep.unwrap_or(&[]),
+                    s.ext_rate_scale,
+                    bsize,
+                    mi_row,
+                    mi_col,
+                );
+                clamp_sbq_from_offset(
+                    s.base_qindex,
+                    e.deltaq_offset(s.bit_depth, s.base_qindex, scale),
+                    s.delta_q_res,
+                    10,
+                )
+            } else {
+                let beta = perceptual_ai_beta(&grid, s.norm_wiener_variance, bsize, mi_row, mi_col);
+                clamp_sbq_from_offset(
+                    s.base_qindex,
+                    e.deltaq_offset(s.bit_depth, s.base_qindex, beta),
+                    s.delta_q_res,
+                    20,
+                )
+            }
+        })
+    }
+
+    pub(super) fn set_mb_ur_variance_safe(e: &mut super::env::AllIntraEnv) {
+        let s = e.read_setup();
+        let (num_mi_w, num_mi_h, num_cols, num_rows, total) =
+            ur_grid_dims(s.sb_size, s.mi_rows, s.mi_cols);
+        let func = c"av1_set_mb_ur_variance";
+        if let Err((slot, setjmp)) = e.ur_alloc(total) {
+            let (dfmt, rmsg, line) = if slot == 0 {
+                (
+                    c"Failed to allocate mb_delta_q[0] at %s:%d",
+                    c"Failed to allocate mb_delta_q[0]",
+                    956,
+                )
+            } else {
+                (
+                    c"Failed to allocate mb_delta_q[1] at %s:%d",
+                    c"Failed to allocate mb_delta_q[1]",
+                    958,
+                )
+            };
+            check_alloc_or_report(setjmp, false, dfmt, rmsg, line, func, |msg, l| {
+                e.report_mem_error(msg, l)
+            });
+            return;
+        }
+        let mut delta_q_avg = [0i32; 2];
+        for row in 0..num_rows {
+            for col in 0..num_cols {
+                let mut var = 0.0f64;
+                let mut num_of_var = 0.0f64;
+                let mut mi_row = row * num_mi_h;
+                while mi_row < s.mi_rows && mi_row < (row + 1) * num_mi_h {
+                    let mut mi_col = col * num_mi_w;
+                    while mi_col < s.mi_cols && mi_col < (col + 1) * num_mi_w {
+                        let bv = e.ur_block_var(mi_row << 2, mi_col << 2).max(1);
+                        var += (bv as f64).ln();
+                        num_of_var += 1.0f64;
+                        mi_col += 2;
+                    }
+                    mi_row += 2;
+                }
+                var = (var / num_of_var).exp();
+                let (d0, d1) = ur_model_delta_q(var);
+                e.ur_store_q((row * num_cols + col) as usize, d0, d1);
+                delta_q_avg[0] += d0;
+                delta_q_avg[1] += d1;
+            }
+        }
+        e.ur_finalize_and_free(delta_q_avg, s.cq_level, s.deltaq_strength);
+    }
+
+    pub(super) fn get_sbq_user_rating_based_safe(
+        e: &super::env::AllIntraEnv,
+        mi_row: i32,
+        mi_col: i32,
+    ) -> i32 {
+        let s = e.read_setup();
+        if s.base_qindex == MINQ || s.base_qindex == MAXQ {
+            return s.base_qindex;
+        }
+        let idx = sbq_user_rating_index(s.sb_size, s.mi_cols, mi_row, mi_col);
+        sbq_user_rating_based(s.base_qindex, e.read_mb_delta_q(idx))
+    }
+
+    pub(super) fn get_sbq_variance_boost_safe(e: &super::env::AllIntraEnv) -> i32 {
+        let s = e.read_setup();
+        sbq_variance_boost_core(
+            s.sb_size,
+            s.base_qindex,
+            s.bit_depth,
+            e.variance_boost_block_var(),
+            s.deltaq_strength,
+        )
+    }
+
+    #[inline]
+    pub(super) fn sbq_variance_boost_core(
+        sb_size: BLOCK_SIZE,
+        base_qindex: i32,
+        bit_depth: aom_bit_depth_t,
+        variance: u32,
+        deltaq_strength: u32,
+    ) -> i32 {
+        c_assert!(
+            sb_size as i32 == BLOCK_64X64 as i32,
+            c"cm->seq_params->sb_size == BLOCK_64X64",
+            SOURCE_FILE,
+            1081,
+            c"av1_get_sbq_variance_boost"
+        );
+        let qstep_ratio = variance_boost_qstep_ratio(variance, deltaq_strength);
+        let target_q = av1_convert_qindex_to_q(base_qindex, bit_depth) / qstep_ratio;
+        variance_boost_sb_qindex(base_qindex, av1_convert_q_to_qindex(target_q, bit_depth))
+    }
 }
 
-// SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` whose
-// `mb_weber_stats` covers `frame_info.mi_rows * frame_info.mi_cols` initialized
-// entries (no concurrent writer to `mb_weber_stats`).
-unsafe fn weber_grid<'a>(cpi: *const AV1_COMP) -> safe::WeberGrid<'a> {
-    let cm = &raw const (*cpi).common;
-    let frame_mi_rows = (&raw const (*cpi).frame_info.mi_rows).read() as usize;
-    let frame_mi_cols = (&raw const (*cpi).frame_info.mi_cols).read() as usize;
-    let len = frame_mi_rows * frame_mi_cols;
-    let stats_ptr = (&raw const (*cpi).mb_weber_stats).read();
-    let stats = if len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(stats_ptr, len)
+mod env {
+    use core::ffi::CStr;
+
+    use super::*;
+    use safe::WienerRowLayout;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct SetupSnap {
+        pub(super) weber_bsize: BLOCK_SIZE,
+        pub(super) sb_size: BLOCK_SIZE,
+        pub(super) mi_rows: i32,
+        pub(super) mi_cols: i32,
+        pub(super) cm_w: i32,
+        pub(super) cm_h: i32,
+        pub(super) frame_mi_rows: i32,
+        pub(super) frame_mi_cols: i32,
+        pub(super) frame_grid_len: usize,
+        pub(super) ur_mb_len: usize,
+        pub(super) base_qindex: i32,
+        pub(super) bit_depth: aom_bit_depth_t,
+        pub(super) delta_q_res: i32,
+        pub(super) cq_level: i32,
+        pub(super) deltaq_strength: u32,
+        pub(super) norm_wiener_variance: i64,
+        pub(super) ext_rate_scale: f64,
+        pub(super) enable_rg: bool,
+        pub(super) auto_intra_tools_off: bool,
+        pub(super) has_weber_stats: bool,
+        pub(super) has_prep_rate: bool,
+        pub(super) has_ext_rate: bool,
+        pub(super) has_mb_delta_q: bool,
+        pub(super) use_mt_wiener: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct EnvPtrs {
+        pub(super) cpi: *mut AV1_COMP,
+        pub(super) cm: *mut AV1_COMMON,
+        pub(super) td: *mut ThreadData,
+        pub(super) x: *mut MACROBLOCK,
+        pub(super) xd: *mut MACROBLOCKD,
+        pub(super) src_diff: *mut i16,
+        pub(super) coeff: *mut tran_low_t,
+        pub(super) qcoeff: *mut tran_low_t,
+        pub(super) dqcoeff: *mut tran_low_t,
+        pub(super) pred_buffer: *mut u8,
+    }
+
+    impl EnvPtrs {
+        pub(super) const fn cpi(cpi: *mut AV1_COMP) -> Self {
+            Self {
+                cpi,
+                cm: core::ptr::null_mut(),
+                td: core::ptr::null_mut(),
+                x: core::ptr::null_mut(),
+                xd: core::ptr::null_mut(),
+                src_diff: core::ptr::null_mut(),
+                coeff: core::ptr::null_mut(),
+                qcoeff: core::ptr::null_mut(),
+                dqcoeff: core::ptr::null_mut(),
+                pred_buffer: core::ptr::null_mut(),
+            }
+        }
+        pub(super) const fn cm_td(cm: *mut AV1_COMMON, td: *mut ThreadData) -> Self {
+            let mut s = Self::cpi(core::ptr::null_mut());
+            s.cm = cm;
+            s.td = td;
+            s
+        }
+        pub(super) const fn cpi_x(cpi: *const AV1_COMP, x: *const MACROBLOCK) -> Self {
+            let mut s = Self::cpi(cpi as *mut AV1_COMP);
+            s.x = x as *mut MACROBLOCK;
+            s
+        }
+        #[allow(clippy::too_many_arguments)]
+        pub(super) const fn row(
+            cpi: *mut AV1_COMP,
+            x: *mut MACROBLOCK,
+            xd: *mut MACROBLOCKD,
+            src_diff: *mut i16,
+            coeff: *mut tran_low_t,
+            qcoeff: *mut tran_low_t,
+            dqcoeff: *mut tran_low_t,
+            pred_buffer: *mut u8,
+        ) -> Self {
+            Self {
+                cpi,
+                cm: nul(),
+                td: nul(),
+                x,
+                xd,
+                src_diff,
+                coeff,
+                qcoeff,
+                dqcoeff,
+                pred_buffer,
+            }
+        }
+    }
+
+    impl Default for EnvPtrs {
+        fn default() -> Self {
+            Self::cpi(core::ptr::null_mut())
+        }
+    }
+
+    pub(super) struct AllIntraEnv {
+        p: EnvPtrs,
+        ur_q0: *mut i32,
+        ur_q1: *mut i32,
+        ur_len: usize,
+    }
+
+    enum Op<'a> {
+        AllocPredBuf,
+        ReportMemError(&'static CStr, Option<i32>),
+        SetWeberBsize(BLOCK_SIZE),
+        AllocZeroedSlot(u8, usize),
+        RowSyncRead(i32, i32),
+        RowSyncWrite(i32, i32, i32),
+        RowSetupBlock(i32, i32, i32, i32),
+        RowPredictTxfm(i32, i32, WienerRowLayout, PREDICTION_MODE),
+        RowQuantInvTxfm(WienerRowLayout, &'a mut QUANT_PARAM, bool),
+        StorePrepRate(usize, i32),
+        RowAccumBlock(i32, i32, usize, &'a mut safe::WeberBlockAccum),
+        ModelRdRate(i64, i32),
+        StoreWeberStats(usize, WeberStats),
+        WienerFrameSetup,
+        WienerRunMt(&'a mut f64, &'a mut f64),
+        WienerSetDummySync,
+        WienerRunStRow(
+            i32,
+            &'a mut [i16; 1024],
+            &'a mut [tran_low_t; 1024],
+            &'a mut [tran_low_t; 1024],
+            &'a mut [tran_low_t; 1024],
+            &'a mut f64,
+            &'a mut f64,
+        ),
+        DisableIntraTools,
+        LoadExtRateDist(i32, i32, BLOCK_SIZE),
+        WienerFinish(i64),
+        DeltaqOffset(aom_bit_depth_t, i32, f64),
+        UrAlloc(usize),
+        UrBlockVar(i32, i32),
+        UrStoreQ(usize, i32, i32),
+        UrFinalizeFree([i32; 2], i32, u32),
+        ReadMbDeltaQ(usize),
+        VarianceBoostBlockVar,
+    }
+
+    enum Res {
+        Unit,
+        Bool(bool),
+        I32(i32),
+        U32(u32),
+        Alloc(bool, i32),
+        UrAlloc(Result<(), (u8, i32)>),
+    }
+
+    use crate::aom::aom_codec::aom_internal_error as int_err;
+    use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer as realloc_fb;
+    use crate::av1::common::idct::av1_inverse_transform_block as inv_txfm;
+    use crate::av1::common::reconintra::av1_predict_intra_block as pred_intra;
+    use crate::av1::encoder::aq_variance::av1_get_variance_boost_block_variance as vb_var;
+    use crate::av1::encoder::av1_quantize::{
+        av1_highbd_quantize_fp_facade as hbd_qfp, av1_quantize_fp_facade as qfp,
     };
-    safe::WeberGrid {
-        stats,
-        mb_stride: frame_mi_cols,
-        weber_bsize: (&raw const (*cpi).weber_bsize).read(),
-        mi_rows: (&raw const (*cm).mi_params.mi_rows).read(),
-        mi_cols: (&raw const (*cm).mi_params.mi_cols).read(),
+    use crate::av1::encoder::encodeframe::av1_get_perpixel_variance_facade as pp_var;
+    use crate::av1::encoder::encodemb::av1_subtract_block as sub_blk;
+    use crate::av1::encoder::encoder::set_mode_info_offsets as set_mi_off;
+    use crate::av1::encoder::ethread::{
+        av1_calc_mb_wiener_var_mt as wiener_mt, av1_row_mt_sync_read as sync_rd,
+        av1_row_mt_sync_read_dummy as sync_rd_dummy, av1_row_mt_sync_write as sync_wr,
+        av1_row_mt_sync_write_dummy as sync_wr_dummy,
+    };
+    use crate::av1::encoder::hybrid_fwd_txfm::av1_quick_txfm as quick_txfm;
+    use crate::av1::encoder::rd::av1_get_deltaq_offset as dq_off;
+    use core::ptr::null_mut as nul;
+    use core::slice::{from_raw_parts as rslice, from_raw_parts_mut as rslice_mut};
+
+    fn read_setup_inner(c: *mut AV1_COMP) -> SetupSnap {
+        if c.is_null() {
+            return SetupSnap {
+                weber_bsize: BLOCK_8X8,
+                sb_size: BLOCK_64X64,
+                mi_rows: 0,
+                mi_cols: 0,
+                cm_w: 0,
+                cm_h: 0,
+                frame_mi_rows: 0,
+                frame_mi_cols: 0,
+                frame_grid_len: 0,
+                ur_mb_len: 0,
+                base_qindex: 0,
+                bit_depth: AOM_BITS_8,
+                delta_q_res: 0,
+                cq_level: 0,
+                deltaq_strength: 0,
+                norm_wiener_variance: 0,
+                ext_rate_scale: 0.0,
+                enable_rg: false,
+                auto_intra_tools_off: false,
+                has_weber_stats: false,
+                has_prep_rate: false,
+                has_ext_rate: false,
+                has_mb_delta_q: false,
+                use_mt_wiener: false,
+            };
+        }
+        // SAFETY: `c` is non-null and satisfies `AllIntraEnv::new`; only immutable
+        // sub-structs (`oxcf`/`frame_info`/`quant_params`/`delta_q_info`/`seq_params`)
+        // and disjoint leaf raw fields are read (never `&*cpi`/`&*cm`).
+        let (ox, fi, qp, dq, sq, r0, r1, fl) = unsafe {
+            let (cm, mt) = (&raw const (*c).common, &raw const (*c).mt_info);
+            let nw = (&raw const (*mt).num_mod_workers[MOD_AI as usize])
+                .read()
+                .min((&raw const (*mt).num_workers).read());
+            let r0 = (
+                (&raw const (*c).weber_bsize).read(),
+                (&raw const (*cm).mi_params.mi_rows).read(),
+                (&raw const (*cm).mi_params.mi_cols).read(),
+                (&raw const (*cm).width).read(),
+                (&raw const (*cm).height).read(),
+            );
+            let r1 = (
+                (&raw const (*c).norm_wiener_variance).read(),
+                (&raw const (*c).ext_rate_scale).read(),
+                nw,
+            );
+            let fl = (
+                !(&raw const (*c).mb_weber_stats).read().is_null(),
+                !(&raw const (*c).prep_rate_estimates).read().is_null(),
+                !(&raw const (*c).ext_rate_distribution).read().is_null(),
+                !(&raw const (*c).mb_delta_q).read().is_null(),
+            );
+            let s = (&raw const (*cm).seq_params).read();
+            (
+                &(*c).oxcf,
+                &(*c).frame_info,
+                &(*cm).quant_params,
+                &(*cm).delta_q_info,
+                &*s,
+                r0,
+                r1,
+                fl,
+            )
+        };
+        SetupSnap {
+            weber_bsize: r0.0,
+            sb_size: sq.sb_size,
+            mi_rows: r0.1,
+            mi_cols: r0.2,
+            cm_w: r0.3,
+            cm_h: r0.4,
+            frame_mi_rows: fi.mi_rows,
+            frame_mi_cols: fi.mi_cols,
+            frame_grid_len: (fi.mi_rows.max(0) as usize).saturating_mul(fi.mi_cols.max(0) as usize),
+            ur_mb_len: (fi.mb_rows.max(0) as usize).saturating_mul(fi.mb_cols.max(0) as usize),
+            base_qindex: qp.base_qindex,
+            bit_depth: sq.bit_depth,
+            delta_q_res: dq.delta_q_res,
+            cq_level: ox.rc_cfg.cq_level,
+            deltaq_strength: ox.q_cfg.deltaq_strength,
+            norm_wiener_variance: r1.0,
+            ext_rate_scale: r1.1,
+            enable_rg: ox.enable_rate_guide_deltaq != 0,
+            auto_intra_tools_off: ox.intra_mode_cfg.auto_intra_tools_off,
+            has_weber_stats: fl.0,
+            has_prep_rate: fl.1,
+            has_ext_rate: fl.2,
+            has_mb_delta_q: fl.3,
+            use_mt_wiener: r1.2 > 1 && !ox.intra_mode_cfg.auto_intra_tools_off,
+        }
+    }
+
+    fn exec_op(e: &mut AllIntraEnv, op: Op<'_>) -> Res {
+        let (p, c) = (&e.p, e.p.cpi);
+        let hbd_dst = |h: bool, pb: *mut u8| {
+            if h {
+                ((pb as *mut u16) as usize >> 1) as *mut u8
+            } else {
+                pb
+            }
+        };
+        let null_ret = match &op {
+            Op::AllocPredBuf if p.cm.is_null() || p.td.is_null() => Some(Res::Alloc(false, 0)),
+            Op::AllocPredBuf
+            | Op::ReportMemError(_, _)
+            | Op::DeltaqOffset(_, _, _)
+            | Op::UrStoreQ(_, _, _)
+            | Op::UrFinalizeFree(_, _, _) => None,
+            Op::RowQuantInvTxfm(l, _, _)
+                if p.x.is_null()
+                    || p.xd.is_null()
+                    || p.coeff.is_null()
+                    || p.qcoeff.is_null()
+                    || p.dqcoeff.is_null()
+                    || p.pred_buffer.is_null()
+                    || l.pix_num <= 0
+                    || l.pix_num > 1024
+                    || (l.tx_size as usize) >= TX_SIZES_ALL as usize =>
+            {
+                Some(Res::I32(0))
+            }
+            Op::RowQuantInvTxfm(_, _, _) => None,
+            Op::AllocZeroedSlot(_, _) if c.is_null() => Some(Res::Alloc(false, 0)),
+            Op::RowSyncRead(_, _) | Op::WienerFrameSetup if c.is_null() => Some(Res::Bool(false)),
+            Op::RowPredictTxfm(r, col, l, _)
+                if c.is_null()
+                    || p.x.is_null()
+                    || p.xd.is_null()
+                    || p.src_diff.is_null()
+                    || p.coeff.is_null()
+                    || p.pred_buffer.is_null()
+                    || *r < 0
+                    || *col < 0
+                    || l.block_size <= 0
+                    || l.block_size > MB_WIENER_PRED_BUF_STRIDE
+                    || (l.tx_size as usize) >= TX_SIZES_ALL as usize =>
+            {
+                Some(Res::I32(0))
+            }
+            Op::ModelRdRate(_, _) if c.is_null() || p.x.is_null() => Some(Res::I32(0)),
+            Op::ReadMbDeltaQ(_) if c.is_null() => Some(Res::I32(0)),
+            Op::UrAlloc(_) if c.is_null() => Some(Res::UrAlloc(Err((0, 0)))),
+            Op::UrBlockVar(ro, co) if c.is_null() || *ro < 0 || *co < 0 => Some(Res::U32(0)),
+            Op::VarianceBoostBlockVar if c.is_null() || p.x.is_null() => Some(Res::U32(0)),
+            Op::RowSetupBlock(r, col, w, h)
+                if c.is_null()
+                    || p.x.is_null()
+                    || p.xd.is_null()
+                    || *r < 0
+                    || *col < 0
+                    || *w <= 0
+                    || *h <= 0 =>
+            {
+                Some(Res::Unit)
+            }
+            Op::RowAccumBlock(r, col, bs, _)
+                if c.is_null()
+                    || p.xd.is_null()
+                    || p.pred_buffer.is_null()
+                    || *r < 0
+                    || *col < 0
+                    || *bs == 0
+                    || *bs > MB_WIENER_PRED_BUF_STRIDE as usize =>
+            {
+                Some(Res::Unit)
+            }
+            _ if c.is_null() => Some(Res::Unit),
+            _ => None,
+        };
+        if let Some(r) = null_ret {
+            return r;
+        }
+        let slot_sz = |s: u8| {
+            [
+                size_of::<WeberStats>(),
+                size_of::<i32>(),
+                size_of::<f64>(),
+                size_of::<i32>(),
+            ][(s as usize).min(3)]
+        };
+        let mul_n = |a: i32, b: i32| (a.max(0) as usize).saturating_mul(b.max(0) as usize);
+        let mk_b2d = |buf, stride| buf_2d {
+            buf,
+            buf0: nul(),
+            width: 0,
+            height: 0,
+            stride,
+        };
+        // SAFETY: all required pointers were null-checked above and satisfy
+        // `AllIntraEnv::new`; shared `cpi`/`cm`/`ppi` use disjoint raw projections.
+        unsafe {
+            match op {
+                Op::AllocPredBuf => {
+                    let h = is_cur_buf_hbd(&raw mut (*p.td).mb.e_mbd);
+                    let q = aom_memalign(32, safe::wiener_pred_buf_size(h)) as *mut u8;
+                    (&raw mut (*p.td).wiener_tmp_pred_buf).write(q);
+                    Res::Alloc(!q.is_null(), (*(&raw const (*p.cm).error).read()).setjmp)
+                }
+                Op::ReportMemError(m, l) => {
+                    let err = if !p.cm.is_null() {
+                        (&raw const (*p.cm).error).read()
+                    } else if !c.is_null() {
+                        (&raw const (*c).common.error).read()
+                    } else {
+                        nul()
+                    };
+                    if !err.is_null() {
+                        let (mp, sf) = (m.as_ptr(), safe::SOURCE_FILE.as_ptr());
+                        match l {
+                            Some(l) => int_err(err, AOM_CODEC_MEM_ERROR, mp, sf, l),
+                            None => int_err(err, AOM_CODEC_MEM_ERROR, mp),
+                        }
+                    }
+                    Res::Unit
+                }
+                Op::DeltaqOffset(bd, bq, b) => Res::I32(dq_off(bd, bq, b)),
+                Op::UrStoreQ(i, d0, d1) => {
+                    if i < e.ur_len && !e.ur_q0.is_null() && !e.ur_q1.is_null() {
+                        (e.ur_q0.add(i).write(d0), e.ur_q1.add(i).write(d1));
+                    }
+                    Res::Unit
+                }
+                Op::UrFinalizeFree(avg, cq, st) => {
+                    if !e.ur_q0.is_null() && !e.ur_q1.is_null() {
+                        let (n, dst) =
+                            (e.ur_len, if c.is_null() { nul() } else { (*c).mb_delta_q });
+                        if !dst.is_null() {
+                            let (a, b, d) =
+                                (rslice(e.ur_q0, n), rslice(e.ur_q1, n), rslice_mut(dst, n));
+                            safe::finalize_ur_delta_q_map(a, b, avg, cq, st, d);
+                        }
+                        aom_free(core::mem::replace(&mut e.ur_q0, nul()).cast());
+                        aom_free(core::mem::replace(&mut e.ur_q1, nul()).cast());
+                        e.ur_len = 0;
+                    }
+                    Res::Unit
+                }
+                Op::SetWeberBsize(bs) => {
+                    (&raw mut (*c).weber_bsize).write(bs);
+                    Res::Unit
+                }
+                Op::AllocZeroedSlot(s, n) => {
+                    let sj = (*(&raw const (*c).common.error).read()).setjmp;
+                    let q = aom_calloc(n, slot_sz(s));
+                    match s {
+                        0 => (&raw mut (*c).mb_weber_stats).write(q.cast()),
+                        1 => (&raw mut (*c).prep_rate_estimates).write(q.cast()),
+                        2 => (&raw mut (*c).ext_rate_distribution).write(q.cast()),
+                        _ => (&raw mut (*c).mb_delta_q).write(q.cast()),
+                    }
+                    Res::Alloc(!q.is_null(), sj)
+                }
+                Op::RowSyncRead(tid, col) => {
+                    let sy = &raw mut (*(&raw const (*c).ppi).read()).intra_row_mt_sync;
+                    let mt = &raw const (*c).mt_info;
+                    (&raw const (*mt).intra_mt.intra_sync_read_ptr)
+                        .read()
+                        .unwrap()(sy, tid, col);
+                    let w0 = (&raw const (*mt).num_mod_workers[MOD_AI as usize]).read();
+                    let mut ex = false;
+                    if w0.min((&raw const (*mt).num_workers).read()) > 1 {
+                        let m = (&raw const (*mt).enc_row_mt.mutex_).read();
+                        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(m));
+                        ex = (&raw const (*mt).enc_row_mt.mb_wiener_mt_exit).read();
+                        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(m));
+                    }
+                    Res::Bool(ex)
+                }
+                Op::RowSyncWrite(tid, col, cols) => {
+                    let sy = &raw mut (*(&raw const (*c).ppi).read()).intra_row_mt_sync;
+                    let f = (&raw const (*c).mt_info.intra_mt.intra_sync_write_ptr)
+                        .read()
+                        .unwrap();
+                    f(sy, tid, col, cols);
+                    Res::Unit
+                }
+                Op::RowSetupBlock(r, col, w, h) => {
+                    let (cm, xd) = (&raw mut (*c).common, p.xd);
+                    let (mp, ext) = (&raw mut (*cm).mi_params, &raw mut (*c).mbmi_ext_info);
+                    let (mr, mc) = (
+                        (&raw const (*mp).mi_rows).read(),
+                        (&raw const (*mp).mi_cols).read(),
+                    );
+                    if r >= mr || col >= mc {
+                        return Res::Unit;
+                    }
+                    set_mi_off(mp, ext, p.x, xd, r, col);
+                    set_mi_row_col(
+                        xd,
+                        &raw mut (*xd).tile,
+                        r,
+                        h,
+                        col,
+                        w,
+                        (r + h).min(mr),
+                        (col + w).min(mc),
+                    );
+                    set_plane_n4(xd, w, h, av1_num_planes(cm));
+                    let m = (*xd).mi.read();
+                    (*m).bsize = (&raw const (*c).weber_bsize).read();
+                    (*m).motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
+                    if (*xd).up_available {
+                        (*xd).above_mbmi = nul();
+                    }
+                    if (*xd).left_available {
+                        (*xd).left_mbmi = nul();
+                    }
+                    Res::Unit
+                }
+                Op::RowPredictTxfm(r, col, l, m) => {
+                    let (src, sq, xd) = (
+                        (&raw const (*c).source).read(),
+                        (&raw const (*c).common.seq_params).read(),
+                        p.xd,
+                    );
+                    if src.is_null() {
+                        return Res::I32(0);
+                    }
+                    let yb = (&raw const (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer).read();
+                    if yb.is_null() {
+                        return Res::I32(0);
+                    }
+                    let st = (&raw const (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride).read();
+                    let (mb, b, t, s) = (
+                        yb.wrapping_offset((r * MI_SIZE * st + col * MI_SIZE) as isize),
+                        l.block_size,
+                        l.tx_size,
+                        MB_WIENER_PRED_BUF_STRIDE,
+                    );
+                    let d = hbd_dst(is_cur_buf_hbd(xd) != 0, p.pred_buffer);
+                    let (sbs, ief) = (
+                        (&raw const (*sq).sb_size).read(),
+                        (&raw const (*sq).enable_intra_edge_filter).read() as i32,
+                    );
+                    let (wb, pd, fim) = (
+                        (&raw const (*c).weber_bsize).read(),
+                        (&raw const (*c).do_border_pad).read(),
+                        FILTER_INTRA_MODES as u8,
+                    );
+                    pred_intra(xd, sbs, ief, b, b, t, m, 0, 0, fim, mb, st, d, s, 0, 0, 0);
+                    sub_blk(
+                        p.x,
+                        b,
+                        b,
+                        p.src_diff,
+                        b as isize,
+                        mb,
+                        st as isize,
+                        d,
+                        s as isize,
+                        0,
+                        wb,
+                        0,
+                        0,
+                        0,
+                        pd,
+                    );
+                    quick_txfm(0, t, get_bit_depth_info(xd), p.src_diff, b, p.coeff);
+                    Res::I32(aom_satd_c(p.coeff, l.coeff_count))
+                }
+                Op::RowQuantInvTxfm(l, qp, rg) => {
+                    let (h, xd, mut eob) = (is_cur_buf_hbd(p.xd) != 0, p.xd, 0u16);
+                    let (d, pl0) = (hbd_dst(h, p.pred_buffer), &raw const (*p.x).plane[0]);
+                    let so = (&raw const av1_scan_orders)
+                        .cast::<[SCAN_ORDER; 16]>()
+                        .offset(l.tx_size as isize);
+                    let sc = so.cast::<SCAN_ORDER>().offset(DCT_DCT as isize);
+                    let qf = if h { hbd_qfp } else { qfp };
+                    qf(
+                        p.coeff,
+                        l.pix_num as isize,
+                        pl0,
+                        p.qcoeff,
+                        p.dqcoeff,
+                        &raw mut eob,
+                        sc,
+                        qp,
+                    );
+                    inv_txfm(
+                        xd,
+                        p.dqcoeff,
+                        0,
+                        0,
+                        l.tx_size,
+                        d,
+                        MB_WIENER_PRED_BUF_STRIDE,
+                        eob as i32,
+                        0,
+                    );
+                    let pn = l.pix_num as usize;
+                    let rt = if rg {
+                        safe::estimate_rate(
+                            rslice(p.qcoeff, pn),
+                            rslice((*sc).scan, pn),
+                            eob as i32,
+                            l.tx_size,
+                        )
+                    } else {
+                        0
+                    };
+                    Res::I32(rt)
+                }
+                Op::StorePrepRate(off, rate) => {
+                    let fi = &raw const (*c).frame_info;
+                    let n = mul_n(
+                        (&raw const (*fi).mi_rows).read(),
+                        (&raw const (*fi).mi_cols).read(),
+                    );
+                    let q = (&raw const (*c).prep_rate_estimates).read();
+                    if !q.is_null() && off < n {
+                        q.add(off).write(rate);
+                    }
+                    Res::Unit
+                }
+                Op::RowAccumBlock(r, col, bs, acc) => {
+                    let src = (&raw const (*c).source).read();
+                    if src.is_null() {
+                        return Res::Unit;
+                    }
+                    let yb = (&raw const (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer).read();
+                    if yb.is_null() {
+                        return Res::Unit;
+                    }
+                    let st = (&raw const (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride).read();
+                    let mb = yb.wrapping_offset((r * MI_SIZE * st + col * MI_SIZE) as isize);
+                    let h = is_cur_buf_hbd(p.xd) != 0;
+                    let dst = hbd_dst(h, p.pred_buffer);
+                    for row in 0..bs {
+                        let (so, ro) = (
+                            row as isize * st as isize,
+                            row as isize * MB_WIENER_PRED_BUF_STRIDE as isize,
+                        );
+                        if h {
+                            let a = (CONVERT_TO_SHORTPTR(mb) as *const u16).offset(so);
+                            let b = (CONVERT_TO_SHORTPTR(dst) as *const u16).offset(ro);
+                            acc.accumulate_row(rslice(a, bs), rslice(b, bs));
+                        } else {
+                            acc.accumulate_row(
+                                rslice(mb.offset(so), bs),
+                                rslice(dst.offset(ro), bs),
+                            );
+                        }
+                    }
+                    Res::Unit
+                }
+                Op::ModelRdRate(dist, pn) => {
+                    let (mut er, mut ed, wb) = (0i32, 0i64, (&raw const (*c).weber_bsize).read());
+                    let f = model_rd_sse_fn[MODELRD_LEGACY as usize].unwrap();
+                    f(c, p.x, wb, 0, dist, pn, &raw mut er, &raw mut ed);
+                    Res::I32(er)
+                }
+                Op::StoreWeberStats(off, ws) => {
+                    let fi = &raw const (*c).frame_info;
+                    let n = mul_n(
+                        (&raw const (*fi).mi_rows).read(),
+                        (&raw const (*fi).mi_cols).read(),
+                    );
+                    let q = (&raw const (*c).mb_weber_stats).read();
+                    if !q.is_null() && off < n {
+                        q.add(off).write(ws);
+                    }
+                    Res::Unit
+                }
+                Op::WienerFrameSetup => {
+                    let (cm, sq) = (&raw mut (*c).common, (*c).common.seq_params);
+                    let (fb, w, h) = (&raw mut (*(*cm).cur_frame).buf, (*cm).width, (*cm).height);
+                    let (sx, sy, hb) = (
+                        (*sq).subsampling_x,
+                        (*sq).subsampling_y,
+                        (*sq).use_highbitdepth as i32,
+                    );
+                    let (bp, al, ap) = (
+                        (*c).oxcf.border_in_pixels,
+                        (*cm).features.byte_alignment,
+                        (*c).alloc_pyramid,
+                    );
+                    let ok =
+                        realloc_fb(fb, w, h, sx, sy, hb, bp, al, nul(), None, nul(), ap, 0) == 0;
+                    if ok {
+                        av1_alloc_mb_wiener_var_pred_buf(cm, &raw mut (*c).td);
+                        ((*c).norm_wiener_variance, (*cm).quant_params.base_qindex) =
+                            (0, (*c).oxcf.rc_cfg.cq_level);
+                        let (xd, mut mbmi) = (
+                            &raw mut (*c).td.mb.e_mbd,
+                            core::mem::zeroed::<MB_MODE_INFO>(),
+                        );
+                        let mut mp: *mut MB_MODE_INFO = &raw mut mbmi;
+                        (*xd).mi = &raw mut mp;
+                        av1_frame_init_quantizer(c);
+                        (*xd).mi = nul();
+                    }
+                    Res::Bool(ok)
+                }
+                Op::WienerRunMt(d, r) => {
+                    let mt = &raw mut (*c).mt_info;
+                    (*mt).intra_mt.intra_sync_read_ptr = Some(sync_rd);
+                    (*mt).intra_mt.intra_sync_write_ptr = Some(sync_wr);
+                    let nw = (*mt).num_mod_workers[MOD_AI as usize].min((*mt).num_workers);
+                    wiener_mt(c, nw, d, r);
+                    Res::Unit
+                }
+                Op::WienerSetDummySync => {
+                    (*c).mt_info.intra_mt.intra_sync_read_ptr = Some(sync_rd_dummy);
+                    (*c).mt_info.intra_mt.intra_sync_write_ptr = Some(sync_wr_dummy);
+                    Res::Unit
+                }
+                Op::WienerRunStRow(r, sd, co, qc, dq, d, rt) => {
+                    let (x, pb) = (&raw mut (*c).td.mb, (*c).td.wiener_tmp_pred_buf);
+                    let (a, b, e, f) = (
+                        sd.as_mut_ptr(),
+                        co.as_mut_ptr(),
+                        qc.as_mut_ptr(),
+                        dq.as_mut_ptr(),
+                    );
+                    av1_calc_mb_wiener_var_row(c, x, &raw mut (*x).e_mbd, r, a, b, e, f, d, rt, pb);
+                    Res::Unit
+                }
+                Op::DisableIntraTools => {
+                    let g = &mut (*c).oxcf.intra_mode_cfg;
+                    g.enable_smooth_intra = false;
+                    g.enable_paeth_intra = false;
+                    g.enable_cfl_intra = false;
+                    g.enable_diagonal_intra = false;
+                    Res::Unit
+                }
+                Op::LoadExtRateDist(mr, mc, wb) => {
+                    let fi = &raw const (*c).frame_info;
+                    let n = mul_n(
+                        (&raw const (*fi).mi_rows).read(),
+                        (&raw const (*fi).mi_cols).read(),
+                    );
+                    let (f, prp, exp) = (
+                        (*c).oxcf.rate_distribution_info,
+                        (*c).prep_rate_estimates,
+                        (*c).ext_rate_distribution,
+                    );
+                    let path = (!f.is_null())
+                        .then(|| CStr::from_ptr(f).to_str().ok())
+                        .flatten();
+                    if n > 0 && !prp.is_null() && !exp.is_null() {
+                        let (pr, ex) = (rslice(prp, n), rslice_mut(exp, n));
+                        if let Some(sc) = safe::load_ext_rate_distribution(path, mr, mc, wb, pr, ex)
+                        {
+                            (*c).ext_rate_scale = sc;
+                        }
+                    }
+                    Res::Unit
+                }
+                Op::WienerFinish(norm) => {
+                    (*c).norm_wiener_variance = norm;
+                    aom_free_frame_buffer(&raw mut (*(*c).common.cur_frame).buf);
+                    av1_dealloc_mb_wiener_var_pred_buf(&raw mut (*c).td);
+                    Res::Unit
+                }
+                Op::UrAlloc(n) => {
+                    aom_free(core::mem::replace(&mut e.ur_q0, nul()).cast());
+                    aom_free(core::mem::replace(&mut e.ur_q1, nul()).cast());
+                    e.ur_len = 0;
+                    let sj = (*(*c).common.error).setjmp;
+                    let q0 = aom_calloc(n, size_of::<i32>()) as *mut i32;
+                    if q0.is_null() {
+                        return Res::UrAlloc(Err((0, sj)));
+                    }
+                    let q1 = aom_calloc(n, size_of::<i32>()) as *mut i32;
+                    if q1.is_null() {
+                        aom_free(q0.cast());
+                        return Res::UrAlloc(Err((1, sj)));
+                    }
+                    (e.ur_q0, e.ur_q1, e.ur_len) = (q0, q1, n);
+                    Res::UrAlloc(Ok(()))
+                }
+                Op::UrBlockVar(ro, co) => {
+                    let (xd, src) = (&raw const (*c).td.mb.e_mbd, (*c).source);
+                    if src.is_null() {
+                        return Res::U32(0);
+                    }
+                    let yb = (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
+                    if yb.is_null() {
+                        return Res::U32(0);
+                    }
+                    let ys = (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+                    let mut b = mk_b2d(yb.wrapping_offset((ro * ys + co) as isize), ys);
+                    Res::U32(pp_var(c, xd, &raw mut b, BLOCK_8X8, AOM_PLANE_Y))
+                }
+                Op::ReadMbDeltaQ(i) => {
+                    let fi = &raw const (*c).frame_info;
+                    let n = mul_n(
+                        (&raw const (*fi).mb_rows).read(),
+                        (&raw const (*fi).mb_cols).read(),
+                    );
+                    let q = (&raw const (*c).mb_delta_q).read();
+                    Res::I32(if !q.is_null() && i < n {
+                        q.add(i).read()
+                    } else {
+                        0
+                    })
+                }
+                Op::VarianceBoostBlockVar => Res::U32(vb_var(c, p.x)),
+            }
+        }
+    }
+
+    impl AllIntraEnv {
+        // SAFETY: caller guarantees every non-null pointer in `p` satisfies the
+        // preconditions of the `pub unsafe extern "C-unwind" fn` entrypoint
+        // constructing this adapter, with concurrent workers touching only
+        // disjoint per-row slots and thread-local scratch buffers.
+        pub(super) unsafe fn new(p: EnvPtrs) -> Self {
+            Self {
+                p,
+                ur_q0: nul(),
+                ur_q1: nul(),
+                ur_len: 0,
+            }
+        }
+
+        pub(super) fn read_setup(&self) -> SetupSnap {
+            read_setup_inner(self.p.cpi)
+        }
+
+        fn exec(&mut self, op: Op<'_>) -> Res {
+            exec_op(self, op)
+        }
+
+        pub(super) fn with_weber_grid<R>(
+            &self,
+            f: impl FnOnce(safe::WeberGrid<'_>, Option<&[f64]>, Option<&[i32]>) -> R,
+        ) -> R {
+            if self.p.cpi.is_null() {
+                return f(
+                    safe::WeberGrid {
+                        stats: &[],
+                        mb_stride: 0,
+                        weber_bsize: BLOCK_8X8,
+                        mi_rows: 0,
+                        mi_cols: 0,
+                    },
+                    None,
+                    None,
+                );
+            }
+            // SAFETY: `self.p.cpi` is non-null and `mb_weber_stats` (and optional rate
+            // arrays) cover `frame_info.mi_rows * frame_info.mi_cols` read-only entries.
+            let (st, mc, wb, mr, mcol, ext, prep) = unsafe {
+                let (c, cm) = (self.p.cpi, &raw const (*self.p.cpi).common);
+                let mc = (&raw const (*c).frame_info.mi_cols).read().max(0) as usize;
+                let n = ((&raw const (*c).frame_info.mi_rows).read().max(0) as usize)
+                    .saturating_mul(mc);
+                let (wp, ep, pp) = (
+                    (&raw const (*c).mb_weber_stats).read(),
+                    (&raw const (*c).ext_rate_distribution).read(),
+                    (&raw const (*c).prep_rate_estimates).read(),
+                );
+                let st = if n == 0 || wp.is_null() {
+                    &[][..]
+                } else {
+                    rslice(wp, n)
+                };
+                (
+                    st,
+                    mc,
+                    (&raw const (*c).weber_bsize).read(),
+                    (&raw const (*cm).mi_params.mi_rows).read(),
+                    (&raw const (*cm).mi_params.mi_cols).read(),
+                    (!ep.is_null() && n > 0).then(|| rslice(ep, n)),
+                    (!pp.is_null() && n > 0).then(|| rslice(pp, n)),
+                )
+            };
+            f(
+                safe::WeberGrid {
+                    stats: st,
+                    mb_stride: mc,
+                    weber_bsize: wb,
+                    mi_rows: mr,
+                    mi_cols: mcol,
+                },
+                ext,
+                prep,
+            )
+        }
+
+        pub(super) fn alloc_pred_buf(&mut self) -> (bool, i32) {
+            match self.exec(Op::AllocPredBuf) {
+                Res::Alloc(ok, sj) => (ok, sj),
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn report_mem_error(&mut self, msg: &'static CStr, line: Option<i32>) {
+            let _ = self.exec(Op::ReportMemError(msg, line));
+        }
+        pub(super) fn set_weber_bsize(&mut self, bs: BLOCK_SIZE) {
+            let _ = self.exec(Op::SetWeberBsize(bs));
+        }
+        pub(super) fn alloc_zeroed_slot(&mut self, slot: u8, count: usize) -> (bool, i32) {
+            match self.exec(Op::AllocZeroedSlot(slot, count)) {
+                Res::Alloc(ok, sj) => (ok, sj),
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn row_sync_read(&mut self, tid: i32, col: i32) -> bool {
+            match self.exec(Op::RowSyncRead(tid, col)) {
+                Res::Bool(b) => b,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn row_sync_write(&mut self, tid: i32, col: i32, cols: i32) {
+            let _ = self.exec(Op::RowSyncWrite(tid, col, cols));
+        }
+        pub(super) fn row_setup_block(&mut self, r: i32, c: i32, w: i32, h: i32) {
+            let _ = self.exec(Op::RowSetupBlock(r, c, w, h));
+        }
+        pub(super) fn row_predict_txfm(
+            &mut self,
+            r: i32,
+            c: i32,
+            l: &WienerRowLayout,
+            mode: PREDICTION_MODE,
+        ) -> i32 {
+            match self.exec(Op::RowPredictTxfm(r, c, *l, mode)) {
+                Res::I32(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn row_quant_and_inv_txfm(
+            &mut self,
+            l: &WienerRowLayout,
+            qp: &mut QUANT_PARAM,
+            enable_rg: bool,
+        ) -> i32 {
+            match self.exec(Op::RowQuantInvTxfm(*l, qp, enable_rg)) {
+                Res::I32(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn store_prep_rate(&mut self, off: usize, rate: i32) {
+            let _ = self.exec(Op::StorePrepRate(off, rate));
+        }
+        pub(super) fn row_accum_block(
+            &mut self,
+            r: i32,
+            c: i32,
+            bs: usize,
+            acc: &mut safe::WeberBlockAccum,
+        ) {
+            let _ = self.exec(Op::RowAccumBlock(r, c, bs, acc));
+        }
+        pub(super) fn model_rd_est_rate(&mut self, dist: i64, pix_num: i32) -> i32 {
+            match self.exec(Op::ModelRdRate(dist, pix_num)) {
+                Res::I32(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn store_weber_stats(&mut self, off: usize, ws: WeberStats) {
+            let _ = self.exec(Op::StoreWeberStats(off, ws));
+        }
+        pub(super) fn wiener_frame_setup(&mut self) -> bool {
+            match self.exec(Op::WienerFrameSetup) {
+                Res::Bool(b) => b,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn wiener_run_mt(&mut self, dist: &mut f64, rate: &mut f64) {
+            let _ = self.exec(Op::WienerRunMt(dist, rate));
+        }
+        pub(super) fn wiener_set_dummy_sync(&mut self) {
+            let _ = self.exec(Op::WienerSetDummySync);
+        }
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn wiener_run_st_row(
+            &mut self,
+            r: i32,
+            sd: &mut [i16; 1024],
+            co: &mut [tran_low_t; 1024],
+            qc: &mut [tran_low_t; 1024],
+            dq: &mut [tran_low_t; 1024],
+            dist: &mut f64,
+            rate: &mut f64,
+        ) {
+            let _ = self.exec(Op::WienerRunStRow(r, sd, co, qc, dq, dist, rate));
+        }
+        pub(super) fn disable_intra_tools(&mut self) {
+            let _ = self.exec(Op::DisableIntraTools);
+        }
+        pub(super) fn load_ext_rate_dist(&mut self, mr: i32, mc: i32, wb: BLOCK_SIZE) {
+            let _ = self.exec(Op::LoadExtRateDist(mr, mc, wb));
+        }
+        pub(super) fn wiener_finish(&mut self, norm: i64) {
+            let _ = self.exec(Op::WienerFinish(norm));
+        }
+        pub(super) fn deltaq_offset(&self, bd: aom_bit_depth_t, base_q: i32, beta: f64) -> i32 {
+            let mut copy = Self {
+                p: EnvPtrs { ..self.p },
+                ur_q0: core::ptr::null_mut(),
+                ur_q1: core::ptr::null_mut(),
+                ur_len: 0,
+            };
+            match copy.exec(Op::DeltaqOffset(bd, base_q, beta)) {
+                Res::I32(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn ur_alloc(&mut self, total: usize) -> Result<(), (u8, i32)> {
+            match self.exec(Op::UrAlloc(total)) {
+                Res::UrAlloc(r) => r,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn ur_block_var(&mut self, ro: i32, co: i32) -> u32 {
+            match self.exec(Op::UrBlockVar(ro, co)) {
+                Res::U32(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn ur_store_q(&mut self, idx: usize, d0: i32, d1: i32) {
+            let _ = self.exec(Op::UrStoreQ(idx, d0, d1));
+        }
+        pub(super) fn ur_finalize_and_free(&mut self, avg: [i32; 2], cq: i32, strength: u32) {
+            let _ = self.exec(Op::UrFinalizeFree(avg, cq, strength));
+        }
+        pub(super) fn read_mb_delta_q(&self, idx: usize) -> i32 {
+            let mut copy = Self {
+                p: EnvPtrs { ..self.p },
+                ur_q0: core::ptr::null_mut(),
+                ur_q1: core::ptr::null_mut(),
+                ur_len: 0,
+            };
+            match copy.exec(Op::ReadMbDeltaQ(idx)) {
+                Res::I32(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        pub(super) fn variance_boost_block_var(&self) -> u32 {
+            let mut copy = Self {
+                p: EnvPtrs { ..self.p },
+                ur_q0: core::ptr::null_mut(),
+                ur_q1: core::ptr::null_mut(),
+                ur_len: 0,
+            };
+            match copy.exec(Op::VarianceBoostBlockVar) {
+                Res::U32(v) => v,
+                _ => unreachable!(),
+            }
+        }
     }
 }
 
@@ -777,87 +2162,19 @@ pub unsafe extern "C-unwind" fn av1_alloc_mb_wiener_var_pred_buf(
     cm: *mut AV1_COMMON,
     td: *mut ThreadData,
 ) {
-    let is_high_bitdepth = is_cur_buf_hbd(&raw mut (*td).mb.e_mbd);
-    let buf_size = safe::wiener_pred_buf_size(is_high_bitdepth);
-    let error = (*cm).error;
-    c_assert!(
-        (*error).setjmp != 0,
-        c"((cm)->error)->setjmp",
-        c"upstream/aom/av1/encoder/allintra_vis.c",
-        52,
-        c"av1_alloc_mb_wiener_var_pred_buf"
-    );
-    (*td).wiener_tmp_pred_buf = aom_memalign(32, buf_size) as *mut u8;
-    if (*td).wiener_tmp_pred_buf.is_null() {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                error,
-                AOM_CODEC_MEM_ERROR,
-                c"Failed to allocate td->wiener_tmp_pred_buf at %s:%d".as_ptr(),
-                c"upstream/aom/av1/encoder/allintra_vis.c".as_ptr(),
-                52,
-            );
-        } else {
-            aom_internal_error(
-                error,
-                AOM_CODEC_MEM_ERROR,
-                c"Failed to allocate td->wiener_tmp_pred_buf".as_ptr(),
-            );
-        }
-    }
+    safe::alloc_pred_buf_safe(&mut env::AllIntraEnv::new(env::EnvPtrs::cm_td(cm, td)));
 }
 
 // SAFETY: caller guarantees `td` points to a valid `ThreadData` whose
 // `wiener_tmp_pred_buf` is null or was allocated by `av1_alloc_mb_wiener_var_pred_buf`.
 pub unsafe extern "C-unwind" fn av1_dealloc_mb_wiener_var_pred_buf(td: *mut ThreadData) {
-    aom_free((*td).wiener_tmp_pred_buf.cast::<core::ffi::c_void>());
-    (*td).wiener_tmp_pred_buf = core::ptr::null_mut();
+    aom_free(core::mem::replace(&mut (*td).wiener_tmp_pred_buf, core::ptr::null_mut()).cast());
 }
 
 // SAFETY: caller guarantees `cpi` points to an exclusively accessible
 // `AV1_COMP` during frame setup with `(*(*cpi).common.error).setjmp != 0`.
 pub unsafe extern "C-unwind" fn av1_init_mb_wiener_var_buffer(cpi: *mut AV1_COMP) {
-    let cm = &raw mut (*cpi).common;
-    (*cpi).weber_bsize = BLOCK_8X8;
-    if (*cpi).oxcf.enable_rate_guide_deltaq != 0 {
-        if !(*cpi).mb_weber_stats.is_null()
-            && !(*cpi).prep_rate_estimates.is_null()
-            && !(*cpi).ext_rate_distribution.is_null()
-        {
-            return;
-        }
-    } else if !(*cpi).mb_weber_stats.is_null() {
-        return;
-    }
-    let count = ((*cpi).frame_info.mi_rows * (*cpi).frame_info.mi_cols) as usize;
-    let error = (*cm).error;
-    let func = c"av1_init_mb_wiener_var_buffer";
-    (*cpi).mb_weber_stats = alloc_calloc_checked(
-        error,
-        count,
-        c"Failed to allocate cpi->mb_weber_stats at %s:%d",
-        c"Failed to allocate cpi->mb_weber_stats",
-        78,
-        func,
-    );
-    if (*cpi).oxcf.enable_rate_guide_deltaq != 0 {
-        (*cpi).prep_rate_estimates = alloc_calloc_checked(
-            error,
-            count,
-            c"Failed to allocate cpi->prep_rate_estimates at %s:%d",
-            c"Failed to allocate cpi->prep_rate_estimates",
-            84,
-            func,
-        );
-        (*cpi).ext_rate_distribution = alloc_calloc_checked(
-            error,
-            count,
-            c"Failed to allocate cpi->ext_rate_distribution at %s:%d",
-            c"Failed to allocate cpi->ext_rate_distribution",
-            89,
-            func,
-        );
-    }
+    safe::init_wiener_var_buffer_safe(&mut env::AllIntraEnv::new(env::EnvPtrs::cpi(cpi)));
 }
 
 // SAFETY: caller guarantees `cpi` is valid, `x`/`xd` and all scratch buffers
@@ -879,480 +2196,34 @@ pub unsafe extern "C-unwind" fn av1_calc_mb_wiener_var_row(
     sum_est_rate: *mut f64,
     pred_buffer: *mut u8,
 ) {
-    let cm = &raw mut (*cpi).common;
-    let source = (&raw const (*cpi).source).read();
-    let buffer = (&raw const (*source).c2rust_unnamed_4.c2rust_unnamed.y_buffer).read();
-    let buf_stride = (&raw const (*source).c2rust_unnamed_3.c2rust_unnamed.y_stride).read();
-
     let mut mbmi: MB_MODE_INFO = core::mem::zeroed();
-    let mut mbmi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
-    (*xd).mi = &raw mut mbmi_ptr;
-
-    let bsize = (&raw const (*cpi).weber_bsize).read();
-    let tx_size = max_txsize_lookup[bsize as usize];
-    let block_size = tx_size_wide[tx_size as usize];
-    let coeff_count = block_size * block_size;
-    let mb_step = mi_size_wide[bsize as usize] as i32;
-    let mi_width = mi_size_wide[bsize as usize] as i32;
-    let mi_height = mi_size_high[bsize as usize] as i32;
-    let bd_info = get_bit_depth_info(xd);
-    let ppi = (&raw const (*cpi).ppi).read();
-    let intra_row_mt_sync = &raw mut (*ppi).intra_row_mt_sync;
-    let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let frame_mi_cols = (&raw const (*cpi).frame_info.mi_cols).read();
-    let seq = (&raw const (*cm).seq_params).read();
-    let sb_size = (&raw const (*seq).sb_size).read();
-    let enable_intra_edge_filter = (&raw const (*seq).enable_intra_edge_filter).read() as i32;
-    let do_border_pad = (&raw const (*cpi).do_border_pad).read();
-    let enable_rate_guide_deltaq = (&raw const (*cpi).oxcf.enable_rate_guide_deltaq).read();
-    let auto_intra_tools_off = (&raw const (*cpi).oxcf.intra_mode_cfg.auto_intra_tools_off).read();
-    let sync_read = (&raw const (*cpi).mt_info.intra_mt.intra_sync_read_ptr)
-        .read()
-        .expect("non-null function pointer");
-    let sync_write = (&raw const (*cpi).mt_info.intra_mt.intra_sync_write_ptr)
-        .read()
-        .expect("non-null function pointer");
-    let num_ai_workers = (&raw const (*cpi).mt_info.num_mod_workers[MOD_AI as usize])
-        .read()
-        .min((&raw const (*cpi).mt_info.num_workers).read());
-    let row_mt_mutex = (&raw const (*cpi).mt_info.enc_row_mt.mutex_).read();
-    let mt_thread_id = mi_row / mb_step;
-    let mt_unit_step = mi_size_wide[BLOCK_64X64 as usize] as i32;
-    let mt_unit_cols = (mi_cols + (mt_unit_step >> 1)) / mt_unit_step;
-    let mut mt_unit_col = 0i32;
-
-    let is_high_bitdepth = is_cur_buf_hbd(xd) != 0;
-    let dst_buffer_stride = MB_WIENER_PRED_BUF_STRIDE;
-    let dst_buffer: *mut u8 = if is_high_bitdepth {
-        ((pred_buffer as *mut u16) as usize >> 1) as *mut u8
-    } else {
-        pred_buffer
-    };
-
-    let scan_order: *const SCAN_ORDER = &*(*(&raw const av1_scan_orders)
-        .cast::<[SCAN_ORDER; 16]>()
-        .offset(tx_size as isize))
-    .as_ptr()
-    .offset(DCT_DCT as isize);
-    let pix_num = 1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32;
-    let num_planes = av1_num_planes(cm);
-    let weber_base = (&raw const (*cpi).mb_weber_stats).read();
-    let prep_rate_base = (&raw const (*cpi).prep_rate_estimates).read();
-
-    let mut mi_col = 0i32;
-    while mi_col < mi_cols {
-        if mi_col % mt_unit_step == 0 {
-            sync_read(intra_row_mt_sync, mt_thread_id, mt_unit_col);
-            if num_ai_workers > 1 {
-                crate::platform::sync_op(crate::platform::SyncOp::MutexLock(row_mt_mutex));
-                let exit = (&raw const (*cpi).mt_info.enc_row_mt.mb_wiener_mt_exit).read();
-                crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(row_mt_mutex));
-                if exit {
-                    break;
-                }
-            }
-        }
-
-        let mut best_mode = DC_PRED as PREDICTION_MODE;
-        let mut best_intra_cost = i32::MAX;
-        set_mode_info_offsets(
-            &raw mut (*cm).mi_params,
-            &raw mut (*cpi).mbmi_ext_info,
-            x,
-            xd,
-            mi_row,
-            mi_col,
-        );
-        set_mi_row_col(
-            xd,
-            &raw mut (*xd).tile,
-            mi_row,
-            mi_height,
-            mi_col,
-            mi_width,
-            (mi_row + mi_height).min(mi_rows),
-            (mi_col + mi_width).min(mi_cols),
-        );
-        set_plane_n4(xd, mi_width, mi_height, num_planes);
-        (**(*xd).mi).bsize = bsize;
-        (**(*xd).mi).motion_mode = SIMPLE_TRANSLATION as MOTION_MODE;
-        if (*xd).up_available {
-            (*xd).above_mbmi = core::ptr::null_mut();
-        }
-        if (*xd).left_available {
-            (*xd).left_mbmi = core::ptr::null_mut();
-        }
-
-        let mb_buffer =
-            buffer.wrapping_offset((mi_row * MI_SIZE * buf_stride + mi_col * MI_SIZE) as isize);
-        let mut mode = INTRA_MODE_START as PREDICTION_MODE;
-        while (mode as i32) < INTRA_MODE_END as i32 {
-            av1_predict_intra_block(
-                xd,
-                sb_size,
-                enable_intra_edge_filter,
-                block_size,
-                block_size,
-                tx_size,
-                mode,
-                0,
-                0,
-                FILTER_INTRA_MODES as FILTER_INTRA_MODE,
-                mb_buffer,
-                buf_stride,
-                dst_buffer,
-                dst_buffer_stride,
-                0,
-                0,
-                0,
-            );
-            av1_subtract_block(
-                x,
-                block_size,
-                block_size,
-                src_diff,
-                block_size as isize,
-                mb_buffer,
-                buf_stride as isize,
-                dst_buffer,
-                dst_buffer_stride as isize,
-                PLANE_TYPE_Y as i32,
-                bsize,
-                0,
-                0,
-                DCT_DCT as TX_TYPE,
-                do_border_pad,
-            );
-            av1_quick_txfm(0, tx_size, bd_info, src_diff, block_size, coeff);
-            let intra_cost = aom_satd_c(coeff, coeff_count);
-            if intra_cost < best_intra_cost {
-                best_intra_cost = intra_cost;
-                best_mode = mode;
-            }
-            mode = mode.wrapping_add(1);
-        }
-
-        av1_predict_intra_block(
-            xd,
-            sb_size,
-            enable_intra_edge_filter,
-            block_size,
-            block_size,
-            tx_size,
-            best_mode,
-            0,
-            0,
-            FILTER_INTRA_MODES as FILTER_INTRA_MODE,
-            mb_buffer,
-            buf_stride,
-            dst_buffer,
-            dst_buffer_stride,
-            0,
-            0,
-            0,
-        );
-        av1_subtract_block(
-            x,
-            block_size,
-            block_size,
-            src_diff,
-            block_size as isize,
-            mb_buffer,
-            buf_stride as isize,
-            dst_buffer,
-            dst_buffer_stride as isize,
-            PLANE_TYPE_Y as i32,
-            bsize,
-            0,
-            0,
-            DCT_DCT as TX_TYPE,
-            do_border_pad,
-        );
-        av1_quick_txfm(0, tx_size, bd_info, src_diff, block_size, coeff);
-
-        let p: *const MACROBLOCK_PLANE = &raw const (*x).plane[0];
-        let mut eob: u16 = 0;
-        let mut quant_param: QUANT_PARAM = core::mem::zeroed();
-        av1_setup_quant(
-            tx_size,
-            0,
-            AV1_XFORM_QUANT_FP as i32,
-            0,
-            &raw mut quant_param,
-        );
-        if is_high_bitdepth {
-            av1_highbd_quantize_fp_facade(
-                coeff,
-                pix_num as isize,
-                p,
-                qcoeff,
-                dqcoeff,
-                &raw mut eob,
-                scan_order,
-                &raw mut quant_param,
-            );
-        } else {
-            av1_quantize_fp_facade(
-                coeff,
-                pix_num as isize,
-                p,
-                qcoeff,
-                dqcoeff,
-                &raw mut eob,
-                scan_order,
-                &raw mut quant_param,
-            );
-        }
-
-        let grid_offset = (mi_row / mb_step * frame_mi_cols + mi_col / mb_step) as isize;
-        if enable_rate_guide_deltaq != 0 {
-            let qcoeff_slice = core::slice::from_raw_parts(qcoeff, pix_num as usize);
-            let scan_slice = core::slice::from_raw_parts((*scan_order).scan, pix_num as usize);
-            let rate_cost = safe::estimate_rate(qcoeff_slice, scan_slice, eob as i32, tx_size);
-            prep_rate_base.offset(grid_offset).write(rate_cost);
-        }
-
-        av1_inverse_transform_block(
-            xd,
-            dqcoeff,
-            0,
-            DCT_DCT as TX_TYPE,
-            tx_size,
-            dst_buffer,
-            dst_buffer_stride,
-            eob as i32,
-            0,
-        );
-
-        let mut acc = safe::WeberBlockAccum::new();
-        let bs_u = block_size as usize;
-        if is_high_bitdepth {
-            let src16 = CONVERT_TO_SHORTPTR(mb_buffer) as *const u16;
-            let rec16 = CONVERT_TO_SHORTPTR(dst_buffer) as *const u16;
-            for r in 0..bs_u {
-                let s_row = core::slice::from_raw_parts(
-                    src16.offset(r as isize * buf_stride as isize),
-                    bs_u,
-                );
-                let r_row = core::slice::from_raw_parts(
-                    rec16.offset(r as isize * dst_buffer_stride as isize),
-                    bs_u,
-                );
-                acc.accumulate_row(s_row, r_row);
-            }
-        } else {
-            for r in 0..bs_u {
-                let s_row = core::slice::from_raw_parts(
-                    mb_buffer.offset(r as isize * buf_stride as isize),
-                    bs_u,
-                );
-                let r_row = core::slice::from_raw_parts(
-                    dst_buffer.offset(r as isize * dst_buffer_stride as isize),
-                    bs_u,
-                );
-                acc.accumulate_row(s_row, r_row);
-            }
-        }
-
-        if auto_intra_tools_off {
-            *sum_rec_distortion += acc.distortion as f64;
-            let mut est_block_rate = 0i32;
-            let mut est_block_dist = 0i64;
-            model_rd_sse_fn[MODELRD_LEGACY as usize].expect("non-null function pointer")(
-                cpi,
-                x,
-                bsize,
-                0,
-                acc.distortion,
-                pix_num,
-                &raw mut est_block_rate,
-                &raw mut est_block_dist,
-            );
-            *sum_est_rate += est_block_rate as f64;
-        }
-
-        let qcoeff_mut = core::slice::from_raw_parts_mut(qcoeff, coeff_count as usize);
-        let ws = &mut *weber_base.offset(grid_offset);
-        acc.write_into(ws, pix_num as i64, best_intra_cost as i64, qcoeff_mut);
-
-        if (mi_col + mb_step) % mt_unit_step == 0 || mi_col + mb_step >= mi_cols {
-            sync_write(intra_row_mt_sync, mt_thread_id, mt_unit_col, mt_unit_cols);
-            mt_unit_col += 1;
-        }
-        mi_col += mb_step;
-    }
+    let mut mp: *mut MB_MODE_INFO = &raw mut mbmi;
+    (*xd).mi = &raw mut mp;
+    let mut e = env::AllIntraEnv::new(env::EnvPtrs::row(
+        cpi,
+        x,
+        xd,
+        src_diff,
+        coeff,
+        qcoeff,
+        dqcoeff,
+        pred_buffer,
+    ));
+    let qc = core::slice::from_raw_parts_mut(qcoeff, 1024);
+    safe::calc_mb_wiener_var_row_safe(
+        &mut e,
+        mi_row,
+        qc,
+        &mut *sum_rec_distortion,
+        &mut *sum_est_rate,
+    );
     (*xd).mi = core::ptr::null_mut();
-}
-
-// SAFETY: caller guarantees `cpi` is exclusively accessible and
-// `sum_rec_distortion` / `sum_est_rate` are valid for reads and writes.
-unsafe fn calc_mb_wiener_var(
-    cpi: *mut AV1_COMP,
-    sum_rec_distortion: *mut f64,
-    sum_est_rate: *mut f64,
-) {
-    let x = &raw mut (*cpi).td.mb;
-    let xd = &raw mut (*x).e_mbd;
-    let bsize = (*cpi).weber_bsize;
-    let mb_step = mi_size_wide[bsize as usize] as i32;
-    let mut src_diff = crate::platform::Aligned32([0i16; 1024]);
-    let mut coeff = crate::platform::Aligned32([0 as tran_low_t; 1024]);
-    let mut qcoeff = crate::platform::Aligned32([0 as tran_low_t; 1024]);
-    let mut dqcoeff = crate::platform::Aligned32([0 as tran_low_t; 1024]);
-    let mut mi_row = 0i32;
-    while mi_row < (*cpi).frame_info.mi_rows {
-        av1_calc_mb_wiener_var_row(
-            cpi,
-            x,
-            xd,
-            mi_row,
-            src_diff.0.as_mut_ptr(),
-            coeff.0.as_mut_ptr(),
-            qcoeff.0.as_mut_ptr(),
-            dqcoeff.0.as_mut_ptr(),
-            sum_rec_distortion,
-            sum_est_rate,
-            (*cpi).td.wiener_tmp_pred_buf,
-        );
-        mi_row += mb_step;
-    }
-}
-
-// SAFETY: caller guarantees `cpi` is exclusively accessible during single-threaded
-// frame setup, with `rate_distribution_info` pointing to a NUL-terminated path
-// and `prep_rate_estimates`/`ext_rate_distribution` covering `mi_rows * mi_cols`.
-unsafe fn ext_rate_guided_quantization(cpi: *mut AV1_COMP) {
-    let filename = (*cpi).oxcf.rate_distribution_info;
-    let contents = if filename.is_null() {
-        None
-    } else {
-        CStr::from_ptr(filename)
-            .to_str()
-            .ok()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-    };
-    let Some(contents) = contents else {
-        c_assert!(
-            false,
-            c"pfile != NULL",
-            c"upstream/aom/av1/encoder/allintra_vis.c",
-            553,
-            c"ext_rate_guided_quantization"
-        );
-        return;
-    };
-    let mi_rows = (*cpi).frame_info.mi_rows;
-    let mi_cols = (*cpi).frame_info.mi_cols;
-    let len = (mi_rows * mi_cols) as usize;
-    let prep = core::slice::from_raw_parts((*cpi).prep_rate_estimates, len);
-    let ext = core::slice::from_raw_parts_mut((*cpi).ext_rate_distribution, len);
-    let Some(scale) = safe::parse_ext_rate_distribution(
-        &contents,
-        mi_rows,
-        mi_cols,
-        (*cpi).weber_bsize,
-        prep,
-        ext,
-    ) else {
-        c_assert!(
-            false,
-            c"fields_converted == 1",
-            c"upstream/aom/av1/encoder/allintra_vis.c",
-            563,
-            c"ext_rate_guided_quantization"
-        );
-        return;
-    };
-    (*cpi).ext_rate_scale = scale;
 }
 
 // SAFETY: caller guarantees `cpi` points to an exclusively accessible `AV1_COMP`
 // during single-threaded frame setup with `(*(*cpi).common.error).setjmp != 0`.
 pub unsafe extern "C-unwind" fn av1_set_mb_wiener_variance(cpi: *mut AV1_COMP) {
-    let cm = &raw mut (*cpi).common;
-    let seq_params = (*cm).seq_params;
-    if aom_realloc_frame_buffer(
-        &raw mut (*(*cm).cur_frame).buf,
-        (*cm).width,
-        (*cm).height,
-        (*seq_params).subsampling_x,
-        (*seq_params).subsampling_y,
-        (*seq_params).use_highbitdepth as i32,
-        (*cpi).oxcf.border_in_pixels,
-        (*cm).features.byte_alignment,
-        core::ptr::null_mut(),
-        None,
-        core::ptr::null_mut(),
-        (*cpi).alloc_pyramid,
-        0,
-    ) != 0
-    {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_MEM_ERROR,
-            c"Failed to allocate frame buffer".as_ptr(),
-        );
-    }
-    av1_alloc_mb_wiener_var_pred_buf(cm, &raw mut (*cpi).td);
-    (*cpi).norm_wiener_variance = 0;
-
-    let x = &raw mut (*cpi).td.mb;
-    let xd = &raw mut (*x).e_mbd;
-    let mut mbmi: MB_MODE_INFO = core::mem::zeroed();
-    let mut mbmi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
-    (*xd).mi = &raw mut mbmi_ptr;
-    (*cm).quant_params.base_qindex = (*cpi).oxcf.rc_cfg.cq_level;
-    av1_frame_init_quantizer(cpi);
-
-    let mut sum_rec_distortion = 0.0f64;
-    let mut sum_est_rate = 0.0f64;
-    let mt_info = &raw mut (*cpi).mt_info;
-    let num_workers = (*mt_info).num_mod_workers[MOD_AI as usize].min((*mt_info).num_workers);
-    let intra_mt = &raw mut (*mt_info).intra_mt;
-    (*intra_mt).intra_sync_read_ptr = Some(av1_row_mt_sync_read_dummy);
-    (*intra_mt).intra_sync_write_ptr = Some(av1_row_mt_sync_write_dummy);
-    if num_workers > 1 && !(*cpi).oxcf.intra_mode_cfg.auto_intra_tools_off {
-        (*intra_mt).intra_sync_read_ptr = Some(av1_row_mt_sync_read);
-        (*intra_mt).intra_sync_write_ptr = Some(av1_row_mt_sync_write);
-        av1_calc_mb_wiener_var_mt(
-            cpi,
-            num_workers,
-            &raw mut sum_rec_distortion,
-            &raw mut sum_est_rate,
-        );
-    } else {
-        calc_mb_wiener_var(cpi, &raw mut sum_rec_distortion, &raw mut sum_est_rate);
-    }
-
-    if (*cpi).oxcf.intra_mode_cfg.auto_intra_tools_off
-        && safe::should_turn_off_intra_tools(
-            (*cm).quant_params.base_qindex,
-            (*cm).width,
-            (*cm).height,
-            sum_rec_distortion,
-            sum_est_rate,
-        )
-    {
-        (*cpi).oxcf.intra_mode_cfg.enable_smooth_intra = false;
-        (*cpi).oxcf.intra_mode_cfg.enable_paeth_intra = false;
-        (*cpi).oxcf.intra_mode_cfg.enable_cfl_intra = false;
-        (*cpi).oxcf.intra_mode_cfg.enable_diagonal_intra = false;
-    }
-
-    if (*cpi).oxcf.enable_rate_guide_deltaq != 0 {
-        ext_rate_guided_quantization(cpi);
-    }
-
-    let norm_block_size = (*(*cm).seq_params).sb_size;
-    let grid = weber_grid(cpi);
-    let initial_norm = safe::estimate_wiener_var_norm(&grid, norm_block_size);
-    let refined_norm = safe::refine_wiener_var_norm(&grid, norm_block_size, initial_norm);
-    (*cpi).norm_wiener_variance = refined_norm;
-
-    (*xd).mi = core::ptr::null_mut();
-    aom_free_frame_buffer(&raw mut (*(*cm).cur_frame).buf);
-    av1_dealloc_mb_wiener_var_pred_buf(&raw mut (*cpi).td);
+    safe::set_mb_wiener_variance_safe(&mut env::AllIntraEnv::new(env::EnvPtrs::cpi(cpi)));
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` whose
@@ -1364,160 +2235,25 @@ pub unsafe extern "C-unwind" fn av1_get_sbq_perceptual_ai(
     mi_row: i32,
     mi_col: i32,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let bit_depth = (&raw const (*(*cm).seq_params).bit_depth).read();
-    let delta_q_res = (&raw const (*cm).delta_q_info.delta_q_res).read();
-    let grid = weber_grid(cpi);
-
-    if (&raw const (*cpi).oxcf.enable_rate_guide_deltaq).read() != 0 {
-        let len = grid.stats.len();
-        let ext =
-            core::slice::from_raw_parts((&raw const (*cpi).ext_rate_distribution).read(), len);
-        let prep = core::slice::from_raw_parts((&raw const (*cpi).prep_rate_estimates).read(), len);
-        let ext_scale = (&raw const (*cpi).ext_rate_scale).read();
-        let scale = safe::rate_guided_scale(&grid, ext, prep, ext_scale, bsize, mi_row, mi_col);
-        let offset = av1_get_deltaq_offset(bit_depth, base_qindex, scale);
-        return safe::clamp_sbq_from_offset(base_qindex, offset, delta_q_res, 10);
-    }
-
-    let norm_var = (&raw const (*cpi).norm_wiener_variance).read();
-    let beta = safe::perceptual_ai_beta(&grid, norm_var, bsize, mi_row, mi_col);
-    let offset = av1_get_deltaq_offset(bit_depth, base_qindex, beta);
-    safe::clamp_sbq_from_offset(base_qindex, offset, delta_q_res, 20)
+    safe::get_sbq_perceptual_ai_safe(
+        &env::AllIntraEnv::new(env::EnvPtrs::cpi(cpi as *mut AV1_COMP)),
+        bsize,
+        mi_row,
+        mi_col,
+    )
 }
 
 // SAFETY: caller guarantees `cpi` points to an exclusively accessible `AV1_COMP`
 // during frame setup with `(*(*cpi).common.error).setjmp != 0`.
 pub unsafe extern "C-unwind" fn av1_init_mb_ur_var_buffer(cpi: *mut AV1_COMP) {
-    let cm = &raw mut (*cpi).common;
-    if !(*cpi).mb_delta_q.is_null() {
-        return;
-    }
-    let count = ((*cpi).frame_info.mb_rows * (*cpi).frame_info.mb_cols) as usize;
-    (*cpi).mb_delta_q = alloc_calloc_checked(
-        (*cm).error,
-        count,
-        c"Failed to allocate cpi->mb_delta_q at %s:%d",
-        c"Failed to allocate cpi->mb_delta_q",
-        782,
-        c"av1_init_mb_ur_var_buffer",
-    );
+    safe::init_ur_var_buffer_safe(&mut env::AllIntraEnv::new(env::EnvPtrs::cpi(cpi)));
 }
 
 // SAFETY: caller guarantees `cpi` points to an exclusively accessible `AV1_COMP`
 // during single-threaded frame setup with `mb_delta_q` allocated and
 // `(*(*cpi).common.error).setjmp != 0`.
 pub unsafe extern "C-unwind" fn av1_set_mb_ur_variance(cpi: *mut AV1_COMP) {
-    let cm = &raw const (*cpi).common;
-    let mi_rows = (*cm).mi_params.mi_rows;
-    let mi_cols = (*cm).mi_params.mi_cols;
-    let xd = &raw const (*cpi).td.mb.e_mbd;
-    let source = (*cpi).source;
-    let y_buffer = (*source).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let y_stride = (*source).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let block_size = (*(*cm).seq_params).sb_size as usize;
-    let num_mi_w = mi_size_wide[block_size] as i32;
-    let num_mi_h = mi_size_high[block_size] as i32;
-    let num_cols = (mi_cols + num_mi_w - 1) / num_mi_w;
-    let num_rows = (mi_rows + num_mi_h - 1) / num_mi_h;
-    let total = (num_rows * num_cols) as usize;
-    let error = (*cm).error;
-    let func = c"av1_set_mb_ur_variance";
-
-    let mb_delta_q0: *mut i32 = alloc_calloc_checked(
-        error,
-        total,
-        c"Failed to allocate mb_delta_q[0] at %s:%d",
-        c"Failed to allocate mb_delta_q[0]",
-        956,
-        func,
-    );
-    c_assert!(
-        (*error).setjmp != 0,
-        c"((cm)->error)->setjmp",
-        c"upstream/aom/av1/encoder/allintra_vis.c",
-        958,
-        func
-    );
-    let mb_delta_q1 = aom_calloc(total, core::mem::size_of::<i32>()) as *mut i32;
-    if mb_delta_q1.is_null() {
-        aom_free(mb_delta_q0.cast::<core::ffi::c_void>());
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                error,
-                AOM_CODEC_MEM_ERROR,
-                c"Failed to allocate mb_delta_q[1] at %s:%d".as_ptr(),
-                c"upstream/aom/av1/encoder/allintra_vis.c".as_ptr(),
-                958,
-            );
-        } else {
-            aom_internal_error(
-                error,
-                AOM_CODEC_MEM_ERROR,
-                c"Failed to allocate mb_delta_q[1]".as_ptr(),
-            );
-        }
-    }
-
-    let q0_slice = core::slice::from_raw_parts_mut(mb_delta_q0, total);
-    let q1_slice = core::slice::from_raw_parts_mut(mb_delta_q1, total);
-    let mut delta_q_avg = [0i32; 2];
-
-    for row in 0..num_rows {
-        for col in 0..num_cols {
-            let mut var = 0.0f64;
-            let mut num_of_var = 0.0f64;
-            let mut mi_row = row * num_mi_h;
-            while mi_row < mi_rows && mi_row < (row + 1) * num_mi_h {
-                let mut mi_col = col * num_mi_w;
-                while mi_col < mi_cols && mi_col < (col + 1) * num_mi_w {
-                    let row_offset_y = mi_row << 2;
-                    let col_offset_y = mi_col << 2;
-                    let mut buf = buf_2d {
-                        buf: y_buffer
-                            .wrapping_offset((row_offset_y * y_stride + col_offset_y) as isize),
-                        buf0: core::ptr::null_mut(),
-                        width: 0,
-                        height: 0,
-                        stride: y_stride,
-                    };
-                    let block_variance = av1_get_perpixel_variance_facade(
-                        cpi,
-                        xd,
-                        &raw mut buf,
-                        BLOCK_8X8,
-                        AOM_PLANE_Y,
-                    )
-                    .max(1);
-                    var += (block_variance as f64).ln();
-                    num_of_var += 1.0f64;
-                    mi_col += 2;
-                }
-                mi_row += 2;
-            }
-            var = (var / num_of_var).exp();
-            let (d0, d1) = safe::ur_model_delta_q(var);
-            let index = (row * num_cols + col) as usize;
-            q0_slice[index] = d0;
-            q1_slice[index] = d1;
-            delta_q_avg[0] += d0;
-            delta_q_avg[1] += d1;
-        }
-    }
-
-    let out = core::slice::from_raw_parts_mut((*cpi).mb_delta_q, total);
-    safe::finalize_ur_delta_q_map(
-        q0_slice,
-        q1_slice,
-        delta_q_avg,
-        (*cpi).oxcf.rc_cfg.cq_level,
-        (*cpi).oxcf.q_cfg.deltaq_strength,
-        out,
-    );
-
-    aom_free(mb_delta_q0.cast::<core::ffi::c_void>());
-    aom_free(mb_delta_q1.cast::<core::ffi::c_void>());
+    safe::set_mb_ur_variance_safe(&mut env::AllIntraEnv::new(env::EnvPtrs::cpi(cpi)));
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` whose
@@ -1527,16 +2263,11 @@ pub unsafe extern "C-unwind" fn av1_get_sbq_user_rating_based(
     mi_row: i32,
     mi_col: i32,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    if base_qindex == MINQ || base_qindex == MAXQ {
-        return base_qindex;
-    }
-    let bsize = (&raw const (*(*cm).seq_params).sb_size).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let index = safe::sbq_user_rating_index(bsize, mi_cols, mi_row, mi_col);
-    let delta_q = (&raw const (*cpi).mb_delta_q).read().add(index).read();
-    safe::sbq_user_rating_based(base_qindex, delta_q)
+    safe::get_sbq_user_rating_based_safe(
+        &env::AllIntraEnv::new(env::EnvPtrs::cpi(cpi as *mut AV1_COMP)),
+        mi_row,
+        mi_col,
+    )
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid structures with
@@ -1546,24 +2277,7 @@ pub unsafe extern "C-unwind" fn av1_get_sbq_variance_boost(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,
 ) -> i32 {
-    let cm = &raw const (*cpi).common;
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let seq = (&raw const (*cm).seq_params).read();
-    let bit_depth = (&raw const (*seq).bit_depth).read();
-    c_assert!(
-        (&raw const (*seq).sb_size).read() as i32 == BLOCK_64X64 as i32,
-        c"cm->seq_params->sb_size == BLOCK_64X64",
-        c"upstream/aom/av1/encoder/allintra_vis.c",
-        1081,
-        c"av1_get_sbq_variance_boost"
-    );
-    let variance = av1_get_variance_boost_block_variance(cpi, x);
-    let deltaq_strength = (&raw const (*cpi).oxcf.q_cfg.deltaq_strength).read();
-    let qstep_ratio = safe::variance_boost_qstep_ratio(variance, deltaq_strength);
-    let base_q = av1_convert_qindex_to_q(base_qindex, bit_depth);
-    let target_q = base_q / qstep_ratio;
-    let target_qindex = av1_convert_q_to_qindex(target_q, bit_depth);
-    safe::variance_boost_sb_qindex(base_qindex, target_qindex)
+    safe::get_sbq_variance_boost_safe(&env::AllIntraEnv::new(env::EnvPtrs::cpi_x(cpi, x)))
 }
 
 #[cfg(test)]
@@ -1628,5 +2342,28 @@ mod tests {
             &mut out,
         );
         assert!(out[0] <= out[1]);
+    }
+
+    #[test]
+    fn allintra_env_null_and_oob_guards_miri() {
+        let mut e = unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::default()) };
+        assert_eq!(e.alloc_pred_buf(), (false, 0));
+        assert_eq!(e.read_mb_delta_q(0), 0);
+        assert_eq!(e.read_mb_delta_q(usize::MAX), 0);
+        assert_eq!(e.ur_block_var(-1, -1), 0);
+        let l = safe::wiener_row_layout(BLOCK_8X8, 0, 16);
+        let mut qp: crate::av1::encoder::types::QUANT_PARAM = unsafe { core::mem::zeroed() };
+        assert_eq!(e.row_predict_txfm(-1, 0, &l, DC_PRED as PREDICTION_MODE), 0);
+        assert_eq!(e.row_quant_and_inv_txfm(&l, &mut qp, true), 0);
+        let mut acc = safe::WeberBlockAccum::new();
+        e.row_accum_block(-1, 0, 256, &mut acc);
+        e.row_setup_block(-1, 0, 0, 0);
+        e.report_mem_error(c"noop", None);
+        let len = e.with_weber_grid(|g, ext, prep| {
+            assert!(ext.is_none());
+            assert!(prep.is_none());
+            g.stats.len()
+        });
+        assert_eq!(len, 0);
     }
 }

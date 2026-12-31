@@ -18,18 +18,15 @@ use crate::aom_dsp::aom_dsp_rtcd::{aom_highbd_subtract_block, aom_subtract_block
 use crate::av1::common::av1_common_int::{av1_num_planes, max_block_high, max_block_wide};
 use crate::av1::common::av1_rtcd::{av1_highbd_inv_txfm_add, av1_inv_txfm_add};
 use crate::av1::common::blockd::{
-    av1_get_ext_tx_set_type, av1_get_max_eob, av1_get_max_uv_txsize, av1_get_tx_size,
-    av1_get_tx_type, get_bit_depth_info, get_plane_block_size, get_plane_type,
-    get_vartx_max_txsize, is_cur_buf_hbd, is_inter_block, update_txk_array,
+    av1_get_max_eob, av1_get_max_uv_txsize, av1_get_tx_size, av1_get_tx_type, get_bit_depth_info,
+    get_plane_block_size, get_plane_type, get_vartx_max_txsize, is_cur_buf_hbd, is_inter_block,
+    update_txk_array,
 };
 use crate::av1::common::cfl::cfl_store_tx;
 use crate::av1::common::common_data::{
-    block_size_high, block_size_wide, tx_size_high, tx_size_high_unit, tx_size_wide,
-    tx_size_wide_unit,
+    block_size_high, block_size_wide, tx_size_high_unit, tx_size_wide_unit,
 };
-use crate::av1::common::idct::av1_inverse_transform_block;
 use crate::av1::common::quant_common::{av1_get_iqmatrix, av1_get_qmatrix};
-use crate::av1::common::reconintra::av1_predict_intra_block_facade;
 use crate::av1::common::scan::get_scan;
 use crate::av1::common::txb_common::get_txb_ctx;
 use crate::av1::encoder::av1_quantize::{
@@ -41,11 +38,9 @@ use crate::av1::encoder::encodetxb::{
     av1_get_txb_entropy_context, core_impl::get_txb_entropy_context as get_txb_entropy_context_safe,
 };
 use crate::av1::encoder::hybrid_fwd_txfm::av1_fwd_txfm;
-use crate::av1::encoder::rd::av1_get_entropy_contexts;
 use crate::av1::encoder::rdopt_utils::get_visible_dimensions;
 use crate::av1::encoder::txb_rdopt::optimize_b_below;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[derive(Copy, Clone)]
@@ -81,11 +76,11 @@ pub(crate) mod core_impl {
     use core::mem::MaybeUninit;
 
     use crate::av1::common::blockd::{
-        av1_get_txb_size_index, get_plane_block_size, get_plane_type,
+        av1_get_ext_tx_set_type, av1_get_txb_size_index, get_plane_block_size, get_plane_type,
     };
     use crate::av1::common::common_data::{
-        htx_tab, mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high, tx_size_high_unit,
-        tx_size_wide, tx_size_wide_unit, txsize_to_bsize, vtx_tab,
+        block_size_wide, htx_tab, mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high,
+        tx_size_high_unit, tx_size_wide, tx_size_wide_unit, txsize_to_bsize, vtx_tab,
     };
     use crate::av1::common::entropy::get_txsize_entropy_ctx;
     use crate::av1::common::idct::av1_get_tx_scale;
@@ -605,6 +600,857 @@ pub(crate) mod core_impl {
             idy += mu_blocks_high;
         }
     }
+
+    #[inline(always)]
+    pub(crate) fn fill_entropy_ctx(dst: &mut [MaybeUninit<ENTROPY_CONTEXT>], ctx: ENTROPY_CONTEXT) {
+        dst.fill(MaybeUninit::new(ctx));
+    }
+
+    #[inline(always)]
+    pub(crate) fn assert_subtract_block_dims(rows: i32, cols: i32) {
+        c_assert!(
+            rows >= 4 && cols >= 4,
+            c"rows >= 4 && cols >= 4",
+            c"upstream/aom/av1/encoder/encodemb.c",
+            149,
+            c"av1_subtract_block"
+        );
+    }
+
+    #[inline(always)]
+    pub(crate) fn assert_bsize_valid(bsize: BLOCK_SIZE, line: u32, func: &'static core::ffi::CStr) {
+        c_assert!(
+            bsize < BLOCK_SIZES_ALL,
+            if line == 199 || line == 788 {
+                c"plane_bsize < BLOCK_SIZES_ALL"
+            } else {
+                c"bsize < BLOCK_SIZES_ALL"
+            },
+            c"upstream/aom/av1/encoder/encodemb.c",
+            line,
+            func
+        );
+    }
+
+    #[inline(always)]
+    pub(crate) fn subtract_txb_layout(
+        plane_bsize: BLOCK_SIZE,
+        blk_row: i32,
+        blk_col: i32,
+        tx_size: TX_SIZE,
+        src_stride: i32,
+        dst_stride: i32,
+    ) -> (i32, i32, i32, isize, isize, isize) {
+        let diff_stride = i32::from(block_size_wide[plane_bsize as usize]);
+        (
+            tx_size_high[tx_size as usize],
+            tx_size_wide[tx_size as usize],
+            diff_stride,
+            ((blk_row * diff_stride + blk_col) << MI_SIZE_LOG2) as isize,
+            ((blk_row * src_stride + blk_col) << MI_SIZE_LOG2) as isize,
+            ((blk_row * dst_stride + blk_col) << MI_SIZE_LOG2) as isize,
+        )
+    }
+
+    #[inline(always)]
+    pub(crate) fn should_dropout_qcoeff(
+        eob_in: usize,
+        max_eob: usize,
+        before: i32,
+        after: i32,
+    ) -> bool {
+        eob_in != 0 && (eob_in as i32) > before && (max_eob as i32) > before + after
+    }
+
+    #[inline(always)]
+    pub(crate) fn build_xform_param(
+        tx_type: TX_TYPE,
+        tx_size: TX_SIZE,
+        lossless: i32,
+        is_inter: i32,
+        reduced_tx_set_used: i32,
+        bd: i32,
+        is_hbd: i32,
+    ) -> TxfmParam {
+        TxfmParam {
+            tx_type,
+            tx_size,
+            lossless,
+            bd,
+            is_hbd,
+            tx_set_type: av1_get_ext_tx_set_type(tx_size, is_inter, reduced_tx_set_used),
+            eob: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn block_plane_offset(blk_row: i32, blk_col: i32, stride: i32) -> isize {
+        ((blk_row * stride + blk_col) << MI_SIZE_LOG2) as isize
+    }
+
+    #[inline]
+    pub(super) fn encode_sby_pass1_safe(e: &mut super::env::MbEnv, bsize: BLOCK_SIZE) {
+        e.subtract_plane_y(bsize);
+        let meta = e.plane_walk_meta(0, bsize);
+        if bsize == crate::av1::common::common_data::txsize_to_bsize[meta.tx_size as usize] {
+            e.encode_block_pass1_txb(0, 0, 0, bsize, meta.tx_size);
+        } else {
+            walk_transformed_blocks_in_plane(
+                bsize,
+                meta.tx_size,
+                meta.ss_x,
+                meta.ss_y,
+                meta.max_wide,
+                meta.max_high,
+                |blk, r, c, txs| e.encode_block_pass1_txb(blk, r, c, bsize, txs),
+            );
+        }
+    }
+
+    #[inline]
+    pub(super) fn encode_sb_safe(e: &mut super::env::MbEnv, bsize: BLOCK_SIZE, dry_run: RUN_TYPE) {
+        assert_bsize_valid(bsize, 762, c"av1_encode_sb");
+        let Some(sb) = e.begin_encode_sb() else {
+            return;
+        };
+        for plane in 0..sb.num_planes {
+            if plane != 0 && !sb.is_chroma_ref {
+                break;
+            }
+            let pm = e.sb_plane_meta(plane, bsize);
+            assert_bsize_valid(pm.plane_bsize, 788, c"av1_encode_sb");
+            let mut ta = [0 as ENTROPY_CONTEXT; 32];
+            let mut tl = [0 as ENTROPY_CONTEXT; 32];
+            e.get_entropy_ctx(plane, pm.plane_bsize, &mut ta, &mut tl);
+            let spec = EncodeInterPlaneSpec {
+                plane,
+                plane_bsize: pm.plane_bsize,
+                max_blocks_high: pm.max_high,
+                max_blocks_wide: pm.max_wide,
+                chroma_tx_size: pm.chroma_tx_size,
+                inter_tx_size: &pm.inter_tx_size,
+            };
+            walk_encode_sb_plane(&spec, pm.ss_x, pm.ss_y, pm.max_tx_size, |blk, r, c, txs| {
+                let tx_type = if !sb.skip_mode {
+                    let use_trellis = is_trellis_used(sb.enable_optimize_b, dry_run);
+                    let quant_idx = select_quant_idx(use_trellis);
+                    e.xform_quant_txb(
+                        plane,
+                        blk,
+                        r,
+                        c,
+                        pm.plane_bsize,
+                        txs,
+                        use_trellis,
+                        quant_idx,
+                        false,
+                        &mut ta,
+                        &mut tl,
+                    )
+                } else {
+                    e.clear_block_eob(plane, blk);
+                    DCT_DCT as TX_TYPE
+                };
+                let eob = e.set_txb_ctx_and_read_eob(plane, blk, r, c, txs, &mut ta, &mut tl);
+                if eob != 0 {
+                    e.inv_txfm_and_clear_skip(plane, blk, r, c, txs, tx_type, eob, true);
+                } else {
+                    e.on_zero_eob(plane, r, c, txs, true);
+                }
+            });
+        }
+    }
+
+    #[inline]
+    pub(super) fn encode_intra_block_plane_safe(
+        e: &mut super::env::MbEnv,
+        bsize: BLOCK_SIZE,
+        plane: i32,
+        dry_run: RUN_TYPE,
+        enable_optimize_b: TRELLIS_OPT_TYPE,
+    ) {
+        assert_bsize_valid(bsize, 928, c"av1_encode_intra_block_plane");
+        let Some(meta) = e.intra_plane_meta(plane, bsize) else {
+            return;
+        };
+        let mut ta = [0 as ENTROPY_CONTEXT; 32];
+        let mut tl = [0 as ENTROPY_CONTEXT; 32];
+        if enable_optimize_b != 0 {
+            e.get_entropy_ctx(plane, meta.plane_bsize, &mut ta, &mut tl);
+        }
+        let mut visit = |blk: i32, r: i32, c: i32, txs: TX_SIZE| {
+            let (skip_txfm, store_cfl_y) = e.predict_intra_txb(plane, r, c, txs);
+            let tx_type = if skip_txfm {
+                e.clear_block_eob(plane, blk);
+                DCT_DCT as TX_TYPE
+            } else {
+                let use_trellis = is_trellis_used(enable_optimize_b, dry_run);
+                let quant_idx = select_quant_idx(use_trellis);
+                e.xform_quant_txb(
+                    plane,
+                    blk,
+                    r,
+                    c,
+                    meta.plane_bsize,
+                    txs,
+                    use_trellis,
+                    quant_idx,
+                    true,
+                    &mut ta,
+                    &mut tl,
+                )
+            };
+            let eob = e.read_block_eob(plane, blk);
+            if eob != 0 {
+                e.inv_txfm_and_clear_skip(plane, blk, r, c, txs, tx_type, eob, false);
+            } else if plane == 0 {
+                e.on_zero_eob(plane, r, c, txs, false);
+            }
+            if plane == AOM_PLANE_Y && store_cfl_y {
+                e.store_cfl(r, c, txs, meta.plane_bsize);
+            }
+            let _ = e.set_txb_ctx_and_read_eob(plane, blk, r, c, txs, &mut ta, &mut tl);
+        };
+        if meta.plane_bsize
+            == crate::av1::common::common_data::txsize_to_bsize[meta.tx_size as usize]
+        {
+            visit(0, 0, 0, meta.tx_size);
+        } else {
+            walk_transformed_blocks_in_plane(
+                meta.plane_bsize,
+                meta.tx_size,
+                meta.ss_x,
+                meta.ss_y,
+                meta.max_wide,
+                meta.max_high,
+                visit,
+            );
+        }
+    }
+}
+
+mod env {
+    use core::mem::MaybeUninit;
+
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct WalkMeta {
+        pub(super) plane_bsize: BLOCK_SIZE,
+        pub(super) tx_size: TX_SIZE,
+        pub(super) ss_x: i32,
+        pub(super) ss_y: i32,
+        pub(super) max_wide: i32,
+        pub(super) max_high: i32,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct SbMeta {
+        pub(super) num_planes: i32,
+        pub(super) is_chroma_ref: bool,
+        pub(super) skip_mode: bool,
+        pub(super) enable_optimize_b: TRELLIS_OPT_TYPE,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct SbPlaneMeta {
+        pub(super) plane_bsize: BLOCK_SIZE,
+        pub(super) ss_x: i32,
+        pub(super) ss_y: i32,
+        pub(super) max_tx_size: TX_SIZE,
+        pub(super) max_wide: i32,
+        pub(super) max_high: i32,
+        pub(super) chroma_tx_size: TX_SIZE,
+        pub(super) inter_tx_size: [u8; 16],
+    }
+
+    pub(super) struct MbEnv {
+        cpi: *const AV1_COMP,
+        x: *mut MACROBLOCK,
+    }
+
+    #[derive(Clone, Copy)]
+    struct XformArgs {
+        pl: i32,
+        blk: i32,
+        r: i32,
+        c: i32,
+        pb: BLOCK_SIZE,
+        txs: TX_SIZE,
+        ut: i32,
+        qi: i32,
+        intra: bool,
+    }
+
+    enum Op<'a> {
+        SubtractPlaneY(BLOCK_SIZE),
+        WalkMeta(i32, BLOCK_SIZE, bool),
+        EncodePass1(i32, i32, i32, BLOCK_SIZE, TX_SIZE),
+        BeginSb,
+        SbPlaneMeta(i32, BLOCK_SIZE),
+        GetEntropyCtx(
+            i32,
+            BLOCK_SIZE,
+            &'a mut [ENTROPY_CONTEXT; 32],
+            &'a mut [ENTROPY_CONTEXT; 32],
+        ),
+        XformQuantTxb(
+            XformArgs,
+            &'a [ENTROPY_CONTEXT; 32],
+            &'a [ENTROPY_CONTEXT; 32],
+        ),
+        ClearEob(i32, i32),
+        ReadEob(i32, i32),
+        SetTxbCtxReadEob(
+            i32,
+            i32,
+            i32,
+            i32,
+            TX_SIZE,
+            &'a mut [ENTROPY_CONTEXT; 32],
+            &'a mut [ENTROPY_CONTEXT; 32],
+        ),
+        InvTxfm(i32, i32, i32, i32, TX_SIZE, TX_TYPE, u16, bool),
+        OnZeroEob(i32, i32, i32, TX_SIZE, bool),
+        PredictIntra(i32, i32, i32, TX_SIZE),
+        StoreCfl(i32, i32, TX_SIZE, BLOCK_SIZE),
+    }
+
+    enum Res {
+        Unit,
+        U16(u16),
+        TxType(TX_TYPE),
+        BoolPair(bool, bool),
+        Walk(Option<(BLOCK_SIZE, TX_SIZE, i32, i32, i32, i32)>),
+        Sb(Option<(i32, bool, bool, TRELLIS_OPT_TYPE)>),
+        SbPlane((BLOCK_SIZE, i32, i32, TX_SIZE, i32, i32, TX_SIZE, [u8; 16])),
+    }
+
+    // SAFETY: `cpi` and `x` satisfy `MbEnv::new`; all `cpi`/`common` accesses use
+    // disjoint leaf-field raw projections (never whole-struct `&*cpi`/`&*cm`/`&mut *x`/`&mut *xd`),
+    // and plane/segment/context indices are bounds-checked before dereferencing.
+    impl MbEnv {
+        // SAFETY: caller guarantees `cpi` is valid for concurrent read-only
+        // field access across tile workers and `x` is a valid thread-local
+        // `MACROBLOCK` whose buffers satisfy the calling entrypoint's contract.
+        #[inline]
+        pub(super) unsafe fn new(cpi: *const AV1_COMP, x: *mut MACROBLOCK) -> Self {
+            Self { cpi, x }
+        }
+
+        fn exec(&mut self, op: Op<'_>) -> Res {
+            exec_op(self.cpi, self.x, op)
+        }
+
+        #[inline]
+        pub(super) fn subtract_plane_y(&mut self, bsize: BLOCK_SIZE) {
+            let _ = self.exec(Op::SubtractPlaneY(bsize));
+        }
+        #[inline]
+        pub(super) fn plane_walk_meta(&mut self, plane: i32, bsize: BLOCK_SIZE) -> WalkMeta {
+            let Res::Walk(Some((pb, ts, sx, sy, mw, mh))) =
+                self.exec(Op::WalkMeta(plane, bsize, false))
+            else {
+                unreachable!()
+            };
+            WalkMeta {
+                plane_bsize: pb,
+                tx_size: ts,
+                ss_x: sx,
+                ss_y: sy,
+                max_wide: mw,
+                max_high: mh,
+            }
+        }
+        #[inline]
+        pub(super) fn intra_plane_meta(
+            &mut self,
+            plane: i32,
+            bsize: BLOCK_SIZE,
+        ) -> Option<WalkMeta> {
+            match self.exec(Op::WalkMeta(plane, bsize, true)) {
+                Res::Walk(Some((pb, ts, sx, sy, mw, mh))) => Some(WalkMeta {
+                    plane_bsize: pb,
+                    tx_size: ts,
+                    ss_x: sx,
+                    ss_y: sy,
+                    max_wide: mw,
+                    max_high: mh,
+                }),
+                Res::Walk(None) => None,
+                _ => unreachable!(),
+            }
+        }
+        #[inline]
+        pub(super) fn encode_block_pass1_txb(
+            &mut self,
+            blk: i32,
+            r: i32,
+            c: i32,
+            pb: BLOCK_SIZE,
+            txs: TX_SIZE,
+        ) {
+            let _ = self.exec(Op::EncodePass1(blk, r, c, pb, txs));
+        }
+        #[inline]
+        pub(super) fn begin_encode_sb(&mut self) -> Option<SbMeta> {
+            match self.exec(Op::BeginSb) {
+                Res::Sb(Some((np, cr, sm, ob))) => Some(SbMeta {
+                    num_planes: np,
+                    is_chroma_ref: cr,
+                    skip_mode: sm,
+                    enable_optimize_b: ob,
+                }),
+                Res::Sb(None) => None,
+                _ => unreachable!(),
+            }
+        }
+        #[inline]
+        pub(super) fn sb_plane_meta(&mut self, plane: i32, bsize: BLOCK_SIZE) -> SbPlaneMeta {
+            let Res::SbPlane((pb, sx, sy, mt, mw, mh, ct, it)) =
+                self.exec(Op::SbPlaneMeta(plane, bsize))
+            else {
+                unreachable!()
+            };
+            SbPlaneMeta {
+                plane_bsize: pb,
+                ss_x: sx,
+                ss_y: sy,
+                max_tx_size: mt,
+                max_wide: mw,
+                max_high: mh,
+                chroma_tx_size: ct,
+                inter_tx_size: it,
+            }
+        }
+        #[inline]
+        pub(super) fn get_entropy_ctx(
+            &mut self,
+            plane: i32,
+            pb: BLOCK_SIZE,
+            ta: &mut [ENTROPY_CONTEXT; 32],
+            tl: &mut [ENTROPY_CONTEXT; 32],
+        ) {
+            let _ = self.exec(Op::GetEntropyCtx(plane, pb, ta, tl));
+        }
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn xform_quant_txb(
+            &mut self,
+            plane: i32,
+            block: i32,
+            r: i32,
+            c: i32,
+            plane_bsize: BLOCK_SIZE,
+            tx_size: TX_SIZE,
+            use_trellis: i32,
+            quant_idx: i32,
+            intra: bool,
+            ta: &mut [ENTROPY_CONTEXT; 32],
+            tl: &mut [ENTROPY_CONTEXT; 32],
+        ) -> TX_TYPE {
+            let a = XformArgs {
+                pl: plane,
+                blk: block,
+                r,
+                c,
+                pb: plane_bsize,
+                txs: tx_size,
+                ut: use_trellis,
+                qi: quant_idx,
+                intra,
+            };
+            match self.exec(Op::XformQuantTxb(a, ta, tl)) {
+                Res::TxType(t) => t,
+                _ => unreachable!(),
+            }
+        }
+        #[inline]
+        pub(super) fn clear_block_eob(&mut self, plane: i32, blk: i32) {
+            let _ = self.exec(Op::ClearEob(plane, blk));
+        }
+        #[inline]
+        pub(super) fn read_block_eob(&mut self, plane: i32, blk: i32) -> u16 {
+            match self.exec(Op::ReadEob(plane, blk)) {
+                Res::U16(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn set_txb_ctx_and_read_eob(
+            &mut self,
+            plane: i32,
+            blk: i32,
+            r: i32,
+            c: i32,
+            txs: TX_SIZE,
+            ta: &mut [ENTROPY_CONTEXT; 32],
+            tl: &mut [ENTROPY_CONTEXT; 32],
+        ) -> u16 {
+            match self.exec(Op::SetTxbCtxReadEob(plane, blk, r, c, txs, ta, tl)) {
+                Res::U16(v) => v,
+                _ => unreachable!(),
+            }
+        }
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn inv_txfm_and_clear_skip(
+            &mut self,
+            plane: i32,
+            blk: i32,
+            r: i32,
+            c: i32,
+            txs: TX_SIZE,
+            tx_type: TX_TYPE,
+            eob: u16,
+            clear_skip: bool,
+        ) {
+            let _ = self.exec(Op::InvTxfm(plane, blk, r, c, txs, tx_type, eob, clear_skip));
+        }
+        #[inline]
+        pub(super) fn on_zero_eob(
+            &mut self,
+            plane: i32,
+            r: i32,
+            c: i32,
+            txs: TX_SIZE,
+            mask_skip: bool,
+        ) {
+            let _ = self.exec(Op::OnZeroEob(plane, r, c, txs, mask_skip));
+        }
+        #[inline]
+        pub(super) fn predict_intra_txb(
+            &mut self,
+            plane: i32,
+            r: i32,
+            c: i32,
+            txs: TX_SIZE,
+        ) -> (bool, bool) {
+            match self.exec(Op::PredictIntra(plane, r, c, txs)) {
+                Res::BoolPair(a, b) => (a, b),
+                _ => unreachable!(),
+            }
+        }
+        #[inline]
+        pub(super) fn store_cfl(&mut self, r: i32, c: i32, txs: TX_SIZE, pb: BLOCK_SIZE) {
+            let _ = self.exec(Op::StoreCfl(r, c, txs, pb));
+        }
+    }
+
+    fn exec_op(cpi: *const AV1_COMP, x: *mut MACROBLOCK, op: Op<'_>) -> Res {
+        use crate::av1::common::idct::av1_inverse_transform_block as inv_txfm;
+        use crate::av1::common::reconintra::av1_predict_intra_block_facade as pred_intra;
+        use crate::av1::encoder::rd::av1_get_entropy_contexts as get_ectx;
+        use core_impl::{block_plane_offset as bpo, build_quant_param as mk_qp};
+        let bad_blk = |blk: i32| blk < 0 || (blk as usize) >= 1024;
+        let bad_pl = |pl: i32| !(0..3).contains(&pl);
+        let bad_tx = |txs: TX_SIZE| (txs as usize) >= TX_SIZES_ALL as usize;
+        let bad_bs = |bs: BLOCK_SIZE| (bs as usize) >= BLOCK_SIZES_ALL as usize;
+        let guard_ret = if cpi.is_null() || x.is_null() {
+            Some(match op {
+                Op::BeginSb => Res::Sb(None),
+                Op::WalkMeta(..) => Res::Walk(None),
+                Op::SbPlaneMeta(..) => Res::SbPlane((
+                    BLOCK_4X4,
+                    0,
+                    0,
+                    TX_4X4 as TX_SIZE,
+                    0,
+                    0,
+                    TX_4X4 as TX_SIZE,
+                    [0; 16],
+                )),
+                Op::ReadEob(..) | Op::SetTxbCtxReadEob(..) => Res::U16(0),
+                Op::PredictIntra(..) => Res::BoolPair(false, false),
+                Op::XformQuantTxb(..) => Res::TxType(DCT_DCT as TX_TYPE),
+                _ => Res::Unit,
+            })
+        } else {
+            match &op {
+                Op::SubtractPlaneY(bs) if bad_bs(*bs) => Some(Res::Unit),
+                Op::WalkMeta(pl, bs, _) if bad_pl(*pl) || bad_bs(*bs) => Some(Res::Walk(None)),
+                Op::EncodePass1(blk, r, c, pb, txs)
+                    if bad_blk(*blk) || *r < 0 || *c < 0 || bad_bs(*pb) || bad_tx(*txs) =>
+                {
+                    Some(Res::Unit)
+                }
+                Op::SbPlaneMeta(pl, bs) if bad_pl(*pl) || bad_bs(*bs) => Some(Res::SbPlane((
+                    BLOCK_4X4,
+                    0,
+                    0,
+                    TX_4X4 as TX_SIZE,
+                    0,
+                    0,
+                    TX_4X4 as TX_SIZE,
+                    [0; 16],
+                ))),
+                Op::GetEntropyCtx(pl, pb, _, _) if bad_pl(*pl) || bad_bs(*pb) => Some(Res::Unit),
+                Op::XformQuantTxb(a, _, _)
+                    if bad_pl(a.pl)
+                        || bad_blk(a.blk)
+                        || a.r < 0
+                        || a.c < 0
+                        || bad_bs(a.pb)
+                        || bad_tx(a.txs) =>
+                {
+                    Some(Res::TxType(DCT_DCT as TX_TYPE))
+                }
+                Op::ClearEob(pl, blk) if bad_pl(*pl) || bad_blk(*blk) => Some(Res::Unit),
+                Op::ReadEob(pl, blk) if bad_pl(*pl) || bad_blk(*blk) => Some(Res::U16(0)),
+                Op::SetTxbCtxReadEob(pl, blk, _, _, txs, _, _)
+                    if bad_pl(*pl) || bad_blk(*blk) || bad_tx(*txs) =>
+                {
+                    Some(Res::U16(0))
+                }
+                Op::InvTxfm(pl, blk, r, c, txs, _, _, _)
+                    if bad_pl(*pl) || bad_blk(*blk) || *r < 0 || *c < 0 || bad_tx(*txs) =>
+                {
+                    Some(Res::Unit)
+                }
+                Op::OnZeroEob(pl, r, c, txs, _)
+                    if bad_pl(*pl) || *r < 0 || *c < 0 || bad_tx(*txs) =>
+                {
+                    Some(Res::Unit)
+                }
+                Op::PredictIntra(pl, r, c, txs)
+                    if bad_pl(*pl) || *r < 0 || *c < 0 || bad_tx(*txs) =>
+                {
+                    Some(Res::BoolPair(false, false))
+                }
+                Op::StoreCfl(r, c, txs, pb) if *r < 0 || *c < 0 || bad_tx(*txs) || bad_bs(*pb) => {
+                    Some(Res::Unit)
+                }
+                _ => None,
+            }
+        };
+        if let Some(r) = guard_ret {
+            return r;
+        }
+        let ctx_ok = |r: i32, c: i32, txs: TX_SIZE| {
+            let (w, h) = (
+                tx_size_wide_unit[txs as usize] as usize,
+                tx_size_high_unit[txs as usize] as usize,
+            );
+            c >= 0
+                && r >= 0
+                && (c as usize).saturating_add(w) <= 32
+                && (r as usize).saturating_add(h) <= 32
+        };
+        // SAFETY: `cpi` and `x` are non-null and satisfy `MbEnv::new`; all
+        // `cpi`/`common` reads use disjoint leaf-field raw projections.
+        unsafe {
+            let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
+            match op {
+                Op::SubtractPlaneY(bs) => {
+                    av1_subtract_plane(x, bs, 0, (&raw const (*cpi).do_border_pad).read());
+                    Res::Unit
+                }
+                Op::WalkMeta(pl, bs, cc) => {
+                    if !(0..3).contains(&pl) || (cc && pl != 0 && !(*xd).is_chroma_ref) {
+                        return Res::Walk(None);
+                    }
+                    let pd = &raw const (*xd).plane[pl as usize];
+                    let (sx, sy) = ((*pd).subsampling_x, (*pd).subsampling_y);
+                    let pb = if cc {
+                        get_plane_block_size(bs, sx, sy)
+                    } else {
+                        bs
+                    };
+                    let (ts, mw, mh) = (
+                        av1_get_tx_size(pl, xd),
+                        max_block_wide(xd, pb, pl),
+                        max_block_high(xd, pb, pl),
+                    );
+                    Res::Walk(Some((pb, ts, sx, sy, mw, mh)))
+                }
+                Op::EncodePass1(blk, r, c, pb, txs) => {
+                    let (p, pd) = (&raw mut (*x).plane[0], &raw mut (*xd).plane[0]);
+                    let mut tp = MaybeUninit::<TxfmParam>::uninit();
+                    let mut qp = mk_qp(
+                        txs,
+                        0,
+                        1,
+                        (&raw const (*cpi).oxcf.q_cfg.quant_b_adapt).read(),
+                    );
+                    av1_setup_xform(cm, x, txs, 0, tp.as_mut_ptr());
+                    av1_setup_qmatrix(&raw const (*cm).quant_params, xd, 0, txs, 0, &raw mut qp);
+                    av1_xform_quant(x, 0, blk, r, c, pb, tp.as_mut_ptr(), &raw const qp);
+                    let eob = i32::from(*(*p).eobs.offset(blk as isize));
+                    if eob > 0 {
+                        let (tp, st) = (tp.assume_init_mut(), (*pd).dst.stride);
+                        tp.eob = eob;
+                        let f = if tp.is_hbd != 0 {
+                            *av1_highbd_inv_txfm_add
+                        } else {
+                            *av1_inv_txfm_add
+                        };
+                        let dq = (*p).dqcoeff.offset((blk << 4) as isize);
+                        f.unwrap()(dq, (*pd).dst.buf.offset(bpo(r, c, st)), st, tp);
+                    }
+                    Res::Unit
+                }
+                Op::BeginSb => {
+                    let m = (*xd).mi.read();
+                    (*m).skip_txfm = 1;
+                    if (*x).txfm_search_info.skip_txfm != 0 {
+                        return Res::Sb(None);
+                    }
+                    let sg = ((*m).segment_id() as usize).min(MAX_SEGMENTS as usize - 1);
+                    let ob = (&raw const (*cpi).optimize_seg_arr[sg]).read();
+                    Res::Sb(Some((
+                        av1_num_planes(cm),
+                        (*xd).is_chroma_ref,
+                        (*m).skip_mode() != 0,
+                        ob,
+                    )))
+                }
+                Op::SbPlaneMeta(pl, bs) => {
+                    let (m, pd) = (
+                        (*xd).mi.read(),
+                        &raw const (*xd).plane[(pl as usize).min(2)],
+                    );
+                    let (sx, sy) = ((*pd).subsampling_x, (*pd).subsampling_y);
+                    let pb = get_plane_block_size(bs, sx, sy);
+                    let cts = if pl != 0 {
+                        av1_get_max_uv_txsize((*m).bsize, sx, sy)
+                    } else {
+                        0
+                    };
+                    let mt = get_vartx_max_txsize(xd, pb, pl) as TX_SIZE;
+                    let (mw, mh) = (max_block_wide(xd, pb, pl), max_block_high(xd, pb, pl));
+                    Res::SbPlane((pb, sx, sy, mt, mw, mh, cts, (*m).inter_tx_size))
+                }
+                Op::GetEntropyCtx(pl, pb, ta, tl) => {
+                    let pd = &raw const (*xd).plane[(pl as usize).min(2)];
+                    get_ectx(pb, pd, ta.as_mut_ptr(), tl.as_mut_ptr());
+                    Res::Unit
+                }
+                Op::XformQuantTxb(a, ta, tl) => {
+                    let red = i32::from((&raw const (*cm).features.reduced_tx_set_used).read());
+                    let pt = if a.intra {
+                        get_plane_type(a.pl)
+                    } else {
+                        (*xd).plane[(a.pl as usize).min(2)].plane_type
+                    };
+                    let tt = av1_get_tx_type(xd, pt, a.r, a.c, a.txs, red);
+                    let stt = if a.intra && is_stat_generation_stage(cpi) != 0 {
+                        0
+                    } else {
+                        tt
+                    };
+                    let pad = (&raw const (*cpi).do_border_pad).read();
+                    av1_subtract_txb(x, a.pl, a.pb, a.c, a.r, a.txs, stt, pad);
+                    let qba = (&raw const (*cpi).oxcf.q_cfg.quant_b_adapt).read();
+                    let (mut tp, mut qp) = (
+                        MaybeUninit::<TxfmParam>::uninit(),
+                        mk_qp(a.txs, a.ut, a.qi, qba),
+                    );
+                    av1_setup_xform(cm, x, a.txs, tt, tp.as_mut_ptr());
+                    av1_setup_qmatrix(
+                        &raw const (*cm).quant_params,
+                        xd,
+                        a.pl,
+                        a.txs,
+                        tt,
+                        &raw mut qp,
+                    );
+                    av1_xform_quant(
+                        x,
+                        a.pl,
+                        a.blk,
+                        a.r,
+                        a.c,
+                        a.pb,
+                        tp.as_mut_ptr(),
+                        &raw const qp,
+                    );
+                    if a.ut != 0
+                        && a.c >= 0
+                        && a.r >= 0
+                        && (a.c as usize) < 32
+                        && (a.r as usize) < 32
+                    {
+                        let (mut tc, mut dum) = (core::mem::zeroed::<txb_ctx>(), 0i32);
+                        let (ap, lp) =
+                            (ta.as_ptr().add(a.c as usize), tl.as_ptr().add(a.r as usize));
+                        get_txb_ctx(a.pb, a.txs, a.pl, ap, lp, &raw mut tc);
+                        av1_optimize_b(cpi, x, a.pl, a.blk, a.txs, tt, &raw const tc, &raw mut dum);
+                    }
+                    Res::TxType(tt)
+                }
+                Op::ClearEob(pl, blk) => {
+                    let p = &raw mut (*x).plane[(pl as usize).min(2)];
+                    if blk >= 0 && !(*p).eobs.is_null() && !(*p).txb_entropy_ctx.is_null() {
+                        *(*p).eobs.add(blk as usize) = 0;
+                        *(*p).txb_entropy_ctx.add(blk as usize) = 0;
+                    }
+                    Res::Unit
+                }
+                Op::ReadEob(pl, blk) => {
+                    let ep = (*x).plane[(pl as usize).min(2)].eobs;
+                    Res::U16(if blk >= 0 && !ep.is_null() {
+                        *ep.add(blk as usize)
+                    } else {
+                        0
+                    })
+                }
+                Op::SetTxbCtxReadEob(pl, blk, r, c, txs, ta, tl) => {
+                    if blk >= 0 && ctx_ok(r, c, txs) {
+                        let (ap, lp) = (
+                            ta.as_mut_ptr().add(c as usize),
+                            tl.as_mut_ptr().add(r as usize),
+                        );
+                        av1_set_txb_context(x, pl, blk, txs, ap, lp);
+                    }
+                    let ep = (*x).plane[(pl as usize).min(2)].eobs;
+                    Res::U16(if blk >= 0 && !ep.is_null() {
+                        *ep.add(blk as usize)
+                    } else {
+                        0
+                    })
+                }
+                Op::InvTxfm(pl, blk, r, c, txs, tt, eob, cs) => {
+                    if cs {
+                        (*(*xd).mi.read()).skip_txfm = 0;
+                    }
+                    let u = (pl as usize).min(2);
+                    let (p, pd) = (&raw const (*x).plane[u], &raw const (*xd).plane[u]);
+                    let (st, dq) = ((*pd).dst.stride, (*p).dqcoeff.offset((blk << 4) as isize));
+                    let red = i32::from((&raw const (*cm).features.reduced_tx_set_used).read());
+                    inv_txfm(
+                        xd,
+                        dq,
+                        pl,
+                        tt,
+                        txs,
+                        (*pd).dst.buf.offset(bpo(r, c, st)),
+                        st,
+                        i32::from(eob),
+                        red,
+                    );
+                    Res::Unit
+                }
+                Op::OnZeroEob(pl, r, c, txs, ms) => {
+                    if ms {
+                        (*(*xd).mi.read()).skip_txfm &= 1;
+                    }
+                    if pl == 0 {
+                        update_txk_array(xd, r, c, txs, 0);
+                    }
+                    Res::Unit
+                }
+                Op::PredictIntra(pl, r, c, txs) => {
+                    pred_intra(cm, xd, pl, c, r, txs);
+                    Res::BoolPair((*(*xd).mi.read()).skip_txfm != 0, (*xd).cfl.store_y != 0)
+                }
+                Op::StoreCfl(r, c, txs, pb) => {
+                    cfl_store_tx(xd, r, c, txs, pb);
+                    Res::Unit
+                }
+            }
+        }
+    }
 }
 
 // SAFETY: caller guarantees `x` points to a valid `MACROBLOCK` with `plane[plane].txb_entropy_ctx[block]`
@@ -613,35 +1459,19 @@ pub(crate) mod core_impl {
 #[inline(always)]
 pub(crate) unsafe extern "C-unwind" fn av1_set_txb_context(
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
+    pl: i32,
+    blk: i32,
+    txs: TX_SIZE,
     a: *mut ENTROPY_CONTEXT,
     l: *mut ENTROPY_CONTEXT,
 ) {
-    let ctx = *(*x).plane[plane as usize]
-        .txb_entropy_ctx
-        .offset(block as isize) as ENTROPY_CONTEXT;
-    let w_units = tx_size_wide_unit[tx_size as usize] as usize;
-    let h_units = tx_size_high_unit[tx_size as usize] as usize;
-    if w_units == 1 {
-        a.write(ctx);
-    } else if w_units == 2 {
-        a.write(ctx);
-        a.add(1).write(ctx);
-    } else {
-        core::slice::from_raw_parts_mut(a.cast::<MaybeUninit<ENTROPY_CONTEXT>>(), w_units)
-            .fill(MaybeUninit::new(ctx));
-    }
-    if h_units == 1 {
-        l.write(ctx);
-    } else if h_units == 2 {
-        l.write(ctx);
-        l.add(1).write(ctx);
-    } else {
-        core::slice::from_raw_parts_mut(l.cast::<MaybeUninit<ENTROPY_CONTEXT>>(), h_units)
-            .fill(MaybeUninit::new(ctx));
-    }
+    let ctx = *(*x).plane[pl as usize].txb_entropy_ctx.offset(blk as isize) as ENTROPY_CONTEXT;
+    let (w, h) = (
+        tx_size_wide_unit[txs as usize] as usize,
+        tx_size_high_unit[txs as usize] as usize,
+    );
+    core_impl::fill_entropy_ctx(core::slice::from_raw_parts_mut(a.cast(), w), ctx);
+    core_impl::fill_entropy_ctx(core::slice::from_raw_parts_mut(l.cast(), h), ctx);
 }
 
 #[inline]
@@ -669,31 +1499,23 @@ pub(crate) unsafe extern "C-unwind" fn av1_cost_skip_txb(
 #[cold]
 #[inline(never)]
 unsafe fn fill_residue_outside_frame_border(
-    diff: *mut i16,
-    diff_stride: isize,
-    tx_cols: usize,
-    tx_rows: usize,
-    visible_cols: usize,
-    visible_rows: usize,
-    tx_type: TX_TYPE,
+    d: *mut i16,
+    ds: isize,
+    tc: usize,
+    tr: usize,
+    vc: usize,
+    vr: usize,
+    tt: TX_TYPE,
 ) {
-    let mut row_ptrs: [MaybeUninit<&mut [i16]>; 128] = [const { MaybeUninit::uninit() }; 128];
-    for (r, slot) in row_ptrs[..tx_rows].iter_mut().enumerate() {
+    let mut rp: [MaybeUninit<&mut [i16]>; 128] = [const { MaybeUninit::uninit() }; 128];
+    for (r, slot) in rp[..tr].iter_mut().enumerate() {
         slot.write(core::slice::from_raw_parts_mut(
-            diff.offset(r as isize * diff_stride),
-            tx_cols,
+            d.offset(r as isize * ds),
+            tc,
         ));
     }
-    let row_slices =
-        core::slice::from_raw_parts_mut(row_ptrs.as_mut_ptr().cast::<&mut [i16]>(), tx_rows);
-    core_impl::fill_residue_outside_frame_rows(
-        row_slices,
-        tx_cols,
-        tx_rows,
-        visible_cols,
-        visible_rows,
-        tx_type,
-    );
+    let rows = core::slice::from_raw_parts_mut(rp.as_mut_ptr().cast(), tr);
+    core_impl::fill_residue_outside_frame_rows(rows, tc, tr, vc, vr, tt);
 }
 
 // SAFETY: caller guarantees `x` points to a valid `MACROBLOCK`, `src8`/`pred8`/`diff`
@@ -702,79 +1524,42 @@ unsafe fn fill_residue_outside_frame_border(
 // `rows <= 128`.
 pub unsafe extern "C-unwind" fn av1_subtract_block(
     x: *const MACROBLOCK,
-    rows: i32,
-    cols: i32,
-    diff: *mut i16,
-    diff_stride: isize,
-    src8: *const u8,
-    src_stride: isize,
-    pred8: *const u8,
-    pred_stride: isize,
-    plane: i32,
-    plane_bsize: BLOCK_SIZE,
-    blk_col: i32,
-    blk_row: i32,
-    tx_type: TX_TYPE,
-    do_border_pad: bool,
+    r: i32,
+    c: i32,
+    d: *mut i16,
+    ds: isize,
+    s: *const u8,
+    ss: isize,
+    p: *const u8,
+    ps: isize,
+    pl: i32,
+    pb: BLOCK_SIZE,
+    bc: i32,
+    br: i32,
+    tt: TX_TYPE,
+    pad: bool,
 ) {
-    c_assert!(
-        rows >= 4 && cols >= 4,
-        c"rows >= 4 && cols >= 4",
-        c"upstream/aom/av1/encoder/encodemb.c",
-        149,
-        c"av1_subtract_block"
-    );
-    let xd = &raw const (*x).e_mbd;
-    let bd_info = get_bit_depth_info(xd);
-    if bd_info.use_highbitdepth_buf != 0 {
-        aom_highbd_subtract_block.expect("non-null function pointer")(
-            rows,
-            cols,
-            diff,
-            diff_stride,
-            src8,
-            src_stride,
-            pred8,
-            pred_stride,
-        );
+    core_impl::assert_subtract_block_dims(r, c);
+    let hbd = get_bit_depth_info(&raw const (*x).e_mbd).use_highbitdepth_buf != 0;
+    (if hbd {
+        *aom_highbd_subtract_block
     } else {
-        aom_subtract_block.expect("non-null function pointer")(
-            rows,
-            cols,
-            diff,
-            diff_stride,
-            src8,
-            src_stride,
-            pred8,
-            pred_stride,
-        );
-    }
-    if !do_border_pad {
+        *aom_subtract_block
+    })
+    .expect("non-null")(r, c, d, ds, s, ss, p, ps);
+    if !pad {
         return;
     }
-    let mut visible_cols = 0i32;
-    let mut visible_rows = 0i32;
-    let is_border_block = get_visible_dimensions(
-        x,
-        plane,
-        plane_bsize,
-        blk_col,
-        blk_row,
-        cols,
-        rows,
-        true,
-        &raw mut visible_cols,
-        &raw mut visible_rows,
-    );
-    if is_border_block != 0 {
+    let (mut vc, mut vr) = (0i32, 0i32);
+    if get_visible_dimensions(x, pl, pb, bc, br, c, r, true, &raw mut vc, &raw mut vr) != 0 {
         fill_residue_outside_frame_border(
-            diff,
-            diff_stride,
-            cols as usize,
-            rows as usize,
-            visible_cols as usize,
-            visible_rows as usize,
-            tx_type,
+            d,
+            ds,
+            c as usize,
+            r as usize,
+            vc as usize,
+            vr as usize,
+            tt,
         );
     }
 }
@@ -785,48 +1570,41 @@ pub unsafe extern "C-unwind" fn av1_subtract_block(
 #[inline]
 pub unsafe extern "C-unwind" fn av1_subtract_txb(
     x: *mut MACROBLOCK,
-    plane: i32,
-    plane_bsize: BLOCK_SIZE,
-    blk_col: i32,
-    blk_row: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    do_border_pad: bool,
+    pl: i32,
+    pb: BLOCK_SIZE,
+    bc: i32,
+    br: i32,
+    txs: TX_SIZE,
+    tt: TX_TYPE,
+    pad: bool,
 ) {
-    let p = &raw const (*x).plane[plane as usize];
-    let pd = &raw const (*x).e_mbd.plane[plane as usize];
-    let diff_stride = i32::from(block_size_wide[plane_bsize as usize]);
-    let src_stride = (*p).src.stride;
-    let dst_stride = (*pd).dst.stride;
-    let tx1d_width = tx_size_wide[tx_size as usize];
-    let tx1d_height = tx_size_high[tx_size as usize];
-    let dst = (*pd)
-        .dst
-        .buf
-        .offset(((blk_row * dst_stride + blk_col) << MI_SIZE_LOG2) as isize);
-    let src = (*p)
-        .src
-        .buf
-        .offset(((blk_row * src_stride + blk_col) << MI_SIZE_LOG2) as isize);
-    let src_diff = (*p)
-        .src_diff
-        .offset(((blk_row * diff_stride + blk_col) << MI_SIZE_LOG2) as isize);
+    let (p, pd) = (
+        &raw const (*x).plane[pl as usize],
+        &raw const (*x).e_mbd.plane[pl as usize],
+    );
+    let (ss, ds) = ((*p).src.stride, (*pd).dst.stride);
+    let (h, w, dfs, dof, sof, pdof) = core_impl::subtract_txb_layout(pb, br, bc, txs, ss, ds);
+    let (db, sb, pr) = (
+        (*p).src_diff.offset(dof),
+        (*p).src.buf.offset(sof),
+        (*pd).dst.buf.offset(pdof),
+    );
     av1_subtract_block(
         x,
-        tx1d_height,
-        tx1d_width,
-        src_diff,
-        diff_stride as isize,
-        src,
-        src_stride as isize,
-        dst,
-        dst_stride as isize,
-        plane,
-        plane_bsize,
-        blk_col,
-        blk_row,
-        tx_type,
-        do_border_pad,
+        h,
+        w,
+        db,
+        dfs as isize,
+        sb,
+        ss as isize,
+        pr,
+        ds as isize,
+        pl,
+        pb,
+        bc,
+        br,
+        tt,
+        pad,
     );
 }
 
@@ -834,21 +1612,20 @@ pub unsafe extern "C-unwind" fn av1_subtract_txb(
 // and `e_mbd.plane[plane]` buffers covering `plane_bsize`.
 pub unsafe extern "C-unwind" fn av1_subtract_plane(
     x: *mut MACROBLOCK,
-    plane_bsize: BLOCK_SIZE,
-    plane: i32,
-    do_border_pad: bool,
+    pb: BLOCK_SIZE,
+    pl: i32,
+    pad: bool,
 ) {
-    let p = &raw const (*x).plane[plane as usize];
-    let pd = &raw const (*x).e_mbd.plane[plane as usize];
-    c_assert!(
-        plane_bsize < BLOCK_SIZES_ALL,
-        c"plane_bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/encoder/encodemb.c",
-        199,
-        c"av1_subtract_plane"
+    core_impl::assert_bsize_valid(pb, 199, c"av1_subtract_plane");
+    let (p, pd) = (
+        &raw const (*x).plane[pl as usize],
+        &raw const (*x).e_mbd.plane[pl as usize],
     );
-    let bw = i32::from(block_size_wide[plane_bsize as usize]);
-    let bh = i32::from(block_size_high[plane_bsize as usize]);
+    let (bw, bh) = (
+        i32::from(block_size_wide[pb as usize]),
+        i32::from(block_size_high[pb as usize]),
+    );
+    let (ss, ds) = ((*p).src.stride as isize, (*pd).dst.stride as isize);
     av1_subtract_block(
         x,
         bh,
@@ -856,15 +1633,15 @@ pub unsafe extern "C-unwind" fn av1_subtract_plane(
         (*p).src_diff,
         bw as isize,
         (*p).src.buf,
-        (*p).src.stride as isize,
+        ss,
         (*pd).dst.buf,
-        (*pd).dst.stride as isize,
-        plane,
-        plane_bsize,
+        ds,
+        pl,
+        pb,
         0,
         0,
         DCT_DCT as TX_TYPE,
-        do_border_pad,
+        pad,
     );
 }
 
@@ -873,80 +1650,58 @@ pub unsafe extern "C-unwind" fn av1_subtract_plane(
 pub unsafe extern "C-unwind" fn av1_optimize_b(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txb_ctx: *const TXB_CTX,
-    rate_cost: *mut i32,
+    p: i32,
+    b: i32,
+    ts: TX_SIZE,
+    tt: TX_TYPE,
+    tc: *const TXB_CTX,
+    rc: *mut i32,
 ) -> i32 {
-    optimize_b_below(
-        cpi,
-        x,
-        plane,
-        block,
-        tx_size,
-        tx_type,
-        txb_ctx,
-        rate_cost,
-        i32::MAX,
-    )
+    optimize_b_below(cpi, x, p, b, ts, tt, tc, rc, i32::MAX)
 }
 
 // SAFETY: caller guarantees `mb` points to a valid `MACROBLOCK` whose `plane[plane]`
 // coefficient buffers cover `block` for `tx_size`.
 pub unsafe extern "C-unwind" fn av1_dropout_qcoeff(
     mb: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    qindex: i32,
+    pl: i32,
+    blk: i32,
+    txs: TX_SIZE,
+    tt: TX_TYPE,
+    q: i32,
 ) {
-    let Some((before, after)) = core_impl::dropout_qcoeff_params(tx_size, qindex) else {
-        return;
-    };
-    av1_dropout_qcoeff_num(mb, plane, block, tx_size, tx_type, before, after);
+    if let Some((bef, aft)) = core_impl::dropout_qcoeff_params(txs, q) {
+        av1_dropout_qcoeff_num(mb, pl, blk, txs, tt, bef, aft);
+    }
 }
 
 // SAFETY: caller guarantees `mb` points to a valid `MACROBLOCK` whose `plane[plane]`
 // `qcoeff`, `dqcoeff`, `eobs`, and `txb_entropy_ctx` cover `block` for `tx_size`.
 pub unsafe extern "C-unwind" fn av1_dropout_qcoeff_num(
     mb: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    dropout_num_before: i32,
-    dropout_num_after: i32,
+    pl: i32,
+    blk: i32,
+    txs: TX_SIZE,
+    tt: TX_TYPE,
+    bef: i32,
+    aft: i32,
 ) {
-    let p = &raw const (*mb).plane[plane as usize];
-    let eob_in = usize::from(*(*p).eobs.offset(block as isize));
-    let max_eob = av1_get_max_eob(tx_size) as usize;
-    if eob_in == 0
-        || (eob_in as i32) <= dropout_num_before
-        || (max_eob as i32) <= dropout_num_before + dropout_num_after
-    {
+    let p = &raw const (*mb).plane[pl as usize];
+    let (eob, max) = (
+        usize::from(*(*p).eobs.offset(blk as isize)),
+        av1_get_max_eob(txs) as usize,
+    );
+    if !core_impl::should_dropout_qcoeff(eob, max, bef, aft) {
         return;
     }
-    let scan_order = get_scan(tx_size, tx_type);
-    let block_offset = (block << 4) as isize;
-    let qcoeff_slice = core::slice::from_raw_parts_mut((*p).qcoeff.offset(block_offset), max_eob);
-    let dqcoeff_slice = core::slice::from_raw_parts_mut((*p).dqcoeff.offset(block_offset), max_eob);
-    let scan_slice = core::slice::from_raw_parts((*scan_order).scan, eob_in);
-    let new_eob = core_impl::dropout_qcoeff_num(
-        qcoeff_slice,
-        dqcoeff_slice,
-        scan_slice,
-        eob_in,
-        max_eob,
-        dropout_num_before,
-        dropout_num_after,
-    );
-    if new_eob != eob_in {
-        *(*p).eobs.offset(block as isize) = new_eob as u16;
-        *(*p).txb_entropy_ctx.offset(block as isize) =
-            get_txb_entropy_context_safe(qcoeff_slice, scan_slice, new_eob);
+    let off = (blk << 4) as isize;
+    let qc = core::slice::from_raw_parts_mut((*p).qcoeff.offset(off), max);
+    let dq = core::slice::from_raw_parts_mut((*p).dqcoeff.offset(off), max);
+    let sc = core::slice::from_raw_parts((*get_scan(txs, tt)).scan, eob);
+    let ne = core_impl::dropout_qcoeff_num(qc, dq, sc, eob, max, bef, aft);
+    if ne != eob {
+        *(*p).eobs.offset(blk as isize) = ne as u16;
+        *(*p).txb_entropy_ctx.offset(blk as isize) = get_txb_entropy_context_safe(qc, sc, ne);
     }
 }
 
@@ -955,35 +1710,34 @@ pub unsafe extern "C-unwind" fn av1_dropout_qcoeff_num(
 // writable (possibly uninitialized) `tran_low_t` entries.
 pub unsafe extern "C-unwind" fn av1_xform_dc_only(
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    txfm_param: *mut TxfmParam,
-    per_px_mean: i64,
+    pl: i32,
+    blk: i32,
+    tp: *mut TxfmParam,
+    mean: i64,
 ) {
-    let tx_size = (*txfm_param).tx_size;
-    let n_coeffs = av1_get_max_eob(tx_size) as usize;
-    let coeff_ptr = (*x).plane[plane as usize]
-        .coeff
-        .offset((block << 4) as isize);
-    let coeff_slice =
-        core::slice::from_raw_parts_mut(coeff_ptr.cast::<MaybeUninit<tran_low_t>>(), n_coeffs);
-    core_impl::xform_dc_only(coeff_slice, tx_size, per_px_mean);
+    let txs = (*tp).tx_size;
+    let cp = (*x).plane[pl as usize].coeff.offset((blk << 4) as isize);
+    core_impl::xform_dc_only(
+        core::slice::from_raw_parts_mut(cp.cast(), av1_get_max_eob(txs) as usize),
+        txs,
+        mean,
+    );
 }
 
 // SAFETY: caller guarantees `x`, `txfm_param`, and `qparam` satisfy `av1_xform` and `av1_quant`.
 #[inline]
 pub unsafe extern "C-unwind" fn av1_xform_quant(
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    blk_row: i32,
-    blk_col: i32,
-    plane_bsize: BLOCK_SIZE,
-    txfm_param: *mut TxfmParam,
-    qparam: *const QUANT_PARAM,
+    pl: i32,
+    blk: i32,
+    br: i32,
+    bc: i32,
+    pb: BLOCK_SIZE,
+    tp: *mut TxfmParam,
+    qp: *const QUANT_PARAM,
 ) {
-    av1_xform(x, plane, block, blk_row, blk_col, plane_bsize, txfm_param);
-    av1_quant(x, plane, block, txfm_param, qparam);
+    av1_xform(x, pl, blk, br, bc, pb, tp);
+    av1_quant(x, pl, blk, tp, qp);
 }
 
 // SAFETY: caller guarantees `x` and `txfm_param` point to valid structs with
@@ -992,19 +1746,24 @@ pub unsafe extern "C-unwind" fn av1_xform_quant(
 #[inline]
 pub unsafe extern "C-unwind" fn av1_xform(
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    blk_row: i32,
-    blk_col: i32,
-    plane_bsize: BLOCK_SIZE,
-    txfm_param: *mut TxfmParam,
+    pl: i32,
+    blk: i32,
+    br: i32,
+    bc: i32,
+    pb: BLOCK_SIZE,
+    tp: *mut TxfmParam,
 ) {
-    let p = &raw const (*x).plane[plane as usize];
-    let coeff = (*p).coeff.offset((block << 4) as isize);
-    let diff_stride = i32::from(block_size_wide[plane_bsize as usize]);
-    let src_offset = blk_row * diff_stride + blk_col;
-    let src_diff = (*p).src_diff.offset((src_offset << MI_SIZE_LOG2) as isize);
-    av1_fwd_txfm(src_diff, coeff, diff_stride, txfm_param);
+    let (p, ds) = (
+        &raw const (*x).plane[pl as usize],
+        i32::from(block_size_wide[pb as usize]),
+    );
+    let off = core_impl::block_plane_offset(br, bc, ds);
+    av1_fwd_txfm(
+        (*p).src_diff.offset(off),
+        (*p).coeff.offset((blk << 4) as isize),
+        ds,
+        tp,
+    );
 }
 
 // SAFETY: caller guarantees `x`, `txfm_param`, and `qparam` point to valid structs
@@ -1013,44 +1772,39 @@ pub unsafe extern "C-unwind" fn av1_xform(
 #[inline]
 pub unsafe extern "C-unwind" fn av1_quant(
     x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    txfm_param: *mut TxfmParam,
-    qparam: *const QUANT_PARAM,
+    pl: i32,
+    blk: i32,
+    tp: *mut TxfmParam,
+    qp: *const QUANT_PARAM,
 ) {
-    let p = &raw const (*x).plane[(plane as usize).min(2)];
-    let tx_size = (*txfm_param).tx_size;
-    let scan_order = get_scan(tx_size, (*txfm_param).tx_type);
-    let block_offset = (block << 4) as isize;
-    let coeff = (*p).coeff.offset(block_offset);
-    let qcoeff = (*p).qcoeff.offset(block_offset);
-    let dqcoeff = (*p).dqcoeff.offset(block_offset);
-    let eob = (*p).eobs.offset(block as isize);
-    if (*qparam).xform_quant_idx != AV1_XFORM_QUANT_SKIP_QUANT as i32 {
-        let n_coeffs = av1_get_max_eob(tx_size) as isize;
+    let (p, txs, off) = (
+        &raw const (*x).plane[(pl as usize).min(2)],
+        (*tp).tx_size,
+        (blk << 4) as isize,
+    );
+    let (sc, c, qc, dq, eob) = (
+        get_scan(txs, (*tp).tx_type),
+        (*p).coeff.offset(off),
+        (*p).qcoeff.offset(off),
+        (*p).dqcoeff.offset(off),
+        (*p).eobs.offset(blk as isize),
+    );
+    if (*qp).xform_quant_idx != AV1_XFORM_QUANT_SKIP_QUANT as i32 {
+        let n = av1_get_max_eob(txs) as isize;
         if (*x).seg_skip_block == 0 {
-            QUANT_FUNC_LIST[((*qparam).xform_quant_idx as usize) & 3]
-                [((*txfm_param).is_hbd as usize) & 1]
-                .expect("non-null function pointer")(
-                coeff,
-                n_coeffs,
-                p as *const MACROBLOCK_PLANE,
-                qcoeff,
-                dqcoeff,
-                eob,
-                scan_order,
-                qparam,
-            );
+            let f =
+                QUANT_FUNC_LIST[((*qp).xform_quant_idx as usize) & 3][((*tp).is_hbd as usize) & 1];
+            f.expect("non-null")(c, n, p, qc, dq, eob, sc, qp);
         } else {
-            av1_quantize_skip(n_coeffs, qcoeff, dqcoeff, eob);
+            av1_quantize_skip(n, qc, dq, eob);
         }
     }
-    if (*qparam).use_optimize_b != 0 {
-        *(*p).txb_entropy_ctx.offset(block as isize) = 0;
+    let ctx = if (*qp).use_optimize_b != 0 {
+        0
     } else {
-        *(*p).txb_entropy_ctx.offset(block as isize) =
-            av1_get_txb_entropy_context(qcoeff, scan_order, i32::from(*eob));
-    }
+        av1_get_txb_entropy_context(qc, sc, i32::from(*eob))
+    };
+    *(*p).txb_entropy_ctx.offset(blk as isize) = ctx;
 }
 
 // SAFETY: caller guarantees `cm`, `x`, and `(*x).e_mbd.mi[0]` are valid readable
@@ -1059,185 +1813,48 @@ pub unsafe extern "C-unwind" fn av1_quant(
 pub unsafe extern "C-unwind" fn av1_setup_xform(
     cm: *const AV1_COMMON,
     x: *mut MACROBLOCK,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    txfm_param: *mut TxfmParam,
+    txs: TX_SIZE,
+    tt: TX_TYPE,
+    tp: *mut TxfmParam,
 ) {
-    let xd = &raw mut (*x).e_mbd;
-    let mbmi = *(*xd).mi;
-    (*txfm_param).tx_type = tx_type;
-    (*txfm_param).tx_size = tx_size;
-    (*txfm_param).lossless = (*xd).lossless[(*mbmi).segment_id() as usize];
-    (*txfm_param).tx_set_type = av1_get_ext_tx_set_type(
-        tx_size,
-        is_inter_block(mbmi),
-        i32::from((*cm).features.reduced_tx_set_used),
+    let (xd, m) = (&raw mut (*x).e_mbd, *(*x).e_mbd.mi);
+    let red = i32::from((&raw const (*cm).features.reduced_tx_set_used).read());
+    let (ll, inter, bd, hbd) = (
+        (*xd).lossless[(*m).segment_id() as usize],
+        is_inter_block(m),
+        (*xd).bd,
+        is_cur_buf_hbd(xd),
     );
-    (*txfm_param).bd = (*xd).bd;
-    (*txfm_param).is_hbd = is_cur_buf_hbd(xd);
+    tp.write(core_impl::build_xform_param(
+        tt, txs, ll, inter, red, bd, hbd,
+    ));
 }
 
 // SAFETY: caller guarantees `qparam` points to a writable (possibly uninitialized)
 // `QUANT_PARAM`.
 #[inline]
 pub unsafe extern "C-unwind" fn av1_setup_quant(
-    tx_size: TX_SIZE,
-    use_optimize_b: i32,
-    xform_quant_idx: i32,
-    use_quant_b_adapt: i32,
-    qparam: *mut QUANT_PARAM,
+    txs: TX_SIZE,
+    opt: i32,
+    qi: i32,
+    qba: i32,
+    qp: *mut QUANT_PARAM,
 ) {
-    qparam.write(core_impl::build_quant_param(
-        tx_size,
-        use_optimize_b,
-        xform_quant_idx,
-        use_quant_b_adapt,
-    ));
+    qp.write(core_impl::build_quant_param(txs, opt, qi, qba));
 }
 
 // SAFETY: caller guarantees `quant_params`, `xd`, and `qparam` point to valid structs.
 #[inline]
 pub unsafe extern "C-unwind" fn av1_setup_qmatrix(
-    quant_params: *const CommonQuantParams,
+    qp_in: *const CommonQuantParams,
     xd: *const MACROBLOCKD,
-    plane: i32,
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-    qparam: *mut QUANT_PARAM,
+    pl: i32,
+    txs: TX_SIZE,
+    tt: TX_TYPE,
+    qp: *mut QUANT_PARAM,
 ) {
-    (*qparam).qmatrix = av1_get_qmatrix(quant_params, xd, plane, tx_size, tx_type);
-    (*qparam).iqmatrix = av1_get_iqmatrix(quant_params, xd, plane, tx_size, tx_type);
-}
-
-// SAFETY: caller guarantees `arg` points to a valid `encode_b_args` for the current
-// transform block `(blk_row, blk_col)` of size `tx_size` on `plane`.
-#[inline]
-#[allow(clippy::too_many_arguments)]
-unsafe fn encode_block(
-    plane: i32,
-    block: i32,
-    blk_row: i32,
-    blk_col: i32,
-    plane_bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
-    args: *mut encode_b_args,
-    dry_run: RUN_TYPE,
-) {
-    let cpi = (*args).cpi;
-    let cm = &raw const (*cpi).common;
-    let x = (*args).x;
-    let xd = &raw mut (*x).e_mbd;
-    let mbmi = *(*xd).mi;
-    let p = &raw mut (*x).plane[plane as usize];
-    let pd = &raw mut (*xd).plane[plane as usize];
-    let dqcoeff = (*p).dqcoeff.offset((block << 4) as isize);
-    let dst = (*pd)
-        .dst
-        .buf
-        .offset(((blk_row * (*pd).dst.stride + blk_col) << MI_SIZE_LOG2) as isize);
-    let a = (*args).ta.offset(blk_col as isize);
-    let l = (*args).tl.offset(blk_row as isize);
-    let mut tx_type = DCT_DCT as TX_TYPE;
-    if (*mbmi).skip_mode() == 0 {
-        tx_type = av1_get_tx_type(
-            xd,
-            (*pd).plane_type,
-            blk_row,
-            blk_col,
-            tx_size,
-            i32::from((*cm).features.reduced_tx_set_used),
-        );
-        av1_subtract_txb(
-            x,
-            plane,
-            plane_bsize,
-            blk_col,
-            blk_row,
-            tx_size,
-            tx_type,
-            (*cpi).do_border_pad,
-        );
-        let mut txfm_param = txfm_param {
-            tx_type: 0,
-            tx_size: 0,
-            lossless: 0,
-            bd: 0,
-            is_hbd: 0,
-            tx_set_type: 0,
-            eob: 0,
-        };
-        let mut quant_param = MaybeUninit::<QUANT_PARAM>::uninit();
-        let use_trellis = core_impl::is_trellis_used((*args).enable_optimize_b, dry_run);
-        let quant_idx = core_impl::select_quant_idx(use_trellis);
-        av1_setup_xform(cm, x, tx_size, tx_type, &raw mut txfm_param);
-        av1_setup_quant(
-            tx_size,
-            use_trellis,
-            quant_idx,
-            (*cpi).oxcf.q_cfg.quant_b_adapt,
-            quant_param.as_mut_ptr(),
-        );
-        av1_setup_qmatrix(
-            &raw const (*cm).quant_params,
-            xd,
-            plane,
-            tx_size,
-            tx_type,
-            quant_param.as_mut_ptr(),
-        );
-        av1_xform_quant(
-            x,
-            plane,
-            block,
-            blk_row,
-            blk_col,
-            plane_bsize,
-            &raw mut txfm_param,
-            quant_param.as_ptr(),
-        );
-        if use_trellis != 0 {
-            let mut txb_ctx = txb_ctx {
-                txb_skip_ctx: 0,
-                dc_sign_ctx: 0,
-            };
-            let mut dummy_rate_cost = 0i32;
-            get_txb_ctx(plane_bsize, tx_size, plane, a, l, &raw mut txb_ctx);
-            av1_optimize_b(
-                cpi,
-                x,
-                plane,
-                block,
-                tx_size,
-                tx_type,
-                &raw const txb_ctx,
-                &raw mut dummy_rate_cost,
-            );
-        }
-    } else {
-        *(*p).eobs.offset(block as isize) = 0;
-        *(*p).txb_entropy_ctx.offset(block as isize) = 0;
-    }
-    av1_set_txb_context(x, plane, block, tx_size, a, l);
-    let eob = *(*p).eobs.offset(block as isize);
-    if eob != 0 {
-        (*mbmi).skip_txfm = 0;
-        av1_inverse_transform_block(
-            xd,
-            dqcoeff,
-            plane,
-            tx_type,
-            tx_size,
-            dst,
-            (*pd).dst.stride,
-            i32::from(eob),
-            i32::from((*cm).features.reduced_tx_set_used),
-        );
-    } else {
-        (*mbmi).skip_txfm &= 1;
-    }
-    if eob == 0 && plane == 0 {
-        update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as TX_TYPE);
-    }
+    (*qp).qmatrix = av1_get_qmatrix(qp_in, xd, pl, txs, tt);
+    (*qp).iqmatrix = av1_get_iqmatrix(qp_in, xd, pl, txs, tt);
 }
 
 // SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD`, `visit` is `Some`
@@ -1245,111 +1862,29 @@ unsafe fn encode_block(
 // for every transform block in `plane_bsize`.
 pub unsafe extern "C-unwind" fn av1_foreach_transformed_block_in_plane(
     xd: *const MACROBLOCKD,
-    plane_bsize: BLOCK_SIZE,
-    plane: i32,
+    pb: BLOCK_SIZE,
+    pl: i32,
     visit: foreach_transformed_block_visitor,
     arg: *mut core::ffi::c_void,
 ) {
-    let pd = &raw const (*xd).plane[plane as usize];
-    let tx_size = av1_get_tx_size(plane, xd);
-    let visit_fn = visit.expect("non-null function pointer");
-    if plane_bsize == crate::av1::common::common_data::txsize_to_bsize[tx_size as usize] {
-        visit_fn(plane, 0, 0, 0, plane_bsize, tx_size, arg);
+    let (pd, txs, vf) = (
+        &raw const (*xd).plane[pl as usize],
+        av1_get_tx_size(pl, xd),
+        visit.expect("non-null"),
+    );
+    if pb == crate::av1::common::common_data::txsize_to_bsize[txs as usize] {
+        vf(pl, 0, 0, 0, pb, txs, arg);
         return;
     }
-    let max_blocks_wide = max_block_wide(xd, plane_bsize, plane);
-    let max_blocks_high = max_block_high(xd, plane_bsize, plane);
-    core_impl::walk_transformed_blocks_in_plane(
-        plane_bsize,
-        tx_size,
+    let (sx, sy, mw, mh) = (
         (*pd).subsampling_x,
         (*pd).subsampling_y,
-        max_blocks_wide,
-        max_blocks_high,
-        |block, blk_row, blk_col, txs| {
-            visit_fn(plane, block, blk_row, blk_col, plane_bsize, txs, arg);
-        },
+        max_block_wide(xd, pb, pl),
+        max_block_high(xd, pb, pl),
     );
-}
-
-// SAFETY: caller guarantees `arg` points to a valid `encode_block_pass1_args` and
-// RTCD `av1_inv_txfm_add` / `av1_highbd_inv_txfm_add` pointers are initialized.
-unsafe extern "C-unwind" fn encode_block_pass1(
-    plane: i32,
-    block: i32,
-    blk_row: i32,
-    blk_col: i32,
-    plane_bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
-    arg: *mut core::ffi::c_void,
-) {
-    let args = arg.cast::<encode_block_pass1_args>();
-    let cpi = (*args).cpi;
-    let cm = &raw mut (*cpi).common;
-    let x = (*args).x;
-    let xd = &raw mut (*x).e_mbd;
-    let p = &raw mut (*x).plane[plane as usize];
-    let pd = &raw mut (*xd).plane[plane as usize];
-    let dqcoeff = (*p).dqcoeff.offset((block << 4) as isize);
-    let dst = (*pd)
-        .dst
-        .buf
-        .offset(((blk_row * (*pd).dst.stride + blk_col) << MI_SIZE_LOG2) as isize);
-    let mut txfm_param = txfm_param {
-        tx_type: 0,
-        tx_size: 0,
-        lossless: 0,
-        bd: 0,
-        is_hbd: 0,
-        tx_set_type: 0,
-        eob: 0,
-    };
-    let mut quant_param = MaybeUninit::<QUANT_PARAM>::uninit();
-    av1_setup_xform(cm, x, tx_size, DCT_DCT as TX_TYPE, &raw mut txfm_param);
-    av1_setup_quant(
-        tx_size,
-        0,
-        AV1_XFORM_QUANT_B as i32,
-        (*cpi).oxcf.q_cfg.quant_b_adapt,
-        quant_param.as_mut_ptr(),
-    );
-    av1_setup_qmatrix(
-        &raw const (*cm).quant_params,
-        xd,
-        plane,
-        tx_size,
-        DCT_DCT as TX_TYPE,
-        quant_param.as_mut_ptr(),
-    );
-    av1_xform_quant(
-        x,
-        plane,
-        block,
-        blk_row,
-        blk_col,
-        plane_bsize,
-        &raw mut txfm_param,
-        quant_param.as_ptr(),
-    );
-    let eob = i32::from(*(*p).eobs.offset(block as isize));
-    if eob > 0 {
-        txfm_param.eob = eob;
-        if txfm_param.is_hbd != 0 {
-            av1_highbd_inv_txfm_add.expect("non-null function pointer")(
-                dqcoeff,
-                dst,
-                (*pd).dst.stride,
-                &raw mut txfm_param,
-            );
-            return;
-        }
-        av1_inv_txfm_add.expect("non-null function pointer")(
-            dqcoeff,
-            dst,
-            (*pd).dst.stride,
-            &raw mut txfm_param,
-        );
-    }
+    core_impl::walk_transformed_blocks_in_plane(pb, txs, sx, sy, mw, mh, |b, r, c, t| {
+        vf(pl, b, r, c, pb, t, arg)
+    });
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid encoder/macroblock state
@@ -1359,15 +1894,8 @@ pub unsafe extern "C-unwind" fn av1_encode_sby_pass1(
     x: *mut MACROBLOCK,
     bsize: BLOCK_SIZE,
 ) {
-    let mut args = encode_block_pass1_args { cpi, x };
-    av1_subtract_plane(x, bsize, PLANE_TYPE_Y as i32, (*cpi).do_border_pad);
-    av1_foreach_transformed_block_in_plane(
-        &raw const (*x).e_mbd,
-        bsize,
-        0,
-        Some(encode_block_pass1),
-        (&raw mut args).cast::<core::ffi::c_void>(),
-    );
+    let mut e = env::MbEnv::new(cpi, x);
+    core_impl::encode_sby_pass1_safe(&mut e, bsize);
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid encoder/macroblock state
@@ -1378,226 +1906,8 @@ pub unsafe extern "C-unwind" fn av1_encode_sb(
     bsize: BLOCK_SIZE,
     dry_run: RUN_TYPE,
 ) {
-    c_assert!(
-        bsize < BLOCK_SIZES_ALL,
-        c"bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/encoder/encodemb.c",
-        762,
-        c"av1_encode_sb"
-    );
-    let xd = &raw mut (*x).e_mbd;
-    let mbmi = *(*xd).mi;
-    (*mbmi).skip_txfm = 1;
-    if (*x).txfm_search_info.skip_txfm != 0 {
-        return;
-    }
-    let mut ctx = MaybeUninit::<optimize_ctx>::uninit();
-    let ctx_ptr = ctx.as_mut_ptr();
-    let mut arg = encode_b_args {
-        cpi,
-        x,
-        ctx: ctx_ptr,
-        ta: core::ptr::null_mut(),
-        tl: core::ptr::null_mut(),
-        dry_run,
-        enable_optimize_b: (*cpi).optimize_seg_arr[(*mbmi).segment_id() as usize],
-    };
-    let cm = &raw const (*cpi).common;
-    let num_planes = av1_num_planes(cm);
-    for plane in 0..num_planes {
-        if plane != 0 && !(*xd).is_chroma_ref {
-            break;
-        }
-        let pd = &raw const (*xd).plane[plane as usize];
-        let ss_x = (*pd).subsampling_x;
-        let ss_y = (*pd).subsampling_y;
-        let plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
-        c_assert!(
-            plane_bsize < BLOCK_SIZES_ALL,
-            c"plane_bsize < BLOCK_SIZES_ALL",
-            c"upstream/aom/av1/encoder/encodemb.c",
-            788,
-            c"av1_encode_sb"
-        );
-        let max_tx_size = get_vartx_max_txsize(xd, plane_bsize, plane) as TX_SIZE;
-        let ta_ptr = (&raw mut (*ctx_ptr).ta[plane as usize]).cast::<ENTROPY_CONTEXT>();
-        let tl_ptr = (&raw mut (*ctx_ptr).tl[plane as usize]).cast::<ENTROPY_CONTEXT>();
-        av1_get_entropy_contexts(plane_bsize, pd, ta_ptr, tl_ptr);
-        arg.ta = ta_ptr;
-        arg.tl = tl_ptr;
-        let chroma_tx_size = if plane != 0 {
-            av1_get_max_uv_txsize((*mbmi).bsize, ss_x, ss_y)
-        } else {
-            TX_4X4 as TX_SIZE
-        };
-        let spec = core_impl::EncodeInterPlaneSpec {
-            plane,
-            plane_bsize,
-            max_blocks_high: max_block_high(xd, plane_bsize, plane),
-            max_blocks_wide: max_block_wide(xd, plane_bsize, plane),
-            chroma_tx_size,
-            inter_tx_size: &(*mbmi).inter_tx_size,
-        };
-        let arg_ptr = &raw mut arg;
-        core_impl::walk_encode_sb_plane(
-            &spec,
-            ss_x,
-            ss_y,
-            max_tx_size,
-            |block, blk_row, blk_col, tx_size| {
-                encode_block(
-                    plane,
-                    block,
-                    blk_row,
-                    blk_col,
-                    plane_bsize,
-                    tx_size,
-                    arg_ptr,
-                    dry_run,
-                );
-            },
-        );
-    }
-}
-
-// SAFETY: caller guarantees `arg` points to a valid `encode_b_args` for intra
-// block encoding and entropy-context updates on `(plane, block, blk_row, blk_col)`.
-unsafe extern "C-unwind" fn encode_block_intra_and_set_context(
-    plane: i32,
-    block: i32,
-    blk_row: i32,
-    blk_col: i32,
-    plane_bsize: BLOCK_SIZE,
-    tx_size: TX_SIZE,
-    arg: *mut core::ffi::c_void,
-) {
-    let args = arg.cast::<encode_b_args>();
-    let cpi = (*args).cpi;
-    let cm = &raw const (*cpi).common;
-    let x = (*args).x;
-    let xd = &raw mut (*x).e_mbd;
-    let p = &raw mut (*x).plane[plane as usize];
-    let pd = &raw mut (*xd).plane[plane as usize];
-    let dqcoeff = (*p).dqcoeff.offset((block << 4) as isize);
-    let plane_type = get_plane_type(plane);
-    let eob = (*p).eobs.offset(block as isize);
-    let dst_stride = (*pd).dst.stride;
-    let dst = (*pd)
-        .dst
-        .buf
-        .offset(((blk_row * dst_stride + blk_col) << MI_SIZE_LOG2) as isize);
-
-    av1_predict_intra_block_facade(cm, xd, plane, blk_col, blk_row, tx_size);
-    let mut tx_type = DCT_DCT as TX_TYPE;
-    if (*(*(*xd).mi)).skip_txfm != 0 {
-        *eob = 0;
-        *(*p).txb_entropy_ctx.offset(block as isize) = 0;
-    } else {
-        let a = (*args).ta.offset(blk_col as isize);
-        let l = (*args).tl.offset(blk_row as isize);
-        tx_type = av1_get_tx_type(
-            xd,
-            plane_type,
-            blk_row,
-            blk_col,
-            tx_size,
-            i32::from((*cm).features.reduced_tx_set_used),
-        );
-        let primary_tx_type = if is_stat_generation_stage(cpi) != 0 {
-            DCT_DCT as TX_TYPE
-        } else {
-            tx_type
-        };
-        av1_subtract_txb(
-            x,
-            plane,
-            plane_bsize,
-            blk_col,
-            blk_row,
-            tx_size,
-            primary_tx_type,
-            (*cpi).do_border_pad,
-        );
-        let mut txfm_param = txfm_param {
-            tx_type: 0,
-            tx_size: 0,
-            lossless: 0,
-            bd: 0,
-            is_hbd: 0,
-            tx_set_type: 0,
-            eob: 0,
-        };
-        let mut quant_param = MaybeUninit::<QUANT_PARAM>::uninit();
-        let use_trellis = core_impl::is_trellis_used((*args).enable_optimize_b, (*args).dry_run);
-        let quant_idx = core_impl::select_quant_idx(use_trellis);
-        av1_setup_xform(cm, x, tx_size, tx_type, &raw mut txfm_param);
-        av1_setup_quant(
-            tx_size,
-            use_trellis,
-            quant_idx,
-            (*cpi).oxcf.q_cfg.quant_b_adapt,
-            quant_param.as_mut_ptr(),
-        );
-        av1_setup_qmatrix(
-            &raw const (*cm).quant_params,
-            xd,
-            plane,
-            tx_size,
-            tx_type,
-            quant_param.as_mut_ptr(),
-        );
-        av1_xform_quant(
-            x,
-            plane,
-            block,
-            blk_row,
-            blk_col,
-            plane_bsize,
-            &raw mut txfm_param,
-            quant_param.as_ptr(),
-        );
-        if use_trellis != 0 {
-            let mut txb_ctx = txb_ctx {
-                txb_skip_ctx: 0,
-                dc_sign_ctx: 0,
-            };
-            let mut dummy_rate_cost = 0i32;
-            get_txb_ctx(plane_bsize, tx_size, plane, a, l, &raw mut txb_ctx);
-            av1_optimize_b(
-                cpi,
-                x,
-                plane,
-                block,
-                tx_size,
-                tx_type,
-                &raw const txb_ctx,
-                &raw mut dummy_rate_cost,
-            );
-        }
-    }
-    let eob_val = *eob;
-    if eob_val != 0 {
-        av1_inverse_transform_block(
-            xd,
-            dqcoeff,
-            plane,
-            tx_type,
-            tx_size,
-            dst,
-            dst_stride,
-            i32::from(eob_val),
-            i32::from((*cm).features.reduced_tx_set_used),
-        );
-    }
-    if eob_val == 0 && plane == 0 {
-        update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT as TX_TYPE);
-    }
-    if plane == AOM_PLANE_Y && (*xd).cfl.store_y != 0 {
-        cfl_store_tx(xd, blk_row, blk_col, tx_size, plane_bsize);
-    }
-    let a = (*args).ta.offset(blk_col as isize);
-    let l = (*args).tl.offset(blk_row as isize);
-    av1_set_txb_context(x, plane, block, tx_size, a, l);
+    let mut e = env::MbEnv::new(cpi, x);
+    core_impl::encode_sb_safe(&mut e, bsize, dry_run);
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid encoder/macroblock state
@@ -1610,41 +1920,8 @@ pub unsafe extern "C-unwind" fn av1_encode_intra_block_plane(
     dry_run: RUN_TYPE,
     enable_optimize_b: TRELLIS_OPT_TYPE,
 ) {
-    c_assert!(
-        bsize < BLOCK_SIZES_ALL,
-        c"bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/encoder/encodemb.c",
-        928,
-        c"av1_encode_intra_block_plane"
-    );
-    let xd = &raw const (*x).e_mbd;
-    if plane != 0 && !(*xd).is_chroma_ref {
-        return;
-    }
-    let pd = &raw const (*xd).plane[plane as usize];
-    let mut ta = [0 as ENTROPY_CONTEXT; 32];
-    let mut tl = [0 as ENTROPY_CONTEXT; 32];
-    let (ta_ptr, tl_ptr) = (ta.as_mut_ptr(), tl.as_mut_ptr());
-    let mut arg = encode_b_args {
-        cpi,
-        x,
-        ctx: core::ptr::null_mut(),
-        ta: ta_ptr,
-        tl: tl_ptr,
-        dry_run,
-        enable_optimize_b,
-    };
-    let plane_bsize = get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y);
-    if enable_optimize_b != 0 {
-        av1_get_entropy_contexts(plane_bsize, pd, ta_ptr, tl_ptr);
-    }
-    av1_foreach_transformed_block_in_plane(
-        xd,
-        plane_bsize,
-        plane,
-        Some(encode_block_intra_and_set_context),
-        (&raw mut arg).cast::<core::ffi::c_void>(),
-    );
+    let mut e = env::MbEnv::new(cpi, x);
+    core_impl::encode_intra_block_plane_safe(&mut e, bsize, plane, dry_run, enable_optimize_b);
 }
 
 #[cfg(test)]
@@ -1762,5 +2039,24 @@ mod tests {
             |blk, r, c, txs| visited.push((blk, r, c, txs)),
         );
         assert_eq!(visited.len(), 4);
+    }
+
+    #[test]
+    fn mb_env_null_and_bounds_guards_miri() {
+        let mut e = unsafe { env::MbEnv::new(core::ptr::null(), core::ptr::null_mut()) };
+        assert!(e.begin_encode_sb().is_none());
+        assert!(e.intra_plane_meta(0, BLOCK_8X8).is_none());
+        assert!(e.intra_plane_meta(5, BLOCK_8X8).is_none());
+        assert_eq!(e.sb_plane_meta(0, BLOCK_8X8).max_wide, 0);
+        assert_eq!(e.read_block_eob(0, 0), 0);
+        assert_eq!(e.read_block_eob(0, -1), 0);
+        assert_eq!(e.read_block_eob(0, 2048), 0);
+        e.clear_block_eob(5, 2048);
+        let mut ta = [0 as ENTROPY_CONTEXT; 32];
+        let mut tl = [0 as ENTROPY_CONTEXT; 32];
+        assert_eq!(
+            e.set_txb_ctx_and_read_eob(0, 0, 31, 31, TX_16X16 as TX_SIZE, &mut ta, &mut tl),
+            0
+        );
     }
 }
