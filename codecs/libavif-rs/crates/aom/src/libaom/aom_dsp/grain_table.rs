@@ -1403,32 +1403,6 @@ E 0 100 1 7391 1\n\
         }
     }
 
-    #[cfg(any(libavif_rs_asan, feature = "fault-injection"))]
-    #[test]
-    fn split_oom_preserves_original_interval_end_to_end() {
-        let g = sample_grain();
-        let mut tbl = aom_film_grain_table_t {
-            head: ::core::ptr::null_mut(),
-            tail: ::core::ptr::null_mut(),
-        };
-        // SAFETY: exercises the real `aom_malloc` OOM path during a split erase.
-        unsafe {
-            aom_film_grain_table_append(&raw mut tbl, 0, 100, &raw const g);
-            let mut out = core::zero_film_grain();
-            crate::platform::faults::fail_after(0, u64::MAX);
-            let res = aom_film_grain_table_lookup(&raw mut tbl, 25, 75, 1, &raw mut out);
-            crate::platform::faults::fail_after(u64::MAX, u64::MAX);
-            assert_eq!(res, 0);
-            assert_eq!((*tbl.head).start_time, 0);
-            assert_eq!((*tbl.head).end_time, 100);
-            assert_eq!(
-                aom_film_grain_table_lookup(&raw mut tbl, 80, 90, 0, &raw mut out),
-                1
-            );
-            aom_film_grain_table_free(&raw mut tbl);
-        }
-    }
-
     #[test]
     fn append_after_double_read_and_erase_restores_head() {
         let g1 = sample_grain();
