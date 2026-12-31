@@ -851,32 +851,16 @@ mod core {
         Ok(res.cul_level)
     }
 
-    #[inline]
-    pub(super) fn large_inter_tx_type_span(
-        tx_size: TX_SIZE,
-        stride: i32,
-    ) -> Option<(i32, i32, i32, usize)> {
-        let (txw, txh, tx_unit) = large_inter_tx_type_propagation(tx_size)?;
-        let span = ((txh - tx_unit) * stride + (txw - tx_unit) + 1) as usize;
-        Some((txw, txh, tx_unit, span))
-    }
-
-    pub(super) fn propagate_inter_tx_type(
-        tx_type_map_from_origin: &mut [::core::mem::MaybeUninit<u8>],
-        stride: i32,
+    pub(super) fn propagate_inter_tx_type_row(
+        row_from_col: &mut [::core::mem::MaybeUninit<u8>],
         txw: i32,
-        txh: i32,
         tx_unit: i32,
         tx_type: TX_TYPE,
     ) {
-        let mut idy = 0;
-        while idy < txh {
-            let mut idx = 0;
-            while idx < txw {
-                tx_type_map_from_origin[(idy * stride + idx) as usize].write(tx_type as u8);
-                idx += tx_unit;
-            }
-            idy += tx_unit;
+        let mut idx = 0;
+        while idx < txw {
+            row_from_col[idx as usize].write(tx_type as u8);
+            idx += tx_unit;
         }
     }
 }
@@ -915,12 +899,18 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         (*pd).left_entropy_context.offset(row as isize),
     );
     f_ctx(pr.plane_bsize, ts, pl, ac, lc, &raw mut cx);
-    let (upd, (ec, buf), tctx) = (
-        (*r).allow_update_cdf != 0,
-        reader_parts(r),
-        &mut *(*xd).tile_ctx,
-    );
-    let skip = core::read_txb_skip(ec, buf, upd, tctx, pr.txs_ctx, cx.txb_skip_ctx);
+    let upd = (*r).allow_update_cdf != 0;
+    let skip = {
+        let (ec, buf) = reader_parts(r);
+        core::read_txb_skip(
+            ec,
+            buf,
+            upd,
+            &mut *(*xd).tile_ctx,
+            pr.txs_ctx,
+            cx.txb_skip_ctx,
+        )
+    };
     let (red, st) = (
         *(&raw const (*cm).features.reduced_tx_set_used) as i32,
         (*xd).tx_type_map_stride,
@@ -953,7 +943,7 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         );
         let res = core::decode_txb_into_uninit(
             (ec, buf, upd),
-            tctx,
+            &mut *(*xd).tile_ctx,
             (ts, &pr, tt, (*xd).bd, cx.dc_sign_ctx),
             (dq, iq, sc),
             eob,
@@ -971,8 +961,11 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
     f_sec(xd, pd, pl, pr.plane_bsize, ts, cul as i32, col, row);
     if f_ib(m) != 0 && pl == 0 {
         let tt = f_tt(xd, pr.plane_type, row, col, ts, red);
-        if let Some((w, h, u, span)) = core::large_inter_tx_type_span(ts, st) {
-            core::propagate_inter_tx_type(mk_slm(ttm.cast(), span), st, w, h, u, tt);
+        if let Some((w, h, u)) = core::large_inter_tx_type_propagation(ts) {
+            for idy in (0..h).step_by(u as usize) {
+                let row_sl = mk_slm(ttm.offset((idy * st) as isize).cast(), w as usize);
+                core::propagate_inter_tx_type_row(row_sl, w, u, tt);
+            }
         }
     }
 }
@@ -1294,5 +1287,227 @@ mod tests {
         assert_eq!(eob_arr[0].eob, 0);
         assert_eq!(eob_arr[0].max_scan_line, 0);
         assert_eq!(unsafe { uninit_tt[0].assume_init() }, DCT_DCT as u8);
+    }
+
+    #[test]
+    fn av1_read_coeffs_txb_coded_luma_block_miri_clean() {
+        let mut enc_ctx: Box<FRAME_CONTEXT> = Box::new(unsafe { ::core::mem::zeroed() });
+        enc_ctx.txb_skip_cdf[0][0] = uniform_cdf(2);
+        enc_ctx.intra_ext_tx_cdf[1][0][0] = uniform_cdf(7);
+        enc_ctx.eob_flag_cdf16[0][0] = uniform_cdf(5);
+        enc_ctx.coeff_base_eob_cdf[0][0][0] = uniform_cdf(3);
+        enc_ctx.dc_sign_cdf[0][0] = uniform_cdf(2);
+        let mut dec_ctx = enc_ctx.clone();
+
+        let mut encoded = [0u8; 64];
+        let mut writer = aom_writer {
+            pos: 0,
+            buffer: ::core::ptr::null_mut(),
+            size: 0,
+            ec: od_ec_enc::default(),
+            allow_update_cdf: 1,
+        };
+        aom_start_encode(&mut writer, encoded.as_mut_ptr(), encoded.len());
+        unsafe {
+            // txb_skip = 0 (coded luma block)
+            aom_write_symbol(
+                &raw mut writer,
+                0,
+                enc_ctx.txb_skip_cdf[0][0].as_mut_ptr(),
+                2,
+            );
+            // intra tx_type symbol (index 0 -> DCT_DCT)
+            aom_write_symbol(
+                &raw mut writer,
+                0,
+                enc_ctx.intra_ext_tx_cdf[1][0][0].as_mut_ptr(),
+                7,
+            );
+            // eob_pt = 1 -> sym = 0
+            aom_write_symbol(
+                &raw mut writer,
+                0,
+                enc_ctx.eob_flag_cdf16[0][0].as_mut_ptr(),
+                5,
+            );
+            // c_eob = 0 -> level = 1 -> sym = 0
+            aom_write_symbol(
+                &raw mut writer,
+                0,
+                enc_ctx.coeff_base_eob_cdf[0][0][0].as_mut_ptr(),
+                3,
+            );
+            // DC sign = positive (0)
+            aom_write_symbol(
+                &raw mut writer,
+                0,
+                enc_ctx.dc_sign_cdf[0][0].as_mut_ptr(),
+                2,
+            );
+            aom_stop_encode(&raw mut writer);
+        }
+
+        let mut reader: aom_reader = unsafe { ::core::mem::zeroed() };
+        assert_eq!(
+            unsafe { aom_reader_init(&raw mut reader, encoded.as_ptr(), writer.pos as usize) },
+            0
+        );
+        reader.allow_update_cdf = 1;
+
+        let cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut mbmi: Box<MB_MODE_INFO> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut err: Box<aom_internal_error_info> = Box::new(unsafe { ::core::mem::zeroed() });
+        err.setjmp = 1;
+        mbmi.bsize = BLOCK_4X4 as BLOCK_SIZE;
+        mbmi.mode = DC_PRED as PREDICTION_MODE;
+        mbmi.ref_frame = [
+            INTRA_FRAME as MV_REFERENCE_FRAME,
+            NONE_FRAME as MV_REFERENCE_FRAME,
+        ];
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut *mbmi;
+        let mut above_ent = [0 as ENTROPY_CONTEXT; 4];
+        let mut left_ent = [0 as ENTROPY_CONTEXT; 4];
+        let mut eob_arr = [eob_info {
+            eob: 0,
+            max_scan_line: 0,
+        }; 1];
+        let mut dq_buf = [0 as tran_low_t; 16];
+        let mut tt_buf = [0u8; 4];
+
+        dcb.xd.mi = &raw mut mi_slot;
+        dcb.xd.tile_ctx = &raw mut *dec_ctx;
+        dcb.xd.error_info = &raw mut *err;
+        dcb.xd.bd = 8;
+        dcb.xd.qindex[0] = 32;
+        dcb.xd.plane[0].seg_dequant_QTX[0] = [10, 20];
+        dcb.xd.plane[0].above_entropy_context = above_ent.as_mut_ptr();
+        dcb.xd.plane[0].left_entropy_context = left_ent.as_mut_ptr();
+        dcb.xd.tx_type_map = tt_buf.as_mut_ptr();
+        dcb.xd.tx_type_map_stride = 2;
+        dcb.eob_data[0] = eob_arr.as_mut_ptr();
+        dcb.dqcoeff_block[0] = dq_buf.as_mut_ptr();
+
+        unsafe {
+            av1_read_coeffs_txb(
+                &raw const *cm,
+                &raw mut *dcb,
+                &raw mut reader,
+                AOM_PLANE_Y,
+                0,
+                0,
+                TX_4X4 as TX_SIZE,
+            );
+        }
+        assert_eq!(eob_arr[0].eob, 1);
+        assert_eq!(dq_buf[0], 10);
+    }
+
+    #[test]
+    fn av1_read_coeffs_txb_adjacent_tiles_tx64x64_miri_clean() {
+        let mut enc_ctx: Box<FRAME_CONTEXT> = Box::new(unsafe { ::core::mem::zeroed() });
+        let txs_ctx = crate::av1::common::entropy::get_txsize_entropy_ctx(TX_64X64 as TX_SIZE);
+        enc_ctx.txb_skip_cdf[txs_ctx as usize][0] = uniform_cdf(2);
+        let mut encoded = [0u8; 32];
+        let mut writer = aom_writer {
+            pos: 0,
+            buffer: ::core::ptr::null_mut(),
+            size: 0,
+            ec: od_ec_enc::default(),
+            allow_update_cdf: 0,
+        };
+        aom_start_encode(&mut writer, encoded.as_mut_ptr(), encoded.len());
+        unsafe {
+            aom_write_symbol(
+                &raw mut writer,
+                1,
+                enc_ctx.txb_skip_cdf[txs_ctx as usize][0].as_mut_ptr(),
+                2,
+            );
+            aom_stop_encode(&raw mut writer);
+        }
+        let encoded_len = writer.pos as usize;
+
+        #[derive(Copy, Clone)]
+        struct SendConst<T>(*const T);
+        unsafe impl<T> Send for SendConst<T> {}
+        unsafe impl<T> Sync for SendConst<T> {}
+        #[derive(Copy, Clone)]
+        struct SendMut<T>(*mut T);
+        unsafe impl<T> Send for SendMut<T> {}
+        unsafe impl<T> Sync for SendMut<T> {}
+
+        let cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let cm_ptr = SendConst(&raw const *cm);
+        // Shared tx_type_map for two side-by-side 64x64 tiles (each 16x16 MI units, stride 32).
+        let mut shared_ttm = vec![::core::mem::MaybeUninit::<u8>::uninit(); 16 * 32];
+        let ttm_ptr = SendMut(shared_ttm.as_mut_ptr().cast::<u8>());
+
+        std::thread::scope(|s| {
+            for tile_col in 0..2usize {
+                let ctx_init = enc_ctx.clone();
+                let enc_copy = encoded;
+                s.spawn(move || {
+                    let cm_p = cm_ptr;
+                    let ttm_p = ttm_ptr;
+                    let mut dec_ctx = ctx_init;
+                    let mut reader: aom_reader = unsafe { ::core::mem::zeroed() };
+                    assert_eq!(
+                        unsafe { aom_reader_init(&raw mut reader, enc_copy.as_ptr(), encoded_len) },
+                        0
+                    );
+                    let mut dcb: Box<DecoderCodingBlock> =
+                        Box::new(unsafe { ::core::mem::zeroed() });
+                    let mut mbmi: Box<MB_MODE_INFO> = Box::new(unsafe { ::core::mem::zeroed() });
+                    let mut err: Box<aom_internal_error_info> =
+                        Box::new(unsafe { ::core::mem::zeroed() });
+                    err.setjmp = 1;
+                    mbmi.bsize = BLOCK_64X64 as BLOCK_SIZE;
+                    mbmi.ref_frame = [
+                        LAST_FRAME as MV_REFERENCE_FRAME,
+                        NONE_FRAME as MV_REFERENCE_FRAME,
+                    ];
+                    let mut mi_slot: *mut MB_MODE_INFO = &raw mut *mbmi;
+                    let mut above_ent = [0 as ENTROPY_CONTEXT; 32];
+                    let mut left_ent = [0 as ENTROPY_CONTEXT; 32];
+                    let mut eob_arr = [eob_info {
+                        eob: 0,
+                        max_scan_line: 0,
+                    }; 1];
+                    let mut dq_buf = [::core::mem::MaybeUninit::<tran_low_t>::uninit(); 1024];
+
+                    dcb.xd.mi = &raw mut mi_slot;
+                    dcb.xd.tile_ctx = &raw mut *dec_ctx;
+                    dcb.xd.error_info = &raw mut *err;
+                    dcb.xd.plane[0].above_entropy_context = above_ent.as_mut_ptr();
+                    dcb.xd.plane[0].left_entropy_context = left_ent.as_mut_ptr();
+                    dcb.xd.tx_type_map = ttm_p.0.wrapping_add(tile_col * 16);
+                    dcb.xd.tx_type_map_stride = 32;
+                    dcb.eob_data[0] = eob_arr.as_mut_ptr();
+                    dcb.dqcoeff_block[0] = dq_buf.as_mut_ptr().cast();
+
+                    unsafe {
+                        av1_read_coeffs_txb(
+                            cm_p.0,
+                            &raw mut *dcb,
+                            &raw mut reader,
+                            AOM_PLANE_Y,
+                            0,
+                            0,
+                            TX_64X64 as TX_SIZE,
+                        );
+                    }
+                });
+            }
+        });
+
+        for idy in (0..16).step_by(4) {
+            for idx in (0..32).step_by(4) {
+                assert_eq!(
+                    unsafe { shared_ttm[idy * 32 + idx].assume_init() },
+                    DCT_DCT as u8
+                );
+            }
+        }
     }
 }

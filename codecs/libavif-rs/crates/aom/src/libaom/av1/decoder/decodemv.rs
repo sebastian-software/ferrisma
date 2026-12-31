@@ -1307,7 +1307,35 @@ mod core {
         )
     }
 
-    #[derive(Clone)]
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub(super) fn read_tx_type_into(
+        tx_cell: &mut ::core::mem::MaybeUninit<u8>,
+        ec_ctx: &mut FRAME_CONTEXT,
+        ec: &mut OdEcDecCore,
+        buf: &[u8],
+        allow_update_cdf: bool,
+        seg: &segmentation,
+        mbmi: &MB_MODE_INFO,
+        qindex: i32,
+        inter_block: i32,
+        reduced_tx_set_used: i32,
+        tx_size: TX_SIZE,
+    ) {
+        let mut rd = SymbolReader::new(ec, buf, allow_update_cdf);
+        tx_cell.write(read_tx_type_for_block(
+            ec_ctx,
+            &mut rd,
+            seg,
+            mbmi,
+            qindex,
+            inter_block,
+            reduced_tx_set_used,
+            tx_size,
+        ));
+    }
+
+    #[derive(Copy, Clone)]
     pub(super) struct MvFrameInfo {
         pub(super) frame_is_intra_only: bool,
         pub(super) num_planes: i32,
@@ -1318,7 +1346,11 @@ mod core {
         pub(super) mib_size_log2: i32,
         pub(super) mi_cols: i32,
         pub(super) mi_rows: i32,
-        pub(super) seg: segmentation,
+        pub(super) seg_enabled: u8,
+        pub(super) seg_update_map: u8,
+        pub(super) seg_temporal_update: u8,
+        pub(super) seg_preskip: u8,
+        pub(super) seg_last_active: i32,
         pub(super) delta_q_info: DeltaQInfo,
         pub(super) cdef_bits: i32,
         pub(super) coded_lossless: bool,
@@ -1406,6 +1438,8 @@ mod core {
         SwitchableInterpCtx(i32),
         MotionModeAllowed(i32),
         RefFrameType,
+        SegActive(u8, SEG_LVL_FEATURES),
+        SegData(i32, SEG_LVL_FEATURES),
     }
 
     pub(super) enum MvCmd<'a> {
@@ -1516,7 +1550,15 @@ mod core {
             f: impl FnOnce(&mut SymbolReader<'_>, &mut FRAME_CONTEXT) -> R,
         ) -> R;
         fn with_mbmi<R>(&mut self, f: impl FnOnce(&mut MB_MODE_INFO) -> R) -> R;
-        fn with_xd<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R;
+        fn xd_pos(&self) -> (i32, i32);
+        fn xd_cdef_transmitted(&self) -> [bool; 4];
+        fn set_xd_cdef_transmitted(&mut self, v: [bool; 4]);
+        fn xd_delta_q_state(&self) -> (i32, [i8; 4], i8);
+        fn set_xd_delta_q_state(&mut self, qindex: i32, dlf: [i8; 4], dlf_base: i8);
+        fn xd_current_base_qindex(&self) -> i32;
+        fn xd_is_chroma_ref(&self) -> bool;
+        fn xd_weights(&self, ref_frame: usize) -> [u16; 8];
+        fn set_xd_cfl_store_y(&mut self, store_y: i32);
         fn read_pred_bin(&mut self, which: RefPredBin) -> i32;
         fn read_y_mode_intra_frame(&mut self) -> PREDICTION_MODE;
         fn seg_map_op(&mut self, op: SegMapOp) -> i32;
@@ -1528,8 +1570,8 @@ mod core {
 
     fn read_cdef(ops: &mut impl MvOps, info: &MvFrameInfo) {
         let skip_txfm = ops.with_mbmi(|m| m.skip_txfm);
-        let (mi_row, mi_col, mut cdef_transmitted) =
-            ops.with_xd(|xd| (xd.mi_row, xd.mi_col, xd.cdef_transmitted));
+        let (mi_row, mi_col) = ops.xd_pos();
+        let mut cdef_transmitted = ops.xd_cdef_transmitted();
         let res = ops.with_reader_ctx(|reader, _| {
             read_cdef_step(
                 reader,
@@ -1544,10 +1586,20 @@ mod core {
                 &mut cdef_transmitted,
             )
         });
-        ops.with_xd(|xd| xd.cdef_transmitted = cdef_transmitted);
+        ops.set_xd_cdef_transmitted(cdef_transmitted);
         if let Some((grid_row, grid_col, strength)) = res {
             ops.set_cdef_strength(grid_row, grid_col, strength);
         }
+    }
+
+    #[inline]
+    fn seg_feat_active(
+        ops: &mut impl MvOps,
+        info: &MvFrameInfo,
+        seg_id: u8,
+        feat: SEG_LVL_FEATURES,
+    ) -> bool {
+        info.seg_enabled != 0 && ops.query(MvQuery::SegActive(seg_id, feat)) != 0
     }
 
     fn read_segment_id(ops: &mut impl MvOps, info: &MvFrameInfo, skip: bool) -> i32 {
@@ -1555,14 +1607,7 @@ mod core {
         let mut pred = 0u8;
         ops.exec(MvCmd::SpatialSegPred(&mut cdf_num, &mut pred));
         let res = ops.with_reader_ctx(|reader, ec_ctx| {
-            read_segment_id_from_pred(
-                ec_ctx,
-                reader,
-                info.seg.last_active_segid,
-                pred,
-                cdf_num,
-                skip,
-            )
+            read_segment_id_from_pred(ec_ctx, reader, info.seg_last_active, pred, cdf_num, skip)
         });
         match res {
             Ok(id) => id,
@@ -1579,17 +1624,17 @@ mod core {
         bsize: BLOCK_SIZE,
         skip: bool,
     ) -> i32 {
-        if info.seg.enabled == 0 {
+        if info.seg_enabled == 0 {
             return 0;
         }
         c_assert!(
-            info.seg.update_map != 0 && info.seg.temporal_update == 0,
+            info.seg_update_map != 0 && info.seg_temporal_update == 0,
             c"seg->update_map && !seg->temporal_update",
             c"upstream/aom/av1/decoder/decodemv.c",
             319,
             c"read_intra_segment_id"
         );
-        let (mi_row, mi_col) = ops.with_xd(|xd| (xd.mi_row, xd.mi_col));
+        let (mi_row, mi_col) = ops.xd_pos();
         let x_mis = (info.mi_cols - mi_col).min(mi_size_wide[bsize as usize] as i32);
         let y_mis = (info.mi_rows - mi_row).min(mi_size_high[bsize as usize] as i32);
         let segment_id = read_segment_id(ops, info, skip);
@@ -1609,14 +1654,14 @@ mod core {
         preskip: bool,
     ) -> i32 {
         let (bsize, skip_txfm) = ops.with_mbmi(|m| (m.bsize, m.skip_txfm));
-        let (mi_row, mi_col) = ops.with_xd(|xd| (xd.mi_row, xd.mi_col));
+        let (mi_row, mi_col) = ops.xd_pos();
         let x_mis = (info.mi_cols - mi_col).min(mi_size_wide[bsize as usize] as i32);
         let y_mis = (info.mi_rows - mi_row).min(mi_size_high[bsize as usize] as i32);
 
-        if info.seg.enabled == 0 {
+        if info.seg_enabled == 0 {
             return 0;
         }
-        if info.seg.update_map == 0 {
+        if info.seg_update_map == 0 {
             ops.seg_map_op(SegMapOp::CopyFromLast {
                 mi_row,
                 mi_col,
@@ -1632,11 +1677,11 @@ mod core {
         }
 
         if preskip {
-            if info.seg.segid_preskip == 0 {
+            if info.seg_preskip == 0 {
                 return 0;
             }
         } else if skip_txfm != 0 {
-            if info.seg.temporal_update != 0 {
+            if info.seg_temporal_update != 0 {
                 ops.with_mbmi(|m| m.set_seg_id_predicted(0));
             }
             let segment_id = read_segment_id(ops, info, true) as u8;
@@ -1650,7 +1695,7 @@ mod core {
             return segment_id as i32;
         }
 
-        let segment_id = if info.seg.temporal_update != 0 {
+        let segment_id = if info.seg_temporal_update != 0 {
             let ctx = ops.query(MvQuery::PredContextSegId) as usize;
             let predicted = ops.with_reader_ctx(|reader, ec_ctx| {
                 reader.read_symbol(&mut ec_ctx.seg.pred_cdf[ctx], 2)
@@ -1685,15 +1730,8 @@ mod core {
         }
         let (bsize, skip_txfm, mut mbmi_dlf, mut mbmi_dlf_base) =
             ops.with_mbmi(|m| (m.bsize, m.skip_txfm, m.delta_lf, m.delta_lf_from_base));
-        let (mi_row, mi_col, mut qindex, mut dlf, mut dlf_base) = ops.with_xd(|xd| {
-            (
-                xd.mi_row,
-                xd.mi_col,
-                xd.current_base_qindex,
-                xd.delta_lf,
-                xd.delta_lf_from_base,
-            )
-        });
+        let (mi_row, mi_col) = ops.xd_pos();
+        let (mut qindex, mut dlf, mut dlf_base) = ops.xd_delta_q_state();
         ops.with_reader_ctx(|reader, ec_ctx| {
             read_delta_q_params(
                 reader,
@@ -1713,11 +1751,7 @@ mod core {
                 &mut mbmi_dlf_base,
             );
         });
-        ops.with_xd(|xd| {
-            xd.current_base_qindex = qindex;
-            xd.delta_lf = dlf;
-            xd.delta_lf_from_base = dlf_base;
-        });
+        ops.set_xd_delta_q_state(qindex, dlf, dlf_base);
         ops.with_mbmi(|m| {
             m.delta_lf = mbmi_dlf;
             m.delta_lf_from_base = mbmi_dlf_base;
@@ -1761,7 +1795,7 @@ mod core {
             }
         }
 
-        let is_chroma_ref = ops.with_xd(|xd| xd.is_chroma_ref);
+        let is_chroma_ref = ops.xd_is_chroma_ref();
         if info.num_planes > 1 && uv_mode as i32 == UV_DC_PRED as i32 && is_chroma_ref {
             let y_size = ops.with_mbmi(|m| m.palette_mode_info.palette_size[0]);
             let uv_size = ops.with_reader_ctx(|reader, ec_ctx| {
@@ -1862,23 +1896,28 @@ mod core {
                 (LAST_FRAME as i32 + info.skip_mode_ref1) as MV_REFERENCE_FRAME,
             ];
         }
-        if seg_active(
-            &info.seg,
+        if seg_feat_active(
+            ops,
+            info,
             segment_id as u8,
             SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
         ) {
             return [
-                seg_data(&info.seg, segment_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES)
-                    as MV_REFERENCE_FRAME,
+                ops.query(MvQuery::SegData(
+                    segment_id,
+                    SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
+                )) as MV_REFERENCE_FRAME,
                 NONE_FRAME as MV_REFERENCE_FRAME,
             ];
         }
-        if seg_active(
-            &info.seg,
+        if seg_feat_active(
+            ops,
+            info,
             segment_id as u8,
             SEG_LVL_SKIP as SEG_LVL_FEATURES,
-        ) || seg_active(
-            &info.seg,
+        ) || seg_feat_active(
+            ops,
+            info,
             segment_id as u8,
             SEG_LVL_GLOBALMV as SEG_LVL_FEATURES,
         ) {
@@ -1992,7 +2031,7 @@ mod core {
         reset_palette_sizes: bool,
     ) {
         let cfl_allowed = ops.query(MvQuery::IsCflAllowed) as CFL_ALLOWED_TYPE;
-        let is_chroma_ref = ops.with_xd(|xd| xd.is_chroma_ref);
+        let is_chroma_ref = ops.xd_is_chroma_ref();
         let (angle_y, uv_mode, cfl_alpha_idx, cfl_alpha_signs, angle_uv) =
             ops.with_reader_ctx(|reader, ec_ctx| {
                 read_intra_uv_and_angles(
@@ -2021,7 +2060,7 @@ mod core {
             }
         });
         let store_y = ops.query(MvQuery::StoreCflRequired);
-        ops.with_xd(|xd| xd.cfl.store_y = store_y);
+        ops.set_xd_cfl_store_y(store_y);
         if av1_allow_palette(info.allow_screen_content_tools, bsize) != 0 {
             read_palette_mode_info(ops, info);
         }
@@ -2035,12 +2074,12 @@ mod core {
 
     fn read_intra_frame_mode_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
         let bsize = ops.with_mbmi(|m| m.bsize);
-        if info.seg.segid_preskip != 0 {
+        if info.seg_preskip != 0 {
             let seg_id = read_intra_segment_id(ops, info, bsize, false) as u8;
             ops.with_mbmi(|m| m.set_segment_id(seg_id));
         }
         let seg_id = ops.with_mbmi(|m| m.segment_id());
-        let skip_txfm = if seg_active(&info.seg, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES) {
+        let skip_txfm = if seg_feat_active(ops, info, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES) {
             1u8
         } else {
             let ctx = ops.query(MvQuery::SkipTxfmContext) as usize;
@@ -2049,14 +2088,14 @@ mod core {
             }) as u8
         };
         ops.with_mbmi(|m| m.skip_txfm = skip_txfm);
-        if info.seg.segid_preskip == 0 {
+        if info.seg_preskip == 0 {
             let seg_id = read_intra_segment_id(ops, info, bsize, skip_txfm != 0) as u8;
             ops.with_mbmi(|m| m.set_segment_id(seg_id));
         }
 
         read_cdef(ops, info);
         read_delta_q_for_block(ops, info);
-        let qindex = ops.with_xd(|xd| xd.current_base_qindex);
+        let qindex = ops.xd_current_base_qindex();
         ops.with_mbmi(|m| {
             m.current_qindex = qindex;
             m.ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
@@ -2137,8 +2176,8 @@ mod core {
                 c"read_inter_block_mode_info"
             );
             NEAREST_NEARESTMV as PREDICTION_MODE
-        } else if seg_active(&info.seg, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
-            || seg_active(&info.seg, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES)
+        } else if seg_feat_active(ops, info, seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
+            || seg_feat_active(ops, info, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES)
         {
             GLOBALMV as PREDICTION_MODE
         } else {
@@ -2147,7 +2186,7 @@ mod core {
                 &mut inter_mode_ctx,
                 &mut mode_ctx,
             ));
-            let weights = ops.with_xd(|xd| xd.weight[ref_frame as usize]);
+            let weights = ops.xd_weights(ref_frame as usize);
             let (m_val, drl_opt) = ops.with_reader_ctx(|reader, ec_ctx| {
                 let m_val = if is_compound {
                     read_inter_compound_mode(ec_ctx, reader, mode_ctx)
@@ -2398,7 +2437,7 @@ mod core {
             ops.exec(MvCmd::SelectAndProjectWarp(&mut pts, &mut pts_inref, bsize));
         }
         let store_y = ops.query(MvQuery::StoreCflRequired);
-        ops.with_xd(|xd| xd.cfl.store_y = store_y);
+        ops.set_xd_cfl_store_y(store_y);
     }
 
     fn read_inter_frame_mode_info(ops: &mut impl MvOps, info: &MvFrameInfo) {
@@ -2413,15 +2452,17 @@ mod core {
         });
 
         let skip_mode = if info.skip_mode_flag == 0
-            || seg_active(&info.seg, preskip_seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
+            || seg_feat_active(ops, info, preskip_seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
             || is_comp_ref_allowed(bsize) == 0
-            || seg_active(
-                &info.seg,
+            || seg_feat_active(
+                ops,
+                info,
                 preskip_seg_id,
                 SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
             )
-            || seg_active(
-                &info.seg,
+            || seg_feat_active(
+                ops,
+                info,
                 preskip_seg_id,
                 SEG_LVL_GLOBALMV as SEG_LVL_FEATURES,
             ) {
@@ -2435,7 +2476,7 @@ mod core {
         ops.with_mbmi(|m| m.set_skip_mode(skip_mode));
 
         let skip_txfm = if skip_mode != 0
-            || seg_active(&info.seg, preskip_seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
+            || seg_feat_active(ops, info, preskip_seg_id, SEG_LVL_SKIP as SEG_LVL_FEATURES)
         {
             1u8
         } else {
@@ -2446,7 +2487,7 @@ mod core {
         };
         ops.with_mbmi(|m| m.skip_txfm = skip_txfm);
 
-        if info.seg.segid_preskip == 0 {
+        if info.seg_preskip == 0 {
             let postskip_seg_id = read_inter_segment_id(ops, info, false) as u8;
             ops.with_mbmi(|m| m.set_segment_id(postskip_seg_id));
         }
@@ -2457,14 +2498,13 @@ mod core {
             true
         } else {
             let seg_id = ops.with_mbmi(|m| m.segment_id());
-            if seg_active(&info.seg, seg_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES) {
-                let frame = seg_data(
-                    &info.seg,
+            if seg_feat_active(ops, info, seg_id, SEG_LVL_REF_FRAME as SEG_LVL_FEATURES) {
+                let frame = ops.query(MvQuery::SegData(
                     seg_id as i32,
                     SEG_LVL_REF_FRAME as SEG_LVL_FEATURES,
-                );
+                ));
                 frame >= LAST_FRAME as i32 && frame != INTRA_FRAME as i32
-            } else if seg_active(&info.seg, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES) {
+            } else if seg_feat_active(ops, info, seg_id, SEG_LVL_GLOBALMV as SEG_LVL_FEATURES) {
                 true
             } else {
                 let ctx = ops.query(MvQuery::IntraInterContext) as usize;
@@ -2474,7 +2514,7 @@ mod core {
             }
         };
 
-        let qindex = ops.with_xd(|xd| xd.current_base_qindex);
+        let qindex = ops.xd_current_base_qindex();
         ops.with_mbmi(|m| m.current_qindex = qindex);
         ops.set_txfm_contexts();
 
@@ -2491,7 +2531,7 @@ mod core {
         if info.frame_is_intra_only {
             read_intra_frame_mode_info(ops, &info);
             if info.enable_ref_frame_mvs {
-                let (mi_row, mi_col) = ops.with_xd(|xd| (xd.mi_row, xd.mi_col));
+                let (mi_row, mi_col) = ops.xd_pos();
                 ops.seg_map_op(SegMapOp::ClearIntraMvs {
                     mi_row,
                     mi_col,
@@ -2548,155 +2588,6 @@ mod env {
         InvalidModeError(i32, i32, i32),
     }
 
-    fn mv_ffi(
-        cm: *mut AV1_COMMON,
-        dcb: *mut DecoderCodingBlock,
-        xd: *mut MACROBLOCKD,
-        mi_row: i32,
-        mi_col: i32,
-        err_p: *mut aom_internal_error_info,
-        op: MvFfi<'_>,
-    ) {
-        use super::{
-            aom_internal_error as f_err, av1_collect_neighbors_ref_counts as f_cnr,
-            av1_copy_frame_mvs as f_cfm, av1_count_overlappable_neighbors as f_con,
-            av1_findSamples as f_fs, av1_find_best_ref_mvs as f_brm, av1_find_mv_refs as f_fmr,
-            av1_find_projection as f_fp, av1_find_ref_dv as f_fdv, av1_get_palette_cache as f_gpc,
-            av1_get_spatial_seg_pred as f_ssp, av1_is_dv_valid as f_dvv,
-            av1_mode_context_analyzer as f_mca, av1_selectSamples as f_ss,
-            get_ref_scale_factors_const as f_rsf, set_default_interp_filters as f_sdf,
-        };
-        use crate::av1::common::mv::core::gm_get_motion_vector as f_gm;
-        use MvFfi as F;
-        let rmc = dcb
-            .wrapping_byte_add(::core::mem::offset_of!(DecoderCodingBlock, ref_mv_count))
-            .cast();
-        let rms = xd
-            .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, ref_mv_stack))
-            .cast();
-        let wt = xd
-            .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, weight))
-            .cast();
-        let tile_p = xd
-            .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, tile))
-            .cast();
-        let inv_fmt = c"Prediction mode %d invalid with ref frame %d %d".as_ptr();
-        let (mut nr, mut ne, null, ec) = (
-            int_mv { as_int: 0 },
-            int_mv { as_int: 0 },
-            ::core::ptr::null_mut(),
-            AOM_CODEC_CORRUPT_FRAME,
-        );
-        // SAFETY: passes raw pointers directly to libaom helpers with exclusive worker ownership of `dcb`/`xd`/`*(*xd).mi`.
-        unsafe {
-            let m = *(*xd).mi;
-            match op {
-                F::SpatialSegPred(c, p) => *p = f_ssp(cm, xd, c, 0) as u8,
-                F::PaletteCache(pl, c, n) => *n = f_gpc(xd, pl, c.as_mut_ptr()) as usize,
-                F::CollectNeighborsRefCounts => f_cnr(xd),
-                F::FindMvRefs(rf, mv, cx) => f_fmr(
-                    cm,
-                    xd,
-                    m,
-                    rf,
-                    rmc,
-                    rms,
-                    wt,
-                    mv.as_mut_ptr(),
-                    null,
-                    cx.as_mut_ptr(),
-                ),
-                F::ModeContextAnalyzer(cx, o) => {
-                    *o = f_mca(cx.as_mut_ptr(), (*m).ref_frame.as_mut_ptr())
-                }
-                F::FindBestRefMvs(hp, mv, no, eo, fi) => {
-                    f_brm(hp, mv.as_mut_ptr(), &raw mut nr, &raw mut ne, fi);
-                    (*no, *eo) = (nr.as_mv, ne.as_mv);
-                }
-                F::FindRefDv(dv, mib) => {
-                    let mut t = int_mv { as_mv: *dv };
-                    f_fdv(&raw mut t, tile_p, mib, mi_row);
-                    *dv = t.as_mv;
-                }
-                F::ReadRefMvStack(i, st, sc) => {
-                    for k in 0..8 {
-                        let e = (*xd).ref_mv_stack[i][k];
-                        (st[k], sc[k]) = (e.this_mv.as_mv, e.comp_mv.as_mv);
-                    }
-                }
-                F::GmMotionVector(rf, hp, bs, fi, o) => {
-                    let gm = ::core::ptr::read(&raw const (*cm).global_motion[rf]);
-                    *o = f_gm(&gm, hp, bs, mi_col, mi_row, fi).as_mv;
-                }
-                F::IsDvValid(mv, bs, ml, ok) => {
-                    *ok = f_dvv(mv, cm, xd, mi_row, mi_col, bs, ml) != 0
-                }
-                F::MergeCorrupted(c) => (*dcb).corrupted |= i32::from(c),
-                F::SetRefScaleFactor(i) => {
-                    (*xd).block_ref_scale_factors[i] = f_rsf(cm, (*m).ref_frame[i])
-                }
-                F::FindSamples(p, pr, n) => *n = f_fs(cm, xd, p.as_mut_ptr(), pr.as_mut_ptr()),
-                F::CountOverlappableNeighbors => f_con(cm, xd),
-                F::SetDefaultInterpFilters(f) => f_sdf(m, f),
-                F::SelectSamples(p, pr, bs, o) => {
-                    *o = f_ss(
-                        &raw mut (*m).mv[0].as_mv,
-                        p.as_mut_ptr(),
-                        pr.as_mut_ptr(),
-                        (*m).num_proj_ref as i32,
-                        bs,
-                    )
-                }
-                F::FindProjection(p, pr, bs, b) => {
-                    let (v, n) = ((*m).mv[0].as_mv, (*m).num_proj_ref as i32);
-                    *b = f_fp(
-                        n,
-                        p.as_mut_ptr(),
-                        pr.as_mut_ptr(),
-                        bs,
-                        v.row as i32,
-                        v.col as i32,
-                        &raw mut (*m).wm_params,
-                        mi_row,
-                        mi_col,
-                    ) != 0;
-                }
-                F::CopyFrameMvs(xm, ym) => f_cfm(cm, m, mi_row, mi_col, xm, ym),
-                F::RefMvCount(i, o) => *o = (*dcb).ref_mv_count[i],
-                F::CorruptError(msg) => f_err(err_p, ec, msg.as_ptr().cast()),
-                F::InvalidModeError(mo, r0, r1) => f_err(err_p, ec, inv_fmt, mo, r0, r1),
-            }
-        }
-    }
-
-    enum SegRow<'a> {
-        Set(*mut u8, i32, i32, i32, i32, u8),
-        Copy(*mut u8, *const u8, usize),
-        Zero(*mut u8, usize),
-        Min(*const u8, usize, &'a mut i32),
-        ClearMvs(*mut MV_REF, usize),
-    }
-
-    fn seg_row_op(op: SegRow<'_>) {
-        // SAFETY: callers in `MvEnv::seg_map_op` bounds-check every row against `mi_rows`/`mi_cols` and verify non-null/distinct pointers.
-        unsafe {
-            match op {
-                SegRow::Set(cur, base, xm, ym, mc, sid) => {
-                    set_segment_id(cur, base, xm, ym, mc, sid)
-                }
-                SegRow::Copy(d, s, n) => ::core::slice::from_raw_parts_mut(d, n)
-                    .copy_from_slice(::core::slice::from_raw_parts(s, n)),
-                SegRow::Zero(d, n) => ::core::slice::from_raw_parts_mut(d, n).fill(0),
-                SegRow::Min(s, n, best) => {
-                    *best = core::min_seg_row(::core::slice::from_raw_parts(s, n), *best)
-                }
-                SegRow::ClearMvs(d, n) => {
-                    core::clear_mv_row(::core::slice::from_raw_parts_mut(d, n))
-                }
-            }
-        }
-    }
-
     impl MvEnv {
         // SAFETY: caller guarantees `cm` is valid for concurrent read access across
         // tile workers (with disjoint per-tile writes to `mi_grid_base`, `cur_frame.seg_map`,
@@ -2709,67 +2600,249 @@ mod env {
             r: *mut aom_reader,
         ) -> Self {
             assert!(!cm.is_null() && !dcb.is_null() && !r.is_null());
-            let xd = &raw mut (*dcb).xd;
-            Self { cm, dcb, xd, r }
+            Self {
+                cm,
+                dcb,
+                xd: &raw mut (*dcb).xd,
+                r,
+            }
+        }
+
+        #[inline]
+        fn with_xd<R>(&self, f: impl FnOnce(&MACROBLOCKD) -> R) -> R {
+            // SAFETY: `self.xd` is exclusively owned by this worker.
+            unsafe { f(&*self.xd) }
+        }
+
+        #[inline]
+        fn with_xd_mut<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R {
+            // SAFETY: `self.xd` is exclusively owned by this worker.
+            unsafe { f(&mut *self.xd) }
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        fn ffi(&mut self, op: MvFfi<'_>) {
+            use super::{
+                aom_internal_error as f_err, av1_collect_neighbors_ref_counts as f_cnr,
+                av1_copy_frame_mvs as f_cfm, av1_count_overlappable_neighbors as f_con,
+                av1_findSamples as f_fs, av1_find_best_ref_mvs as f_brm, av1_find_mv_refs as f_fmr,
+                av1_find_projection as f_fp, av1_find_ref_dv as f_fdv,
+                av1_get_palette_cache as f_gpc, av1_get_spatial_seg_pred as f_ssp,
+                av1_is_dv_valid as f_dvv, av1_mode_context_analyzer as f_mca,
+                av1_selectSamples as f_ss, get_ref_scale_factors_const as f_rsf,
+                set_default_interp_filters as f_sdf,
+            };
+            use crate::av1::common::mv::core::gm_get_motion_vector as f_gm;
+            use MvFfi as F;
+            let (cm, dcb, xd) = (self.cm, self.dcb, self.xd);
+            let (mi_row, mi_col, err_p, ms) = self.with_xd(|x| {
+                (
+                    x.mi_row,
+                    x.mi_col,
+                    x.error_info as *mut aom_internal_error_info,
+                    x.mi,
+                )
+            });
+            let rmc = dcb
+                .wrapping_byte_add(::core::mem::offset_of!(DecoderCodingBlock, ref_mv_count))
+                .cast();
+            let rms = xd
+                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, ref_mv_stack))
+                .cast();
+            let wt = xd
+                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, weight))
+                .cast();
+            let tile_p = xd
+                .wrapping_byte_add(::core::mem::offset_of!(MACROBLOCKD, tile))
+                .cast();
+            let inv_fmt = c"Prediction mode %d invalid with ref frame %d %d".as_ptr();
+            let (mut nr, mut ne, null, ec) = (
+                int_mv { as_int: 0 },
+                int_mv { as_int: 0 },
+                ::core::ptr::null_mut(),
+                AOM_CODEC_CORRUPT_FRAME,
+            );
+            let need_m = matches!(
+                op,
+                F::SpatialSegPred(..)
+                    | F::FindMvRefs(..)
+                    | F::ModeContextAnalyzer(..)
+                    | F::SetRefScaleFactor(..)
+                    | F::FindSamples(..)
+                    | F::CountOverlappableNeighbors
+                    | F::SetDefaultInterpFilters(..)
+                    | F::SelectSamples(..)
+                    | F::FindProjection(..)
+                    | F::CopyFrameMvs(..)
+            );
+            if matches!(op, F::CorruptError(..) | F::InvalidModeError(..)) {
+                assert!(!err_p.is_null());
+            }
+            let mut op = op;
+            let (p0, p1) = match &mut op {
+                F::FindSamples(a, b, _)
+                | F::SelectSamples(a, b, _, _)
+                | F::FindProjection(a, b, _, _) => (a.as_mut_ptr(), b.as_mut_ptr()),
+                _ => (::core::ptr::null_mut(), ::core::ptr::null_mut()),
+            };
+            let (mvp, cxp) = match &mut op {
+                F::FindMvRefs(_, mv, cx) => (mv.as_mut_ptr(), cx.as_mut_ptr()),
+                F::ModeContextAnalyzer(cx, _) => (::core::ptr::null_mut(), cx.as_mut_ptr()),
+                _ => (::core::ptr::null_mut(), ::core::ptr::null_mut()),
+            };
+            // SAFETY: passes raw pointers directly to libaom helpers with exclusive worker ownership of `dcb`/`xd` and null-checked `mi`/`error_info`.
+            unsafe {
+                let m = if ms.is_null() { null } else { *ms };
+                assert!(!need_m || !m.is_null());
+                match op {
+                    F::SpatialSegPred(c, p) => *p = f_ssp(cm, xd, c, 0) as u8,
+                    F::PaletteCache(pl, c, n) => *n = f_gpc(xd, pl, c.as_mut_ptr()) as usize,
+                    F::CollectNeighborsRefCounts => f_cnr(xd),
+                    F::FindMvRefs(rf, _, _) => {
+                        f_fmr(cm, xd, m, rf, rmc, rms, wt, mvp, null.cast(), cxp)
+                    }
+                    F::ModeContextAnalyzer(_, o) => *o = f_mca(cxp, (*m).ref_frame.as_mut_ptr()),
+                    F::FindBestRefMvs(hp, mv, no, eo, fi) => {
+                        f_brm(hp, mv.as_mut_ptr(), &raw mut nr, &raw mut ne, fi);
+                        (*no, *eo) = (nr.as_mv, ne.as_mv);
+                    }
+                    F::FindRefDv(dv, mib) => {
+                        let mut t = int_mv { as_mv: *dv };
+                        f_fdv(&raw mut t, tile_p, mib, mi_row);
+                        *dv = t.as_mv;
+                    }
+                    F::ReadRefMvStack(i, st, sc) => {
+                        let s = &(*xd).ref_mv_stack[i];
+                        for k in 0..8 {
+                            (st[k], sc[k]) = (s[k].this_mv.as_mv, s[k].comp_mv.as_mv);
+                        }
+                    }
+                    F::GmMotionVector(rf, hp, bs, fi, o) => {
+                        let gm = &*(&raw const (*cm).global_motion[rf]);
+                        *o = f_gm(gm, hp, bs, mi_col, mi_row, fi).as_mv;
+                    }
+                    F::IsDvValid(mv, bs, ml, ok) => {
+                        *ok = f_dvv(mv, cm, xd, mi_row, mi_col, bs, ml) != 0
+                    }
+                    F::MergeCorrupted(c) => (*dcb).corrupted |= i32::from(c),
+                    F::SetRefScaleFactor(i) => {
+                        (*xd).block_ref_scale_factors[i] = f_rsf(cm, (*m).ref_frame[i])
+                    }
+                    F::FindSamples(_, _, n) => *n = f_fs(cm, xd, p0, p1),
+                    F::CountOverlappableNeighbors => f_con(cm, xd),
+                    F::SetDefaultInterpFilters(f) => f_sdf(m, f),
+                    F::SelectSamples(_, _, bs, o) => {
+                        *o = f_ss(
+                            &raw mut (*m).mv[0].as_mv,
+                            p0,
+                            p1,
+                            (*m).num_proj_ref as i32,
+                            bs,
+                        );
+                    }
+                    F::FindProjection(_, _, bs, b) => {
+                        let (v, n, wp) = (
+                            (*m).mv[0].as_mv,
+                            (*m).num_proj_ref as i32,
+                            &raw mut (*m).wm_params,
+                        );
+                        *b = f_fp(
+                            n,
+                            p0,
+                            p1,
+                            bs,
+                            v.row as i32,
+                            v.col as i32,
+                            wp,
+                            mi_row,
+                            mi_col,
+                        ) != 0;
+                    }
+                    F::CopyFrameMvs(xm, ym) => f_cfm(cm, m, mi_row, mi_col, xm, ym),
+                    F::RefMvCount(i, o) => *o = (*dcb).ref_mv_count[i],
+                    F::CorruptError(msg) => f_err(err_p, ec, msg.as_ptr().cast()),
+                    F::InvalidModeError(mo, r0, r1) => f_err(err_p, ec, inv_fmt, mo, r0, r1),
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_mv_frame_info(
+        intra: bool,
+        np: i32,
+        s: &SequenceHeader,
+        mi_cols: i32,
+        mi_rows: i32,
+        sc: &segmentation,
+        dqi: DeltaQInfo,
+        cb: i32,
+        f: &FeatureFlags,
+        aib: bool,
+        sm: &SkipModeInfo,
+        rm: REFERENCE_MODE,
+    ) -> core::MvFrameInfo {
+        core::MvFrameInfo {
+            frame_is_intra_only: intra,
+            num_planes: np,
+            monochrome: s.monochrome != 0,
+            bit_depth: s.bit_depth as i32,
+            sb_size: s.sb_size,
+            mib_size: s.mib_size,
+            mib_size_log2: s.mib_size_log2,
+            mi_cols,
+            mi_rows,
+            seg_enabled: sc.enabled,
+            seg_update_map: sc.update_map,
+            seg_temporal_update: sc.temporal_update,
+            seg_preskip: sc.segid_preskip,
+            seg_last_active: sc.last_active_segid,
+            delta_q_info: dqi,
+            cdef_bits: cb,
+            coded_lossless: f.coded_lossless,
+            features_allow_intrabc: f.allow_intrabc,
+            allow_intrabc_frame: aib,
+            allow_screen_content_tools: f.allow_screen_content_tools as i32,
+            allow_high_precision_mv: f.allow_high_precision_mv as i32,
+            cur_frame_force_integer_mv: f.cur_frame_force_integer_mv,
+            switchable_motion_mode: f.switchable_motion_mode,
+            allow_warped_motion: f.allow_warped_motion as i32,
+            interp_filter: f.interp_filter,
+            enable_interintra_compound: s.enable_interintra_compound != 0,
+            enable_masked_compound: s.enable_masked_compound != 0,
+            enable_dist_wtd_comp: s.order_hint_info.enable_dist_wtd_comp != 0,
+            enable_dual_filter: s.enable_dual_filter != 0,
+            enable_ref_frame_mvs: s.order_hint_info.enable_ref_frame_mvs != 0,
+            skip_mode_flag: sm.skip_mode_flag,
+            skip_mode_ref0: sm.ref_frame_idx_0,
+            skip_mode_ref1: sm.ref_frame_idx_1,
+            reference_mode: rm,
         }
     }
 
     impl core::MvOps for MvEnv {
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn frame_info(&self) -> core::MvFrameInfo {
-            // SAFETY: reads only immutable frame-header leaf fields via raw pointers
-            // without forming a whole-struct `&AV1_COMMON` shared reference.
-            let (intra, np, seq, mp, seg, dqi, cb, f, aib, sm, rm) = unsafe {
-                let cm = self.cm;
-                let s = *(&raw const (*cm).seq_params);
-                assert!(!s.is_null());
-                (
+            let cm = self.cm;
+            // SAFETY: borrows only immutable frame-header sub-structs and leaf fields via raw
+            // pointers (`seq_params` is a separate immutable allocation) without forming `&AV1_COMMON`.
+            unsafe {
+                let sp = *(&raw const (*cm).seq_params);
+                assert!(!sp.is_null());
+                build_mv_frame_info(
                     frame_is_intra_only(cm) != 0,
                     av1_num_planes(cm),
-                    (*s).clone(),
-                    (
-                        *(&raw const (*cm).mi_params.mi_cols),
-                        *(&raw const (*cm).mi_params.mi_rows),
-                    ),
-                    ::core::ptr::read(&raw const (*cm).seg),
+                    &*sp,
+                    *(&raw const (*cm).mi_params.mi_cols),
+                    *(&raw const (*cm).mi_params.mi_rows),
+                    &*(&raw const (*cm).seg),
                     ::core::ptr::read(&raw const (*cm).delta_q_info),
                     *(&raw const (*cm).cdef_info.cdef_bits),
-                    ::core::ptr::read(&raw const (*cm).features),
+                    &*(&raw const (*cm).features),
                     av1_allow_intrabc(cm) != 0,
-                    ::core::ptr::read(&raw const (*cm).current_frame.skip_mode_info),
+                    &*(&raw const (*cm).current_frame.skip_mode_info),
                     *(&raw const (*cm).current_frame.reference_mode),
                 )
-            };
-            core::MvFrameInfo {
-                frame_is_intra_only: intra,
-                num_planes: np,
-                monochrome: seq.monochrome != 0,
-                bit_depth: seq.bit_depth as i32,
-                sb_size: seq.sb_size,
-                mib_size: seq.mib_size,
-                mib_size_log2: seq.mib_size_log2,
-                mi_cols: mp.0,
-                mi_rows: mp.1,
-                seg,
-                delta_q_info: dqi,
-                cdef_bits: cb,
-                coded_lossless: f.coded_lossless,
-                features_allow_intrabc: f.allow_intrabc,
-                allow_intrabc_frame: aib,
-                allow_screen_content_tools: f.allow_screen_content_tools as i32,
-                allow_high_precision_mv: f.allow_high_precision_mv as i32,
-                cur_frame_force_integer_mv: f.cur_frame_force_integer_mv,
-                switchable_motion_mode: f.switchable_motion_mode,
-                allow_warped_motion: f.allow_warped_motion as i32,
-                interp_filter: f.interp_filter,
-                enable_interintra_compound: seq.enable_interintra_compound != 0,
-                enable_masked_compound: seq.enable_masked_compound != 0,
-                enable_dist_wtd_comp: seq.order_hint_info.enable_dist_wtd_comp != 0,
-                enable_dual_filter: seq.enable_dual_filter != 0,
-                enable_ref_frame_mvs: seq.order_hint_info.enable_ref_frame_mvs != 0,
-                skip_mode_flag: sm.skip_mode_flag,
-                skip_mode_ref0: sm.ref_frame_idx_0,
-                skip_mode_ref1: sm.ref_frame_idx_1,
-                reference_mode: rm,
             }
         }
 
@@ -2801,11 +2874,56 @@ mod env {
         }
 
         #[inline]
-        fn with_xd<R>(&mut self, f: impl FnOnce(&mut MACROBLOCKD) -> R) -> R {
-            // SAFETY: `self.xd` is exclusively owned by this worker and no alias is live while `f` runs.
-            unsafe { f(&mut *self.xd) }
+        fn xd_pos(&self) -> (i32, i32) {
+            self.with_xd(|x| (x.mi_row, x.mi_col))
         }
 
+        #[inline]
+        fn xd_cdef_transmitted(&self) -> [bool; 4] {
+            self.with_xd(|x| x.cdef_transmitted)
+        }
+
+        #[inline]
+        fn set_xd_cdef_transmitted(&mut self, v: [bool; 4]) {
+            self.with_xd_mut(|x| x.cdef_transmitted = v)
+        }
+
+        #[inline]
+        fn xd_delta_q_state(&self) -> (i32, [i8; 4], i8) {
+            self.with_xd(|x| (x.current_base_qindex, x.delta_lf, x.delta_lf_from_base))
+        }
+
+        #[inline]
+        fn set_xd_delta_q_state(&mut self, qindex: i32, dlf: [i8; 4], dlf_base: i8) {
+            self.with_xd_mut(|x| {
+                x.current_base_qindex = qindex;
+                x.delta_lf = dlf;
+                x.delta_lf_from_base = dlf_base;
+            });
+        }
+
+        #[inline]
+        fn xd_current_base_qindex(&self) -> i32 {
+            self.with_xd(|x| x.current_base_qindex)
+        }
+
+        #[inline]
+        fn xd_is_chroma_ref(&self) -> bool {
+            self.with_xd(|x| x.is_chroma_ref)
+        }
+
+        #[inline]
+        fn xd_weights(&self, ref_frame: usize) -> [u16; 8] {
+            assert!(ref_frame < 29);
+            self.with_xd(|x| x.weight[ref_frame])
+        }
+
+        #[inline]
+        fn set_xd_cfl_store_y(&mut self, store_y: i32) {
+            self.with_xd_mut(|x| x.cfl.store_y = store_y)
+        }
+
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn read_pred_bin(&mut self, which: core::RefPredBin) -> i32 {
             const FNS: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> *mut aom_cdf_prob; 14] = [
                 av1_get_pred_cdf_uni_comp_ref_p,
@@ -2826,6 +2944,7 @@ mod env {
             let f = FNS[which as usize];
             // SAFETY: each `av1_get_pred_cdf_*` returns a valid 3-entry CDF pointer in `tile_ctx`, disjoint from `self.r`.
             let (cdf, upd, ec, buf) = unsafe {
+                assert!(!(*self.xd).tile_ctx.is_null());
                 let (ec, buf) = reader_parts(self.r);
                 (
                     &mut *f(self.xd).cast::<[aom_cdf_prob; 3]>(),
@@ -2837,14 +2956,13 @@ mod env {
             core::read_binary_cdf(&mut core::SymbolReader::new(ec, buf, upd), cdf)
         }
 
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn read_y_mode_intra_frame(&mut self) -> PREDICTION_MODE {
-            // SAFETY: `get_y_mode_cdf` returns an `(INTRA_MODES + 1)`-entry CDF pointer in `tile_ctx`, disjoint from `self.r`.
+            // SAFETY: `tile_ctx` is null-checked; `get_y_mode_cdf` returns an `(INTRA_MODES + 1)`-entry CDF pointer disjoint from `self.r`.
             let (y_cdf, upd, ec, buf) = unsafe {
-                let p = get_y_mode_cdf(
-                    (*self.xd).tile_ctx,
-                    (*self.xd).above_mbmi,
-                    (*self.xd).left_mbmi,
-                );
+                let tc = (*self.xd).tile_ctx;
+                assert!(!tc.is_null());
+                let p = get_y_mode_cdf(tc, (*self.xd).above_mbmi, (*self.xd).left_mbmi);
                 let (ec, buf) = reader_parts(self.r);
                 (
                     ::core::slice::from_raw_parts_mut(p, INTRA_MODES as usize + 1),
@@ -2860,7 +2978,7 @@ mod env {
             // SAFETY: reads immutable frame dimensions and buffer base pointers via leaf raw pointers.
             let (mi_cols, mi_rows, cur, mvs, last) = unsafe {
                 let cf = *(&raw const (*self.cm).cur_frame);
-                let (seg, mv) = if cf.is_null() {
+                let (s, m) = if cf.is_null() {
                     (::core::ptr::null_mut(), ::core::ptr::null_mut())
                 } else {
                     (*(&raw const (*cf).seg_map), *(&raw const (*cf).mvs))
@@ -2868,8 +2986,8 @@ mod env {
                 (
                     *(&raw const (*self.cm).mi_params.mi_cols),
                     *(&raw const (*self.cm).mi_params.mi_rows),
-                    seg,
-                    mv,
+                    s,
+                    m,
                     *(&raw const (*self.cm).last_frame_seg_map),
                 )
             };
@@ -2904,85 +3022,111 @@ mod env {
                 return 0;
             }
             core::check_mi_rect(mi_row, mi_col, x_mis, y_mis, mi_rows, mi_cols);
-            let base = mi_row * mi_cols + mi_col;
+            let base = (mi_row as i64 * mi_cols as i64 + mi_col as i64) as i32;
             let (stride, r0, c0, xc, yc) = core::mv_rect(mi_cols, mi_row, mi_col, x_mis, y_mis);
             match op {
-                core::SegMapOp::Set { segment_id, .. } => {
+                core::SegMapOp::Set { .. } | core::SegMapOp::CopyFromLast { .. } => {
                     assert!(!cur.is_null());
-                    seg_row_op(SegRow::Set(cur, base, x_mis, y_mis, mi_cols, segment_id));
-                    0
-                }
-                core::SegMapOp::CopyFromLast { .. } => {
-                    assert!(!cur.is_null());
-                    if !last.is_null() {
+                    if matches!(op, core::SegMapOp::CopyFromLast { .. }) && !last.is_null() {
                         core::assert_distinct_seg_maps(last as *const u8 == cur as *const u8);
                     }
-                    for y in 0..y_mis {
-                        let o = (base + y * mi_cols) as isize;
-                        seg_row_op(if !last.is_null() {
-                            SegRow::Copy(
-                                cur.wrapping_offset(o),
-                                last.wrapping_offset(o),
-                                x_mis as usize,
-                            )
-                        } else {
-                            SegRow::Zero(cur.wrapping_offset(o), x_mis as usize)
-                        });
-                    }
-                    0
                 }
-                core::SegMapOp::MinFromLast { .. } => {
-                    let mut best = i32::MAX;
-                    for y in 0..y_mis {
-                        let o = (base + y * mi_cols) as isize;
-                        seg_row_op(SegRow::Min(
-                            last.wrapping_offset(o),
-                            x_mis as usize,
-                            &mut best,
-                        ));
+                core::SegMapOp::ClearIntraMvs { .. } => assert!(!mvs.is_null()),
+                core::SegMapOp::MinFromLast { .. } => {}
+            }
+            use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+            let mut best = i32::MAX;
+            let (w, cols) = (x_mis as usize, mi_cols as isize);
+            // SAFETY: `check_mi_rect` validated all row/col spans; pointers are non-null and distinct.
+            unsafe {
+                match op {
+                    core::SegMapOp::Set { segment_id, .. } => {
+                        set_segment_id(cur, base, x_mis, y_mis, mi_cols, segment_id)
                     }
-                    core::assert_valid_seg_id(best);
-                    best
-                }
-                core::SegMapOp::ClearIntraMvs { .. } => {
-                    assert!(!mvs.is_null());
-                    for h in 0..yc {
-                        seg_row_op(SegRow::ClearMvs(
-                            mvs.wrapping_add((r0 + h) * stride + c0),
-                            xc,
-                        ));
+                    core::SegMapOp::CopyFromLast { .. } => {
+                        for y in 0..y_mis {
+                            let o = base as isize + (y as isize) * cols;
+                            let d = slm(cur.wrapping_offset(o), w);
+                            if !last.is_null() {
+                                d.copy_from_slice(sl(last.wrapping_offset(o), w));
+                            } else {
+                                d.fill(0);
+                            }
+                        }
                     }
-                    0
+                    core::SegMapOp::MinFromLast { .. } => {
+                        for y in 0..y_mis {
+                            let o = base as isize + (y as isize) * cols;
+                            best = core::min_seg_row(sl(last.wrapping_offset(o), w), best);
+                        }
+                    }
+                    core::SegMapOp::ClearIntraMvs { .. } => {
+                        for h in 0..yc {
+                            core::clear_mv_row(slm(mvs.wrapping_add((r0 + h) * stride + c0), xc));
+                        }
+                    }
                 }
+            }
+            if matches!(op, core::SegMapOp::MinFromLast { .. }) {
+                core::assert_valid_seg_id(best);
+                best
+            } else {
+                0
             }
         }
 
         fn set_cdef_strength(&mut self, grid_row: i32, grid_col: i32, strength: i8) {
-            // SAFETY: `grid_idx` is checked against `mi_grid_size` and this tile worker owns the CDEF unit origin exclusively.
+            assert!(grid_row >= 0 && grid_col >= 0);
+            let mp = self
+                .cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, mi_params))
+                .cast::<CommonModeInfoParams>();
+            // SAFETY: `grid_row`/`grid_col` and `grid_idx` are bounds-checked with overflow-safe math, and `mi_grid_base`/cell are null-checked.
             unsafe {
-                let mp = &raw mut (*self.cm).mi_params;
+                let (st, sz, base) = (
+                    *(&raw const (*mp).mi_stride),
+                    *(&raw const (*mp).mi_grid_size),
+                    *(&raw const (*mp).mi_grid_base),
+                );
+                let i64_idx = (grid_row as i64)
+                    .checked_mul(st as i64)
+                    .and_then(|v| v.checked_add(grid_col as i64))
+                    .expect("overflow");
+                assert!(st > 0 && !base.is_null() && i64_idx >= 0 && i64_idx < sz as i64);
                 let idx = get_mi_grid_idx(mp, grid_row, grid_col);
-                assert!(idx >= 0 && idx < *(&raw const (*mp).mi_grid_size));
-                let m = *(*(&raw const (*mp).mi_grid_base)).offset(idx as isize);
-                assert!(!m.is_null());
+                let m = *base.offset(idx as isize);
+                assert!(idx >= 0 && idx < sz && !m.is_null());
                 (*m).set_cdef_strength(strength);
             }
         }
 
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn set_txfm_contexts(&mut self) {
-            // SAFETY: `above_contexts.txfm[tile_row]` covers `0..mi_cols` for this tile row and `left_txfm_context_buffer` is worker-owned.
+            let (tr, mc, mr) = self.with_xd(|x| (x.tile.tile_row, x.mi_col, x.mi_row));
+            let ac = self
+                .cm
+                .wrapping_byte_add(::core::mem::offset_of!(AV1_COMMON, above_contexts))
+                .cast::<CommonContexts>();
+            // SAFETY: `above_contexts.txfm[tile_row]` and `mi_col` are null- and bounds-checked; `left_txfm_context_buffer` is worker-owned.
             unsafe {
+                let (rows, n_tr, n_mc) = (
+                    *(&raw const (*ac).txfm),
+                    *(&raw const (*ac).num_tile_rows),
+                    *(&raw const (*ac).num_mi_cols),
+                );
+                assert!(!rows.is_null() && tr >= 0 && tr < n_tr && mc >= 0 && mc < n_mc);
+                let rp = *rows.offset(tr as isize);
+                assert!(!rp.is_null());
                 let xd = self.xd;
-                let rows = *(&raw const (*self.cm).above_contexts.txfm);
-                (*xd).above_txfm_context =
-                    (*rows.offset((*xd).tile.tile_row as isize)).offset((*xd).mi_col as isize);
+                (*xd).above_txfm_context = rp.offset(mc as isize);
                 (*xd).left_txfm_context = (*xd)
                     .left_txfm_context_buffer
                     .as_mut_ptr()
-                    .offset(((*xd).mi_row & MAX_MIB_MASK) as isize);
+                    .offset((mr & MAX_MIB_MASK) as isize);
             }
         }
 
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn query(&mut self, q: core::MvQuery) -> i32 {
             use core::MvQuery as Q;
             const XD_I32: [unsafe extern "C-unwind" fn(*const MACROBLOCKD) -> i32; 8] = [
@@ -3013,8 +3157,19 @@ mod env {
                 get_comp_index_context as f_ci, is_cfl_allowed as f_ca,
                 motion_mode_allowed as f_mm, store_cfl_required as f_sc,
             };
-            // SAFETY: passes raw pointers directly to libaom query helpers with no live `&mut` borrows.
+            let need_m = !matches!(q, Q::PredContextSegId | Q::SegActive(..) | Q::SegData(..));
+            let (ms, gm) = self.with_xd(|x| (x.mi, x.global_motion));
+            if matches!(q, Q::MotionModeAllowed(_)) {
+                assert!(!gm.is_null());
+            }
+            // SAFETY: passes raw pointers directly to libaom query helpers with null-checked `mi`/`global_motion` and no live `&mut` borrows.
             unsafe {
+                let m = if ms.is_null() {
+                    ::core::ptr::null_mut()
+                } else {
+                    *ms
+                };
+                assert!(!need_m || !m.is_null());
                 if let Some(i) = xd_idx {
                     return XD_I32[i](xd);
                 }
@@ -3022,189 +3177,72 @@ mod env {
                     Q::PredContextSegId => f_sg(xd) as i32,
                     Q::IsCflAllowed => f_ca(xd) as i32,
                     Q::StoreCflRequired => f_sc(cm, xd) as i32,
-                    Q::FilterIntraAllowed => f_fi(cm, *(*xd).mi),
+                    Q::FilterIntraAllowed => f_fi(cm, m),
                     Q::CompIndexCtx => f_ci(cm, xd),
                     Q::SwitchableInterpCtx(d) => f_si(xd, d),
-                    Q::MotionModeAllowed(a) => f_mm((*xd).global_motion, xd, *(*xd).mi, a) as i32,
-                    Q::RefFrameType => f_rt((**(*xd).mi).ref_frame.as_mut_ptr()) as i32,
+                    Q::MotionModeAllowed(a) => f_mm(gm, xd, m, a) as i32,
+                    Q::RefFrameType => f_rt((*m).ref_frame.as_mut_ptr()) as i32,
+                    Q::SegActive(id, f) => {
+                        i32::from(core::seg_active(&*(&raw const (*cm).seg), id, f))
+                    }
+                    Q::SegData(id, f) => core::seg_data(&*(&raw const (*cm).seg), id, f),
                     _ => unreachable!(),
                 }
             }
         }
 
+        #[cfg_attr(not(debug_assertions), inline(always))]
         fn exec(&mut self, cmd: core::MvCmd<'_>) {
             use core::MvCmd as C;
             use MvFfi as F;
-            let (cm, dcb, xd) = (self.cm, self.dcb, self.xd);
-            let (mi_row, mi_col, err_p) = self.with_xd(|x| {
-                (
-                    x.mi_row,
-                    x.mi_col,
-                    x.error_info as *mut aom_internal_error_info,
-                )
-            });
             match cmd {
-                C::SpatialSegPred(c, p) => {
-                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::SpatialSegPred(c, p))
+                C::SpatialSegPred(c, p) => self.ffi(F::SpatialSegPred(c, p)),
+                C::PaletteCache(pl, c, n) => self.ffi(F::PaletteCache(pl, c, n)),
+                C::CollectNeighborsRefCounts => self.ffi(F::CollectNeighborsRefCounts),
+                C::FindMvRefs(rf, mv, cx) => self.ffi(F::FindMvRefs(rf, mv, cx)),
+                C::ModeContextAnalyzer(cx, o) => self.ffi(F::ModeContextAnalyzer(cx, o)),
+                C::FindBestRefMvs(hp, mv, no, eo, fi) => {
+                    self.ffi(F::FindBestRefMvs(hp, mv, no, eo, fi))
                 }
-                C::PaletteCache(pl, c, n) => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::PaletteCache(pl, c, n),
-                ),
-                C::CollectNeighborsRefCounts => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::CollectNeighborsRefCounts,
-                ),
-                C::FindMvRefs(rf, mv, cx) => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::FindMvRefs(rf, mv, cx),
-                ),
-                C::ModeContextAnalyzer(cx, o) => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::ModeContextAnalyzer(cx, o),
-                ),
-                C::FindBestRefMvs(hp, mv, no, eo, fi) => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::FindBestRefMvs(hp, mv, no, eo, fi),
-                ),
-                C::FindRefDv(dv, mib) => {
-                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::FindRefDv(dv, mib))
-                }
+                C::FindRefDv(dv, mib) => self.ffi(F::FindRefDv(dv, mib)),
                 C::ReadRefMvStack(i, st, sc) => {
                     assert!(i < 29);
-                    mv_ffi(
-                        cm,
-                        dcb,
-                        xd,
-                        mi_row,
-                        mi_col,
-                        err_p,
-                        F::ReadRefMvStack(i, st, sc),
-                    );
+                    self.ffi(F::ReadRefMvStack(i, st, sc));
                 }
                 C::GmMotionVector(rf, hp, bs, fi, o) => {
                     assert!((0..8).contains(&(rf as usize)));
-                    mv_ffi(
-                        cm,
-                        dcb,
-                        xd,
-                        mi_row,
-                        mi_col,
-                        err_p,
-                        F::GmMotionVector(rf as usize, hp, bs, fi, o),
-                    );
+                    self.ffi(F::GmMotionVector(rf as usize, hp, bs, fi, o));
                 }
-                C::IsDvValid(mv, bs, ml, ok) => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::IsDvValid(mv, bs, ml, ok),
-                ),
-                C::MergeCorrupted(c) => {
-                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::MergeCorrupted(c))
-                }
+                C::IsDvValid(mv, bs, ml, ok) => self.ffi(F::IsDvValid(mv, bs, ml, ok)),
+                C::MergeCorrupted(c) => self.ffi(F::MergeCorrupted(c)),
                 C::SetRefScaleFactors(n) => {
                     assert!(n <= 2);
                     for i in 0..n {
-                        mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::SetRefScaleFactor(i));
+                        self.ffi(F::SetRefScaleFactor(i));
                     }
                 }
-                C::FindSamples(p, pr, n) => {
-                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::FindSamples(p, pr, n))
-                }
-                C::CountOverlappableNeighbors => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::CountOverlappableNeighbors,
-                ),
-                C::SetDefaultInterpFilters(f) => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::SetDefaultInterpFilters(f),
-                ),
+                C::FindSamples(p, pr, n) => self.ffi(F::FindSamples(p, pr, n)),
+                C::CountOverlappableNeighbors => self.ffi(F::CountOverlappableNeighbors),
+                C::SetDefaultInterpFilters(f) => self.ffi(F::SetDefaultInterpFilters(f)),
                 C::SelectAndProjectWarp(p, pr, bs) => {
                     if self.with_mbmi(|m| m.num_proj_ref > 1) {
                         let mut n = 0;
-                        mv_ffi(
-                            cm,
-                            dcb,
-                            xd,
-                            mi_row,
-                            mi_col,
-                            err_p,
-                            F::SelectSamples(p, pr, bs, &mut n),
-                        );
+                        self.ffi(F::SelectSamples(p, pr, bs, &mut n));
                         self.with_mbmi(|m| m.num_proj_ref = n);
                     }
                     let mut bad = false;
-                    mv_ffi(
-                        cm,
-                        dcb,
-                        xd,
-                        mi_row,
-                        mi_col,
-                        err_p,
-                        F::FindProjection(p, pr, bs, &mut bad),
-                    );
+                    self.ffi(F::FindProjection(p, pr, bs, &mut bad));
                     if bad {
                         self.with_mbmi(|m| m.wm_params.invalid = 1);
                     }
                 }
-                C::CopyFrameMvs(xm, ym) => {
-                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::CopyFrameMvs(xm, ym))
-                }
+                C::CopyFrameMvs(xm, ym) => self.ffi(F::CopyFrameMvs(xm, ym)),
                 C::RefMvCount(i, o) => {
                     assert!(i < 29);
-                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::RefMvCount(i, o));
+                    self.ffi(F::RefMvCount(i, o));
                 }
-                C::CorruptError(msg) => {
-                    mv_ffi(cm, dcb, xd, mi_row, mi_col, err_p, F::CorruptError(msg))
-                }
-                C::InvalidModeError(mo, r0, r1) => mv_ffi(
-                    cm,
-                    dcb,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    err_p,
-                    F::InvalidModeError(mo, r0, r1),
-                ),
+                C::CorruptError(msg) => self.ffi(F::CorruptError(msg)),
+                C::InvalidModeError(mo, r0, r1) => self.ffi(F::InvalidModeError(mo, r0, r1)),
             }
         }
     }
@@ -3225,30 +3263,24 @@ pub unsafe extern "C-unwind" fn av1_read_tx_type(
     tx_size: TX_SIZE,
     r: *mut aom_reader,
 ) {
-    let m = *(*xd).mi;
-    let seg = ::core::ptr::read(&raw const (*cm).seg);
-    let red = *(&raw const (*cm).features.reduced_tx_set_used) as i32;
-    let (qi, ib, upd, (ec, b)) = (
-        (*xd).qindex[(*m).segment_id() as usize],
-        is_inter_block(m),
-        (*r).allow_update_cdf != 0,
-        reader_parts(r),
-    );
-    let mut rd = core::SymbolReader::new(ec, b, upd);
-    let v = core::read_tx_type_for_block(
-        &mut *(*xd).tile_ctx,
-        &mut rd,
-        &seg,
-        &*m,
-        qi,
-        ib,
-        red,
-        tx_size,
-    );
-    (*xd)
+    let (m, (ec, b)) = (*(*xd).mi, reader_parts(r));
+    let cell = &mut *(*xd)
         .tx_type_map
         .offset((blk_row * (*xd).tx_type_map_stride + blk_col) as isize)
-        .write(v);
+        .cast::<::core::mem::MaybeUninit<u8>>();
+    core::read_tx_type_into(
+        cell,
+        &mut *(*xd).tile_ctx,
+        ec,
+        b,
+        (*r).allow_update_cdf != 0,
+        &*(&raw const (*cm).seg),
+        &*m,
+        (*xd).qindex[(*m).segment_id() as usize],
+        is_inter_block(m),
+        *(&raw const (*cm).features.reduced_tx_set_used) as i32,
+        tx_size,
+    );
 }
 
 // SAFETY: caller guarantees `pbi`, `dcb`, and `r` point to valid initialized
@@ -3708,7 +3740,7 @@ mod tests {
         assert_eq!(env.with_mbmi(|m| m.seg_id_predicted()), 1);
 
         // Postskip path with skip_txfm = 1: writes `set_seg_id_predicted(0)`.
-        info.seg.segid_preskip = 0;
+        info.seg_preskip = 0;
         env.with_mbmi(|m| m.skip_txfm = 1);
         let _seg_id2 = core::read_inter_segment_id(&mut env, &info, false) as u8;
         assert_eq!(env.with_mbmi(|m| m.seg_id_predicted()), 0);
@@ -3868,5 +3900,49 @@ mod tests {
         cm.mi_params.mi_grid_size = 16;
         let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
         env.set_cdef_strength(10, 0, 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_null_txfm_rows() {
+        use super::core::MvOps;
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        env.set_txfm_contexts();
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_null_tile_ctx_on_read_y_mode() {
+        use super::core::MvOps;
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        let _ = env.read_y_mode_intra_frame();
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_null_mi_on_query() {
+        use super::core::{MvOps, MvQuery};
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        let _ = env.query(MvQuery::RefFrameType);
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_null_mi_on_exec() {
+        use super::core::{MvCmd, MvOps};
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        env.exec(MvCmd::CopyFrameMvs(1, 1));
     }
 }
