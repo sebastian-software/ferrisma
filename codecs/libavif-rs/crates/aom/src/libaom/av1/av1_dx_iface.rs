@@ -12,12 +12,12 @@
 // Ported from upstream/aom/av1/av1_dx_iface.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use ::core::ffi::{c_char, c_void};
+use ::core::mem::size_of;
+use ::core::{ptr, slice};
+
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom::aom_image::{aom_img_alloc_with_cb, aom_img_free, aom_img_remove_metadata};
-use crate::aom::aom_integer::aom_uleb_decode;
-use crate::aom_dsp::bitreader_buffer::{
-    aom_rb_read_bit, aom_rb_read_literal, aom_rb_read_unsigned_literal, aom_rb_read_uvlc,
-};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
 use crate::aom_util::aom_thread::aom_get_worker_interface;
 use crate::av1::av1_iface_common::{image2yuvconfig, yuvconfig2image};
@@ -32,22 +32,20 @@ use crate::av1::common::frame_buffers::{
     av1_alloc_internal_frame_buffers, av1_free_internal_frame_buffers, av1_get_frame_buffer,
     av1_release_frame_buffer,
 };
-use crate::av1::common::obu_util::aom_read_obu_header_and_size;
 use crate::av1::common::thread_common::av1_free_cdef_sync;
 use crate::av1::common::tile_common::av1_get_uniform_tile_size;
-use crate::av1::decoder::decodeframe::av1_read_profile;
 use crate::av1::decoder::decoder::{
     av1_copy_new_frame_dec, av1_copy_reference_dec, av1_decoder_create, av1_decoder_remove,
     av1_get_frame_to_show, av1_get_raw_frame, av1_receive_compressed_data, av1_set_reference_dec,
     decrease_ref_count,
 };
 use crate::av1::decoder::grain_synthesis::av1_add_film_grain;
-use crate::av1::decoder::obu::aom_get_num_layers_from_operating_point_idc;
 use crate::av1::decoder::types::*;
 use crate::platform::c_assert;
 use crate::platform::pthread_mutexattr_t;
 use crate::types::*;
-use libc::{memset, snprintf};
+
+pub const FORCE_HIGHBITDEPTH_DECODING: i32 = 0;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -79,52 +77,539 @@ pub struct aom_codec_alg_priv {
     pub num_grain_image_frame_buffers: usize,
     pub need_resync: i32,
     pub buffer_pool: *mut BufferPool,
-    pub ext_priv: *mut core::ffi::c_void,
+    pub ext_priv: *mut c_void,
     pub get_ext_fb_cb: aom_get_frame_buffer_cb_fn_t,
     pub release_ext_fb_cb: aom_release_frame_buffer_cb_fn_t,
 }
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct AllocCbParam {
     pub pool: *mut BufferPool,
     pub fb: *mut aom_codec_frame_buffer_t,
 }
+
+#[forbid(unsafe_code)]
+mod core {
+    use crate::aom::aom_integer::aom_uleb_decode;
+    use crate::av1::decoder::obu::core::{
+        num_layers_from_operating_point_idc, parse_obu_header_and_size, BitCursor,
+    };
+    use crate::types::*;
+
+    pub(super) fn empty_dec_yv12() -> YV12_BUFFER_CONFIG {
+        yv12_buffer_config {
+            c2rust_unnamed: yv12_buffer_config_widths {
+                c2rust_unnamed: yv12_buffer_config_plane_widths {
+                    y_width: 0,
+                    uv_width: 0,
+                },
+            },
+            c2rust_unnamed_0: yv12_buffer_config_heights {
+                c2rust_unnamed: yv12_buffer_config_plane_heights {
+                    y_height: 0,
+                    uv_height: 0,
+                },
+            },
+            c2rust_unnamed_1: yv12_buffer_config_crop_widths {
+                c2rust_unnamed: yv12_buffer_config_plane_crop_widths {
+                    y_crop_width: 0,
+                    uv_crop_width: 0,
+                },
+            },
+            c2rust_unnamed_2: yv12_buffer_config_crop_heights {
+                c2rust_unnamed: yv12_buffer_config_plane_crop_heights {
+                    y_crop_height: 0,
+                    uv_crop_height: 0,
+                },
+            },
+            c2rust_unnamed_3: yv12_buffer_config_strides {
+                c2rust_unnamed: yv12_buffer_config_plane_strides {
+                    y_stride: 0,
+                    uv_stride: 0,
+                },
+            },
+            c2rust_unnamed_4: yv12_buffer_config_buffers {
+                c2rust_unnamed: yv12_buffer_config_plane_buffers {
+                    y_buffer: ::core::ptr::null_mut(),
+                    u_buffer: ::core::ptr::null_mut(),
+                    v_buffer: ::core::ptr::null_mut(),
+                },
+            },
+            use_external_reference_buffers: 0,
+            store_buf_adr: [::core::ptr::null_mut(); 3],
+            y_pyramid: ::core::ptr::null_mut(),
+            corners: ::core::ptr::null_mut(),
+            buffer_alloc: ::core::ptr::null_mut(),
+            buffer_alloc_sz: 0,
+            border: 0,
+            frame_size: 0,
+            subsampling_x: 0,
+            subsampling_y: 0,
+            bit_depth: 0,
+            color_primaries: AOM_CICP_CP_RESERVED_0,
+            transfer_characteristics: AOM_CICP_TC_RESERVED_0,
+            matrix_coefficients: AOM_CICP_MC_IDENTITY,
+            monochrome: 0,
+            chroma_sample_position: AOM_CSP_UNKNOWN,
+            color_range: AOM_CR_STUDIO_RANGE,
+            render_width: 0,
+            render_height: 0,
+            corrupted: 0,
+            flags: 0,
+            metadata: ::core::ptr::null_mut(),
+        }
+    }
+
+    fn parse_timing_info_padded(cursor: &mut BitCursor<'_>) -> Result<(), aom_codec_err_t> {
+        let num_units_in_display_tick = cursor.read_unsigned_literal_padded(32);
+        let time_scale = cursor.read_unsigned_literal_padded(32);
+        if num_units_in_display_tick == 0 || time_scale == 0 {
+            return Err(AOM_CODEC_UNSUP_BITSTREAM);
+        }
+        let equal_picture_interval = cursor.read_bit_padded();
+        if equal_picture_interval != 0 {
+            let num_ticks_per_picture_minus_1 = cursor.read_uvlc_padded();
+            if num_ticks_per_picture_minus_1 == u32::MAX {
+                return Err(AOM_CODEC_UNSUP_BITSTREAM);
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_decoder_model_info_padded(cursor: &mut BitCursor<'_>) -> i32 {
+        let buffer_delay_length_minus_1 = cursor.read_literal_padded(5);
+        let _num_units_in_decoding_tick = cursor.read_unsigned_literal_padded(32);
+        let _buffer_removal_time_length_minus_1 = cursor.read_literal_padded(5);
+        let _frame_presentation_time_length_minus_1 = cursor.read_literal_padded(5);
+        buffer_delay_length_minus_1
+    }
+
+    fn parse_op_parameters_info_padded(
+        cursor: &mut BitCursor<'_>,
+        buffer_delay_length_minus_1: i32,
+    ) {
+        let n = buffer_delay_length_minus_1 + 1;
+        let _decoder_buffer_delay = cursor.read_unsigned_literal_padded(n);
+        let _encoder_buffer_delay = cursor.read_unsigned_literal_padded(n);
+        let _low_delay_mode_flag = cursor.read_bit_padded();
+    }
+
+    fn parse_operating_points_padded(
+        cursor: &mut BitCursor<'_>,
+        is_reduced_header: bool,
+        si: &mut aom_codec_stream_info_t,
+    ) -> Result<(), aom_codec_err_t> {
+        let mut operating_point_idc0 = 0i32;
+        if is_reduced_header {
+            let _level = cursor.read_literal_padded(LEVEL_BITS);
+        } else {
+            let mut decoder_model_info_present_flag = 0i32;
+            let mut buffer_delay_length_minus_1 = 0i32;
+            let timing_info_present_flag = cursor.read_bit_padded();
+            if timing_info_present_flag != 0 {
+                parse_timing_info_padded(cursor)?;
+                decoder_model_info_present_flag = cursor.read_bit_padded();
+                if decoder_model_info_present_flag != 0 {
+                    buffer_delay_length_minus_1 = parse_decoder_model_info_padded(cursor);
+                }
+            }
+            let initial_display_delay_present_flag = cursor.read_bit_padded();
+            let operating_points_cnt_minus_1 =
+                cursor.read_literal_padded(OP_POINTS_CNT_MINUS_1_BITS);
+            for i in 0..=operating_points_cnt_minus_1 {
+                let operating_point_idc = cursor.read_literal_padded(OP_POINTS_IDC_BITS);
+                if i == 0 {
+                    operating_point_idc0 = operating_point_idc;
+                }
+                let seq_level_idx = cursor.read_literal_padded(LEVEL_BITS);
+                if seq_level_idx > 7 {
+                    let _tier = cursor.read_bit_padded();
+                }
+                if decoder_model_info_present_flag != 0 {
+                    let decoder_model_present_for_this_op = cursor.read_bit_padded();
+                    if decoder_model_present_for_this_op != 0 {
+                        parse_op_parameters_info_padded(cursor, buffer_delay_length_minus_1);
+                    }
+                }
+                if initial_display_delay_present_flag != 0 {
+                    let initial_display_delay_present_for_this_op = cursor.read_bit_padded();
+                    if initial_display_delay_present_for_this_op != 0 {
+                        let _delay = cursor.read_literal_padded(4);
+                    }
+                }
+            }
+        }
+        let (spatial, temporal) = num_layers_from_operating_point_idc(operating_point_idc0);
+        si.number_spatial_layers = spatial;
+        si.number_temporal_layers = temporal;
+        Ok(())
+    }
+
+    /// Parses stream metadata (dimensions, keyframe/intra-only flags, and
+    /// layer counts) from an AV1 OBU or Annex-B packet. Returns `Ok(is_intra_only)`.
+    pub(super) fn peek_stream_info(
+        mut data: &[u8],
+        si: &mut aom_codec_stream_info_t,
+    ) -> Result<i32, aom_codec_err_t> {
+        if data.is_empty() {
+            return Err(AOM_CODEC_INVALID_PARAM);
+        }
+        si.w = 0;
+        si.h = 0;
+        si.is_kf = 0;
+        let is_annexb = si.is_annexb != 0;
+        let mut intra_only_flag = 0i32;
+        let mut got_sequence_header = false;
+        let mut found_keyframe = false;
+        let mut reduced_still_picture_hdr = 0u8;
+
+        let (mut obu_header, mut payload_size, mut bytes_read) =
+            parse_obu_header_and_size(data, is_annexb)?;
+        if obu_header.type_0 == OBU_TEMPORAL_DELIMITER {
+            let skip = bytes_read
+                .checked_add(payload_size)
+                .ok_or(AOM_CODEC_CORRUPT_FRAME)?;
+            data = data.get(skip..).ok_or(AOM_CODEC_CORRUPT_FRAME)?;
+            (obu_header, payload_size, bytes_read) = parse_obu_header_and_size(data, is_annexb)?;
+        }
+
+        loop {
+            data = data.get(bytes_read..).ok_or(AOM_CODEC_CORRUPT_FRAME)?;
+            if data.len() < payload_size {
+                return Err(AOM_CODEC_CORRUPT_FRAME);
+            }
+            if obu_header.type_0 == OBU_SEQUENCE_HEADER {
+                if data.len() < 2 {
+                    return Err(AOM_CODEC_CORRUPT_FRAME);
+                }
+                let mut cursor = BitCursor::new(data);
+                let _profile = cursor.read_literal_padded(PROFILE_BITS);
+                let still_picture = cursor.read_bit_padded() as u8;
+                reduced_still_picture_hdr = cursor.read_bit_padded() as u8;
+                if still_picture == 0 && reduced_still_picture_hdr != 0 {
+                    return Err(AOM_CODEC_UNSUP_BITSTREAM);
+                }
+                parse_operating_points_padded(&mut cursor, reduced_still_picture_hdr != 0, si)?;
+                let num_bits_width = cursor.read_literal_padded(4) + 1;
+                let num_bits_height = cursor.read_literal_padded(4) + 1;
+                let max_frame_width = cursor.read_literal_padded(num_bits_width) + 1;
+                let max_frame_height = cursor.read_literal_padded(num_bits_height) + 1;
+                si.w = max_frame_width as u32;
+                si.h = max_frame_height as u32;
+                got_sequence_header = true;
+            } else if obu_header.type_0 == OBU_FRAME_HEADER || obu_header.type_0 == OBU_FRAME {
+                if got_sequence_header && reduced_still_picture_hdr != 0 {
+                    found_keyframe = true;
+                    break;
+                }
+                if data.is_empty() {
+                    return Err(AOM_CODEC_CORRUPT_FRAME);
+                }
+                let mut cursor = BitCursor::new(data);
+                let show_existing_frame = cursor.read_bit_padded();
+                if show_existing_frame == 0 {
+                    let frame_type = cursor.read_literal_padded(2) as u32;
+                    if frame_type == KEY_FRAME {
+                        found_keyframe = true;
+                        break;
+                    } else if frame_type == INTRA_ONLY_FRAME {
+                        intra_only_flag = 1;
+                    }
+                }
+            }
+
+            data = &data[payload_size..];
+            if data.is_empty() {
+                break;
+            }
+            (obu_header, payload_size, bytes_read) = parse_obu_header_and_size(data, is_annexb)?;
+        }
+
+        if got_sequence_header && found_keyframe {
+            si.is_kf = 1;
+        }
+        Ok(intra_only_flag)
+    }
+
+    pub(super) fn parse_annexb_temporal_unit(
+        data: &[u8],
+    ) -> Result<(usize, usize), aom_codec_err_t> {
+        let Some((tu_size, len)) = aom_uleb_decode(data) else {
+            return Err(AOM_CODEC_CORRUPT_FRAME);
+        };
+        let avail = data.len() - len;
+        if tu_size > avail as u64 {
+            return Err(AOM_CODEC_CORRUPT_FRAME);
+        }
+        Ok((len, tu_size as usize))
+    }
+
+    pub(super) fn parse_annexb_frame_size(data: &[u8]) -> Result<(usize, usize), aom_codec_err_t> {
+        let Some((frame_size, len)) = aom_uleb_decode(data) else {
+            return Err(AOM_CODEC_CORRUPT_FRAME);
+        };
+        let avail = data.len() - len;
+        if frame_size > avail as u64 {
+            return Err(AOM_CODEC_CORRUPT_FRAME);
+        }
+        Ok((len, frame_size as usize))
+    }
+
+    #[inline]
+    pub(super) fn skip_zero_bytes(data: &[u8]) -> usize {
+        data.iter().position(|&b| b != 0).unwrap_or(data.len())
+    }
+
+    #[inline]
+    pub(super) const fn should_clear_resync(
+        ctx_need_resync: i32,
+        pbi_need_resync: i32,
+        is_intra_only: bool,
+    ) -> bool {
+        ctx_need_resync == 1 && pbi_need_resync == 0 && is_intra_only
+    }
+
+    #[inline]
+    pub(super) const fn even_dimension(d: u32) -> u32 {
+        d.wrapping_add(1) & !1
+    }
+
+    pub(super) const fn grain_error_detail_bytes(grain_err: aom_codec_err_t) -> &'static [u8] {
+        if grain_err == AOM_CODEC_MEM_ERROR {
+            b"Failed to allocate film grain buffers\n\0"
+        } else {
+            b"Grain synthesis failed\n\0"
+        }
+    }
+
+    pub(super) struct SingleTileCrop {
+        pub(super) plane_offsets: [isize; MAX_MB_PLANE as usize],
+        pub(super) display_dim: u32,
+    }
+
+    pub(super) fn compute_single_tile_row_crop(
+        dec_tile_row: i32,
+        tile_rows: i32,
+        tile_height: i32,
+        mi_rows: i32,
+        num_planes: i32,
+        y_chroma_shift: u32,
+        strides: [i32; 3],
+    ) -> SingleTileCrop {
+        let tile_row = dec_tile_row.min(tile_rows - 1);
+        let mi_row = tile_row * tile_height;
+        let mut plane_offsets = [0isize; MAX_MB_PLANE as usize];
+        plane_offsets[0] = (mi_row * MI_SIZE * strides[0]) as isize;
+        if num_planes > 1 {
+            for plane in 1..MAX_MB_PLANE as usize {
+                plane_offsets[plane] =
+                    (mi_row * (MI_SIZE >> y_chroma_shift) * strides[plane]) as isize;
+            }
+        }
+        let display_dim = (tile_height.min(mi_rows - mi_row) * MI_SIZE) as u32;
+        SingleTileCrop {
+            plane_offsets,
+            display_dim,
+        }
+    }
+
+    pub(super) fn compute_single_tile_col_crop(
+        dec_tile_col: i32,
+        tile_cols: i32,
+        tile_width: i32,
+        mi_cols: i32,
+        num_planes: i32,
+        x_chroma_shift: u32,
+        is_hbd: bool,
+    ) -> SingleTileCrop {
+        let tile_col = dec_tile_col.min(tile_cols - 1);
+        let mi_col = tile_col * tile_width;
+        let sample_bytes = if is_hbd { 2 } else { 1 };
+        let mut plane_offsets = [0isize; MAX_MB_PLANE as usize];
+        plane_offsets[0] = (mi_col * MI_SIZE * sample_bytes) as isize;
+        if num_planes > 1 {
+            for plane in 1..MAX_MB_PLANE as usize {
+                plane_offsets[plane] =
+                    (mi_col * (MI_SIZE >> x_chroma_shift) * sample_bytes) as isize;
+            }
+        }
+        let display_dim = (tile_width.min(mi_cols - mi_col) * MI_SIZE) as u32;
+        SingleTileCrop {
+            plane_offsets,
+            display_dim,
+        }
+    }
+
+    pub(super) const fn compute_frame_flags(
+        frame_type: FRAME_TYPE,
+        show_frame: i32,
+        error_resilient_mode: bool,
+    ) -> i32 {
+        let mut flags = 0u32;
+        match frame_type as u32 {
+            KEY_FRAME => {
+                flags |= AOM_FRAME_IS_KEY | AOM_FRAME_IS_INTRAONLY;
+                if show_frame == 0 {
+                    flags |= AOM_FRAME_IS_DELAYED_RANDOM_ACCESS_POINT;
+                }
+            }
+            INTRA_ONLY_FRAME => {
+                flags |= AOM_FRAME_IS_INTRAONLY;
+            }
+            S_FRAME => {
+                flags |= AOM_FRAME_IS_SWITCH;
+            }
+            _ => {}
+        }
+        if error_resilient_mode {
+            flags |= AOM_FRAME_IS_ERROR_RESILIENT;
+        }
+        flags as i32
+    }
+
+    pub(super) fn populate_tile_info(
+        tiles: &CommonTileParams,
+        num_tile_groups: i32,
+        tile_info: &mut aom_tile_info,
+    ) {
+        let tile_rows = tiles.rows;
+        let tile_cols = tiles.cols;
+        if tiles.uniform_spacing != 0 {
+            tile_info.tile_rows = 1 << tiles.log2_rows;
+            tile_info.tile_columns = 1 << tiles.log2_cols;
+        } else {
+            tile_info.tile_rows = tile_rows;
+            tile_info.tile_columns = tile_cols;
+        }
+        let max_cols = tile_info
+            .tile_widths
+            .len()
+            .min(tiles.col_start_sb.len() - 1);
+        for tile_col in 1..=(tile_cols.max(0) as usize).min(max_cols) {
+            tile_info.tile_widths[tile_col - 1] =
+                tiles.col_start_sb[tile_col] - tiles.col_start_sb[tile_col - 1];
+        }
+        let max_rows = tile_info
+            .tile_heights
+            .len()
+            .min(tiles.row_start_sb.len() - 1);
+        for tile_row in 1..=(tile_rows.max(0) as usize).min(max_rows) {
+            tile_info.tile_heights[tile_row - 1] =
+                tiles.row_start_sb[tile_row] - tiles.row_start_sb[tile_row - 1];
+        }
+        tile_info.num_tile_groups = num_tile_groups;
+    }
+
+    #[inline]
+    pub(super) const fn superblock_size_ctrl(sb_size: BLOCK_SIZE) -> aom_superblock_size_t {
+        if sb_size == BLOCK_128X128 {
+            AOM_SUPERBLOCK_SIZE_128X128
+        } else {
+            AOM_SUPERBLOCK_SIZE_64X64
+        }
+    }
+
+    #[inline]
+    pub(super) const fn img_format_from_subsampling(
+        subsampling_x: i32,
+        subsampling_y: i32,
+        use_highbitdepth: i32,
+    ) -> aom_img_fmt_t {
+        let mut fmt = if subsampling_x == 0 && subsampling_y == 0 {
+            AOM_IMG_FMT_I444
+        } else if subsampling_x == 1 && subsampling_y == 0 {
+            AOM_IMG_FMT_I422
+        } else if subsampling_x == 1 && subsampling_y == 1 {
+            AOM_IMG_FMT_I420
+        } else {
+            AOM_IMG_FMT_NONE
+        };
+        if use_highbitdepth != 0 {
+            fmt |= AOM_IMG_FMT_HIGHBITDEPTH as u32;
+        }
+        fmt
+    }
+
+    #[inline]
+    pub(super) const fn pack_tile_size(tile_width_mi: i32, tile_height_mi: i32) -> u32 {
+        ((tile_width_mi * MI_SIZE << 16) + tile_height_mi * MI_SIZE) as u32
+    }
+
+    #[inline]
+    pub(super) const fn validate_byte_alignment(byte_alignment: i32) -> bool {
+        const LEGACY_BYTE_ALIGNMENT: i32 = 0;
+        const MIN_BYTE_ALIGNMENT: i32 = 32;
+        const MAX_BYTE_ALIGNMENT: i32 = 1024;
+        byte_alignment == LEGACY_BYTE_ALIGNMENT
+            || (byte_alignment >= MIN_BYTE_ALIGNMENT
+                && byte_alignment <= MAX_BYTE_ALIGNMENT
+                && (byte_alignment & (byte_alignment - 1)) == 0)
+    }
+
+    #[inline]
+    pub(super) const fn validate_tile_coords(row: i32, col: i32) -> Option<(usize, usize)> {
+        if row >= 0 && row < MAX_TILE_ROWS && col >= 0 && col < MAX_TILE_COLS {
+            Some((row as usize, col as usize))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) const fn mi_info_offset(
+        mi_row: i32,
+        mi_col: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+        mi_stride: i32,
+    ) -> Option<usize> {
+        if mi_row < 0 || mi_row >= mi_rows || mi_col < 0 || mi_col >= mi_cols {
+            None
+        } else {
+            Some((mi_row * mi_stride + mi_col) as usize)
+        }
+    }
+}
+
+// SAFETY: caller guarantees `ctx` points to a valid `aom_codec_ctx_t` whose
+// `config.dec`, if non-null, points to a valid `aom_codec_dec_cfg_t`.
 unsafe extern "C-unwind" fn decoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec_err_t {
-    if ((*ctx).priv_0).is_null() {
-        let priv_0: *mut aom_codec_alg_priv = aom_calloc(
-            1 as usize,
-            ::core::mem::size_of::<aom_codec_alg_priv>() as usize,
-        ) as *mut aom_codec_alg_priv;
+    if (*ctx).priv_0.is_null() {
+        let priv_0 = aom_calloc(1, size_of::<aom_codec_alg_priv>()).cast::<aom_codec_alg_priv>();
         if priv_0.is_null() {
             return AOM_CODEC_MEM_ERROR;
         }
-        (*ctx).priv_0 = priv_0 as *mut aom_codec_priv_t;
+        (*ctx).priv_0 = priv_0.cast::<aom_codec_priv_t>();
         (*(*ctx).priv_0).init_flags = (*ctx).init_flags;
         (*priv_0).flushed = 0;
-        (*priv_0).cfg.allow_lowbitdepth = (FORCE_HIGHBITDEPTH_DECODING == 0) as i32 as u32;
-        if !((*ctx).config.dec).is_null() {
-            (*priv_0).cfg = *(*ctx).config.dec as aom_codec_dec_cfg_t;
+        (*priv_0).cfg.allow_lowbitdepth = u32::from(FORCE_HIGHBITDEPTH_DECODING == 0);
+        if !(*ctx).config.dec.is_null() {
+            (*priv_0).cfg = *(*ctx).config.dec;
             (*ctx).config.dec = &raw mut (*priv_0).cfg;
         }
-        (*priv_0).num_grain_image_frame_buffers = 0 as usize;
-        (*priv_0).row_mt = 1 as u32;
-        (*priv_0).tile_mode = 0 as u32;
+        (*priv_0).num_grain_image_frame_buffers = 0;
+        (*priv_0).row_mt = 1;
+        (*priv_0).tile_mode = 0;
         (*priv_0).decode_tile_row = -1;
         (*priv_0).decode_tile_col = -1;
-        (*priv_0).frame_size_limit = 0 as u32;
+        (*priv_0).frame_size_limit = 0;
     }
-    return AOM_CODEC_OK;
+    AOM_CODEC_OK
 }
+
+// SAFETY: caller guarantees `ctx` is an exclusively owned `aom_codec_alg_priv`
+// allocated by `decoder_init`.
 unsafe extern "C-unwind" fn decoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    if !((*ctx).frame_worker).is_null() {
+    if !(*ctx).frame_worker.is_null() {
         let worker: *mut AVxWorker = (*ctx).frame_worker;
         ((*aom_get_worker_interface()).end).expect("non-null function pointer")(worker);
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        if !frame_worker_data.is_null() && !((*frame_worker_data).pbi).is_null() {
-            let pbi: *mut AV1Decoder = (*frame_worker_data).pbi as *mut AV1Decoder;
-            aom_free((*pbi).common.tpl_mvs as *mut core::ffi::c_void);
-            (*pbi).common.tpl_mvs = 0 as *mut TPL_MV_REF;
+        let frame_worker_data = (*worker).data1.cast::<FrameWorkerData>();
+        if !frame_worker_data.is_null() && !(*frame_worker_data).pbi.is_null() {
+            let pbi: *mut AV1Decoder = (*frame_worker_data).pbi;
+            aom_free((*pbi).common.tpl_mvs.cast::<c_void>());
+            (*pbi).common.tpl_mvs = ptr::null_mut();
             av1_remove_common(&raw mut (*pbi).common);
             av1_free_cdef_buffers(
                 &raw mut (*pbi).common,
@@ -133,29 +618,28 @@ unsafe extern "C-unwind" fn decoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> a
             );
             av1_free_cdef_sync(&raw mut (*pbi).cdef_sync);
             av1_free_restoration_buffers(&raw mut (*pbi).common);
-            av1_decoder_remove(pbi as *mut AV1Decoder);
+            av1_decoder_remove(pbi);
         }
-        aom_free(frame_worker_data as *mut core::ffi::c_void);
+        aom_free(frame_worker_data.cast::<c_void>());
     }
-    if !((*ctx).buffer_pool).is_null() {
-        let mut i: usize = 0 as usize;
-        while i < (*ctx).num_grain_image_frame_buffers {
-            ((*(*ctx).buffer_pool).release_fb_cb).expect("non-null function pointer")(
-                (*(*ctx).buffer_pool).cb_priv,
-                &raw mut *((*ctx).grain_image_frame_buffers)
-                    .as_mut_ptr()
-                    .offset(i as isize),
+    if !(*ctx).buffer_pool.is_null() {
+        let pool = (*ctx).buffer_pool;
+        let grain_fbs =
+            (&raw mut (*ctx).grain_image_frame_buffers).cast::<aom_codec_frame_buffer_t>();
+        for i in 0..(*ctx).num_grain_image_frame_buffers {
+            ((*pool).release_fb_cb).expect("non-null function pointer")(
+                (*pool).cb_priv,
+                grain_fbs.add(i),
             );
-            i = i.wrapping_add(1);
         }
-        av1_free_ref_frame_buffers((*ctx).buffer_pool as *mut BufferPool);
-        av1_free_internal_frame_buffers(&raw mut (*(*ctx).buffer_pool).int_frame_buffers);
+        av1_free_ref_frame_buffers(pool);
+        av1_free_internal_frame_buffers(&raw mut (*pool).int_frame_buffers);
         crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
-            &raw mut (*(*ctx).buffer_pool).pool_mutex,
+            &raw mut (*pool).pool_mutex,
         ));
     }
-    aom_free((*ctx).frame_worker as *mut core::ffi::c_void);
-    aom_free((*ctx).buffer_pool as *mut core::ffi::c_void);
+    aom_free((*ctx).frame_worker.cast::<c_void>());
+    aom_free((*ctx).buffer_pool.cast::<c_void>());
     c_assert!(
         (*ctx).img.self_allocd == 0,
         c"!ctx->img.self_allocd",
@@ -164,345 +648,64 @@ unsafe extern "C-unwind" fn decoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> a
         c"decoder_destroy"
     );
     aom_img_free(&raw mut (*ctx).img);
-    aom_free(ctx as *mut core::ffi::c_void);
-    return AOM_CODEC_OK;
+    aom_free(ctx.cast::<c_void>());
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn parse_timing_info(rb: *mut aom_read_bit_buffer) -> aom_codec_err_t {
-    let num_units_in_display_tick: u32 = aom_rb_read_unsigned_literal(rb, 32) as u32;
-    let time_scale: u32 = aom_rb_read_unsigned_literal(rb, 32) as u32;
-    if num_units_in_display_tick == 0 as u32 || time_scale == 0 as u32 {
-        return AOM_CODEC_UNSUP_BITSTREAM;
-    }
-    let equal_picture_interval: u8 = aom_rb_read_bit(rb) as u8;
-    if equal_picture_interval != 0 {
-        let num_ticks_per_picture_minus_1: u32 = aom_rb_read_uvlc(rb) as u32;
-        if num_ticks_per_picture_minus_1 == u32::MAX as u32 {
-            return AOM_CODEC_UNSUP_BITSTREAM;
-        }
-    }
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn parse_decoder_model_info(
-    rb: *mut aom_read_bit_buffer,
-    buffer_delay_length_minus_1: *mut i32,
-) -> aom_codec_err_t {
-    *buffer_delay_length_minus_1 = aom_rb_read_literal(rb, 5);
-    let num_units_in_decoding_tick: u32 = aom_rb_read_unsigned_literal(rb, 32) as u32;
-    let buffer_removal_time_length_minus_1: u8 = aom_rb_read_literal(rb, 5) as u8;
-    let frame_presentation_time_length_minus_1: u8 = aom_rb_read_literal(rb, 5) as u8;
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn parse_op_parameters_info(
-    rb: *mut aom_read_bit_buffer,
-    buffer_delay_length_minus_1: i32,
-) -> aom_codec_err_t {
-    let n: i32 = buffer_delay_length_minus_1 + 1;
-    let decoder_buffer_delay: u32 = aom_rb_read_unsigned_literal(rb, n) as u32;
-    let encoder_buffer_delay: u32 = aom_rb_read_unsigned_literal(rb, n) as u32;
-    let low_delay_mode_flag: u8 = aom_rb_read_bit(rb) as u8;
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn parse_operating_points(
-    rb: *mut aom_read_bit_buffer,
-    is_reduced_header: i32,
-    si: *mut aom_codec_stream_info_t,
-) -> aom_codec_err_t {
-    let mut operating_point_idc0: i32 = 0;
-    if is_reduced_header != 0 {
-        aom_rb_read_literal(rb, LEVEL_BITS);
-    } else {
-        let mut decoder_model_info_present_flag: u8 = 0 as u8;
-        let mut buffer_delay_length_minus_1: i32 = 0;
-        let mut status: aom_codec_err_t = AOM_CODEC_OK;
-        let timing_info_present_flag: u8 = aom_rb_read_bit(rb) as u8;
-        if timing_info_present_flag != 0 {
-            status = parse_timing_info(rb);
-            if status as u32 != AOM_CODEC_OK as i32 as u32 {
-                return status;
-            }
-            decoder_model_info_present_flag = aom_rb_read_bit(rb) as u8;
-            if decoder_model_info_present_flag != 0 {
-                status = parse_decoder_model_info(rb, &raw mut buffer_delay_length_minus_1);
-                if status as u32 != AOM_CODEC_OK as i32 as u32 {
-                    return status;
-                }
-            }
-        }
-        let initial_display_delay_present_flag: u8 = aom_rb_read_bit(rb) as u8;
-        let operating_points_cnt_minus_1: u8 =
-            aom_rb_read_literal(rb, OP_POINTS_CNT_MINUS_1_BITS) as u8;
-        let mut i: i32 = 0;
-        while i < operating_points_cnt_minus_1 as i32 + 1 {
-            let mut operating_point_idc: i32 = 0;
-            operating_point_idc = aom_rb_read_literal(rb, OP_POINTS_IDC_BITS);
-            if i == 0 {
-                operating_point_idc0 = operating_point_idc;
-            }
-            let seq_level_idx: i32 = aom_rb_read_literal(rb, LEVEL_BITS);
-            if seq_level_idx > 7 {
-                aom_rb_read_bit(rb);
-            }
-            if decoder_model_info_present_flag != 0 {
-                let decoder_model_present_for_this_op: u8 = aom_rb_read_bit(rb) as u8;
-                if decoder_model_present_for_this_op != 0 {
-                    status = parse_op_parameters_info(rb, buffer_delay_length_minus_1);
-                    if status as u32 != AOM_CODEC_OK as i32 as u32 {
-                        return status;
-                    }
-                }
-            }
-            if initial_display_delay_present_flag != 0 {
-                let initial_display_delay_present_for_this_op: u8 = aom_rb_read_bit(rb) as u8;
-                if initial_display_delay_present_for_this_op != 0 {
-                    aom_rb_read_literal(rb, 4);
-                }
-            }
-            i += 1;
-        }
-    }
-    return aom_get_num_layers_from_operating_point_idc(
-        operating_point_idc0,
-        &raw mut (*si).number_spatial_layers,
-        &raw mut (*si).number_temporal_layers,
-    );
-}
-unsafe extern "C-unwind" fn decoder_peek_si_internal(
-    mut data: *const u8,
-    mut data_sz: usize,
-    si: *mut aom_codec_stream_info_t,
-    is_intra_only: *mut i32,
-) -> aom_codec_err_t {
-    let mut intra_only_flag: i32 = 0;
-    let mut got_sequence_header: i32 = 0;
-    let mut found_keyframe: i32 = 0;
-    if data.offset(data_sz as isize) <= data || data_sz < 1 as usize {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*si).w = 0 as u32;
-    (*si).h = 0 as u32;
-    (*si).is_kf = 0 as u32;
-    let mut obu_header: ObuHeader = ObuHeader {
-        size: 0,
-        type_0: 0 as OBU_TYPE,
-        has_size_field: 0,
-        has_extension: 0,
-        temporal_layer_id: 0,
-        spatial_layer_id: 0,
-    };
-    memset(
-        &raw mut obu_header as *mut ObuHeader as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<ObuHeader>() as usize,
-    );
-    let mut payload_size: usize = 0 as usize;
-    let mut bytes_read: usize = 0 as usize;
-    let mut reduced_still_picture_hdr: u8 = 0 as u8;
-    let mut status: aom_codec_err_t = aom_read_obu_header_and_size(
-        if data.is_null() || data_sz == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(data, data_sz)
-        },
-        (*si).is_annexb != 0,
-        &mut obu_header,
-        &mut payload_size,
-        &mut bytes_read,
-    );
-    if status as u32 != AOM_CODEC_OK as i32 as u32 {
-        return status;
-    }
-    if obu_header.type_0 as i32 == OBU_TEMPORAL_DELIMITER as i32 {
-        if data_sz < bytes_read.wrapping_add(payload_size) {
-            return AOM_CODEC_CORRUPT_FRAME;
-        }
-        data = data.offset(bytes_read.wrapping_add(payload_size) as isize);
-        data_sz = data_sz.wrapping_sub(bytes_read.wrapping_add(payload_size));
-        status = aom_read_obu_header_and_size(
-            if data.is_null() || data_sz == 0 {
-                &[]
-            } else {
-                core::slice::from_raw_parts(data, data_sz)
-            },
-            (*si).is_annexb != 0,
-            &mut obu_header,
-            &mut payload_size,
-            &mut bytes_read,
-        );
-        if status as u32 != AOM_CODEC_OK as i32 as u32 {
-            return status;
-        }
-    }
-    loop {
-        data = data.offset(bytes_read as isize);
-        data_sz = data_sz.wrapping_sub(bytes_read);
-        if data_sz < payload_size {
-            return AOM_CODEC_CORRUPT_FRAME;
-        }
-        if obu_header.type_0 as i32 == OBU_SEQUENCE_HEADER as i32 {
-            if data_sz < 2 as usize {
-                return AOM_CODEC_CORRUPT_FRAME;
-            }
-            let mut rb: aom_read_bit_buffer = {
-                let init = aom_read_bit_buffer {
-                    bit_buffer: data,
-                    bit_buffer_end: data.offset(data_sz as isize),
-                    bit_offset: 0 as u32,
-                    error_handler_data: core::ptr::null_mut::<core::ffi::c_void>(),
-                    error_handler: None,
-                };
-                init
-            };
-            av1_read_profile(&raw mut rb);
-            let still_picture: u8 = aom_rb_read_bit(&raw mut rb) as u8;
-            reduced_still_picture_hdr = aom_rb_read_bit(&raw mut rb) as u8;
-            if still_picture == 0 && reduced_still_picture_hdr as i32 != 0 {
-                return AOM_CODEC_UNSUP_BITSTREAM;
-            }
-            status = parse_operating_points(&raw mut rb, reduced_still_picture_hdr as i32, si);
-            if status as u32 != AOM_CODEC_OK as i32 as u32 {
-                return status;
-            }
-            let num_bits_width: i32 = aom_rb_read_literal(&raw mut rb, 4) + 1;
-            let num_bits_height: i32 = aom_rb_read_literal(&raw mut rb, 4) + 1;
-            let max_frame_width: i32 = aom_rb_read_literal(&raw mut rb, num_bits_width) + 1;
-            let max_frame_height: i32 = aom_rb_read_literal(&raw mut rb, num_bits_height) + 1;
-            (*si).w = max_frame_width as u32;
-            (*si).h = max_frame_height as u32;
-            got_sequence_header = 1;
-        } else if obu_header.type_0 as i32 == OBU_FRAME_HEADER as i32
-            || obu_header.type_0 as i32 == OBU_FRAME as i32
-        {
-            if got_sequence_header != 0 && reduced_still_picture_hdr as i32 != 0 {
-                found_keyframe = 1;
-                break;
-            } else {
-                if data_sz < 1 as usize {
-                    return AOM_CODEC_CORRUPT_FRAME;
-                }
-                let mut rb_0: aom_read_bit_buffer = {
-                    let init = aom_read_bit_buffer {
-                        bit_buffer: data,
-                        bit_buffer_end: data.offset(data_sz as isize),
-                        bit_offset: 0 as u32,
-                        error_handler_data: core::ptr::null_mut::<core::ffi::c_void>(),
-                        error_handler: None,
-                    };
-                    init
-                };
-                let show_existing_frame: i32 = aom_rb_read_bit(&raw mut rb_0) as i32;
-                if show_existing_frame == 0 {
-                    let frame_type: FRAME_TYPE =
-                        aom_rb_read_literal(&raw mut rb_0, 2) as FRAME_TYPE;
-                    if frame_type as i32 == KEY_FRAME as i32 {
-                        found_keyframe = 1;
-                        break;
-                    } else if frame_type as i32 == INTRA_ONLY_FRAME as i32 {
-                        intra_only_flag = 1;
-                    }
-                }
-            }
-        }
-        data = data.offset(payload_size as isize);
-        data_sz = data_sz.wrapping_sub(payload_size);
-        if data_sz == 0 as usize {
-            break;
-        }
-        status = aom_read_obu_header_and_size(
-            if data.is_null() || data_sz == 0 {
-                &[]
-            } else {
-                core::slice::from_raw_parts(data, data_sz)
-            },
-            (*si).is_annexb != 0,
-            &mut obu_header,
-            &mut payload_size,
-            &mut bytes_read,
-        );
-        if status as u32 != AOM_CODEC_OK as i32 as u32 {
-            return status;
-        }
-    }
-    if got_sequence_header != 0 && found_keyframe != 0 {
-        (*si).is_kf = 1 as u32;
-    }
-    if !is_intra_only.is_null() {
-        *is_intra_only = intra_only_flag;
-    }
-    return AOM_CODEC_OK;
-}
+
+// SAFETY: caller guarantees `data` points to `data_sz` readable bytes when
+// `data_sz > 0`, and `si` points to a valid initialized `aom_codec_stream_info_t`.
 unsafe extern "C-unwind" fn decoder_peek_si(
     data: *const u8,
     data_sz: usize,
     si: *mut aom_codec_stream_info_t,
 ) -> aom_codec_err_t {
-    return decoder_peek_si_internal(data, data_sz, si, 0 as *mut i32);
+    if data.is_null() || data_sz == 0 || si.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
+    }
+    let bytes = slice::from_raw_parts(data, data_sz);
+    match core::peek_stream_info(bytes, &mut *si) {
+        Ok(_) => AOM_CODEC_OK,
+        Err(err) => err,
+    }
 }
+
+// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
+// `si` is valid for writes.
 unsafe extern "C-unwind" fn decoder_get_si(
     ctx: *mut aom_codec_alg_priv_t,
     si: *mut aom_codec_stream_info_t,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
     *si = (*ctx).si;
-    return AOM_CODEC_OK;
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn set_error_detail(
+
+// SAFETY: caller guarantees `ctx` and `error` point to live structs, and
+// `error` outlives any read of `(*ctx).base.err_detail`.
+unsafe fn update_error_state(
     ctx: *mut aom_codec_alg_priv,
-    error: *const core::ffi::c_char,
-) {
-    (*ctx).base.err_detail = error;
-}
-unsafe extern "C-unwind" fn update_error_state(
-    ctx: *mut aom_codec_alg_priv,
-    error: *const aom_internal_error_info,
+    error: *mut aom_internal_error_info,
 ) -> aom_codec_err_t {
-    if (*error).error_code as u64 != 0 {
-        set_error_detail(
-            ctx,
-            if (*error).has_detail != 0 {
-                ((*error).detail).as_ptr()
-            } else {
-                0 as *const core::ffi::c_char
-            },
-        );
+    let code = (*error).error_code;
+    if code != AOM_CODEC_OK {
+        // Derive `err_detail` via `&raw mut` cast to `*const c_char` (never
+        // `.detail.as_ptr()` or `&raw const` on a local) so subsequent raw
+        // writes to `error.detail` keep Stacked/Tree Borrows provenance valid.
+        (*ctx).base.err_detail = if (*error).has_detail != 0 {
+            (&raw mut (*error).detail).cast::<c_char>().cast_const()
+        } else {
+            ptr::null()
+        };
     }
-    return (*error).error_code;
+    code
 }
-unsafe extern "C-unwind" fn init_buffer_callbacks(ctx: *mut aom_codec_alg_priv) {
-    let worker: *mut AVxWorker = (*ctx).frame_worker;
-    let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-    let pbi: *mut AV1Decoder = (*frame_worker_data).pbi as *mut AV1Decoder;
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    let pool: *mut BufferPool = (*cm).buffer_pool;
-    (*cm).cur_frame = 0 as *mut RefCntBuffer;
-    (*cm).features.byte_alignment = (*ctx).byte_alignment;
-    (*pbi).skip_loop_filter = (*ctx).skip_loop_filter;
-    (*pbi).skip_film_grain = (*ctx).skip_film_grain;
-    if ((*ctx).get_ext_fb_cb).is_some() && ((*ctx).release_ext_fb_cb).is_some() {
-        (*pool).get_fb_cb = (*ctx).get_ext_fb_cb;
-        (*pool).release_fb_cb = (*ctx).release_ext_fb_cb;
-        (*pool).cb_priv = (*ctx).ext_priv;
-    } else {
-        (*pool).get_fb_cb = Some(av1_get_frame_buffer);
-        (*pool).release_fb_cb = Some(av1_release_frame_buffer);
-        if av1_alloc_internal_frame_buffers(&raw mut (*pool).int_frame_buffers) != 0 {
-            aom_internal_error(
-                &raw mut (*pbi).error as *mut aom_internal_error_info,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to initialize internal frame buffers\0" as *const u8
-                    as *const core::ffi::c_char,
-            );
-        }
-        (*pool).cb_priv = &raw mut (*pool).int_frame_buffers as *mut InternalFrameBufferList
-            as *mut core::ffi::c_void;
-    };
-}
-unsafe extern "C-unwind" fn frame_worker_hook(
-    arg1: *mut core::ffi::c_void,
-    arg2: *mut core::ffi::c_void,
-) -> i32 {
-    let frame_worker_data: *mut FrameWorkerData = arg1 as *mut FrameWorkerData;
+
+// SAFETY: caller guarantees `arg1` points to a valid `FrameWorkerData` whose
+// `pbi` is initialized and `data[..data_size]` is readable.
+unsafe extern "C-unwind" fn frame_worker_hook(arg1: *mut c_void, _arg2: *mut c_void) -> i32 {
+    let frame_worker_data = arg1.cast::<FrameWorkerData>();
     let mut data: *const u8 = (*frame_worker_data).data;
-    let result: i32 = av1_receive_compressed_data(
+    let result = av1_receive_compressed_data(
         (*frame_worker_data).pbi,
         (*frame_worker_data).data_size,
         &raw mut data,
@@ -511,453 +714,304 @@ unsafe extern "C-unwind" fn frame_worker_hook(
     if result != 0 {
         (*(*frame_worker_data).pbi).need_resync = 1;
     }
-    return (result == 0) as i32;
+    i32::from(result == 0)
 }
-unsafe extern "C-unwind" fn init_decoder(ctx: *mut aom_codec_alg_priv) -> aom_codec_err_t {
-    let winterface: *const AVxWorkerInterface =
-        aom_get_worker_interface() as *const AVxWorkerInterface;
-    (*ctx).last_show_frame = 0 as *mut RefCntBuffer;
+
+// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` with
+// `(*ctx).frame_worker.is_null()` and `(*ctx).buffer_pool.is_null()`.
+unsafe fn init_decoder(ctx: *mut aom_codec_alg_priv) -> aom_codec_err_t {
+    let winterface = aom_get_worker_interface();
+    (*ctx).last_show_frame = ptr::null_mut();
     (*ctx).need_resync = 1;
     (*ctx).flushed = 0;
-    (*ctx).buffer_pool =
-        aom_calloc(1 as usize, ::core::mem::size_of::<BufferPool>() as usize) as *mut BufferPool;
-    if ((*ctx).buffer_pool).is_null() {
+
+    let pool = aom_calloc(1, size_of::<BufferPool>()).cast::<BufferPool>();
+    if pool.is_null() {
         return AOM_CODEC_MEM_ERROR;
     }
-    (*(*ctx).buffer_pool).num_frame_bufs =
-        (REF_FRAMES as i32 + 1 + INTER_REFS_PER_FRAME as i32) as u8;
-    (*(*ctx).buffer_pool).frame_bufs = aom_calloc(
-        (*(*ctx).buffer_pool).num_frame_bufs as usize,
-        ::core::mem::size_of::<RefCntBuffer>() as usize,
-    ) as *mut RefCntBuffer;
-    if ((*(*ctx).buffer_pool).frame_bufs).is_null() {
-        (*(*ctx).buffer_pool).num_frame_bufs = 0 as u8;
-        aom_free((*ctx).buffer_pool as *mut core::ffi::c_void);
-        (*ctx).buffer_pool = 0 as *mut BufferPool;
+    (*ctx).buffer_pool = pool;
+    (*pool).num_frame_bufs = (REF_FRAMES + 1 + INTER_REFS_PER_FRAME) as u8;
+    (*pool).frame_bufs = aom_calloc((*pool).num_frame_bufs as usize, size_of::<RefCntBuffer>())
+        .cast::<RefCntBuffer>();
+    if (*pool).frame_bufs.is_null() {
+        (*pool).num_frame_bufs = 0;
+        aom_free(pool.cast::<c_void>());
+        (*ctx).buffer_pool = ptr::null_mut();
         return AOM_CODEC_MEM_ERROR;
     }
     if crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-        &raw mut (*(*ctx).buffer_pool).pool_mutex,
-        0 as *const pthread_mutexattr_t,
+        &raw mut (*pool).pool_mutex,
+        ptr::null::<pthread_mutexattr_t>(),
     )) != 0
     {
-        aom_free((*(*ctx).buffer_pool).frame_bufs as *mut core::ffi::c_void);
-        (*(*ctx).buffer_pool).frame_bufs = 0 as *mut RefCntBuffer;
-        (*(*ctx).buffer_pool).num_frame_bufs = 0 as u8;
-        aom_free((*ctx).buffer_pool as *mut core::ffi::c_void);
-        (*ctx).buffer_pool = 0 as *mut BufferPool;
-        set_error_detail(
-            ctx,
-            b"Failed to allocate buffer pool mutex\0" as *const u8 as *const core::ffi::c_char,
-        );
+        aom_free((*pool).frame_bufs.cast::<c_void>());
+        (*pool).frame_bufs = ptr::null_mut();
+        (*pool).num_frame_bufs = 0;
+        aom_free(pool.cast::<c_void>());
+        (*ctx).buffer_pool = ptr::null_mut();
+        (*ctx).base.err_detail = c"Failed to allocate buffer pool mutex".as_ptr();
         return AOM_CODEC_MEM_ERROR;
     }
-    (*ctx).frame_worker =
-        aom_malloc(::core::mem::size_of::<AVxWorker>() as usize) as *mut AVxWorker;
-    if ((*ctx).frame_worker).is_null() {
-        set_error_detail(
-            ctx,
-            b"Failed to allocate frame_worker\0" as *const u8 as *const core::ffi::c_char,
-        );
+
+    let rollback_pool = |ctx: *mut aom_codec_alg_priv| {
+        let pool = (*ctx).buffer_pool;
+        if !pool.is_null() {
+            crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
+                &raw mut (*pool).pool_mutex,
+            ));
+            aom_free((*pool).frame_bufs.cast::<c_void>());
+            aom_free(pool.cast::<c_void>());
+            (*ctx).buffer_pool = ptr::null_mut();
+        }
+    };
+
+    let worker = aom_malloc(size_of::<AVxWorker>()).cast::<AVxWorker>();
+    if worker.is_null() {
+        rollback_pool(ctx);
+        (*ctx).base.err_detail = c"Failed to allocate frame_worker".as_ptr();
         return AOM_CODEC_MEM_ERROR;
     }
-    let worker: *mut AVxWorker = (*ctx).frame_worker;
+    (*ctx).frame_worker = worker;
     ((*winterface).init).expect("non-null function pointer")(worker);
-    (*worker).thread_name = b"aom frameworker\0" as *const u8 as *const core::ffi::c_char;
-    (*worker).data1 = aom_memalign(
-        32 as usize,
-        ::core::mem::size_of::<FrameWorkerData>() as usize,
+    (*worker).thread_name = c"aom frameworker".as_ptr();
+    (*worker).data1 = aom_memalign(32, size_of::<FrameWorkerData>());
+    if (*worker).data1.is_null() {
+        ((*winterface).end).expect("non-null function pointer")(worker);
+        aom_free(worker.cast::<c_void>());
+        (*ctx).frame_worker = ptr::null_mut();
+        rollback_pool(ctx);
+        (*ctx).base.err_detail = c"Failed to allocate frame_worker_data".as_ptr();
+        return AOM_CODEC_MEM_ERROR;
+    }
+    let frame_worker_data = (*worker).data1.cast::<FrameWorkerData>();
+    ptr::write_bytes(
+        frame_worker_data.cast::<u8>(),
+        0,
+        size_of::<FrameWorkerData>(),
     );
-    if ((*worker).data1).is_null() {
+    let pbi = av1_decoder_create(pool);
+    if pbi.is_null() {
         ((*winterface).end).expect("non-null function pointer")(worker);
-        aom_free(worker as *mut core::ffi::c_void);
-        (*ctx).frame_worker = 0 as *mut AVxWorker;
-        set_error_detail(
-            ctx,
-            b"Failed to allocate frame_worker_data\0" as *const u8 as *const core::ffi::c_char,
-        );
+        aom_free(frame_worker_data.cast::<c_void>());
+        aom_free(worker.cast::<c_void>());
+        (*ctx).frame_worker = ptr::null_mut();
+        rollback_pool(ctx);
+        (*ctx).base.err_detail = c"Failed to allocate frame_worker_data->pbi".as_ptr();
         return AOM_CODEC_MEM_ERROR;
     }
-    let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-    (*frame_worker_data).pbi = av1_decoder_create((*ctx).buffer_pool);
-    if ((*frame_worker_data).pbi).is_null() {
-        ((*winterface).end).expect("non-null function pointer")(worker);
-        aom_free(frame_worker_data as *mut core::ffi::c_void);
-        aom_free(worker as *mut core::ffi::c_void);
-        (*ctx).frame_worker = 0 as *mut AVxWorker;
-        set_error_detail(
-            ctx,
-            b"Failed to allocate frame_worker_data->pbi\0" as *const u8 as *const core::ffi::c_char,
-        );
-        return AOM_CODEC_MEM_ERROR;
-    }
+    (*frame_worker_data).pbi = pbi;
     (*frame_worker_data).frame_context_ready = 0;
     (*frame_worker_data).received_frame = 0;
-    (*(*frame_worker_data).pbi).allow_lowbitdepth = (*ctx).cfg.allow_lowbitdepth as i32;
-    (*(*frame_worker_data).pbi).max_threads = (*ctx).cfg.threads as i32;
-    (*(*frame_worker_data).pbi).inv_tile_order = (*ctx).invert_tile_order;
-    (*(*frame_worker_data).pbi).common.tiles.large_scale = (*ctx).tile_mode;
-    (*(*frame_worker_data).pbi).is_annexb = (*ctx).is_annexb as i32;
-    (*(*frame_worker_data).pbi).dec_tile_row = (*ctx).decode_tile_row;
-    (*(*frame_worker_data).pbi).dec_tile_col = (*ctx).decode_tile_col;
-    (*(*frame_worker_data).pbi).operating_point = (*ctx).operating_point;
-    (*(*frame_worker_data).pbi).output_all_layers = (*ctx).output_all_layers;
-    (*(*frame_worker_data).pbi).frame_size_limit = (*ctx).frame_size_limit;
-    (*(*frame_worker_data).pbi).ext_tile_debug = (*ctx).ext_tile_debug;
-    (*(*frame_worker_data).pbi).row_mt = (*ctx).row_mt;
-    (*(*frame_worker_data).pbi).is_fwd_kf_present = 0;
-    (*(*frame_worker_data).pbi).is_arf_frame_present = 0;
+    (*pbi).allow_lowbitdepth = (*ctx).cfg.allow_lowbitdepth as i32;
+    (*pbi).max_threads = (*ctx).cfg.threads as i32;
+    (*pbi).inv_tile_order = (*ctx).invert_tile_order;
+    (*pbi).common.tiles.large_scale = (*ctx).tile_mode;
+    (*pbi).is_annexb = (*ctx).is_annexb as i32;
+    (*pbi).dec_tile_row = (*ctx).decode_tile_row;
+    (*pbi).dec_tile_col = (*ctx).decode_tile_col;
+    (*pbi).operating_point = (*ctx).operating_point;
+    (*pbi).output_all_layers = (*ctx).output_all_layers;
+    (*pbi).frame_size_limit = (*ctx).frame_size_limit;
+    (*pbi).ext_tile_debug = (*ctx).ext_tile_debug;
+    (*pbi).row_mt = (*ctx).row_mt;
+    (*pbi).is_fwd_kf_present = 0;
+    (*pbi).is_arf_frame_present = 0;
     (*worker).hook = Some(frame_worker_hook);
-    init_buffer_callbacks(ctx);
-    return AOM_CODEC_OK;
-}
-#[inline]
-unsafe extern "C-unwind" fn check_resync(ctx: *mut aom_codec_alg_priv, pbi: *const AV1Decoder) {
-    if (*ctx).need_resync == 1
-        && (*pbi).need_resync == 0
-        && frame_is_intra_only(&(*pbi).common) != 0
-    {
-        (*ctx).need_resync = 0;
+
+    // Initialize buffer callbacks.
+    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
+    (*cm).cur_frame = ptr::null_mut();
+    (*cm).features.byte_alignment = (*ctx).byte_alignment;
+    (*pbi).skip_loop_filter = (*ctx).skip_loop_filter;
+    (*pbi).skip_film_grain = (*ctx).skip_film_grain;
+    if (*ctx).get_ext_fb_cb.is_some() && (*ctx).release_ext_fb_cb.is_some() {
+        (*pool).get_fb_cb = (*ctx).get_ext_fb_cb;
+        (*pool).release_fb_cb = (*ctx).release_ext_fb_cb;
+        (*pool).cb_priv = (*ctx).ext_priv;
+    } else {
+        (*pool).get_fb_cb = Some(av1_get_frame_buffer);
+        (*pool).release_fb_cb = Some(av1_release_frame_buffer);
+        if av1_alloc_internal_frame_buffers(&raw mut (*pool).int_frame_buffers) != 0 {
+            aom_internal_error(
+                &raw mut (*pbi).error,
+                AOM_CODEC_MEM_ERROR,
+                c"Failed to initialize internal frame buffers".as_ptr(),
+            );
+        }
+        (*pool).cb_priv = (&raw mut (*pool).int_frame_buffers).cast::<c_void>();
     }
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn decode_one(
+
+// SAFETY: caller guarantees `ctx` has an initialized `frame_worker` and `data`
+// points to a readable pointer covering `data_sz` bytes.
+unsafe fn decode_one(
     ctx: *mut aom_codec_alg_priv,
     data: *mut *const u8,
     data_sz: usize,
-    user_priv: *mut core::ffi::c_void,
+    user_priv: *mut c_void,
 ) -> aom_codec_err_t {
-    let winterface: *const AVxWorkerInterface =
-        aom_get_worker_interface() as *const AVxWorkerInterface;
+    let winterface = aom_get_worker_interface();
     if (*ctx).si.h == 0 {
-        let mut is_intra_only: i32 = 0;
-        (*ctx).si.is_annexb = (*ctx).is_annexb;
-        let res: aom_codec_err_t =
-            decoder_peek_si_internal(*data, data_sz, &raw mut (*ctx).si, &raw mut is_intra_only)
-                as aom_codec_err_t;
-        if res as u32 != AOM_CODEC_OK as i32 as u32 {
-            return res;
+        if (*data).is_null() || data_sz == 0 {
+            return AOM_CODEC_INVALID_PARAM;
         }
+        (*ctx).si.is_annexb = (*ctx).is_annexb;
+        let bytes = slice::from_raw_parts(*data, data_sz);
+        let is_intra_only = match core::peek_stream_info(bytes, &mut (*ctx).si) {
+            Ok(intra_only) => intra_only,
+            Err(res) => return res,
+        };
         if (*ctx).si.is_kf == 0 && is_intra_only == 0 {
             return AOM_CODEC_ERROR;
         }
     }
-    let worker: *mut AVxWorker = (*ctx).frame_worker;
-    let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
+    let worker = (*ctx).frame_worker;
+    let frame_worker_data = (*worker).data1.cast::<FrameWorkerData>();
+    let pbi = (*frame_worker_data).pbi;
     (*frame_worker_data).data = *data;
     (*frame_worker_data).data_size = data_sz;
     (*frame_worker_data).user_priv = user_priv;
     (*frame_worker_data).received_frame = 1;
-    (*(*frame_worker_data).pbi).common.tiles.large_scale = (*ctx).tile_mode;
-    (*(*frame_worker_data).pbi).dec_tile_row = (*ctx).decode_tile_row;
-    (*(*frame_worker_data).pbi).dec_tile_col = (*ctx).decode_tile_col;
-    (*(*frame_worker_data).pbi).ext_tile_debug = (*ctx).ext_tile_debug;
-    (*(*frame_worker_data).pbi).row_mt = (*ctx).row_mt;
-    (*(*frame_worker_data).pbi).ext_refs = (*ctx).ext_refs;
-    (*(*frame_worker_data).pbi).is_annexb = (*ctx).is_annexb as i32;
+    (*pbi).common.tiles.large_scale = (*ctx).tile_mode;
+    (*pbi).dec_tile_row = (*ctx).decode_tile_row;
+    (*pbi).dec_tile_col = (*ctx).decode_tile_col;
+    (*pbi).ext_tile_debug = (*ctx).ext_tile_debug;
+    (*pbi).row_mt = (*ctx).row_mt;
+    (*pbi).ext_refs = (*ctx).ext_refs;
+    (*pbi).is_annexb = (*ctx).is_annexb as i32;
     (*worker).had_error = 0;
     ((*winterface).execute).expect("non-null function pointer")(worker);
     *data = (*frame_worker_data).data_end;
     if (*worker).had_error != 0 {
-        return update_error_state(ctx, &raw mut (*(*frame_worker_data).pbi).error);
+        return update_error_state(ctx, &raw mut (*pbi).error);
     }
-    check_resync(ctx, (*frame_worker_data).pbi);
-    return AOM_CODEC_OK;
+    if core::should_clear_resync(
+        (*ctx).need_resync,
+        (*pbi).need_resync,
+        frame_is_intra_only(&raw const (*pbi).common) != 0,
+    ) {
+        (*ctx).need_resync = 0;
+    }
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn release_pending_output_frames(ctx: *mut aom_codec_alg_priv) {
-    if !((*ctx).frame_worker).is_null() {
-        let pool: *mut BufferPool = (*ctx).buffer_pool;
-        lock_buffer_pool(pool);
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        let pbi: *mut AV1Decoder = (*frame_worker_data).pbi;
-        let mut j: usize = 0 as usize;
-        while j < (*pbi).num_output_frames {
-            decrease_ref_count((*pbi).output_frames[j as usize], pool);
-            j = j.wrapping_add(1);
-        }
-        (*pbi).num_output_frames = 0 as usize;
-        unlock_buffer_pool(pool);
-        let mut j_0: usize = 0 as usize;
-        while j_0 < (*ctx).num_grain_image_frame_buffers {
-            ((*pool).release_fb_cb).expect("non-null function pointer")(
-                (*pool).cb_priv,
-                &raw mut *((*ctx).grain_image_frame_buffers)
-                    .as_mut_ptr()
-                    .offset(j_0 as isize),
-            );
-            (*ctx).grain_image_frame_buffers[j_0 as usize].data = 0 as *mut u8;
-            (*ctx).grain_image_frame_buffers[j_0 as usize].size = 0 as usize;
-            (*ctx).grain_image_frame_buffers[j_0 as usize].priv_0 =
-                core::ptr::null_mut::<core::ffi::c_void>();
-            j_0 = j_0.wrapping_add(1);
-        }
-        (*ctx).num_grain_image_frame_buffers = 0 as usize;
-    }
-}
-unsafe extern "C-unwind" fn decoder_inspect(
-    ctx: *mut aom_codec_alg_priv_t,
-    data: *const u8,
-    data_sz: usize,
-    user_priv: *mut core::ffi::c_void,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut res: aom_codec_err_t = AOM_CODEC_OK;
-    release_pending_output_frames(ctx);
-    if data.is_null() && data_sz == 0 as usize {
-        (*ctx).flushed = 1;
-        return AOM_CODEC_OK;
-    }
-    if data.is_null() || data_sz == 0 as usize {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*ctx).flushed = 0;
-    let mut data_start: *const u8 = data;
-    let mut data_end: *const u8 = data.offset(data_sz as isize);
-    let mut frame_size: u64 = 0;
-    if (*ctx).is_annexb != 0 {
-        let Some((temporal_unit_size, length_of_size)) = (!data_start.is_null())
-            .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, data_sz)))
-            .flatten()
-        else {
-            return AOM_CODEC_CORRUPT_FRAME;
-        };
-        data_start = data_start.offset(length_of_size as isize);
-        if temporal_unit_size > data_end.offset_from(data_start) as isize as usize as u64 {
-            return AOM_CODEC_CORRUPT_FRAME;
-        }
-        data_end = data_start.offset(temporal_unit_size as isize);
-        let avail = data_end.offset_from(data_start) as isize as usize;
-        let Some((decoded_frame_size, length_of_size)) = (!data_start.is_null())
-            .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, avail)))
-            .flatten()
-        else {
-            return AOM_CODEC_CORRUPT_FRAME;
-        };
-        frame_size = decoded_frame_size;
-        data_start = data_start.offset(length_of_size as isize);
-        if frame_size > data_end.offset_from(data_start) as isize as usize as u64 {
-            return AOM_CODEC_CORRUPT_FRAME;
-        }
-    } else {
-        frame_size = data_end.offset_from(data_start) as isize as u64;
-    }
-    if ((*ctx).frame_worker).is_null() {
-        res = init_decoder(ctx);
-        if res as u32 != AOM_CODEC_OK as i32 as u32 {
-            return res;
-        }
-    }
-    let frame_worker_data: *mut FrameWorkerData =
-        (*(*ctx).frame_worker).data1 as *mut FrameWorkerData;
-    let pbi: *mut AV1Decoder = (*frame_worker_data).pbi as *mut AV1Decoder;
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    res = av1_receive_compressed_data(
-        (*frame_worker_data).pbi,
-        frame_size as usize,
-        &raw mut data_start,
-    ) as aom_codec_err_t;
-    check_resync(ctx, (*frame_worker_data).pbi);
-    if (*(*ctx).frame_worker).had_error != 0 {
-        return update_error_state(ctx, &raw mut (*(*frame_worker_data).pbi).error);
-    }
-    while data_start < data_end {
-        let marker: u8 = *data_start.offset(0);
-        if marker != 0 {
-            break;
-        }
-        data_start = data_start.offset(1);
-    }
-    let data2: *mut Av1DecodeReturn = user_priv as *mut Av1DecodeReturn;
-    (*data2).idx = -1;
-    if !((*cm).cur_frame).is_null() {
-        let mut i: i32 = 0;
-        while i < REF_FRAMES as i32 {
-            if (*cm).ref_frame_map[i as usize] == (*cm).cur_frame {
-                (*data2).idx = i;
-            }
-            i += 1;
-        }
-    }
-    (*data2).buf = data_start as *const u8;
-    (*data2).show_existing = (*cm).show_existing_frame;
-    return res;
-}
+
+// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
+// when `data` is non-null with `data_sz > 0`, `data[..data_sz]` is readable.
 unsafe extern "C-unwind" fn decoder_decode(
     ctx: *mut aom_codec_alg_priv_t,
     data: *const u8,
     data_sz: usize,
-    user_priv: *mut core::ffi::c_void,
+    user_priv: *mut c_void,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut res: aom_codec_err_t = AOM_CODEC_OK;
-    release_pending_output_frames(ctx);
-    if data.is_null() && data_sz == 0 as usize {
+    // Release any pending output frames and grain buffers from the prior call.
+    if !(*ctx).frame_worker.is_null() {
+        let pool = (*ctx).buffer_pool;
+        lock_buffer_pool(pool);
+        let worker = (*ctx).frame_worker;
+        let pbi = (*(*worker).data1.cast::<FrameWorkerData>()).pbi;
+        for j in 0..(*pbi).num_output_frames {
+            decrease_ref_count((*pbi).output_frames[j], pool);
+        }
+        (*pbi).num_output_frames = 0;
+        unlock_buffer_pool(pool);
+        let grain_fbs =
+            (&raw mut (*ctx).grain_image_frame_buffers).cast::<aom_codec_frame_buffer_t>();
+        for j in 0..(*ctx).num_grain_image_frame_buffers {
+            let fb = grain_fbs.add(j);
+            ((*pool).release_fb_cb).expect("non-null function pointer")((*pool).cb_priv, fb);
+            (*fb).data = ptr::null_mut();
+            (*fb).size = 0;
+            (*fb).priv_0 = ptr::null_mut();
+        }
+        (*ctx).num_grain_image_frame_buffers = 0;
+    }
+
+    if data.is_null() && data_sz == 0 {
         (*ctx).flushed = 1;
         return AOM_CODEC_OK;
     }
-    if data.is_null() || data_sz == 0 as usize {
+    if data.is_null() || data_sz == 0 {
         return AOM_CODEC_INVALID_PARAM;
     }
     (*ctx).flushed = 0;
-    if ((*ctx).frame_worker).is_null() {
-        res = init_decoder(ctx);
-        if res as u32 != AOM_CODEC_OK as i32 as u32 {
+    if (*ctx).frame_worker.is_null() {
+        let res = init_decoder(ctx);
+        if res != AOM_CODEC_OK {
             return res;
         }
     }
-    let mut data_start: *const u8 = data;
-    let mut data_end: *const u8 = data.offset(data_sz as isize);
-    if (*ctx).is_annexb != 0 {
-        let Some((temporal_unit_size, length_of_size)) = (!data_start.is_null())
-            .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, data_sz)))
-            .flatten()
-        else {
-            return AOM_CODEC_CORRUPT_FRAME;
-        };
-        data_start = data_start.offset(length_of_size as isize);
-        if temporal_unit_size > data_end.offset_from(data_start) as isize as usize as u64 {
-            return AOM_CODEC_CORRUPT_FRAME;
+
+    let full_input = slice::from_raw_parts(data, data_sz);
+    let (mut pos, end_pos) = if (*ctx).is_annexb != 0 {
+        match core::parse_annexb_temporal_unit(full_input) {
+            Ok((hdr_len, tu_size)) => (hdr_len, hdr_len + tu_size),
+            Err(err) => return err,
         }
-        data_end = data_start.offset(temporal_unit_size as isize);
-    }
-    while data_start < data_end {
-        let mut frame_size: u64 = 0;
-        if (*ctx).is_annexb != 0 {
-            let avail = data_end.offset_from(data_start) as isize as usize;
-            let Some((decoded_frame_size, length_of_size_0)) = (!data_start.is_null())
-                .then(|| aom_uleb_decode(core::slice::from_raw_parts(data_start, avail)))
-                .flatten()
-            else {
-                return AOM_CODEC_CORRUPT_FRAME;
-            };
-            frame_size = decoded_frame_size;
-            data_start = data_start.offset(length_of_size_0 as isize);
-            if frame_size > data_end.offset_from(data_start) as isize as usize as u64 {
-                return AOM_CODEC_CORRUPT_FRAME;
-            }
-        } else {
-            frame_size = data_end.offset_from(data_start) as isize as u64;
-        }
-        res = decode_one(ctx, &raw mut data_start, frame_size as usize, user_priv);
-        if res as u32 != AOM_CODEC_OK as i32 as u32 {
-            return res;
-        }
-        while data_start < data_end {
-            let marker: u8 = *data_start.offset(0);
-            if marker != 0 {
-                break;
-            }
-            data_start = data_start.offset(1);
-        }
-    }
-    return res;
-}
-unsafe extern "C-unwind" fn AllocWithGetFrameBufferCb(
-    priv_0: *mut core::ffi::c_void,
-    size: usize,
-) -> *mut core::ffi::c_void {
-    let param: *mut AllocCbParam = priv_0 as *mut AllocCbParam;
-    if ((*(*param).pool).get_fb_cb).expect("non-null function pointer")(
-        (*(*param).pool).cb_priv,
-        size,
-        (*param).fb,
-    ) < 0
-    {
-        return core::ptr::null_mut::<core::ffi::c_void>();
-    }
-    if ((*(*param).fb).data).is_null() || (*(*param).fb).size < size {
-        return core::ptr::null_mut::<core::ffi::c_void>();
-    }
-    return (*(*param).fb).data as *mut core::ffi::c_void;
-}
-unsafe extern "C-unwind" fn add_grain_if_needed(
-    ctx: *mut aom_codec_alg_priv,
-    img: *mut aom_image_t,
-    grain_img: *mut aom_image_t,
-    grain_params: *mut aom_film_grain_t,
-    error_code: *mut aom_codec_err_t,
-) -> *mut aom_image_t {
-    if (*grain_params).apply_grain == 0 {
-        return img;
-    }
-    let w_even: i32 = (((*img).d_w).wrapping_add(((1 as u32) << 1 as i32).wrapping_sub(1 as u32))
-        & !((1 as u32) << 1 as i32).wrapping_sub(1 as u32)) as i32;
-    let h_even: i32 = (((*img).d_h).wrapping_add(((1 as u32) << 1 as i32).wrapping_sub(1 as u32))
-        & !((1 as u32) << 1 as i32).wrapping_sub(1 as u32)) as i32;
-    let pool: *mut BufferPool = (*ctx).buffer_pool;
-    let fb: *mut aom_codec_frame_buffer_t = &raw mut *((*ctx).grain_image_frame_buffers)
-        .as_mut_ptr()
-        .offset((*ctx).num_grain_image_frame_buffers as isize)
-        as *mut aom_codec_frame_buffer_t;
-    let mut param: AllocCbParam = AllocCbParam {
-        pool: 0 as *mut BufferPool,
-        fb: 0 as *mut aom_codec_frame_buffer_t,
+    } else {
+        (0usize, data_sz)
     };
-    param.pool = pool;
-    param.fb = fb;
-    if (aom_img_alloc_with_cb(
-        grain_img,
-        (*img).fmt,
-        w_even as u32,
-        h_even as u32,
-        16 as u32,
-        Some(AllocWithGetFrameBufferCb),
-        &raw mut param as *mut AllocCbParam as *mut core::ffi::c_void,
-    ))
-    .is_null()
-    {
-        *error_code = AOM_CODEC_MEM_ERROR;
-        return 0 as *mut aom_image_t;
-    }
-    (*grain_img).user_priv = (*img).user_priv;
-    (*grain_img).fb_priv = (*fb).priv_0;
-    let grain_status: i32 = av1_add_film_grain(grain_params, img, grain_img);
-    if grain_status != 0 {
-        ((*pool).release_fb_cb).expect("non-null function pointer")((*pool).cb_priv, fb);
-        *error_code = if grain_status == AOM_CODEC_MEM_ERROR as i32 {
-            AOM_CODEC_MEM_ERROR
+
+    let mut res: aom_codec_err_t = AOM_CODEC_OK;
+    while pos < end_pos {
+        let frame_size = if (*ctx).is_annexb != 0 {
+            match core::parse_annexb_frame_size(&full_input[pos..end_pos]) {
+                Ok((hdr_len, sz)) => {
+                    pos += hdr_len;
+                    sz
+                }
+                Err(err) => return err,
+            }
         } else {
-            AOM_CODEC_CORRUPT_FRAME
+            end_pos - pos
         };
-        return 0 as *mut aom_image_t;
+        let mut frame_ptr = data.add(pos);
+        res = decode_one(ctx, &raw mut frame_ptr, frame_size, user_priv);
+        if res != AOM_CODEC_OK {
+            return res;
+        }
+        pos = frame_ptr.offset_from(data) as usize;
+        if pos < end_pos {
+            pos += core::skip_zero_bytes(&full_input[pos..end_pos]);
+        }
     }
-    (*ctx).num_grain_image_frame_buffers = ((*ctx).num_grain_image_frame_buffers).wrapping_add(1);
-    return grain_img;
+    res
 }
-unsafe extern "C-unwind" fn move_decoder_metadata_to_img(
-    pbi: *mut AV1Decoder,
-    img: *mut aom_image_t,
-) {
-    if !((*pbi).metadata).is_null() && !img.is_null() {
-        c_assert!(
-            ((*img).metadata).is_null(),
-            c"!img->metadata",
-            c"upstream/aom/av1/av1_dx_iface.c",
-            802,
-            c"move_decoder_metadata_to_img"
-        );
-        (*img).metadata = (*pbi).metadata;
-        (*pbi).metadata = 0 as *mut aom_metadata_array_t;
+
+// SAFETY: caller guarantees `priv_0` points to a valid `AllocCbParam` with
+// live `pool` and `fb` pointers.
+unsafe extern "C-unwind" fn alloc_with_get_frame_buffer_cb(
+    priv_0: *mut c_void,
+    size: usize,
+) -> *mut c_void {
+    let param = priv_0.cast::<AllocCbParam>();
+    let pool = (*param).pool;
+    let fb = (*param).fb;
+    if ((*pool).get_fb_cb).expect("non-null function pointer")((*pool).cb_priv, size, fb) < 0 {
+        return ptr::null_mut();
     }
+    if (*fb).data.is_null() || (*fb).size < size {
+        return ptr::null_mut();
+    }
+    (*fb).data.cast::<c_void>()
 }
+
+// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
+// `iter` is null or points to a valid `aom_codec_iter_t` cursor.
 unsafe extern "C-unwind" fn decoder_get_frame(
     ctx: *mut aom_codec_alg_priv_t,
     iter: *mut aom_codec_iter_t,
 ) -> *mut aom_image_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut img: *mut aom_image_t = 0 as *mut aom_image_t;
-    if iter.is_null() {
-        return 0 as *mut aom_image_t;
+    if iter.is_null() || (*ctx).frame_worker.is_null() {
+        return ptr::null_mut();
     }
-    let index: *mut usize = iter as *mut usize;
-    if ((*ctx).frame_worker).is_null() {
-        return 0 as *mut aom_image_t;
-    }
-    let winterface: *const AVxWorkerInterface =
-        aom_get_worker_interface() as *const AVxWorkerInterface;
-    let worker: *mut AVxWorker = (*ctx).frame_worker;
-    let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-    let pbi: *mut AV1Decoder = (*frame_worker_data).pbi as *mut AV1Decoder;
+    let index = iter.cast::<usize>();
+    let winterface = aom_get_worker_interface();
+    let worker = (*ctx).frame_worker;
+    let frame_worker_data = (*worker).data1.cast::<FrameWorkerData>();
+    let pbi = (*frame_worker_data).pbi;
     (*pbi).error.error_code = AOM_CODEC_OK;
     (*pbi).error.has_detail = 0;
     let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
@@ -965,1722 +1019,1197 @@ unsafe extern "C-unwind" fn decoder_get_frame(
     if ((*winterface).sync).expect("non-null function pointer")(worker) == 0 {
         (*frame_worker_data).received_frame = 0;
         (*ctx).need_resync = 1;
-        return 0 as *mut aom_image_t;
+        return ptr::null_mut();
     }
     if (*frame_worker_data).received_frame == 1 {
         (*frame_worker_data).received_frame = 0;
-        check_resync(ctx, (*frame_worker_data).pbi);
+        if core::should_clear_resync(
+            (*ctx).need_resync,
+            (*pbi).need_resync,
+            frame_is_intra_only(cm) != 0,
+        ) {
+            (*ctx).need_resync = 0;
+        }
     }
-    let mut sd: *mut YV12_BUFFER_CONFIG = 0 as *mut YV12_BUFFER_CONFIG;
-    let mut grain_params: *mut aom_film_grain_t = 0 as *mut aom_film_grain_t;
-    if av1_get_raw_frame(
-        (*frame_worker_data).pbi as *mut AV1Decoder,
-        *index,
-        &raw mut sd,
-        &raw mut grain_params,
-    ) != 0
-    {
-        return 0 as *mut aom_image_t;
+    let mut sd: *mut YV12_BUFFER_CONFIG = ptr::null_mut();
+    let mut grain_params: *mut aom_film_grain_t = ptr::null_mut();
+    if av1_get_raw_frame(pbi, *index, &raw mut sd, &raw mut grain_params) != 0 {
+        return ptr::null_mut();
     }
-    let output_frame_buf: *mut RefCntBuffer = (*pbi).output_frames[*index as usize];
+    let output_frame_buf: *mut RefCntBuffer = (*pbi).output_frames[*index];
     (*ctx).last_show_frame = output_frame_buf;
     if (*ctx).need_resync != 0 {
-        return 0 as *mut aom_image_t;
+        return ptr::null_mut();
     }
+    let move_metadata = |pbi: *mut AV1Decoder, img: *mut aom_image_t| {
+        if !(*pbi).metadata.is_null() && !img.is_null() {
+            c_assert!(
+                (*img).metadata.is_null(),
+                c"!img->metadata",
+                c"upstream/aom/av1/av1_dx_iface.c",
+                802,
+                c"move_decoder_metadata_to_img"
+            );
+            (*img).metadata = (*pbi).metadata;
+            (*pbi).metadata = ptr::null_mut();
+        }
+    };
     aom_img_remove_metadata(&raw mut (*ctx).img);
     yuvconfig2image(&raw mut (*ctx).img, sd, (*frame_worker_data).user_priv);
-    move_decoder_metadata_to_img(pbi, &raw mut (*ctx).img);
+    move_metadata(pbi, &raw mut (*ctx).img);
     if (*pbi).ext_tile_debug == 0 && (*tiles).large_scale != 0 {
-        *index = (*index).wrapping_add(1 as usize);
+        *index = (*index).wrapping_add(1);
         aom_img_remove_metadata(&raw mut (*ctx).img);
         yuvconfig2image(
             &raw mut (*ctx).img,
             &raw mut (*pbi).tile_list_outbuf,
-            core::ptr::null_mut::<core::ffi::c_void>(),
+            ptr::null_mut(),
         );
-        move_decoder_metadata_to_img(pbi, &raw mut (*ctx).img);
-        img = &raw mut (*ctx).img;
-        return img;
+        move_metadata(pbi, &raw mut (*ctx).img);
+        return &raw mut (*ctx).img;
     }
-    let num_planes: i32 = av1_num_planes(cm) as i32;
+
+    let num_planes = av1_num_planes(cm);
     if (*pbi).ext_tile_debug != 0 && (*tiles).single_tile_decoding != 0 && (*pbi).dec_tile_row >= 0
     {
-        let mut tile_width: i32 = 0;
-        let mut tile_height: i32 = 0;
+        let mut tile_width = 0i32;
+        let mut tile_height = 0i32;
         if !av1_get_uniform_tile_size(cm, &raw mut tile_width, &raw mut tile_height) {
-            return 0 as *mut aom_image_t;
+            return ptr::null_mut();
         }
-        let tile_row: i32 = if (*pbi).dec_tile_row < (*tiles).rows - 1 {
-            (*pbi).dec_tile_row
-        } else {
-            (*tiles).rows - 1
-        };
-        let mi_row: i32 = tile_row * tile_height;
-        let ssy: i32 = (*ctx).img.y_chroma_shift as i32;
-        let mut plane: i32 = 0;
-        (*ctx).img.planes[0] =
-            ((*ctx).img.planes[0]).offset((mi_row * MI_SIZE * (*ctx).img.stride[0]) as isize);
+        let crop = core::compute_single_tile_row_crop(
+            (*pbi).dec_tile_row,
+            (*tiles).rows,
+            tile_height,
+            (*cm).mi_params.mi_rows,
+            num_planes,
+            (*ctx).img.y_chroma_shift,
+            (*ctx).img.stride,
+        );
+        (*ctx).img.planes[0] = (*ctx).img.planes[0].offset(crop.plane_offsets[0]);
         if num_planes > 1 {
-            plane = 1;
-            while plane < MAX_MB_PLANE {
-                (*ctx).img.planes[plane as usize] = ((*ctx).img.planes[plane as usize]).offset(
-                    (mi_row * (MI_SIZE >> ssy) * (*ctx).img.stride[plane as usize]) as isize,
-                );
-                plane += 1;
+            for plane in 1..MAX_MB_PLANE as usize {
+                (*ctx).img.planes[plane] =
+                    (*ctx).img.planes[plane].offset(crop.plane_offsets[plane]);
             }
         }
-        (*ctx).img.d_h = ((if tile_height < (*cm).mi_params.mi_rows - mi_row {
-            tile_height
-        } else {
-            (*cm).mi_params.mi_rows - mi_row
-        }) * MI_SIZE) as u32;
+        (*ctx).img.d_h = crop.display_dim;
     }
     if (*pbi).ext_tile_debug != 0 && (*tiles).single_tile_decoding != 0 && (*pbi).dec_tile_col >= 0
     {
-        let mut tile_width_0: i32 = 0;
-        let mut tile_height_0: i32 = 0;
-        if !av1_get_uniform_tile_size(cm, &raw mut tile_width_0, &raw mut tile_height_0) {
-            return 0 as *mut aom_image_t;
+        let mut tile_width = 0i32;
+        let mut tile_height = 0i32;
+        if !av1_get_uniform_tile_size(cm, &raw mut tile_width, &raw mut tile_height) {
+            return ptr::null_mut();
         }
-        let tile_col: i32 = if (*pbi).dec_tile_col < (*tiles).cols - 1 {
-            (*pbi).dec_tile_col
-        } else {
-            (*tiles).cols - 1
-        };
-        let mi_col: i32 = tile_col * tile_width_0;
-        let ssx: i32 = (*ctx).img.x_chroma_shift as i32;
-        let is_hbd: i32 = if (*ctx).img.fmt as u32 & AOM_IMG_FMT_HIGHBITDEPTH as u32 != 0 {
-            1
-        } else {
-            0
-        };
-        let mut plane_0: i32 = 0;
-        (*ctx).img.planes[0] =
-            ((*ctx).img.planes[0]).offset((mi_col * MI_SIZE * (1 + is_hbd)) as isize);
+        let crop = core::compute_single_tile_col_crop(
+            (*pbi).dec_tile_col,
+            (*tiles).cols,
+            tile_width,
+            (*cm).mi_params.mi_cols,
+            num_planes,
+            (*ctx).img.x_chroma_shift,
+            (*ctx).img.fmt & AOM_IMG_FMT_HIGHBITDEPTH as u32 != 0,
+        );
+        (*ctx).img.planes[0] = (*ctx).img.planes[0].offset(crop.plane_offsets[0]);
         if num_planes > 1 {
-            plane_0 = 1;
-            while plane_0 < MAX_MB_PLANE {
-                (*ctx).img.planes[plane_0 as usize] = ((*ctx).img.planes[plane_0 as usize])
-                    .offset((mi_col * (MI_SIZE >> ssx) * (1 + is_hbd)) as isize);
-                plane_0 += 1;
+            for plane in 1..MAX_MB_PLANE as usize {
+                (*ctx).img.planes[plane] =
+                    (*ctx).img.planes[plane].offset(crop.plane_offsets[plane]);
             }
         }
-        (*ctx).img.d_w = ((if tile_width_0 < (*cm).mi_params.mi_cols - mi_col {
-            tile_width_0
-        } else {
-            (*cm).mi_params.mi_cols - mi_col
-        }) * MI_SIZE) as u32;
+        (*ctx).img.d_w = crop.display_dim;
     }
+
     (*ctx).img.fb_priv = (*output_frame_buf).raw_frame_buffer.priv_0;
-    img = &raw mut (*ctx).img;
+    let img: *mut aom_image_t = &raw mut (*ctx).img;
     (*img).temporal_id = (*output_frame_buf).temporal_id;
     (*img).spatial_id = (*output_frame_buf).spatial_id;
     if (*pbi).skip_film_grain != 0 {
         (*grain_params).apply_grain = 0;
     }
-    let mut grain_err: aom_codec_err_t = AOM_CODEC_CORRUPT_FRAME;
-    let res: *mut aom_image_t = add_grain_if_needed(
-        ctx,
-        img,
-        &raw mut (*ctx).image_with_grain,
-        grain_params,
-        &raw mut grain_err,
-    );
-    if res.is_null() {
-        (*pbi).error.error_code = grain_err;
-        (*pbi).error.has_detail = 1;
-        let detail = if grain_err == AOM_CODEC_MEM_ERROR {
-            b"Failed to allocate film grain buffers\n\0" as *const u8 as *const core::ffi::c_char
-        } else {
-            b"Grain synthesis failed\n\0" as *const u8 as *const core::ffi::c_char
+
+    let res: *mut aom_image_t = if (*grain_params).apply_grain == 0 {
+        img
+    } else {
+        let record_grain_err = |pbi: *mut AV1Decoder, grain_err: aom_codec_err_t| {
+            (*pbi).error.error_code = grain_err;
+            (*pbi).error.has_detail = 1;
+            let msg = core::grain_error_detail_bytes(grain_err);
+            ptr::copy_nonoverlapping(
+                msg.as_ptr().cast::<c_char>(),
+                (&raw mut (*pbi).error.detail).cast::<c_char>(),
+                msg.len(),
+            );
         };
-        snprintf(
-            ((*pbi).error.detail).as_mut_ptr(),
-            ::core::mem::size_of::<[core::ffi::c_char; 200]>() as usize,
-            detail,
-        );
-        return res;
-    }
-    *index = (*index).wrapping_add(1 as usize);
-    return res;
+        let grain_idx = (*ctx).num_grain_image_frame_buffers;
+        if grain_idx >= (*ctx).grain_image_frame_buffers.len() {
+            record_grain_err(pbi, AOM_CODEC_MEM_ERROR);
+            return ptr::null_mut();
+        }
+        let w_even = core::even_dimension((*img).d_w);
+        let h_even = core::even_dimension((*img).d_h);
+        let pool = (*ctx).buffer_pool;
+        let fb = (&raw mut (*ctx).grain_image_frame_buffers)
+            .cast::<aom_codec_frame_buffer_t>()
+            .add(grain_idx);
+        let mut param = AllocCbParam { pool, fb };
+        let grain_img: *mut aom_image_t = &raw mut (*ctx).image_with_grain;
+        if aom_img_alloc_with_cb(
+            grain_img,
+            (*img).fmt,
+            w_even,
+            h_even,
+            16,
+            Some(alloc_with_get_frame_buffer_cb),
+            (&raw mut param).cast::<c_void>(),
+        )
+        .is_null()
+        {
+            record_grain_err(pbi, AOM_CODEC_MEM_ERROR);
+            return ptr::null_mut();
+        }
+        (*grain_img).user_priv = (*img).user_priv;
+        (*grain_img).fb_priv = (*fb).priv_0;
+        let grain_status = av1_add_film_grain(grain_params, img, grain_img);
+        if grain_status != 0 {
+            ((*pool).release_fb_cb).expect("non-null function pointer")((*pool).cb_priv, fb);
+            let grain_err = if grain_status == AOM_CODEC_MEM_ERROR as i32 {
+                AOM_CODEC_MEM_ERROR
+            } else {
+                AOM_CODEC_CORRUPT_FRAME
+            };
+            record_grain_err(pbi, grain_err);
+            return ptr::null_mut();
+        }
+        (*ctx).num_grain_image_frame_buffers = grain_idx + 1;
+        grain_img
+    };
+
+    *index = (*index).wrapping_add(1);
+    res
 }
+
+// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
+// callbacks, when `Some`, are valid to invoke with `cb_priv`.
 unsafe extern "C-unwind" fn decoder_set_fb_fn(
     ctx: *mut aom_codec_alg_priv_t,
     cb_get: aom_get_frame_buffer_cb_fn_t,
     cb_release: aom_release_frame_buffer_cb_fn_t,
-    cb_priv: *mut core::ffi::c_void,
+    cb_priv: *mut c_void,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
     if cb_get.is_none() || cb_release.is_none() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    if !((*ctx).frame_worker).is_null() {
+    if !(*ctx).frame_worker.is_null() {
         return AOM_CODEC_ERROR;
     }
     (*ctx).get_ext_fb_cb = cb_get;
     (*ctx).release_ext_fb_cb = cb_release;
     (*ctx).ext_priv = cb_priv;
-    return AOM_CODEC_OK;
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut av1_ref_frame_t`.
 unsafe extern "C-unwind" fn ctrl_set_reference(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let data: *mut av1_ref_frame_t = args.next_arg::<*mut av1_ref_frame_t>();
-    if !data.is_null() {
-        let frame: *mut av1_ref_frame_t = data;
-        let mut sd: YV12_BUFFER_CONFIG = yv12_buffer_config {
-            c2rust_unnamed: yv12_buffer_config_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_widths {
-                    y_width: 0,
-                    uv_width: 0,
-                },
-            },
-            c2rust_unnamed_0: yv12_buffer_config_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_heights {
-                    y_height: 0,
-                    uv_height: 0,
-                },
-            },
-            c2rust_unnamed_1: yv12_buffer_config_crop_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_widths {
-                    y_crop_width: 0,
-                    uv_crop_width: 0,
-                },
-            },
-            c2rust_unnamed_2: yv12_buffer_config_crop_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_heights {
-                    y_crop_height: 0,
-                    uv_crop_height: 0,
-                },
-            },
-            c2rust_unnamed_3: yv12_buffer_config_strides {
-                c2rust_unnamed: yv12_buffer_config_plane_strides {
-                    y_stride: 0,
-                    uv_stride: 0,
-                },
-            },
-            c2rust_unnamed_4: yv12_buffer_config_buffers {
-                c2rust_unnamed: yv12_buffer_config_plane_buffers {
-                    y_buffer: 0 as *mut u8,
-                    u_buffer: 0 as *mut u8,
-                    v_buffer: 0 as *mut u8,
-                },
-            },
-            use_external_reference_buffers: 0,
-            store_buf_adr: [0 as *mut u8; 3],
-            y_pyramid: 0 as *mut image_pyramid,
-            corners: 0 as *mut corner_list,
-            buffer_alloc: 0 as *mut u8,
-            buffer_alloc_sz: 0,
-            border: 0,
-            frame_size: 0,
-            subsampling_x: 0,
-            subsampling_y: 0,
-            bit_depth: 0,
-            color_primaries: AOM_CICP_CP_RESERVED_0,
-            transfer_characteristics: AOM_CICP_TC_RESERVED_0,
-            matrix_coefficients: AOM_CICP_MC_IDENTITY,
-            monochrome: 0,
-            chroma_sample_position: AOM_CSP_UNKNOWN,
-            color_range: AOM_CR_STUDIO_RANGE,
-            render_width: 0,
-            render_height: 0,
-            corrupted: 0,
-            flags: 0,
-            metadata: 0 as *mut aom_metadata_array_t,
-        };
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        if worker.is_null() {
-            return AOM_CODEC_ERROR;
-        }
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        image2yuvconfig(&raw mut (*frame).img, &raw mut sd);
-        let error: *mut aom_internal_error_info = (*(*frame_worker_data).pbi).common.error;
-        loop {
-            match crate::jump::scope((((*error).jmp).as_mut_ptr()).cast(), || {
-                (*error).setjmp = 1;
-                av1_set_reference_dec(
-                    &raw mut (*(*frame_worker_data).pbi).common,
-                    (*frame).idx,
-                    (*frame).use_external_ref,
-                    &raw mut sd,
-                );
-                (*error).setjmp = 0;
-                return AOM_CODEC_OK;
-            }) {
-                Some(value) => return value,
-                None => {
-                    (*error).setjmp = 0;
-                    return (*error).error_code;
-                }
-            }
-        }
-    } else {
+    let frame = args.next_arg::<*mut av1_ref_frame_t>();
+    if frame.is_null() {
         return AOM_CODEC_INVALID_PARAM;
-    };
+    }
+    let worker = (*ctx).frame_worker;
+    if worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*worker).data1.cast::<FrameWorkerData>()).pbi;
+    let mut sd = core::empty_dec_yv12();
+    image2yuvconfig(&raw const (*frame).img, &raw mut sd);
+    let error: *mut aom_internal_error_info = (*pbi).common.error;
+    match crate::jump::scope((&raw mut (*error).jmp).cast(), || {
+        (*error).setjmp = 1;
+        av1_set_reference_dec(
+            &raw mut (*pbi).common,
+            (*frame).idx,
+            (*frame).use_external_ref,
+            &raw mut sd,
+        );
+        (*error).setjmp = 0;
+        AOM_CODEC_OK
+    }) {
+        Some(value) => value,
+        None => {
+            (*error).setjmp = 0;
+            (*error).error_code
+        }
+    }
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut av1_ref_frame_t`.
 unsafe extern "C-unwind" fn ctrl_copy_reference(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
     let frame: *const av1_ref_frame_t = args.next_arg::<*mut av1_ref_frame_t>();
-    if !frame.is_null() {
-        let mut sd: YV12_BUFFER_CONFIG = yv12_buffer_config {
-            c2rust_unnamed: yv12_buffer_config_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_widths {
-                    y_width: 0,
-                    uv_width: 0,
-                },
-            },
-            c2rust_unnamed_0: yv12_buffer_config_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_heights {
-                    y_height: 0,
-                    uv_height: 0,
-                },
-            },
-            c2rust_unnamed_1: yv12_buffer_config_crop_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_widths {
-                    y_crop_width: 0,
-                    uv_crop_width: 0,
-                },
-            },
-            c2rust_unnamed_2: yv12_buffer_config_crop_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_heights {
-                    y_crop_height: 0,
-                    uv_crop_height: 0,
-                },
-            },
-            c2rust_unnamed_3: yv12_buffer_config_strides {
-                c2rust_unnamed: yv12_buffer_config_plane_strides {
-                    y_stride: 0,
-                    uv_stride: 0,
-                },
-            },
-            c2rust_unnamed_4: yv12_buffer_config_buffers {
-                c2rust_unnamed: yv12_buffer_config_plane_buffers {
-                    y_buffer: 0 as *mut u8,
-                    u_buffer: 0 as *mut u8,
-                    v_buffer: 0 as *mut u8,
-                },
-            },
-            use_external_reference_buffers: 0,
-            store_buf_adr: [0 as *mut u8; 3],
-            y_pyramid: 0 as *mut image_pyramid,
-            corners: 0 as *mut corner_list,
-            buffer_alloc: 0 as *mut u8,
-            buffer_alloc_sz: 0,
-            border: 0,
-            frame_size: 0,
-            subsampling_x: 0,
-            subsampling_y: 0,
-            bit_depth: 0,
-            color_primaries: AOM_CICP_CP_RESERVED_0,
-            transfer_characteristics: AOM_CICP_TC_RESERVED_0,
-            matrix_coefficients: AOM_CICP_MC_IDENTITY,
-            monochrome: 0,
-            chroma_sample_position: AOM_CSP_UNKNOWN,
-            color_range: AOM_CR_STUDIO_RANGE,
-            render_width: 0,
-            render_height: 0,
-            corrupted: 0,
-            flags: 0,
-            metadata: 0 as *mut aom_metadata_array_t,
-        };
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        if worker.is_null() {
-            return AOM_CODEC_ERROR;
-        }
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        image2yuvconfig(&(*frame).img, &raw mut sd);
-        return av1_copy_reference_dec((*frame_worker_data).pbi, (*frame).idx, &raw mut sd);
-    } else {
+    if frame.is_null() {
         return AOM_CODEC_INVALID_PARAM;
-    };
+    }
+    let worker = (*ctx).frame_worker;
+    if worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*worker).data1.cast::<FrameWorkerData>()).pbi;
+    let mut sd = core::empty_dec_yv12();
+    image2yuvconfig(&raw const (*frame).img, &raw mut sd);
+    av1_copy_reference_dec(pbi, (*frame).idx, &raw mut sd)
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut av1_ref_frame_t`.
 unsafe extern "C-unwind" fn ctrl_get_reference(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let data: *mut av1_ref_frame_t = args.next_arg::<*mut av1_ref_frame_t>();
-    if !data.is_null() {
-        let mut fb: *mut YV12_BUFFER_CONFIG = 0 as *mut YV12_BUFFER_CONFIG;
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        if worker.is_null() {
-            return AOM_CODEC_ERROR;
-        }
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        fb = get_ref_frame(&raw mut (*(*frame_worker_data).pbi).common, (*data).idx);
-        if fb.is_null() {
-            return AOM_CODEC_ERROR;
-        }
-        yuvconfig2image(
-            &raw mut (*data).img,
-            fb,
-            core::ptr::null_mut::<core::ffi::c_void>(),
-        );
-        return AOM_CODEC_OK;
-    } else {
+    let data = args.next_arg::<*mut av1_ref_frame_t>();
+    if data.is_null() {
         return AOM_CODEC_INVALID_PARAM;
-    };
+    }
+    let worker = (*ctx).frame_worker;
+    if worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*worker).data1.cast::<FrameWorkerData>()).pbi;
+    let fb = get_ref_frame(&raw mut (*pbi).common, (*data).idx);
+    if fb.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    yuvconfig2image(&raw mut (*data).img, fb, ptr::null_mut());
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_image_t`.
 unsafe extern "C-unwind" fn ctrl_get_new_frame_image(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let new_img: *mut aom_image_t = args.next_arg::<*mut aom_image_t>();
-    if !new_img.is_null() {
-        let mut new_frame: YV12_BUFFER_CONFIG = yv12_buffer_config {
-            c2rust_unnamed: yv12_buffer_config_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_widths {
-                    y_width: 0,
-                    uv_width: 0,
-                },
-            },
-            c2rust_unnamed_0: yv12_buffer_config_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_heights {
-                    y_height: 0,
-                    uv_height: 0,
-                },
-            },
-            c2rust_unnamed_1: yv12_buffer_config_crop_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_widths {
-                    y_crop_width: 0,
-                    uv_crop_width: 0,
-                },
-            },
-            c2rust_unnamed_2: yv12_buffer_config_crop_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_heights {
-                    y_crop_height: 0,
-                    uv_crop_height: 0,
-                },
-            },
-            c2rust_unnamed_3: yv12_buffer_config_strides {
-                c2rust_unnamed: yv12_buffer_config_plane_strides {
-                    y_stride: 0,
-                    uv_stride: 0,
-                },
-            },
-            c2rust_unnamed_4: yv12_buffer_config_buffers {
-                c2rust_unnamed: yv12_buffer_config_plane_buffers {
-                    y_buffer: 0 as *mut u8,
-                    u_buffer: 0 as *mut u8,
-                    v_buffer: 0 as *mut u8,
-                },
-            },
-            use_external_reference_buffers: 0,
-            store_buf_adr: [0 as *mut u8; 3],
-            y_pyramid: 0 as *mut image_pyramid,
-            corners: 0 as *mut corner_list,
-            buffer_alloc: 0 as *mut u8,
-            buffer_alloc_sz: 0,
-            border: 0,
-            frame_size: 0,
-            subsampling_x: 0,
-            subsampling_y: 0,
-            bit_depth: 0,
-            color_primaries: AOM_CICP_CP_RESERVED_0,
-            transfer_characteristics: AOM_CICP_TC_RESERVED_0,
-            matrix_coefficients: AOM_CICP_MC_IDENTITY,
-            monochrome: 0,
-            chroma_sample_position: AOM_CSP_UNKNOWN,
-            color_range: AOM_CR_STUDIO_RANGE,
-            render_width: 0,
-            render_height: 0,
-            corrupted: 0,
-            flags: 0,
-            metadata: 0 as *mut aom_metadata_array_t,
-        };
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        if worker.is_null() {
-            return AOM_CODEC_ERROR;
-        }
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        if av1_get_frame_to_show((*frame_worker_data).pbi, &raw mut new_frame) == 0 {
-            yuvconfig2image(
-                new_img,
-                &raw mut new_frame,
-                core::ptr::null_mut::<core::ffi::c_void>(),
-            );
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    } else {
+    let new_img = args.next_arg::<*mut aom_image_t>();
+    if new_img.is_null() {
         return AOM_CODEC_INVALID_PARAM;
-    };
+    }
+    let worker = (*ctx).frame_worker;
+    if worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*worker).data1.cast::<FrameWorkerData>()).pbi;
+    let mut new_frame = core::empty_dec_yv12();
+    if av1_get_frame_to_show(pbi, &raw mut new_frame) == 0 {
+        yuvconfig2image(new_img, &raw const new_frame, ptr::null_mut());
+        AOM_CODEC_OK
+    } else {
+        AOM_CODEC_ERROR
+    }
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_image_t`.
 unsafe extern "C-unwind" fn ctrl_copy_new_frame_image(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let img: *mut aom_image_t = args.next_arg::<*mut aom_image_t>();
-    if !img.is_null() {
-        let mut new_frame: YV12_BUFFER_CONFIG = yv12_buffer_config {
-            c2rust_unnamed: yv12_buffer_config_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_widths {
-                    y_width: 0,
-                    uv_width: 0,
-                },
-            },
-            c2rust_unnamed_0: yv12_buffer_config_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_heights {
-                    y_height: 0,
-                    uv_height: 0,
-                },
-            },
-            c2rust_unnamed_1: yv12_buffer_config_crop_widths {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_widths {
-                    y_crop_width: 0,
-                    uv_crop_width: 0,
-                },
-            },
-            c2rust_unnamed_2: yv12_buffer_config_crop_heights {
-                c2rust_unnamed: yv12_buffer_config_plane_crop_heights {
-                    y_crop_height: 0,
-                    uv_crop_height: 0,
-                },
-            },
-            c2rust_unnamed_3: yv12_buffer_config_strides {
-                c2rust_unnamed: yv12_buffer_config_plane_strides {
-                    y_stride: 0,
-                    uv_stride: 0,
-                },
-            },
-            c2rust_unnamed_4: yv12_buffer_config_buffers {
-                c2rust_unnamed: yv12_buffer_config_plane_buffers {
-                    y_buffer: 0 as *mut u8,
-                    u_buffer: 0 as *mut u8,
-                    v_buffer: 0 as *mut u8,
-                },
-            },
-            use_external_reference_buffers: 0,
-            store_buf_adr: [0 as *mut u8; 3],
-            y_pyramid: 0 as *mut image_pyramid,
-            corners: 0 as *mut corner_list,
-            buffer_alloc: 0 as *mut u8,
-            buffer_alloc_sz: 0,
-            border: 0,
-            frame_size: 0,
-            subsampling_x: 0,
-            subsampling_y: 0,
-            bit_depth: 0,
-            color_primaries: AOM_CICP_CP_RESERVED_0,
-            transfer_characteristics: AOM_CICP_TC_RESERVED_0,
-            matrix_coefficients: AOM_CICP_MC_IDENTITY,
-            monochrome: 0,
-            chroma_sample_position: AOM_CSP_UNKNOWN,
-            color_range: AOM_CR_STUDIO_RANGE,
-            render_width: 0,
-            render_height: 0,
-            corrupted: 0,
-            flags: 0,
-            metadata: 0 as *mut aom_metadata_array_t,
-        };
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        if worker.is_null() {
-            return AOM_CODEC_ERROR;
-        }
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        if av1_get_frame_to_show((*frame_worker_data).pbi, &raw mut new_frame) == 0 {
-            let mut sd: YV12_BUFFER_CONFIG = yv12_buffer_config {
-                c2rust_unnamed: yv12_buffer_config_widths {
-                    c2rust_unnamed: yv12_buffer_config_plane_widths {
-                        y_width: 0,
-                        uv_width: 0,
-                    },
-                },
-                c2rust_unnamed_0: yv12_buffer_config_heights {
-                    c2rust_unnamed: yv12_buffer_config_plane_heights {
-                        y_height: 0,
-                        uv_height: 0,
-                    },
-                },
-                c2rust_unnamed_1: yv12_buffer_config_crop_widths {
-                    c2rust_unnamed: yv12_buffer_config_plane_crop_widths {
-                        y_crop_width: 0,
-                        uv_crop_width: 0,
-                    },
-                },
-                c2rust_unnamed_2: yv12_buffer_config_crop_heights {
-                    c2rust_unnamed: yv12_buffer_config_plane_crop_heights {
-                        y_crop_height: 0,
-                        uv_crop_height: 0,
-                    },
-                },
-                c2rust_unnamed_3: yv12_buffer_config_strides {
-                    c2rust_unnamed: yv12_buffer_config_plane_strides {
-                        y_stride: 0,
-                        uv_stride: 0,
-                    },
-                },
-                c2rust_unnamed_4: yv12_buffer_config_buffers {
-                    c2rust_unnamed: yv12_buffer_config_plane_buffers {
-                        y_buffer: 0 as *mut u8,
-                        u_buffer: 0 as *mut u8,
-                        v_buffer: 0 as *mut u8,
-                    },
-                },
-                use_external_reference_buffers: 0,
-                store_buf_adr: [0 as *mut u8; 3],
-                y_pyramid: 0 as *mut image_pyramid,
-                corners: 0 as *mut corner_list,
-                buffer_alloc: 0 as *mut u8,
-                buffer_alloc_sz: 0,
-                border: 0,
-                frame_size: 0,
-                subsampling_x: 0,
-                subsampling_y: 0,
-                bit_depth: 0,
-                color_primaries: AOM_CICP_CP_RESERVED_0,
-                transfer_characteristics: AOM_CICP_TC_RESERVED_0,
-                matrix_coefficients: AOM_CICP_MC_IDENTITY,
-                monochrome: 0,
-                chroma_sample_position: AOM_CSP_UNKNOWN,
-                color_range: AOM_CR_STUDIO_RANGE,
-                render_width: 0,
-                render_height: 0,
-                corrupted: 0,
-                flags: 0,
-                metadata: 0 as *mut aom_metadata_array_t,
-            };
-            image2yuvconfig(img, &raw mut sd);
-            return av1_copy_new_frame_dec(
-                &raw mut (*(*frame_worker_data).pbi).common,
-                &raw mut new_frame,
-                &raw mut sd,
-            );
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    } else {
+    let img = args.next_arg::<*mut aom_image_t>();
+    if img.is_null() {
         return AOM_CODEC_INVALID_PARAM;
+    }
+    let worker = (*ctx).frame_worker;
+    if worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*worker).data1.cast::<FrameWorkerData>()).pbi;
+    let mut new_frame = core::empty_dec_yv12();
+    if av1_get_frame_to_show(pbi, &raw mut new_frame) == 0 {
+        let mut sd = core::empty_dec_yv12();
+        image2yuvconfig(img, &raw mut sd);
+        av1_copy_new_frame_dec(&raw mut (*pbi).common, &raw mut new_frame, &raw mut sd)
+    } else {
+        AOM_CODEC_ERROR
+    }
+}
+
+macro_rules! dec_set_ctx_ctrl {
+    ($fn_name:ident, $arg_ty:ty, $field:ident $(as $cast_ty:ty)?) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+        // `aom_codec_control` and `args` supplies a `$arg_ty` parameter.
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let ctx: *mut aom_codec_alg_priv = ctx.cast();
+            (*ctx).$field = args.next_arg::<$arg_ty>() $(as $cast_ty)?;
+            AOM_CODEC_OK
+        }
     };
 }
-unsafe extern "C-unwind" fn ctrl_get_last_ref_updates(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let update_info: *mut i32 = args.next_arg::<*mut i32>();
-    if !update_info.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            *update_info = (*(*frame_worker_data).pbi)
-                .common
-                .current_frame
-                .refresh_frame_flags;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    }
-    return AOM_CODEC_INVALID_PARAM;
-}
-unsafe extern "C-unwind" fn ctrl_get_last_quantizer(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut i32 = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if ((*ctx).frame_worker).is_null() {
-        return AOM_CODEC_ERROR;
-    }
-    *arg = (*(*((*(*ctx).frame_worker).data1 as *mut FrameWorkerData)).pbi)
-        .common
-        .quant_params
-        .base_qindex;
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_get_fwd_kf_value(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut i32 = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if ((*ctx).frame_worker).is_null() {
-        return AOM_CODEC_ERROR;
-    }
-    *arg = (*(*((*(*ctx).frame_worker).data1 as *mut FrameWorkerData)).pbi).is_fwd_kf_present;
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_get_altref_present(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut i32 = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if ((*ctx).frame_worker).is_null() {
-        return AOM_CODEC_ERROR;
-    }
-    *arg = (*(*((*(*ctx).frame_worker).data1 as *mut FrameWorkerData)).pbi).is_arf_frame_present;
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_get_frame_flags(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut i32 = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if ((*ctx).frame_worker).is_null() {
-        return AOM_CODEC_ERROR;
-    }
-    let pbi: *mut AV1Decoder =
-        (*((*(*ctx).frame_worker).data1 as *mut FrameWorkerData)).pbi as *mut AV1Decoder;
-    *arg = 0;
-    match (*pbi).common.current_frame.frame_type as i32 {
-        0 => {
-            *arg = (*arg as u32 | AOM_FRAME_IS_KEY) as i32;
-            *arg = (*arg as u32 | AOM_FRAME_IS_INTRAONLY) as i32;
-            if (*pbi).common.show_frame == 0 {
-                *arg = (*arg as u32 | AOM_FRAME_IS_DELAYED_RANDOM_ACCESS_POINT) as i32;
+
+dec_set_ctx_ctrl!(ctrl_set_invert_tile_order, i32, invert_tile_order);
+dec_set_ctx_ctrl!(ctrl_set_frame_size_limit, u32, frame_size_limit);
+dec_set_ctx_ctrl!(ctrl_set_decode_tile_row, i32, decode_tile_row);
+dec_set_ctx_ctrl!(ctrl_set_decode_tile_col, i32, decode_tile_col);
+dec_set_ctx_ctrl!(ctrl_set_tile_mode, u32, tile_mode);
+dec_set_ctx_ctrl!(ctrl_set_is_annexb, u32, is_annexb);
+dec_set_ctx_ctrl!(ctrl_set_operating_point, i32, operating_point);
+dec_set_ctx_ctrl!(ctrl_set_output_all_layers, i32, output_all_layers);
+dec_set_ctx_ctrl!(ctrl_ext_tile_debug, i32, ext_tile_debug as u32);
+dec_set_ctx_ctrl!(ctrl_set_row_mt, u32, row_mt);
+
+macro_rules! dec_set_pbi_ctrl {
+    ($fn_name:ident, $field:ident) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+        // `aom_codec_control` and `args` supplies an `i32` parameter.
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let ctx: *mut aom_codec_alg_priv = ctx.cast();
+            let val = args.next_arg::<i32>();
+            (*ctx).$field = val;
+            if !(*ctx).frame_worker.is_null() {
+                let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+                (*pbi).$field = val;
             }
+            AOM_CODEC_OK
         }
-        2 => {
-            *arg = (*arg as u32 | AOM_FRAME_IS_INTRAONLY) as i32;
-        }
-        3 => {
-            *arg = (*arg as u32 | AOM_FRAME_IS_SWITCH) as i32;
-        }
-        _ => {}
-    }
-    if (*pbi).common.features.error_resilient_mode {
-        *arg = (*arg as u32 | AOM_FRAME_IS_ERROR_RESILIENT) as i32;
-    }
-    return AOM_CODEC_OK;
+    };
 }
+
+dec_set_pbi_ctrl!(ctrl_set_skip_loop_filter, skip_loop_filter);
+dec_set_pbi_ctrl!(ctrl_set_skip_film_grain, skip_film_grain);
+
+macro_rules! dec_get_pbi_ctrl {
+    ($fn_name:ident, $out_ty:ty, |$pbi:ident| $expr:expr) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+        // `aom_codec_control` and `args` supplies `*mut $out_ty`.
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let ctx: *mut aom_codec_alg_priv = ctx.cast();
+            let out = args.next_arg::<*mut $out_ty>();
+            if out.is_null() {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            if (*ctx).frame_worker.is_null() {
+                return AOM_CODEC_ERROR;
+            }
+            let $pbi: *const AV1Decoder =
+                (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+            *out = $expr;
+            AOM_CODEC_OK
+        }
+    };
+}
+
+dec_get_pbi_ctrl!(ctrl_get_last_ref_updates, i32, |pbi| (*pbi)
+    .common
+    .current_frame
+    .refresh_frame_flags);
+dec_get_pbi_ctrl!(ctrl_get_last_quantizer, i32, |pbi| (*pbi)
+    .common
+    .quant_params
+    .base_qindex);
+dec_get_pbi_ctrl!(ctrl_get_base_q_idx, i32, |pbi| (*pbi)
+    .common
+    .quant_params
+    .base_qindex);
+dec_get_pbi_ctrl!(ctrl_get_fwd_kf_value, i32, |pbi| (*pbi).is_fwd_kf_present);
+dec_get_pbi_ctrl!(ctrl_get_altref_present, i32, |pbi| (*pbi)
+    .is_arf_frame_present);
+dec_get_pbi_ctrl!(ctrl_get_show_existing_frame_flag, i32, |pbi| (*pbi)
+    .common
+    .show_existing_frame);
+dec_get_pbi_ctrl!(ctrl_get_show_frame_flag, i32, |pbi| (*pbi)
+    .common
+    .show_frame);
+dec_get_pbi_ctrl!(ctrl_get_order_hint, u32, |pbi| (*pbi)
+    .common
+    .current_frame
+    .order_hint);
+dec_get_pbi_ctrl!(ctrl_get_bit_depth, u32, |pbi| (*(*pbi).common.seq_params)
+    .bit_depth);
+dec_get_pbi_ctrl!(
+    ctrl_get_tile_count,
+    u32,
+    |pbi| ((*pbi).tile_count_minus_1 + 1) as u32
+);
+dec_get_pbi_ctrl!(ctrl_get_frame_flags, i32, |pbi| {
+    core::compute_frame_flags(
+        (*pbi).common.current_frame.frame_type,
+        (*pbi).common.show_frame,
+        (*pbi).common.features.error_resilient_mode,
+    )
+});
+dec_get_pbi_ctrl!(ctrl_get_sb_size, aom_superblock_size_t, |pbi| {
+    core::superblock_size_ctrl((*pbi).seq_params.sb_size)
+});
+dec_get_pbi_ctrl!(ctrl_get_img_format, aom_img_fmt_t, |pbi| {
+    let seq = (*pbi).common.seq_params;
+    core::img_format_from_subsampling(
+        (*seq).subsampling_x,
+        (*seq).subsampling_y,
+        (*seq).use_highbitdepth as i32,
+    )
+});
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_tile_info`.
 unsafe extern "C-unwind" fn ctrl_get_tile_info(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let tile_info: *mut aom_tile_info = args.next_arg::<*mut aom_tile_info>();
-    if !tile_info.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *const AV1Decoder = (*frame_worker_data).pbi;
-            let tiles: *const CommonTileParams = &(*pbi).common.tiles;
-            let tile_rows: i32 = (*tiles).rows;
-            let tile_cols: i32 = (*tiles).cols;
-            if (*tiles).uniform_spacing != 0 {
-                (*tile_info).tile_rows = 1 << (*tiles).log2_rows;
-                (*tile_info).tile_columns = 1 << (*tiles).log2_cols;
-            } else {
-                (*tile_info).tile_rows = tile_rows;
-                (*tile_info).tile_columns = tile_cols;
-            }
-            let mut tile_col: i32 = 1;
-            while tile_col <= tile_cols {
-                (*tile_info).tile_widths[(tile_col - 1) as usize] = (*tiles).col_start_sb
-                    [tile_col as usize]
-                    - (*tiles).col_start_sb[(tile_col - 1) as usize];
-                tile_col += 1;
-            }
-            let mut tile_row: i32 = 1;
-            while tile_row <= tile_rows {
-                (*tile_info).tile_heights[(tile_row - 1) as usize] = (*tiles).row_start_sb
-                    [tile_row as usize]
-                    - (*tiles).row_start_sb[(tile_row - 1) as usize];
-                tile_row += 1;
-            }
-            (*tile_info).num_tile_groups = (*pbi).num_tile_groups;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let tile_info = args.next_arg::<*mut aom_tile_info>();
+    if tile_info.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+    core::populate_tile_info(
+        &(*pbi).common.tiles,
+        (*pbi).num_tile_groups,
+        &mut *tile_info,
+    );
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_screen_content_tools_info`.
 unsafe extern "C-unwind" fn ctrl_get_screen_content_tools_info(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let sc_info: *mut aom_screen_content_tools_info =
-        args.next_arg::<*mut aom_screen_content_tools_info>();
-    if !sc_info.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *const AV1Decoder = (*frame_worker_data).pbi;
-            (*sc_info).allow_screen_content_tools =
-                (*pbi).common.features.allow_screen_content_tools as i32;
-            (*sc_info).allow_intrabc = (*pbi).common.features.allow_intrabc as i32;
-            (*sc_info).force_integer_mv = (*pbi).common.features.cur_frame_force_integer_mv as i32;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let sc_info = args.next_arg::<*mut aom_screen_content_tools_info>();
+    if sc_info.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+    (*sc_info).allow_screen_content_tools =
+        (*pbi).common.features.allow_screen_content_tools as i32;
+    (*sc_info).allow_intrabc = (*pbi).common.features.allow_intrabc as i32;
+    (*sc_info).force_integer_mv = (*pbi).common.features.cur_frame_force_integer_mv as i32;
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_still_picture_info`.
 unsafe extern "C-unwind" fn ctrl_get_still_picture(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let still_picture_info: *mut aom_still_picture_info =
-        args.next_arg::<*mut aom_still_picture_info>();
-    if !still_picture_info.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *const AV1Decoder = (*frame_worker_data).pbi;
-            (*still_picture_info).is_still_picture = (*pbi).seq_params.still_picture as i32;
-            (*still_picture_info).is_reduced_still_picture_hdr =
-                (*pbi).seq_params.reduced_still_picture_hdr as i32;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    }
-    return AOM_CODEC_INVALID_PARAM;
-}
-unsafe extern "C-unwind" fn ctrl_get_sb_size(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let sb_size: *mut aom_superblock_size_t = args.next_arg::<*mut aom_superblock_size_t>();
-    if !sb_size.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *const AV1Decoder = (*frame_worker_data).pbi;
-            if (*pbi).seq_params.sb_size as i32 == BLOCK_128X128 as i32 {
-                *sb_size = AOM_SUPERBLOCK_SIZE_128X128;
-            } else {
-                *sb_size = AOM_SUPERBLOCK_SIZE_64X64;
-            }
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    }
-    return AOM_CODEC_INVALID_PARAM;
-}
-unsafe extern "C-unwind" fn ctrl_get_show_existing_frame_flag(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut i32 = args.next_arg::<*mut i32>();
-    if arg.is_null() {
+    let info = args.next_arg::<*mut aom_still_picture_info>();
+    if info.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    if ((*ctx).frame_worker).is_null() {
+    if (*ctx).frame_worker.is_null() {
         return AOM_CODEC_ERROR;
     }
-    *arg = (*(*((*(*ctx).frame_worker).data1 as *mut FrameWorkerData)).pbi)
-        .common
-        .show_existing_frame;
-    return AOM_CODEC_OK;
+    let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+    (*info).is_still_picture = (*pbi).seq_params.still_picture as i32;
+    (*info).is_reduced_still_picture_hdr = (*pbi).seq_params.reduced_still_picture_hdr as i32;
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_s_frame_info`.
 unsafe extern "C-unwind" fn ctrl_get_s_frame_info(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let s_frame_info: *mut aom_s_frame_info = args.next_arg::<*mut aom_s_frame_info>();
-    if !s_frame_info.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *const AV1Decoder = (*frame_worker_data).pbi;
-            (*s_frame_info).is_s_frame = (*pbi).sframe_info.is_s_frame;
-            (*s_frame_info).is_s_frame_at_altref = (*pbi).sframe_info.is_s_frame_at_altref;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let info = args.next_arg::<*mut aom_s_frame_info>();
+    if info.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+    (*info).is_s_frame = (*pbi).sframe_info.is_s_frame;
+    (*info).is_s_frame_at_altref = (*pbi).sframe_info.is_s_frame_at_altref;
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut i32`.
 unsafe extern "C-unwind" fn ctrl_get_frame_corrupted(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let corrupted: *mut i32 = args.next_arg::<*mut i32>();
-    if !corrupted.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *mut AV1Decoder = (*frame_worker_data).pbi as *mut AV1Decoder;
-            if (*pbi).seen_frame_header != 0 && (*pbi).num_output_frames == 0 as usize {
-                return AOM_CODEC_ERROR;
-            }
-            if !((*ctx).last_show_frame).is_null() {
-                *corrupted = (*(*ctx).last_show_frame).buf.corrupted;
-            }
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let corrupted = args.next_arg::<*mut i32>();
+    if corrupted.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+    if (*pbi).seen_frame_header != 0 && (*pbi).num_output_frames == 0 {
+        return AOM_CODEC_ERROR;
+    }
+    if !(*ctx).last_show_frame.is_null() {
+        *corrupted = (*(*ctx).last_show_frame).buf.corrupted;
+    }
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut i32` pointing to 2 writable `i32`s.
 unsafe extern "C-unwind" fn ctrl_get_frame_size(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let frame_size: *mut i32 = args.next_arg::<*mut i32>();
-    if !frame_size.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let cm: *const AV1_COMMON = &raw mut (*(*frame_worker_data).pbi).common;
-            *frame_size.offset(0) = (*cm).width;
-            *frame_size.offset(1) = (*cm).height;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let frame_size = args.next_arg::<*mut i32>();
+    if frame_size.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let cm = &raw const (*(*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi).common;
+    *frame_size = (*cm).width;
+    *frame_size.add(1) = (*cm).height;
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_tile_data`.
 unsafe extern "C-unwind" fn ctrl_get_frame_header_info(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let frame_header_info: *mut aom_tile_data = args.next_arg::<*mut aom_tile_data>();
-    if !frame_header_info.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *const AV1Decoder = (*frame_worker_data).pbi;
-            (*frame_header_info).coded_tile_data_size = (*pbi).obu_size_hdr.size;
-            (*frame_header_info).coded_tile_data =
-                (*pbi).obu_size_hdr.data as *const core::ffi::c_void;
-            (*frame_header_info).extra_size = (*pbi).frame_header_size;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let info = args.next_arg::<*mut aom_tile_data>();
+    if info.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+    (*info).coded_tile_data_size = (*pbi).obu_size_hdr.size;
+    (*info).coded_tile_data = (*pbi).obu_size_hdr.data.cast::<c_void>();
+    (*info).extra_size = (*pbi).frame_header_size;
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut aom_tile_data`.
 unsafe extern "C-unwind" fn ctrl_get_tile_data(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let tile_data: *mut aom_tile_data = args.next_arg::<*mut aom_tile_data>();
-    if !tile_data.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let pbi: *const AV1Decoder = (*frame_worker_data).pbi;
-            if (*pbi).dec_tile_row < 0
-                || (*pbi).dec_tile_row >= MAX_TILE_ROWS
-                || (*pbi).dec_tile_col < 0
-                || (*pbi).dec_tile_col >= MAX_TILE_COLS
-            {
-                return AOM_CODEC_ERROR;
-            }
-            (*tile_data).coded_tile_data_size = (*pbi).tile_buffers[(*pbi).dec_tile_row as usize]
-                [(*pbi).dec_tile_col as usize]
-                .size;
-            (*tile_data).coded_tile_data = (*pbi).tile_buffers[(*pbi).dec_tile_row as usize]
-                [(*pbi).dec_tile_col as usize]
-                .data as *const core::ffi::c_void;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let tile_data = args.next_arg::<*mut aom_tile_data>();
+    if tile_data.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+    let Some((row, col)) = core::validate_tile_coords((*pbi).dec_tile_row, (*pbi).dec_tile_col)
+    else {
+        return AOM_CODEC_ERROR;
+    };
+    let buf = &raw const (*pbi).tile_buffers[row][col];
+    (*tile_data).coded_tile_data_size = (*buf).size;
+    (*tile_data).coded_tile_data = (*buf).data.cast::<c_void>();
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut av1_ext_ref_frame_t` whose
+// `img` array contains at least `num` readable `aom_image_t` entries.
 unsafe extern "C-unwind" fn ctrl_set_ext_ref_ptr(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let data: *mut av1_ext_ref_frame_t = args.next_arg::<*mut av1_ext_ref_frame_t>();
-    if !data.is_null() {
-        let ext_frames: *mut av1_ext_ref_frame_t = data;
-        (*ctx).ext_refs.num = (*ext_frames).num;
-        let mut i: i32 = 0;
-        while i < (*ctx).ext_refs.num {
-            let fresh0 = (*ext_frames).img;
-            (*ext_frames).img = ((*ext_frames).img).offset(1);
-            image2yuvconfig(
-                fresh0,
-                &raw mut *((*ctx).ext_refs.refs).as_mut_ptr().offset(i as isize),
-            );
-            i += 1;
-        }
-        return AOM_CODEC_OK;
-    } else {
+    let ext_frames = args.next_arg::<*mut av1_ext_ref_frame_t>();
+    if ext_frames.is_null() {
         return AOM_CODEC_INVALID_PARAM;
-    };
+    }
+    let num = (*ext_frames).num;
+    if num > MAX_EXTERNAL_REFERENCES {
+        return AOM_CODEC_INVALID_PARAM;
+    }
+    (*ctx).ext_refs.num = num;
+    let refs_base = (&raw mut (*ctx).ext_refs.refs).cast::<YV12_BUFFER_CONFIG>();
+    for i in 0..num.max(0) as usize {
+        let img = (*ext_frames).img;
+        (*ext_frames).img = img.add(1);
+        image2yuvconfig(img, refs_base.add(i));
+    }
+    AOM_CODEC_OK
 }
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut i32` pointing to 2 writable `i32`s.
 unsafe extern "C-unwind" fn ctrl_get_render_size(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let render_size: *mut i32 = args.next_arg::<*mut i32>();
-    if !render_size.is_null() {
-        if !((*ctx).frame_worker).is_null() {
-            let worker: *mut AVxWorker = (*ctx).frame_worker;
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let cm: *const AV1_COMMON = &raw mut (*(*frame_worker_data).pbi).common;
-            *render_size.offset(0) = (*cm).render_width;
-            *render_size.offset(1) = (*cm).render_height;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
+    let render_size = args.next_arg::<*mut i32>();
+    if render_size.is_null() {
+        return AOM_CODEC_INVALID_PARAM;
     }
-    return AOM_CODEC_INVALID_PARAM;
+    if (*ctx).frame_worker.is_null() {
+        return AOM_CODEC_ERROR;
+    }
+    let cm = &raw const (*(*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi).common;
+    *render_size = (*cm).render_width;
+    *render_size.add(1) = (*cm).render_height;
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn ctrl_get_bit_depth(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let bit_depth: *mut u32 = args.next_arg::<*mut u32>();
-    let worker: *mut AVxWorker = (*ctx).frame_worker;
-    if !bit_depth.is_null() {
-        if !worker.is_null() {
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let cm: *const AV1_COMMON = &raw mut (*(*frame_worker_data).pbi).common;
-            *bit_depth = (*(*cm).seq_params).bit_depth as u32;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    }
-    return AOM_CODEC_INVALID_PARAM;
-}
-unsafe extern "C-unwind" fn get_img_format(
-    subsampling_x: i32,
-    subsampling_y: i32,
-    use_highbitdepth: i32,
-) -> aom_img_fmt_t {
-    let mut fmt: aom_img_fmt_t = AOM_IMG_FMT_NONE;
-    if subsampling_x == 0 && subsampling_y == 0 {
-        fmt = AOM_IMG_FMT_I444;
-    } else if subsampling_x == 1 && subsampling_y == 0 {
-        fmt = AOM_IMG_FMT_I422;
-    } else if subsampling_x == 1 && subsampling_y == 1 {
-        fmt = AOM_IMG_FMT_I420;
-    }
-    if use_highbitdepth != 0 {
-        fmt = ::core::mem::transmute::<u32, aom_img_fmt_t>(
-            fmt as u32 | AOM_IMG_FMT_HIGHBITDEPTH as u32,
-        );
-    }
-    return fmt;
-}
-unsafe extern "C-unwind" fn ctrl_get_img_format(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let img_fmt: *mut aom_img_fmt_t = args.next_arg::<*mut aom_img_fmt_t>();
-    let worker: *mut AVxWorker = (*ctx).frame_worker;
-    if !img_fmt.is_null() {
-        if !worker.is_null() {
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let cm: *const AV1_COMMON = &raw mut (*(*frame_worker_data).pbi).common;
-            *img_fmt = get_img_format(
-                (*(*cm).seq_params).subsampling_x,
-                (*(*cm).seq_params).subsampling_y,
-                (*(*cm).seq_params).use_highbitdepth as i32,
-            );
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    }
-    return AOM_CODEC_INVALID_PARAM;
-}
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `*mut u32`.
 unsafe extern "C-unwind" fn ctrl_get_tile_size(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let tile_size: *mut u32 = args.next_arg::<*mut u32>();
-    let worker: *mut AVxWorker = (*ctx).frame_worker;
-    if !tile_size.is_null() {
-        if !worker.is_null() {
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            let cm: *const AV1_COMMON = &raw mut (*(*frame_worker_data).pbi).common;
-            let mut tile_width: i32 = 0;
-            let mut tile_height: i32 = 0;
-            if !av1_get_uniform_tile_size(
-                cm as *const AV1Common,
-                &raw mut tile_width,
-                &raw mut tile_height,
-            ) {
-                return AOM_CODEC_CORRUPT_FRAME;
-            }
-            *tile_size = ((tile_width * MI_SIZE << 16) + tile_height * MI_SIZE) as u32;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    }
-    return AOM_CODEC_INVALID_PARAM;
-}
-unsafe extern "C-unwind" fn ctrl_get_tile_count(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let tile_count: *mut u32 = args.next_arg::<*mut u32>();
-    if !tile_count.is_null() {
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        if !worker.is_null() {
-            let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-            *tile_count = ((*(*frame_worker_data).pbi).tile_count_minus_1 + 1) as u32;
-            return AOM_CODEC_OK;
-        } else {
-            return AOM_CODEC_ERROR;
-        }
-    }
-    return AOM_CODEC_INVALID_PARAM;
-}
-unsafe extern "C-unwind" fn ctrl_get_base_q_idx(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut i32 = args.next_arg::<*mut i32>();
-    if arg.is_null() {
+    let tile_size = args.next_arg::<*mut u32>();
+    if tile_size.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    if ((*ctx).frame_worker).is_null() {
+    if (*ctx).frame_worker.is_null() {
         return AOM_CODEC_ERROR;
     }
-    let frame_worker_data: *mut FrameWorkerData =
-        (*(*ctx).frame_worker).data1 as *mut FrameWorkerData;
-    *arg = (*(*frame_worker_data).pbi).common.quant_params.base_qindex;
-    return AOM_CODEC_OK;
+    let cm = &raw const (*(*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi).common;
+    let mut tile_width = 0i32;
+    let mut tile_height = 0i32;
+    if !av1_get_uniform_tile_size(cm, &raw mut tile_width, &raw mut tile_height) {
+        return AOM_CODEC_CORRUPT_FRAME;
+    }
+    *tile_size = core::pack_tile_size(tile_width, tile_height);
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn ctrl_get_show_frame_flag(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut i32 = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if ((*ctx).frame_worker).is_null() {
-        return AOM_CODEC_ERROR;
-    }
-    let frame_worker_data: *mut FrameWorkerData =
-        (*(*ctx).frame_worker).data1 as *mut FrameWorkerData;
-    *arg = (*(*frame_worker_data).pbi).common.show_frame;
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_get_order_hint(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg: *mut u32 = args.next_arg::<*mut u32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if ((*ctx).frame_worker).is_null() {
-        return AOM_CODEC_ERROR;
-    }
-    let frame_worker_data: *mut FrameWorkerData =
-        (*(*ctx).frame_worker).data1 as *mut FrameWorkerData;
-    *arg = (*(*frame_worker_data).pbi).common.current_frame.order_hint;
-    return AOM_CODEC_OK;
-}
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies `(i32, i32, *mut MB_MODE_INFO)`.
 unsafe extern "C-unwind" fn ctrl_get_mi_info(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mi_row: i32 = args.next_arg::<i32>();
-    let mi_col: i32 = args.next_arg::<i32>();
-    let mi: *mut MB_MODE_INFO = args.next_arg::<*mut MB_MODE_INFO>();
+    let mi_row = args.next_arg::<i32>();
+    let mi_col = args.next_arg::<i32>();
+    let mi = args.next_arg::<*mut MB_MODE_INFO>();
     if mi.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    if ((*ctx).frame_worker).is_null() {
+    if (*ctx).frame_worker.is_null() {
         return AOM_CODEC_ERROR;
     }
-    let frame_worker_data: *mut FrameWorkerData =
-        (*(*ctx).frame_worker).data1 as *mut FrameWorkerData;
+    let frame_worker_data = (*(*ctx).frame_worker).data1.cast::<FrameWorkerData>();
     if frame_worker_data.is_null() {
         return AOM_CODEC_ERROR;
     }
-    let cm: *mut AV1_COMMON = &raw mut (*(*frame_worker_data).pbi).common;
-    let mi_rows: i32 = (*cm).mi_params.mi_rows;
-    let mi_cols: i32 = (*cm).mi_params.mi_cols;
-    let mi_stride: i32 = (*cm).mi_params.mi_stride;
-    let offset: i32 = mi_row * mi_stride + mi_col;
-    if mi_row < 0 || mi_row >= mi_rows || mi_col < 0 || mi_col >= mi_cols {
+    let cm = &raw const (*(*frame_worker_data).pbi).common;
+    let Some(offset) = core::mi_info_offset(
+        mi_row,
+        mi_col,
+        (*cm).mi_params.mi_rows,
+        (*cm).mi_params.mi_cols,
+        (*cm).mi_params.mi_stride,
+    ) else {
         return AOM_CODEC_INVALID_PARAM;
-    }
-    *mi = **((*cm).mi_params.mi_grid_base).offset(offset as isize);
-    return AOM_CODEC_OK;
+    };
+    *mi = **(*cm).mi_params.mi_grid_base.add(offset);
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn ctrl_set_invert_tile_order(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).invert_tile_order = args.next_arg::<i32>();
-    return AOM_CODEC_OK;
-}
+
+// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` passed by
+// `aom_codec_control` and `args` supplies an `i32` byte alignment.
 unsafe extern "C-unwind" fn ctrl_set_byte_alignment(
     ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
+    mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let legacy_byte_alignment: i32 = 0;
-    let min_byte_alignment: i32 = 32;
-    let max_byte_alignment: i32 = 1024;
-    let byte_alignment: i32 = args.next_arg::<i32>();
-    if byte_alignment != legacy_byte_alignment
-        && (byte_alignment < min_byte_alignment
-            || byte_alignment > max_byte_alignment
-            || byte_alignment & byte_alignment - 1 != 0)
-    {
+    let byte_alignment = args.next_arg::<i32>();
+    if !core::validate_byte_alignment(byte_alignment) {
         return AOM_CODEC_INVALID_PARAM;
     }
     (*ctx).byte_alignment = byte_alignment;
-    if !((*ctx).frame_worker).is_null() {
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        (*(*frame_worker_data).pbi).common.features.byte_alignment = byte_alignment;
+    if !(*ctx).frame_worker.is_null() {
+        let pbi = (*(*(*ctx).frame_worker).data1.cast::<FrameWorkerData>()).pbi;
+        (*pbi).common.features.byte_alignment = byte_alignment;
     }
-    return AOM_CODEC_OK;
+    AOM_CODEC_OK
 }
-unsafe extern "C-unwind" fn ctrl_set_skip_loop_filter(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).skip_loop_filter = args.next_arg::<i32>();
-    if !((*ctx).frame_worker).is_null() {
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        (*(*frame_worker_data).pbi).skip_loop_filter = (*ctx).skip_loop_filter;
-    }
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_skip_film_grain(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).skip_film_grain = args.next_arg::<i32>();
-    if !((*ctx).frame_worker).is_null() {
-        let worker: *mut AVxWorker = (*ctx).frame_worker;
-        let frame_worker_data: *mut FrameWorkerData = (*worker).data1 as *mut FrameWorkerData;
-        (*(*frame_worker_data).pbi).skip_film_grain = (*ctx).skip_film_grain;
-    }
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_frame_size_limit(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).frame_size_limit = args.next_arg::<u32>();
-    return AOM_CODEC_OK;
-}
+
 extern "C-unwind" fn ctrl_get_accounting(
-    ctx: *mut aom_codec_alg_priv_t,
-    args: core::ffi::VaList<'_>,
+    _ctx: *mut aom_codec_alg_priv_t,
+    _args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    return AOM_CODEC_INCAPABLE;
+    AOM_CODEC_INCAPABLE
 }
-unsafe extern "C-unwind" fn ctrl_set_decode_tile_row(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).decode_tile_row = args.next_arg::<i32>();
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_decode_tile_col(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).decode_tile_col = args.next_arg::<i32>();
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_tile_mode(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).tile_mode = args.next_arg::<u32>();
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_is_annexb(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).is_annexb = args.next_arg::<u32>();
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_operating_point(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).operating_point = args.next_arg::<i32>();
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_output_all_layers(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).output_all_layers = args.next_arg::<i32>();
-    return AOM_CODEC_OK;
-}
+
 extern "C-unwind" fn ctrl_set_inspection_callback(
-    ctx: *mut aom_codec_alg_priv_t,
-    args: core::ffi::VaList<'_>,
+    _ctx: *mut aom_codec_alg_priv_t,
+    _args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    return AOM_CODEC_INCAPABLE;
+    AOM_CODEC_INCAPABLE
 }
-unsafe extern "C-unwind" fn ctrl_ext_tile_debug(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).ext_tile_debug = args.next_arg::<i32>() as u32;
-    return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn ctrl_set_row_mt(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*ctx).row_mt = args.next_arg::<u32>();
-    return AOM_CODEC_OK;
-}
-static decoder_ctrl_maps: [aom_codec_ctrl_fn_map_t; 46] = [
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_COPY_REFERENCE as i32,
-            fn_0: Some(ctrl_copy_reference),
-        };
-        init
+
+static DECODER_CTRL_MAPS: [aom_codec_ctrl_fn_map_t; 46] = [
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_COPY_REFERENCE as i32,
+        fn_0: Some(ctrl_copy_reference),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_SET_REFERENCE as i32,
-            fn_0: Some(ctrl_set_reference),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_SET_REFERENCE as i32,
+        fn_0: Some(ctrl_set_reference),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_INVERT_TILE_DECODE_ORDER as i32,
-            fn_0: Some(ctrl_set_invert_tile_order),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_INVERT_TILE_DECODE_ORDER as i32,
+        fn_0: Some(ctrl_set_invert_tile_order),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_SET_BYTE_ALIGNMENT as i32,
-            fn_0: Some(ctrl_set_byte_alignment),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_SET_BYTE_ALIGNMENT as i32,
+        fn_0: Some(ctrl_set_byte_alignment),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_SET_SKIP_LOOP_FILTER as i32,
-            fn_0: Some(ctrl_set_skip_loop_filter),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_SET_SKIP_LOOP_FILTER as i32,
+        fn_0: Some(ctrl_set_skip_loop_filter),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_SET_DECODE_TILE_ROW as i32,
-            fn_0: Some(ctrl_set_decode_tile_row),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_SET_DECODE_TILE_ROW as i32,
+        fn_0: Some(ctrl_set_decode_tile_row),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_SET_DECODE_TILE_COL as i32,
-            fn_0: Some(ctrl_set_decode_tile_col),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_SET_DECODE_TILE_COL as i32,
+        fn_0: Some(ctrl_set_decode_tile_col),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_SET_TILE_MODE as i32,
-            fn_0: Some(ctrl_set_tile_mode),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_SET_TILE_MODE as i32,
+        fn_0: Some(ctrl_set_tile_mode),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_SET_IS_ANNEXB as i32,
-            fn_0: Some(ctrl_set_is_annexb),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_SET_IS_ANNEXB as i32,
+        fn_0: Some(ctrl_set_is_annexb),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_SET_OPERATING_POINT as i32,
-            fn_0: Some(ctrl_set_operating_point),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_SET_OPERATING_POINT as i32,
+        fn_0: Some(ctrl_set_operating_point),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_SET_OUTPUT_ALL_LAYERS as i32,
-            fn_0: Some(ctrl_set_output_all_layers),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_SET_OUTPUT_ALL_LAYERS as i32,
+        fn_0: Some(ctrl_set_output_all_layers),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_SET_INSPECTION_CALLBACK as i32,
-            fn_0: Some(ctrl_set_inspection_callback),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_SET_INSPECTION_CALLBACK as i32,
+        fn_0: Some(ctrl_set_inspection_callback),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_EXT_TILE_DEBUG as i32,
-            fn_0: Some(ctrl_ext_tile_debug),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_EXT_TILE_DEBUG as i32,
+        fn_0: Some(ctrl_ext_tile_debug),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_SET_ROW_MT as i32,
-            fn_0: Some(ctrl_set_row_mt),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_SET_ROW_MT as i32,
+        fn_0: Some(ctrl_set_row_mt),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_SET_EXT_REF_PTR as i32,
-            fn_0: Some(ctrl_set_ext_ref_ptr),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_SET_EXT_REF_PTR as i32,
+        fn_0: Some(ctrl_set_ext_ref_ptr),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_SET_SKIP_FILM_GRAIN as i32,
-            fn_0: Some(ctrl_set_skip_film_grain),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_SET_SKIP_FILM_GRAIN as i32,
+        fn_0: Some(ctrl_set_skip_film_grain),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_SET_FRAME_SIZE_LIMIT as i32,
-            fn_0: Some(ctrl_set_frame_size_limit),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_SET_FRAME_SIZE_LIMIT as i32,
+        fn_0: Some(ctrl_set_frame_size_limit),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_FRAME_CORRUPTED as i32,
-            fn_0: Some(ctrl_get_frame_corrupted),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_FRAME_CORRUPTED as i32,
+        fn_0: Some(ctrl_get_frame_corrupted),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_LAST_QUANTIZER as i32,
-            fn_0: Some(ctrl_get_last_quantizer),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_LAST_QUANTIZER as i32,
+        fn_0: Some(ctrl_get_last_quantizer),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_LAST_REF_UPDATES as i32,
-            fn_0: Some(ctrl_get_last_ref_updates),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_LAST_REF_UPDATES as i32,
+        fn_0: Some(ctrl_get_last_ref_updates),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_BIT_DEPTH as i32,
-            fn_0: Some(ctrl_get_bit_depth),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_BIT_DEPTH as i32,
+        fn_0: Some(ctrl_get_bit_depth),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_IMG_FORMAT as i32,
-            fn_0: Some(ctrl_get_img_format),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_IMG_FORMAT as i32,
+        fn_0: Some(ctrl_get_img_format),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_TILE_SIZE as i32,
-            fn_0: Some(ctrl_get_tile_size),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_TILE_SIZE as i32,
+        fn_0: Some(ctrl_get_tile_size),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_TILE_COUNT as i32,
-            fn_0: Some(ctrl_get_tile_count),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_TILE_COUNT as i32,
+        fn_0: Some(ctrl_get_tile_count),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_DISPLAY_SIZE as i32,
-            fn_0: Some(ctrl_get_render_size),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_DISPLAY_SIZE as i32,
+        fn_0: Some(ctrl_get_render_size),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_FRAME_SIZE as i32,
-            fn_0: Some(ctrl_get_frame_size),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_FRAME_SIZE as i32,
+        fn_0: Some(ctrl_get_frame_size),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_GET_ACCOUNTING as i32,
-            fn_0: Some(ctrl_get_accounting),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_GET_ACCOUNTING as i32,
+        fn_0: Some(ctrl_get_accounting),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_GET_NEW_FRAME_IMAGE as i32,
-            fn_0: Some(ctrl_get_new_frame_image),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_GET_NEW_FRAME_IMAGE as i32,
+        fn_0: Some(ctrl_get_new_frame_image),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_COPY_NEW_FRAME_IMAGE as i32,
-            fn_0: Some(ctrl_copy_new_frame_image),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_COPY_NEW_FRAME_IMAGE as i32,
+        fn_0: Some(ctrl_copy_new_frame_image),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1_GET_REFERENCE as i32,
-            fn_0: Some(ctrl_get_reference),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1_GET_REFERENCE as i32,
+        fn_0: Some(ctrl_get_reference),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_FRAME_HEADER_INFO as i32,
-            fn_0: Some(ctrl_get_frame_header_info),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_FRAME_HEADER_INFO as i32,
+        fn_0: Some(ctrl_get_frame_header_info),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_TILE_DATA as i32,
-            fn_0: Some(ctrl_get_tile_data),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_TILE_DATA as i32,
+        fn_0: Some(ctrl_get_tile_data),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_FWD_KF_PRESENT as i32,
-            fn_0: Some(ctrl_get_fwd_kf_value),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_FWD_KF_PRESENT as i32,
+        fn_0: Some(ctrl_get_fwd_kf_value),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_ALTREF_PRESENT as i32,
-            fn_0: Some(ctrl_get_altref_present),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_ALTREF_PRESENT as i32,
+        fn_0: Some(ctrl_get_altref_present),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_FRAME_FLAGS as i32,
-            fn_0: Some(ctrl_get_frame_flags),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_FRAME_FLAGS as i32,
+        fn_0: Some(ctrl_get_frame_flags),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_TILE_INFO as i32,
-            fn_0: Some(ctrl_get_tile_info),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_TILE_INFO as i32,
+        fn_0: Some(ctrl_get_tile_info),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_SCREEN_CONTENT_TOOLS_INFO as i32,
-            fn_0: Some(ctrl_get_screen_content_tools_info),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_SCREEN_CONTENT_TOOLS_INFO as i32,
+        fn_0: Some(ctrl_get_screen_content_tools_info),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_STILL_PICTURE as i32,
-            fn_0: Some(ctrl_get_still_picture),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_STILL_PICTURE as i32,
+        fn_0: Some(ctrl_get_still_picture),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_SB_SIZE as i32,
-            fn_0: Some(ctrl_get_sb_size),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_SB_SIZE as i32,
+        fn_0: Some(ctrl_get_sb_size),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_SHOW_EXISTING_FRAME_FLAG as i32,
-            fn_0: Some(ctrl_get_show_existing_frame_flag),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_SHOW_EXISTING_FRAME_FLAG as i32,
+        fn_0: Some(ctrl_get_show_existing_frame_flag),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_S_FRAME_INFO as i32,
-            fn_0: Some(ctrl_get_s_frame_info),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_S_FRAME_INFO as i32,
+        fn_0: Some(ctrl_get_s_frame_info),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_SHOW_FRAME_FLAG as i32,
-            fn_0: Some(ctrl_get_show_frame_flag),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_SHOW_FRAME_FLAG as i32,
+        fn_0: Some(ctrl_get_show_frame_flag),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_BASE_Q_IDX as i32,
-            fn_0: Some(ctrl_get_base_q_idx),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_BASE_Q_IDX as i32,
+        fn_0: Some(ctrl_get_base_q_idx),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AOMD_GET_ORDER_HINT as i32,
-            fn_0: Some(ctrl_get_order_hint),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AOMD_GET_ORDER_HINT as i32,
+        fn_0: Some(ctrl_get_order_hint),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: AV1D_GET_MI_INFO as i32,
-            fn_0: Some(ctrl_get_mi_info),
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: AV1D_GET_MI_INFO as i32,
+        fn_0: Some(ctrl_get_mi_info),
     },
-    {
-        let init = aom_codec_ctrl_fn_map {
-            ctrl_id: 0,
-            fn_0: None,
-        };
-        init
+    aom_codec_ctrl_fn_map {
+        ctrl_id: 0,
+        fn_0: None,
     },
 ];
-pub static mut aom_codec_av1_dx_algo: aom_codec_iface_t = {
-    let init = aom_codec_iface {
-        name: b"AOMedia Project AV1 Decoder v3.15.2\0" as *const u8 as *const core::ffi::c_char,
-        abi_version: AOM_CODEC_INTERNAL_ABI_VERSION,
-        caps: (AOM_CODEC_CAP_DECODER | AOM_CODEC_CAP_EXTERNAL_FRAME_BUFFER) as aom_codec_caps_t,
-        init: Some(decoder_init),
-        destroy: Some(decoder_destroy),
-        ctrl_maps: core::ptr::addr_of!(decoder_ctrl_maps).cast::<aom_codec_ctrl_fn_map_t>(),
-        dec: {
-            let init = aom_codec_dec_iface {
-                peek_si: Some(decoder_peek_si),
-                get_si: Some(decoder_get_si),
-                decode: Some(decoder_decode),
-                get_frame: Some(decoder_get_frame),
-                set_fb_fn: Some(decoder_set_fb_fn),
-            };
-            init
-        },
-        enc: {
-            let init = aom_codec_enc_iface {
-                cfg_count: 0,
-                cfgs: 0 as *const aom_codec_enc_cfg_t,
-                encode: None,
-                get_cx_data: None,
-                cfg_set: None,
-                get_glob_hdrs: None,
-                get_preview: None,
-            };
-            init
-        },
-        set_option: None,
-    };
-    init
-};
-pub static mut aom_codec_av1_inspect_algo: aom_codec_iface_t = {
-    let init = aom_codec_iface {
-        name: b"AOMedia Project AV1 Decoder Inspector v3.15.2\0" as *const u8
-            as *const core::ffi::c_char,
-        abi_version: AOM_CODEC_INTERNAL_ABI_VERSION,
-        caps: (AOM_CODEC_CAP_DECODER | AOM_CODEC_CAP_EXTERNAL_FRAME_BUFFER) as aom_codec_caps_t,
-        init: Some(decoder_init),
-        destroy: Some(decoder_destroy),
-        ctrl_maps: core::ptr::addr_of!(decoder_ctrl_maps).cast::<aom_codec_ctrl_fn_map_t>(),
-        dec: {
-            let init = aom_codec_dec_iface {
-                peek_si: Some(decoder_peek_si),
-                get_si: Some(decoder_get_si),
-                decode: Some(decoder_inspect),
-                get_frame: Some(decoder_get_frame),
-                set_fb_fn: Some(decoder_set_fb_fn),
-            };
-            init
-        },
-        enc: {
-            let init = aom_codec_enc_iface {
-                cfg_count: 0,
-                cfgs: 0 as *const aom_codec_enc_cfg_t,
-                encode: None,
-                get_cx_data: None,
-                cfg_set: None,
-                get_glob_hdrs: None,
-                get_preview: None,
-            };
-            init
-        },
-        set_option: None,
-    };
-    init
-};
+
+struct SyncDecIface(aom_codec_iface_t);
+
+// SAFETY: `AOM_CODEC_AV1_DX_ALGO` is an immutable static dispatch table
+// containing only static string/table pointers and function pointers.
+unsafe impl Sync for SyncDecIface {}
+
+static AOM_CODEC_AV1_DX_ALGO: SyncDecIface = SyncDecIface(aom_codec_iface {
+    name: c"AOMedia Project AV1 Decoder v3.15.2".as_ptr(),
+    abi_version: AOM_CODEC_INTERNAL_ABI_VERSION,
+    caps: (AOM_CODEC_CAP_DECODER | AOM_CODEC_CAP_EXTERNAL_FRAME_BUFFER) as aom_codec_caps_t,
+    init: Some(decoder_init),
+    destroy: Some(decoder_destroy),
+    ctrl_maps: DECODER_CTRL_MAPS.as_ptr(),
+    dec: aom_codec_dec_iface {
+        peek_si: Some(decoder_peek_si),
+        get_si: Some(decoder_get_si),
+        decode: Some(decoder_decode),
+        get_frame: Some(decoder_get_frame),
+        set_fb_fn: Some(decoder_set_fb_fn),
+    },
+    enc: aom_codec_enc_iface {
+        cfg_count: 0,
+        cfgs: ptr::null(),
+        encode: None,
+        get_cx_data: None,
+        cfg_set: None,
+        get_glob_hdrs: None,
+        get_preview: None,
+    },
+    set_option: None,
+});
+
 pub extern "C-unwind" fn aom_codec_av1_dx() -> *const aom_codec_iface_t {
-    return &raw const aom_codec_av1_dx_algo;
+    &raw const AOM_CODEC_AV1_DX_ALGO.0
 }
-pub const FORCE_HIGHBITDEPTH_DECODING: i32 = 0;
+
+#[cfg(test)]
+mod tests {
+    use ::core::ffi::CStr;
+
+    use super::*;
+    use crate::aom::aom_codec::aom_codec_control;
+
+    fn zeroed_si() -> aom_codec_stream_info_t {
+        aom_codec_stream_info_t {
+            w: 0,
+            h: 0,
+            is_kf: 0,
+            number_spatial_layers: 0,
+            number_temporal_layers: 0,
+            is_annexb: 0,
+        }
+    }
+
+    #[test]
+    fn peek_stream_info_valid_reduced_still_and_corrupt_inputs() {
+        // Minimal reduced still-picture sequence header + frame OBU:
+        // OBU_SEQUENCE_HEADER (type=1, has_size=1): 0x0a, size=4
+        //   profile=0 (000), still=1, reduced=1, level=0 (00000) -> 10 bits: 00011000_00
+        //   num_bits_width-1=7 (0111 -> 8 bits), num_bits_height-1=7 (0111 -> 8 bits)
+        //   max_frame_width-1=63 (00111111 -> 64), max_frame_height-1=31 (00011111 -> 32)
+        // Bitstream bytes (34 bits -> 5 bytes):
+        //   byte0: 00011000 = 0x18
+        //   byte1: 00_0111_01 = 0x1d
+        //   byte2: 11_001111 = 0xcf
+        //   byte3: 11_000111 = 0xc7
+        //   byte4: 11_000000 = 0xc0
+        // OBU_FRAME (type=6, has_size=1): 0x32, size=1, payload=0x00
+        let stream = [0x0au8, 0x05, 0x18, 0x1d, 0xcf, 0xc7, 0xc0, 0x32, 0x01, 0x00];
+        let mut si = zeroed_si();
+        let intra_only = core::peek_stream_info(&stream, &mut si).expect("valid stream");
+        assert_eq!(si.w, 64);
+        assert_eq!(si.h, 32);
+        assert_eq!(si.is_kf, 1);
+        assert_eq!(si.number_spatial_layers, 1);
+        assert_eq!(si.number_temporal_layers, 1);
+        assert_eq!(intra_only, 0);
+
+        // With leading temporal delimiter OBU (type=2, has_size=1, size=0 -> 0x12, 0x00).
+        let mut with_td = vec![0x12u8, 0x00];
+        with_td.extend_from_slice(&stream);
+        let mut si_td = zeroed_si();
+        core::peek_stream_info(&with_td, &mut si_td).expect("valid stream with TD");
+        assert_eq!((si_td.w, si_td.h, si_td.is_kf), (64, 32, 1));
+
+        // Empty and truncated inputs return clean errors.
+        let mut si_err = zeroed_si();
+        assert_eq!(
+            core::peek_stream_info(&[], &mut si_err),
+            Err(AOM_CODEC_INVALID_PARAM)
+        );
+        assert_eq!(
+            core::peek_stream_info(&[0x0a, 0x10, 0x18], &mut si_err),
+            Err(AOM_CODEC_CORRUPT_FRAME)
+        );
+        // Invalid: still_picture=0, reduced_still_picture_hdr=1.
+        assert_eq!(
+            core::peek_stream_info(&[0x0a, 0x02, 0x08, 0x00], &mut si_err),
+            Err(AOM_CODEC_UNSUP_BITSTREAM)
+        );
+    }
+
+    #[test]
+    fn controls_validation_and_format_helpers() {
+        assert!(core::validate_byte_alignment(0));
+        assert!(core::validate_byte_alignment(32));
+        assert!(core::validate_byte_alignment(64));
+        assert!(core::validate_byte_alignment(1024));
+        assert!(!core::validate_byte_alignment(16));
+        assert!(!core::validate_byte_alignment(48));
+        assert!(!core::validate_byte_alignment(2048));
+        assert!(!core::validate_byte_alignment(-32));
+
+        assert_eq!(core::img_format_from_subsampling(0, 0, 0), AOM_IMG_FMT_I444);
+        assert_eq!(core::img_format_from_subsampling(1, 0, 0), AOM_IMG_FMT_I422);
+        assert_eq!(core::img_format_from_subsampling(1, 1, 0), AOM_IMG_FMT_I420);
+        assert_eq!(
+            core::img_format_from_subsampling(1, 1, 1),
+            AOM_IMG_FMT_I420 | AOM_IMG_FMT_HIGHBITDEPTH as u32
+        );
+        assert_eq!(core::img_format_from_subsampling(0, 1, 0), AOM_IMG_FMT_NONE);
+
+        assert_eq!(
+            core::compute_frame_flags(KEY_FRAME as FRAME_TYPE, 0, true),
+            (AOM_FRAME_IS_KEY
+                | AOM_FRAME_IS_INTRAONLY
+                | AOM_FRAME_IS_DELAYED_RANDOM_ACCESS_POINT
+                | AOM_FRAME_IS_ERROR_RESILIENT) as i32
+        );
+        assert_eq!(
+            core::compute_frame_flags(INTRA_ONLY_FRAME as FRAME_TYPE, 1, false),
+            AOM_FRAME_IS_INTRAONLY as i32
+        );
+        assert_eq!(
+            core::compute_frame_flags(S_FRAME as FRAME_TYPE, 1, false),
+            AOM_FRAME_IS_SWITCH as i32
+        );
+        assert_eq!(
+            core::superblock_size_ctrl(BLOCK_128X128),
+            AOM_SUPERBLOCK_SIZE_128X128
+        );
+        assert_eq!(
+            core::superblock_size_ctrl(BLOCK_64X64),
+            AOM_SUPERBLOCK_SIZE_64X64
+        );
+        assert_eq!(core::validate_tile_coords(0, 0), Some((0, 0)));
+        assert_eq!(core::validate_tile_coords(-1, 0), None);
+        assert_eq!(core::validate_tile_coords(MAX_TILE_ROWS, 0), None);
+        assert_eq!(core::mi_info_offset(1, 2, 4, 4, 8), Some(10));
+        assert_eq!(core::mi_info_offset(4, 0, 4, 4, 8), None);
+        assert_eq!(core::skip_zero_bytes(&[0, 0, 5, 0]), 2);
+        assert_eq!(core::skip_zero_bytes(&[0, 0]), 2);
+    }
+
+    #[test]
+    fn decoder_controls_and_err_detail_provenance_under_miri() {
+        let iface = aom_codec_av1_dx();
+        let cfg = aom_codec_dec_cfg_t {
+            threads: 1,
+            w: 0,
+            h: 0,
+            allow_lowbitdepth: 1,
+        };
+        let mut ctx = aom_codec_ctx_t {
+            name: ptr::null(),
+            iface,
+            err: AOM_CODEC_OK,
+            err_detail: ptr::null(),
+            init_flags: 0,
+            config: aom_codec_ctx_config {
+                dec: &raw const cfg,
+            },
+            priv_0: ptr::null_mut(),
+        };
+
+        // SAFETY: `ctx` is initialized by `decoder_init` and destroyed before return.
+        unsafe {
+            assert_eq!(decoder_init(&raw mut ctx), AOM_CODEC_OK);
+            let priv_ptr = ctx.priv_0.cast::<aom_codec_alg_priv>();
+
+            // Exercise setter and invalid-parameter controls under Miri.
+            assert_eq!(
+                aom_codec_control(&raw mut ctx, AV1_SET_BYTE_ALIGNMENT as i32, 64i32),
+                AOM_CODEC_OK
+            );
+            assert_eq!((*priv_ptr).byte_alignment, 64);
+            assert_eq!(
+                aom_codec_control(&raw mut ctx, AV1_SET_BYTE_ALIGNMENT as i32, 48i32),
+                AOM_CODEC_INVALID_PARAM
+            );
+            assert_eq!(
+                aom_codec_control(&raw mut ctx, AV1D_SET_OPERATING_POINT as i32, 2i32),
+                AOM_CODEC_OK
+            );
+            assert_eq!((*priv_ptr).operating_point, 2);
+            assert_eq!(
+                aom_codec_control(&raw mut ctx, AV1D_SET_OUTPUT_ALL_LAYERS as i32, 1i32),
+                AOM_CODEC_OK
+            );
+            assert_eq!((*priv_ptr).output_all_layers, 1);
+            assert_eq!(
+                aom_codec_control(&raw mut ctx, AV1_GET_ACCOUNTING as i32),
+                AOM_CODEC_INCAPABLE
+            );
+            assert_eq!(
+                aom_codec_control(&raw mut ctx, AV1_SET_INSPECTION_CALLBACK as i32),
+                AOM_CODEC_INCAPABLE
+            );
+
+            // Verify `update_error_state` preserves Stacked/Tree Borrows provenance
+            // across subsequent raw writes to `error.detail` (PR #812 regression).
+            let err_info = aom_calloc(1, size_of::<aom_internal_error_info>())
+                .cast::<aom_internal_error_info>();
+            assert!(!err_info.is_null());
+            (*err_info).error_code = AOM_CODEC_CORRUPT_FRAME;
+            (*err_info).has_detail = 1;
+            let msg = core::grain_error_detail_bytes(AOM_CODEC_CORRUPT_FRAME);
+            ptr::copy_nonoverlapping(
+                msg.as_ptr().cast::<c_char>(),
+                (&raw mut (*err_info).detail).cast::<c_char>(),
+                msg.len(),
+            );
+            assert_eq!(
+                update_error_state(priv_ptr, err_info),
+                AOM_CODEC_CORRUPT_FRAME
+            );
+            let first = CStr::from_ptr((*priv_ptr).base.err_detail)
+                .to_str()
+                .expect("utf8");
+            assert_eq!(first, "Grain synthesis failed\n");
+
+            // Mutate `err_info.detail` via raw pointer after `err_detail` was stored,
+            // then re-read through `(*priv_ptr).base.err_detail`.
+            let detail_mut = (&raw mut (*err_info).detail).cast::<c_char>();
+            detail_mut.write(b'X' as c_char);
+            let mutated = CStr::from_ptr((*priv_ptr).base.err_detail)
+                .to_str()
+                .expect("utf8");
+            assert!(mutated.starts_with('X'));
+            aom_free(err_info.cast::<c_void>());
+
+            assert_eq!(decoder_destroy(ctx.priv_0.cast()), AOM_CODEC_OK);
+        }
+    }
+}

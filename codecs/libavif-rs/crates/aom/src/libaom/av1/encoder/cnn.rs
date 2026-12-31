@@ -13,11 +13,9 @@
 
 use core::mem::MaybeUninit;
 
-use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
 use crate::aom_util::aom_thread::aom_get_worker_interface;
 use crate::av1::common::av1_rtcd::av1_cnn_convolve_no_maxpool_padding_valid;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -48,6 +46,7 @@ pub struct CONVOLVE_OPS {
 mod safe {
     use core::mem::MaybeUninit;
 
+    use super::CONVOLVE_OPS;
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
 
@@ -288,7 +287,25 @@ mod safe {
         }
     }
 
-    pub(super) fn convolve_maxpool_padding_zero_ch(
+    pub(super) trait FloatSlot: Copy {
+        fn set(&mut self, val: f32);
+    }
+
+    impl FloatSlot for f32 {
+        #[inline(always)]
+        fn set(&mut self, val: f32) {
+            *self = val;
+        }
+    }
+
+    impl FloatSlot for MaybeUninit<f32> {
+        #[inline(always)]
+        fn set(&mut self, val: f32) {
+            self.write(val);
+        }
+    }
+
+    pub(super) fn convolve_maxpool_padding_zero_ch<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -297,7 +314,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_stride: usize,
         cstep: usize,
         filter_width_half: i32,
@@ -347,7 +364,7 @@ mod safe {
                         }
                     }
                 }
-                out[u * out_stride + v].write(best);
+                out[u * out_stride + v].set(best);
                 w += skip_w;
                 v += 1;
             }
@@ -356,7 +373,7 @@ mod safe {
         }
     }
 
-    pub(super) fn convolve_maxpool_padding_replicate_ch(
+    pub(super) fn convolve_maxpool_padding_replicate_ch<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -365,7 +382,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_stride: usize,
         cstep: usize,
         filter_width_half: i32,
@@ -409,7 +426,7 @@ mod safe {
                         }
                     }
                 }
-                out[u * out_stride + v].write(best);
+                out[u * out_stride + v].set(best);
                 w += skip_w;
                 v += 1;
             }
@@ -418,7 +435,7 @@ mod safe {
         }
     }
 
-    pub(super) fn convolve_maxpool_padding_valid_ch(
+    pub(super) fn convolve_maxpool_padding_valid_ch<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -427,7 +444,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_stride: usize,
         cstep: usize,
     ) {
@@ -469,7 +486,7 @@ mod safe {
                         }
                     }
                 }
-                out[u * out_stride + v].write(best);
+                out[u * out_stride + v].set(best);
                 w += skip_w;
                 v += 1;
             }
@@ -494,7 +511,7 @@ mod safe {
         sum
     }
 
-    pub(super) fn convolve_element_wise_ch_single(
+    pub(super) fn convolve_element_wise_ch_single<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -503,7 +520,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_stride: usize,
     ) {
         let out_channels = cfg.out_channels as usize;
@@ -526,7 +543,7 @@ mod safe {
                     out_ch,
                     in_h + w as usize,
                 );
-                out[out_index].write(sum);
+                out[out_index].set(sum);
                 w += skip_w;
                 out_index += 1;
             }
@@ -535,7 +552,7 @@ mod safe {
         }
     }
 
-    pub(super) fn convolve_no_maxpool_padding_zero_ch(
+    pub(super) fn convolve_no_maxpool_padding_zero_ch<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -544,7 +561,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_stride: usize,
         cstep: usize,
         filter_width_half: i32,
@@ -586,7 +603,7 @@ mod safe {
                         off += right_cstep;
                     }
                 }
-                out[out_index].write(sum);
+                out[out_index].set(sum);
                 w += cfg.skip_width;
                 out_index += 1;
             }
@@ -595,7 +612,7 @@ mod safe {
         }
     }
 
-    pub(super) fn convolve_no_maxpool_padding_replicate_ch(
+    pub(super) fn convolve_no_maxpool_padding_replicate_ch<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -604,7 +621,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_stride: usize,
         cstep: usize,
         ii_shift: i32,
@@ -638,7 +655,7 @@ mod safe {
                         }
                     }
                 }
-                out[out_index].write(sum);
+                out[out_index].set(sum);
                 w += cfg.skip_width;
                 out_index += 1;
             }
@@ -647,7 +664,7 @@ mod safe {
         }
     }
 
-    pub(super) fn convolve_no_maxpool_padding_valid_ch(
+    pub(super) fn convolve_no_maxpool_padding_valid_ch<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -656,7 +673,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_stride: usize,
         cstep: usize,
     ) {
@@ -684,7 +701,7 @@ mod safe {
                         }
                     }
                 }
-                out[out_index].write(sum);
+                out[out_index].set(sum);
                 w += skip_w;
                 out_index += 1;
             }
@@ -693,7 +710,7 @@ mod safe {
         }
     }
 
-    pub(super) fn deconvolve_ch(
+    pub(super) fn deconvolve_ch<S: FloatSlot>(
         inputs: &[&[f32]],
         in_width: i32,
         in_height: i32,
@@ -702,7 +719,7 @@ mod safe {
         weights: &[f32],
         bias_i: f32,
         out_ch: usize,
-        out: &mut [MaybeUninit<f32>],
+        out: &mut [S],
         out_width: i32,
         out_height: i32,
         out_stride: usize,
@@ -776,23 +793,23 @@ mod safe {
                         }
                     }
                 }
-                out[(u as usize) * out_stride + v as usize].write(sum);
+                out[(u as usize) * out_stride + v as usize].set(sum);
             }
         }
     }
 
-    pub(super) fn normalize_row<T: Copy + Into<f32>>(
+    pub(super) fn normalize_row<T: Copy + Into<f32>, S: FloatSlot>(
         src: &[T],
-        dst: &mut [MaybeUninit<f32>],
+        dst: &mut [S],
         max_val: f32,
     ) {
         for (&s, d) in src.iter().zip(dst.iter_mut()) {
-            d.write(s.into() / max_val);
+            d.set(s.into() / max_val);
         }
     }
 
-    pub(super) fn extend_strict_borders(
-        buf: &mut [MaybeUninit<f32>],
+    pub(super) fn extend_strict_borders<S: FloatSlot>(
+        buf: &mut [S],
         width: usize,
         height: usize,
         ext_w: usize,
@@ -820,224 +837,1053 @@ mod safe {
             );
         }
     }
-}
 
-impl TENSOR {
-    const fn empty() -> Self {
-        Self {
-            allocsize: 0,
-            channels: 0,
-            width: 0,
-            height: 0,
-            stride: 0,
-            buf: [core::ptr::null_mut(); 256],
+    pub(super) fn cnn_add_planes(
+        channels: i32,
+        width: i32,
+        height: i32,
+        mut with_rows: impl FnMut(usize, usize, &mut dyn FnMut(&mut [f32], &[f32])),
+    ) {
+        if channels <= 0 || width <= 0 || height <= 0 {
+            return;
         }
-    }
-
-    #[inline]
-    fn equal_dims(&self, other: &Self) -> bool {
-        self.width == other.width && self.height == other.height
-    }
-
-    #[inline]
-    fn equal_size(&self, other: &Self) -> bool {
-        self.channels == other.channels && self.equal_dims(other)
-    }
-}
-
-// SAFETY: caller guarantees `tensor` is a valid `TENSOR` whose `buf[0]` was
-// allocated by `aom_malloc` when `allocsize != 0`.
-unsafe fn free_tensor(tensor: &mut TENSOR) {
-    if tensor.allocsize != 0 {
-        aom_free(tensor.buf[0].cast::<core::ffi::c_void>());
-        tensor.buf[0] = core::ptr::null_mut();
-        tensor.allocsize = 0;
-    }
-}
-
-// SAFETY: allocates or reuses contiguous float storage for `channels * width * height`.
-unsafe fn realloc_tensor(tensor: &mut TENSOR, channels: i32, width: i32, height: i32) -> bool {
-    let newallocsize = channels * width * height;
-    if tensor.allocsize < newallocsize {
-        free_tensor(tensor);
-        tensor.buf[0] =
-            aom_malloc(core::mem::size_of::<f32>().wrapping_mul(newallocsize as usize)) as *mut f32;
-        if tensor.buf[0].is_null() {
-            return false;
-        }
-        tensor.allocsize = newallocsize;
-    }
-    tensor.width = width;
-    tensor.height = height;
-    tensor.stride = width;
-    tensor.channels = channels;
-    let plane_len = (width * height) as usize;
-    let base = tensor.buf[0];
-    for c in 1..(channels as usize) {
-        tensor.buf[c] = base.add(c * plane_len);
-    }
-    true
-}
-
-// SAFETY: caller guarantees `src` has `copy_channels` initialized planes of
-// `width x height` at `src.stride`, and `dst` has disjoint writable storage for
-// channels `dst_offset..dst_offset + copy_channels`.
-unsafe fn copy_tensor(src: &TENSOR, copy_channels: i32, dst_offset: i32, dst: &mut TENSOR) {
-    c_assert!(
-        src.width == dst.width,
-        c"src->width == dst->width",
-        c"upstream/aom/av1/encoder/cnn.c",
-        76,
-        c"copy_tensor"
-    );
-    c_assert!(
-        src.height == dst.height,
-        c"src->height == dst->height",
-        c"upstream/aom/av1/encoder/cnn.c",
-        77,
-        c"copy_tensor"
-    );
-    c_assert!(
-        copy_channels <= src.channels,
-        c"copy_channels <= src->channels",
-        c"upstream/aom/av1/encoder/cnn.c",
-        78,
-        c"copy_tensor"
-    );
-    let w = dst.width as usize;
-    let h = dst.height as usize;
-    if w == 0 || h == 0 || copy_channels <= 0 {
-        return;
-    }
-    let ch_count = copy_channels as usize;
-    let dst_off = dst_offset as usize;
-    if src.stride == dst.width && dst.stride == dst.width {
-        let plane = w * h;
-        for c in 0..ch_count {
-            let s = core::slice::from_raw_parts(src.buf[c].cast::<MaybeUninit<f32>>(), plane);
-            let d = core::slice::from_raw_parts_mut(
-                dst.buf[dst_off + c].cast::<MaybeUninit<f32>>(),
-                plane,
-            );
-            d.copy_from_slice(s);
-        }
-    } else {
-        let s_stride = src.stride as usize;
-        let d_stride = dst.stride as usize;
-        for c in 0..ch_count {
-            for r in 0..h {
-                let s = core::slice::from_raw_parts(
-                    src.buf[c].add(r * s_stride).cast::<MaybeUninit<f32>>(),
-                    w,
-                );
-                let d = core::slice::from_raw_parts_mut(
-                    dst.buf[dst_off + c]
-                        .add(r * d_stride)
-                        .cast::<MaybeUninit<f32>>(),
-                    w,
-                );
-                d.copy_from_slice(s);
+        for c in 0..(channels as usize) {
+            for i in 0..(height as usize) {
+                with_rows(c, i, &mut |dst, add| cnn_add_row(dst, add));
             }
         }
     }
-}
 
-// SAFETY: caller guarantees either `buf` is null or points to `channels` pointers.
-unsafe fn assign_tensor(
-    tensor: &mut TENSOR,
-    buf: *mut *mut f32,
-    channels: i32,
-    width: i32,
-    height: i32,
-    stride: i32,
-) {
-    tensor.allocsize = 0;
-    tensor.channels = channels;
-    tensor.width = width;
-    tensor.height = height;
-    tensor.stride = stride;
-    let ch = channels as usize;
-    if !buf.is_null() {
-        for c in 0..ch {
-            tensor.buf[c] = *buf.add(c);
+    pub(super) fn cnn_activate_planes(
+        channels: i32,
+        width: i32,
+        height: i32,
+        layer_activation: ACTIVATION,
+        mut with_row: impl FnMut(usize, usize, &mut dyn FnMut(&mut [f32])),
+    ) {
+        let act = layer_activation as i32;
+        if act == SIGMOID as i32 {
+            c_assert!(
+                false,
+                c"0 && \"Sigmoid has not been supported in CNN.\"",
+                c"upstream/aom/av1/encoder/cnn.c",
+                324,
+                c"av1_cnn_activate_c"
+            );
+            return;
         }
-    } else {
-        for c in 0..ch {
-            tensor.buf[c] = core::ptr::null_mut();
+        if act != RELU as i32 && act != SOFTSIGN as i32 && act != NONE as i32 {
+            c_assert!(
+                false,
+                c"0 && \"Unknown activation type\"",
+                c"upstream/aom/av1/encoder/cnn.c",
+                326,
+                c"av1_cnn_activate_c"
+            );
+            return;
+        }
+        if channels <= 0 || width <= 0 || height <= 0 || act == NONE as i32 {
+            return;
+        }
+        for c in 0..(channels as usize) {
+            for i in 0..(height as usize) {
+                if act == RELU as i32 {
+                    with_row(c, i, &mut cnn_activate_row_relu);
+                } else {
+                    with_row(c, i, &mut cnn_activate_row_softsign);
+                }
+            }
         }
     }
-}
 
-// SAFETY: caller guarantees `src` and `dst` are valid tensors with equal spatial
-// dimensions and disjoint backing buffers.
-unsafe fn concat_tensor(src: &TENSOR, dst: &mut TENSOR) -> bool {
-    c_assert!(
-        src.width == dst.width,
-        c"src->width == dst->width",
-        c"upstream/aom/av1/encoder/cnn.c",
-        118,
-        c"concat_tensor"
-    );
-    c_assert!(
-        src.height == dst.height,
-        c"src->height == dst->height",
-        c"upstream/aom/av1/encoder/cnn.c",
-        119,
-        c"concat_tensor"
-    );
-    let dst_channels = dst.channels;
-    let channels = dst.channels + src.channels;
-    let newallocsize = channels * dst.width * dst.height;
-    if dst.allocsize < newallocsize {
-        let mut t = TENSOR::empty();
-        if !realloc_tensor(&mut t, channels, dst.width, dst.height) {
+    pub(super) fn cnn_batchnorm_planes(
+        channels: i32,
+        width: i32,
+        height: i32,
+        gamma: &[f32],
+        beta: &[f32],
+        mean: &[f32],
+        std: &[f32],
+        mut with_row: impl FnMut(usize, usize, &mut dyn FnMut(&mut [f32])),
+    ) {
+        if channels <= 0 || width <= 0 || height <= 0 {
+            return;
+        }
+        for ch in 0..(channels as usize) {
+            let (g, b, m, s) = (gamma[ch], beta[ch], mean[ch], std[ch]);
+            for row in 0..(height as usize) {
+                with_row(ch, row, &mut |r| cnn_batchnorm_row(r, g, b, m, s));
+            }
+        }
+    }
+
+    pub(super) struct LayerConvSpec<'a> {
+        pub(super) in_width: i32,
+        pub(super) in_height: i32,
+        pub(super) in_stride: usize,
+        pub(super) cfg: &'a CNN_LAYER_CONFIG,
+        pub(super) weights: &'a [f32],
+        pub(super) bias: &'a [f32],
+        pub(super) out_stride: i32,
+    }
+
+    pub(super) fn assert_valid_padding_layer(cfg: &CNN_LAYER_CONFIG) {
+        c_assert!(
+            (cfg.skip_height == 1 && cfg.skip_width == 1) || cfg.maxpool == 0,
+            c"(layer_config->skip_height == 1 && layer_config->skip_width == 1) || !layer_config->maxpool",
+            c"upstream/aom/av1/encoder/cnn.c",
+            620,
+            c"av1_cnn_convolve_no_maxpool_padding_valid_c"
+        );
+        c_assert!(
+            cfg.filter_height > 1 || cfg.filter_width > 1,
+            c"layer_config->filter_height > 1 || layer_config->filter_width > 1",
+            c"upstream/aom/av1/encoder/cnn.c",
+            621,
+            c"av1_cnn_convolve_no_maxpool_padding_valid_c"
+        );
+        c_assert!(
+            cfg.pad as i32 == PADDING_VALID as i32,
+            c"layer_config->pad == PADDING_VALID",
+            c"upstream/aom/av1/encoder/cnn.c",
+            622,
+            c"av1_cnn_convolve_no_maxpool_padding_valid_c"
+        );
+    }
+
+    pub(super) fn validate_deconvolve_layer(cfg: &CNN_LAYER_CONFIG) -> bool {
+        c_assert!(
+            cfg.deconvolve != 0,
+            c"layer_config->deconvolve",
+            c"upstream/aom/av1/encoder/cnn.c",
+            787,
+            c"av1_cnn_deconvolve_c"
+        );
+        if !(0..=2).contains(&(cfg.pad as i32)) {
+            c_assert!(
+                false,
+                c"0 && \"Unknown padding type\"",
+                c"upstream/aom/av1/encoder/cnn.c",
+                896,
+                c"av1_cnn_deconvolve_c"
+            );
             return false;
         }
-        copy_tensor(dst, dst.channels, 0, &mut t);
-        core::mem::swap(dst, &mut t);
-        free_tensor(&mut t);
+        true
     }
-    let plane_len = (dst.width * dst.height) as usize;
-    let base = dst.buf[0];
-    for c in 1..(channels as usize) {
-        dst.buf[c] = base.add(c * plane_len);
-    }
-    copy_tensor(src, src.channels, dst_channels, dst);
-    true
-}
 
-// SAFETY: caller guarantees `branch_output` has 4 tensors and `branch` is in `0..4`.
-unsafe fn copy_active_tensor_to_branches(
-    layer_active_tensor: &TENSOR,
-    layer_config: &CNN_LAYER_CONFIG,
-    branch: i32,
-    branch_output: &mut [TENSOR; 4],
-) -> bool {
-    let branch_config = &layer_config.branch_config;
-    for b in 0..CNN_MAX_BRANCHES {
-        if branch_config.input_to_branches & (1 << b) != 0 && b != branch {
-            let copy_channels = if branch_config.channels_to_copy > 0 {
-                branch_config.channels_to_copy
-            } else {
-                layer_active_tensor.channels
-            };
-            if !realloc_tensor(
-                &mut branch_output[b as usize],
-                copy_channels,
-                layer_active_tensor.width,
-                layer_active_tensor.height,
-            ) {
+    pub(super) fn assert_batchnorm_non_null(ok: bool) {
+        c_assert!(
+            ok,
+            c"gamma && beta && beta && std && \"batchnorm has null parameter!\"",
+            c"upstream/aom/av1/encoder/cnn.c",
+            766,
+            c"av1_cnn_batchnorm_c"
+        );
+    }
+
+    pub(super) fn assert_workers_non_null(ok: bool) {
+        c_assert!(
+            ok,
+            c"thread_data->workers",
+            c"upstream/aom/av1/encoder/cnn.c",
+            729,
+            c"convolve_layer_mt"
+        );
+    }
+
+    pub(super) fn layer_buffer_dims(
+        in_width: i32,
+        in_height: i32,
+        cfg: &CNN_LAYER_CONFIG,
+        out_stride: i32,
+    ) -> (usize, usize, usize, usize, i32, i32) {
+        let in_ch = cfg.in_channels as usize;
+        let out_ch = cfg.out_channels as usize;
+        let (out_w, out_h) = find_cnn_layer_output_size(in_width, in_height, cfg);
+        let out_span = if out_h > 0 && out_w > 0 {
+            ((out_h - 1) * out_stride + out_w) as usize
+        } else {
+            0
+        };
+        let w_len = (cfg.filter_height as usize) * (cfg.filter_width as usize) * in_ch * out_ch;
+        (in_ch, out_ch, w_len, out_span, out_w, out_h)
+    }
+
+    pub(super) fn convolve_no_maxpool_padding_valid_dispatch<S: FloatSlot>(
+        spec: &LayerConvSpec<'_>,
+        inputs: &[&[f32]],
+        start_idx: i32,
+        cstep: usize,
+        channel_step: i32,
+        mut with_out_ch: impl FnMut(usize, &mut dyn FnMut(&mut [S])),
+    ) {
+        let mut i = start_idx;
+        while i < spec.cfg.out_channels {
+            let ch = i as usize;
+            with_out_ch(ch, &mut |out_slice| {
+                convolve_no_maxpool_padding_valid_ch(
+                    inputs,
+                    spec.in_width,
+                    spec.in_height,
+                    spec.in_stride,
+                    spec.cfg,
+                    spec.weights,
+                    spec.bias[ch],
+                    ch,
+                    out_slice,
+                    spec.out_stride as usize,
+                    cstep,
+                );
+            });
+            i += channel_step;
+        }
+    }
+
+    pub(super) fn deconvolve_dispatch<S: FloatSlot>(
+        spec: &LayerConvSpec<'_>,
+        inputs: &[&[f32]],
+        out_width: i32,
+        out_height: i32,
+        mut with_out_ch: impl FnMut(usize, &mut dyn FnMut(&mut [S])),
+    ) {
+        let cstep = (spec.cfg.in_channels as usize) * (spec.cfg.out_channels as usize);
+        for ch in 0..(spec.cfg.out_channels as usize) {
+            with_out_ch(ch, &mut |out_slice| {
+                deconvolve_ch(
+                    inputs,
+                    spec.in_width,
+                    spec.in_height,
+                    spec.in_stride,
+                    spec.cfg,
+                    spec.weights,
+                    spec.bias[ch],
+                    ch,
+                    out_slice,
+                    out_width,
+                    out_height,
+                    spec.out_stride as usize,
+                    cstep,
+                );
+            });
+        }
+    }
+
+    pub(super) enum ConvolveMode {
+        Maxpool,
+        ElementWise,
+        NoMaxpoolZeroOrReplicate,
+        NoMaxpoolValidRtcd { cstep: i32, channel_step: i32 },
+        InvalidPadding,
+    }
+
+    pub(super) fn classify_convolve(cfg: &CNN_LAYER_CONFIG, step: i32) -> ConvolveMode {
+        c_assert!(
+            cfg.deconvolve == 0,
+            c"!layer_config->deconvolve",
+            c"upstream/aom/av1/encoder/cnn.c",
+            654,
+            c"av1_cnn_convolve"
+        );
+        let cstep = cfg.in_channels * cfg.out_channels;
+        let channel_step = if step > 1 { step } else { 1 };
+        if cfg.maxpool != 0 && (cfg.skip_height > 1 || cfg.skip_width > 1) {
+            ConvolveMode::Maxpool
+        } else if cfg.filter_height == 1 && cfg.filter_width == 1 {
+            ConvolveMode::ElementWise
+        } else {
+            match cfg.pad as i32 {
+                0 | 1 => ConvolveMode::NoMaxpoolZeroOrReplicate,
+                2 => ConvolveMode::NoMaxpoolValidRtcd {
+                    cstep,
+                    channel_step,
+                },
+                _ => {
+                    c_assert!(
+                        false,
+                        c"0 && \"Unknown padding type\"",
+                        c"upstream/aom/av1/encoder/cnn.c",
+                        707,
+                        c"av1_cnn_convolve"
+                    );
+                    ConvolveMode::InvalidPadding
+                }
+            }
+        }
+    }
+
+    pub(super) fn convolve_sliced_dispatch<S: FloatSlot>(
+        mode: ConvolveMode,
+        spec: &LayerConvSpec<'_>,
+        inputs: &[&[f32]],
+        start_idx: i32,
+        step: i32,
+        mut with_out_ch: impl FnMut(usize, &mut dyn FnMut(&mut [S])),
+        mut write_elem: impl FnMut(usize, usize, f32),
+    ) {
+        let (in_width, in_height, in_stride) = (spec.in_width, spec.in_height, spec.in_stride);
+        let (cfg, weights, bias, out_stride) = (spec.cfg, spec.weights, spec.bias, spec.out_stride);
+        let cstep = (cfg.in_channels * cfg.out_channels) as usize;
+        let filter_height_half = cfg.filter_height >> 1;
+        let filter_width_half = cfg.filter_width >> 1;
+        let channel_step = if step > 1 { step } else { 1 };
+        let out_ch = cfg.out_channels as usize;
+        match mode {
+            ConvolveMode::Maxpool => {
+                for ch in 0..out_ch {
+                    with_out_ch(ch, &mut |out_slice| match cfg.pad as i32 {
+                        0 => convolve_maxpool_padding_zero_ch(
+                            inputs,
+                            in_width,
+                            in_height,
+                            in_stride,
+                            cfg,
+                            weights,
+                            bias[ch],
+                            ch,
+                            out_slice,
+                            out_stride as usize,
+                            cstep,
+                            filter_width_half,
+                            filter_height_half,
+                        ),
+                        1 => convolve_maxpool_padding_replicate_ch(
+                            inputs,
+                            in_width,
+                            in_height,
+                            in_stride,
+                            cfg,
+                            weights,
+                            bias[ch],
+                            ch,
+                            out_slice,
+                            out_stride as usize,
+                            cstep,
+                            filter_width_half,
+                            filter_height_half,
+                        ),
+                        2 => convolve_maxpool_padding_valid_ch(
+                            inputs,
+                            in_width,
+                            in_height,
+                            in_stride,
+                            cfg,
+                            weights,
+                            bias[ch],
+                            ch,
+                            out_slice,
+                            out_stride as usize,
+                            cstep,
+                        ),
+                        _ => {
+                            c_assert!(
+                                false,
+                                c"0 && \"Unknown padding type\"",
+                                c"upstream/aom/av1/encoder/cnn.c",
+                                677,
+                                c"av1_cnn_convolve"
+                            );
+                        }
+                    });
+                }
+            }
+            ConvolveMode::ElementWise => {
+                if step <= 1 {
+                    for ch in 0..out_ch {
+                        with_out_ch(ch, &mut |out_slice| {
+                            convolve_element_wise_ch_single(
+                                inputs,
+                                in_width,
+                                in_height,
+                                in_stride,
+                                cfg,
+                                weights,
+                                bias[ch],
+                                ch,
+                                out_slice,
+                                out_stride as usize,
+                            );
+                        });
+                    }
+                } else {
+                    let start_h =
+                        get_start_shift_convolve(in_height, cfg.filter_height, cfg.skip_height);
+                    let start_w =
+                        get_start_shift_convolve(in_width, cfg.filter_width, cfg.skip_width)
+                            + start_idx * cfg.skip_width;
+                    let out_w_step = step;
+                    let in_w_step = cfg.skip_width * out_w_step;
+                    for ch in 0..out_ch {
+                        let mut h = start_h;
+                        let mut u = 0i32;
+                        while h < in_height {
+                            let in_h = (h as usize) * in_stride;
+                            let mut out_index = u * out_stride + start_idx;
+                            let mut w = start_w;
+                            while w < in_width {
+                                let sum = convolve_element_wise_pixel(
+                                    inputs,
+                                    weights,
+                                    bias[ch],
+                                    out_ch,
+                                    ch,
+                                    in_h + w as usize,
+                                );
+                                write_elem(ch, out_index as usize, sum);
+                                w += in_w_step;
+                                out_index += out_w_step;
+                            }
+                            h += cfg.skip_height;
+                            u += 1;
+                        }
+                    }
+                }
+            }
+            ConvolveMode::NoMaxpoolZeroOrReplicate => {
+                let ii_shift = filter_height_half - (cfg.filter_height - 1) % 2;
+                let jj_shift = filter_width_half - (cfg.filter_width - 1) % 2;
+                let pad = cfg.pad as i32;
+                let mut i = start_idx;
+                while i < cfg.out_channels {
+                    let ch = i as usize;
+                    with_out_ch(ch, &mut |out_slice| {
+                        if pad == 0 {
+                            convolve_no_maxpool_padding_zero_ch(
+                                inputs,
+                                in_width,
+                                in_height,
+                                in_stride,
+                                cfg,
+                                weights,
+                                bias[ch],
+                                ch,
+                                out_slice,
+                                out_stride as usize,
+                                cstep,
+                                filter_width_half,
+                                filter_height_half,
+                                ii_shift,
+                                jj_shift,
+                            );
+                        } else {
+                            convolve_no_maxpool_padding_replicate_ch(
+                                inputs,
+                                in_width,
+                                in_height,
+                                in_stride,
+                                cfg,
+                                weights,
+                                bias[ch],
+                                ch,
+                                out_slice,
+                                out_stride as usize,
+                                cstep,
+                                ii_shift,
+                                jj_shift,
+                            );
+                        }
+                    });
+                    i += channel_step;
+                }
+            }
+            ConvolveMode::NoMaxpoolValidRtcd { .. } | ConvolveMode::InvalidPadding => {}
+        }
+    }
+
+    pub(super) struct SafeTensor {
+        pub(super) data: Vec<f32>,
+        pub(super) channels: i32,
+        pub(super) width: i32,
+        pub(super) height: i32,
+    }
+
+    impl SafeTensor {
+        fn empty() -> Self {
+            Self {
+                data: Vec::new(),
+                channels: 0,
+                width: 0,
+                height: 0,
+            }
+        }
+
+        #[inline]
+        fn equal_dims(&self, other: &Self) -> bool {
+            self.width == other.width && self.height == other.height
+        }
+
+        #[inline]
+        fn equal_size(&self, other: &Self) -> bool {
+            self.channels == other.channels && self.equal_dims(other)
+        }
+
+        fn realloc(&mut self, channels: i32, width: i32, height: i32) -> bool {
+            let need = (channels as usize) * (width as usize) * (height as usize);
+            if self.data.capacity() < need
+                && self.data.try_reserve_exact(need - self.data.len()).is_err()
+            {
                 return false;
             }
-            copy_tensor(
-                layer_active_tensor,
-                copy_channels,
-                0,
-                &mut branch_output[b as usize],
-            );
+            self.data.resize(need, 0.0f32);
+            self.channels = channels;
+            self.width = width;
+            self.height = height;
+            true
+        }
+
+        fn copy_from_external(
+            &mut self,
+            planes: &[&[f32]],
+            stride: usize,
+            copy_channels: i32,
+            width: i32,
+            height: i32,
+        ) -> bool {
+            if !self.realloc(copy_channels, width, height) {
+                return false;
+            }
+            let (w, h) = (width as usize, height as usize);
+            let plane_len = w * h;
+            for c in 0..(copy_channels as usize) {
+                let dst_plane = &mut self.data[c * plane_len..(c + 1) * plane_len];
+                if stride == w {
+                    dst_plane.copy_from_slice(&planes[c][..plane_len]);
+                } else {
+                    for r in 0..h {
+                        dst_plane[r * w..(r + 1) * w]
+                            .copy_from_slice(&planes[c][r * stride..r * stride + w]);
+                    }
+                }
+            }
+            true
+        }
+
+        fn copy_from_tensor(&mut self, src: &Self, copy_channels: i32, dst_offset: i32) {
+            let plane_len = (self.width as usize) * (self.height as usize);
+            let ch = copy_channels as usize;
+            let off = dst_offset as usize;
+            self.data[off * plane_len..(off + ch) * plane_len]
+                .copy_from_slice(&src.data[..ch * plane_len]);
+        }
+
+        fn concat_from(&mut self, src: &Self) -> bool {
+            let dst_ch = self.channels;
+            let new_ch = dst_ch + src.channels;
+            let plane_len = (self.width as usize) * (self.height as usize);
+            let need = (new_ch as usize) * plane_len;
+            if self.data.capacity() < need
+                && self.data.try_reserve_exact(need - self.data.len()).is_err()
+            {
+                return false;
+            }
+            self.data.resize(need, 0.0f32);
+            self.channels = new_ch;
+            self.copy_from_tensor(src, src.channels, dst_ch);
+            true
+        }
+
+        fn add_inplace(&mut self, src: &Self) {
+            for (d, &s) in self.data.iter_mut().zip(src.data.iter()) {
+                *d += s;
+            }
+        }
+
+        fn activate_inplace(&mut self, act: ACTIVATION) {
+            let a = act as i32;
+            if a == SIGMOID as i32 {
+                c_assert!(
+                    false,
+                    c"0 && \"Sigmoid has not been supported in CNN.\"",
+                    c"upstream/aom/av1/encoder/cnn.c",
+                    324,
+                    c"av1_cnn_activate_c"
+                );
+                return;
+            }
+            if a != RELU as i32 && a != SOFTSIGN as i32 && a != NONE as i32 {
+                c_assert!(
+                    false,
+                    c"0 && \"Unknown activation type\"",
+                    c"upstream/aom/av1/encoder/cnn.c",
+                    326,
+                    c"av1_cnn_activate_c"
+                );
+                return;
+            }
+            if a == RELU as i32 {
+                cnn_activate_row_relu(&mut self.data);
+            } else if a == SOFTSIGN as i32 {
+                cnn_activate_row_softsign(&mut self.data);
+            }
+        }
+
+        fn batchnorm_inplace(&mut self, gamma: &[f32], beta: &[f32], mean: &[f32], std: &[f32]) {
+            let plane_len = (self.width as usize) * (self.height as usize);
+            for ch in 0..(self.channels as usize) {
+                let slice = &mut self.data[ch * plane_len..(ch + 1) * plane_len];
+                cnn_batchnorm_row(slice, gamma[ch], beta[ch], mean[ch], std[ch]);
+            }
         }
     }
-    true
+
+    pub(super) struct LayerWeights<'a> {
+        pub(super) weights: &'a [f32],
+        pub(super) bias: &'a [f32],
+        pub(super) bn: Option<(&'a [f32], &'a [f32], &'a [f32], &'a [f32])>,
+    }
+
+    fn copy_active_to_branches(
+        src: &SafeTensor,
+        layer_config: &CNN_LAYER_CONFIG,
+        branch: i32,
+        t2: &mut [SafeTensor; 4],
+    ) -> bool {
+        let branch_config = &layer_config.branch_config;
+        for b in 0..CNN_MAX_BRANCHES {
+            if branch_config.input_to_branches & (1 << b) != 0 && b != branch {
+                let copy_ch = if branch_config.channels_to_copy > 0 {
+                    branch_config.channels_to_copy
+                } else {
+                    src.channels
+                };
+                if !t2[b as usize].realloc(copy_ch, src.width, src.height) {
+                    return false;
+                }
+                t2[b as usize].copy_from_tensor(src, copy_ch, 0);
+            }
+        }
+        true
+    }
+
+    fn split_two_mut(
+        tensors: &mut [SafeTensor; 4],
+        dst_idx: usize,
+        src_idx: usize,
+    ) -> (&mut SafeTensor, &SafeTensor) {
+        if dst_idx < src_idx {
+            let (left, right) = tensors.split_at_mut(src_idx);
+            (&mut left[dst_idx], &right[0])
+        } else {
+            let (left, right) = tensors.split_at_mut(dst_idx);
+            (&mut right[0], &left[src_idx])
+        }
+    }
+
+    fn copy_branch_to_targets(
+        t2: &mut [SafeTensor; 4],
+        layer_config: &CNN_LAYER_CONFIG,
+        branch: i32,
+    ) -> bool {
+        let branch_config = &layer_config.branch_config;
+        let b_idx = branch as usize;
+        for b in 0..CNN_MAX_BRANCHES {
+            if branch_config.input_to_branches & (1 << b) != 0 && b != branch {
+                let (dst, src) = split_two_mut(t2, b as usize, b_idx);
+                let copy_ch = if branch_config.channels_to_copy > 0 {
+                    branch_config.channels_to_copy
+                } else {
+                    src.channels
+                };
+                if !dst.realloc(copy_ch, src.width, src.height) {
+                    return false;
+                }
+                dst.copy_from_tensor(src, copy_ch, 0);
+            }
+        }
+        true
+    }
+
+    #[inline(always)]
+    pub(super) fn cnn_predict_core<'a>(
+        cfg: &'a CNN_CONFIG,
+        in_planes: &[&[f32]],
+        in_width: i32,
+        in_height: i32,
+        in_stride: i32,
+        num_workers: i32,
+        get_layer: impl Fn(usize) -> LayerWeights<'a>,
+        mut run_external_conv: impl FnMut(
+            usize,
+            &mut [*const f32; 256],
+            &mut [*mut f32; 256],
+            i32,
+            i32,
+            i32,
+            bool,
+        ),
+        mut write_output: impl FnMut(usize, usize, usize, &[f32]),
+    ) -> bool {
+        let mut t1 = [
+            SafeTensor::empty(),
+            SafeTensor::empty(),
+            SafeTensor::empty(),
+            SafeTensor::empty(),
+        ];
+        let mut t2 = [
+            SafeTensor::empty(),
+            SafeTensor::empty(),
+            SafeTensor::empty(),
+            SafeTensor::empty(),
+        ];
+        let mut i_width = in_width;
+        let mut i_height = in_height;
+        let mut ip: [*const f32; 256] = [core::ptr::null(); 256];
+        let mut op: [*mut f32; 256] = [core::ptr::null_mut(); 256];
+
+        for layer in 0..(cfg.num_layers as usize) {
+            let lc = &cfg.layer_config[layer];
+            let branch = lc.branch;
+            let b_idx = branch as usize;
+            let branch_config = &lc.branch_config;
+
+            if layer == 0 {
+                c_assert!(
+                    branch == 0,
+                    c"branch == 0",
+                    c"upstream/aom/av1/encoder/cnn.c",
+                    931,
+                    c"av1_cnn_predict_c"
+                );
+                if !t1[b_idx].copy_from_external(
+                    in_planes,
+                    in_stride as usize,
+                    lc.in_channels,
+                    in_width,
+                    in_height,
+                ) {
+                    return false;
+                }
+            } else {
+                core::mem::swap(&mut t1[b_idx], &mut t2[b_idx]);
+                i_width = t1[b_idx].width;
+                i_height = t1[b_idx].height;
+            }
+
+            let (o_width, o_height) = find_cnn_layer_output_size(i_width, i_height, lc);
+            let output_num = lc.output_num;
+            if !t2[b_idx].realloc(lc.out_channels, o_width, o_height) {
+                return false;
+            }
+
+            c_assert!(
+                !(lc.branch_combine_type as i32 != BRANCH_NOC as i32)
+                    || branch_config.branches_to_combine & (1 << branch) == 0,
+                c"IMPLIES(layer_config->branch_combine_type != BRANCH_NOC, !(branch_config->branches_to_combine & (1 << branch)))",
+                c"upstream/aom/av1/encoder/cnn.c",
+                961,
+                c"av1_cnn_predict_c"
+            );
+
+            if lc.branch_copy_type as i32 == BRANCH_INPUT as i32
+                && !copy_active_to_branches(&t1[b_idx], lc, branch, &mut t2)
+            {
+                return false;
+            }
+
+            c_assert!(
+                t1[b_idx].channels == lc.in_channels,
+                c"tensor1[branch].channels == layer_config->in_channels",
+                c"upstream/aom/av1/encoder/cnn.c",
+                970,
+                c"av1_cnn_predict_c"
+            );
+            c_assert!(
+                t2[b_idx].channels == lc.out_channels,
+                c"tensor2[branch].channels == layer_config->out_channels",
+                c"upstream/aom/av1/encoder/cnn.c",
+                971,
+                c"av1_cnn_predict_c"
+            );
+
+            let in_plane_len = (t1[b_idx].width as usize) * (t1[b_idx].height as usize);
+            let in_ch = t1[b_idx].channels as usize;
+            let out_plane_len = (o_width as usize) * (o_height as usize);
+            let lw = get_layer(layer);
+
+            let mut call_ext = |mt: bool| {
+                for (c, ch_buf) in t1[b_idx]
+                    .data
+                    .chunks_exact(in_plane_len)
+                    .take(in_ch)
+                    .enumerate()
+                {
+                    ip[c] = ch_buf.as_ptr();
+                }
+                let oc = lc.out_channels as usize;
+                if oc > 0 {
+                    let pl = t2[b_idx].data.len() / oc;
+                    for (c, ch_buf) in t2[b_idx].data.chunks_exact_mut(pl).take(oc).enumerate() {
+                        op[c] = ch_buf.as_mut_ptr();
+                    }
+                }
+                run_external_conv(
+                    layer,
+                    &mut ip,
+                    &mut op,
+                    t1[b_idx].width,
+                    t1[b_idx].height,
+                    o_width,
+                    mt,
+                );
+            };
+            if lc.deconvolve != 0 {
+                if validate_deconvolve_layer(lc) {
+                    let mut in_refs: [&[f32]; 256] = [&[]; 256];
+                    for c in 0..in_ch {
+                        in_refs[c] = &t1[b_idx].data[c * in_plane_len..(c + 1) * in_plane_len];
+                    }
+                    let spec = LayerConvSpec {
+                        in_width: t1[b_idx].width,
+                        in_height: t1[b_idx].height,
+                        in_stride: t1[b_idx].width as usize,
+                        cfg: lc,
+                        weights: lw.weights,
+                        bias: lw.bias,
+                        out_stride: o_width,
+                    };
+                    let out_data = &mut t2[b_idx].data;
+                    deconvolve_dispatch(&spec, &in_refs[..in_ch], o_width, o_height, |ch, f| {
+                        f(&mut out_data[ch * out_plane_len..(ch + 1) * out_plane_len]);
+                    });
+                }
+            } else if num_workers > 1 {
+                call_ext(true);
+            } else {
+                let mode = classify_convolve(lc, 1);
+                match mode {
+                    ConvolveMode::NoMaxpoolValidRtcd { .. } => call_ext(false),
+                    ConvolveMode::InvalidPadding => {}
+                    _ => {
+                        let mut in_refs: [&[f32]; 256] = [&[]; 256];
+                        for c in 0..in_ch {
+                            in_refs[c] = &t1[b_idx].data[c * in_plane_len..(c + 1) * in_plane_len];
+                        }
+                        let spec = LayerConvSpec {
+                            in_width: t1[b_idx].width,
+                            in_height: t1[b_idx].height,
+                            in_stride: t1[b_idx].width as usize,
+                            cfg: lc,
+                            weights: lw.weights,
+                            bias: lw.bias,
+                            out_stride: o_width,
+                        };
+                        let out_data = &mut t2[b_idx].data;
+                        convolve_sliced_dispatch(
+                            mode,
+                            &spec,
+                            &in_refs[..in_ch],
+                            0,
+                            1,
+                            |ch, f| {
+                                f(&mut out_data[ch * out_plane_len..(ch + 1) * out_plane_len]);
+                            },
+                            |_, _, _| unreachable!(),
+                        );
+                    }
+                }
+            }
+
+            if lc.branch_copy_type as i32 == BRANCH_OUTPUT as i32
+                && !copy_branch_to_targets(&mut t2, lc, branch)
+            {
+                return false;
+            }
+
+            if lc.branch_combine_type as i32 == BRANCH_ADD as i32 {
+                for b in 0..CNN_MAX_BRANCHES {
+                    if branch_config.branches_to_combine & (1 << b) != 0 && b != branch {
+                        let (dst, src) = split_two_mut(&mut t2, b_idx, b as usize);
+                        c_assert!(
+                            src.equal_size(dst),
+                            c"check_tensor_equal_size(&tensor2[b], &tensor2[branch])",
+                            c"upstream/aom/av1/encoder/cnn.c",
+                            1004,
+                            c"av1_cnn_predict_c"
+                        );
+                        dst.add_inplace(src);
+                    }
+                }
+            }
+
+            t2[b_idx].activate_inplace(lc.activation);
+
+            if let Some((gamma, beta, mean, std)) = lw.bn {
+                t2[b_idx].batchnorm_inplace(gamma, beta, mean, std);
+            }
+
+            if lc.branch_combine_type as i32 == BRANCH_CAT as i32 {
+                for b in 0..CNN_MAX_BRANCHES {
+                    if branch_config.branches_to_combine & (1 << b) != 0 && b != branch {
+                        let (dst, src) = split_two_mut(&mut t2, b_idx, b as usize);
+                        c_assert!(
+                            src.equal_dims(dst),
+                            c"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])",
+                            c"upstream/aom/av1/encoder/cnn.c",
+                            1030,
+                            c"av1_cnn_predict_c"
+                        );
+                        if output_num == -1 {
+                            c_assert!(
+                                src.channels > 0,
+                                c"tensor2[b].channels > 0",
+                                c"upstream/aom/av1/encoder/cnn.c",
+                                1031,
+                                c"av1_cnn_predict_c"
+                            );
+                        }
+                        if !dst.concat_from(src) {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            if output_num != -1 {
+                let t = &t2[b_idx];
+                let (w, h) = (t.width as usize, t.height as usize);
+                let pl = w * h;
+                for c in 0..(t.channels as usize) {
+                    for r in 0..h {
+                        write_output(
+                            output_num as usize,
+                            c,
+                            r,
+                            &t.data[c * pl + r * w..c * pl + (r + 1) * w],
+                        );
+                    }
+                }
+            }
+
+            if lc.branch_copy_type as i32 == BRANCH_COMBINED as i32
+                && !copy_branch_to_targets(&mut t2, lc, branch)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn plane_span(w: i32, h: i32, stride: i32) -> usize {
+        if h > 0 && w > 0 {
+            ((h - 1) * stride + w) as usize
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub(super) fn layer_weight_len(lc: &CNN_LAYER_CONFIG) -> usize {
+        (lc.filter_height as usize)
+            * (lc.filter_width as usize)
+            * (lc.in_channels as usize)
+            * (lc.out_channels as usize)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_convolve_ops(
+        input: *mut *const f32,
+        in_width: i32,
+        in_height: i32,
+        in_stride: i32,
+        layer_config: *const CNN_LAYER_CONFIG,
+        output: *mut *mut f32,
+        out_stride: i32,
+        num_workers: i32,
+    ) -> ([CONVOLVE_OPS; 32], usize) {
+        let active = num_workers.min(32).max(0) as usize;
+        let mut ops = [CONVOLVE_OPS {
+            input,
+            in_width,
+            in_height,
+            in_stride,
+            layer_config,
+            output,
+            out_stride,
+            start_idx: 0,
+            th_step: num_workers,
+        }; 32];
+        for (th, slot) in ops.iter_mut().take(active).enumerate() {
+            slot.start_idx = th as i32;
+        }
+        (ops, active)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn predict_img_multi_out_core<T: Copy + Into<f32>>(
+        cfg: &CNN_CONFIG,
+        width: i32,
+        height: i32,
+        max_val: f32,
+        read_src_row: impl FnMut(usize, isize, isize, usize, &mut dyn FnMut(&[T])),
+        run_predict: impl FnOnce(&mut [*const f32; 256], i32, i32) -> bool,
+    ) -> bool {
+        let (iw, ih) = (width + 2 * cfg.ext_width, height + 2 * cfg.ext_height);
+        let ich = cfg.layer_config[0].in_channels as usize;
+        let pl = (iw * ih) as usize;
+        let total = pl * ich;
+        let mut buf = Vec::<f32>::new();
+        if buf.try_reserve_exact(total).is_err() {
+            return false;
+        }
+        buf.resize(total, 0.0f32);
+        fill_normalized_input(
+            ich,
+            width as usize,
+            height as usize,
+            cfg.ext_width as usize,
+            cfg.ext_height as usize,
+            cfg.strict_bounds != 0,
+            max_val,
+            &mut buf,
+            read_src_row,
+        );
+        let mut inputs = [core::ptr::null::<f32>(); 256];
+        for (c, ch_buf) in buf.chunks_exact(pl).take(ich).enumerate() {
+            inputs[c] = ch_buf.as_ptr();
+        }
+        run_predict(&mut inputs, iw, ih)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fill_normalized_input<T: Copy + Into<f32>, S: FloatSlot>(
+        in_channels: usize,
+        width: usize,
+        height: usize,
+        ext_w: usize,
+        ext_h: usize,
+        strict_bounds: bool,
+        max_val: f32,
+        dst_all: &mut [S],
+        mut read_src_row: impl FnMut(usize, isize, isize, usize, &mut dyn FnMut(&[T])),
+    ) {
+        let in_w = width + 2 * ext_w;
+        let in_h = height + 2 * ext_h;
+        let plane_len = in_w * in_h;
+        for c in 0..in_channels {
+            let ch_uninit = &mut dst_all[c * plane_len..(c + 1) * plane_len];
+            if strict_bounds {
+                for i in 0..height {
+                    let dst_start = (ext_h + i) * in_w + ext_w;
+                    let dst_row = &mut ch_uninit[dst_start..dst_start + width];
+                    read_src_row(c, i as isize, 0, width, &mut |src_row| {
+                        normalize_row(src_row, dst_row, max_val);
+                    });
+                }
+                extend_strict_borders(ch_uninit, width, height, ext_w, ext_h);
+            } else {
+                for row_idx in 0..in_h {
+                    let src_y = row_idx as isize - ext_h as isize;
+                    let dst_start = row_idx * in_w;
+                    let dst_row = &mut ch_uninit[dst_start..dst_start + in_w];
+                    read_src_row(c, src_y, -(ext_w as isize), in_w, &mut |src_row| {
+                        normalize_row(src_row, dst_row, max_val);
+                    });
+                }
+            }
+        }
+    }
 }
 
 // SAFETY: caller guarantees `layer_config` is valid and `out_width`/`out_height`
@@ -1082,21 +1928,13 @@ pub unsafe extern "C-unwind" fn av1_cnn_add_c(
     stride: i32,
     add: *mut *const f32,
 ) {
-    if channels <= 0 || width <= 0 || height <= 0 {
-        return;
-    }
-    let w = width as usize;
-    let h = height as usize;
-    let s = stride as isize;
-    for c in 0..(channels as usize) {
-        let out_ch = *output.add(c);
-        let add_ch = *add.add(c);
-        for i in 0..h {
-            let dst_row = core::slice::from_raw_parts_mut(out_ch.offset(i as isize * s), w);
-            let add_row = core::slice::from_raw_parts(add_ch.offset(i as isize * s), w);
-            safe::cnn_add_row(dst_row, add_row);
-        }
-    }
+    let (w, s) = (width as usize, stride as isize);
+    safe::cnn_add_planes(channels, width, height, |c, i, f| {
+        f(
+            core::slice::from_raw_parts_mut((*output.add(c)).offset(i as isize * s), w),
+            core::slice::from_raw_parts((*add.add(c)).offset(i as isize * s), w),
+        );
+    });
 }
 
 // SAFETY: caller guarantees `output` points to `channels` plane pointers each
@@ -1109,106 +1947,68 @@ pub unsafe extern "C-unwind" fn av1_cnn_activate_c(
     stride: i32,
     layer_activation: ACTIVATION,
 ) {
-    if channels <= 0 || width <= 0 || height <= 0 {
-        if layer_activation as i32 == SIGMOID as i32 {
-            c_assert!(
-                false,
-                c"0 && \"Sigmoid has not been supported in CNN.\"",
-                c"upstream/aom/av1/encoder/cnn.c",
-                324,
-                c"av1_cnn_activate_c"
-            );
-        } else if layer_activation as i32 != RELU as i32
-            && layer_activation as i32 != SOFTSIGN as i32
-            && layer_activation as i32 != NONE as i32
-        {
-            c_assert!(
-                false,
-                c"0 && \"Unknown activation type\"",
-                c"upstream/aom/av1/encoder/cnn.c",
-                326,
-                c"av1_cnn_activate_c"
-            );
-        }
-        return;
-    }
-    let w = width as usize;
-    let h = height as usize;
-    let s = stride as isize;
-    match layer_activation as i32 {
-        x if x == RELU as i32 => {
-            for c in 0..(channels as usize) {
-                let ch_ptr = *output.add(c);
-                for i in 0..h {
-                    let row = core::slice::from_raw_parts_mut(ch_ptr.offset(i as isize * s), w);
-                    safe::cnn_activate_row_relu(row);
-                }
-            }
-        }
-        x if x == SOFTSIGN as i32 => {
-            for c in 0..(channels as usize) {
-                let ch_ptr = *output.add(c);
-                for i in 0..h {
-                    let row = core::slice::from_raw_parts_mut(ch_ptr.offset(i as isize * s), w);
-                    safe::cnn_activate_row_softsign(row);
-                }
-            }
-        }
-        x if x == SIGMOID as i32 => {
-            c_assert!(
-                false,
-                c"0 && \"Sigmoid has not been supported in CNN.\"",
-                c"upstream/aom/av1/encoder/cnn.c",
-                324,
-                c"av1_cnn_activate_c"
-            );
-        }
-        x if x == NONE as i32 => {}
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Unknown activation type\"",
-                c"upstream/aom/av1/encoder/cnn.c",
-                326,
-                c"av1_cnn_activate_c"
-            );
-        }
-    }
+    let (w, s) = (width as usize, stride as isize);
+    safe::cnn_activate_planes(channels, width, height, layer_activation, |c, i, f| {
+        f(core::slice::from_raw_parts_mut(
+            (*output.add(c)).offset(i as isize * s),
+            w,
+        ));
+    });
 }
 
-// SAFETY: caller guarantees `input` has `in_channels` readable planes covering
-// `in_height` rows of `in_width` floats at positive `in_stride`.
-unsafe fn build_input_slices<'a>(
+// SAFETY: caller guarantees `input`, `cfg`, and `output` point to valid buffers
+// matching the layer dimensions and strides, with output channels touched by
+// `f` exclusively owned by this thread.
+unsafe fn with_layer_slices(
     input: *mut *const f32,
-    in_channels: usize,
     in_width: i32,
     in_height: i32,
     in_stride: i32,
-    storage: &'a mut [MaybeUninit<&'a [f32]>; 256],
-) -> &'a [&'a [f32]] {
-    let plane_span = if in_height > 0 && in_width > 0 {
-        ((in_height - 1) * in_stride + in_width) as usize
-    } else {
-        0
-    };
-    for k in 0..in_channels {
-        let slice = if plane_span == 0 {
+    cfg: &CNN_LAYER_CONFIG,
+    output: *mut *mut f32,
+    out_stride: i32,
+    f: impl FnOnce(
+        &safe::LayerConvSpec<'_>,
+        &[&[f32]],
+        i32,
+        i32,
+        &mut dyn FnMut(usize, &mut dyn FnMut(&mut [MaybeUninit<f32>])),
+    ),
+) {
+    let (in_ch, out_ch, w_len, out_span, out_w, out_h) =
+        safe::layer_buffer_dims(in_width, in_height, cfg, out_stride);
+    let in_span = safe::plane_span(in_width, in_height, in_stride);
+    let mut storage: [&[f32]; 256] = [&[]; 256];
+    for (k, slot) in storage.iter_mut().take(in_ch).enumerate() {
+        if in_span > 0 {
+            *slot = core::slice::from_raw_parts(*input.add(k), in_span);
+        }
+    }
+    let spec = safe::LayerConvSpec {
+        in_width,
+        in_height,
+        in_stride: in_stride as usize,
+        cfg,
+        weights: if w_len == 0 {
             &[]
         } else {
-            core::slice::from_raw_parts(*input.add(k), plane_span)
-        };
-        storage[k].write(slice);
-    }
-    core::slice::from_raw_parts(storage.as_ptr().cast::<&'a [f32]>(), in_channels)
-}
-
-#[inline]
-fn output_plane_span(out_width: i32, out_height: i32, out_stride: i32) -> usize {
-    if out_height > 0 && out_width > 0 {
-        ((out_height - 1) * out_stride + out_width) as usize
-    } else {
-        0
-    }
+            core::slice::from_raw_parts(cfg.weights, w_len)
+        },
+        bias: if out_ch == 0 {
+            &[]
+        } else {
+            core::slice::from_raw_parts(cfg.bias, out_ch)
+        },
+        out_stride,
+    };
+    let mut out_ch_cb = |ch: usize, cb: &mut dyn FnMut(&mut [MaybeUninit<f32>])| {
+        cb(if out_span == 0 {
+            &mut []
+        } else {
+            core::slice::from_raw_parts_mut((*output.add(ch)).cast::<MaybeUninit<f32>>(), out_span)
+        });
+    };
+    f(&spec, &storage[..in_ch], out_w, out_h, &mut out_ch_cb);
 }
 
 // SAFETY: caller guarantees `layer_config` is valid with `PADDING_VALID`,
@@ -1228,75 +2028,26 @@ pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_c(
     channel_step: i32,
 ) {
     let cfg = &*layer_config;
-    c_assert!(
-        (cfg.skip_height == 1 && cfg.skip_width == 1) || cfg.maxpool == 0,
-        c"(layer_config->skip_height == 1 && layer_config->skip_width == 1) || !layer_config->maxpool",
-        c"upstream/aom/av1/encoder/cnn.c",
-        620,
-        c"av1_cnn_convolve_no_maxpool_padding_valid_c"
-    );
-    c_assert!(
-        cfg.filter_height > 1 || cfg.filter_width > 1,
-        c"layer_config->filter_height > 1 || layer_config->filter_width > 1",
-        c"upstream/aom/av1/encoder/cnn.c",
-        621,
-        c"av1_cnn_convolve_no_maxpool_padding_valid_c"
-    );
-    c_assert!(
-        cfg.pad as i32 == PADDING_VALID as i32,
-        c"layer_config->pad == PADDING_VALID",
-        c"upstream/aom/av1/encoder/cnn.c",
-        622,
-        c"av1_cnn_convolve_no_maxpool_padding_valid_c"
-    );
-    let in_ch = cfg.in_channels as usize;
-    let out_ch = cfg.out_channels as usize;
-    let (out_w, out_h) = safe::find_cnn_layer_output_size(in_width, in_height, cfg);
-    let out_span = output_plane_span(out_w, out_h, out_stride);
-    let w_len = (cfg.filter_height as usize) * (cfg.filter_width as usize) * in_ch * out_ch;
-    let weights = if w_len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(cfg.weights, w_len)
-    };
-    let bias = if out_ch == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(cfg.bias, out_ch)
-    };
-    let mut in_storage: [MaybeUninit<&[f32]>; 256] = [const { MaybeUninit::uninit() }; 256];
-    let inputs = build_input_slices(
+    safe::assert_valid_padding_layer(cfg);
+    with_layer_slices(
         input,
-        in_ch,
         in_width,
         in_height,
         in_stride,
-        &mut in_storage,
+        cfg,
+        output,
+        out_stride,
+        |spec, inp, _, _, cb| {
+            safe::convolve_no_maxpool_padding_valid_dispatch(
+                spec,
+                inp,
+                start_idx,
+                cstep as usize,
+                channel_step,
+                cb,
+            );
+        },
     );
-
-    let mut i = start_idx;
-    while i < cfg.out_channels {
-        let ch = i as usize;
-        let out_slice = if out_span == 0 {
-            &mut []
-        } else {
-            core::slice::from_raw_parts_mut((*output.add(ch)).cast::<MaybeUninit<f32>>(), out_span)
-        };
-        safe::convolve_no_maxpool_padding_valid_ch(
-            inputs,
-            in_width,
-            in_height,
-            in_stride as usize,
-            cfg,
-            weights,
-            bias[ch],
-            ch,
-            out_slice,
-            out_stride as usize,
-            cstep as usize,
-        );
-        i += channel_step;
-    }
 }
 
 // SAFETY: caller guarantees `layer_config` is valid with `deconvolve == 0`,
@@ -1314,265 +2065,12 @@ unsafe fn av1_cnn_convolve(
     step: i32,
 ) {
     let cfg = &*layer_config;
-    c_assert!(
-        cfg.deconvolve == 0,
-        c"!layer_config->deconvolve",
-        c"upstream/aom/av1/encoder/cnn.c",
-        654,
-        c"av1_cnn_convolve"
-    );
-    let cstep = cfg.in_channels * cfg.out_channels;
-    let filter_height_half = cfg.filter_height >> 1;
-    let filter_width_half = cfg.filter_width >> 1;
-    let channel_step = if step > 1 { step } else { 1 };
-    let in_ch = cfg.in_channels as usize;
-    let out_ch = cfg.out_channels as usize;
-    let (out_w, out_h) = safe::find_cnn_layer_output_size(in_width, in_height, cfg);
-    let out_span = output_plane_span(out_w, out_h, out_stride);
-    let w_len = (cfg.filter_height as usize) * (cfg.filter_width as usize) * in_ch * out_ch;
-
-    if cfg.maxpool != 0 && (cfg.skip_height > 1 || cfg.skip_width > 1) {
-        let weights = core::slice::from_raw_parts(cfg.weights, w_len);
-        let bias = core::slice::from_raw_parts(cfg.bias, out_ch);
-        let mut in_storage: [MaybeUninit<&[f32]>; 256] = [const { MaybeUninit::uninit() }; 256];
-        let inputs = build_input_slices(
-            input,
-            in_ch,
-            in_width,
-            in_height,
-            in_stride,
-            &mut in_storage,
-        );
-        for ch in 0..out_ch {
-            let out_slice = if out_span == 0 {
-                &mut []
-            } else {
-                core::slice::from_raw_parts_mut(
-                    (*output.add(ch)).cast::<MaybeUninit<f32>>(),
-                    out_span,
-                )
-            };
-            match cfg.pad as i32 {
-                0 => safe::convolve_maxpool_padding_zero_ch(
-                    inputs,
-                    in_width,
-                    in_height,
-                    in_stride as usize,
-                    cfg,
-                    weights,
-                    bias[ch],
-                    ch,
-                    out_slice,
-                    out_stride as usize,
-                    cstep as usize,
-                    filter_width_half,
-                    filter_height_half,
-                ),
-                1 => safe::convolve_maxpool_padding_replicate_ch(
-                    inputs,
-                    in_width,
-                    in_height,
-                    in_stride as usize,
-                    cfg,
-                    weights,
-                    bias[ch],
-                    ch,
-                    out_slice,
-                    out_stride as usize,
-                    cstep as usize,
-                    filter_width_half,
-                    filter_height_half,
-                ),
-                2 => safe::convolve_maxpool_padding_valid_ch(
-                    inputs,
-                    in_width,
-                    in_height,
-                    in_stride as usize,
-                    cfg,
-                    weights,
-                    bias[ch],
-                    ch,
-                    out_slice,
-                    out_stride as usize,
-                    cstep as usize,
-                ),
-                _ => {
-                    c_assert!(
-                        false,
-                        c"0 && \"Unknown padding type\"",
-                        c"upstream/aom/av1/encoder/cnn.c",
-                        677,
-                        c"av1_cnn_convolve"
-                    );
-                }
-            }
-        }
-        return;
-    }
-
-    if cfg.filter_height == 1 && cfg.filter_width == 1 {
-        let weights = core::slice::from_raw_parts(cfg.weights, w_len);
-        let bias = core::slice::from_raw_parts(cfg.bias, out_ch);
-        let mut in_storage: [MaybeUninit<&[f32]>; 256] = [const { MaybeUninit::uninit() }; 256];
-        let inputs = build_input_slices(
-            input,
-            in_ch,
-            in_width,
-            in_height,
-            in_stride,
-            &mut in_storage,
-        );
-        if step <= 1 {
-            for ch in 0..out_ch {
-                let out_slice = if out_span == 0 {
-                    &mut []
-                } else {
-                    core::slice::from_raw_parts_mut(
-                        (*output.add(ch)).cast::<MaybeUninit<f32>>(),
-                        out_span,
-                    )
-                };
-                safe::convolve_element_wise_ch_single(
-                    inputs,
-                    in_width,
-                    in_height,
-                    in_stride as usize,
-                    cfg,
-                    weights,
-                    bias[ch],
-                    ch,
-                    out_slice,
-                    out_stride as usize,
-                );
-            }
-        } else {
-            // Multi-threaded 1x1 conv partitions columns across workers:
-            // write only this worker's strided elements without borrowing whole rows.
-            let start_h =
-                safe::get_start_shift_convolve(in_height, cfg.filter_height, cfg.skip_height);
-            let start_w =
-                safe::get_start_shift_convolve(in_width, cfg.filter_width, cfg.skip_width)
-                    + start_idx * cfg.skip_width;
-            let out_w_step = step;
-            let in_w_step = cfg.skip_width * out_w_step;
-            for ch in 0..out_ch {
-                let out_ptr = *output.add(ch);
-                let mut h = start_h;
-                let mut u = 0i32;
-                while h < in_height {
-                    let in_h = (h as usize) * (in_stride as usize);
-                    let mut out_index = u * out_stride + start_idx;
-                    let mut w = start_w;
-                    while w < in_width {
-                        let sum = safe::convolve_element_wise_pixel(
-                            inputs,
-                            weights,
-                            bias[ch],
-                            out_ch,
-                            ch,
-                            in_h + w as usize,
-                        );
-                        out_ptr.add(out_index as usize).write(sum);
-                        w += in_w_step;
-                        out_index += out_w_step;
-                    }
-                    h += cfg.skip_height;
-                    u += 1;
-                }
-            }
-        }
-        return;
-    }
-
-    let ii_shift = filter_height_half - (cfg.filter_height - 1) % 2;
-    let jj_shift = filter_width_half - (cfg.filter_width - 1) % 2;
-    match cfg.pad as i32 {
-        0 => {
-            let weights = core::slice::from_raw_parts(cfg.weights, w_len);
-            let bias = core::slice::from_raw_parts(cfg.bias, out_ch);
-            let mut in_storage: [MaybeUninit<&[f32]>; 256] = [const { MaybeUninit::uninit() }; 256];
-            let inputs = build_input_slices(
-                input,
-                in_ch,
-                in_width,
-                in_height,
-                in_stride,
-                &mut in_storage,
-            );
-            let mut i = start_idx;
-            while i < cfg.out_channels {
-                let ch = i as usize;
-                let out_slice = if out_span == 0 {
-                    &mut []
-                } else {
-                    core::slice::from_raw_parts_mut(
-                        (*output.add(ch)).cast::<MaybeUninit<f32>>(),
-                        out_span,
-                    )
-                };
-                safe::convolve_no_maxpool_padding_zero_ch(
-                    inputs,
-                    in_width,
-                    in_height,
-                    in_stride as usize,
-                    cfg,
-                    weights,
-                    bias[ch],
-                    ch,
-                    out_slice,
-                    out_stride as usize,
-                    cstep as usize,
-                    filter_width_half,
-                    filter_height_half,
-                    ii_shift,
-                    jj_shift,
-                );
-                i += channel_step;
-            }
-        }
-        1 => {
-            let weights = core::slice::from_raw_parts(cfg.weights, w_len);
-            let bias = core::slice::from_raw_parts(cfg.bias, out_ch);
-            let mut in_storage: [MaybeUninit<&[f32]>; 256] = [const { MaybeUninit::uninit() }; 256];
-            let inputs = build_input_slices(
-                input,
-                in_ch,
-                in_width,
-                in_height,
-                in_stride,
-                &mut in_storage,
-            );
-            let mut i = start_idx;
-            while i < cfg.out_channels {
-                let ch = i as usize;
-                let out_slice = if out_span == 0 {
-                    &mut []
-                } else {
-                    core::slice::from_raw_parts_mut(
-                        (*output.add(ch)).cast::<MaybeUninit<f32>>(),
-                        out_span,
-                    )
-                };
-                safe::convolve_no_maxpool_padding_replicate_ch(
-                    inputs,
-                    in_width,
-                    in_height,
-                    in_stride as usize,
-                    cfg,
-                    weights,
-                    bias[ch],
-                    ch,
-                    out_slice,
-                    out_stride as usize,
-                    cstep as usize,
-                    ii_shift,
-                    jj_shift,
-                );
-                i += channel_step;
-            }
-        }
-        2 => {
-            av1_cnn_convolve_no_maxpool_padding_valid.expect("non-null function pointer")(
+    match safe::classify_convolve(cfg, step) {
+        safe::ConvolveMode::NoMaxpoolValidRtcd {
+            cstep,
+            channel_step,
+        } => {
+            av1_cnn_convolve_no_maxpool_padding_valid.unwrap()(
                 input,
                 in_width,
                 in_height,
@@ -1585,15 +2083,29 @@ unsafe fn av1_cnn_convolve(
                 channel_step,
             );
         }
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Unknown padding type\"",
-                c"upstream/aom/av1/encoder/cnn.c",
-                707,
-                c"av1_cnn_convolve"
-            );
-        }
+        safe::ConvolveMode::InvalidPadding => {}
+        mode => with_layer_slices(
+            input,
+            in_width,
+            in_height,
+            in_stride,
+            cfg,
+            output,
+            out_stride,
+            |spec, inp, _, _, cb| {
+                safe::convolve_sliced_dispatch(
+                    mode,
+                    spec,
+                    inp,
+                    start_idx,
+                    step,
+                    cb,
+                    |ch, idx, v| {
+                        (*output.add(ch)).add(idx).write(v);
+                    },
+                );
+            },
+        ),
     }
 }
 
@@ -1604,17 +2116,17 @@ unsafe extern "C-unwind" fn convolve_layer(
     arg1: *mut core::ffi::c_void,
     _arg2: *mut core::ffi::c_void,
 ) -> i32 {
-    let ops = &*(arg1 as *const CONVOLVE_OPS);
+    let o = &*(arg1 as *const CONVOLVE_OPS);
     av1_cnn_convolve(
-        ops.input,
-        ops.in_width,
-        ops.in_height,
-        ops.in_stride,
-        ops.layer_config,
-        ops.output,
-        ops.out_stride,
-        ops.start_idx,
-        ops.th_step,
+        o.input,
+        o.in_width,
+        o.in_height,
+        o.in_stride,
+        o.layer_config,
+        o.output,
+        o.out_stride,
+        o.start_idx,
+        o.th_step,
     );
     1
 }
@@ -1631,57 +2143,32 @@ unsafe fn convolve_layer_mt(
     output: *mut *mut f32,
     out_stride: i32,
 ) {
-    let winterface = aom_get_worker_interface();
-    let num_workers = (*thread_data).num_workers;
-    c_assert!(
-        !(*thread_data).workers.is_null(),
-        c"thread_data->workers",
-        c"upstream/aom/av1/encoder/cnn.c",
-        729,
-        c"convolve_layer_mt"
+    let (wi, nw) = (&*aom_get_worker_interface(), (*thread_data).num_workers);
+    safe::assert_workers_non_null(!(*thread_data).workers.is_null());
+    let (mut ops, active) = safe::build_convolve_ops(
+        input,
+        in_width,
+        in_height,
+        in_stride,
+        layer_config,
+        output,
+        out_stride,
+        nw,
     );
-    let active_workers = num_workers.min(32);
-    let mut convolve_ops = [CONVOLVE_OPS {
-        input: core::ptr::null_mut(),
-        in_width: 0,
-        in_height: 0,
-        in_stride: 0,
-        layer_config: core::ptr::null(),
-        output: core::ptr::null_mut(),
-        out_stride: 0,
-        start_idx: 0,
-        th_step: 0,
-    }; 32];
-    for th in 0..active_workers {
-        let worker = (*thread_data).workers.offset(th as isize);
-        ((*winterface).reset).expect("non-null function pointer")(worker);
-        convolve_ops[th as usize] = CONVOLVE_OPS {
-            input,
-            in_width,
-            in_height,
-            in_stride,
-            layer_config,
-            output,
-            out_stride,
-            start_idx: th,
-            th_step: num_workers,
-        };
-        (*worker).hook = Some(convolve_layer);
-        (*worker).data1 = convolve_ops
-            .as_mut_ptr()
-            .add(th as usize)
-            .cast::<core::ffi::c_void>();
-        (*worker).data2 = core::ptr::null_mut();
-        if th == num_workers - 1 {
-            ((*winterface).execute).expect("non-null function pointer")(worker);
+    for th in 0..active {
+        let w = (*thread_data).workers.add(th);
+        (wi.reset).unwrap()(w);
+        (*w).hook = Some(convolve_layer);
+        (*w).data1 = ops.as_mut_ptr().add(th).cast();
+        (*w).data2 = core::ptr::null_mut();
+        if th as i32 == nw - 1 {
+            (wi.execute).unwrap()(w);
         } else {
-            ((*winterface).launch).expect("non-null function pointer")(worker);
+            (wi.launch).unwrap()(w);
         }
     }
-    for th in 0..active_workers {
-        ((*winterface).sync).expect("non-null function pointer")(
-            (*thread_data).workers.offset(th as isize),
-        );
+    for th in 0..active {
+        (wi.sync).unwrap()((*thread_data).workers.add(th));
     }
 }
 
@@ -1699,31 +2186,26 @@ pub unsafe extern "C-unwind" fn av1_cnn_batchnorm_c(
     mean: *const f32,
     std: *const f32,
 ) {
-    c_assert!(
-        !gamma.is_null() && !beta.is_null() && !beta.is_null() && !std.is_null(),
-        c"gamma && beta && beta && std && \"batchnorm has null parameter!\"",
-        c"upstream/aom/av1/encoder/cnn.c",
-        766,
-        c"av1_cnn_batchnorm_c"
-    );
+    safe::assert_batchnorm_non_null(!gamma.is_null() && !beta.is_null() && !std.is_null());
     if channels <= 0 || width <= 0 || height <= 0 {
         return;
     }
-    let ch_count = channels as usize;
-    let w = width as usize;
-    let h = height as usize;
-    let s = stride as isize;
-    let gamma_s = core::slice::from_raw_parts(gamma, ch_count);
-    let beta_s = core::slice::from_raw_parts(beta, ch_count);
-    let mean_s = core::slice::from_raw_parts(mean, ch_count);
-    let std_s = core::slice::from_raw_parts(std, ch_count);
-    for ch in 0..ch_count {
-        let base = *image.add(ch);
-        for row in 0..h {
-            let row_slice = core::slice::from_raw_parts_mut(base.offset(row as isize * s), w);
-            safe::cnn_batchnorm_row(row_slice, gamma_s[ch], beta_s[ch], mean_s[ch], std_s[ch]);
-        }
-    }
+    let (ch, w, s) = (channels as usize, width as usize, stride as isize);
+    safe::cnn_batchnorm_planes(
+        channels,
+        width,
+        height,
+        core::slice::from_raw_parts(gamma, ch),
+        core::slice::from_raw_parts(beta, ch),
+        core::slice::from_raw_parts(mean, ch),
+        core::slice::from_raw_parts(std, ch),
+        |c, row, f| {
+            f(core::slice::from_raw_parts_mut(
+                (*image.add(c)).offset(row as isize * s),
+                w,
+            ))
+        },
+    );
 }
 
 // SAFETY: caller guarantees `layer_config` is valid with `deconvolve != 0`,
@@ -1739,77 +2221,24 @@ pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
     out_stride: i32,
 ) {
     let cfg = &*layer_config;
-    c_assert!(
-        cfg.deconvolve != 0,
-        c"layer_config->deconvolve",
-        c"upstream/aom/av1/encoder/cnn.c",
-        787,
-        c"av1_cnn_deconvolve_c"
-    );
-    let pad = cfg.pad as i32;
-    if !(0..=2).contains(&pad) {
-        c_assert!(
-            false,
-            c"0 && \"Unknown padding type\"",
-            c"upstream/aom/av1/encoder/cnn.c",
-            896,
-            c"av1_cnn_deconvolve_c"
-        );
-        return;
-    }
-    let in_ch = cfg.in_channels as usize;
-    let out_ch = cfg.out_channels as usize;
-    let cstep = in_ch * out_ch;
-    let (out_width, out_height) = safe::find_cnn_layer_output_size(in_width, in_height, cfg);
-    let out_span = output_plane_span(out_width, out_height, out_stride);
-    let w_len = (cfg.filter_height as usize) * (cfg.filter_width as usize) * cstep;
-    let weights = if w_len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(cfg.weights, w_len)
-    };
-    let bias = if out_ch == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(cfg.bias, out_ch)
-    };
-    let mut in_storage: [MaybeUninit<&[f32]>; 256] = [const { MaybeUninit::uninit() }; 256];
-    let inputs = build_input_slices(
-        input,
-        in_ch,
-        in_width,
-        in_height,
-        in_stride,
-        &mut in_storage,
-    );
-
-    for ch in 0..out_ch {
-        let out_slice = if out_span == 0 {
-            &mut []
-        } else {
-            core::slice::from_raw_parts_mut((*output.add(ch)).cast::<MaybeUninit<f32>>(), out_span)
-        };
-        safe::deconvolve_ch(
-            inputs,
+    if safe::validate_deconvolve_layer(cfg) {
+        with_layer_slices(
+            input,
             in_width,
             in_height,
-            in_stride as usize,
+            in_stride,
             cfg,
-            weights,
-            bias[ch],
-            ch,
-            out_slice,
-            out_width,
-            out_height,
-            out_stride as usize,
-            cstep,
+            output,
+            out_stride,
+            |spec, inp, ow, oh, cb| {
+                safe::deconvolve_dispatch(spec, inp, ow, oh, cb);
+            },
         );
     }
 }
 
 // SAFETY: caller guarantees `input`, `cnn_config`, `thread_data`, and
 // `output_struct` are valid and cover the configured layer dimensions.
-// All temporary tensors are freed on both success and OOM failure.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
     input: *mut *const f32,
     in_width: i32,
@@ -1820,363 +2249,99 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
     output_struct: *mut CNN_MULTI_OUT,
 ) -> bool {
     let cfg = &*cnn_config;
-    let mut tensor1 = [TENSOR::empty(); 4];
-    let mut tensor2 = [TENSOR::empty(); 4];
-
-    let mut output: [*mut *mut f32; 4] = [core::ptr::null_mut(); 4];
-    let out_chs = (*output_struct).output_channels;
-    output[0] = (*output_struct).output_buffer;
-    for out_idx in 1..((*output_struct).num_outputs as usize) {
-        output[out_idx] = output[out_idx - 1].offset(*out_chs.add(out_idx - 1) as isize);
+    let (in_ch0, in_span) = (
+        cfg.layer_config[0].in_channels as usize,
+        safe::plane_span(in_width, in_height, in_stride),
+    );
+    let mut in_planes: [&[f32]; 256] = [&[]; 256];
+    for (c, slot) in in_planes.iter_mut().take(in_ch0).enumerate() {
+        if in_span > 0 {
+            *slot = core::slice::from_raw_parts(*input.add(c), in_span);
+        }
     }
-    let out_stride = (*output_struct).output_strides;
-
-    let mut i_width = in_width;
-    let mut i_height = in_height;
-    let mut success = true;
-
-    for layer in 0..(cfg.num_layers as usize) {
-        let layer_config = &cfg.layer_config[layer];
-        let branch = layer_config.branch;
-        let b_idx = branch as usize;
-        let branch_config = &layer_config.branch_config;
-
-        if layer == 0 {
-            c_assert!(
-                branch == 0,
-                c"branch == 0",
-                c"upstream/aom/av1/encoder/cnn.c",
-                931,
-                c"av1_cnn_predict_c"
+    let mut output = [core::ptr::null_mut::<*mut f32>(); 4];
+    let (out_chs, out_strides) = (
+        (*output_struct).output_channels,
+        (*output_struct).output_strides,
+    );
+    output[0] = (*output_struct).output_buffer;
+    for i in 1..((*output_struct).num_outputs as usize) {
+        output[i] = output[i - 1].offset(*out_chs.add(i - 1) as isize);
+    }
+    safe::cnn_predict_core(
+        cfg,
+        &in_planes[..in_ch0],
+        in_width,
+        in_height,
+        in_stride,
+        (*thread_data).num_workers,
+        |l| {
+            let lc = &cfg.layer_config[l];
+            let (oc, wl, bn) = (
+                lc.out_channels as usize,
+                safe::layer_weight_len(lc),
+                &lc.bn_params,
             );
-            assign_tensor(
-                &mut tensor1[b_idx],
-                input as *mut *mut f32,
-                layer_config.in_channels,
-                in_width,
-                in_height,
-                in_stride,
-            );
-        } else {
-            core::mem::swap(&mut tensor1[b_idx], &mut tensor2[b_idx]);
-            i_width = tensor1[b_idx].width;
-            i_height = tensor1[b_idx].height;
-        }
-
-        let (o_width, o_height) = safe::find_cnn_layer_output_size(i_width, i_height, layer_config);
-        let output_num = layer_config.output_num;
-        if output_num == -1 {
-            if !realloc_tensor(
-                &mut tensor2[b_idx],
-                layer_config.out_channels,
-                o_width,
-                o_height,
-            ) {
-                success = false;
-                break;
+            safe::LayerWeights {
+                weights: if wl == 0 {
+                    &[]
+                } else {
+                    core::slice::from_raw_parts(lc.weights, wl)
+                },
+                bias: if oc == 0 {
+                    &[]
+                } else {
+                    core::slice::from_raw_parts(lc.bias, oc)
+                },
+                bn: (!bn.bn_gamma.is_null()).then(|| {
+                    safe::assert_batchnorm_non_null(!bn.bn_beta.is_null() && !bn.bn_std.is_null());
+                    (
+                        core::slice::from_raw_parts(bn.bn_gamma, oc),
+                        core::slice::from_raw_parts(bn.bn_beta, oc),
+                        core::slice::from_raw_parts(bn.bn_mean, oc),
+                        core::slice::from_raw_parts(bn.bn_std, oc),
+                    )
+                }),
             }
-        } else {
-            free_tensor(&mut tensor2[b_idx]);
-            assign_tensor(
-                &mut tensor2[b_idx],
-                output[output_num as usize],
-                layer_config.out_channels,
-                o_width,
-                o_height,
-                *out_stride.offset(output_num as isize),
-            );
-        }
-
-        c_assert!(
-            !(layer_config.branch_combine_type as i32 != BRANCH_NOC as i32)
-                || branch_config.branches_to_combine & (1 << branch) == 0,
-            c"IMPLIES(layer_config->branch_combine_type != BRANCH_NOC, !(branch_config->branches_to_combine & (1 << branch)))",
-            c"upstream/aom/av1/encoder/cnn.c",
-            961,
-            c"av1_cnn_predict_c"
-        );
-
-        if layer_config.branch_copy_type as i32 == BRANCH_INPUT as i32
-            && !copy_active_tensor_to_branches(&tensor1[b_idx], layer_config, branch, &mut tensor2)
-        {
-            success = false;
-            break;
-        }
-
-        c_assert!(
-            tensor1[b_idx].channels == layer_config.in_channels,
-            c"tensor1[branch].channels == layer_config->in_channels",
-            c"upstream/aom/av1/encoder/cnn.c",
-            970,
-            c"av1_cnn_predict_c"
-        );
-        c_assert!(
-            tensor2[b_idx].channels == layer_config.out_channels,
-            c"tensor2[branch].channels == layer_config->out_channels",
-            c"upstream/aom/av1/encoder/cnn.c",
-            971,
-            c"av1_cnn_predict_c"
-        );
-
-        if layer_config.deconvolve == 0 {
-            if (*thread_data).num_workers > 1 {
+        },
+        |l, ip, op, iw, ih, ow, mt| {
+            let lc = &cfg.layer_config[l];
+            if mt {
                 convolve_layer_mt(
-                    tensor1[b_idx].buf.as_mut_ptr() as *mut *const f32,
-                    tensor1[b_idx].width,
-                    tensor1[b_idx].height,
-                    tensor1[b_idx].stride,
-                    layer_config,
+                    ip.as_mut_ptr(),
+                    iw,
+                    ih,
+                    iw,
+                    lc,
                     thread_data,
-                    tensor2[b_idx].buf.as_mut_ptr(),
-                    tensor2[b_idx].stride,
+                    op.as_mut_ptr(),
+                    ow,
                 );
             } else {
-                av1_cnn_convolve(
-                    tensor1[b_idx].buf.as_mut_ptr() as *mut *const f32,
-                    tensor1[b_idx].width,
-                    tensor1[b_idx].height,
-                    tensor1[b_idx].stride,
-                    layer_config,
-                    tensor2[b_idx].buf.as_mut_ptr(),
-                    tensor2[b_idx].stride,
+                av1_cnn_convolve_no_maxpool_padding_valid.unwrap()(
+                    ip.as_mut_ptr(),
+                    iw,
+                    ih,
+                    iw,
+                    lc,
+                    op.as_mut_ptr(),
+                    ow,
                     0,
+                    lc.in_channels * lc.out_channels,
                     1,
                 );
             }
-        } else {
-            av1_cnn_deconvolve_c(
-                tensor1[b_idx].buf.as_mut_ptr() as *mut *const f32,
-                tensor1[b_idx].width,
-                tensor1[b_idx].height,
-                tensor1[b_idx].stride,
-                layer_config,
-                tensor2[b_idx].buf.as_mut_ptr(),
-                tensor2[b_idx].stride,
-            );
-        }
-
-        if layer_config.branch_copy_type as i32 == BRANCH_OUTPUT as i32 {
-            let active_copy = tensor2[b_idx];
-            if !copy_active_tensor_to_branches(&active_copy, layer_config, branch, &mut tensor2) {
-                success = false;
-                break;
-            }
-        }
-
-        if layer_config.branch_combine_type as i32 == BRANCH_ADD as i32 {
-            for b in 0..CNN_MAX_BRANCHES {
-                if branch_config.branches_to_combine & (1 << b) != 0 && b != branch {
-                    c_assert!(
-                        tensor2[b as usize].equal_size(&tensor2[b_idx]),
-                        c"check_tensor_equal_size(&tensor2[b], &tensor2[branch])",
-                        c"upstream/aom/av1/encoder/cnn.c",
-                        1004,
-                        c"av1_cnn_predict_c"
-                    );
-                    let mut src_bufs = tensor2[b as usize].buf;
-                    av1_cnn_add_c(
-                        tensor2[b_idx].buf.as_mut_ptr(),
-                        tensor2[b_idx].channels,
-                        tensor2[b_idx].width,
-                        tensor2[b_idx].height,
-                        tensor2[b_idx].stride,
-                        src_bufs.as_mut_ptr() as *mut *const f32,
-                    );
-                }
-            }
-        }
-
-        av1_cnn_activate_c(
-            tensor2[b_idx].buf.as_mut_ptr(),
-            tensor2[b_idx].channels,
-            tensor2[b_idx].width,
-            tensor2[b_idx].height,
-            tensor2[b_idx].stride,
-            layer_config.activation,
-        );
-
-        if !layer_config.bn_params.bn_gamma.is_null() {
-            av1_cnn_batchnorm_c(
-                tensor2[b_idx].buf.as_mut_ptr(),
-                tensor2[b_idx].channels,
-                tensor2[b_idx].width,
-                tensor2[b_idx].height,
-                tensor2[b_idx].stride,
-                layer_config.bn_params.bn_gamma,
-                layer_config.bn_params.bn_beta,
-                layer_config.bn_params.bn_mean,
-                layer_config.bn_params.bn_std,
-            );
-        }
-
-        if layer_config.branch_combine_type as i32 == BRANCH_CAT as i32 {
-            if output_num == -1 {
-                let mut cat_ok = true;
-                for b in 0..CNN_MAX_BRANCHES {
-                    if branch_config.branches_to_combine & (1 << b) != 0 && b != branch {
-                        c_assert!(
-                            tensor2[b as usize].equal_dims(&tensor2[b_idx]),
-                            c"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])",
-                            c"upstream/aom/av1/encoder/cnn.c",
-                            1030,
-                            c"av1_cnn_predict_c"
-                        );
-                        c_assert!(
-                            tensor2[b as usize].channels > 0,
-                            c"tensor2[b].channels > 0",
-                            c"upstream/aom/av1/encoder/cnn.c",
-                            1031,
-                            c"av1_cnn_predict_c"
-                        );
-                        let src_t = tensor2[b as usize];
-                        if !concat_tensor(&src_t, &mut tensor2[b_idx]) {
-                            cat_ok = false;
-                            break;
-                        }
-                    }
-                }
-                if !cat_ok {
-                    success = false;
-                    break;
-                }
-            } else {
-                let existing_channels = tensor2[b_idx].channels;
-                let mut num_chs = existing_channels;
-                for b in 0..CNN_MAX_BRANCHES {
-                    if branch_config.branches_to_combine & (1 << b) != 0 && b != branch {
-                        c_assert!(
-                            tensor2[b as usize].equal_dims(&tensor2[b_idx]),
-                            c"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])",
-                            c"upstream/aom/av1/encoder/cnn.c",
-                            1040,
-                            c"av1_cnn_predict_c"
-                        );
-                        num_chs += tensor2[b as usize].channels;
-                    }
-                }
-                assign_tensor(
-                    &mut tensor2[b_idx],
-                    output[output_num as usize],
-                    num_chs,
-                    o_width,
-                    o_height,
-                    *out_stride.offset(output_num as isize),
-                );
-                num_chs = existing_channels;
-                for b in 0..CNN_MAX_BRANCHES {
-                    if branch_config.branches_to_combine & (1 << b) != 0 && b != branch {
-                        c_assert!(
-                            tensor2[b as usize].equal_dims(&tensor2[b_idx]),
-                            c"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])",
-                            c"upstream/aom/av1/encoder/cnn.c",
-                            1051,
-                            c"av1_cnn_predict_c"
-                        );
-                        let src_t = tensor2[b as usize];
-                        copy_tensor(&src_t, src_t.channels, num_chs, &mut tensor2[b_idx]);
-                        num_chs += src_t.channels;
-                    }
-                }
-            }
-        }
-
-        if layer_config.branch_copy_type as i32 == BRANCH_COMBINED as i32 {
-            let active_copy = tensor2[b_idx];
-            if !copy_active_tensor_to_branches(&active_copy, layer_config, branch, &mut tensor2) {
-                success = false;
-                break;
-            }
-        }
-    }
-
-    for b in 0..(CNN_MAX_BRANCHES as usize) {
-        free_tensor(&mut tensor1[b]);
-        free_tensor(&mut tensor2[b]);
-    }
-    success
-}
-
-// SAFETY: caller guarantees `dgd` points to `in_channels` planes covering
-// `height x width` (or `(height + 2*ext_height) x (width + 2*ext_width)`
-// centered at `(0, 0)` when `strict_bounds == 0`) at `stride`.
-unsafe fn cnn_predict_img_multi_out_impl<T: Copy + Into<f32>>(
-    dgd: *mut *mut T,
-    width: i32,
-    height: i32,
-    stride: i32,
-    max_val: f32,
-    cnn_config: *const CNN_CONFIG,
-    thread_data: *const CNN_THREAD_DATA,
-    output: *mut CNN_MULTI_OUT,
-) -> bool {
-    let cfg = &*cnn_config;
-    let ext_w = cfg.ext_width;
-    let ext_h = cfg.ext_height;
-    let in_width = width + 2 * ext_w;
-    let in_height = height + 2 * ext_h;
-    let in_channels = cfg.layer_config[0].in_channels;
-    let plane_len = (in_width * in_height) as usize;
-    let total_floats = plane_len * (in_channels as usize);
-    let input_raw = aom_malloc(total_floats.wrapping_mul(core::mem::size_of::<f32>())) as *mut f32;
-    if input_raw.is_null() {
-        return false;
-    }
-
-    let mut inputs: [*mut f32; 256] = [core::ptr::null_mut(); 256];
-    let w_u = width as usize;
-    let h_u = height as usize;
-    let ext_w_u = ext_w as usize;
-    let ext_h_u = ext_h as usize;
-    let in_w_u = in_width as usize;
-    let in_h_u = in_height as usize;
-    let stride_isize = stride as isize;
-
-    for c in 0..(in_channels as usize) {
-        let ch_ptr = input_raw.add(c * plane_len);
-        inputs[c] = ch_ptr;
-        let ch_uninit =
-            core::slice::from_raw_parts_mut(ch_ptr.cast::<MaybeUninit<f32>>(), plane_len);
-        let src_plane = *dgd.add(c);
-        if cfg.strict_bounds != 0 {
-            for i in 0..h_u {
-                let src_row =
-                    core::slice::from_raw_parts(src_plane.offset(i as isize * stride_isize), w_u);
-                let dst_start = (ext_h_u + i) * in_w_u + ext_w_u;
-                safe::normalize_row(src_row, &mut ch_uninit[dst_start..dst_start + w_u], max_val);
-            }
-            safe::extend_strict_borders(ch_uninit, w_u, h_u, ext_w_u, ext_h_u);
-        } else {
-            for row_idx in 0..in_h_u {
-                let src_y = row_idx as isize - ext_h as isize;
-                let src_row = core::slice::from_raw_parts(
-                    src_plane.offset(src_y * stride_isize - ext_w as isize),
-                    in_w_u,
-                );
-                let dst_start = row_idx * in_w_u;
-                safe::normalize_row(
-                    src_row,
-                    &mut ch_uninit[dst_start..dst_start + in_w_u],
-                    max_val,
-                );
-            }
-        }
-    }
-
-    let success = av1_cnn_predict_c(
-        inputs.as_mut_ptr() as *mut *const f32,
-        in_width,
-        in_height,
-        in_width,
-        cnn_config,
-        thread_data,
-        output,
-    );
-    aom_free(input_raw.cast::<core::ffi::c_void>());
-    success
+        },
+        |oi, c, r, row| {
+            let dst = (*output[oi].add(c)).add(r * *out_strides.add(oi) as usize);
+            core::ptr::copy_nonoverlapping(row.as_ptr(), dst, row.len());
+        },
+    )
 }
 
 // SAFETY: caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output`
-// satisfy the preconditions of `cnn_predict_img_multi_out_impl` for 8-bit input.
+// point to valid 8-bit image planes covering `height x width` (plus extension
+// borders when `strict_bounds == 0`) at `stride`.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
     dgd: *mut *mut u8,
     width: i32,
@@ -2186,20 +2351,34 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
     thread_data: *const CNN_THREAD_DATA,
     output: *mut CNN_MULTI_OUT,
 ) -> bool {
-    cnn_predict_img_multi_out_impl(
-        dgd,
+    safe::predict_img_multi_out_core(
+        &*cnn_config,
         width,
         height,
-        stride,
         255.0f32,
-        cnn_config,
-        thread_data,
-        output,
+        |c, y, xo, len, f| {
+            f(core::slice::from_raw_parts(
+                (*dgd.add(c)).offset(y * stride as isize + xo),
+                len,
+            ))
+        },
+        |inp, iw, ih| {
+            av1_cnn_predict_c(
+                inp.as_mut_ptr(),
+                iw,
+                ih,
+                iw,
+                cnn_config,
+                thread_data,
+                output,
+            )
+        },
     )
 }
 
 // SAFETY: caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output`
-// satisfy the preconditions of `cnn_predict_img_multi_out_impl` for HBD input.
+// point to valid HBD image planes covering `height x width` (plus extension
+// borders when `strict_bounds == 0`) at `stride`.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out_highbd(
     dgd: *mut *mut u16,
     width: i32,
@@ -2210,16 +2389,28 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out_highbd(
     bit_depth: i32,
     output: *mut CNN_MULTI_OUT,
 ) -> bool {
-    let max_val = ((1 << bit_depth) - 1) as f32;
-    cnn_predict_img_multi_out_impl(
-        dgd,
+    safe::predict_img_multi_out_core(
+        &*cnn_config,
         width,
         height,
-        stride,
-        max_val,
-        cnn_config,
-        thread_data,
-        output,
+        ((1 << bit_depth) - 1) as f32,
+        |c, y, xo, len, f| {
+            f(core::slice::from_raw_parts(
+                (*dgd.add(c)).offset(y * stride as isize + xo),
+                len,
+            ))
+        },
+        |inp, iw, ih| {
+            av1_cnn_predict_c(
+                inp.as_mut_ptr(),
+                iw,
+                ih,
+                iw,
+                cnn_config,
+                thread_data,
+                output,
+            )
+        },
     )
 }
 
