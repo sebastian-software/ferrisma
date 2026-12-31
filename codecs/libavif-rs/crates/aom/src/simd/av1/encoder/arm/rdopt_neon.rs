@@ -16,44 +16,42 @@
 // int (i32) before the operation and the result to int64_t on accumulation.
 // The final floating-point block is the same sequence of single-precision
 // conversions and operations as the original (and as
-// av1_get_horver_correlation_full_c), with no contraction (ADR 0024), and
-// calls the C library's sqrtf as the translated C does.
+// av1_get_horver_correlation_full_c), with no contraction (ADR 0024).
 #![allow(unused_mut, unused_parens, clippy::all)]
 
+use crate::simd::av1__encoder__arm__txfm_neon::{array_ref, load_s16x4, load_s16x8};
 use core::arch::aarch64::*;
-
-extern "C" {
-    fn sqrtf(_: f32) -> f32;
-}
 
 // Process horizontal and vertical correlations in a 4x4 block of pixels.
 // We actually use the 4x4 pixels to calculate correlations corresponding to
 // the top-left 3x3 pixels, so this function must be called with 1x1 overlap,
 // moving the window along/down by 3 pixels at a time.
-#[inline(always)]
-unsafe fn horver_correlation_4x4(
-    diff: *const i16,
-    stride: i32,
-    xy_sum_32: *mut int32x4_t,
-    xz_sum_32: *mut int32x4_t,
-    x_sum_32: *mut int32x4_t,
-    x2_sum_32: *mut int32x4_t,
+#[inline]
+#[target_feature(enable = "neon")]
+fn horver_correlation_4x4(
+    diff: &[i16],
+    base: usize,
+    stride: usize,
+    xy_sum_32: &mut int32x4_t,
+    xz_sum_32: &mut int32x4_t,
+    x_sum_32: &mut int32x4_t,
+    x2_sum_32: &mut int32x4_t,
 ) {
     // Pixels in this 4x4   [ a b c d ]
     // are referred to as:  [ e f g h ]
     //                      [ i j k l ]
     //                      [ m n o p ]
 
-    let pixelsa_2_lo: int16x4_t = vld1_s16(diff.offset((0 * stride) as isize));
+    let pixelsa_2_lo: int16x4_t = load_s16x4(array_ref(diff, base));
     let pixelsa_2_sli: int16x4_t =
         vreinterpret_s16_s64(vshl_n_s64::<16>(vreinterpret_s64_s16(pixelsa_2_lo)));
-    let pixelsb_2_lo: int16x4_t = vld1_s16(diff.offset((1 * stride) as isize));
+    let pixelsb_2_lo: int16x4_t = load_s16x4(array_ref(diff, base + stride));
     let pixelsb_2_sli: int16x4_t =
         vreinterpret_s16_s64(vshl_n_s64::<16>(vreinterpret_s64_s16(pixelsb_2_lo)));
-    let pixelsa_1_lo: int16x4_t = vld1_s16(diff.offset((2 * stride) as isize));
+    let pixelsa_1_lo: int16x4_t = load_s16x4(array_ref(diff, base + 2 * stride));
     let pixelsa_1_sli: int16x4_t =
         vreinterpret_s16_s64(vshl_n_s64::<16>(vreinterpret_s64_s16(pixelsa_1_lo)));
-    let pixelsb_1_lo: int16x4_t = vld1_s16(diff.offset((3 * stride) as isize));
+    let pixelsb_1_lo: int16x4_t = load_s16x4(array_ref(diff, base + 3 * stride));
     let pixelsb_1_sli: int16x4_t =
         vreinterpret_s16_s64(vshl_n_s64::<16>(vreinterpret_s64_s16(pixelsb_1_lo)));
 
@@ -78,16 +76,15 @@ unsafe fn horver_correlation_4x4(
     *x2_sum_32 = vmlal_s16(*x2_sum_32, pixelsb_2_sli, pixelsb_2_sli);
 }
 
-pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
-    diff: *const i16,
-    stride: i32,
-    width: i32,
-    height: i32,
-    hcorr: *mut f32,
-    vcorr: *mut f32,
-) {
-    // `diff[k]` of the original.
-    let d = |k: i32| -> i32 { *diff.offset(k as isize) as i32 };
+#[inline]
+#[target_feature(enable = "neon")]
+fn get_horver_correlation_full_neon_impl(
+    diff: &[i16],
+    stride: usize,
+    width: usize,
+    height: usize,
+) -> (f32, f32) {
+    let d = |k: usize| -> i32 { diff[k] as i32 };
     // The following notation is used:
     // x - current pixel
     // y - right neighbour pixel
@@ -102,20 +99,27 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
     let mut v_xy_sum: int64x2_t = vreinterpretq_s64_s32(zero);
     let mut v_xz_sum: int64x2_t = vreinterpretq_s64_s32(zero);
     let mut v_x2_sum: int64x2_t = vreinterpretq_s64_s32(zero);
-    // Process horizontal and vertical correlations through the body in 4x4
-    // blocks.  This excludes the final row and column and possibly one extra
-    // column depending how 3 divides into width and height
 
-    let mut i: i32 = 0;
-    while i <= height - 4 {
+    // Process horizontal and vertical correlations through the body in 4x4
+    // blocks. This excludes the final row and column and possibly one extra
+    // column depending how 3 divides into width and height.
+    let mut i: usize = 0;
+    while i + 4 <= height {
         let mut xy_sum_32: int32x4_t = zero;
         let mut xz_sum_32: int32x4_t = zero;
         let mut x_sum_32: int32x4_t = zero;
         let mut x2_sum_32: int32x4_t = zero;
-        let mut j: i32 = 0;
-        while j <= width - 4 {
-            horver_correlation_4x4(diff.offset((i * stride + j) as isize), stride, &mut xy_sum_32,
-                                   &mut xz_sum_32, &mut x_sum_32, &mut x2_sum_32);
+        let mut j: usize = 0;
+        while j + 4 <= width {
+            horver_correlation_4x4(
+                diff,
+                i * stride + j,
+                stride,
+                &mut xy_sum_32,
+                &mut xz_sum_32,
+                &mut x_sum_32,
+                &mut x2_sum_32,
+            );
             j += 3;
         }
         v_xy_sum = vpadalq_s32(v_xy_sum, xy_sum_32);
@@ -134,11 +138,12 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
     let mut x2_finalrow: i64 = 0;
     let mut x2_finalcol: i64 = 0;
 
-    // Do we have 2 rows remaining or just the one?  Note that width and height
+    // Do we have 2 rows remaining or just the one? Note that width and height
     // are powers of 2, so each modulo 3 must be 1 or 2.
     if height % 3 == 1 {
         // Just horiz corrs on the final row
-        let x0: i32 = d((height - 1) * stride);
+        let row_last = (height - 1) * stride;
+        let x0: i32 = d(row_last);
         x_sum += x0 as i64;
         x_finalrow += x0 as i64;
         x2_sum += (x0 * x0) as i64;
@@ -147,12 +152,11 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
             let mut v_y_sum: int32x4_t = zero;
             let mut v_y2_sum: int32x4_t = zero;
             let mut v_xy_sum_a: int32x4_t = zero;
-            let mut k: i32 = width - 1;
-            let mut j: i32 = 0;
+            let mut k: isize = width as isize - 1;
+            let mut j: usize = 0;
             while (k - 8) > 0 {
-                let v_x: int16x8_t = vld1q_s16(diff.offset(((height - 1) * stride + j) as isize));
-                let v_y: int16x8_t =
-                    vld1q_s16(diff.offset(((height - 1) * stride + j + 1) as isize));
+                let v_x: int16x8_t = load_s16x8(array_ref(diff, row_last + j));
+                let v_y: int16x8_t = load_s16x8(array_ref(diff, row_last + j + 1));
                 let v_x_lo: int16x4_t = vget_low_s16(v_x);
                 let v_x_hi: int16x4_t = vget_high_s16(v_x);
                 let v_y_lo: int16x4_t = vget_low_s16(v_y);
@@ -166,9 +170,11 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
                 j += 8;
             }
 
-            let v_l: int16x8_t = vld1q_s16(diff.offset(((height - 1) * stride) as isize).offset(j as isize));
-            let v_x: int16x8_t = vextq_s16::<1>(vextq_s16::<7>(vreinterpretq_s16_s32(zero), v_l),
-                                                vreinterpretq_s16_s32(zero));
+            let v_l: int16x8_t = load_s16x8(array_ref(diff, row_last + j));
+            let v_x: int16x8_t = vextq_s16::<1>(
+                vextq_s16::<7>(vreinterpretq_s16_s32(zero), v_l),
+                vreinterpretq_s16_s32(zero),
+            );
             let v_y: int16x8_t = vextq_s16::<1>(v_l, vreinterpretq_s16_s32(zero));
             let v_x_lo: int16x4_t = vget_low_s16(v_x);
             let v_x_hi: int16x4_t = vget_high_s16(v_x);
@@ -189,10 +195,10 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
             x_finalrow += y as i64;
             x2_finalrow += y2;
         } else {
-            let mut j: i32 = 0;
+            let mut j: usize = 0;
             while j < width - 1 {
-                let x: i32 = d((height - 1) * stride + j);
-                let y: i32 = d((height - 1) * stride + j + 1);
+                let x: i32 = d(row_last + j);
+                let y: i32 = d(row_last + j + 1);
                 xy_sum += (x * y) as i64;
                 x_sum += y as i64;
                 x2_sum += (y * y) as i64;
@@ -203,8 +209,10 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
         }
     } else {
         // Two rows remaining to do
-        let x0: i32 = d((height - 2) * stride);
-        let z0: i32 = d((height - 1) * stride);
+        let row_pen = (height - 2) * stride;
+        let row_last = (height - 1) * stride;
+        let x0: i32 = d(row_pen);
+        let z0: i32 = d(row_last);
         x_sum += (x0 + z0) as i64;
         x2_sum += (x0 * x0 + z0 * z0) as i64;
         x_finalrow += z0 as i64;
@@ -216,15 +224,13 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
             let mut v_xz_sum_a: int32x4_t = zero;
             let mut v_x_sum_a: int32x4_t = zero;
             let mut v_w_sum: int32x4_t = zero;
-            let mut k: i32 = width - 1;
-            let mut j: i32 = 0;
+            let mut k: isize = width as isize - 1;
+            let mut j: usize = 0;
             while (k - 8) > 0 {
-                let v_x: int16x8_t = vld1q_s16(diff.offset(((height - 2) * stride + j) as isize));
-                let v_y: int16x8_t =
-                    vld1q_s16(diff.offset(((height - 2) * stride + j + 1) as isize));
-                let v_z: int16x8_t = vld1q_s16(diff.offset(((height - 1) * stride + j) as isize));
-                let v_w: int16x8_t =
-                    vld1q_s16(diff.offset(((height - 1) * stride + j + 1) as isize));
+                let v_x: int16x8_t = load_s16x8(array_ref(diff, row_pen + j));
+                let v_y: int16x8_t = load_s16x8(array_ref(diff, row_pen + j + 1));
+                let v_z: int16x8_t = load_s16x8(array_ref(diff, row_last + j));
+                let v_w: int16x8_t = load_s16x8(array_ref(diff, row_last + j + 1));
 
                 let v_x_lo: int16x4_t = vget_low_s16(v_x);
                 let v_y_lo: int16x4_t = vget_low_s16(v_y);
@@ -255,14 +261,17 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
                 k -= 8;
                 j += 8;
             }
-            let v_l: int16x8_t = vld1q_s16(diff.offset(((height - 2) * stride) as isize).offset(j as isize));
-            let v_x: int16x8_t = vextq_s16::<1>(vextq_s16::<7>(vreinterpretq_s16_s32(zero), v_l),
-                                                vreinterpretq_s16_s32(zero));
+            let v_l: int16x8_t = load_s16x8(array_ref(diff, row_pen + j));
+            let v_x: int16x8_t = vextq_s16::<1>(
+                vextq_s16::<7>(vreinterpretq_s16_s32(zero), v_l),
+                vreinterpretq_s16_s32(zero),
+            );
             let v_y: int16x8_t = vextq_s16::<1>(v_l, vreinterpretq_s16_s32(zero));
-            let v_l_2: int16x8_t =
-                vld1q_s16(diff.offset(((height - 1) * stride) as isize).offset(j as isize));
-            let v_z: int16x8_t = vextq_s16::<1>(vextq_s16::<7>(vreinterpretq_s16_s32(zero), v_l_2),
-                                                vreinterpretq_s16_s32(zero));
+            let v_l_2: int16x8_t = load_s16x8(array_ref(diff, row_last + j));
+            let v_z: int16x8_t = vextq_s16::<1>(
+                vextq_s16::<7>(vreinterpretq_s16_s32(zero), v_l_2),
+                vreinterpretq_s16_s32(zero),
+            );
             let v_w: int16x8_t = vextq_s16::<1>(v_l_2, vreinterpretq_s16_s32(zero));
 
             let v_x_lo: int16x4_t = vget_low_s16(v_x);
@@ -300,12 +309,12 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
             x2_sum += y2 + w2;
             x2_finalrow += w2;
         } else {
-            let mut j: i32 = 0;
+            let mut j: usize = 0;
             while j < width - 1 {
-                let x: i32 = d((height - 2) * stride + j);
-                let y: i32 = d((height - 2) * stride + j + 1);
-                let z: i32 = d((height - 1) * stride + j);
-                let w: i32 = d((height - 1) * stride + j + 1);
+                let x: i32 = d(row_pen + j);
+                let y: i32 = d(row_pen + j + 1);
+                let z: i32 = d(row_last + j);
+                let w: i32 = d(row_last + j + 1);
 
                 // Horizontal and vertical correlations for the penultimate row:
                 xy_sum += (x * y) as i64;
@@ -331,7 +340,7 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
         x_finalcol += x0 as i64;
         x2_sum += (x0 * x0) as i64;
         x2_finalcol += (x0 * x0) as i64;
-        let mut i: i32 = 0;
+        let mut i: usize = 0;
         while i < height - 1 {
             let x: i32 = d(i * stride + width - 1);
             let z: i32 = d((i + 1) * stride + width - 1);
@@ -353,7 +362,7 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
         x2_sum += (x0 * x0 + y0 * y0) as i64;
         x_finalcol += y0 as i64;
         x2_finalcol += (y0 * y0) as i64;
-        let mut i: i32 = 0;
+        let mut i: usize = 0;
         while i < height - 1 {
             let x: i32 = d(i * stride + width - 2);
             let y: i32 = d(i * stride + width - 1);
@@ -392,27 +401,26 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
     if width >= 8 {
         let mut v_x_firstrow: int32x4_t = zero;
         let mut v_x2_firstrow: int32x4_t = zero;
-        let mut j: i32 = 0;
-        while j < width {
-            let v_diff: int16x8_t = vld1q_s16(diff.offset(j as isize));
+        let (row0_chunks, _) = diff[..width].as_chunks::<8>();
+        for chunk in row0_chunks {
+            let v_diff: int16x8_t = load_s16x8(chunk);
             let v_diff_lo: int16x4_t = vget_low_s16(v_diff);
             let v_diff_hi: int16x4_t = vget_high_s16(v_diff);
             v_x_firstrow = vpadalq_s16(v_x_firstrow, v_diff);
             v_x2_firstrow = vmlal_s16(v_x2_firstrow, v_diff_lo, v_diff_lo);
             v_x2_firstrow = vmlal_s16(v_x2_firstrow, v_diff_hi, v_diff_hi);
-            j += 8;
         }
         x_firstrow += vaddvq_s32(v_x_firstrow) as i64;
         x2_firstrow += vaddvq_s32(v_x2_firstrow) as i64;
     } else {
-        let mut j: i32 = 0;
+        let mut j: usize = 0;
         while j < width {
             x_firstrow += d(j) as i64;
             x2_firstrow += (d(j) * d(j)) as i64;
             j += 1;
         }
     }
-    let mut i: i32 = 0;
+    let mut i: usize = 0;
     while i < height {
         x_firstcol += d(i * stride) as i64;
         x2_firstcol += (d(i * stride) * d(i * stride)) as i64;
@@ -440,16 +448,37 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
     let xy_var_n: f32 = xy_sum as f32 - (xhor_sum * y_sum) as f32 / num_hor;
     let xz_var_n: f32 = xz_sum as f32 - (xver_sum * z_sum) as f32 / num_ver;
 
-    if xhor_var_n > 0.0 && y_var_n > 0.0 {
-        *hcorr = xy_var_n / sqrtf(xhor_var_n * y_var_n);
-        *hcorr = if *hcorr < 0.0 { 0.0 } else { *hcorr };
+    let hcorr = if xhor_var_n > 0.0 && y_var_n > 0.0 {
+        let v = xy_var_n / (xhor_var_n * y_var_n).sqrt();
+        if v < 0.0 { 0.0 } else { v }
     } else {
-        *hcorr = 1.0;
-    }
-    if xver_var_n > 0.0 && z_var_n > 0.0 {
-        *vcorr = xz_var_n / sqrtf(xver_var_n * z_var_n);
-        *vcorr = if *vcorr < 0.0 { 0.0 } else { *vcorr };
+        1.0
+    };
+    let vcorr = if xver_var_n > 0.0 && z_var_n > 0.0 {
+        let v = xz_var_n / (xver_var_n * z_var_n).sqrt();
+        if v < 0.0 { 0.0 } else { v }
     } else {
-        *vcorr = 1.0;
-    }
+        1.0
+    };
+    (hcorr, vcorr)
+}
+
+// SAFETY: caller guarantees `width >= 4` and `height >= 4` are powers of 2,
+// `stride >= width`, `diff` points to at least `(height - 1) * stride + width`
+// readable `i16` values, and `hcorr` and `vcorr` are valid for writes.
+pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_neon(
+    diff: *const i16,
+    stride: i32,
+    width: i32,
+    height: i32,
+    hcorr: *mut f32,
+    vcorr: *mut f32,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    let s = stride as usize;
+    let diff_slice = core::slice::from_raw_parts(diff, (h - 1) * s + w);
+    let (hc, vc) = get_horver_correlation_full_neon_impl(diff_slice, s, w, h);
+    *hcorr = hc;
+    *vcorr = vc;
 }

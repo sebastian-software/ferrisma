@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 34.96 % |
-| Function-body lines | 274,955 |
-| Safe function-body lines | 96,129 |
-| `unsafe` function-body lines | 178,826 |
-| `unsafe` regions | 5,675 |
-| Regions without a `SAFETY:` comment | 2,844 |
+| Safe share of function-body lines | 37.08 % |
+| Function-body lines | 275,735 |
+| Safe function-body lines | 102,265 |
+| `unsafe` function-body lines | 173,470 |
+| `unsafe` regions | 5,512 |
+| Regions without a `SAFETY:` comment | 2,643 |
 | Modules | 324 |
-| Modules without an `unsafe` region | 43 |
-| Modules under `#![forbid(unsafe_code)]` | 41 |
+| Modules without an `unsafe` region | 45 |
+| Modules under `#![forbid(unsafe_code)]` | 43 |
 
 ## Categories
 
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,715 | 2,525 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 2,552 | 2,324 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,955 | 319 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -2870,6 +2870,44 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/intra_edge_sse4.rs` | `fn av1_upsample_intra_edge_sse4_1` | SIMD kernel | caller guarantees `1 <= sz <= 24` and `p` sits in an intra-edge buffer with initialized readable/writable padding from `p[-2]` through `p[62]` (32 input bytes read starting at `p[-2]`, up to 64 output bytes written starting at `p[-2]`). |
 | `simd/av1/common/x86/intra_edge_sse4.rs` | `fn av1_highbd_filter_intra_edge_sse4_1` | SIMD kernel | caller guarantees `sz >= 1`, `strength` in `0..=3`, and `p` sits in an intra-edge `u16` buffer with initialized readable/writable padding from `p[-1]` through `p[sz + 8]` (and 8 readable `u16` elements beyond the final 8-sample step). |
 | `simd/av1/common/x86/intra_edge_sse4.rs` | `fn av1_highbd_upsample_intra_edge_sse4_1` | SIMD kernel | caller guarantees `1 <= sz <= 24` and `p` sits in an intra-edge `u16` buffer with initialized readable/writable padding from `p[-2]` through `p[62]` (32 `u16` inputs read starting at `p[-2]`, up to 64 `u16` outputs written starting at `p[-2]`). |
+| `simd/av1/encoder/arm/av1_error_neon.rs` | `fn av1_block_error_neon` | SIMD kernel | caller guarantees `block_size >= 16` and `block_size % 16 == 0`, `coeff` and `dqcoeff` each point to `block_size` readable `tran_low_t` elements, and `ssz` is valid for writes. |
+| `simd/av1/encoder/arm/av1_error_neon.rs` | `fn av1_block_error_lp_neon` | SIMD kernel | caller guarantees `block_size >= 16` and `block_size % 16 == 0`, and `coeff` and `dqcoeff` each point to `block_size` readable `i16` elements. |
+| `simd/av1/encoder/arm/av1_fwd_txfm2d_neon.rs` | `fn av1_lowbd_fwd_txfm_neon` | SIMD kernel | caller guarantees `txfm_param` points to a valid `TxfmParam` with `tx_size < TX_SIZES_ALL`, `diff_stride >= w`, `src_diff` points to `h` readable rows of `w` `i16` residuals at `diff_stride`, and `coeff` points to the transform's writable (possibly uninitialized) `tran_low_t` output buffer (1024 elements for 64x16, `w.min(32) * h.min(32)` for all other sizes) not aliasing `src_diff`. |
+| `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | `fn av1_highbd_quantize_fp_neon` | SIMD kernel | caller guarantees `count >= 16` and `count % 8 == 0`, `coeff_ptr` and `iscan` point to `count` readable elements, `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 4 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `count` writable (possibly uninitialized) `tran_low_t` elements not overlapping each other or any input buffer, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/cnn_neon.rs` | `fn av1_cnn_convolve_no_maxpool_padding_valid_neon` | SIMD kernel | caller guarantees `layer_config` points to a valid `CNN_LAYER_CONFIG` with `start_idx < out_channels`, `bias` points to `out_channels - start_idx` readable `f32` values, `input` points to a base plane pointer covering `in_channels` contiguous `in_height * in_width` planes (at `in_stride`), `output` points to `out_channels - start_idx` writable (possibly uninitialized) non-aliasing plane pointers of `out_height` rows at `out_stride`, and any fallback path satisfies `av1_cnn_convolve_no_maxpool_padding_valid_c`. |
+| `simd/av1/encoder/arm/encodetxb_neon.rs` | `fn av1_txb_init_levels_neon` | SIMD kernel | caller guarantees `width >= 4` and `height >= 4` are valid transform block dimensions (`height` is 4, 8, 16, or 32; `width` is a multiple of 2 when `height == 4`), `coeff` points to `width * height` readable `tran_low_t` elements, and `levels` points to `(width + TX_PAD_BOTTOM) * (height + TX_PAD_HOR) + TX_PAD_END` writable (possibly uninitialized) `u8` elements not overlapping `coeff`. |
+| `simd/av1/encoder/arm/encodetxb_neon.rs` | `fn av1_get_nz_map_contexts_neon` | SIMD kernel | caller guarantees `eob >= 1`, `tx_size` is a valid `TX_SIZE`, `coeff_contexts` is 16-byte aligned and points to `get_txb_wide(tx_size) * get_txb_high(tx_size)` writable (possibly uninitialized) `i8` entries (or at least 1 entry when `eob == 1`) not overlapping `levels` or `scan`, and when `eob > 1`, `scan` is readable at `eob - 1` with `scan[eob - 1] < width * height` and `levels` points to a padded level buffer of `(width + TX_PAD_BOTTOM) * (height + TX_PAD_HOR) + TX_PAD_END` readable `u8` entries. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_4x4_neon` | SIMD kernel | caller guarantees `input_stride >= 4`, `input` points to 4 readable rows of 4 `i16` residuals at `input_stride`, and `coeff` points to 16 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_8x8_neon` | SIMD kernel | caller guarantees `stride >= 8`, `input` points to 8 readable rows of 8 `i16` residuals at `stride`, and `coeff` points to 64 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_16x16_neon` | SIMD kernel | caller guarantees `stride >= 16`, `input` points to 16 readable rows of 16 `i16` residuals at `stride`, and `coeff` points to 256 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_16x8_neon` | SIMD kernel | caller guarantees `stride >= 16`, `input` points to 8 readable rows of 16 `i16` residuals at `stride`, and `coeff` points to 128 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_8x16_neon` | SIMD kernel | caller guarantees `stride >= 8`, `input` points to 16 readable rows of 8 `i16` residuals at `stride`, and `coeff` points to 128 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_4x16_neon` | SIMD kernel | caller guarantees `stride >= 4`, `input` points to 16 readable rows of 4 `i16` residuals at `stride`, and `coeff` points to 64 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_16x4_neon` | SIMD kernel | caller guarantees `stride >= 16`, `input` points to 4 readable rows of 16 `i16` residuals at `stride`, and `coeff` points to 64 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_16x32_neon` | SIMD kernel | caller guarantees `stride >= 16`, `input` points to 32 readable rows of 16 `i16` residuals at `stride`, and `coeff` points to 512 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_32x64_neon` | SIMD kernel | caller guarantees `stride >= 32`, `input` points to 64 readable rows of 32 `i16` residuals at `stride`, and `coeff` points to 1024 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_64x32_neon` | SIMD kernel | caller guarantees `stride >= 64`, `input` points to 32 readable rows of 64 `i16` residuals at `stride`, and `coeff` points to 2048 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_32x16_neon` | SIMD kernel | caller guarantees `stride >= 32`, `input` points to 16 readable rows of 32 `i16` residuals at `stride`, and `coeff` points to 512 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_8x32_neon` | SIMD kernel | caller guarantees `stride >= 8`, `input` points to 32 readable rows of 8 `i16` residuals at `stride`, and `coeff` points to 256 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_32x8_neon` | SIMD kernel | caller guarantees `stride >= 32`, `input` points to 8 readable rows of 32 `i16` residuals at `stride`, and `coeff` points to 256 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_4x8_neon` | SIMD kernel | caller guarantees `stride >= 4`, `input` points to 8 readable rows of 4 `i16` residuals at `stride`, and `coeff` points to 32 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_8x4_neon` | SIMD kernel | caller guarantees `stride >= 8`, `input` points to 4 readable rows of 8 `i16` residuals at `stride`, and `coeff` points to 32 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_16x64_neon` | SIMD kernel | caller guarantees `stride >= 16`, `input` points to 64 readable rows of 16 `i16` residuals at `stride`, and `coeff` points to 512 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_64x16_neon` | SIMD kernel | caller guarantees `stride >= 64`, `input` points to 16 readable rows of 64 `i16` residuals at `stride`, and `coeff` points to 1024 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_32x32_neon` | SIMD kernel | caller guarantees `stride >= 32`, `input` points to 32 readable rows of 32 `i16` residuals at `stride`, and `output` points to 1024 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | `fn av1_fwd_txfm2d_64x64_neon` | SIMD kernel | caller guarantees `stride >= 64`, `input` points to 64 readable rows of 64 `i16` residuals at `stride`, and `output` points to 2048 writable (possibly uninitialized) `i32` coefficients not overlapping `input`. |
+| `simd/av1/encoder/arm/highbd_rdopt_neon.rs` | `fn av1_highbd_block_error_neon` | SIMD kernel | caller guarantees `block_size >= 16` and `block_size % 16 == 0`, `coeff` and `dqcoeff` each point to `block_size` readable `tran_low_t` elements, and `ssz` is valid for writes. |
+| `simd/av1/encoder/arm/hybrid_fwd_txfm_neon.rs` | `fn av1_fwht4x4_neon` | SIMD kernel | caller guarantees `input` points to 4 readable rows of 4 `i16` values separated by `stride`, and `output` points to 16 writable (possibly uninitialized) `tran_low_t` values not overlapping `input`. |
+| `simd/av1/encoder/arm/ml_neon.rs` | `fn av1_nn_predict_neon` | SIMD kernel | caller guarantees `nn_config` points to a valid `NN_CONFIG` with `num_hidden_layers <= 10`, every hidden layer width `<= NN_MAX_NODES_PER_LAYER`, non-null `weights[l]` and `bias[l]` covering the layer dimensions for `0..=num_hidden_layers`, `input_nodes` pointing to `num_inputs` readable `f32` values, and `output` pointing to `num_outputs` writable (possibly uninitialized) `f32` values not aliasing `input_nodes`, `weights`, or `bias`. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn av1_quantize_fp_neon` | SIMD kernel | caller guarantees `count >= 16` and `count % 8 == 0`, `coeff_ptr` and `iscan` point to `count` readable elements, `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 8 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `count` writable (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn av1_quantize_lp_neon` | SIMD kernel | caller guarantees `n_coeffs >= 16` and `n_coeffs % 8 == 0`, `coeff_ptr` and `iscan` point to `n_coeffs` readable `i16` elements, `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 8 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) non-aliasing `i16` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn av1_quantize_fp_32x32_neon` | SIMD kernel | caller guarantees `n_coeffs > 16` and `n_coeffs % 16 == 0`, `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 8 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn av1_quantize_fp_64x64_neon` | SIMD kernel | caller guarantees `n_coeffs > 16` and `n_coeffs % 16 == 0`, `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `round_ptr`, `quant_ptr`, and `dequant_ptr` each point to at least 8 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn aom_quantize_b_neon` | SIMD kernel | caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`, `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn aom_quantize_b_helper_neon` | SIMD kernel | caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`, `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` elements, `qm_ptr` and `iqm_ptr` are either null or point to `n_coeffs` readable `qm_val_t` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn aom_quantize_b_32x32_neon` | SIMD kernel | caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`, `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/quantize_neon.rs` | `fn aom_quantize_b_64x64_neon` | SIMD kernel | caller guarantees `n_coeffs >= 8` and `n_coeffs % 8 == 0`, `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` elements, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) non-aliasing `tran_low_t` elements, and `eob_ptr` is valid for writes. |
+| `simd/av1/encoder/arm/rdopt_neon.rs` | `fn av1_get_horver_correlation_full_neon` | SIMD kernel | caller guarantees `width >= 4` and `height >= 4` are powers of 2, `stride >= width`, `diff` points to at least `(height - 1) * stride + width` readable `i16` values, and `hcorr` and `vcorr` are valid for writes. |
 | `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | `fn av1_fdct32_sse4_1` | SIMD kernel | caller guarantees `input` has 32 initialized `__m128i` values at offsets `i * stride` (`0..32`), `output` has 32 writable `__m128i` slots at offsets `i * stride` (may alias `input`), and `cos_bit` is in `10..=13`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | `fn av1_fdct64_sse4_1` | SIMD kernel | caller guarantees `input` has 64 initialized `__m128i` values at offsets `i * instride` (`0..64`), `output` has 64 writable `__m128i` slots at offsets `i * outstride` (may alias `input`), and `cos_bit` is in `10..=13`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | `fn av1_idtx32_sse4_1` | SIMD kernel | caller guarantees `input` has 32 initialized `__m128i` values at offsets `i * col_num` (`0..32`) and `output` has 32 writable `__m128i` slots at offsets `i * col_num` (may alias `input`, as each lane is read before its slot is written). |
@@ -3139,19 +3177,17 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/selfguided_sse4.rs` | 17 | 17 | 0 | 568 | SIMD kernel |
 | `simd/av1/common/x86/wiener_convolve_avx2.rs` | 1 | 1 | 0 | 201 | SIMD kernel |
 | `simd/av1/common/x86/wiener_convolve_sse2.rs` | 1 | 1 | 0 | 179 | SIMD kernel |
-| `simd/av1/encoder/arm/av1_error_neon.rs` | 2 | 2 | 0 | 54 | SIMD kernel |
-| `simd/av1/encoder/arm/av1_fwd_txfm2d_neon.rs` | 79 | 79 | 0 | 1,867 | SIMD kernel |
-| `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | 2 | 2 | 0 | 53 | SIMD kernel |
-| `simd/av1/encoder/arm/cnn_neon.rs` | 5 | 5 | 0 | 308 | SIMD kernel |
-| `simd/av1/encoder/arm/encodetxb_neon.rs` | 18 | 18 | 0 | 393 | SIMD kernel |
-| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | 57 | 57 | 0 | 1,757 | SIMD kernel |
-| `simd/av1/encoder/arm/highbd_rdopt_neon.rs` | 1 | 1 | 0 | 23 | SIMD kernel |
-| `simd/av1/encoder/arm/hybrid_fwd_txfm_neon.rs` | 2 | 2 | 0 | 45 | SIMD kernel |
-| `simd/av1/encoder/arm/ml_neon.rs` | 10 | 10 | 0 | 233 | SIMD kernel |
-| `simd/av1/encoder/arm/quantize_neon.rs` | 21 | 21 | 0 | 806 | SIMD kernel |
-| `simd/av1/encoder/arm/rdopt_neon.rs` | 2 | 2 | 0 | 333 | SIMD kernel |
-| `simd/av1/encoder/arm/shift_neon.rs` | 1 | 1 | 0 | 9 | SIMD kernel |
-| `simd/av1/encoder/arm/txfm_neon.rs` | 1 | 1 | 0 | 4 | SIMD kernel |
+| `simd/av1/encoder/arm/av1_error_neon.rs` | 2 | 0 | 41 | 14 | SIMD kernel |
+| `simd/av1/encoder/arm/av1_fwd_txfm2d_neon.rs` | 1 | 0 | 2,022 | 21 | SIMD kernel |
+| `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | 1 | 0 | 79 | 19 | SIMD kernel |
+| `simd/av1/encoder/arm/cnn_neon.rs` | 1 | 0 | 298 | 123 | SIMD kernel |
+| `simd/av1/encoder/arm/encodetxb_neon.rs` | 2 | 0 | 371 | 34 | SIMD kernel |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | 19 | 0 | 1,662 | 76 | SIMD kernel |
+| `simd/av1/encoder/arm/highbd_rdopt_neon.rs` | 1 | 0 | 18 | 8 | SIMD kernel |
+| `simd/av1/encoder/arm/hybrid_fwd_txfm_neon.rs` | 1 | 0 | 33 | 11 | SIMD kernel |
+| `simd/av1/encoder/arm/ml_neon.rs` | 1 | 0 | 247 | 40 | SIMD kernel |
+| `simd/av1/encoder/arm/quantize_neon.rs` | 8 | 0 | 780 | 176 | SIMD kernel |
+| `simd/av1/encoder/arm/rdopt_neon.rs` | 1 | 0 | 345 | 7 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | 3 | 0 | 881 | 32 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | 41 | 41 | 0 | 5,539 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs` | 13 | 13 | 7 | 413 | SIMD kernel |
@@ -3221,4 +3257,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_ports/aarch64_cpudetect.rs` | 43 | yes |
 | `simd/av1/common/av1_txfm.rs` | 3 | yes |
 | `simd/av1/common/inv_txfm_tables.rs` | 0 | yes |
+| `simd/av1/encoder/arm/shift_neon.rs` | 8 | yes |
+| `simd/av1/encoder/arm/txfm_neon.rs` | 232 | yes |
 | `simd/mod.rs` | 0 | no |
