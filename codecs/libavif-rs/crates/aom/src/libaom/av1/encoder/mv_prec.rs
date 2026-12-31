@@ -14,9 +14,7 @@
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{frame_is_intra_only, get_partition};
 use crate::av1::common::av1_rtcd::av1_nn_predict;
-use crate::av1::common::common_data::{block_size_high, block_size_wide};
 use crate::av1::common::mvref_common::av1_ref_frame_type;
-use crate::av1::common::tile_common::{av1_tile_set_col, av1_tile_set_row};
 use crate::av1::encoder::encoder::get_mi_ext_idx;
 use crate::av1::encoder::types::*;
 use crate::types::*;
@@ -1291,17 +1289,110 @@ mod core {
             i32::from(qindex < HIGH_PRECISION_MV_QTHRESH)
         }
     }
+
+    #[inline]
+    pub(super) fn zero_tile_info() -> TileInfo {
+        TileInfo {
+            mi_row_start: 0,
+            mi_row_end: 0,
+            mi_col_start: 0,
+            mi_col_end: 0,
+            tile_row: 0,
+            tile_col: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn block_texture_dims(
+        bsize: BLOCK_SIZE,
+        mi_row: i32,
+        mi_col: i32,
+        bd: i32,
+    ) -> (isize, usize, isize, isize, i32) {
+        (
+            i32::from(crate::av1::common::common_data::block_size_high[bsize as usize]) as isize
+                - 1,
+            i32::from(crate::av1::common::common_data::block_size_wide[bsize as usize]) as usize,
+            (4 * mi_row) as isize,
+            (4 * mi_col) as isize,
+            bd - 8,
+        )
+    }
+
+    pub(super) fn collect_block_from_fields(
+        mv_stats: &mut MV_STATS,
+        nmvc: &mut nmv_context,
+        hp: bool,
+        mbmi: &MB_MODE_INFO,
+        bmvs: [MV; 2],
+        comp: bool,
+        rft: usize,
+        cnt: u8,
+        stk: &[CandMv],
+        gmv: MV,
+    ) {
+        collect_block_mv_stats(
+            mv_stats,
+            nmvc,
+            hp,
+            mbmi.mode,
+            i32::from(mbmi.ref_mv_idx()),
+            comp,
+            rft,
+            bmvs,
+            cnt,
+            stk,
+            gmv,
+        );
+    }
+
+    #[inline]
+    pub(super) fn accumulate_texture_u16<'a>(
+        mv_stats: &mut MV_STATS,
+        rm1: isize,
+        sh: i32,
+        mut row: impl FnMut(isize) -> &'a [u16],
+    ) {
+        for r in 0..rm1 {
+            accumulate_texture_row_u16(mv_stats, row(r), row(r + 1), sh);
+        }
+    }
+
+    #[inline]
+    pub(super) fn accumulate_texture_u8<'a>(
+        mv_stats: &mut MV_STATS,
+        rm1: isize,
+        mut row: impl FnMut(isize) -> &'a [u8],
+    ) {
+        for r in 0..rm1 {
+            accumulate_texture_row_u8(mv_stats, row(r), row(r + 1));
+        }
+    }
+
+    pub(super) fn for_each_tile(
+        tiles: &CommonTileParams,
+        mib_l2: i32,
+        mr: i32,
+        mc: i32,
+        mut f: impl FnMut(isize, &TileInfo),
+    ) {
+        for tr in 0..tiles.rows {
+            for tc in 0..tiles.cols {
+                let mut ti = zero_tile_info();
+                crate::av1::common::tile_common::tile_init(&mut ti, tiles, mib_l2, mr, mc, tr, tc);
+                f((tr * tiles.cols + tc) as isize, &ti);
+            }
+        }
+    }
 }
 
 // SAFETY: caller guarantees `cpi` has initialized `common`, `gf_frame_index`,
 // and `ppi->gf_group.update_type[gf_frame_index]`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_frame_allows_smart_mv(cpi: *const AV1_COMP) -> i32 {
-    let gf_group_index = *(&raw const (*cpi).gf_frame_index) as usize;
-    let ppi = *(&raw const (*cpi).ppi);
-    let gf_update_type = i32::from(*(&raw const (*ppi).gf_group.update_type[gf_group_index]));
-    let is_intra_only = frame_is_intra_only(&raw const (*cpi).common) != 0;
-    core::frame_allows_smart_mv(is_intra_only, gf_update_type)
+    let idx = *(&raw const (*cpi).gf_frame_index) as usize;
+    let ut = i32::from(*(&raw const (**(&raw const (*cpi).ppi)).gf_group.update_type[idx]));
+    core::frame_allows_smart_mv(frame_is_intra_only(&raw const (*cpi).common) != 0, ut)
 }
 
 // SAFETY: caller guarantees `cpi` is valid for writes to
@@ -1313,29 +1404,25 @@ pub(crate) unsafe extern "C-unwind" fn av1_set_high_precision_mv(
     allow_high_precision_mv: i32,
     cur_frame_force_integer_mv: i32,
 ) {
-    let mv_costs = *(&raw const (*cpi).td.mb.mv_costs);
-    if mv_costs.is_null() {
+    let mc = *(&raw const (*cpi).td.mb.mv_costs);
+    if mc.is_null() {
         return;
     }
-    let copy_hp = allow_high_precision_mv != 0 && cur_frame_force_integer_mv == 0;
-    *(&raw mut (*cpi).common.features.allow_high_precision_mv) = copy_hp;
-    let mv_max = MV_MAX as usize;
-    (*mv_costs).nmv_cost[0] = (&raw mut (*mv_costs).nmv_cost_alloc[0])
-        .cast::<i32>()
-        .add(mv_max);
-    (*mv_costs).nmv_cost[1] = (&raw mut (*mv_costs).nmv_cost_alloc[1])
-        .cast::<i32>()
-        .add(mv_max);
-    (*mv_costs).nmv_cost_hp[0] = (&raw mut (*mv_costs).nmv_cost_hp_alloc[0])
-        .cast::<i32>()
-        .add(mv_max);
-    (*mv_costs).nmv_cost_hp[1] = (&raw mut (*mv_costs).nmv_cost_hp_alloc[1])
-        .cast::<i32>()
-        .add(mv_max);
-    (*mv_costs).mv_cost_stack = if copy_hp {
-        (&raw mut (*mv_costs).nmv_cost_hp).cast::<*mut i32>()
+    let hp = allow_high_precision_mv != 0 && cur_frame_force_integer_mv == 0;
+    *(&raw mut (*cpi).common.features.allow_high_precision_mv) = hp;
+    let off = MV_MAX as usize;
+    for i in 0..2 {
+        let a = (&raw mut (*mc).nmv_cost_alloc[i]).cast::<i32>().add(off);
+        let b = (&raw mut (*mc).nmv_cost_hp_alloc[i]).cast::<i32>().add(off);
+        (
+            *(&raw mut (*mc).nmv_cost[i]),
+            *(&raw mut (*mc).nmv_cost_hp[i]),
+        ) = (a, b);
+    }
+    *(&raw mut (*mc).mv_cost_stack) = if hp {
+        (&raw mut (*mc).nmv_cost_hp).cast()
     } else {
-        (&raw mut (*mv_costs).nmv_cost).cast::<*mut i32>()
+        (&raw mut (*mc).nmv_cost).cast()
     };
 }
 
@@ -1350,102 +1437,53 @@ unsafe fn collect_mv_stats_block(
     mi_col: i32,
 ) {
     let cm = &raw const (*cpi).common;
-    let mi_rows = *(&raw const (*cm).mi_params.mi_rows);
-    let mi_cols = *(&raw const (*cm).mi_params.mi_cols);
-    if mi_row >= mi_rows || mi_col >= mi_cols {
+    let mp = &*(&raw const (*cm).mi_params);
+    if mi_row >= mp.mi_rows || mi_col >= mp.mi_cols {
         return;
     }
-    let mi_stride = *(&raw const (*cm).mi_params.mi_stride);
-    let mi_grid_base = *(&raw const (*cm).mi_params.mi_grid_base);
-    let mbmi = *mi_grid_base.offset((mi_row * mi_stride + mi_col) as isize);
-
-    let ref_frame = *(&raw const (*mbmi).ref_frame);
-    let is_inter = (*mbmi).use_intrabc() != 0 || i32::from(ref_frame[0]) > INTRA_FRAME;
-    if !is_inter {
+    let mbmi = *mp
+        .mi_grid_base
+        .offset((mi_row * mp.mi_stride + mi_col) as isize);
+    let rf = *(&raw const (*mbmi).ref_frame);
+    if (*mbmi).use_intrabc() == 0 && i32::from(rf[0]) <= INTRA_FRAME {
         mv_stats.intra_count += 1;
         return;
     }
-
-    let mi_alloc_bsize = *(&raw const (*cm).mi_params.mi_alloc_bsize);
-    let ext_stride = *(&raw const (*cpi).mbmi_ext_info.stride);
-    let ext_idx = get_mi_ext_idx(mi_row, mi_col, mi_alloc_bsize, ext_stride);
-    let mbmi_ext_frame = (*(&raw const (*cpi).mbmi_ext_info.frame_base)).offset(ext_idx as isize);
-
-    let mode = *(&raw const (*mbmi).mode);
-    let is_compound = i32::from(ref_frame[1]) > INTRA_FRAME;
-    let ref_mv_idx = i32::from((*mbmi).ref_mv_idx());
-    let ref_frame_type = av1_ref_frame_type(ref_frame.as_ptr()) as usize;
-    let block_mvs = [
+    let est = *(&raw const (*cpi).mbmi_ext_info.stride);
+    let ei = get_mi_ext_idx(mi_row, mi_col, mp.mi_alloc_bsize, est);
+    let ext = (*(&raw const (*cpi).mbmi_ext_info.frame_base)).offset(ei as isize);
+    let comp = i32::from(rf[1]) > INTRA_FRAME;
+    let rft = av1_ref_frame_type(rf.as_ptr()) as usize;
+    let stk = (*(&raw const (*ext).ref_mv_stack)).map(|s| core::CandMv {
+        this_mv: s.this_mv.as_mv,
+        comp_mv: s.comp_mv.as_mv,
+    });
+    let gmv = if comp {
+        MV { row: 0, col: 0 }
+    } else {
+        (*(&raw const (*ext).global_mvs[rft])).as_mv
+    };
+    let bmvs = [
         *(&raw const (*mbmi).mv[0].as_mv),
         *(&raw const (*mbmi).mv[1].as_mv),
     ];
-    let ref_mv_count = *(&raw const (*mbmi_ext_frame).ref_mv_count);
-    let raw_stack = &*(&raw const (*mbmi_ext_frame).ref_mv_stack);
-    let mut stack = [core::CandMv {
-        this_mv: MV { row: 0, col: 0 },
-        comp_mv: MV { row: 0, col: 0 },
-    }; USABLE_REF_MV_STACK_SIZE as usize];
-    for (dst, src) in stack.iter_mut().zip(raw_stack.iter()) {
-        *dst = core::CandMv {
-            this_mv: src.this_mv.as_mv,
-            comp_mv: src.comp_mv.as_mv,
-        };
-    }
-    // `global_mvs` has length `REF_FRAMES` (8) and is only read for single-reference
-    // blocks; compound reference frame types (`ref_frame_type >= REF_FRAMES`) never
-    // consult `global_mvs` (matching upstream `mv_prec.c:34-43`).
-    let global_mv = if is_compound {
-        MV { row: 0, col: 0 }
+    let hp = *(&raw const (*cm).features.allow_high_precision_mv);
+    let cnt = *(&raw const (*ext).ref_mv_count);
+    core::collect_block_from_fields(mv_stats, nmvc, hp, &*mbmi, bmvs, comp, rft, cnt, &stk, gmv);
+    let src = *(&raw const (*cpi).source);
+    let ys = (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride as isize;
+    let yb = (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
+    let bd = *(&raw const (**(&raw const (*cm).seq_params)).bit_depth) as i32;
+    let (rm1, cols, pr, pc, sh) =
+        core::block_texture_dims(*(&raw const (*mbmi).bsize), mi_row, mi_col, bd);
+    if ((*src).flags & YV12_FLAG_HIGHBITDEPTH) != 0 {
+        let b = CONVERT_TO_SHORTPTR(yb).cast_const().offset(pr * ys + pc);
+        let row = |r| ::core::slice::from_raw_parts(b.offset(r * ys), cols);
+        core::accumulate_texture_u16(mv_stats, rm1, sh, row);
     } else {
-        (*(&raw const (*mbmi_ext_frame).global_mvs[ref_frame_type])).as_mv
-    };
-    let use_hp = *(&raw const (*cm).features.allow_high_precision_mv);
-
-    core::collect_block_mv_stats(
-        mv_stats,
-        nmvc,
-        use_hp,
-        mode,
-        ref_mv_idx,
-        is_compound,
-        ref_frame_type,
-        block_mvs,
-        ref_mv_count,
-        &stack,
-        global_mv,
-    );
-
-    let bsize = *(&raw const (*mbmi).bsize);
-    let num_rows = i32::from(block_size_high[bsize as usize]);
-    let num_cols = i32::from(block_size_wide[bsize as usize]) as usize;
-    let source = *(&raw const (*cpi).source);
-    let y_stride = *(&raw const (*source).c2rust_unnamed_3.c2rust_unnamed.y_stride) as isize;
-    let y_buffer = *(&raw const (*source).c2rust_unnamed_4.c2rust_unnamed.y_buffer);
-    let px_row = (4 * mi_row) as isize;
-    let px_col = (4 * mi_col) as isize;
-    let buf_is_hbd = (*(&raw const (*source).flags) & YV12_FLAG_HIGHBITDEPTH) != 0;
-    let seq_params = *(&raw const (*cm).seq_params);
-    let bd = *(&raw const (*seq_params).bit_depth) as i32;
-
-    if buf_is_hbd {
-        let base = CONVERT_TO_SHORTPTR(y_buffer)
-            .cast_const()
-            .offset(px_row * y_stride + px_col);
-        let bd_shift = bd - 8;
-        for row in 0..(num_rows - 1) as isize {
-            let cur_row = ::core::slice::from_raw_parts(base.offset(row * y_stride), num_cols);
-            let next_row =
-                ::core::slice::from_raw_parts(base.offset((row + 1) * y_stride), num_cols);
-            core::accumulate_texture_row_u16(mv_stats, cur_row, next_row, bd_shift);
-        }
-    } else {
-        let base = y_buffer.cast_const().offset(px_row * y_stride + px_col);
-        for row in 0..(num_rows - 1) as isize {
-            let cur_row = ::core::slice::from_raw_parts(base.offset(row * y_stride), num_cols);
-            let next_row =
-                ::core::slice::from_raw_parts(base.offset((row + 1) * y_stride), num_cols);
-            core::accumulate_texture_row_u8(mv_stats, cur_row, next_row);
-        }
+        let b = yb.cast_const().offset(pr * ys + pc);
+        let row = |r| ::core::slice::from_raw_parts(b.offset(r * ys), cols);
+        core::accumulate_texture_u8(mv_stats, rm1, row);
     }
 }
 
@@ -1454,52 +1492,25 @@ unsafe fn collect_mv_stats_block(
 // initialized and no concurrent tile workers are running.
 pub unsafe extern "C-unwind" fn av1_collect_mv_stats(cpi: *mut AV1_COMP, current_q: i32) {
     let cm = &raw const (*cpi).common;
-    let tile_cols = *(&raw const (*cm).tiles.cols);
-    let tile_rows = *(&raw const (*cm).tiles.rows);
-    let mi_rows = *(&raw const (*cm).mi_params.mi_rows);
-    let mi_cols = *(&raw const (*cm).mi_params.mi_cols);
-    let seq_params = *(&raw const (*cm).seq_params);
-    let sb_size_mi = *(&raw const (*seq_params).mib_size);
-    let sb_size = *(&raw const (*seq_params).sb_size);
-    let tile_data = *(&raw const (*cpi).tile_data);
-    let fc = *(&raw const (*cm).fc);
-
-    let mut stats = *(&raw const (*cpi).mv_stats);
-    for tile_row in 0..tile_rows {
-        let mut tile_info = TileInfo {
-            mi_row_start: 0,
-            mi_row_end: 0,
-            mi_col_start: 0,
-            mi_col_end: 0,
-            tile_row: 0,
-            tile_col: 0,
-        };
-        av1_tile_set_row(&raw mut tile_info, cm, tile_row);
-        for tile_col in 0..tile_cols {
-            let tile_idx = (tile_row * tile_cols + tile_col) as isize;
-            av1_tile_set_col(&raw mut tile_info, cm, tile_col);
-            let td_tile = tile_data.offset(tile_idx);
-            *(&raw mut (*td_tile).tctx) = *fc;
-            *(&raw mut (*cpi).td.mb.e_mbd.tile_ctx) = &raw mut (*td_tile).tctx;
-            let nmvc = &mut *(&raw mut (*td_tile).tctx.nmvc);
-            let get_part = |r: i32, c: i32, bs: BLOCK_SIZE| get_partition(cm, r, c, bs);
-            let mut visit_block = |r: i32, c: i32| {
-                collect_mv_stats_block(&mut stats, nmvc, cpi as *const AV1_COMP, r, c);
-            };
-            core::visit_tile_sbs(
-                &tile_info,
-                mi_rows,
-                mi_cols,
-                sb_size_mi,
-                sb_size,
-                &get_part,
-                &mut visit_block,
-            );
-        }
-    }
-    stats.q = current_q;
-    stats.order = *(&raw const (*cpi).common.current_frame.order_hint) as i32;
-    stats.valid = 1;
+    let (tiles, sp) = (&*(&raw const (*cm).tiles), *(&raw const (*cm).seq_params));
+    let mr = *(&raw const (*cm).mi_params.mi_rows);
+    let mc = *(&raw const (*cm).mi_params.mi_cols);
+    let sb_mi = *(&raw const (*sp).mib_size);
+    let sb_sz = *(&raw const (*sp).sb_size);
+    let mib_l2 = *(&raw const (*sp).mib_size_log2);
+    let (tdb, fc) = (*(&raw const (*cpi).tile_data), *(&raw const (*cm).fc));
+    let (mut stats, cpi_c) = (*(&raw const (*cpi).mv_stats), cpi as *const AV1_COMP);
+    core::for_each_tile(tiles, mib_l2, mr, mc, |off, ti| {
+        let td = tdb.offset(off);
+        *(&raw mut (*td).tctx) = *fc;
+        *(&raw mut (*cpi).td.mb.e_mbd.tile_ctx) = &raw mut (*td).tctx;
+        let nmvc = &mut *(&raw mut (*td).tctx.nmvc);
+        let gp = |r, c, bs| get_partition(cm, r, c, bs);
+        let mut vb = |r, c| collect_mv_stats_block(&mut stats, nmvc, cpi_c, r, c);
+        core::visit_tile_sbs(ti, mr, mc, sb_mi, sb_sz, &gp, &mut vb);
+    });
+    let oh = *(&raw const (*cm).current_frame.order_hint) as i32;
+    (stats.q, stats.order, stats.valid) = (current_q, oh, 1);
     *(&raw mut (*cpi).mv_stats) = stats;
 }
 
@@ -1511,27 +1522,21 @@ pub unsafe extern "C-unwind" fn av1_pick_and_set_high_precision_mv(
     qindex: i32,
 ) {
     let usage = *(&raw const (*cpi).sf.hl_sf.high_precision_mv_usage) as i32;
-    let allows_smart =
-        usage == LAST_MV_DATA as i32 && av1_frame_allows_smart_mv(cpi as *const AV1_COMP) != 0;
-    let mv_stats = *(&raw const (*cpi).mv_stats);
-    let use_hp =
-        core::select_high_precision_mv(qindex, usage, allows_smart, mv_stats.valid != 0, || {
-            let order_hint = *(&raw const (*cpi).common.current_frame.order_hint) as i32;
-            let width = *(&raw const (*cpi).common.width);
-            let height = *(&raw const (*cpi).common.height);
-            let features =
-                core::compute_smart_mv_prec_features(&mv_stats, qindex, order_hint, width, height);
-            let mut score = 0.0f32;
-            av1_nn_predict.expect("non-null function pointer")(
-                features.as_ptr(),
-                &raw const AV1_MV_PREC_DNN_CONFIG.0,
-                1,
-                &raw mut score,
-            );
-            i32::from(score >= 0.0f32)
-        });
-    let force_int = i32::from(*(&raw const (*cpi).common.features.cur_frame_force_integer_mv));
-    av1_set_high_precision_mv(cpi, use_hp, force_int);
+    let smart = usage == LAST_MV_DATA as i32 && av1_frame_allows_smart_mv(cpi) != 0;
+    let (ms, cm) = (*(&raw const (*cpi).mv_stats), &raw const (*cpi).common);
+    let (w, h) = (*(&raw const (*cm).width), *(&raw const (*cm).height));
+    let oh = *(&raw const (*cm).current_frame.order_hint) as i32;
+    let hp = core::select_high_precision_mv(qindex, usage, smart, ms.valid != 0, || {
+        let f = core::compute_smart_mv_prec_features(&ms, qindex, oh, w, h);
+        let (mut s, cfg) = (0.0f32, &raw const AV1_MV_PREC_DNN_CONFIG.0);
+        av1_nn_predict.expect("non-null")(f.as_ptr(), cfg, 1, &raw mut s);
+        i32::from(s >= 0.0f32)
+    });
+    av1_set_high_precision_mv(
+        cpi,
+        hp,
+        i32::from(*(&raw const (*cm).features.cur_frame_force_integer_mv)),
+    );
 }
 
 #[cfg(test)]
