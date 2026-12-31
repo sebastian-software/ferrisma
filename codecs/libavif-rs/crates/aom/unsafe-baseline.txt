@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 156521 104968
+lines 209965 63279
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -43,14 +43,14 @@ module libaom/aom_dsp/flow_estimation/flow_estimation.rs 1 0
 module libaom/aom_dsp/flow_estimation/ransac.rs 1 0
 module libaom/aom_dsp/fwd_txfm.rs 2 0
 module libaom/aom_dsp/grain_table.rs 5 0
-module libaom/aom_dsp/intrapred.rs 390 0
+module libaom/aom_dsp/intrapred.rs 383 0
 module libaom/aom_dsp/loopfilter.rs 42 0
 module libaom/aom_dsp/mathutils.rs 0 0 forbid
 module libaom/aom_dsp/noise_model.rs 29 0
 module libaom/aom_dsp/noise_util.rs 8 0
 module libaom/aom_dsp/odintrin.rs 0 0 forbid
 module libaom/aom_dsp/prob.rs 1 0
-module libaom/aom_dsp/psnr.rs 26 0
+module libaom/aom_dsp/psnr.rs 23 0
 module libaom/aom_dsp/pyramid.rs 6 0
 module libaom/aom_dsp/quantize.rs 16 0
 module libaom/aom_dsp/recenter.rs 0 0 forbid
@@ -60,7 +60,7 @@ module libaom/aom_dsp/sse.rs 2 0
 module libaom/aom_dsp/ssim.rs 4 0
 module libaom/aom_dsp/subtract.rs 2 0
 module libaom/aom_dsp/sum_squares.rs 5 0
-module libaom/aom_dsp/variance.rs 136 0
+module libaom/aom_dsp/variance.rs 134 0
 module libaom/aom_mem/aom_mem.rs 4 0
 module libaom/aom_ports/bitops.rs 0 0 forbid
 module libaom/aom_ports/mem.rs 0 0 forbid
@@ -71,14 +71,14 @@ module libaom/aom_scale/generic/yv12config.rs 5 0
 module libaom/aom_scale/generic/yv12extend.rs 16 0
 module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
-module libaom/av1/av1_cx_iface.rs 80 0
-module libaom/av1/av1_dx_iface.rs 68 68
+module libaom/av1/av1_cx_iface.rs 44 0
+module libaom/av1/av1_dx_iface.rs 34 0
 module libaom/av1/av1_iface_common.rs 2 0
-module libaom/av1/common/alloccommon.rs 19 0
+module libaom/av1/common/alloccommon.rs 18 0
 module libaom/av1/common/av1_common_int.rs 41 0
 module libaom/av1/common/av1_inv_txfm1d.rs 11 0
 module libaom/av1/common/av1_inv_txfm2d.rs 20 0
-module libaom/av1/common/av1_loopfilter.rs 13 0
+module libaom/av1/common/av1_loopfilter.rs 11 0
 module libaom/av1/common/av1_rtcd.rs 0 0 forbid
 module libaom/av1/common/av1_txfm.rs 3 0
 module libaom/av1/common/blockd.rs 27 0
@@ -100,25 +100,25 @@ module libaom/av1/common/obmc.rs 2 0
 module libaom/av1/common/obu_util.rs 0 0 forbid
 module libaom/av1/common/pred_common.rs 44 0
 module libaom/av1/common/quant_common.rs 5 0
-module libaom/av1/common/reconinter.rs 42 0
-module libaom/av1/common/reconintra.rs 27 0
+module libaom/av1/common/reconinter.rs 37 0
+module libaom/av1/common/reconintra.rs 26 0
 module libaom/av1/common/resize.rs 17 0
-module libaom/av1/common/restoration.rs 27 0
+module libaom/av1/common/restoration.rs 26 0
 module libaom/av1/common/scale.rs 6 0
 module libaom/av1/common/scan.rs 0 0 forbid
 module libaom/av1/common/seg_common.rs 8 0
-module libaom/av1/common/thread_common.rs 37 0
+module libaom/av1/common/thread_common.rs 33 0
 module libaom/av1/common/tile_common.rs 10 0
 module libaom/av1/common/timing.rs 0 0 forbid
 module libaom/av1/common/txb_common.rs 5 0
 module libaom/av1/common/warped_motion.rs 8 0
 module libaom/av1/decoder/decodeframe.rs 92 0
 module libaom/av1/decoder/decodemv.rs 17 0
-module libaom/av1/decoder/decoder.rs 19 19
+module libaom/av1/decoder/decoder.rs 16 0
 module libaom/av1/decoder/decodetxb.rs 1 0
 module libaom/av1/decoder/detokenize.rs 1 0
 module libaom/av1/decoder/grain_synthesis.rs 1 0
-module libaom/av1/decoder/obu.rs 25 25
+module libaom/av1/decoder/obu.rs 7 0
 module libaom/av1/decoder/types.rs 0 0 forbid
 module libaom/av1/encoder/allintra_vis.rs 14 0
 module libaom/av1/encoder/aq_complexity.rs 3 0
@@ -130,23 +130,23 @@ module libaom/av1/encoder/av1_noise_estimate.rs 3 0
 module libaom/av1/encoder/av1_quantize.rs 23 0
 module libaom/av1/encoder/bitstream.rs 26 0
 module libaom/av1/encoder/block.rs 2 0
-module libaom/av1/encoder/cnn.rs 21 0
-module libaom/av1/encoder/compound_type.rs 17 0
+module libaom/av1/encoder/cnn.rs 14 0
+module libaom/av1/encoder/compound_type.rs 6 0
 module libaom/av1/encoder/context_tree.rs 10 0
 module libaom/av1/encoder/cost.rs 1 0
 module libaom/av1/encoder/dwt.rs 2 0
-module libaom/av1/encoder/encode_strategy.rs 15 0
-module libaom/av1/encoder/encodeframe.rs 31 0
-module libaom/av1/encoder/encodeframe_utils.rs 36 0
+module libaom/av1/encoder/encode_strategy.rs 11 0
+module libaom/av1/encoder/encodeframe.rs 20 0
+module libaom/av1/encoder/encodeframe_utils.rs 35 0
 module libaom/av1/encoder/encodemb.rs 23 0
 module libaom/av1/encoder/encodemv.rs 8 0
 module libaom/av1/encoder/encoder.rs 135 0
 module libaom/av1/encoder/encoder_alloc.rs 9 0
 module libaom/av1/encoder/encoder_utils.rs 22 0
 module libaom/av1/encoder/encodetxb.rs 12 0
-module libaom/av1/encoder/ethread.rs 69 0
+module libaom/av1/encoder/ethread.rs 58 0
 module libaom/av1/encoder/extend.rs 2 0
-module libaom/av1/encoder/firstpass.rs 25 0
+module libaom/av1/encoder/firstpass.rs 21 0
 module libaom/av1/encoder/global_motion.rs 5 0
 module libaom/av1/encoder/global_motion_facade.rs 4 0
 module libaom/av1/encoder/gop_structure.rs 3 0
@@ -158,7 +158,7 @@ module libaom/av1/encoder/intra_mode_search.rs 15 0
 module libaom/av1/encoder/intra_mode_search_utils.rs 4 0
 module libaom/av1/encoder/level.rs 6 0
 module libaom/av1/encoder/lookahead.rs 8 0
-module libaom/av1/encoder/mcomp.rs 52 0
+module libaom/av1/encoder/mcomp.rs 51 0
 module libaom/av1/encoder/ml.rs 4 0
 module libaom/av1/encoder/model_rd.rs 6 0
 module libaom/av1/encoder/motion_search_facade.rs 9 0
@@ -168,7 +168,7 @@ module libaom/av1/encoder/nonrd_pickmode.rs 15 0
 module libaom/av1/encoder/palette.rs 14 0
 module libaom/av1/encoder/partition_search.rs 37 0
 module libaom/av1/encoder/partition_strategy.rs 25 0
-module libaom/av1/encoder/pass2_strategy.rs 38 0
+module libaom/av1/encoder/pass2_strategy.rs 34 0
 module libaom/av1/encoder/pickcdef.rs 12 0
 module libaom/av1/encoder/picklpf.rs 4 0
 module libaom/av1/encoder/pickrst.rs 18 0
@@ -183,9 +183,9 @@ module libaom/av1/encoder/segmentation.rs 5 0
 module libaom/av1/encoder/speed_features.rs 3 0
 module libaom/av1/encoder/superres_scale.rs 7 0
 module libaom/av1/encoder/svc_layercontext.rs 18 0
-module libaom/av1/encoder/temporal_filter.rs 25 0
+module libaom/av1/encoder/temporal_filter.rs 20 0
 module libaom/av1/encoder/tokenize.rs 5 0
-module libaom/av1/encoder/tpl_model.rs 26 0
+module libaom/av1/encoder/tpl_model.rs 23 0
 module libaom/av1/encoder/tx_search.rs 33 0
 module libaom/av1/encoder/txb_rdopt.rs 6 0
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 0
@@ -210,12 +210,12 @@ module simd/aom_dsp/arm/highbd_sse_neon.rs 1 0
 module simd/aom_dsp/arm/highbd_variance_neon.rs 5 0
 module simd/aom_dsp/arm/intrapred_neon.rs 22 0
 module simd/aom_dsp/arm/loopfilter_neon.rs 24 0
-module simd/aom_dsp/arm/mem_neon.rs 107 107
+module simd/aom_dsp/arm/mem_neon.rs 107 0
 module simd/aom_dsp/arm/sse_neon.rs 1 0
 module simd/aom_dsp/arm/subtract_neon.rs 2 0
-module simd/aom_dsp/arm/sum_neon.rs 25 25
+module simd/aom_dsp/arm/sum_neon.rs 0 0 forbid
 module simd/aom_dsp/arm/sum_squares_neon.rs 5 0
-module simd/aom_dsp/arm/transpose_neon.rs 44 44
+module simd/aom_dsp/arm/transpose_neon.rs 0 0 forbid
 module simd/aom_dsp/arm/variance_neon.rs 8 0
 module simd/aom_dsp/simd/v128_intrinsics_x86.rs 3 0
 module simd/aom_dsp/simd/v256_intrinsics_v128.rs 0 0 forbid
@@ -225,47 +225,47 @@ module simd/aom_dsp/x86/avg_intrin_avx2.rs 8 0
 module simd/aom_dsp/x86/avg_intrin_sse2.rs 10 0
 module simd/aom_dsp/x86/bitdepth_conversion_avx2.rs 2 0
 module simd/aom_dsp/x86/bitdepth_conversion_sse2.rs 4 0
-module simd/aom_dsp/x86/blk_sse_sum_avx2.rs 5 0
-module simd/aom_dsp/x86/blk_sse_sum_sse2.rs 3 0
+module simd/aom_dsp/x86/blk_sse_sum_avx2.rs 1 0
+module simd/aom_dsp/x86/blk_sse_sum_sse2.rs 1 0
 module simd/aom_dsp/x86/convolve_avx2.rs 3 0
 module simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs 2 0
 module simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs 2 0
 module simd/aom_dsp/x86/highbd_intrapred_sse2.rs 57 0
 module simd/aom_dsp/x86/highbd_loopfilter_avx2.rs 6 0
-module simd/aom_dsp/x86/highbd_loopfilter_sse2.rs 27 0
+module simd/aom_dsp/x86/highbd_loopfilter_sse2.rs 16 0
 module simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs 3 0
 module simd/aom_dsp/x86/highbd_subtract_sse2.rs 1 0
-module simd/aom_dsp/x86/highbd_variance_avx2.rs 24 0
-module simd/aom_dsp/x86/highbd_variance_sse2.rs 3 0
+module simd/aom_dsp/x86/highbd_variance_avx2.rs 21 0
+module simd/aom_dsp/x86/highbd_variance_sse2.rs 1 0
 module simd/aom_dsp/x86/highbd_variance_sse4.rs 4 0
-module simd/aom_dsp/x86/intrapred_avx2.rs 126 0
-module simd/aom_dsp/x86/intrapred_sse2.rs 112 0
-module simd/aom_dsp/x86/intrapred_sse4.rs 32 0
-module simd/aom_dsp/x86/intrapred_ssse3.rs 95 0
+module simd/aom_dsp/x86/intrapred_avx2.rs 88 0
+module simd/aom_dsp/x86/intrapred_sse2.rs 99 0
+module simd/aom_dsp/x86/intrapred_sse4.rs 10 0
+module simd/aom_dsp/x86/intrapred_ssse3.rs 84 0
 module simd/aom_dsp/x86/intrapred_utils.rs 4 0
 module simd/aom_dsp/x86/intrapred_x86.rs 2 0
 module simd/aom_dsp/x86/loopfilter_avx2.rs 5 0
-module simd/aom_dsp/x86/loopfilter_sse2.rs 25 0
+module simd/aom_dsp/x86/loopfilter_sse2.rs 24 0
 module simd/aom_dsp/x86/lpf_common_sse2.rs 17 0
 module simd/aom_dsp/x86/mem_sse2.rs 5 0
-module simd/aom_dsp/x86/quantize_avx2.rs 10 0
+module simd/aom_dsp/x86/quantize_avx2.rs 6 0
 module simd/aom_dsp/x86/quantize_sse2.rs 1 0
-module simd/aom_dsp/x86/quantize_ssse3.rs 2 0
+module simd/aom_dsp/x86/quantize_ssse3.rs 1 0
 module simd/aom_dsp/x86/quantize_x86.rs 9 0
-module simd/aom_dsp/x86/sse_avx2.rs 10 0
-module simd/aom_dsp/x86/sse_sse4.rs 8 0
+module simd/aom_dsp/x86/sse_avx2.rs 2 0
+module simd/aom_dsp/x86/sse_sse4.rs 2 0
 module simd/aom_dsp/x86/subtract_avx2.rs 1 0
-module simd/aom_dsp/x86/sum_squares_avx2.rs 6 0
-module simd/aom_dsp/x86/sum_squares_sse2.rs 14 0
+module simd/aom_dsp/x86/sum_squares_avx2.rs 4 0
+module simd/aom_dsp/x86/sum_squares_sse2.rs 12 0
 module simd/aom_dsp/x86/synonyms.rs 10 0
 module simd/aom_dsp/x86/synonyms_avx2.rs 7 0
 module simd/aom_dsp/x86/transpose_sse2.rs 10 0
 module simd/aom_dsp/x86/txfm_common_avx2.rs 21 0
 module simd/aom_dsp/x86/txfm_common_sse2.rs 0 0 forbid
-module simd/aom_dsp/x86/variance_avx2.rs 38 0
-module simd/aom_dsp/x86/variance_sse2.rs 46 0
+module simd/aom_dsp/x86/variance_avx2.rs 26 0
+module simd/aom_dsp/x86/variance_sse2.rs 34 0
 module simd/aom_ports/aarch64_cpudetect.rs 0 0 forbid
-module simd/av1/common/arm/av1_inv_txfm_neon.rs 5 0
+module simd/av1/common/arm/av1_inv_txfm_neon.rs 4 0
 module simd/av1/common/arm/av1_txfm_neon.rs 1 0
 module simd/av1/common/arm/cdef_block_neon.rs 6 0
 module simd/av1/common/arm/cfl_neon.rs 17 0
@@ -277,15 +277,15 @@ module simd/av1/common/arm/selfguided_neon.rs 3 0
 module simd/av1/common/arm/wiener_convolve_neon.rs 1 0
 module simd/av1/common/av1_txfm.rs 0 0 forbid
 module simd/av1/common/inv_txfm_tables.rs 0 0 forbid
-module simd/av1/common/x86/av1_inv_txfm_avx2.rs 34 0
-module simd/av1/common/x86/av1_inv_txfm_ssse3.rs 52 0
+module simd/av1/common/x86/av1_inv_txfm_avx2.rs 30 0
+module simd/av1/common/x86/av1_inv_txfm_ssse3.rs 47 0
 module simd/av1/common/x86/av1_txfm_sse2.rs 22 0
 module simd/av1/common/x86/av1_txfm_sse4.rs 3 0
 module simd/av1/common/x86/cdef_block_avx2.rs 18 0
 module simd/av1/common/x86/cdef_block_sse4.rs 18 0
-module simd/av1/common/x86/cfl_avx2.rs 54 0
+module simd/av1/common/x86/cfl_avx2.rs 53 0
 module simd/av1/common/x86/cfl_sse2.rs 16 0
-module simd/av1/common/x86/cfl_ssse3.rs 131 0
+module simd/av1/common/x86/cfl_ssse3.rs 128 0
 module simd/av1/common/x86/filterintra_sse4.rs 2 0
 module simd/av1/common/x86/highbd_inv_txfm_avx2.rs 7 0
 module simd/av1/common/x86/highbd_inv_txfm_sse4.rs 17 0
@@ -293,8 +293,8 @@ module simd/av1/common/x86/highbd_txfm_utility_sse4.rs 5 0
 module simd/av1/common/x86/highbd_wiener_convolve_avx2.rs 1 0
 module simd/av1/common/x86/highbd_wiener_convolve_ssse3.rs 1 0
 module simd/av1/common/x86/intra_edge_sse4.rs 4 0
-module simd/av1/common/x86/selfguided_avx2.rs 15 0
-module simd/av1/common/x86/selfguided_sse4.rs 14 0
+module simd/av1/common/x86/selfguided_avx2.rs 5 0
+module simd/av1/common/x86/selfguided_sse4.rs 4 0
 module simd/av1/common/x86/wiener_convolve_avx2.rs 1 0
 module simd/av1/common/x86/wiener_convolve_sse2.rs 1 0
 module simd/av1/encoder/arm/av1_error_neon.rs 2 0
@@ -311,13 +311,13 @@ module simd/av1/encoder/arm/rdopt_neon.rs 1 0
 module simd/av1/encoder/arm/shift_neon.rs 0 0 forbid
 module simd/av1/encoder/arm/txfm_neon.rs 0 0 forbid
 module simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs 3 0
-module simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs 40 0
-module simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs 13 0
+module simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs 31 0
+module simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs 7 0
 module simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs 33 0
 module simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs 1 0
-module simd/av1/encoder/x86/av1_highbd_quantize_sse4.rs 3 0
-module simd/av1/encoder/x86/av1_quantize_avx2.rs 11 0
-module simd/av1/encoder/x86/av1_quantize_sse2.rs 7 0
+module simd/av1/encoder/x86/av1_highbd_quantize_sse4.rs 2 0
+module simd/av1/encoder/x86/av1_quantize_avx2.rs 4 0
+module simd/av1/encoder/x86/av1_quantize_sse2.rs 5 0
 module simd/av1/encoder/x86/av1_txfm1d_sse4.rs 2 0
 module simd/av1/encoder/x86/cnn_avx2.rs 9 0
 module simd/av1/encoder/x86/encodetxb_avx2.rs 1 0
@@ -326,11 +326,11 @@ module simd/av1/encoder/x86/encodetxb_sse4.rs 1 0
 module simd/av1/encoder/x86/error_intrin_avx2.rs 2 0
 module simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs 1 0
 module simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs 9 0
-module simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs 45 0
-module simd/av1/encoder/x86/ml_avx2.rs 5 0
+module simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs 34 0
+module simd/av1/encoder/x86/ml_avx2.rs 2 0
 module simd/av1/encoder/x86/ml_sse3.rs 7 0
 module simd/av1/encoder/x86/model_rd_sse2.rs 1 0
-module simd/av1/encoder/x86/rdopt_avx2.rs 2 0
-module simd/av1/encoder/x86/rdopt_sse4.rs 2 0
+module simd/av1/encoder/x86/rdopt_avx2.rs 1 0
+module simd/av1/encoder/x86/rdopt_sse4.rs 1 0
 module simd/mod.rs 0 0
 copies 0
