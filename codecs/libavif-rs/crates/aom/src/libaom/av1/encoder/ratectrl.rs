@@ -3940,6 +3940,7 @@ mod core_impl {
         cpi.rt_reduce_num_ref_buffers = plan.rt_reduce_num_ref_buffers;
     }
 
+    #[derive(Clone, Copy)]
     pub(super) struct SceneDetectSetup {
         pub(super) sb_cols: i32,
         pub(super) sb_rows: i32,
@@ -5358,6 +5359,36 @@ mod raw_host {
             }
         }
 
+        #[cfg(test)]
+        pub(super) fn with_test_planes(
+            src: &'a [u8],
+            stride: i32,
+            w: i32,
+            h: i32,
+            err: &'a mut aom_internal_error_info,
+        ) -> Self {
+            assert!(
+                stride >= 0 && w >= 0 && h >= 0 && (h as usize) * (stride as usize) <= src.len()
+            );
+            Self::with_planes(
+                ptr::null_mut(),
+                src.as_ptr(),
+                stride,
+                w,
+                h,
+                src.as_ptr(),
+                stride,
+                w,
+                h,
+                0,
+                1,
+                1,
+                None,
+                None,
+                err,
+            )
+        }
+
         #[allow(clippy::too_many_arguments)]
         fn with_planes(
             cpi: *mut AV1_COMP,
@@ -5705,10 +5736,11 @@ mod raw_host {
                     assert!(
                         *s_w >= 0
                             && *s_h >= 0
-                            && *bw > 0
-                            && *bh > 0
+                            && *bw == 128
+                            && *bh == 128
                             && !self.src_y.is_null()
                             && !self.other_y.is_null()
+                            && !self.err.is_null()
                             && *pos_row >= 0
                             && *pos_col >= 0
                             && *pos_row + *bh <= self.src_h_lim
@@ -5931,6 +5963,10 @@ mod raw_host {
                         RawRcRes::Out(core_impl::RcOut::Unit)
                     }
                     core_impl::RcOp::AllocSadBlk(want) => {
+                        assert!(
+                            want >= 0 && !(*cpi).common.error.is_null(),
+                            "AllocSadBlk negative want or null error"
+                        );
                         aom_free((*cpi).src_sad_blk_64x64.cast());
                         (*cpi).src_sad_blk_64x64 = ptr::null_mut();
                         (*cpi).src_sad_blk_alloc_size = 0;
@@ -6035,12 +6071,24 @@ mod raw_host {
                         aom_free(sv.cast());
                         RawRcRes::Out(core_impl::RcOut::IntPro(mv_c, mv_r, sc, sr))
                     }
-                    core_impl::RcOp::CrEstimateBits(cf) => RawRcRes::Out(core_impl::RcOut::I32(
-                        av1_cyclic_refresh_estimate_bits_at_q(cpi, cf),
-                    )),
-                    core_impl::RcOp::CrBitsPerMb(qi, cf) => RawRcRes::Out(core_impl::RcOut::I32(
-                        av1_cyclic_refresh_rc_bits_per_mb(cpi, qi, cf),
-                    )),
+                    core_impl::RcOp::CrEstimateBits(cf) => {
+                        assert!(
+                            !(*cpi).cyclic_refresh.is_null() && !(*cpi).common.seq_params.is_null(),
+                            "CrEstimateBits null cyclic_refresh or seq_params"
+                        );
+                        RawRcRes::Out(core_impl::RcOut::I32(
+                            av1_cyclic_refresh_estimate_bits_at_q(cpi, cf),
+                        ))
+                    }
+                    core_impl::RcOp::CrBitsPerMb(qi, cf) => {
+                        assert!(
+                            !(*cpi).cyclic_refresh.is_null() && !(*cpi).common.seq_params.is_null(),
+                            "CrBitsPerMb null cyclic_refresh or seq_params"
+                        );
+                        RawRcRes::Out(core_impl::RcOut::I32(av1_cyclic_refresh_rc_bits_per_mb(
+                            cpi, qi, cf,
+                        )))
+                    }
                     core_impl::RcOp::SvcMinRefDist => {
                         RawRcRes::Out(core_impl::RcOut::I32(av1_svc_get_min_ref_dist(cpi)))
                     }
@@ -6073,9 +6121,14 @@ mod raw_host {
                                 }
                                 match slot {
                                     core_impl::RcfTargetSlot::Primary(i) => {
+                                        assert!(
+                                            !(*cpi).ppi.is_null() && i < 4,
+                                            "ApplyRcfPlan Primary null ppi or OOB"
+                                        );
                                         (*(*cpi).ppi).p_rc.rate_correction_factors[i] = factor
                                     }
                                     core_impl::RcfTargetSlot::FrameLevel(i) => {
+                                        assert!(i < 4, "ApplyRcfPlan FrameLevel OOB");
                                         (*cpi).rc.frame_level_rate_correction_factors[i] = factor
                                     }
                                 }
@@ -6092,7 +6145,11 @@ mod raw_host {
                             ),
                         );
                         assert!(
-                            sb_r >= 0 && sb_c >= 0 && !usrc.is_null() && !yv.is_null(),
+                            sb_r >= 0
+                                && sb_c >= 0
+                                && !(*cpi).ppi.is_null()
+                                && !usrc.is_null()
+                                && !yv.is_null(),
                             "RunCbrRecSseIfMatch invalid dims or null plane"
                         );
                         let v = if (*usrc).c2rust_unnamed.widths == (*yv).c2rust_unnamed.widths
@@ -6155,20 +6212,40 @@ mod raw_host {
                             (*cpi).rc.active_worst_quality = v;
                         }
                         if let Some(v) = arf_q {
+                            assert!(!(*cpi).ppi.is_null(), "ApplyPickQ null ppi");
                             (*(*cpi).ppi).p_rc.arf_q = v;
                         }
                         RawRcRes::Out(core_impl::RcOut::Unit)
                     }
                     core_impl::RcOp::SvcUpdateRestore => {
+                        assert!(
+                            !(*cpi).svc.layer_context.is_null(),
+                            "SvcUpdateRestore null layer_context"
+                        );
                         av1_update_temporal_layer_framerate(cpi);
                         av1_restore_layer_context(cpi);
                         RawRcRes::Out(core_impl::RcOut::Unit)
                     }
                     core_impl::RcOp::SvcResetKeyLayer => {
+                        assert!(
+                            !(*cpi).svc.layer_context.is_null(),
+                            "SvcResetKeyLayer null layer_context"
+                        );
+                        let total = usize::try_from((*cpi).svc.number_spatial_layers)
+                            .ok()
+                            .and_then(|s| {
+                                usize::try_from((*cpi).svc.number_temporal_layers)
+                                    .ok()?
+                                    .checked_mul(s)
+                            })
+                            .unwrap_or(0);
+                        let l = usize::try_from(
+                            (*cpi).svc.spatial_layer_id * (*cpi).svc.number_temporal_layers
+                                + (*cpi).svc.temporal_layer_id,
+                        )
+                        .expect("SvcResetKeyLayer negative layer");
+                        assert!(l < total, "SvcResetKeyLayer layer OOB");
                         av1_svc_reset_temporal_layers(cpi, 1);
-                        let l = ((*cpi).svc.spatial_layer_id * (*cpi).svc.number_temporal_layers
-                            + (*cpi).svc.temporal_layer_id)
-                            as usize;
                         (*(*cpi).svc.layer_context.add(l)).is_key_frame = 1;
                         RawRcRes::Out(core_impl::RcOut::Unit)
                     }
@@ -6184,6 +6261,7 @@ mod raw_host {
                         assert!(
                             sb_r >= 0
                                 && sb_c >= 0
+                                && !(*cpi).ppi.is_null()
                                 && !self.frame_input.is_null()
                                 && !(*self.frame_input).source.is_null(),
                             "RunSpatialVar null frame_input or negative dims"
@@ -6232,6 +6310,10 @@ mod raw_host {
                         let cm = &raw const (*cpi).common;
                         let cr_pct = if (*cpi).oxcf.q_cfg.aq_mode as i32 == CYCLIC_REFRESH_AQ as i32
                         {
+                            assert!(
+                                !(*cpi).cyclic_refresh.is_null(),
+                                "QueryFlags null cyclic_refresh"
+                            );
                             (*(*cpi).cyclic_refresh).percent_refresh
                         } else {
                             10
@@ -6239,6 +6321,11 @@ mod raw_host {
                         let sc = if (*cpi).oxcf.rc_cfg.mode as u32 == AOM_VBR as u32
                             || (*cpi).oxcf.rc_cfg.mode as u32 == AOM_CQ as u32
                         {
+                            assert!(
+                                !(*cpi).ppi.is_null()
+                                    && !(*(*cpi).ppi).twopass.stats_buf_ctx.is_null(),
+                                "QueryFlags null ppi or stats_buf_ctx"
+                            );
                             let ts = (*(*(*cpi).ppi).twopass.stats_buf_ctx).total_stats;
                             if ts.is_null() {
                                 0.0
@@ -6304,23 +6391,47 @@ mod raw_host {
                         is_rt_lag,
                         setup,
                     } => {
+                        assert!(
+                            !self.frame_input.is_null()
+                                && !(*cpi).ppi.is_null()
+                                && !(*cpi).common.seq_params.is_null(),
+                            "RunSceneDetectBody null frame_input/ppi/seq_params"
+                        );
                         let (usrc, ulast) =
                             ((*self.frame_input).source, (*self.frame_input).last_source);
+                        assert!(
+                            !usrc.is_null() && !ulast.is_null(),
+                            "RunSceneDetectBody null source or last_source"
+                        );
                         let am = ((*cpi).active_map.enabled != 0
                             && (*cpi).rc.percent_blocks_inactive > 0)
                             .then(|| {
-                                slice::from_raw_parts(
-                                    (*cpi).active_map.map,
-                                    ((*cpi).common.mi_params.mi_rows
-                                        * (*cpi).common.mi_params.mi_cols)
-                                        as usize,
-                                )
+                                assert!(
+                                    !(*cpi).active_map.map.is_null(),
+                                    "RunSceneDetectBody null active_map"
+                                );
+                                let mi_cnt = usize::try_from((*cpi).common.mi_params.mi_rows)
+                                    .ok()
+                                    .and_then(|r| {
+                                        usize::try_from((*cpi).common.mi_params.mi_cols)
+                                            .ok()?
+                                            .checked_mul(r)
+                                    })
+                                    .expect("RunSceneDetectBody mi dims overflow");
+                                slice::from_raw_parts((*cpi).active_map.map, mi_cnt)
                             });
                         let sad_blk = (!(*cpi).src_sad_blk_64x64.is_null()).then(|| {
-                            slice::from_raw_parts_mut(
-                                (*cpi).src_sad_blk_64x64,
-                                (setup.sb_cols * setup.sb_rows) as usize,
-                            )
+                            let sad_cnt = usize::try_from(setup.sb_rows)
+                                .ok()
+                                .and_then(|r| usize::try_from(setup.sb_cols).ok()?.checked_mul(r))
+                                .expect("RunSceneDetectBody sad_blk dims overflow");
+                            let alloc_cnt = usize::try_from((*cpi).src_sad_blk_alloc_size)
+                                .expect("RunSceneDetectBody negative sad_blk alloc_size");
+                            assert!(
+                                sad_cnt <= alloc_cnt,
+                                "RunSceneDetectBody sad_blk exceeds src_sad_blk_alloc_size"
+                            );
+                            slice::from_raw_parts_mut((*cpi).src_sad_blk_64x64, sad_cnt)
                         });
                         let (lc_p, n) = (
                             (*cpi).svc.layer_context,
@@ -7192,6 +7303,131 @@ mod tests {
                 assert!(bpm > 0);
                 assert!(qd <= 0);
             });
+
+            drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
+    }
+
+    #[test]
+    fn raw_rc_host_centralized_rule_a_guards_miri_safe() {
+        use ::core::mem::MaybeUninit;
+        use core_impl::RcOps;
+
+        let ppi =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        let mut err = MaybeUninit::<aom_internal_error_info>::zeroed();
+        // SAFETY: `ppi`, `cpi`, and `err` are exclusively owned by this test.
+        unsafe {
+            (*err.as_mut_ptr()).setjmp = 1;
+            (*ppi).seq_params.bit_depth = AOM_BITS_8;
+            (*cpi).ppi = ppi;
+            (*cpi).common.seq_params = &raw mut (*ppi).seq_params;
+            (*cpi).common.error = err.as_mut_ptr();
+
+            let main_host = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
+
+            // 1. Null `stats_buf_ctx` in `QueryFlags` (VBR mode) panics cleanly.
+            (*cpi).oxcf.rc_cfg.mode = AOM_VBR;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::QueryFlags);
+            }))
+            .is_err());
+            (*cpi).oxcf.rc_cfg.mode = AOM_CBR;
+
+            // 2. Null `cyclic_refresh` in `QueryFlags`, `CrEstimateBits`, `CrBitsPerMb`.
+            (*cpi).oxcf.q_cfg.aq_mode = CYCLIC_REFRESH_AQ as AQ_MODE;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::QueryFlags);
+            }))
+            .is_err());
+            (*cpi).oxcf.q_cfg.aq_mode = NO_AQ as AQ_MODE;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::CrEstimateBits(1.0));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::CrBitsPerMb(100, 1.0));
+            }))
+            .is_err());
+
+            // 3. Null `layer_context` in `SvcResetKeyLayer` and `SvcUpdateRestore`.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::SvcResetKeyLayer);
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::SvcUpdateRestore);
+            }))
+            .is_err());
+
+            // 4. Null `frame_input` in `RunSceneDetectBody` panics cleanly.
+            let bad_setup = core_impl::SceneDetectSetup {
+                sb_cols: 4,
+                sb_rows: 4,
+                border: 0,
+                alloc_sad_blk: None,
+                min_thresh: 0,
+                thresh: 5,
+                is_screen: false,
+                prev_avg: 0,
+            };
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::RunSceneDetectBody {
+                    src_w: 256,
+                    src_h: 256,
+                    is_rt_lag: false,
+                    setup: bad_setup,
+                });
+            }))
+            .is_err());
+
+            // 5. `RunSceneDetectBody` rejects `sb_rows * sb_cols > src_sad_blk_alloc_size`.
+            let mut y_buf = [0u8; 64 * 64];
+            let mut yv = MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed().assume_init();
+            yv.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+            yv.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+            yv.c2rust_unnamed_3.c2rust_unnamed.y_stride = 64;
+            yv.c2rust_unnamed_4.c2rust_unnamed.y_buffer = y_buf.as_mut_ptr();
+            let yv_ptr = &raw mut yv;
+            let mut fin = MaybeUninit::<EncodeFrameInput>::zeroed().assume_init();
+            fin.source = yv_ptr;
+            fin.last_source = yv_ptr;
+            let mut sad_small = [0u64; 2];
+            (*cpi).src_sad_blk_64x64 = sad_small.as_mut_ptr();
+            (*cpi).src_sad_blk_alloc_size = 2;
+            let fin_host =
+                raw_host::RawRcHost::new(cpi, &raw const fin, raw_host::RcAccess::MainMut);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fin_host.op(core_impl::RcOp::RunSceneDetectBody {
+                    src_w: 256,
+                    src_h: 256,
+                    is_rt_lag: false,
+                    setup: bad_setup,
+                });
+            }))
+            .is_err());
+            (*cpi).src_sad_blk_64x64 = ptr::null_mut();
+            (*cpi).src_sad_blk_alloc_size = 0;
+
+            // 6. `IntProMatch` rejects non-128x128 block dims even when planes are valid.
+            let mut err_val = err.assume_init();
+            let plane_host =
+                raw_host::RawRcHost::with_test_planes(&y_buf, 64, 64, 64, &mut err_val);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                plane_host.op(core_impl::RcOp::IntProMatch {
+                    pos_col: 0,
+                    pos_row: 0,
+                    s_w: 0,
+                    s_h: 0,
+                    bw: 64,
+                    bh: 64,
+                    row_norm: 0,
+                    col_norm: 0,
+                });
+            }))
+            .is_err());
 
             drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
             drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));

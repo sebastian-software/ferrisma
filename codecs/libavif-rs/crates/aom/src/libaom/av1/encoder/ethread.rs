@@ -3128,7 +3128,10 @@ mod raw_host {
         sync_mutex_cap: i32,
         sync_cond_cap: i32,
         sync_cols_cap: i32,
-        creating_workers: i32,
+        sync_mutex_inited: Vec<bool>,
+        sync_cond_inited: Vec<bool>,
+        workers_cap: i32,
+        tile_thr_data_cap: i32,
         _borrow: PhantomData<&'a ()>,
     }
 
@@ -3152,7 +3155,10 @@ mod raw_host {
                 sync_mutex_cap: 0,
                 sync_cond_cap: 0,
                 sync_cols_cap: 0,
-                creating_workers: 0,
+                sync_mutex_inited: Vec::new(),
+                sync_cond_inited: Vec::new(),
+                workers_cap: 0,
+                tile_thr_data_cap: 0,
                 _borrow: PhantomData,
             };
             match init {
@@ -3313,9 +3319,91 @@ mod raw_host {
             p
         }
 
+        fn check_ffi_host(&self, act: &MainFfi) {
+            match act {
+                MainFfi::GetSetjmp(t)
+                | MainFfi::ReportAlloc(t, ..)
+                | MainFfi::InternalErr(t, ..) => match t {
+                    core::ErrTarget::CpiCm => assert!(
+                        !self.err_override.is_null()
+                            || !self.cm_override.is_null()
+                            || !self.cpi.is_null(),
+                        "ethread host missing cpi/cm/err"
+                    ),
+                    core::ErrTarget::Ppi => {
+                        assert!(!self.ppi.is_null(), "ethread host missing ppi")
+                    }
+                },
+                MainFfi::CopyErrToPpi(core::ScopeTarget::CpiCm) => {
+                    assert!(!self.cpi.is_null(), "CopyErrToPpi(CpiCm) null cpi")
+                }
+                MainFfi::CopyErrToPpi(core::ScopeTarget::FpmtFrame(fi)) => assert!(
+                    !self.ppi.is_null() && *fi < MAX_PARALLEL_FRAMES as usize,
+                    "CopyErrToPpi(FpmtFrame) null ppi or OOB"
+                ),
+                MainFfi::InitCondOrMutex(_, p) => assert!(
+                    !self.cpi.is_null() && !p.is_null(),
+                    "InitCondOrMutex null cpi or ptr"
+                ),
+                MainFfi::SyncStep(target, ..) => match target {
+                    core::SyncTarget::RowSync => {
+                        assert!(!self.row_sync.is_null(), "SyncStep(RowSync) null row_sync")
+                    }
+                    core::SyncTarget::TplSync => assert!(
+                        !self.tpl_sync.is_null() || !self.cpi.is_null(),
+                        "SyncStep(TplSync) null tpl_sync/cpi"
+                    ),
+                    core::SyncTarget::TileRow(_) | core::SyncTarget::IntraRow => {
+                        assert!(!self.cpi.is_null(), "SyncStep null cpi")
+                    }
+                },
+                MainFfi::FillI32(p, len, _) => {
+                    assert!(*len == 0 || !p.is_null(), "FillI32 null ptr")
+                }
+                MainFfi::FreePtr(_) => {}
+                MainFfi::ReallocLf(..)
+                | MainFfi::ReallocLr(..)
+                | MainFfi::CpiHelpers(..)
+                | MainFfi::BindWorker(..)
+                | MainFfi::WorkerMbOp(..)
+                | MainFfi::DeltaLfSb(..)
+                | MainFfi::PackBsStep(..)
+                | MainFfi::PackBsCompact(..)
+                | MainFfi::InitTplSyncRun(..)
+                | MainFfi::FillIntraSync(..) => {
+                    assert!(
+                        !self.cpi.is_null(),
+                        "RawEthreadHost mode mismatch: null cpi"
+                    )
+                }
+                MainFfi::AllocTdSub(..)
+                | MainFfi::FpmtBindRestore(..)
+                | MainFfi::ResetParallelCurFrames(..)
+                | MainFfi::StoreParallelTctx(..) => {
+                    assert!(
+                        !self.ppi.is_null(),
+                        "RawEthreadHost mode mismatch: null ppi"
+                    )
+                }
+                MainFfi::WorkerPool(k, ..) => match k {
+                    2 | 3 => assert!(
+                        !self.mt_override.is_null() || !self.cpi.is_null(),
+                        "WorkerPool launch/sync requires mt_override or cpi"
+                    ),
+                    _ => assert!(!self.ppi.is_null(), "WorkerPool requires non-null ppi"),
+                },
+                MainFfi::PpiRead(k) => match k {
+                    0 | 6 | 7 => assert!(!self.cpi.is_null(), "PpiRead requires non-null cpi"),
+                    _ => assert!(!self.ppi.is_null(), "PpiRead requires non-null ppi"),
+                },
+            }
+        }
+
         fn ffi_main(&mut self, act: MainFfi) -> (i32, i32) {
-            // SAFETY: main-thread FFI primitives while workers are idle (or during launch/sync);
-            // all worker, tile, sync-row, and FPMT indices are bounds-checked before `.offset`.
+            self.check_ffi_host(&act);
+            // SAFETY: central `check_ffi_host` verified required `cpi`/`ppi`/`row_sync`/`tpl_sync`
+            // pointers above; main-thread FFI primitives run while workers are idle (or during
+            // launch/sync) and all worker, tile, sync-row, and FPMT indices are bounds-checked.
             unsafe {
                 let (cpi_p, ppi_p, rs_p, ts_p, err_ov, cm_ov, mt_ov) = (
                     self.cpi,
@@ -3444,10 +3532,19 @@ mod raw_host {
                     MainFfi::CopyErrToPpi(t) => {
                         let (d, s) = match t {
                             core::ScopeTarget::CpiCm => {
+                                assert!(
+                                    !(*cpi_p).ppi.is_null() && !(*cpi_p).common.error.is_null(),
+                                    "CopyErrToPpi(CpiCm) null ppi or error"
+                                );
                                 (&raw mut (*(*cpi_p).ppi).error, (*cpi_p).common.error)
                             }
                             core::ScopeTarget::FpmtFrame(fi) => {
-                                assert!(fi < MAX_PARALLEL_FRAMES as usize, "ethread fpmt OOB");
+                                assert!(
+                                    fi < MAX_PARALLEL_FRAMES as usize
+                                        && !(*ppi_p).parallel_cpi[fi].is_null()
+                                        && !(*(*ppi_p).parallel_cpi[fi]).common.error.is_null(),
+                                    "CopyErrToPpi(FpmtFrame) OOB or null parallel_cpi"
+                                );
                                 (
                                     &raw mut (*ppi_p).error,
                                     (*(*ppi_p).parallel_cpi[fi]).common.error,
@@ -3500,6 +3597,8 @@ mod raw_host {
                                 self.sync_mutex_cap = if !p.is_null() { idx } else { 0 };
                                 self.sync_cond_cap = 0;
                                 self.sync_cols_cap = 0;
+                                self.sync_mutex_inited = vec![false; self.sync_mutex_cap as usize];
+                                self.sync_cond_inited.clear();
                                 (i32::from(!p.is_null()), 0)
                             }
                             1 => {
@@ -3507,34 +3606,41 @@ mod raw_host {
                                     self.sync_target == Some(target)
                                         && !(*mp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_mutex_cap,
-                                    "ethread sync mutex init OOB or after free"
+                                        && idx < self.sync_mutex_cap
+                                        && !self.sync_mutex_inited[idx as usize],
+                                    "ethread sync mutex init OOB, duplicate, or after free"
                                 );
-                                (
-                                    i32::from(
-                                        sync_op(SyncOp::MutexInit(
-                                            (*mp).offset(idx as isize),
-                                            ptr::null(),
-                                        )) == 0,
-                                    ),
-                                    0,
-                                )
+                                let ok = sync_op(SyncOp::MutexInit(
+                                    (*mp).offset(idx as isize),
+                                    ptr::null(),
+                                )) == 0;
+                                if ok {
+                                    self.sync_mutex_inited[idx as usize] = true;
+                                }
+                                (i32::from(ok), 0)
                             }
                             2 => {
                                 assert!(
                                     self.sync_target == Some(target)
                                         && !(*mp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_mutex_cap,
-                                    "ethread sync mutex destroy OOB"
+                                        && idx < self.sync_mutex_cap
+                                        && self.sync_mutex_inited[idx as usize],
+                                    "ethread sync mutex destroy OOB or uninitialized"
                                 );
+                                self.sync_mutex_inited[idx as usize] = false;
                                 sync_op(SyncOp::MutexDestroy((*mp).offset(idx as isize)));
                                 (0, 0)
                             }
                             3 => {
+                                assert!(
+                                    self.sync_mutex_inited.iter().all(|&b| !b),
+                                    "ethread sync mutex free while initialized"
+                                );
                                 aom_free((*mp).cast());
                                 *mp = ptr::null_mut();
                                 self.sync_mutex_cap = 0;
+                                self.sync_mutex_inited.clear();
                                 (0, 0)
                             }
                             4 => {
@@ -3546,6 +3652,7 @@ mod raw_host {
                                 );
                                 *cp = p.cast();
                                 self.sync_cond_cap = if !p.is_null() { idx } else { 0 };
+                                self.sync_cond_inited = vec![false; self.sync_cond_cap as usize];
                                 (i32::from(!p.is_null()), 0)
                             }
                             5 => {
@@ -3553,34 +3660,41 @@ mod raw_host {
                                     self.sync_target == Some(target)
                                         && !(*cp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_cond_cap,
-                                    "ethread sync cond init OOB or after free"
+                                        && idx < self.sync_cond_cap
+                                        && !self.sync_cond_inited[idx as usize],
+                                    "ethread sync cond init OOB, duplicate, or after free"
                                 );
-                                (
-                                    i32::from(
-                                        sync_op(SyncOp::CondInit(
-                                            (*cp).offset(idx as isize),
-                                            ptr::null(),
-                                        )) == 0,
-                                    ),
-                                    0,
-                                )
+                                let ok = sync_op(SyncOp::CondInit(
+                                    (*cp).offset(idx as isize),
+                                    ptr::null(),
+                                )) == 0;
+                                if ok {
+                                    self.sync_cond_inited[idx as usize] = true;
+                                }
+                                (i32::from(ok), 0)
                             }
                             6 => {
                                 assert!(
                                     self.sync_target == Some(target)
                                         && !(*cp).is_null()
                                         && idx >= 0
-                                        && idx < self.sync_cond_cap,
-                                    "ethread sync cond destroy OOB"
+                                        && idx < self.sync_cond_cap
+                                        && self.sync_cond_inited[idx as usize],
+                                    "ethread sync cond destroy OOB or uninitialized"
                                 );
+                                self.sync_cond_inited[idx as usize] = false;
                                 sync_op(SyncOp::CondDestroy((*cp).offset(idx as isize)));
                                 (0, 0)
                             }
                             7 => {
+                                assert!(
+                                    self.sync_cond_inited.iter().all(|&b| !b),
+                                    "ethread sync cond free while initialized"
+                                );
                                 aom_free((*cp).cast());
                                 *cp = ptr::null_mut();
                                 self.sync_cond_cap = 0;
+                                self.sync_cond_inited.clear();
                                 (0, 0)
                             }
                             8 => {
@@ -3600,8 +3714,10 @@ mod raw_host {
                                         && idx >= 0
                                         && idx == self.sync_mutex_cap
                                         && idx == self.sync_cond_cap
-                                        && idx == self.sync_cols_cap,
-                                    "ethread CommitSyncHeader rows mismatch"
+                                        && idx == self.sync_cols_cap
+                                        && self.sync_mutex_inited.iter().all(|&b| b)
+                                        && self.sync_cond_inited.iter().all(|&b| b),
+                                    "ethread CommitSyncHeader rows or init mismatch"
                                 );
                                 *rp = idx;
                                 *sp = 1;
@@ -3613,14 +3729,16 @@ mod raw_host {
                                 if self.sync_target == Some(target) {
                                     if !(*mp).is_null() {
                                         assert!(
-                                            rows <= self.sync_mutex_cap,
-                                            "ethread sync mutex rows mismatch"
+                                            rows == self.sync_mutex_cap
+                                                && self.sync_mutex_inited.iter().all(|&b| b),
+                                            "ethread DestroySyncArrays uninit or rows mismatch (mutex)"
                                         );
                                     }
                                     if !(*cp).is_null() {
                                         assert!(
-                                            rows <= self.sync_cond_cap,
-                                            "ethread sync cond rows mismatch"
+                                            rows == self.sync_cond_cap
+                                                && self.sync_cond_inited.iter().all(|&b| b),
+                                            "ethread DestroySyncArrays uninit or rows mismatch (cond)"
                                         );
                                     }
                                 }
@@ -3647,6 +3765,8 @@ mod raw_host {
                                     self.sync_mutex_cap = 0;
                                     self.sync_cond_cap = 0;
                                     self.sync_cols_cap = 0;
+                                    self.sync_mutex_inited.clear();
+                                    self.sync_cond_inited.clear();
                                 }
                                 match target {
                                     core::SyncTarget::RowSync => {
@@ -3710,6 +3830,7 @@ mod raw_host {
                         let cm = &raw mut (*cpi_p).common;
                         match k {
                             0 => {
+                                assert!(!(*cpi_p).ppi.is_null(), "CpiHelpers(0) null ppi");
                                 let p = &raw const (*(*cpi_p).ppi).p_mt_info;
                                 (
                                     av1_get_num_mod_workers_for_alloc(p, a as u32),
@@ -3769,6 +3890,7 @@ mod raw_host {
                                 (0, 0)
                             }
                             12 => {
+                                assert!(!(*cm).seq_params.is_null(), "CpiHelpers(12) null seq");
                                 let method = (*cpi_p).sf.lpf_sf.lpf_pick;
                                 core::check_lpf_pipeline_invariants(
                                     method,
@@ -3827,7 +3949,9 @@ mod raw_host {
                     }
                     MainFfi::AllocTdSub(k, i, p, msg) => {
                         assert!(
-                            i > 0 && i < (*ppi_p).p_mt_info.num_workers,
+                            !(*ppi_p).p_mt_info.tile_thr_data.is_null()
+                                && i > 0
+                                && i < (*ppi_p).p_mt_info.num_workers,
                             "ethread worker OOB"
                         );
                         let th = (*ppi_p).p_mt_info.tile_thr_data.offset(i as isize);
@@ -3838,12 +3962,19 @@ mod raw_host {
                                 (*th).td = td;
                                 (*th).original_td = td;
                             }
-                            1 => av1_setup_shared_coeff_buffer(
-                                &raw mut (*ppi_p).seq_params,
-                                &raw mut (*(*th).td).shared_coeff_buf,
-                                &raw mut (*ppi_p).error,
-                            ),
+                            1 => {
+                                assert!(!(*th).td.is_null(), "AllocTdSub(1) null td");
+                                av1_setup_shared_coeff_buffer(
+                                    &raw mut (*ppi_p).seq_params,
+                                    &raw mut (*(*th).td).shared_coeff_buf,
+                                    &raw mut (*ppi_p).error,
+                                )
+                            }
                             2 => {
+                                assert!(
+                                    !(*th).td.is_null() && !(*ppi_p).cpi.is_null(),
+                                    "AllocTdSub(2) null td or cpi"
+                                );
                                 let td = (*th).td;
                                 (*td).firstpass_ctx = av1_alloc_pmc(
                                     (*ppi_p).cpi,
@@ -3859,6 +3990,10 @@ mod raw_host {
                                 }
                             }
                             3 => {
+                                assert!(
+                                    !(*th).td.is_null() && !(*ppi_p).cpi.is_null(),
+                                    "AllocTdSub(3) null td or cpi"
+                                );
                                 if av1_setup_sms_tree((*ppi_p).cpi, (*th).td) != 0 {
                                     aom_internal_error(
                                         &raw mut (*ppi_p).error,
@@ -3868,6 +4003,7 @@ mod raw_host {
                                 }
                             }
                             4 => {
+                                assert!(!(*th).td.is_null(), "AllocTdSub(4) null td");
                                 let td = (*th).td;
                                 alloc_obmc_buffers(
                                     &raw mut (*td).obmc_buffer,
@@ -3886,8 +4022,15 @@ mod raw_host {
                         let wi = aom_get_worker_interface();
                         match k {
                             0 => {
-                                assert!(i >= 0 && i < self.creating_workers, "ethread worker OOB");
                                 let p = &raw mut (*ppi_p).p_mt_info;
+                                assert!(
+                                    i >= 0
+                                        && i < self.workers_cap
+                                        && i < self.tile_thr_data_cap
+                                        && !(*p).workers.is_null()
+                                        && !(*p).tile_thr_data.is_null(),
+                                    "ethread worker or tile_thr_data cap OOB"
+                                );
                                 let (w, th) = (
                                     (*p).workers.offset(i as isize),
                                     (*p).tile_thr_data.offset(i as isize),
@@ -3905,7 +4048,9 @@ mod raw_host {
                             }
                             1 => {
                                 assert!(
-                                    i >= 0 && i < (*ppi_p).p_mt_info.num_workers,
+                                    !(*ppi_p).p_mt_info.workers.is_null()
+                                        && i >= 0
+                                        && i < (*ppi_p).p_mt_info.num_workers,
                                     "ethread worker OOB"
                                 );
                                 ((*wi).end.expect("non-null"))(
@@ -3998,6 +4143,10 @@ mod raw_host {
                                     "ethread fpmt OOB"
                                 );
                                 let w = (*ppi_p).p_mt_info.p_workers[i as usize];
+                                assert!(
+                                    !w.is_null() && (*w).hook.is_some(),
+                                    "LaunchFpmtWorker null or unbound worker"
+                                );
                                 if i == 0 {
                                     ((*wi).execute.expect("non-null"))(w);
                                 } else {
@@ -4011,9 +4160,11 @@ mod raw_host {
                                     "ethread fpmt OOB"
                                 );
                                 let w = (*ppi_p).p_mt_info.p_workers[i as usize];
+                                assert!(!w.is_null(), "SyncFpmtWorker null worker");
                                 if ((*wi).sync.expect("non-null"))(w) == 0 {
-                                    self.fpmt_err =
-                                        (*(*ppi_p).parallel_cpi[i as usize]).common.error;
+                                    let pc = (*ppi_p).parallel_cpi[i as usize];
+                                    assert!(!pc.is_null(), "SyncFpmtWorker null parallel_cpi");
+                                    self.fpmt_err = (*pc).common.error;
                                 }
                                 (0, 0)
                             }
@@ -4025,8 +4176,10 @@ mod raw_host {
                             }
                             8 => {
                                 assert!(
-                                    i >= 0 && (i as usize) < MAX_PARALLEL_FRAMES as usize,
-                                    "ethread fpmt OOB"
+                                    i >= 0
+                                        && (i as usize) < MAX_PARALLEL_FRAMES as usize
+                                        && !(*ppi_p).parallel_cpi[i as usize].is_null(),
+                                    "ethread fpmt OOB or null parallel_cpi"
                                 );
                                 av1_release_scaled_references_fpmt(
                                     (*ppi_p).parallel_cpi[i as usize],
@@ -4034,6 +4187,7 @@ mod raw_host {
                                 (0, 0)
                             }
                             9 => {
+                                assert!(!(*ppi_p).cpi.is_null(), "DecRefCountsFpmt null cpi");
                                 av1_decrement_ref_counts_fpmt(
                                     (*(*ppi_p).cpi).common.buffer_pool,
                                     a,
@@ -4051,10 +4205,14 @@ mod raw_host {
                         );
                         let p = &raw mut (*ppi_p).p_mt_info;
                         let cur_cpi = (*ppi_p).parallel_cpi[fi];
+                        assert!(!cur_cpi.is_null(), "FpmtBindRestore null parallel_cpi");
                         let (mt, cm) = (&raw mut (*cur_cpi).mt_info, &raw mut (*cur_cpi).common);
                         if is_prep {
                             assert!(
-                                woff >= 0 && woff + wff <= (*p).num_workers,
+                                !(*p).workers.is_null()
+                                    && !(*p).tile_thr_data.is_null()
+                                    && woff >= 0
+                                    && woff + wff <= (*p).num_workers,
                                 "ethread fpmt worker OOB"
                             );
                             let fw = (*p).workers.offset(woff as isize);
@@ -4165,15 +4323,22 @@ mod raw_host {
                         assert!(i >= 0 && i < (*mt).num_workers, "ethread worker OOB");
                         let main_td = &raw mut (*cpi_p).td;
                         let td = if k == 2 {
-                            (*(*(*mt).workers.offset(i as isize))
-                                .data1
-                                .cast::<EncWorkerData>())
-                            .td
+                            assert!(!(*mt).workers.is_null(), "WorkerMbOp(2) null workers");
+                            let d1 = (*(*mt).workers.offset(i as isize)).data1;
+                            assert!(!d1.is_null(), "WorkerMbOp(2) null worker data1");
+                            (*d1.cast::<EncWorkerData>()).td
                         } else if i == 0 {
                             main_td
                         } else {
+                            assert!(
+                                !(*mt).tile_thr_data.is_null(),
+                                "WorkerMbOp null tile_thr_data"
+                            );
                             (*(*mt).tile_thr_data.offset(i as isize)).original_td
                         };
+                        if k != 0 && k != 14 {
+                            assert!(!td.is_null(), "WorkerMbOp null td");
+                        }
                         match k {
                             0 => {
                                 if !td.is_null() {
@@ -4222,6 +4387,7 @@ mod raw_host {
                             }
                             5 => {
                                 if td != main_td {
+                                    assert!(!(*cpi_p).ppi.is_null(), "WorkerMbOp(5) null ppi");
                                     av1_init_obmc_buffer(&raw mut (*td).mb.obmc_buffer);
                                     if !tpl_alloc_temp_buffers(
                                         &raw mut (*td).tpl_tmp_buffers,
@@ -4282,19 +4448,35 @@ mod raw_host {
                                 }
                             }
                             13 => av1_reset_pack_bs_thread_data(td),
-                            14 => av1_accumulate_pack_bs_thread_data(
-                                cpi_p,
-                                (*(*mt).tile_thr_data.offset(i as isize)).td,
-                            ),
+                            14 => {
+                                assert!(
+                                    !(*mt).tile_thr_data.is_null(),
+                                    "WorkerMbOp(14) null tile_thr_data"
+                                );
+                                av1_accumulate_pack_bs_thread_data(
+                                    cpi_p,
+                                    (*(*mt).tile_thr_data.offset(i as isize)).td,
+                                )
+                            }
                             _ => unreachable!(),
                         }
                         (0, 0)
                     }
                     MainFfi::DeltaLfSb(mr, mc, sbs, multi, lfc) => {
                         let (cm, xd) = (&raw const (*cpi_p).common, &raw mut (*cpi_p).td.mb.e_mbd);
+                        assert!(
+                            !(*cm).mi_params.mi_grid_base.is_null()
+                                && mr >= 0
+                                && mc >= 0
+                                && mr < (*cm).mi_params.mi_rows
+                                && mc < (*cm).mi_params.mi_cols,
+                            "DeltaLfSb null mi_grid_base or OOB"
+                        );
                         let off = ((*cm).mi_params.mi_stride * mr + mc) as isize;
+                        let slot = *(*cm).mi_params.mi_grid_base.offset(off);
+                        assert!(!slot.is_null(), "DeltaLfSb null mi slot");
                         core::update_delta_lf_sb(
-                            &mut **(*cm).mi_params.mi_grid_base.offset(off),
+                            &mut *slot,
                             &mut (*xd).delta_lf,
                             &mut (*xd).delta_lf_from_base,
                             sbs,
@@ -4414,12 +4596,16 @@ mod raw_host {
                         (0, 0)
                     }
                     MainFfi::PpiRead(k) => match k {
-                        0 => (
-                            (*(*cpi_p).ppi).rtc_ref.non_reference_frame,
-                            (*(*cpi_p).ppi).tpl_data.tpl_mt_sync.rows,
-                        ),
+                        0 => {
+                            assert!(!(*cpi_p).ppi.is_null(), "PpiRead(0) null ppi");
+                            (
+                                (*(*cpi_p).ppi).rtc_ref.non_reference_frame,
+                                (*(*cpi_p).ppi).tpl_data.tpl_mt_sync.rows,
+                            )
+                        }
                         1 => {
                             let cpi = (*ppi_p).cpi;
+                            assert!(!cpi.is_null(), "PpiRead(1) null cpi");
                             (
                                 i32::from(is_src_var_for_4x4_sub_blocks_caching_enabled(cpi)),
                                 (*cpi).oxcf.kf_cfg.key_freq_max,
@@ -4427,6 +4613,10 @@ mod raw_host {
                         }
                         2 => {
                             let cpi = (*ppi_p).cpi;
+                            assert!(
+                                !cpi.is_null() && !(*cpi).common.seq_params.is_null(),
+                                "PpiRead(2) null cpi or seq_params"
+                            );
                             (
                                 i32::from((*(*cpi).common.seq_params).sb_size),
                                 i32::from(
@@ -4437,6 +4627,7 @@ mod raw_host {
                         }
                         3 => {
                             let cpi = (*ppi_p).cpi;
+                            assert!(!cpi.is_null(), "PpiRead(3) null cpi");
                             (
                                 (*cpi).common.mi_params.mi_rows,
                                 (*cpi).common.mi_params.mi_cols,
@@ -4444,38 +4635,54 @@ mod raw_host {
                         }
                         4 => {
                             let cpi = (*ppi_p).cpi;
+                            assert!(
+                                !cpi.is_null() && !(*cpi).common.seq_params.is_null(),
+                                "PpiRead(4) null cpi or seq_params"
+                            );
                             (
                                 (*(*cpi).common.seq_params).mib_size_log2,
-                                i32::from(
-                                    !cpi.is_null()
-                                        && (*(*cpi).common.seq_params).sb_size == BLOCK_64X64,
-                                ),
+                                i32::from((*(*cpi).common.seq_params).sb_size == BLOCK_64X64),
                             )
                         }
-                        5 => (i32::from((*(*ppi_p).cpi).gf_frame_index), 0),
+                        5 => {
+                            assert!(!(*ppi_p).cpi.is_null(), "PpiRead(5) null cpi");
+                            (i32::from((*(*ppi_p).cpi).gf_frame_index), 0)
+                        }
                         6 => {
                             let seq = (*cpi_p).common.seq_params;
+                            assert!(!seq.is_null(), "PpiRead(6) null seq_params");
                             ((*seq).mib_size_log2, (*seq).mib_size)
                         }
-                        7 => (i32::from((*(*cpi_p).common.seq_params).sb_size), 0),
+                        7 => {
+                            assert!(
+                                !(*cpi_p).common.seq_params.is_null(),
+                                "PpiRead(7) null seq_params"
+                            );
+                            (i32::from((*(*cpi_p).common.seq_params).sb_size), 0)
+                        }
                         _ => unreachable!(),
                     },
                     MainFfi::ResetParallelCurFrames(n) => {
                         assert!(
-                            n as usize <= MAX_PARALLEL_FRAMES as usize,
+                            n >= 0 && n as usize <= MAX_PARALLEL_FRAMES as usize,
                             "ethread fpmt count OOB"
                         );
                         for i in 1..n as usize {
-                            let cf = (*(*ppi_p).parallel_cpi[i]).common.cur_frame;
+                            let pc = (*ppi_p).parallel_cpi[i];
+                            assert!(!pc.is_null(), "ResetParallelCurFrames null parallel_cpi");
+                            let cf = (*pc).common.cur_frame;
                             if !cf.is_null() {
                                 (*cf).ref_count -= 1;
-                                (*(*ppi_p).parallel_cpi[i]).common.cur_frame = ptr::null_mut();
+                                (*pc).common.cur_frame = ptr::null_mut();
                             }
                         }
                         (0, 0)
                     }
                     MainFfi::StoreParallelTctx(j, p) => {
-                        assert!(j < MAX_PARALLEL_FRAMES as usize, "ethread fpmt OOB");
+                        assert!(
+                            j < MAX_PARALLEL_FRAMES as usize && !(*ppi_p).parallel_cpi[j].is_null(),
+                            "ethread fpmt OOB or null parallel_cpi"
+                        );
                         (*(*ppi_p).parallel_cpi[j]).td.tctx = p.cast();
                         (0, 0)
                     }
@@ -4589,6 +4796,15 @@ mod raw_host {
             target: core::ScopeTarget,
             body: &mut dyn FnMut(&mut Self),
         ) -> bool {
+            match target {
+                core::ScopeTarget::CpiCm => {
+                    assert!(!self.cpi.is_null(), "with_scope(CpiCm) null cpi")
+                }
+                core::ScopeTarget::FpmtFrame(fi) => assert!(
+                    !self.ppi.is_null() && fi < MAX_PARALLEL_FRAMES as usize,
+                    "with_scope(FpmtFrame) null ppi or OOB"
+                ),
+            }
             // SAFETY: `RawEthreadHost` holds valid main-thread error info for `target`.
             unsafe {
                 let err = match target {
@@ -4596,12 +4812,13 @@ mod raw_host {
                     core::ScopeTarget::FpmtFrame(fi) => {
                         assert!(
                             fi < (*self.ppi).num_fp_contexts as usize
-                                && fi < MAX_PARALLEL_FRAMES as usize,
-                            "ethread fpmt OOB"
+                                && !(*self.ppi).parallel_cpi[fi].is_null(),
+                            "ethread fpmt OOB or null parallel_cpi"
                         );
                         (*(*self.ppi).parallel_cpi[fi]).common.error
                     }
                 };
+                assert!(!err.is_null(), "with_scope null error_info");
                 let ok = crate::jump::scope((&raw mut (*err).jmp).cast(), || {
                     (*err).setjmp = 1;
                     body(self);
@@ -4920,11 +5137,12 @@ mod raw_host {
                     };
                     match slot {
                         core::AllocSlot::Workers(n) => {
-                            self.creating_workers = n as i32;
+                            self.workers_cap = n as i32;
                             self.with_ppi_mut(|ppi, _| ppi.p_mt_info.workers = ptr.cast());
                         }
-                        core::AllocSlot::TileThrData(_) => {
-                            self.with_ppi_mut(|ppi, _| ppi.p_mt_info.tile_thr_data = ptr.cast())
+                        core::AllocSlot::TileThrData(n) => {
+                            self.tile_thr_data_cap = n as i32;
+                            self.with_ppi_mut(|ppi, _| ppi.p_mt_info.tile_thr_data = ptr.cast());
                         }
                         core::AllocSlot::RowCtx(idx, _) => {
                             self.with_tile_mut(idx, |_, t| t.row_ctx = ptr.cast())
@@ -5928,11 +6146,34 @@ mod raw_host {
                     );
                     (*cpi).tile_data.offset(tid as isize)
                 };
+                let lock_mtx = |m: *mut pthread_mutex_t| {
+                    assert!(!m.is_null(), "RawWorkerHost null mutex");
+                    sync_op(SyncOp::MutexLock(m));
+                };
+                let unlock_mtx = |m: *mut pthread_mutex_t| {
+                    assert!(!m.is_null(), "RawWorkerHost null mutex");
+                    sync_op(SyncOp::MutexUnlock(m));
+                };
+                let bcast_cond = |c: *mut pthread_cond_t| {
+                    assert!(!c.is_null(), "RawWorkerHost null cond");
+                    sync_op(SyncOp::CondBroadcast(c));
+                };
+                let wait_cond = |c: *mut pthread_cond_t, m: *mut pthread_mutex_t| {
+                    assert!(
+                        !c.is_null() && !m.is_null(),
+                        "RawWorkerHost null cond/mutex"
+                    );
+                    sync_op(SyncOp::CondWait(c, m));
+                };
                 match act {
                     WorkerRaw::RowEncSnap(is_fp) => {
                         let tid = (*th).thread_id;
-                        assert!((0..64).contains(&tid), "ethread worker thread_id OOB");
+                        assert!(
+                            (0..64).contains(&tid) && !(*cm).seq_params.is_null(),
+                            "ethread worker thread_id OOB or null seq_params"
+                        );
                         if !is_fp {
+                            assert!(!td.is_null(), "RowEncSnap null td");
                             (*td).mb.e_mbd.tile_ctx = (*cm).fc;
                         }
                         WorkerRawOut::RowEnc(
@@ -5945,8 +6186,10 @@ mod raw_host {
                         )
                     }
                     WorkerRaw::AllocFreePc(alloc) => {
+                        assert!(!td.is_null(), "AllocFreePc null td");
                         if alloc {
                             if (*cpi).sf.rt_sf.use_nonrd_pick_mode != 0 {
+                                assert!(!(*cm).seq_params.is_null(), "AllocFreePc null seq_params");
                                 (*td).pc_root = av1_alloc_pc_tree_node((*(*cm).seq_params).sb_size);
                                 if (*td).pc_root.is_null() {
                                     aom_internal_error(
@@ -5973,14 +6216,14 @@ mod raw_host {
                     WorkerRaw::RowLock(lock, is_fp) => {
                         let er = &raw mut (*cpi).mt_info.enc_row_mt;
                         if lock {
-                            sync_op(SyncOp::MutexLock((*er).mutex_));
+                            lock_mtx((*er).mutex_);
                             WorkerRawOut::Bool(if is_fp {
                                 (*er).firstpass_mt_exit
                             } else {
                                 (*er).row_mt_exit
                             })
                         } else {
-                            sync_op(SyncOp::MutexUnlock((*er).mutex_));
+                            unlock_mtx((*er).mutex_);
                             WorkerRawOut::Unit
                         }
                     }
@@ -5996,12 +6239,15 @@ mod raw_host {
                         }
                         WorkerRawOut::OptPair(job, (*t).tile_info.mi_row_end)
                     }
-                    WorkerRaw::TileGrid => WorkerRawOut::Tuple4(
-                        (*cm).tiles.rows,
-                        (*cm).tiles.cols,
-                        (*(*cm).seq_params).mib_size_log2,
-                        (*cm).mi_params.mi_rows,
-                    ),
+                    WorkerRaw::TileGrid => {
+                        assert!(!(*cm).seq_params.is_null(), "TileGrid null seq_params");
+                        WorkerRawOut::Tuple4(
+                            (*cm).tiles.rows,
+                            (*cm).tiles.cols,
+                            (*(*cm).seq_params).mib_size_log2,
+                            (*cm).mi_params.mi_rows,
+                        )
+                    }
                     WorkerRaw::ReadTileState(idx) => {
                         let t = tile_at(idx);
                         let s = &raw const (*t).row_mt_sync;
@@ -6012,16 +6258,29 @@ mod raw_host {
                         )
                     }
                     WorkerRaw::RunFpRow(tid, mi_row, uh_log2, fp_bs) => {
+                        assert!(!td.is_null(), "RunFpRow null td");
                         let t = tile_at(tid);
                         av1_first_pass_row(cpi, td, t, mi_row >> uh_log2, fp_bs);
                         let mtx = (*cpi).mt_info.enc_row_mt.mutex_;
-                        sync_op(SyncOp::MutexLock(mtx));
+                        lock_mtx(mtx);
                         (*t).row_mt_sync.num_threads_working -= 1;
-                        sync_op(SyncOp::MutexUnlock(mtx));
+                        unlock_mtx(mtx);
                         WorkerRawOut::Unit
                     }
                     WorkerRaw::RunEncSbRow(tid, mi_row, mib_log2) => {
+                        assert!(
+                            !td.is_null() && !(*cm).seq_params.is_null(),
+                            "RunEncSbRow null td or seq_params"
+                        );
                         let t = tile_at(tid);
+                        let er = &raw mut (*cpi).mt_info.enc_row_mt;
+                        let sb_row = mi_row >> mib_log2;
+                        assert!(
+                            sb_row >= 0
+                                && sb_row < (*er).allocated_sb_rows
+                                && !(*er).num_tile_cols_done.is_null(),
+                            "RunEncSbRow num_tile_cols_done OOB"
+                        );
                         let ti = (*t).tile_info;
                         (*td).mb.e_mbd.tile_ctx = (*td).tctx;
                         (*td).mb.tile_pb_ctx = &raw mut (*t).tctx;
@@ -6047,18 +6306,16 @@ mod raw_host {
                             );
                         }
                         av1_encode_sb_row(cpi, td, ti.tile_row, ti.tile_col, mi_row);
-                        let er = &raw mut (*cpi).mt_info.enc_row_mt;
-                        sync_op(SyncOp::MutexLock((*er).mutex_));
+                        lock_mtx((*er).mutex_);
                         (*t).abs_sum_level = (*t).abs_sum_level.wrapping_add((*td).abs_sum_level);
                         (*t).row_mt_sync.num_threads_working -= 1;
-                        *(*er)
-                            .num_tile_cols_done
-                            .offset((mi_row >> mib_log2) as isize) += 1;
-                        sync_op(SyncOp::CondBroadcast((*er).cond_));
-                        sync_op(SyncOp::MutexUnlock((*er).mutex_));
+                        *(*er).num_tile_cols_done.offset(sb_row as isize) += 1;
+                        bcast_cond((*er).cond_);
+                        unlock_mtx((*er).mutex_);
                         WorkerRawOut::Unit
                     }
                     WorkerRaw::NextLfJob => {
+                        assert!(!(*th).lf_sync.is_null(), "NextLfJob null lf_sync");
                         let ji = get_lf_job_info((*th).lf_sync);
                         if ji.is_null() {
                             WorkerRawOut::LfJob(None)
@@ -6083,19 +6340,31 @@ mod raw_host {
                     ) => {
                         let er = &raw mut (*cpi).mt_info.enc_row_mt;
                         let done = (*er).num_tile_cols_done;
-                        sync_op(SyncOp::MutexLock((*er).mutex_));
+                        assert!(
+                            !done.is_null()
+                                && cur_sb >= 0
+                                && cur_sb < (*er).allocated_sb_rows
+                                && next_sb >= 0
+                                && next_sb < (*er).allocated_sb_rows,
+                            "WaitAndRunLf num_tile_cols_done OOB"
+                        );
+                        lock_mtx((*er).mutex_);
                         while core::lpf_should_wait(
                             (*er).row_mt_exit,
                             *done.offset(cur_sb as isize),
                             *done.offset(next_sb as isize),
                             tc,
                         ) {
-                            sync_op(SyncOp::CondWait((*er).cond_, (*er).mutex_));
+                            wait_cond((*er).cond_, (*er).mutex_);
                         }
                         let exit = (*er).row_mt_exit;
-                        sync_op(SyncOp::MutexUnlock((*er).mutex_));
+                        unlock_mtx((*er).mutex_);
                         if !exit {
                             let lfd = (*th).lf_data;
+                            assert!(
+                                !lfd.is_null() && !(*th).lf_sync.is_null(),
+                                "WaitAndRunLf null lf_data/lf_sync"
+                            );
                             av1_thread_loop_filter_rows(
                                 (*lfd).frame_buffer,
                                 (*lfd).cm,
@@ -6115,20 +6384,22 @@ mod raw_host {
                         WorkerRawOut::Bool(exit)
                     }
                     WorkerRaw::AbortRowExit(is_fp, do_lpf) => {
+                        assert!(!(*cm).seq_params.is_null(), "AbortRowExit null seq_params");
                         let er = &raw mut (*cpi).mt_info.enc_row_mt;
-                        sync_op(SyncOp::MutexLock((*er).mutex_));
+                        lock_mtx((*er).mutex_);
                         if is_fp {
                             (*er).firstpass_mt_exit = true;
                         } else {
                             (*er).row_mt_exit = true;
-                            sync_op(SyncOp::CondBroadcast((*er).cond_));
+                            bcast_cond((*er).cond_);
                         }
-                        sync_op(SyncOp::MutexUnlock((*er).mutex_));
+                        unlock_mtx((*er).mutex_);
                         if do_lpf {
                             let lf = (*th).lf_sync;
-                            sync_op(SyncOp::MutexLock((*lf).job_mutex));
+                            assert!(!lf.is_null(), "AbortRowExit null lf_sync");
+                            lock_mtx((*lf).job_mutex);
                             (*lf).lf_mt_exit = true;
-                            sync_op(SyncOp::MutexUnlock((*lf).job_mutex));
+                            unlock_mtx((*lf).job_mutex);
                             av1_set_vert_loop_filter_done(
                                 cm,
                                 lf,
@@ -6158,6 +6429,7 @@ mod raw_host {
                         (*cpi).mt_info.num_workers,
                     ),
                     WorkerRaw::RunTileEnc(t, tr, tc) => {
+                        assert!(!td.is_null(), "RunTileEnc null td");
                         let tile = tile_at(t);
                         (*td).mb.e_mbd.tile_ctx = &raw mut (*tile).tctx;
                         (*td).mb.tile_pb_ctx = &raw mut (*tile).tctx;
@@ -6165,6 +6437,10 @@ mod raw_host {
                         WorkerRawOut::Unit
                     }
                     WorkerRaw::TplInit => {
+                        assert!(
+                            !td.is_null() && !(*cpi).ppi.is_null(),
+                            "TplInit null td or ppi"
+                        );
                         av1_init_tpl_txfm_stats(&raw mut (*td).tpl_txfm_stats);
                         WorkerRawOut::Tuple4(
                             (*th).start,
@@ -6174,6 +6450,7 @@ mod raw_host {
                         )
                     }
                     WorkerRaw::RunTplRow(mi_row, mi_h, bsize, tx_size) => {
+                        assert!(!td.is_null(), "RunTplRow null td");
                         let x = &raw mut (*td).mb;
                         av1_set_mv_row_limits(
                             &raw mut (*cm).mi_params,
@@ -6194,10 +6471,11 @@ mod raw_host {
                         WorkerRawOut::Unit
                     }
                     WorkerRaw::AbortTpl => {
+                        assert!(!(*cpi).ppi.is_null(), "AbortTpl null ppi");
                         let tm = &raw mut (*cpi).mt_info.tpl_row_mt;
-                        sync_op(SyncOp::MutexLock((*tm).mutex_));
+                        lock_mtx((*tm).mutex_);
                         (*tm).tpl_mt_exit = true;
-                        sync_op(SyncOp::MutexUnlock((*tm).mutex_));
+                        unlock_mtx((*tm).mutex_);
                         WorkerRawOut::Tuple4(
                             (*cm).mi_params.mi_rows,
                             (*cm).mi_params.mi_cols,
@@ -6206,6 +6484,7 @@ mod raw_host {
                         )
                     }
                     WorkerRaw::SignalTplSync(r, cols) => {
+                        assert!(!(*cpi).ppi.is_null(), "SignalTplSync null ppi");
                         let sw = (*cpi).mt_info.tpl_row_mt.sync_write_ptr.expect("non-null");
                         sw(
                             &raw mut (*(*cpi).ppi).tpl_data.tpl_mt_sync,
@@ -6239,8 +6518,7 @@ mod raw_host {
                         }
                         1 => {
                             let ts = &raw mut (*cpi).mt_info.tf_sync;
-                            assert!(!(*ts).mutex_.is_null(), "TfNextJob null mutex");
-                            sync_op(SyncOp::MutexLock((*ts).mutex_));
+                            lock_mtx((*ts).mutex_);
                             let mut nr = (*ts).next_tf_row;
                             let job = core::tf_next_row_job(
                                 (*ts).tf_mt_exit,
@@ -6250,7 +6528,7 @@ mod raw_host {
                             if job.is_some() {
                                 (*ts).next_tf_row = nr;
                             }
-                            sync_op(SyncOp::MutexUnlock((*ts).mutex_));
+                            unlock_mtx((*ts).mutex_);
                             WorkerRawOut::OptPair(job, 0)
                         }
                         2 => {
@@ -6279,10 +6557,9 @@ mod raw_host {
                         }
                         4 => {
                             let ts = &raw mut (*cpi).mt_info.tf_sync;
-                            assert!(!(*ts).mutex_.is_null(), "TfAbort null mutex");
-                            sync_op(SyncOp::MutexLock((*ts).mutex_));
+                            lock_mtx((*ts).mutex_);
                             (*ts).tf_mt_exit = true;
-                            sync_op(SyncOp::MutexUnlock((*ts).mutex_));
+                            unlock_mtx((*ts).mutex_);
                             WorkerRawOut::Unit
                         }
                         _ => unreachable!(),
@@ -6308,7 +6585,7 @@ mod raw_host {
                                 ptr::read(&raw const (*gi).reference_frames),
                             );
                             let mut dir = a;
-                            sync_op(SyncOp::MutexLock((*gs).mutex_));
+                            lock_mtx((*gs).mutex_);
                             let (mut nf, ee) = (
                                 ptr::read(&raw const (*gs).job_info.next_frame_to_process),
                                 ptr::read(&raw const (*gs).job_info.early_exit),
@@ -6323,10 +6600,11 @@ mod raw_host {
                                 &mut dir,
                             );
                             ptr::write(&raw mut (*gs).job_info.next_frame_to_process, nf);
-                            sync_op(SyncOp::MutexUnlock((*gs).mutex_));
+                            unlock_mtx((*gs).mutex_);
                             WorkerRawOut::OptPair(job, dir)
                         }
                         2 => {
+                            assert!(!td.is_null(), "GmRunJob null td");
                             let (gi, gd) = (&raw mut (*cpi).gm_info, &raw mut (*td).gm_data);
                             av1_compute_gm_for_valid_ref_frames(
                                 cpi,
@@ -6339,21 +6617,21 @@ mod raw_host {
                                 (*gi).segment_map_h,
                             );
                             let gs = &raw mut (*cpi).mt_info.gm_sync;
-                            sync_op(SyncOp::MutexLock((*gs).mutex_));
+                            lock_mtx((*gs).mutex_);
                             if core::gm_should_early_exit(
                                 prune,
                                 (*cm).global_motion[a as usize].wmtype,
                             ) {
                                 (*gs).job_info.early_exit[b as usize] = 1;
                             }
-                            sync_op(SyncOp::MutexUnlock((*gs).mutex_));
+                            unlock_mtx((*gs).mutex_);
                             WorkerRawOut::Unit
                         }
                         3 => {
                             let gs = &raw mut (*cpi).mt_info.gm_sync;
-                            sync_op(SyncOp::MutexLock((*gs).mutex_));
+                            lock_mtx((*gs).mutex_);
                             (*gs).gm_mt_exit = true;
-                            sync_op(SyncOp::MutexUnlock((*gs).mutex_));
+                            unlock_mtx((*gs).mutex_);
                             WorkerRawOut::Unit
                         }
                         _ => unreachable!(),
@@ -6366,11 +6644,12 @@ mod raw_host {
                             0,
                         ),
                         1 => {
+                            assert!(!(*cpi).ppi.is_null(), "WienerNextJob null ppi");
                             let (er, ir) = (
                                 &raw mut (*cpi).mt_info.enc_row_mt,
                                 &raw mut (*(*cpi).ppi).intra_row_mt_sync,
                             );
-                            sync_op(SyncOp::MutexLock((*er).mutex_));
+                            lock_mtx((*er).mutex_);
                             let job = if (*er).mb_wiener_mt_exit {
                                 None
                             } else {
@@ -6383,13 +6662,13 @@ mod raw_host {
                                 }
                                 res
                             };
-                            sync_op(SyncOp::MutexUnlock((*er).mutex_));
+                            unlock_mtx((*er).mutex_);
                             WorkerRawOut::OptPair(job, 0)
                         }
                         2 => {
                             assert!(
-                                !self.wiener.is_null() && !td.is_null(),
-                                "WienerRunRow null scratch or td"
+                                !self.wiener.is_null() && !td.is_null() && !(*cpi).ppi.is_null(),
+                                "WienerRunRow null scratch, td, or ppi"
                             );
                             let sc = self.wiener;
                             av1_calc_mb_wiener_var_row(
@@ -6406,16 +6685,16 @@ mod raw_host {
                                 (*td).wiener_tmp_pred_buf,
                             );
                             let mtx = (*cpi).mt_info.enc_row_mt.mutex_;
-                            sync_op(SyncOp::MutexLock(mtx));
+                            lock_mtx(mtx);
                             (*(*cpi).ppi).intra_row_mt_sync.num_threads_working -= 1;
-                            sync_op(SyncOp::MutexUnlock(mtx));
+                            unlock_mtx(mtx);
                             WorkerRawOut::Unit
                         }
                         3 => {
                             let er = &raw mut (*cpi).mt_info.enc_row_mt;
-                            sync_op(SyncOp::MutexLock((*er).mutex_));
+                            lock_mtx((*er).mutex_);
                             (*er).mb_wiener_mt_exit = true;
-                            sync_op(SyncOp::MutexUnlock((*er).mutex_));
+                            unlock_mtx((*er).mutex_);
                             WorkerRawOut::Tuple4(
                                 (*cm).mi_params.mi_rows,
                                 (*cm).mi_params.mi_cols,
@@ -6424,6 +6703,7 @@ mod raw_host {
                             )
                         }
                         4 => {
+                            assert!(!(*cpi).ppi.is_null(), "WienerSignalSync null ppi");
                             let sw = (*cpi)
                                 .mt_info
                                 .intra_mt
@@ -6440,7 +6720,7 @@ mod raw_host {
                                 &raw mut (*cpi).mt_info.pack_bs_sync,
                                 (*cm).tiles.cols * (*cm).tiles.rows,
                             );
-                            sync_op(SyncOp::MutexLock((*ps).mutex_));
+                            lock_mtx((*ps).mutex_);
                             let mut nj = (*ps).next_job_idx;
                             let job =
                                 core::next_pack_bs_job_index((*ps).pack_bs_mt_exit, &mut nj, nt)
@@ -6457,7 +6737,7 @@ mod raw_host {
                                         )
                                     });
                             (*ps).next_job_idx = nj;
-                            sync_op(SyncOp::MutexUnlock((*ps).mutex_));
+                            unlock_mtx((*ps).mutex_);
                             WorkerRawOut::OptPair(job, 0)
                         }
                         1 => {
@@ -6479,10 +6759,9 @@ mod raw_host {
                         }
                         2 => {
                             let ps = &raw mut (*cpi).mt_info.pack_bs_sync;
-                            assert!(!(*ps).mutex_.is_null(), "PackBsAbort null mutex");
-                            sync_op(SyncOp::MutexLock((*ps).mutex_));
+                            lock_mtx((*ps).mutex_);
                             (*ps).pack_bs_mt_exit = true;
-                            sync_op(SyncOp::MutexUnlock((*ps).mutex_));
+                            unlock_mtx((*ps).mutex_);
                             WorkerRawOut::Unit
                         }
                         3 => {
@@ -6492,11 +6771,8 @@ mod raw_host {
                             );
                             let (cs, ctx) =
                                 (self.arg2.cast::<AV1CdefSync>(), (*cpi).cdef_search_ctx);
-                            assert!(
-                                !(*cs).mutex_.is_null() && !(*ctx).mi_params.is_null(),
-                                "CdefNextJob null mutex or mi_params"
-                            );
-                            sync_op(SyncOp::MutexLock((*cs).mutex_));
+                            assert!(!(*ctx).mi_params.is_null(), "CdefNextJob null mi_params");
+                            lock_mtx((*cs).mutex_);
                             let (mut fbr, mut fbc, mut eof, mut sbc) =
                                 ((*cs).fbr, (*cs).fbc, (*cs).end_of_frame, (*ctx).sb_count);
                             let mp = (*ctx).mi_params;
@@ -6514,7 +6790,7 @@ mod raw_host {
                             (*cs).fbc = fbc;
                             (*cs).end_of_frame = eof;
                             (*ctx).sb_count = sbc;
-                            sync_op(SyncOp::MutexUnlock((*cs).mutex_));
+                            unlock_mtx((*cs).mutex_);
                             WorkerRawOut::Cdef(job)
                         }
                         4 => {
@@ -6535,10 +6811,9 @@ mod raw_host {
                         5 => {
                             assert!(!self.arg2.is_null(), "CdefAbort null arg2");
                             let cs = self.arg2.cast::<AV1CdefSync>();
-                            assert!(!(*cs).mutex_.is_null(), "CdefAbort null mutex");
-                            sync_op(SyncOp::MutexLock((*cs).mutex_));
+                            lock_mtx((*cs).mutex_);
                             (*cs).cdef_mt_exit = true;
-                            sync_op(SyncOp::MutexUnlock((*cs).mutex_));
+                            unlock_mtx((*cs).mutex_);
                             WorkerRawOut::Unit
                         }
                         _ => unreachable!(),
@@ -6590,6 +6865,10 @@ mod raw_host {
             body: &mut dyn FnMut(&mut Self) -> i32,
             on_err: &mut dyn FnMut(&mut Self) -> i32,
         ) -> i32 {
+            assert!(
+                !self.thread_data.is_null(),
+                "RawWorkerHost::with_worker_scope null thread_data"
+            );
             // SAFETY: `self.thread_data` is exclusively owned by this worker thread for the hook call.
             unsafe {
                 let err = &raw mut (*self.thread_data).error_info;
@@ -8805,11 +9084,12 @@ mod tests {
         unsafe impl<T> Sync for SendPtr<T> {}
 
         let cpi_raw = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
-        let mut tiles = vec![unsafe { MaybeUninit::<TileDataEnc>::zeroed().assume_init() }; 2];
+        let tiles_raw = Box::into_raw(Box::new(MaybeUninit::<[TileDataEnc; 2]>::zeroed()))
+            .cast::<TileDataEnc>();
         let mut th0 = unsafe { MaybeUninit::<EncWorkerData>::zeroed().assume_init() };
         let mut th1 = unsafe { MaybeUninit::<EncWorkerData>::zeroed().assume_init() };
-        let mut td0 = Box::new(unsafe { MaybeUninit::<ThreadData>::zeroed().assume_init() });
-        let mut td1 = Box::new(unsafe { MaybeUninit::<ThreadData>::zeroed().assume_init() });
+        let td0 = Box::into_raw(Box::new(MaybeUninit::<ThreadData>::zeroed())).cast::<ThreadData>();
+        let td1 = Box::into_raw(Box::new(MaybeUninit::<ThreadData>::zeroed())).cast::<ThreadData>();
         let mut err: aom_internal_error_info = unsafe { mem::zeroed() };
         err.setjmp = 1;
 
@@ -8817,7 +9097,7 @@ mod tests {
         // are torn down only after all threads join.
         unsafe {
             (*cpi_raw).common.error = &raw mut err;
-            (*cpi_raw).tile_data = tiles.as_mut_ptr();
+            (*cpi_raw).tile_data = tiles_raw;
             (*cpi_raw).allocated_tiles = 2;
             (*cpi_raw).mt_info.num_workers = 2;
             // Exercise production `EnsurePrim` for `GmMutex` and `CdefMutex`.
@@ -8924,10 +9204,10 @@ mod tests {
 
             // Rule A + Rule B on `RawWorkerHost`: OOB tile, null scratch, null arg2, TfRestore order.
             th0.cpi = cpi_raw;
-            th0.td = &raw mut *td0;
+            th0.td = td0;
             th0.thread_id = 0;
             th1.cpi = cpi_raw;
-            th1.td = &raw mut *td1;
+            th1.td = td1;
             th1.thread_id = 1;
             let th0_ptr = (&raw mut th0).cast::<c_void>();
             let th1_ptr = (&raw mut th1).cast::<c_void>();
@@ -9044,7 +9324,221 @@ mod tests {
             sync_op(SyncOp::MutexDestroy(m));
             aom_free(m.cast());
             (*cpi_raw).mt_info.gm_sync.mutex_ = ptr::null_mut();
+            drop(Box::from_raw(td1.cast::<MaybeUninit<ThreadData>>()));
+            drop(Box::from_raw(td0.cast::<MaybeUninit<ThreadData>>()));
+            drop(Box::from_raw(
+                tiles_raw.cast::<MaybeUninit<[TileDataEnc; 2]>>(),
+            ));
             drop(Box::from_raw(cpi_raw.cast::<MaybeUninit<AV1_COMP>>()));
+        }
+    }
+
+    #[test]
+    fn raw_ethread_centralized_rule_a_guards_miri_safe() {
+        use super::core::{EthreadHost, WorkerHost};
+
+        let cpi_raw = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        let ppi_raw =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let mut th = unsafe { MaybeUninit::<EncWorkerData>::zeroed().assume_init() };
+        let td = Box::into_raw(Box::new(MaybeUninit::<ThreadData>::zeroed())).cast::<ThreadData>();
+        let tile =
+            Box::into_raw(Box::new(MaybeUninit::<TileDataEnc>::zeroed())).cast::<TileDataEnc>();
+        let mut seq = unsafe { MaybeUninit::<SequenceHeader>::zeroed().assume_init() };
+        let mut cdef_sync = unsafe { MaybeUninit::<AV1CdefSync>::zeroed().assume_init() };
+        let mut cdef_ctx = unsafe { MaybeUninit::<CdefSearchCtx>::zeroed().assume_init() };
+        let mut rs = core::default_row_mt_sync();
+
+        // SAFETY: all allocations are owned by this test and freed before return.
+        unsafe {
+            (*ppi_raw).error.setjmp = 1;
+            (*cpi_raw).common.seq_params = &raw mut seq;
+            (*cpi_raw).tile_data = tile;
+            (*cpi_raw).allocated_tiles = 1;
+            cdef_ctx.mi_params = &raw mut (*cpi_raw).common.mi_params;
+            (*cpi_raw).cdef_search_ctx = &raw mut cdef_ctx;
+
+            // 1. Central `ppi` null checks on a `Cpi`-only host.
+            let mut cpi_host =
+                raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::Cpi(cpi_raw));
+            for op in [
+                core::EthreadOp::TerminateWorker(0),
+                core::EthreadOp::InitParallelFrameCtx,
+                core::EthreadOp::SyncFpmtWorker(0),
+                core::EthreadOp::DecRefCountsFpmt(0),
+                core::EthreadOp::QueryInitTileThrData,
+                core::EthreadOp::QueryComputeFpCtx,
+                core::EthreadOp::LaunchFpmtWorker(0),
+                core::EthreadOp::CopyErrToPpi(core::ScopeTarget::FpmtFrame(0)),
+            ] {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    cpi_host.op(op);
+                }))
+                .is_err());
+            }
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpi_host.with_scope(core::ScopeTarget::FpmtFrame(0), &mut |_| {});
+            }))
+            .is_err());
+
+            // 2. Central `cpi` null checks on a `Ppi`-only host.
+            let mut ppi_host = raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::Ppi(
+                ppi_raw,
+                ptr::null(),
+                ptr::null_mut(),
+            ));
+            for op in [
+                core::EthreadOp::CopyErrToPpi(core::ScopeTarget::CpiCm),
+                core::EthreadOp::QueryInitMtSync,
+                core::EthreadOp::QueryTplMt,
+            ] {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ppi_host.op(op);
+                }))
+                .is_err());
+            }
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.with_scope(core::ScopeTarget::CpiCm, &mut |_| {});
+            }))
+            .is_err());
+
+            // 3. `LaunchFpmtWorker` rejects null `p_workers[0]` on `Ppi` host.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::LaunchFpmtWorker(0));
+            }))
+            .is_err());
+
+            // 4. Separate `tile_thr_data_cap` check in `InitResetSyncWorker(1)`.
+            ppi_host.op(core::EthreadOp::AllocInto(
+                core::AllocSlot::Workers(2),
+                c"workers",
+                1,
+                c"test",
+            ));
+            ppi_host.op(core::EthreadOp::AllocInto(
+                core::AllocSlot::TileThrData(1),
+                c"tile_thr",
+                1,
+                c"test",
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::InitResetSyncWorker(1));
+            }))
+            .is_err());
+            aom_free((*ppi_raw).p_mt_info.tile_thr_data.cast());
+            aom_free((*ppi_raw).p_mt_info.workers.cast());
+            (*ppi_raw).p_mt_info.tile_thr_data = ptr::null_mut();
+            (*ppi_raw).p_mt_info.workers = ptr::null_mut();
+
+            // 5. Uninitialized mutex/cond arrays reject both `CommitSyncHeader` and `DestroySyncArrays`.
+            let rs_ptr = &raw mut rs;
+            let mut sync_host = raw_host::RawEthreadHost::new(raw_host::RawEthreadInit::Sync(
+                rs_ptr,
+                ptr::null_mut(),
+            ));
+            assert!(matches!(
+                sync_host.op(core::EthreadOp::AllocSyncStep {
+                    target: core::SyncTarget::RowSync,
+                    kind: 0,
+                    idx_or_rows: 2,
+                }),
+                core::EthreadOut::Bool(true)
+            ));
+            assert!(matches!(
+                sync_host.op(core::EthreadOp::AllocSyncStep {
+                    target: core::SyncTarget::RowSync,
+                    kind: 4,
+                    idx_or_rows: 2,
+                }),
+                core::EthreadOut::Bool(true)
+            ));
+            assert!(matches!(
+                sync_host.op(core::EthreadOp::AllocSyncStep {
+                    target: core::SyncTarget::RowSync,
+                    kind: 8,
+                    idx_or_rows: 2,
+                }),
+                core::EthreadOut::Bool(true)
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sync_host.op(core::EthreadOp::CommitSyncHeader {
+                    target: core::SyncTarget::RowSync,
+                    rows: 2,
+                });
+            }))
+            .is_err());
+            (*rs_ptr).rows = 2;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sync_host.op(core::EthreadOp::DestroySyncArrays(
+                    core::SyncTarget::RowSync,
+                ));
+            }))
+            .is_err());
+            // Clean up the uninitialized sync arrays without destroying uninit mutexes/conds.
+            sync_host.op(core::EthreadOp::AllocSyncStep {
+                target: core::SyncTarget::RowSync,
+                kind: 3,
+                idx_or_rows: 0,
+            });
+            sync_host.op(core::EthreadOp::AllocSyncStep {
+                target: core::SyncTarget::RowSync,
+                kind: 7,
+                idx_or_rows: 0,
+            });
+            aom_free((*rs_ptr).num_finished_cols.cast());
+            (*rs_ptr).num_finished_cols = ptr::null_mut();
+
+            // 6. Central non-null mutex checks in `RawWorkerHost` & OOB `RunEncSbRow`.
+            (*cpi_raw).ppi = ppi_raw;
+            th.cpi = cpi_raw;
+            th.td = td;
+            th.thread_id = 0;
+            let mut wh = raw_host::RawWorkerHost::new(
+                (&raw mut th).cast(),
+                (&raw mut cdef_sync).cast(),
+                ptr::null_mut(),
+            );
+            for wop in [
+                core::WorkerOp::AcquireRowJob {
+                    cur_tile_id: 0,
+                    step: 4,
+                    is_firstpass: false,
+                    fp_block_size: BLOCK_16X16,
+                },
+                core::WorkerOp::AbortRowMt {
+                    is_firstpass: false,
+                    do_lpf: false,
+                },
+                core::WorkerOp::AbortTpl,
+                core::WorkerOp::GmNextJob {
+                    cur_dir: 0,
+                    prune: false,
+                },
+                core::WorkerOp::AbortGm,
+                core::WorkerOp::WienerNextJob(4, 4),
+                core::WorkerOp::AbortWiener(0),
+                core::WorkerOp::PackBsNextJob,
+                core::WorkerOp::AbortPackBs,
+                core::WorkerOp::TfNextJob,
+                core::WorkerOp::AbortTf,
+                core::WorkerOp::CdefNextJob,
+                core::WorkerOp::AbortCdef,
+                core::WorkerOp::RunEncSbRow {
+                    tile_id: 0,
+                    mi_row: 0,
+                    mib_size_log2: 4,
+                },
+            ] {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    wh.wop(wop);
+                }))
+                .is_err());
+            }
+
+            drop(Box::from_raw(tile.cast::<MaybeUninit<TileDataEnc>>()));
+            drop(Box::from_raw(td.cast::<MaybeUninit<ThreadData>>()));
+            drop(Box::from_raw(cpi_raw.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi_raw.cast::<MaybeUninit<AV1_PRIMARY>>()));
         }
     }
 }

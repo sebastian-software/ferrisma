@@ -3772,6 +3772,9 @@ mod raw_host {
         }
 
         // SAFETY: caller guarantees `fp` points to a valid `FULLPEL_MOTION_SEARCH_PARAMS` for `'a`.
+        // When `(*fp).mv_cost_params.mvjcost` / `mvcost[0..2]` are non-null, `mvjcost` must cover
+        // `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an initialized
+        // `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`.
         pub(super) unsafe fn for_fullpel(fp: *const FULLPEL_MOTION_SEARCH_PARAMS) -> Self {
             let mut h = Self::empty(HostMode::Fullpel);
             h.fp = fp;
@@ -3788,6 +3791,9 @@ mod raw_host {
 
         // SAFETY: caller guarantees `xd`, `cm`, `ms_params`, and optional `last_list`
         // (covering `last_list_len` entries when non-null) are valid for `'a`.
+        // When `(*ms_params).mv_cost_params.mvjcost` / `mvcost[0..2]` are non-null, `mvjcost`
+        // must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an
+        // initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`.
         pub(super) unsafe fn for_subpel(
             xd: *mut MACROBLOCKD,
             cm: *const AV1_COMMON,
@@ -3865,6 +3871,9 @@ mod raw_host {
         }
 
         // SAFETY: caller guarantees all non-null pointers in `init` are valid for `'a`.
+        // When `mv_cost_params` is provided with non-null `mvjcost` / `mvcost[0..2]`, `mvjcost`
+        // must cover `0..MV_JOINTS` and each `mvcost[i]` must point to the center of an
+        // initialized `2 * MV_MAX + 1` (`MV_VALS`) array valid for signed offsets `-MV_MAX..=MV_MAX`.
         pub(super) unsafe fn for_misc(init: MiscInit) -> Self {
             match init {
                 MiscInit::DsSad(s, r, v, bs, lim) => {
@@ -4066,6 +4075,7 @@ mod raw_host {
                         );
                         let p = (*r).buf.offset(off);
                         if !(*mb).mask.is_null() {
+                            assert!(!(*self.fp).vfp.is_null(), "FullpelSadOff null vfp");
                             (*(*self.fp).vfp).msdf.expect("non-null")(
                                 (*s).buf,
                                 (*s).stride,
@@ -4077,6 +4087,7 @@ mod raw_host {
                                 (*mb).inv_mask,
                             )
                         } else if !(*mb).second_pred.is_null() {
+                            assert!(!(*self.fp).vfp.is_null(), "FullpelSadOff null vfp");
                             (*(*self.fp).vfp).sdaf.expect("non-null")(
                                 (*s).buf,
                                 (*s).stride,
@@ -4098,10 +4109,15 @@ mod raw_host {
                                 | HostMode::Hash
                                 | HostMode::IntPro
                                 | HostMode::MvPred
-                        ) && core::is_fullmv_in_range(&self.full_limits, mv),
-                        "FullpelSadMv mode or MV OOB"
+                        ) && (!allow_comp || self.mode == HostMode::Fullpel)
+                            && (!self.fp.is_null()
+                                || (!self.vfp.is_null()
+                                    && !self.src_2d.is_null()
+                                    && !self.ref_2d.is_null()))
+                            && core::is_fullmv_in_range(&self.full_limits, mv),
+                        "FullpelSadMv mode, ptr, or MV OOB"
                     );
-                    // SAFETY: host mode and `mv` within `full_limits` verified above.
+                    // SAFETY: host mode, non-null `fp`/`vfp`/`src`/`ref`, and `mv` within `full_limits` verified above.
                     let sad = unsafe {
                         let (s, r) = if !self.fp.is_null() {
                             ((*self.fp).ms_buffers.src, (*self.fp).ms_buffers.ref_0)
@@ -4118,6 +4134,7 @@ mod raw_host {
                         let p = get_buf_from_fullmv(r, &mv);
                         if allow_comp && !self.fp.is_null() && !(*self.fp).ms_buffers.mask.is_null()
                         {
+                            assert!(!(*self.fp).vfp.is_null(), "FullpelSadMv null vfp");
                             let mb = &raw const (*self.fp).ms_buffers;
                             (*(*self.fp).vfp).msdf.expect("non-null")(
                                 (*s).buf,
@@ -4133,6 +4150,7 @@ mod raw_host {
                             && !self.fp.is_null()
                             && !(*self.fp).ms_buffers.second_pred.is_null()
                         {
+                            assert!(!(*self.fp).vfp.is_null(), "FullpelSadMv null vfp");
                             c_assert!(
                                 (*(*self.fp).vfp).sdaf.is_some(),
                                 c"vfp->sdaf != NULL",
@@ -4209,12 +4227,13 @@ mod raw_host {
                 }
                 core::McompOp::FullpelVar(_, _) | core::McompOp::RetryFullSadCheck(_) => {
                     match &op {
-                        core::McompOp::FullpelVar(mv, _) => {
+                        core::McompOp::FullpelVar(mv, allow_comp) => {
                             assert!(
                                 matches!(
                                     self.mode,
                                     HostMode::Fullpel | HostMode::Hash | HostMode::MvPred
-                                ) && core::is_fullmv_in_range(&self.full_limits, *mv),
+                                ) && (!*allow_comp || self.mode == HostMode::Fullpel)
+                                    && core::is_fullmv_in_range(&self.full_limits, *mv),
                                 "FullpelVar mode or MV OOB"
                             );
                         }
@@ -4358,6 +4377,7 @@ mod raw_host {
                         );
                         assert!(
                             !r.is_null()
+                                && !(*self.fp).vfp.is_null()
                                 && !(*r).buf.is_null()
                                 && !(*mb).wsrc.is_null()
                                 && !(*mb).obmc_mask.is_null(),
@@ -4418,7 +4438,9 @@ mod raw_host {
                                 && !r.is_null()
                                 && !vfp.is_null()
                                 && !(*s).buf.is_null()
-                                && !(*r).buf.is_null(),
+                                && !(*r).buf.is_null()
+                                && !(*self.xd).cur_buf.is_null()
+                                && (kind != 1 || !(*self.xd).tmp_upsample_pred.is_null()),
                             "null SubpelErr buf"
                         );
                         let (sb, ss, rs, r0) = (
@@ -4599,6 +4621,11 @@ mod raw_host {
                         );
                         match op {
                             core::McompOp::ObmcSubpelUp(cand) => {
+                                assert!(
+                                    !(*self.xd).cur_buf.is_null()
+                                        && !(*self.xd).tmp_upsample_pred.is_null(),
+                                    "null ObmcSubpelUp xd buf"
+                                );
                                 let (st, w, h) =
                                     (i32::from((*vp).subpel_search_type), (*vp).w, (*vp).h);
                                 let (r0, sx, sy) = (
@@ -4798,6 +4825,7 @@ mod raw_host {
                             aom_free(vb.cast());
                             aom_free(sh.cast());
                             aom_free(sv.cast());
+                            assert!(!self.err.is_null(), "IntProRun OOM with null err");
                             aom_internal_error(
                                 self.err,
                                 AOM_CODEC_MEM_ERROR,
@@ -6021,7 +6049,7 @@ mod tests {
             }))
             .is_err());
 
-            // 4. IntProRun dimension validation.
+            // 4. IntProRun dimension validation & FullpelSadMv null vfp / compound mode rejection.
             let ip_h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::IntPro(
                 &raw const r2d,
                 &raw const r2d,
@@ -6030,6 +6058,43 @@ mod tests {
                 ::core::ptr::null_mut(),
                 [16, 16, 16, 16],
             ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ip_h.mop(core::McompOp::FullpelSadMv(
+                    FULLPEL_MV { row: 0, col: 0 },
+                    false,
+                ));
+            }))
+            .is_err());
+            let vfp_dummy = MaybeUninit::<aom_variance_fn_ptr_t>::zeroed().assume_init();
+            let ip_h_vfp = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::IntPro(
+                &raw const r2d,
+                &raw const r2d,
+                &raw const vfp_dummy,
+                BLOCK_16X16,
+                ::core::ptr::null_mut(),
+                [16, 16, 16, 16],
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ip_h_vfp.mop(core::McompOp::FullpelSadMv(
+                    FULLPEL_MV { row: 0, col: 0 },
+                    true,
+                ));
+            }))
+            .is_err());
+            let mvp_h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::MvPred(
+                &raw const fp_params.mv_cost_params,
+                &raw const r2d,
+                &raw const r2d,
+                &raw const vfp_dummy,
+                FULLPEL_MV { row: 0, col: 0 },
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                mvp_h.mop(core::McompOp::FullpelVar(
+                    FULLPEL_MV { row: 0, col: 0 },
+                    true,
+                ));
+            }))
+            .is_err());
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ip_h.mop(core::McompOp::IntProRun {
                     left: 32,

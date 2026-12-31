@@ -1838,6 +1838,8 @@ mod raw_host {
     use ::core::ptr;
     use ::core::slice;
 
+    use crate::av1::common::common_data::{mi_size_wide, tx_size_wide_unit};
+
     use super::*;
 
     /// Private row-MT boundary host for `av1_mc_flow_dispenser_row`.
@@ -1863,6 +1865,8 @@ mod raw_host {
         rec_stride_pool: [i32; 3],
         predictor: *mut u8,
         stats_len: usize,
+        active_mi_width: i32,
+        active_mi_height: i32,
         block_active: bool,
         _marker: PhantomData<&'a mut ()>,
     }
@@ -1961,6 +1965,8 @@ mod raw_host {
                     rec_stride_pool: [0; 3],
                     predictor: ptr::null_mut(),
                     stats_len,
+                    active_mi_width: 0,
+                    active_mi_height: 0,
                     block_active: false,
                     _marker: PhantomData,
                 },
@@ -2061,8 +2067,11 @@ mod raw_host {
                         (*xd).mb_to_right_edge = ((*mp).mi_cols - mw - mc) * 8;
                         let (cb, rp) = ((*xd).cur_buf, (*tf).rec_picture);
                         assert!(
-                            !cb.is_null() && !rp.is_null(),
-                            "tpl begin_block null cur_buf or rec_picture"
+                            !cb.is_null()
+                                && !rp.is_null()
+                                && !(*mp).mi_grid_base.is_null()
+                                && !(*mp).mi_alloc.is_null(),
+                            "tpl begin_block null cur_buf/rec_picture/mi_params"
                         );
                         let (s_st, d_st) = (
                             (*cb).c2rust_unnamed_3.c2rust_unnamed.y_stride,
@@ -2110,9 +2119,10 @@ mod raw_host {
                             mr,
                             mc,
                         );
+                        let tile = (*xd).tile;
                         set_mi_row_col(
                             xd,
-                            &raw const (*xd).tile,
+                            &raw const tile,
                             mr,
                             mh,
                             mc,
@@ -2182,6 +2192,7 @@ mod raw_host {
                     }
                     RowFfi::IntraCost(mode, use_sad) => {
                         let seq = (*cm).seq_params;
+                        assert!(!seq.is_null(), "tpl IntraCost null seq_params");
                         av1_predict_intra_block(
                             xd,
                             (*seq).sb_size,
@@ -2412,12 +2423,20 @@ mod raw_host {
                         })
                     }
                     RowFfi::SetSingleMbmi(rf_idx, mv) => {
+                        assert!(
+                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
+                            "null tpl mbmi"
+                        );
                         let m = *(*xd).mi;
                         (*m).ref_frame[0] = (rf_idx + LAST_FRAME) as MV_REFERENCE_FRAME;
                         (*m).mv[0].as_int = mv.as_int;
                         RowFfiOut::Unit
                     }
                     RowFfi::CompoundSearch(rf0, rf1, mv0, mv1) => {
+                        assert!(
+                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
+                            "null tpl mbmi"
+                        );
                         let (rfp, mbmi) = (
                             [(*td).src_ref_frame[rf0], (*td).src_ref_frame[rf1]],
                             *(*xd).mi,
@@ -2504,12 +2523,20 @@ mod raw_host {
                         RowFfiOut::Comp(satd(xd, self.predictor, self.bw), tmv)
                     }
                     RowFfi::SetCompMbmi(r0, r1) => {
+                        assert!(
+                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
+                            "null tpl mbmi"
+                        );
                         let m = *(*xd).mi;
                         (*m).ref_frame[0] = (r0 + LAST_FRAME) as MV_REFERENCE_FRAME;
                         (*m).ref_frame[1] = (r1 + LAST_FRAME) as MV_REFERENCE_FRAME;
                         RowFfiOut::Unit
                     }
                     RowFfi::SetBestMvs(mvs) => {
+                        assert!(
+                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
+                            "null tpl mbmi"
+                        );
                         let m = *(*xd).mi;
                         (*m).mv[0].as_int = mvs[0].as_int;
                         (*m).mv[1].as_int = mvs[1].as_int;
@@ -2600,6 +2627,7 @@ mod raw_host {
                         for r0 in 0..(1 + is_comp) {
                             if is_inter_mode(best_mode) == 0 {
                                 let seq = (*cm).seq_params;
+                                assert!(!seq.is_null(), "tpl RdPlane null seq_params");
                                 av1_predict_intra_block(
                                     xd,
                                     (*seq).sb_size,
@@ -2822,17 +2850,25 @@ mod raw_host {
                     && mi_col >= 0
                     && mi_row < self.mi_rows
                     && mi_col < self.mi_cols
-                    && mi_width > 0
-                    && mi_height > 0
                     && (bsize as usize) < BLOCK_SIZES_ALL as usize
-                    && (tx_size as usize) < TX_SIZES_ALL as usize,
-                "tpl begin_block coords/bsize OOB"
+                    && (tx_size as usize) < TX_SIZES_ALL as usize
+                    && mi_size_wide[bsize as usize] <= mi_size_wide[self.bsize as usize]
+                    && mi_size_high[bsize as usize] <= mi_size_high[self.bsize as usize]
+                    && tx_size_wide_unit[tx_size as usize]
+                        <= i32::from(mi_size_wide[self.bsize as usize])
+                    && tx_size_high_unit[tx_size as usize]
+                        <= i32::from(mi_size_high[self.bsize as usize])
+                    && mi_width == i32::from(mi_size_wide[bsize as usize])
+                    && mi_height == i32::from(mi_size_high[bsize as usize]),
+                "tpl begin_block coords/bsize/tx_size OOB"
             );
             self.block_active = false;
             self.mi_row = mi_row;
             self.mi_col = mi_col;
             self.bw = 4 << i32::from(mi_size_wide_log2[bsize as usize]);
             self.bh = 4 << i32::from(mi_size_high_log2[bsize as usize]);
+            self.active_mi_width = mi_width;
+            self.active_mi_height = mi_height;
             let RowFfiOut::Begin {
                 up,
                 left,
@@ -3031,6 +3067,10 @@ mod raw_host {
             stats: TplDepStats,
         ) {
             assert!(self.block_active, "tpl finish_block before begin_block");
+            assert!(
+                mi_width == self.active_mi_width && mi_height == self.active_mi_height,
+                "tpl finish_block dims mismatch"
+            );
             let s_idx = usize::try_from(store_idx).expect("negative tpl store_idx");
             assert!(s_idx < self.stats_len, "tpl store_idx OOB");
             self.row_ffi(RowFfi::FinishBlock(mi_width, mi_height, s_idx, stats));
@@ -3210,11 +3250,17 @@ mod raw_host {
                 let td = &raw mut (*ppi).tpl_data;
                 let tf_base = (*td).tpl_frame;
                 match act {
-                    SetupFfi::ReadTplMeta => SetupFfiOut::TplMeta(
-                        (*(*cpi).common.seq_params).bit_depth,
-                        (*td).tpl_bsize_1d,
-                        (*td).tpl_stats_block_mis_log2,
-                    ),
+                    SetupFfi::ReadTplMeta => {
+                        assert!(
+                            !(*cpi).common.seq_params.is_null(),
+                            "tpl ReadTplMeta null seq_params"
+                        );
+                        SetupFfiOut::TplMeta(
+                            (*(*cpi).common.seq_params).bit_depth,
+                            (*td).tpl_bsize_1d,
+                            (*td).tpl_stats_block_mis_log2,
+                        )
+                    }
                     SetupFfi::InitTplStats => {
                         av1_init_tpl_stats(td);
                         SetupFfiOut::Unit
@@ -3232,6 +3278,7 @@ mod raw_host {
                         SetupFfiOut::I32(av1_compute_qdelta(&raw mut (*cpi).rc, qv, qv * qr, bd))
                     }
                     SetupFfi::InitRefSlots(ft, rmp) => {
+                        assert!(!tf_base.is_null(), "tpl InitRefSlots null tpl_frame");
                         let cm = &raw mut (*cpi).common;
                         init_ref_map_pair(cpi, rmp.as_mut_ptr());
                         let mut has_prev = false;
@@ -3243,6 +3290,7 @@ mod raw_host {
                                 (*s).frame_display_index = 0;
                             } else {
                                 let rb = (*cm).ref_frame_map[i];
+                                assert!(!rb.is_null(), "tpl InitRefSlots null ref_frame_map");
                                 if i64::from((*rb).display_order_hint)
                                     == (*td).prev_gop_arf_disp_order
                                 {
@@ -3278,6 +3326,7 @@ mod raw_host {
                     } => {
                         assert!(
                             !tf_base.is_null()
+                                && !(*ppi).lookahead.is_null()
                                 && (0..MAX_TPL_FRAME_IDX).contains(&gf_index)
                                 && (is_overlay && !is_extend
                                     || proc_cnt < MAX_LAG_BUFFERS as usize),
@@ -3363,6 +3412,10 @@ mod raw_host {
                     }
                     SetupFfi::PrepareDispenser(pq, ft, r0_adj) => {
                         let cm = &raw mut (*cpi).common;
+                        assert!(
+                            !(*cm).fc.is_null() && !(*cm).error.is_null(),
+                            "tpl PrepareDispenser null fc or error"
+                        );
                         (*ppi).p_rc.base_layer_qp = pq;
                         av1_init_tpl_stats(td);
                         if !tpl_alloc_temp_buffers(
@@ -3409,7 +3462,12 @@ mod raw_host {
                             fi_i as usize,
                             tf_base.offset(fi_i as isize),
                         );
-                        assert!(!(*tf).gf_picture.is_null(), "tpl null gf_picture");
+                        assert!(
+                            !(*tf).gf_picture.is_null()
+                                && !(*tf).rec_picture.is_null()
+                                && !(*cm).seq_params.is_null(),
+                            "tpl null gf_picture/rec_picture/seq_params"
+                        );
                         let (this_f, ctd) = ((*tf).gf_picture, &raw mut (*cpi).td);
                         let (x, xd) = (&raw mut (*ctd).mb, &raw mut (*ctd).mb.e_mbd);
                         let rp = is_frame_eligible_for_ref_pruning(
@@ -4634,6 +4692,111 @@ mod tests {
                 s.spawn(move || av1_tpl_rdmult_setup_sb(c.0, b.0, BLOCK_64X64, 0, 16));
             });
             assert!(dst_factors[0] > 0.0 && dst_factors[4] > 0.0);
+
+            drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
+    }
+
+    #[test]
+    fn raw_tpl_host_centralized_rule_a_guards_miri_safe() {
+        use super::core::{TplRowHost, TplSetupHost};
+
+        let ppi =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        let mut x0 = Box::new(unsafe { MaybeUninit::<MACROBLOCK>::zeroed().assume_init() });
+        let mut tmp_bufs = unsafe { MaybeUninit::<TplBuffers>::zeroed().assume_init() };
+        let mut pred_buf = [0u8; 16 * 16];
+        let mut y_buf = [0u8; 32 * 32];
+        let mut u_buf = [0u8; 16 * 16];
+        let mut v_buf = [0u8; 16 * 16];
+        let mut yv = unsafe { MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed().assume_init() };
+        let mut mbmi = unsafe { MaybeUninit::<MB_MODE_INFO>::zeroed().assume_init() };
+        let mut mbmi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+        let mut mi_grid = [&raw mut mbmi; 16];
+        let mut tx_type_map = [0u8; 16];
+        let mut ext_frame =
+            unsafe { MaybeUninit::<MB_MODE_INFO_EXT_FRAME>::zeroed().assume_init() };
+        let mut stats_arr = [core::zero_tpl_dep_stats(); 4];
+        // SAFETY: all structs/buffers are exclusively owned by this test.
+        unsafe {
+            yv.c2rust_unnamed.c2rust_unnamed.y_width = 16;
+            yv.c2rust_unnamed_0.c2rust_unnamed.y_height = 16;
+            yv.c2rust_unnamed_3.c2rust_unnamed.y_stride = 32;
+            yv.c2rust_unnamed_3.c2rust_unnamed.uv_stride = 16;
+            yv.c2rust_unnamed_4.c2rust_unnamed.y_buffer = y_buf.as_mut_ptr();
+            yv.c2rust_unnamed_4.c2rust_unnamed.u_buffer = u_buf.as_mut_ptr();
+            yv.c2rust_unnamed_4.c2rust_unnamed.v_buffer = v_buf.as_mut_ptr();
+            let yv_ptr = &raw mut yv;
+            (*ppi).seq_params.bit_depth = AOM_BITS_8;
+            (*ppi).tpl_data.tpl_frame = (&raw mut (*ppi).tpl_data.tpl_stats_buffer)
+                .cast::<TplDepFrame>()
+                .offset((REF_FRAMES + 1) as isize);
+            (*(*ppi).tpl_data.tpl_frame).is_valid = 1;
+            (*(*ppi).tpl_data.tpl_frame).height = 2;
+            (*(*ppi).tpl_data.tpl_frame).stride = 2;
+            (*(*ppi).tpl_data.tpl_frame).rec_picture = yv_ptr;
+            (*(*ppi).tpl_data.tpl_frame).tpl_stats_ptr = stats_arr.as_mut_ptr();
+            (*cpi).ppi = ppi;
+            (*cpi).common.seq_params = &raw mut (*ppi).seq_params;
+            (*cpi).common.mi_params.mi_rows = 4;
+            (*cpi).common.mi_params.mi_cols = 4;
+            (*cpi).common.mi_params.mi_stride = 4;
+            (*cpi).common.mi_params.mi_alloc_bsize = BLOCK_4X4;
+            (*cpi).common.mi_params.mi_alloc_stride = 4;
+            (*cpi).common.mi_params.mi_alloc = &raw mut mbmi;
+            (*cpi).common.mi_params.mi_grid_base = mi_grid.as_mut_ptr();
+            (*cpi).common.mi_params.tx_type_map = tx_type_map.as_mut_ptr();
+            (*cpi).mbmi_ext_info.frame_base = &raw mut ext_frame;
+            x0.e_mbd.cur_buf = yv_ptr.cast_const();
+            x0.e_mbd.mi = &raw mut mbmi_ptr;
+            x0.e_mbd.tile.mi_row_end = 4;
+            x0.e_mbd.tile.mi_col_end = 4;
+            tmp_bufs.predictor8 = pred_buf.as_mut_ptr();
+
+            // 1. `InitRefSlots` with non-keyframe and null `ref_frame_map[i]` panics cleanly.
+            let mut setup_host = raw_host::RawTplSetupHost::new(cpi);
+            let mut rmp = [RefFrameMapPair {
+                disp_order: 0,
+                pyr_level: 0,
+            }; 8];
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                setup_host.setup_op(core::TplSetupOp::InitRefSlots {
+                    frame_type: INTER_FRAME as FRAME_TYPE,
+                    ref_map_pairs: &mut rmp,
+                });
+            }))
+            .is_err());
+
+            // 2. `begin_block` rejects oversized `bsize`, oversized `tx_size`, and mismatched dims.
+            let (mut row_host, _) = raw_host::RawTplRowHost::new(
+                cpi,
+                &raw mut *x0,
+                &raw mut tmp_bufs,
+                0,
+                BLOCK_16X16,
+                TX_16X16 as TX_SIZE,
+            );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                row_host.begin_block(0, 0, 8, 8, BLOCK_32X32, TX_16X16 as TX_SIZE, 0);
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                row_host.begin_block(0, 0, 4, 4, BLOCK_16X16, TX_32X32 as TX_SIZE, 0);
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                row_host.begin_block(0, 0, 8, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+            }))
+            .is_err());
+
+            // 3. `finish_block` rejects mismatched `mi_width`/`mi_height` against active block.
+            let _ = row_host.begin_block(0, 0, 4, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                row_host.finish_block(0, 0, 8, 8, 0, core::zero_tpl_dep_stats());
+            }))
+            .is_err());
 
             drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
             drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));

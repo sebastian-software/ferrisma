@@ -5131,6 +5131,10 @@ mod raw_host {
         // SAFETY: caller guarantees `cpi` and `(*cpi).ppi` are valid and exclusively
         // accessible on the main thread for the lifetime `'a`.
         pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
+            assert!(
+                !cpi.is_null() && !(*cpi).ppi.is_null(),
+                "RawPass2Host::new null cpi or ppi"
+            );
             Self {
                 cpi,
                 saved_marks: [ptr::null(); 32],
@@ -5584,11 +5588,15 @@ mod raw_host {
             // SAFETY: `[stats_in_start, stats_in_end)` is exclusively writable during preprocessing.
             let stats = unsafe {
                 let ctx = (*(*self.cpi).ppi).twopass.stats_buf_ctx;
-                let (first, last) = ((*ctx).stats_in_start, (*ctx).stats_in_end);
-                if !first.is_null() && !last.is_null() && last > first {
-                    slice::from_raw_parts_mut(first, last.offset_from(first) as usize)
-                } else {
+                if ctx.is_null() {
                     &mut []
+                } else {
+                    let (first, last) = ((*ctx).stats_in_start, (*ctx).stats_in_end);
+                    if !first.is_null() && !last.is_null() && last > first {
+                        slice::from_raw_parts_mut(first, last.offset_from(first) as usize)
+                    } else {
+                        &mut []
+                    }
                 }
             };
             let mut smooth = AomCallocBuf::<f64>::new(stats.len());
@@ -5625,6 +5633,10 @@ mod raw_host {
                     // SAFETY: disjoint borrows of `ppi.frame_probs` and `cpi` prob arrays.
                     let (fp, new_p, tx, obmc, warp, interp, recode, ut) = unsafe {
                         let (c, p) = (self.cpi, (*self.cpi).ppi);
+                        assert!(
+                            ((*c).gf_frame_index as usize) < MAX_STATIC_GF_GROUP_LENGTH as usize,
+                            "UpdateFrameProbs gf_frame_index OOB"
+                        );
                         let ut = get_frame_update_type(
                             &raw const (*p).gf_group,
                             (*c).gf_frame_index as i32,
@@ -5686,18 +5698,27 @@ mod raw_host {
                         match other {
                             core::ExtCall::DetectAppForcedKey => {
                                 let la = (*p).lookahead;
+                                assert!(!la.is_null(), "DetectAppForcedKey null lookahead");
                                 core::ExtCallOut::I32(is_forced_keyframe_pending(
                                     la,
                                     (*la).max_sz,
                                     (*c).compressor_stage,
                                 ))
                             }
-                            core::ExtCall::LookaheadDepth => core::ExtCallOut::I32(
-                                av1_lookahead_depth((*p).lookahead, (*c).compressor_stage),
-                            ),
-                            core::ExtCall::LookaheadPopSz => core::ExtCallOut::I32(
-                                av1_lookahead_pop_sz((*p).lookahead, (*c).compressor_stage),
-                            ),
+                            core::ExtCall::LookaheadDepth => {
+                                assert!(!(*p).lookahead.is_null(), "LookaheadDepth null lookahead");
+                                core::ExtCallOut::I32(av1_lookahead_depth(
+                                    (*p).lookahead,
+                                    (*c).compressor_stage,
+                                ))
+                            }
+                            core::ExtCall::LookaheadPopSz => {
+                                assert!(!(*p).lookahead.is_null(), "LookaheadPopSz null lookahead");
+                                core::ExtCallOut::I32(av1_lookahead_pop_sz(
+                                    (*p).lookahead,
+                                    (*c).compressor_stage,
+                                ))
+                            }
                             core::ExtCall::ZeroGfGroup => {
                                 ptr::write_bytes(&raw mut (*p).gf_group, 0, 1);
                                 core::ExtCallOut::Unit
@@ -5739,6 +5760,12 @@ mod raw_host {
                                 frame_params,
                             )),
                             core::ExtCall::SceneDetectLagPair(i) => {
+                                assert!(
+                                    !(*p).lookahead.is_null()
+                                        && i >= 0
+                                        && (i as usize) < (*c).rc.high_source_sad_lag.len(),
+                                    "SceneDetectLagPair null lookahead or OOB"
+                                );
                                 let (e, ep) = (
                                     av1_lookahead_peek((*p).lookahead, i, (*c).compressor_stage),
                                     av1_lookahead_peek(
@@ -5766,6 +5793,10 @@ mod raw_host {
                                 core::ExtCallOut::Unit
                             }
                             core::ExtCall::InternalMemError(msg) => {
+                                assert!(
+                                    !(*c).common.error.is_null(),
+                                    "InternalMemError null error"
+                                );
                                 aom_internal_error(
                                     (*c).common.error,
                                     AOM_CODEC_MEM_ERROR,
@@ -6435,6 +6466,47 @@ mod tests {
                 host2.stats_op(p2core::StatsOp::InputStats { lap: true });
             }))
             .is_err());
+
+            drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
+    }
+
+    #[test]
+    fn raw_pass2_host_centralized_rule_a_guards_miri_safe() {
+        use p2core::Pass2Host;
+
+        let ppi =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        // SAFETY: `ppi` and `cpi` are exclusively owned by this test.
+        unsafe {
+            (*cpi).ppi = ppi;
+            let mut host = raw_host::RawPass2Host::new(cpi);
+
+            // 1. Null `stats_buf_ctx` in `with_all_stats_and_smooth_buf` yields empty slice cleanly.
+            let mut called = false;
+            host.with_all_stats_and_smooth_buf(|stats, smooth| {
+                assert!(stats.is_empty());
+                assert!(smooth.is_some_and(|s| s.is_empty()));
+                called = true;
+            });
+            assert!(called);
+
+            // 2. Null `lookahead` in `DetectAppForcedKey`, `LookaheadDepth`, `LookaheadPopSz`,
+            //    and `SceneDetectLagPair` panics cleanly.
+            for call in [
+                p2core::ExtCall::DetectAppForcedKey,
+                p2core::ExtCall::LookaheadDepth,
+                p2core::ExtCall::LookaheadPopSz,
+                p2core::ExtCall::SceneDetectLagPair(1),
+                p2core::ExtCall::InternalMemError(c"oom"),
+            ] {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    host.call_ext(call);
+                }))
+                .is_err());
+            }
 
             drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
             drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
