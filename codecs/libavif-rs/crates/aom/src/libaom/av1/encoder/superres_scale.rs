@@ -407,21 +407,8 @@ mod core {
         sr_kf: i32,
         sr_arf: i32,
     ) -> u8 {
-        let (update_type, frames_to_key, superres_cfg_mode, sr_search_type, cpi_superres_mode) =
-            env.with_cpi_mut(|cpi, ppi, _| {
-                let ppi = ppi.expect("non-null ppi");
-                let gf_idx = usize::try_from(cpi.gf_frame_index)
-                    .ok()
-                    .filter(|&i| i < ppi.gf_group.update_type.len());
-                let ut = gf_idx.map_or(0 as FRAME_UPDATE_TYPE, |i| ppi.gf_group.update_type[i]);
-                (
-                    ut,
-                    cpi.rc.frames_to_key,
-                    cpi.oxcf.superres_cfg.superres_mode,
-                    cpi.sf.hl_sf.superres_auto_search_type,
-                    cpi.superres_mode,
-                )
-            });
+        let st = env.read_state();
+        let update_type = st.gf_update_type.expect("non-null ppi");
         if u32::from(update_type) != KF_UPDATE && u32::from(update_type) != ARF_UPDATE {
             return SCALE_NUMERATOR as u8;
         }
@@ -433,7 +420,7 @@ mod core {
 
         let mut energy = [0.0_f64; 16];
         analyze_hor_freq(env, &mut energy);
-        let energy_by_q2_thresh = get_energy_by_q2_thresh_core(update_type, frames_to_key);
+        let energy_by_q2_thresh = get_energy_by_q2_thresh_core(update_type, st.frames_to_key);
         let q = av1_convert_qindex_to_q(qindex, AOM_BITS_8);
         let mut denom = select_superres_denom_from_q_energy(
             q,
@@ -442,9 +429,13 @@ mod core {
             SUPERRES_ENERGY_BY_AC_THRESH,
         ) as i32;
 
-        if superres_in_recode_allowed_core(superres_cfg_mode, sr_search_type, frames_to_key) {
+        if superres_in_recode_allowed_core(
+            st.superres_cfg_mode,
+            st.sr_search_type,
+            st.frames_to_key,
+        ) {
             c_assert!(
-                cpi_superres_mode != AOM_SUPERRES_NONE,
+                st.cpi_superres_mode != AOM_SUPERRES_NONE,
                 c"cpi->superres_mode != AOM_SUPERRES_NONE",
                 c"upstream/aom/av1/encoder/superres_scale.c",
                 176,
@@ -459,9 +450,10 @@ mod core {
         if is_stat_gen {
             return SCALE_NUMERATOR as u8;
         }
+        let st = env.read_state();
+        let enable_superres = st.seq_enable_superres.expect("non-null seq_params");
         let (
             superres_cfg_mode,
-            enable_superres,
             cpi_superres_mode,
             frm_w,
             frm_h,
@@ -473,24 +465,20 @@ mod core {
             kf_qthresh,
             qthresh_cfg,
             sr_search_type,
-        ) = env.with_cpi_mut(|cpi, _, seq| {
-            let seq = seq.expect("non-null seq_params");
-            (
-                cpi.oxcf.superres_cfg.superres_mode,
-                seq.enable_superres,
-                cpi.superres_mode,
-                cpi.oxcf.frm_dim_cfg.width,
-                cpi.oxcf.frm_dim_cfg.height,
-                cpi.oxcf.rc_cfg.mode,
-                cpi.common.current_frame.frame_type,
-                cpi.oxcf.superres_cfg.superres_kf_scale_denominator,
-                cpi.oxcf.superres_cfg.superres_scale_denominator,
-                cpi.common.features.allow_screen_content_tools,
-                cpi.oxcf.superres_cfg.superres_kf_qthresh,
-                cpi.oxcf.superres_cfg.superres_qthresh,
-                cpi.sf.hl_sf.superres_auto_search_type,
-            )
-        });
+        ) = (
+            st.superres_cfg_mode,
+            st.cpi_superres_mode,
+            st.frm_w,
+            st.frm_h,
+            st.rc_mode,
+            st.frame_type,
+            st.kf_denom,
+            st.denom,
+            st.allow_sc,
+            st.kf_qthresh,
+            st.qthresh_cfg,
+            st.sr_search_type,
+        );
         c_assert!(
             !(superres_cfg_mode != AOM_SUPERRES_NONE) || enable_superres != 0,
             c"IMPLIES(superres_cfg->superres_mode != AOM_SUPERRES_NONE, cpi->common.seq_params->enable_superres)",
@@ -587,41 +575,36 @@ mod core {
     }
 
     fn calculate_next_size_params(env: &mut SuperresEnv<'_>) -> size_params_type {
+        let st = env.read_state();
+        let use_svc = st.use_svc.expect("non-null ppi");
+        let reduced_still = st.seq_reduced_still.expect("non-null seq_params");
         let (
             frm_w,
             frm_h,
             common_w,
             common_h,
-            use_svc,
             pending_w,
             pending_h,
             superres_cfg_mode,
             cpi_superres_mode,
-            reduced_still,
             resize_mode,
             frame_type,
             resize_kf_denom,
             resize_denom_cfg,
-        ) = env.with_cpi_mut(|cpi, ppi, seq| {
-            let ppi = ppi.expect("non-null ppi");
-            let seq = seq.expect("non-null seq_params");
-            (
-                cpi.oxcf.frm_dim_cfg.width,
-                cpi.oxcf.frm_dim_cfg.height,
-                cpi.common.width,
-                cpi.common.height,
-                ppi.use_svc != 0,
-                cpi.resize_pending_params.width,
-                cpi.resize_pending_params.height,
-                cpi.oxcf.superres_cfg.superres_mode,
-                cpi.superres_mode,
-                seq.reduced_still_picture_hdr != 0,
-                cpi.oxcf.resize_cfg.resize_mode,
-                cpi.common.current_frame.frame_type,
-                cpi.oxcf.resize_cfg.resize_kf_scale_denominator,
-                cpi.oxcf.resize_cfg.resize_scale_denominator,
-            )
-        });
+        ) = (
+            st.frm_w,
+            st.frm_h,
+            st.common_w,
+            st.common_h,
+            st.pending_w,
+            st.pending_h,
+            st.superres_cfg_mode,
+            st.cpi_superres_mode,
+            st.resize_mode,
+            st.frame_type,
+            st.resize_kf_denom,
+            st.resize_denom_cfg,
+        );
         let SuperresOut::StageFlags(has_no_stats, is_stat_gen) = env.op(SuperresOp::StageFlags)
         else {
             unreachable!();
@@ -644,10 +627,7 @@ mod core {
         if pending_w != 0 && pending_h != 0 {
             rsz.resize_width = pending_w;
             rsz.resize_height = pending_h;
-            env.with_cpi_mut(|cpi, _, _| {
-                cpi.resize_pending_params.width = 0;
-                cpi.resize_pending_params.height = 0;
-            });
+            env.op(SuperresOp::ClearResizePending);
             if superres_cfg_mode == AOM_SUPERRES_NONE {
                 return rsz;
             }
@@ -699,7 +679,7 @@ mod core {
     }
 
     pub(super) fn setup_frame_size(env: &mut SuperresEnv<'_>) {
-        env.with_cpi_mut(|cpi, _, _| cpi.common.superres_scale_denominator = SCALE_NUMERATOR as u8);
+        env.op(SuperresOp::SetSuperresDenom(SCALE_NUMERATOR as u8));
         let rsz = calculate_next_size_params(env);
         let SuperresOut::Scaled(encode_w, encode_h) = env.op(SuperresOp::ScaleSuperresSize(
             rsz.resize_width,
@@ -708,10 +688,10 @@ mod core {
         )) else {
             unreachable!();
         };
-        env.with_cpi_mut(|cpi, _, _| {
-            cpi.common.superres_upscaled_width = rsz.resize_width;
-            cpi.common.superres_upscaled_height = rsz.resize_height;
-            cpi.common.superres_scale_denominator = rsz.superres_denom;
+        env.op(SuperresOp::ApplySuperresDims {
+            upscaled_w: rsz.resize_width,
+            upscaled_h: rsz.resize_height,
+            denom: rsz.superres_denom,
         });
         let SuperresOut::Bool(tile_ok) = env.op(SuperresOp::SetFrameSize(encode_w, encode_h))
         else {
@@ -727,15 +707,13 @@ mod core {
     }
 
     pub(super) fn superres_post_encode(env: &mut SuperresEnv<'_>) {
-        let (enable_superres, all_lossless, upscaled_w, upscaled_h) =
-            env.with_cpi_mut(|cpi, _, _| {
-                (
-                    cpi.oxcf.superres_cfg.enable_superres,
-                    cpi.common.features.all_lossless,
-                    cpi.common.superres_upscaled_width,
-                    cpi.common.superres_upscaled_height,
-                )
-            });
+        let st = env.read_state();
+        let (enable_superres, all_lossless, upscaled_w, upscaled_h) = (
+            st.enable_superres,
+            st.all_lossless,
+            st.upscaled_w,
+            st.upscaled_h,
+        );
         let SuperresOut::PostEncodeChecks(lossless_requested, uw, uh) =
             env.op(SuperresOp::PostEncodeChecks)
         else {
@@ -767,12 +745,7 @@ mod core {
             unreachable!();
         };
         if !resize_scaled {
-            env.with_cpi_mut(|cpi, _, _| {
-                cpi.source = cpi.unscaled_source;
-                if !cpi.last_source.is_null() {
-                    cpi.last_source = cpi.unscaled_last_source;
-                }
-            });
+            env.op(SuperresOp::RestoreUnscaledSources);
         } else {
             c_assert!(
                 uw != upscaled_w,
@@ -806,9 +779,49 @@ mod env {
         Empty { is_hbd: bool },
     }
 
+    #[derive(Clone, Copy)]
+    pub(super) struct SuperresState {
+        pub gf_update_type: Option<FRAME_UPDATE_TYPE>,
+        pub use_svc: Option<bool>,
+        pub seq_enable_superres: Option<u8>,
+        pub seq_reduced_still: Option<bool>,
+        pub frames_to_key: i32,
+        pub superres_cfg_mode: aom_superres_mode,
+        pub sr_search_type: SUPERRES_AUTO_SEARCH_TYPE,
+        pub cpi_superres_mode: aom_superres_mode,
+        pub frm_w: i32,
+        pub frm_h: i32,
+        pub common_w: i32,
+        pub common_h: i32,
+        pub pending_w: i32,
+        pub pending_h: i32,
+        pub rc_mode: aom_rc_mode,
+        pub frame_type: FRAME_TYPE,
+        pub kf_denom: u8,
+        pub denom: u8,
+        pub allow_sc: bool,
+        pub kf_qthresh: i32,
+        pub qthresh_cfg: i32,
+        pub resize_mode: RESIZE_MODE,
+        pub resize_kf_denom: u8,
+        pub resize_denom_cfg: u8,
+        pub enable_superres: bool,
+        pub all_lossless: bool,
+        pub upscaled_w: i32,
+        pub upscaled_h: i32,
+    }
+
     pub(super) enum SuperresOp {
         StageFlags,
         IsIntraOnly,
+        ClearResizePending,
+        SetSuperresDenom(u8),
+        ApplySuperresDims {
+            upscaled_w: i32,
+            upscaled_h: i32,
+            denom: u8,
+        },
+        RestoreUnscaledSources,
         SetTargetRate(i32, i32),
         PickQAndBounds(i32, i32),
         ScaleSize(i32, i32, i32),
@@ -848,17 +861,49 @@ mod env {
         }
 
         #[inline]
-        pub(super) fn with_cpi_mut<R>(
-            &mut self,
-            f: impl FnOnce(&mut AV1_COMP, Option<&AV1_PRIMARY>, Option<&SequenceHeader>) -> R,
-        ) -> R {
-            // SAFETY: `self.cpi` is exclusively owned for `'a`; `ppi` and
-            // `seq_params` live on `AV1_PRIMARY` (disjoint from `AV1_COMP`),
-            // and all borrows end before return.
+        pub(super) fn read_state(&self) -> SuperresState {
+            // SAFETY: `self.cpi` is live for `'a`; `ppi` and `seq_params` are
+            // checked for null before reading scalar fields, and no raw pointer
+            // leaves this method.
             unsafe {
-                let ppi = (*self.cpi).ppi.as_ref();
-                let seq = (*self.cpi).common.seq_params.as_ref();
-                f(&mut *self.cpi, ppi, seq)
+                let c = &*self.cpi;
+                let ppi = c.ppi.as_ref();
+                let seq = c.common.seq_params.as_ref();
+                SuperresState {
+                    gf_update_type: ppi.map(|p| {
+                        usize::try_from(c.gf_frame_index)
+                            .ok()
+                            .filter(|&i| i < p.gf_group.update_type.len())
+                            .map_or(0 as FRAME_UPDATE_TYPE, |i| p.gf_group.update_type[i])
+                    }),
+                    use_svc: ppi.map(|p| p.use_svc != 0),
+                    seq_enable_superres: seq.map(|s| s.enable_superres),
+                    seq_reduced_still: seq.map(|s| s.reduced_still_picture_hdr != 0),
+                    frames_to_key: c.rc.frames_to_key,
+                    superres_cfg_mode: c.oxcf.superres_cfg.superres_mode,
+                    sr_search_type: c.sf.hl_sf.superres_auto_search_type,
+                    cpi_superres_mode: c.superres_mode,
+                    frm_w: c.oxcf.frm_dim_cfg.width,
+                    frm_h: c.oxcf.frm_dim_cfg.height,
+                    common_w: c.common.width,
+                    common_h: c.common.height,
+                    pending_w: c.resize_pending_params.width,
+                    pending_h: c.resize_pending_params.height,
+                    rc_mode: c.oxcf.rc_cfg.mode,
+                    frame_type: c.common.current_frame.frame_type,
+                    kf_denom: c.oxcf.superres_cfg.superres_kf_scale_denominator,
+                    denom: c.oxcf.superres_cfg.superres_scale_denominator,
+                    allow_sc: c.common.features.allow_screen_content_tools,
+                    kf_qthresh: c.oxcf.superres_cfg.superres_kf_qthresh,
+                    qthresh_cfg: c.oxcf.superres_cfg.superres_qthresh,
+                    resize_mode: c.oxcf.resize_cfg.resize_mode,
+                    resize_kf_denom: c.oxcf.resize_cfg.resize_kf_scale_denominator,
+                    resize_denom_cfg: c.oxcf.resize_cfg.resize_scale_denominator,
+                    enable_superres: c.oxcf.superres_cfg.enable_superres,
+                    all_lossless: c.common.features.all_lossless,
+                    upscaled_w: c.common.superres_upscaled_width,
+                    upscaled_h: c.common.superres_upscaled_height,
+                }
             }
         }
 
@@ -936,6 +981,36 @@ mod env {
                         R::StageFlags(has_no_stats_stage(c) != 0, is_stat_generation_stage(c) != 0)
                     }
                     O::IsIntraOnly => R::Bool(frame_is_intra_only(cm) != 0),
+                    O::ClearResizePending => {
+                        (
+                            (*c).resize_pending_params.width,
+                            (*c).resize_pending_params.height,
+                        ) = (0, 0);
+                        R::Unit
+                    }
+                    O::SetSuperresDenom(d) => {
+                        (*cm).superres_scale_denominator = d;
+                        R::Unit
+                    }
+                    O::ApplySuperresDims {
+                        upscaled_w,
+                        upscaled_h,
+                        denom,
+                    } => {
+                        (
+                            (*cm).superres_upscaled_width,
+                            (*cm).superres_upscaled_height,
+                            (*cm).superres_scale_denominator,
+                        ) = (upscaled_w, upscaled_h, denom);
+                        R::Unit
+                    }
+                    O::RestoreUnscaledSources => {
+                        (*c).source = (*c).unscaled_source;
+                        if !(*c).last_source.is_null() {
+                            (*c).last_source = (*c).unscaled_last_source;
+                        }
+                        R::Unit
+                    }
                     O::SetTargetRate(w, h) => {
                         av1_set_target_rate(c, w, h);
                         R::Unit

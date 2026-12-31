@@ -80,9 +80,7 @@ mod core {
     }
 
     pub(super) struct DecPbi<'a> {
-        pub(super) common: &'a mut AV1_COMMON,
         pub(super) error_code: &'a mut aom_codec_err_t,
-        pub(super) error_setjmp: &'a mut i32,
         pub(super) decoding_first_frame: &'a mut i32,
         pub(super) meta: PbiMeta,
     }
@@ -97,7 +95,13 @@ mod core {
         pub(super) has_thread_data: bool,
         pub(super) has_tile_workers: bool,
         pub(super) has_tile_data: bool,
-        pub(super) prev_frame: Option<(i32, i32, *mut u8)>,
+        pub(super) refresh_frame_flags: i32,
+        pub(super) show_existing_frame: i32,
+        pub(super) show_frame: i32,
+        pub(super) seg_enabled: u8,
+        pub(super) mi_rows: i32,
+        pub(super) mi_cols: i32,
+        pub(super) prev_frame_dims: Option<(i32, i32)>,
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -110,7 +114,13 @@ mod core {
         has_thread_data: bool,
         has_tile_workers: bool,
         has_tile_data: bool,
-        prev_frame: Option<(i32, i32, *mut u8)>,
+        refresh_frame_flags: i32,
+        show_existing_frame: i32,
+        show_frame: i32,
+        seg_enabled: u8,
+        mi_rows: i32,
+        mi_cols: i32,
+        prev_frame_dims: Option<(i32, i32)>,
     ) -> PbiMeta {
         PbiMeta {
             camera_frame_header_ready,
@@ -121,7 +131,13 @@ mod core {
             has_thread_data,
             has_tile_workers,
             has_tile_data,
-            prev_frame,
+            refresh_frame_flags,
+            show_existing_frame,
+            show_frame,
+            seg_enabled,
+            mi_rows,
+            mi_cols,
+            prev_frame_dims,
         }
     }
 
@@ -155,6 +171,13 @@ mod core {
             slot: usize,
             replace: bool,
         },
+        FinishFrameBuffers {
+            clear_remapped: bool,
+        },
+        SetLastFrameSegMap {
+            reuse_prev: bool,
+        },
+        ClearSetjmp,
         PrepRecv(bool),
         DecodeObus,
         SyncWorkers,
@@ -543,8 +566,8 @@ mod core {
         let (cam_ready, refresh_flags, show_or_existing, output_all, num_out) = with_pbi(op, |p| {
             (
                 p.meta.camera_frame_header_ready != 0,
-                p.common.current_frame.refresh_frame_flags,
-                p.common.show_existing_frame != 0 || p.common.show_frame != 0,
+                p.meta.refresh_frame_flags,
+                p.meta.show_existing_frame != 0 || p.meta.show_frame != 0,
                 p.meta.output_all_layers != 0,
                 p.meta.num_output_frames,
             )
@@ -603,11 +626,8 @@ mod core {
             });
             op(DecOp::PoolLock(false));
         }
-        with_pbi(op, |p| {
-            p.common.cur_frame = ::core::ptr::null_mut();
-            if !cam_ready {
-                clear_remapped_ref_idx(p.common);
-            }
+        op(DecOp::FinishFrameBuffers {
+            clear_remapped: !cam_ready,
         });
     }
 
@@ -629,49 +649,43 @@ mod core {
                 lock: true,
                 clear: true,
             });
-            with_pbi(op, |p| *p.error_setjmp = 0);
+            op(DecOp::ClearSetjmp);
             return 1;
         }
         update_frame_buffers_body(frame_decoded, op);
-        let code = with_pbi(op, |p| {
+        let (code, meta) = with_pbi(op, |p| {
             if frame_decoded != 0 {
                 *p.decoding_first_frame = 0;
             }
-            *p.error_code
+            (*p.error_code, p.meta)
         });
         if code != AOM_CODEC_OK {
-            with_pbi(op, |p| *p.error_setjmp = 0);
+            op(DecOp::ClearSetjmp);
             return 1;
         }
-        with_pbi(op, |p| {
-            if p.common.show_existing_frame == 0 && p.common.seg.enabled != 0 {
-                let (has_prev, pr, pc, seg_map) = match p.meta.prev_frame {
-                    Some((r, c, m)) => (true, r, c, m),
-                    None => (false, 0, 0, ::core::ptr::null_mut()),
-                };
-                let reuse_prev = should_reuse_prev_seg_map(
-                    p.common.show_existing_frame,
-                    p.common.seg.enabled,
-                    has_prev,
-                    p.common.mi_params.mi_rows,
-                    p.common.mi_params.mi_cols,
-                    pr,
-                    pc,
-                );
-                p.common.last_frame_seg_map = if reuse_prev {
-                    seg_map
-                } else {
-                    ::core::ptr::null_mut()
-                };
-            }
-            *p.error_setjmp = 0;
-        });
+        if meta.show_existing_frame == 0 && meta.seg_enabled != 0 {
+            let (has_prev, pr, pc) = match meta.prev_frame_dims {
+                Some((r, c)) => (true, r, c),
+                None => (false, 0, 0),
+            };
+            let reuse_prev = should_reuse_prev_seg_map(
+                meta.show_existing_frame,
+                meta.seg_enabled,
+                has_prev,
+                meta.mi_rows,
+                meta.mi_cols,
+                pr,
+                pc,
+            );
+            op(DecOp::SetLastFrameSegMap { reuse_prev });
+        }
+        op(DecOp::ClearSetjmp);
         0
     }
 
     pub(super) fn receive_compressed_data_on_jump(mut op: impl FnMut(DecOp<'_>) -> DecOut) -> i32 {
-        with_pbi(&mut op, |p| *p.error_setjmp = 0);
         op(DecOp::SyncWorkers);
+        op(DecOp::ClearSetjmp);
         op(DecOp::CurFrame {
             corrupt: true,
             lock: true,
@@ -767,10 +781,7 @@ unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
     match op {
         O::WithPbi(f) => {
             assert!(!p.is_null());
-            let prev = (*cm)
-                .prev_frame
-                .as_ref()
-                .map(|x| (x.mi_rows, x.mi_cols, x.seg_map));
+            let prev = (*cm).prev_frame.as_ref().map(|x| (x.mi_rows, x.mi_cols));
             let meta = core::make_pbi_meta(
                 (*p).camera_frame_header_ready,
                 (*p).output_all_layers,
@@ -780,12 +791,16 @@ unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
                 !(*p).thread_data.is_null(),
                 !(*p).tile_workers.is_null(),
                 !(*p).tile_data.is_null(),
+                (*cm).current_frame.refresh_frame_flags,
+                (*cm).show_existing_frame,
+                (*cm).show_frame,
+                (*cm).seg.enabled,
+                (*cm).mi_params.mi_rows,
+                (*cm).mi_params.mi_cols,
                 prev,
             );
             f(DecPbi {
-                common: &mut *(&raw mut (*p).common),
                 error_code: &mut *(&raw mut (*p).error.error_code),
-                error_setjmp: &mut *(&raw mut (*p).error.setjmp),
                 decoding_first_frame: &mut *(&raw mut (*p).decoding_first_frame),
                 meta,
             });
@@ -944,6 +959,31 @@ unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
                 decrease_ref_count((*p).output_frames[slot], (*cm).buffer_pool);
             }
             ((*p).output_frames[slot], (*p).num_output_frames) = ((*cm).cur_frame, slot + 1);
+            R::Unit
+        }
+        O::FinishFrameBuffers { clear_remapped } => {
+            assert!(!cm.is_null());
+            (*cm).cur_frame = ptr::null_mut();
+            if clear_remapped {
+                core::clear_remapped_ref_idx(&mut *cm);
+            }
+            R::Unit
+        }
+        O::SetLastFrameSegMap { reuse_prev } => {
+            assert!(!cm.is_null());
+            (*cm).last_frame_seg_map = if reuse_prev {
+                (*cm)
+                    .prev_frame
+                    .as_ref()
+                    .map_or(ptr::null_mut(), |x| x.seg_map)
+            } else {
+                ptr::null_mut()
+            };
+            R::Unit
+        }
+        O::ClearSetjmp => {
+            assert!(!p.is_null());
+            (*p).error.setjmp = 0;
             R::Unit
         }
         O::PrepRecv(empty) => {
@@ -1143,7 +1183,8 @@ pub unsafe extern "C-unwind" fn av1_dec_free_cb_buf(pbi: *mut AV1Decoder) {
 // allocated by `av1_decoder_create`, with all external references finished.
 pub unsafe extern "C-unwind" fn av1_decoder_remove(pbi: *mut AV1Decoder) {
     if !pbi.is_null() {
-        core::decoder_remove_body(|op| dec_op(&mut DecState::pbi(pbi), op));
+        let mut st = DecState::pbi(pbi);
+        core::decoder_remove_body(|op| dec_op(&mut st, op));
     }
 }
 
@@ -1176,7 +1217,8 @@ pub unsafe extern "C-unwind" fn av1_copy_reference_dec(
     idx: i32,
     sd: *mut YV12_BUFFER_CONFIG,
 ) -> aom_codec_err_t {
-    core::copy_reference_dec_body(idx, |op| dec_op(&mut DecState::pbi_sd(pbi, sd), op))
+    let mut st = DecState::pbi_sd(pbi, sd);
+    core::copy_reference_dec_body(idx, |op| dec_op(&mut st, op))
 }
 
 // SAFETY: caller guarantees `cm` is a valid `AV1_COMMON` with `(*(*cm).error).setjmp != 0`,
@@ -1188,8 +1230,9 @@ pub unsafe extern "C-unwind" fn av1_set_reference_dec(
     use_external_ref: i32,
     sd: *mut YV12_BUFFER_CONFIG,
 ) -> aom_codec_err_t {
+    let mut st = DecState::cm_sd(cm, ptr::null_mut(), sd);
     core::set_reference_dec_body(idx, use_external_ref, (*(*cm).error).setjmp != 0, |op| {
-        dec_op(&mut DecState::cm_sd(cm, ptr::null_mut(), sd), op)
+        dec_op(&mut st, op)
     })
 }
 
@@ -1200,8 +1243,9 @@ pub unsafe extern "C-unwind" fn av1_copy_new_frame_dec(
     new_frame: *mut YV12_BUFFER_CONFIG,
     sd: *mut YV12_BUFFER_CONFIG,
 ) -> aom_codec_err_t {
+    let mut st = DecState::cm_sd(cm, new_frame, sd);
     core::copy_new_frame_dec_body(equal_dimensions_and_border(new_frame, sd) != 0, |op| {
-        dec_op(&mut DecState::cm_sd(cm, new_frame, sd), op)
+        dec_op(&mut st, op)
     })
 }
 
@@ -1423,5 +1467,23 @@ mod tests {
     #[should_panic]
     fn dec_worker_idx_rejects_zero_when_min_is_one() {
         core::assert_worker_idx(0, 4, 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn dec_op_rejects_double_remove_final() {
+        let pbi = aom_memalign(32, size_of::<AV1Decoder>()).cast::<AV1Decoder>();
+        assert!(!pbi.is_null());
+        let mut st = DecState::pbi(pbi);
+        // SAFETY: `pbi` is a freshly allocated 32-byte-aligned zeroed
+        // `AV1Decoder` owned by `st`; the first `RemoveFinal(0)` frees it and
+        // clears `st.pbi` to null so the second call must panic instead of
+        // double-freeing.
+        unsafe {
+            ptr::write_bytes(pbi.cast::<u8>(), 0, size_of::<AV1Decoder>());
+            let _ = dec_op(&mut st, core::DecOp::RemoveFinal(0));
+            assert!(st.pbi.is_null());
+            let _ = dec_op(&mut st, core::DecOp::RemoveFinal(0));
+        }
     }
 }

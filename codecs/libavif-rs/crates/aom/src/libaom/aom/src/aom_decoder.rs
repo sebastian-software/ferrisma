@@ -43,17 +43,23 @@ mod core {
     }
 
     pub(super) fn make_dec_codec_ctx(
-        iface: *const aom_codec_iface_t,
-        name: *const c_char,
-        cfg: *const aom_codec_dec_cfg_t,
+        init: Option<(&aom_codec_iface_t, &aom_codec_dec_cfg_t)>,
     ) -> aom_codec_ctx_t {
+        let (iface, name, dec) = match init {
+            Some((i, cfg)) => (::core::ptr::from_ref(i), i.name, ::core::ptr::from_ref(cfg)),
+            None => (
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            ),
+        };
         aom_codec_ctx_t {
             name,
             iface,
             err: AOM_CODEC_OK,
             err_detail: ::core::ptr::null(),
             init_flags: 0,
-            config: aom_codec_ctx_config { dec: cfg },
+            config: aom_codec_ctx_config { dec },
             priv_0: ::core::ptr::null_mut(),
         }
     }
@@ -136,19 +142,11 @@ fn active_pbi(ctx: &CodecContext) -> Option<&AV1Decoder> {
 pub(crate) fn dec_open(cfg: &aom_codec_dec_cfg_t) -> Result<CodecContext, Error> {
     let iface = dx_iface();
     if let Err(code) = core::validate_dec_open(iface.abi_version, iface.caps) {
-        let mut ctx = core::make_dec_codec_ctx(
-            ::core::ptr::null(),
-            ::core::ptr::null(),
-            ::core::ptr::null(),
-        );
+        let mut ctx = core::make_dec_codec_ctx(None);
         ctx.err = code;
         return Err(error_from_ctx(&ctx, code));
     }
-    let mut ctx = core::make_dec_codec_ctx(
-        ::core::ptr::from_ref(iface),
-        iface.name,
-        ::core::ptr::from_ref(cfg),
-    );
+    let mut ctx = core::make_dec_codec_ctx(Some((iface, cfg)));
     let init = iface.init.expect("non-null");
     // SAFETY: `ctx` references the static AV1 decoder interface and `cfg` is borrowed for `init`.
     let res = unsafe { init(&raw mut ctx) };

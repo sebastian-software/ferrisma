@@ -962,14 +962,19 @@ pub(crate) mod core {
     }
 
     /// Validates a `TileCopyRect` against source and destination plane dimensions
-    /// and strides using overflow-safe `i64` arithmetic.
+    /// including frame borders and strides using overflow-safe `i64` arithmetic.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn validate_tile_copy_rect(
         src_w: i32,
         src_h: i32,
         src_stride: i32,
+        src_border_w: i32,
+        src_border_h: i32,
         dst_w: i32,
         dst_h: i32,
         dst_stride: i32,
+        dst_border_w: i32,
+        dst_border_h: i32,
         rect: TileCopyRect,
     ) {
         let (hs1, he1, vs1, ve1, hs2, vs2) = (
@@ -980,13 +985,40 @@ pub(crate) mod core {
             i64::from(rect.hstart2),
             i64::from(rect.vstart2),
         );
-        let (sw, sh, ss) = (i64::from(src_w), i64::from(src_h), i64::from(src_stride));
-        let (dw, dh, ds) = (i64::from(dst_w), i64::from(dst_h), i64::from(dst_stride));
-        assert!(sw >= 0 && sh >= 0 && ss >= sw && dw >= 0 && dh >= 0 && ds >= dw);
-        assert!(0 <= hs1 && hs1 <= he1 && he1 <= sw);
-        assert!(0 <= vs1 && vs1 <= ve1 && ve1 <= sh);
-        assert!(0 <= hs2 && hs2 + (he1 - hs1) <= dw);
-        assert!(0 <= vs2 && vs2 + (ve1 - vs1) <= dh);
+        let (sw, sh, ss, sbw, sbh) = (
+            i64::from(src_w),
+            i64::from(src_h),
+            i64::from(src_stride),
+            i64::from(src_border_w),
+            i64::from(src_border_h),
+        );
+        let (dw, dh, ds, dbw, dbh) = (
+            i64::from(dst_w),
+            i64::from(dst_h),
+            i64::from(dst_stride),
+            i64::from(dst_border_w),
+            i64::from(dst_border_h),
+        );
+        assert!(
+            sw >= 0
+                && sh >= 0
+                && sbw >= 0
+                && sbh >= 0
+                && ss >= sw
+                && dw >= 0
+                && dh >= 0
+                && dbw >= 0
+                && dbh >= 0
+                && ds >= dw
+        );
+        let src_avail_w = (sw + sbw).min(ss);
+        let src_avail_h = sh + sbh;
+        let dst_avail_w = (dw + dbw).min(ds);
+        let dst_avail_h = dh + dbh;
+        assert!(0 <= hs1 && hs1 <= he1 && he1 <= src_avail_w);
+        assert!(0 <= vs1 && vs1 <= ve1 && ve1 <= src_avail_h);
+        assert!(0 <= hs2 && hs2 + (he1 - hs1) <= dst_avail_w);
+        assert!(0 <= vs2 && vs2 + (ve1 - vs1) <= dst_avail_h);
     }
 
     pub(super) fn plan_hbd_tile_copy(
@@ -1439,7 +1471,7 @@ pub(crate) mod core {
         let (num_tiles, mut out_w_tiles_minus_1, mut out_h_tiles_minus_1, mut tile_count_minus_1) =
             env.with_pbi(|p| {
                 (
-                    p.common.tiles.cols * p.common.tiles.rows,
+                    p.tiles_cols * p.tiles_rows,
                     *p.output_frame_width_in_tiles_minus_1,
                     *p.output_frame_height_in_tiles_minus_1,
                     *p.tile_count_minus_1,
@@ -1484,7 +1516,7 @@ pub(crate) mod core {
                 i32::from(
                     p.seq_params.use_highbitdepth != 0 && p.seq_params.bit_depth > AOM_BITS_8,
                 ),
-                p.common.features.byte_alignment,
+                p.byte_alignment,
             )
         });
         let ObuOut::Bool(outbuf_ok) = env.op(ObuOp::AllocTileListOutbuf {
@@ -1529,14 +1561,8 @@ pub(crate) mod core {
             };
             env.op(ObuOp::SetTileListRef(ref_idx));
 
-            let (mut dec_tile_row, mut dec_tile_col, tile_rows, tile_cols) = env.with_pbi(|p| {
-                (
-                    *p.dec_tile_row,
-                    *p.dec_tile_col,
-                    p.common.tiles.rows,
-                    p.common.tiles.cols,
-                )
-            });
+            let (mut dec_tile_row, mut dec_tile_col, tile_rows, tile_cols) =
+                env.with_pbi(|p| (*p.dec_tile_row, *p.dec_tile_col, p.tiles_rows, p.tiles_cols));
             let coord_res = read_tile_list_coords(
                 &mut entry_cursor,
                 &mut dec_tile_row,
@@ -1656,7 +1682,7 @@ pub(crate) mod core {
             return -1;
         }
         env.with_pbi(|p| {
-            if p.common.tiles.large_scale == 0 {
+            if *p.tiles_large_scale == 0 {
                 *p.camera_frame_header_ready = 0;
             }
         });
@@ -1695,8 +1721,8 @@ pub(crate) mod core {
             let payload_pos = pos;
 
             let cur_op = env.with_pbi(|p| {
-                p.common.temporal_layer_id = obu_header.temporal_layer_id;
-                p.common.spatial_layer_id = obu_header.spatial_layer_id;
+                *p.temporal_layer_id = obu_header.temporal_layer_id;
+                *p.spatial_layer_id = obu_header.spatial_layer_id;
                 *p.current_operating_point
             });
             if obu_header.type_0 != OBU_TEMPORAL_DELIMITER
@@ -1746,7 +1772,7 @@ pub(crate) mod core {
                     let (seen_hdr, large_scale, cam_ready, ext_tile_debug) = env.with_pbi(|p| {
                         (
                             *p.seen_frame_header != 0,
-                            p.common.tiles.large_scale != 0,
+                            *p.tiles_large_scale != 0,
                             *p.camera_frame_header_ready != 0,
                             *p.ext_tile_debug != 0,
                         )
@@ -1770,7 +1796,7 @@ pub(crate) mod core {
                         }) else {
                             unreachable!();
                         };
-                        if env.with_pbi(|p| p.common.show_existing_frame != 0) {
+                        if env.with_pbi(|p| p.show_existing_frame != 0) {
                             env.op(ObuOp::SetDataEndOffset(payload_pos + hdr_size as usize));
                         }
                         frame_header_size = hdr_size;
@@ -1778,7 +1804,7 @@ pub(crate) mod core {
                         frame_header_range = (payload_pos, hdr_end);
                         env.with_pbi(|p| {
                             *p.seen_frame_header = 1;
-                            if *p.ext_tile_debug == 0 && p.common.tiles.large_scale != 0 {
+                            if *p.ext_tile_debug == 0 && *p.tiles_large_scale != 0 {
                                 *p.camera_frame_header_ready = 1;
                             }
                         });
@@ -1809,8 +1835,8 @@ pub(crate) mod core {
                     });
                     let (show_existing, show_frame, enable_oh, cam_ready_now) = env.with_pbi(|p| {
                         (
-                            p.common.show_existing_frame != 0,
-                            p.common.show_frame != 0,
+                            p.show_existing_frame != 0,
+                            p.show_frame != 0,
                             p.seq_params.order_hint_info.enable_order_hint != 0,
                             *p.camera_frame_header_ready != 0,
                         )
@@ -1824,8 +1850,7 @@ pub(crate) mod core {
                         env.with_pbi(|p| {
                             *p.seen_frame_header = 0;
                             if show_frame && !enable_oh {
-                                p.common.current_frame.frame_number =
-                                    p.common.current_frame.frame_number.wrapping_add(1);
+                                *p.frame_number = p.frame_number.wrapping_add(1);
                             }
                         });
                     } else if !ext_tile_debug && cam_ready_now {
@@ -1897,7 +1922,7 @@ pub(crate) mod core {
                         env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
                         return -1;
                     }
-                    env.with_pbi(|p| p.common.tiles.large_scale = 1);
+                    env.with_pbi(|p| *p.tiles_large_scale = 1);
                     env.op(ObuOp::SetSingleTileDecodingMode);
                     decoded_payload_size = read_and_decode_one_tile_list(
                         env,
@@ -1954,11 +1979,11 @@ pub(crate) mod core {
                 let (large_scale, tile_rows, tile_cols, log2_rows, log2_cols, next_start_tile) =
                     env.with_pbi(|p| {
                         (
-                            p.common.tiles.large_scale,
-                            p.common.tiles.rows,
-                            p.common.tiles.cols,
-                            p.common.tiles.log2_rows,
-                            p.common.tiles.log2_cols,
+                            *p.tiles_large_scale,
+                            p.tiles_rows,
+                            p.tiles_cols,
+                            p.tiles_log2_rows,
+                            p.tiles_log2_cols,
                             *p.next_start_tile,
                         )
                     });
@@ -2045,8 +2070,18 @@ mod env {
     use super::*;
 
     pub(super) struct ObuPbi<'a> {
-        pub common: &'a mut AV1_COMMON,
         pub seq_params: &'a mut SequenceHeader,
+        pub tiles_rows: i32,
+        pub tiles_cols: i32,
+        pub tiles_log2_rows: i32,
+        pub tiles_log2_cols: i32,
+        pub tiles_large_scale: &'a mut u32,
+        pub byte_alignment: i32,
+        pub temporal_layer_id: &'a mut i32,
+        pub spatial_layer_id: &'a mut i32,
+        pub show_existing_frame: i32,
+        pub show_frame: i32,
+        pub frame_number: &'a mut u32,
         pub error_code: &'a mut aom_codec_err_t,
         pub setjmp_armed: bool,
         pub seen_frame_header: &'a mut i32,
@@ -2207,14 +2242,26 @@ mod env {
 
         #[inline]
         pub(super) fn with_pbi<R>(&mut self, f: impl FnOnce(ObuPbi<'_>) -> R) -> R {
-            // SAFETY: `self.pbi` is live and exclusively accessible; disjoint
-            // fields are projected via `&raw mut`, excluding `error.detail`,
-            // and all borrows end before return.
+            // SAFETY: `self.pbi` is live and exclusively accessible; only
+            // disjoint scalar fields (and pure-scalar `seq_params`) are
+            // projected via `&raw mut`, excluding `error.detail` and all raw
+            // pointers, and all borrows end before return.
             unsafe {
                 let p = self.pbi;
+                let cm = &raw mut (*p).common;
                 f(ObuPbi {
-                    common: &mut *(&raw mut (*p).common),
                     seq_params: &mut *(&raw mut (*p).seq_params),
+                    tiles_rows: (*cm).tiles.rows,
+                    tiles_cols: (*cm).tiles.cols,
+                    tiles_log2_rows: (*cm).tiles.log2_rows,
+                    tiles_log2_cols: (*cm).tiles.log2_cols,
+                    tiles_large_scale: &mut *(&raw mut (*cm).tiles.large_scale),
+                    byte_alignment: (*cm).features.byte_alignment,
+                    temporal_layer_id: &mut *(&raw mut (*cm).temporal_layer_id),
+                    spatial_layer_id: &mut *(&raw mut (*cm).spatial_layer_id),
+                    show_existing_frame: (*cm).show_existing_frame,
+                    show_frame: (*cm).show_frame,
+                    frame_number: &mut *(&raw mut (*cm).current_frame.frame_number),
                     error_code: &mut *(&raw mut (*p).error.error_code),
                     setjmp_armed: (*p).error.setjmp != 0,
                     seen_frame_header: &mut *(&raw mut (*p).seen_frame_header),
@@ -2313,8 +2360,8 @@ mod env {
                             && *end <= *payload_end
                             && *payload_end <= len
                             && *start_tile >= 0
-                            && *end_tile >= *start_tile
-                            && *end_tile < MAX_TILES as i32
+                            && *end_tile >= *start_tile,
+                        "invalid tile group range"
                     );
                     None
                 }
@@ -2470,6 +2517,13 @@ mod env {
                         end_tile,
                         is_first,
                     } => {
+                        let num_tiles = i64::from((*cm).tiles.rows)
+                            .checked_mul(i64::from((*cm).tiles.cols))
+                            .unwrap_or(0);
+                        assert!(
+                            num_tiles > 0 && i64::from(end_tile) < num_tiles,
+                            "end_tile exceeds frame tile count"
+                        );
                         let tp = d.add(start);
                         av1_decode_tg_tiles_and_wrapup(
                             pbi,
@@ -2503,13 +2557,33 @@ mod env {
                             !(*s).c2rust_unnamed_4.buffers[plane as usize].is_null()
                                 && !(*dst).c2rust_unnamed_4.buffers[plane as usize].is_null()
                         );
+                        let plane_border = |b: *const YV12_BUFFER_CONFIG| {
+                            if plane > 0 {
+                                assert!(
+                                    (0..=1).contains(&(*b).subsampling_x)
+                                        && (0..=1).contains(&(*b).subsampling_y)
+                                );
+                                (
+                                    (*b).border >> (*b).subsampling_x,
+                                    (*b).border >> (*b).subsampling_y,
+                                )
+                            } else {
+                                ((*b).border, (*b).border)
+                            }
+                        };
+                        let (sbw, sbh) = plane_border(s);
+                        let (dbw, dbh) = plane_border(dst);
                         super::core::validate_tile_copy_rect(
                             (*s).c2rust_unnamed.widths[uv],
                             (*s).c2rust_unnamed_0.heights[uv],
                             (*s).c2rust_unnamed_3.strides[uv],
+                            sbw,
+                            sbh,
                             (*dst).c2rust_unnamed.widths[uv],
                             (*dst).c2rust_unnamed_0.heights[uv],
                             (*dst).c2rust_unnamed_3.strides[uv],
+                            dbw,
+                            dbh,
                             r,
                         );
                         if is_hbd_8bit {
@@ -3241,9 +3315,13 @@ mod tests {
             16,
             16,
             16,
+            0,
+            0,
             16,
             16,
             16,
+            0,
+            0,
             core::TileCopyRect {
                 hstart1: 0,
                 hend1: 8,
@@ -3253,5 +3331,150 @@ mod tests {
                 vstart2: 0,
             },
         );
+    }
+
+    #[test]
+    fn obu_validate_tile_copy_rect_allows_narrow_last_tile_with_border() {
+        // 100 px wide frame (aligned_w = 104, border = 32, stride = 192) with 64 px tiles:
+        // col 1 spans [64..128), extending into the right border (<= 104 + 32 = 136).
+        core::validate_tile_copy_rect(
+            104,
+            64,
+            192,
+            32,
+            32,
+            64,
+            64,
+            64,
+            0,
+            0,
+            core::TileCopyRect {
+                hstart1: 64,
+                hend1: 128,
+                vstart1: 0,
+                vend1: 64,
+                hstart2: 0,
+                vstart2: 0,
+            },
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_validate_tile_copy_rect_rejects_beyond_border() {
+        core::validate_tile_copy_rect(
+            104,
+            64,
+            192,
+            32,
+            32,
+            128,
+            64,
+            128,
+            0,
+            0,
+            core::TileCopyRect {
+                hstart1: 64,
+                hend1: 137,
+                vstart1: 0,
+                vend1: 64,
+                hstart2: 0,
+                vstart2: 0,
+            },
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "end_tile exceeds frame tile count")]
+    fn obu_env_decode_tg_tiles_enforces_frame_tile_count_above_512() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        pbi.common.tiles.rows = 24;
+        pbi.common.tiles.cols = 22;
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi`, `data`, and `p_end` are valid local allocations.
+        let (mut env, ok) = unsafe {
+            env::ObuEnv::new(
+                &raw mut *pbi,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::DecodeTgTiles {
+            start: 0,
+            end: 4,
+            payload_base: 0,
+            payload_end: 4,
+            start_tile: 0,
+            end_tile: 528,
+            is_first: 1,
+        });
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn decode_valid_frame_with_over_512_tiles() {
+        use crate::api::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, SuperblockSize, Usage,
+        };
+
+        // 2048x2048 with 64x64 superblocks and log2(tile_cols)=5, log2(tile_rows)=5
+        // produces 32x32 = 1,024 uniform tiles (> MAX_TILES = 512).
+        let (w, h) = (2048u32, 2048u32);
+        let mut enc_cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+        enc_cfg.set_size(w, h).set_limit(1).set_lag_in_frames(0);
+        let mut encoder = Encoder::open(&enc_cfg).unwrap();
+        encoder.set_control(EncoderControl::CpuUsed(9)).unwrap();
+        encoder
+            .set_control(EncoderControl::SuperblockSize(SuperblockSize::Size64x64))
+            .unwrap();
+        encoder.set_control(EncoderControl::TileColumns(5)).unwrap();
+        encoder.set_control(EncoderControl::TileRows(5)).unwrap();
+
+        let y = vec![128u8; (w * h) as usize];
+        let u = vec![128u8; ((w / 2) * (h / 2)) as usize];
+        let v = vec![128u8; ((w / 2) * (h / 2)) as usize];
+        let frame = Frame::from_u8(
+            w,
+            h,
+            PixelFormat::I420,
+            [&y, &u, &v],
+            [w as usize, (w / 2) as usize, (w / 2) as usize],
+        )
+        .unwrap();
+
+        let mut bitstream = Vec::new();
+        {
+            let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
+            }
+        }
+        {
+            let mut packets = encoder.flush(-1, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
+            }
+        }
+        assert!(!bitstream.is_empty());
+
+        let mut decoder = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .unwrap();
+        decoder.decode(&bitstream).unwrap();
+        let pic = decoder
+            .next_picture()
+            .unwrap()
+            .expect("decoded 528-tile picture");
+        assert_eq!((pic.width(), pic.height()), (w, h));
     }
 }

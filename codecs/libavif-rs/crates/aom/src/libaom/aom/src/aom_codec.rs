@@ -189,85 +189,9 @@ mod core {
         );
     }
 
-    pub(super) fn destroy_flow(
-        ctx: Option<&mut aom_codec_ctx_t>,
-        destroy: impl FnOnce(*const aom_codec_iface_t, *mut aom_codec_alg_priv_t),
-    ) -> aom_codec_err_t {
-        let Some(ctx_ref) = ctx else {
-            return AOM_CODEC_INVALID_PARAM;
-        };
-        if ctx_ref.iface.is_null() || ctx_ref.priv_0.is_null() {
-            ctx_ref.err = AOM_CODEC_ERROR;
-            return AOM_CODEC_ERROR;
-        }
-        destroy(ctx_ref.iface, ctx_ref.priv_0.cast());
-        clear_destroyed_ctx(ctx_ref);
-        AOM_CODEC_OK
-    }
-
-    pub(super) fn format_and_check_error(
-        info: &mut aom_internal_error_info,
-        error: aom_codec_err_t,
-        has_fmt: bool,
-        mut do_vsnprintf: impl FnMut(*mut ::core::ffi::c_char, usize),
-    ) -> Option<i32> {
-        if let Some((detail, max_len)) = prepare_error_format(info, error, has_fmt) {
-            do_vsnprintf(detail.as_mut_ptr(), max_len);
-            detail[max_len] = 0;
-        }
+    #[inline]
+    pub(super) fn finalize_error_jmp(info: &aom_internal_error_info) -> Option<i32> {
         (info.setjmp != 0).then_some(info.error_code as i32)
-    }
-
-    pub(super) fn find_ctrl_fn(
-        ctrl_maps: *const aom_codec_ctrl_fn_map_t,
-        ctrl_id: i32,
-        mut read_at: impl FnMut(*const aom_codec_ctrl_fn_map_t, usize) -> (i32, aom_codec_control_fn_t),
-    ) -> Result<aom_codec_control_fn_t, Option<aom_codec_err_t>> {
-        if ctrl_maps.is_null() {
-            return Err(Some(AOM_CODEC_ERROR));
-        }
-        let mut idx = 0usize;
-        loop {
-            let (id, f) = read_at(ctrl_maps, idx);
-            if id == 0 && f.is_none() {
-                return Err(None);
-            }
-            if id == ctrl_id {
-                return Ok(f);
-            }
-            idx += 1;
-        }
-    }
-
-    pub(super) fn control_flow(
-        ctx: Option<&mut aom_codec_ctx_t>,
-        ctrl_id: i32,
-        mut find_and_run: impl FnMut(
-            *const aom_codec_iface_t,
-            *mut aom_codec_priv_t,
-            i32,
-        ) -> Option<aom_codec_err_t>,
-        set_invalid_detail: impl FnOnce(*mut aom_codec_priv_t),
-    ) -> aom_codec_err_t {
-        let Some(ctx_ref) = ctx else {
-            return AOM_CODEC_INVALID_PARAM;
-        };
-        if ctrl_id == 0 {
-            ctx_ref.err = AOM_CODEC_INVALID_PARAM;
-            return AOM_CODEC_INVALID_PARAM;
-        }
-        let (iface, priv_0) = (ctx_ref.iface, ctx_ref.priv_0);
-        if iface.is_null() || priv_0.is_null() {
-            ctx_ref.err = AOM_CODEC_ERROR;
-            return AOM_CODEC_ERROR;
-        }
-        if let Some(err) = find_and_run(iface, priv_0, ctrl_id) {
-            ctx_ref.err = err;
-            return err;
-        }
-        ctx_ref.err = AOM_CODEC_ERROR;
-        set_invalid_detail(priv_0);
-        AOM_CODEC_ERROR
     }
 }
 
@@ -400,9 +324,16 @@ pub(crate) fn error_from_ctx(ctx: &aom_codec_ctx_t, code: aom_codec_err_t) -> Er
 pub(crate) unsafe extern "C-unwind" fn aom_codec_destroy(
     ctx: *mut aom_codec_ctx_t,
 ) -> aom_codec_err_t {
-    core::destroy_flow(ctx.as_mut(), |i, p| {
-        ((*i).destroy).expect("non-null")(p);
-    })
+    let Some(c) = ctx.as_mut() else {
+        return AOM_CODEC_INVALID_PARAM;
+    };
+    if c.iface.is_null() || c.priv_0.is_null() {
+        c.err = AOM_CODEC_ERROR;
+        return AOM_CODEC_ERROR;
+    }
+    ((*c.iface).destroy).expect("non-null")(c.priv_0.cast());
+    core::clear_destroyed_ctx(c);
+    AOM_CODEC_OK
 }
 
 // SAFETY: caller guarantees `ctx` is null or points to an initialized
@@ -413,18 +344,28 @@ pub(crate) unsafe extern "C-unwind" fn aom_codec_control(
     ctrl_id: i32,
     args: ...
 ) -> aom_codec_err_t {
-    core::control_flow(
-        ctx.as_mut(),
-        ctrl_id,
-        |iface, priv_0, id| match core::find_ctrl_fn((*iface).ctrl_maps, id, |m, i| {
-            let e = *m.add(i);
-            (e.ctrl_id, e.fn_0)
-        }) {
-            Ok(f) => Some(f.expect("non-null")(priv_0.cast(), args.clone())),
-            Err(early) => early,
-        },
-        |p| (*p).err_detail = c"Invalid control ID".as_ptr(),
-    )
+    let Some(c) = ctx.as_mut() else {
+        return AOM_CODEC_INVALID_PARAM;
+    };
+    if ctrl_id == 0 {
+        c.err = AOM_CODEC_INVALID_PARAM;
+        return AOM_CODEC_INVALID_PARAM;
+    }
+    if c.iface.is_null() || c.priv_0.is_null() || (*c.iface).ctrl_maps.is_null() {
+        c.err = AOM_CODEC_ERROR;
+        return AOM_CODEC_ERROR;
+    }
+    let mut entry = (*c.iface).ctrl_maps;
+    while (*entry).ctrl_id != 0 || (*entry).fn_0.is_some() {
+        if (*entry).ctrl_id == ctrl_id {
+            c.err = ((*entry).fn_0).expect("non-null")(c.priv_0.cast(), args.clone());
+            return c.err;
+        }
+        entry = entry.add(1);
+    }
+    c.err = AOM_CODEC_ERROR;
+    (*c.priv_0).err_detail = c"Invalid control ID".as_ptr();
+    AOM_CODEC_ERROR
 }
 
 // SAFETY: caller guarantees `info` points to a valid `aom_internal_error_info`
@@ -435,10 +376,12 @@ pub unsafe extern "C-unwind" fn aom_set_error(
     fmt: *const ::core::ffi::c_char,
     args: ...
 ) {
-    let _ = core::format_and_check_error(&mut *info, error, !fmt.is_null(), |d, n| {
-        vsnprintf(d, n, fmt, args.clone());
-    });
-    core::assert_not_setjmp(&*info);
+    let info_ref = &mut *info;
+    if let Some((detail, max_len)) = core::prepare_error_format(info_ref, error, !fmt.is_null()) {
+        vsnprintf(detail.as_mut_ptr(), max_len, fmt, args.clone());
+        detail[max_len] = 0;
+    }
+    core::assert_not_setjmp(info_ref);
 }
 
 // SAFETY: caller guarantees `info` points to a valid `aom_internal_error_info`
@@ -450,9 +393,15 @@ pub unsafe extern "C-unwind" fn aom_internal_error(
     fmt: *const ::core::ffi::c_char,
     args: ...
 ) {
-    let jmp = core::format_and_check_error(&mut *info, error, !fmt.is_null(), |d, n| {
-        vsnprintf(d, n, fmt, args.clone());
-    });
+    let jmp = {
+        let info_ref = &mut *info;
+        if let Some((detail, max_len)) = core::prepare_error_format(info_ref, error, !fmt.is_null())
+        {
+            vsnprintf(detail.as_mut_ptr(), max_len, fmt, args.clone());
+            detail[max_len] = 0;
+        }
+        core::finalize_error_jmp(info_ref)
+    };
     if let Some(c) = jmp {
         crate::jump::raise((&raw mut (*info).jmp).cast::<usize>(), c);
     }
@@ -490,13 +439,6 @@ pub unsafe extern "C-unwind" fn aom_internal_error_copy(
 // `i32`.
 pub unsafe extern "C-unwind" fn aom_merge_corrupted_flag(corrupted: *mut i32, value: i32) {
     core::merge_corrupted_flag(&mut *corrupted, value);
-}
-
-// SAFETY: caller guarantees `ctx` points to a valid `aom_codec_ctx_t`.
-pub(crate) unsafe extern "C-unwind" fn get_alg_priv(
-    ctx: *mut aom_codec_ctx_t,
-) -> *mut aom_codec_alg_priv_t {
-    (*ctx).priv_0 as *mut aom_codec_alg_priv_t
 }
 
 #[cfg(test)]

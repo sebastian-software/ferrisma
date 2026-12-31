@@ -409,7 +409,10 @@ mod core {
     }
 
     pub(super) fn validate_tile_plane_offsets(
-        img: &aom_image_t,
+        planes_non_null: [bool; MAX_MB_PLANE as usize],
+        img_h: u32,
+        y_chroma_shift: u32,
+        strides: [i32; 3],
         offsets: [isize; MAX_MB_PLANE as usize],
         num_planes: i32,
         is_col: bool,
@@ -420,15 +423,15 @@ mod core {
             1
         };
         for p in 0..count {
-            assert!(!img.planes[p].is_null(), "null image plane");
+            assert!(planes_non_null[p], "null image plane");
             let off = offsets[p];
             assert!(off >= 0, "negative tile plane offset");
             let h = if p > 0 {
-                u64::from(img.h >> img.y_chroma_shift)
+                u64::from(img_h >> y_chroma_shift)
             } else {
-                u64::from(img.h)
+                u64::from(img_h)
             };
-            let stride = u64::try_from(img.stride[p]).expect("non-negative stride");
+            let stride = u64::try_from(strides[p]).expect("non-negative stride");
             let max_bytes = if is_col {
                 stride
             } else {
@@ -838,26 +841,19 @@ mod core {
     }
 
     pub(super) fn decoder_destroy_body(mut env: DxEnv<'_>) -> aom_codec_err_t {
-        let (img_self_allocd, has_worker, has_pool, n_grain) = env.with_ctx(|c| {
-            (
-                c.img.self_allocd,
-                !c.frame_worker.is_null(),
-                !c.buffer_pool.is_null(),
-                c.num_grain_image_frame_buffers
-                    .min(c.grain_image_frame_buffers.len()),
-            )
-        });
-        if has_worker {
+        let st = env.read_state();
+        let n_grain = st.num_grain_bufs.min(st.max_grain_bufs);
+        if st.has_worker {
             env.op(DxOp::DestroyWorker);
         }
-        if has_pool {
+        if st.has_pool {
             for i in 0..n_grain {
                 env.op(DxOp::ReleaseGrainFb(i));
             }
             env.op(DxOp::DestroyPool);
         }
         c_assert!(
-            img_self_allocd == 0,
+            st.img_self_allocd == 0,
             c"!ctx->img.self_allocd",
             c"upstream/aom/av1/av1_dx_iface.c",
             155,
@@ -868,85 +864,59 @@ mod core {
     }
 
     fn init_decoder_body(env: &mut DxEnv<'_>) -> aom_codec_err_t {
-        env.with_ctx(|c| {
-            c.last_show_frame = ::core::ptr::null_mut();
-            c.need_resync = 1;
-            c.flushed = 0;
-        });
+        env.op(DxOp::PrepareInitFields);
         let nbufs = (REF_FRAMES + 1 + INTER_REFS_PER_FRAME) as u8;
         match env.init_pool(nbufs) {
             0 => {}
             2 => {
-                env.with_ctx(|c| {
-                    c.base.err_detail = c"Failed to allocate buffer pool mutex".as_ptr();
-                });
+                env.op(DxOp::SetStaticErrDetail(
+                    c"Failed to allocate buffer pool mutex",
+                ));
                 return AOM_CODEC_MEM_ERROR;
             }
             _ => return AOM_CODEC_MEM_ERROR,
         }
         if !env.alloc_worker() {
             env.op(DxOp::DestroyPool);
-            env.with_ctx(|c| c.base.err_detail = c"Failed to allocate frame_worker".as_ptr());
+            env.op(DxOp::SetStaticErrDetail(c"Failed to allocate frame_worker"));
             return AOM_CODEC_MEM_ERROR;
         }
         if !env.alloc_worker_data() {
             env.op(DxOp::DestroyWorker);
             env.op(DxOp::DestroyPool);
-            env.with_ctx(|c| c.base.err_detail = c"Failed to allocate frame_worker_data".as_ptr());
+            env.op(DxOp::SetStaticErrDetail(
+                c"Failed to allocate frame_worker_data",
+            ));
             return AOM_CODEC_MEM_ERROR;
         }
         if !matches!(env.op(DxOp::CreateDecoder), DxOut::Bool(true)) {
             env.op(DxOp::DestroyWorker);
             env.op(DxOp::DestroyPool);
-            env.with_ctx(|c| {
-                c.base.err_detail = c"Failed to allocate frame_worker_data->pbi".as_ptr();
-            });
+            env.op(DxOp::SetStaticErrDetail(
+                c"Failed to allocate frame_worker_data->pbi",
+            ));
             return AOM_CODEC_MEM_ERROR;
         }
-        env.with_ctx_pbi(|c, p| {
-            *p.allow_lowbitdepth = c.cfg.allow_lowbitdepth as i32;
-            *p.max_threads = c.cfg.threads as i32;
-            *p.inv_tile_order = c.invert_tile_order;
-            p.common.tiles.large_scale = c.tile_mode;
-            *p.is_annexb = c.is_annexb as i32;
-            *p.dec_tile_row = c.decode_tile_row;
-            *p.dec_tile_col = c.decode_tile_col;
-            *p.operating_point = c.operating_point;
-            *p.output_all_layers = c.output_all_layers;
-            *p.frame_size_limit = c.frame_size_limit;
-            *p.ext_tile_debug = c.ext_tile_debug;
-            *p.row_mt = c.row_mt;
-            *p.is_fwd_kf_present = 0;
-            *p.is_arf_frame_present = 0;
-            p.common.cur_frame = ::core::ptr::null_mut();
-            p.common.features.byte_alignment = c.byte_alignment;
-            *p.skip_loop_filter = c.skip_loop_filter;
-            *p.skip_film_grain = c.skip_film_grain;
-        });
-        let has_ext_fb =
-            env.with_ctx(|c| c.get_ext_fb_cb.is_some() && c.release_ext_fb_cb.is_some());
+        env.op(DxOp::SyncInitParamsToPbi);
+        let has_ext_fb = env.read_state().has_ext_fb;
         env.op(DxOp::InitFrameBufferCallbacks(has_ext_fb));
         AOM_CODEC_OK
     }
 
     fn release_pending_outputs(env: &mut DxEnv<'_>) {
-        let (n_out, n_grain) = env.with_ctx_pbi(|c, p| {
-            (
-                (*p.num_output_frames).min(MAX_NUM_SPATIAL_LAYERS as usize),
-                c.num_grain_image_frame_buffers
-                    .min(c.grain_image_frame_buffers.len()),
-            )
-        });
+        let st = env.read_state();
+        let n_out = st.num_output_frames.min(MAX_NUM_SPATIAL_LAYERS as usize);
+        let n_grain = st.num_grain_bufs.min(st.max_grain_bufs);
         env.op(DxOp::LockPool(true));
         for j in 0..n_out {
             env.op(DxOp::ReleaseOutputFrame(j));
         }
-        env.with_ctx_pbi(|_, p| *p.num_output_frames = 0);
+        env.op(DxOp::ResetOutputFrames);
         env.op(DxOp::LockPool(false));
         for j in 0..n_grain {
             env.op(DxOp::ReleaseGrainFb(j));
         }
-        env.with_ctx(|c| c.num_grain_image_frame_buffers = 0);
+        env.op(DxOp::SetNumGrainBufs(0));
     }
 
     fn decode_one_body(
@@ -955,8 +925,7 @@ mod core {
         pos: &mut usize,
         frame_size: usize,
     ) -> aom_codec_err_t {
-        let need_peek = env.with_ctx(|c| c.si.h == 0);
-        if need_peek {
+        if env.read_state().si_h == 0 {
             if frame_size == 0 {
                 return AOM_CODEC_INVALID_PARAM;
             }
@@ -966,32 +935,14 @@ mod core {
             else {
                 return AOM_CODEC_INVALID_PARAM;
             };
-            let peek_res = env.with_ctx(|c| {
-                c.si.is_annexb = c.is_annexb;
-                match peek_stream_info(frame_bytes, &mut c.si) {
-                    Ok(intra_only) => {
-                        if c.si.is_kf == 0 && intra_only == 0 {
-                            Err(AOM_CODEC_ERROR)
-                        } else {
-                            Ok(())
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            });
-            if let Err(e) = peek_res {
-                return e;
+            let DxOut::Err(peek_err) = env.op(DxOp::PeekSi(frame_bytes)) else {
+                unreachable!();
+            };
+            if peek_err != AOM_CODEC_OK {
+                return peek_err;
             }
         }
-        env.with_ctx_pbi(|c, p| {
-            p.common.tiles.large_scale = c.tile_mode;
-            *p.dec_tile_row = c.decode_tile_row;
-            *p.dec_tile_col = c.decode_tile_col;
-            *p.ext_tile_debug = c.ext_tile_debug;
-            *p.row_mt = c.row_mt;
-            *p.ext_refs = c.ext_refs;
-            *p.is_annexb = c.is_annexb as i32;
-        });
+        env.op(DxOp::SyncDecodeParamsToPbi);
         let DxOut::ExecuteResult {
             new_pos,
             had_error,
@@ -1008,11 +959,10 @@ mod core {
         if had_error {
             return err_code;
         }
-        env.with_ctx_pbi(|c, p| {
-            if should_clear_resync(c.need_resync, *p.need_resync, is_intra_only) {
-                c.need_resync = 0;
-            }
-        });
+        let st = env.read_state();
+        if should_clear_resync(st.need_resync, st.pbi_need_resync, is_intra_only) {
+            env.op(DxOp::SetNeedResync(0));
+        }
         AOM_CODEC_OK
     }
 
@@ -1022,11 +972,11 @@ mod core {
         raw_null: bool,
         raw_sz: usize,
     ) -> aom_codec_err_t {
-        if env.has_worker() {
+        if env.read_state().has_worker {
             release_pending_outputs(env);
         }
         if raw_null && raw_sz == 0 {
-            env.with_ctx(|c| c.flushed = 1);
+            env.op(DxOp::SetFlushed(1));
             return AOM_CODEC_OK;
         }
         let Some(full_input) = data else {
@@ -1035,14 +985,14 @@ mod core {
         if full_input.is_empty() {
             return AOM_CODEC_INVALID_PARAM;
         }
-        env.with_ctx(|c| c.flushed = 0);
-        if !env.has_worker() {
+        env.op(DxOp::SetFlushed(0));
+        if !env.read_state().has_worker {
             let res = init_decoder_body(env);
             if res != AOM_CODEC_OK {
                 return res;
             }
         }
-        let is_annexb = env.with_ctx(|c| c.is_annexb != 0);
+        let is_annexb = env.read_state().is_annexb;
         let (mut pos, end_pos) = if is_annexb {
             match parse_annexb_temporal_unit(full_input) {
                 Ok((hdr_len, tu_size)) => (hdr_len, hdr_len + tu_size),
@@ -1083,13 +1033,10 @@ mod core {
     }
 
     pub(super) fn decoder_get_frame_body(env: &mut DxEnv<'_>, index: &mut usize) -> FrameResult {
-        if !env.has_worker() {
+        if !env.read_state().has_worker {
             return FrameResult::None;
         }
-        env.with_ctx_pbi(|_, p| {
-            *p.error_code = AOM_CODEC_OK;
-            *p.error_has_detail = 0;
-        });
+        env.op(DxOp::ClearPbiError);
         let DxOut::SyncResult {
             ok,
             received_frame,
@@ -1099,15 +1046,14 @@ mod core {
             unreachable!();
         };
         if !ok {
-            env.with_ctx(|c| c.need_resync = 1);
+            env.op(DxOp::SetNeedResync(1));
             return FrameResult::None;
         }
         if received_frame == 1 {
-            env.with_ctx_pbi(|c, p| {
-                if should_clear_resync(c.need_resync, *p.need_resync, is_intra_only) {
-                    c.need_resync = 0;
-                }
-            });
+            let st = env.read_state();
+            if should_clear_resync(st.need_resync, st.pbi_need_resync, is_intra_only) {
+                env.op(DxOp::SetNeedResync(0));
+            }
         }
         let DxOut::Bool(got_frame) = env.op(DxOp::FetchRawFrame(*index)) else {
             unreachable!();
@@ -1115,21 +1061,12 @@ mod core {
         if !got_frame {
             return FrameResult::None;
         }
-        if env.with_ctx(|c| c.need_resync != 0) {
+        if env.read_state().need_resync != 0 {
             return FrameResult::None;
         }
         env.op(DxOp::PopulateMainImage);
-        let (ext_tile_debug, large_scale, single_tile, dec_row, dec_col) =
-            env.with_ctx_pbi(|_, p| {
-                (
-                    *p.ext_tile_debug != 0,
-                    p.common.tiles.large_scale != 0,
-                    p.common.tiles.single_tile_decoding != 0,
-                    *p.dec_tile_row,
-                    *p.dec_tile_col,
-                )
-            });
-        if !ext_tile_debug && large_scale {
+        let st = env.read_state();
+        if !st.ext_tile_debug && st.large_scale {
             *index = index.wrapping_add(1);
             env.op(DxOp::PopulateTileListImage);
             return FrameResult::MainImg;
@@ -1137,7 +1074,7 @@ mod core {
         let DxOut::I32(num_planes) = env.op(DxOp::NumPlanes) else {
             unreachable!();
         };
-        if ext_tile_debug && single_tile && dec_row >= 0 {
+        if st.ext_tile_debug && st.single_tile && st.dec_tile_row >= 0 {
             let DxOut::OptPair(dims) = env.op(DxOp::UniformTileSize) else {
                 unreachable!();
             };
@@ -1146,7 +1083,7 @@ mod core {
             };
             env.apply_single_tile_crop(false, tile_height, num_planes);
         }
-        if ext_tile_debug && single_tile && dec_col >= 0 {
+        if st.ext_tile_debug && st.single_tile && st.dec_tile_col >= 0 {
             let DxOut::OptPair(dims) = env.op(DxOp::UniformTileSize) else {
                 unreachable!();
             };
@@ -1161,22 +1098,17 @@ mod core {
         let out = if !apply_grain {
             FrameResult::MainImg
         } else {
-            let (grain_idx, max_grain, w_even, h_even, fmt) = env.with_ctx(|c| {
-                (
-                    c.num_grain_image_frame_buffers,
-                    c.grain_image_frame_buffers.len(),
-                    even_dimension(c.img.d_w),
-                    even_dimension(c.img.d_h),
-                    c.img.fmt,
-                )
-            });
-            if grain_idx >= max_grain {
+            let st = env.read_state();
+            let grain_idx = st.num_grain_bufs;
+            let w_even = even_dimension(st.img_d_w);
+            let h_even = even_dimension(st.img_d_h);
+            if grain_idx >= st.max_grain_bufs {
                 env.op(DxOp::RecordGrainError(AOM_CODEC_MEM_ERROR));
                 return FrameResult::None;
             }
             let DxOut::I32(status) = env.op(DxOp::SynthesizeFilmGrain {
                 grain_idx,
-                fmt,
+                fmt: st.img_fmt,
                 w_even,
                 h_even,
             }) else {
@@ -1196,7 +1128,7 @@ mod core {
                 env.op(DxOp::RecordGrainError(err));
                 return FrameResult::None;
             }
-            env.with_ctx(|c| c.num_grain_image_frame_buffers = grain_idx + 1);
+            env.op(DxOp::SetNumGrainBufs(grain_idx + 1));
             FrameResult::GrainImg
         };
         *index = index.wrapping_add(1);
@@ -1208,31 +1140,49 @@ mod env {
     use super::core::grain_error_detail_bytes;
     use super::*;
 
-    pub(super) struct DxPbi<'a> {
-        pub common: &'a mut AV1_COMMON,
-        pub error_code: &'a mut aom_codec_err_t,
-        pub error_has_detail: &'a mut i32,
-        pub need_resync: &'a mut i32,
-        pub allow_lowbitdepth: &'a mut i32,
-        pub max_threads: &'a mut i32,
-        pub inv_tile_order: &'a mut i32,
-        pub is_annexb: &'a mut i32,
-        pub dec_tile_row: &'a mut i32,
-        pub dec_tile_col: &'a mut i32,
-        pub operating_point: &'a mut i32,
-        pub output_all_layers: &'a mut i32,
-        pub frame_size_limit: &'a mut u32,
-        pub ext_tile_debug: &'a mut u32,
-        pub row_mt: &'a mut u32,
-        pub is_fwd_kf_present: &'a mut i32,
-        pub is_arf_frame_present: &'a mut i32,
-        pub skip_loop_filter: &'a mut i32,
-        pub skip_film_grain: &'a mut i32,
-        pub ext_refs: &'a mut EXTERNAL_REFERENCES,
-        pub num_output_frames: &'a mut usize,
+    #[derive(Clone, Copy)]
+    pub(super) struct DxState {
+        pub img_self_allocd: i32,
+        pub has_worker: bool,
+        pub has_pool: bool,
+        pub has_ext_fb: bool,
+        pub num_grain_bufs: usize,
+        pub max_grain_bufs: usize,
+        pub num_output_frames: usize,
+        pub si_h: u32,
+        pub is_annexb: bool,
+        pub need_resync: i32,
+        pub pbi_need_resync: i32,
+        pub ext_tile_debug: bool,
+        pub large_scale: bool,
+        pub single_tile: bool,
+        pub dec_tile_row: i32,
+        pub dec_tile_col: i32,
+        pub tiles_rows: i32,
+        pub tiles_cols: i32,
+        pub mi_rows: i32,
+        pub mi_cols: i32,
+        pub img_h: u32,
+        pub img_d_w: u32,
+        pub img_d_h: u32,
+        pub img_fmt: aom_img_fmt_t,
+        pub img_x_chroma_shift: u32,
+        pub img_y_chroma_shift: u32,
+        pub img_stride: [i32; 3],
+        pub img_planes_non_null: [bool; MAX_MB_PLANE as usize],
     }
 
-    pub(super) enum DxOp {
+    pub(super) enum DxOp<'b> {
+        PrepareInitFields,
+        SetStaticErrDetail(&'static ::core::ffi::CStr),
+        SyncInitParamsToPbi,
+        SyncDecodeParamsToPbi,
+        ResetOutputFrames,
+        SetNumGrainBufs(usize),
+        SetFlushed(i32),
+        SetNeedResync(i32),
+        ClearPbiError,
+        PeekSi(&'b [u8]),
         DestroyWorker,
         DestroyPool,
         FreeImgAndCtx,
@@ -1265,6 +1215,7 @@ mod env {
         Unit,
         Bool(bool),
         I32(i32),
+        Err(aom_codec_err_t),
         OptPair(Option<(i32, i32)>),
         ExecuteResult {
             new_pos: usize,
@@ -1296,6 +1247,8 @@ mod env {
         sd: *mut YV12_BUFFER_CONFIG,
         grain_params: *mut aom_film_grain_t,
         output_frame_buf: *mut RefCntBuffer,
+        pool_alive: bool,
+        pool_locked: bool,
         main_img_populated: bool,
         tile_row_cropped: bool,
         tile_col_cropped: bool,
@@ -1314,6 +1267,7 @@ mod env {
             user_priv: *mut c_void,
         ) -> Self {
             assert!(!ctx.is_null());
+            let pool_alive = !(*ctx).buffer_pool.is_null();
             Self {
                 ctx,
                 data,
@@ -1322,6 +1276,8 @@ mod env {
                 sd: ptr::null_mut(),
                 grain_params: ptr::null_mut(),
                 output_frame_buf: ptr::null_mut(),
+                pool_alive,
+                pool_locked: false,
                 main_img_populated: false,
                 tile_row_cropped: false,
                 tile_col_cropped: false,
@@ -1329,9 +1285,83 @@ mod env {
             }
         }
 
+        pub(super) fn read_state(&self) -> DxState {
+            assert!(!self.ctx.is_null());
+            // SAFETY: `self.ctx` is live for `'a`; optional `pbi` is checked
+            // via `pbi_of_ctx`, only scalar fields are copied, and no raw
+            // pointer or `error.detail` borrow leaves this method.
+            unsafe {
+                let c = &*self.ctx;
+                let pbi = pbi_of_ctx(self.ctx);
+                let (
+                    num_output_frames,
+                    pbi_need_resync,
+                    ext_tile_debug,
+                    large_scale,
+                    single_tile,
+                    dec_tile_row,
+                    dec_tile_col,
+                    tiles_rows,
+                    tiles_cols,
+                    mi_rows,
+                    mi_cols,
+                ) = match pbi {
+                    Some(p) => (
+                        (*p).num_output_frames,
+                        (*p).need_resync,
+                        (*p).ext_tile_debug != 0,
+                        (*p).common.tiles.large_scale != 0,
+                        (*p).common.tiles.single_tile_decoding != 0,
+                        (*p).dec_tile_row,
+                        (*p).dec_tile_col,
+                        (*p).common.tiles.rows,
+                        (*p).common.tiles.cols,
+                        (*p).common.mi_params.mi_rows,
+                        (*p).common.mi_params.mi_cols,
+                    ),
+                    None => (0, 0, false, false, false, 0, 0, 0, 0, 0, 0),
+                };
+                DxState {
+                    img_self_allocd: c.img.self_allocd,
+                    has_worker: !c.frame_worker.is_null(),
+                    has_pool: self.pool_alive && !c.buffer_pool.is_null(),
+                    has_ext_fb: c.get_ext_fb_cb.is_some() && c.release_ext_fb_cb.is_some(),
+                    num_grain_bufs: c.num_grain_image_frame_buffers,
+                    max_grain_bufs: c.grain_image_frame_buffers.len(),
+                    num_output_frames,
+                    si_h: c.si.h,
+                    is_annexb: c.is_annexb != 0,
+                    need_resync: c.need_resync,
+                    pbi_need_resync,
+                    ext_tile_debug,
+                    large_scale,
+                    single_tile,
+                    dec_tile_row,
+                    dec_tile_col,
+                    tiles_rows,
+                    tiles_cols,
+                    mi_rows,
+                    mi_cols,
+                    img_h: c.img.h,
+                    img_d_w: c.img.d_w,
+                    img_d_h: c.img.d_h,
+                    img_fmt: c.img.fmt,
+                    img_x_chroma_shift: c.img.x_chroma_shift,
+                    img_y_chroma_shift: c.img.y_chroma_shift,
+                    img_stride: c.img.stride,
+                    img_planes_non_null: [
+                        !c.img.planes[0].is_null(),
+                        !c.img.planes[1].is_null(),
+                        !c.img.planes[2].is_null(),
+                    ],
+                }
+            }
+        }
+
         pub(super) fn init_pool(&mut self, n: u8) -> i32 {
-            assert!(!self.ctx.is_null() && n > 0);
-            self.with_ctx(|c| assert!(c.buffer_pool.is_null()));
+            assert!(
+                !self.ctx.is_null() && n > 0 && !self.pool_alive && !self.read_state().has_pool
+            );
             let p = aom_calloc(1, size_of::<BufferPool>()).cast::<BufferPool>();
             if p.is_null() {
                 return 1;
@@ -1360,12 +1390,12 @@ mod env {
                     (*self.ctx).buffer_pool,
                 ) = (n, fbs, p);
             }
+            self.pool_alive = true;
             0
         }
 
         pub(super) fn alloc_worker(&mut self) -> bool {
-            assert!(!self.ctx.is_null());
-            self.with_ctx(|c| assert!(c.frame_worker.is_null()));
+            assert!(!self.ctx.is_null() && !self.read_state().has_worker);
             let w = aom_malloc(size_of::<AVxWorker>()).cast::<AVxWorker>();
             if w.is_null() {
                 return false;
@@ -1381,13 +1411,12 @@ mod env {
         }
 
         pub(super) fn alloc_worker_data(&mut self) -> bool {
-            assert!(!self.ctx.is_null());
-            let w = self.with_ctx(|c| c.frame_worker);
-            assert!(!w.is_null());
-            // SAFETY: `self.ctx` and `w` are valid; `(*w).data1` is asserted
-            // null before allocating so a panic never leaks `FrameWorkerData`.
+            assert!(!self.ctx.is_null() && self.read_state().has_worker);
+            // SAFETY: `self.ctx` and `frame_worker` are valid; `(*w).data1` is
+            // asserted null before allocating so a panic never leaks.
             unsafe {
-                assert!((*w).data1.is_null());
+                let w = (*self.ctx).frame_worker;
+                assert!(!w.is_null() && (*w).data1.is_null());
                 let data = aom_memalign(32, size_of::<FrameWorkerData>());
                 if data.is_null() {
                     return false;
@@ -1412,41 +1441,37 @@ mod env {
                 assert!(!self.tile_row_cropped);
                 self.tile_row_cropped = true;
             }
-            let crop = self.with_ctx_pbi(|c, p| {
-                let crop = if is_col {
-                    super::core::compute_single_tile_col_crop(
-                        *p.dec_tile_col,
-                        p.common.tiles.cols,
-                        tile_dim,
-                        p.common.mi_params.mi_cols,
-                        num_planes,
-                        c.img.x_chroma_shift,
-                        c.img.fmt & AOM_IMG_FMT_HIGHBITDEPTH as u32 != 0,
-                    )
-                } else {
-                    super::core::compute_single_tile_row_crop(
-                        *p.dec_tile_row,
-                        p.common.tiles.rows,
-                        tile_dim,
-                        p.common.mi_params.mi_rows,
-                        num_planes,
-                        c.img.y_chroma_shift,
-                        c.img.stride,
-                    )
-                };
-                super::core::validate_tile_plane_offsets(
-                    &c.img,
-                    crop.plane_offsets,
+            let st = self.read_state();
+            let crop = if is_col {
+                super::core::compute_single_tile_col_crop(
+                    st.dec_tile_col,
+                    st.tiles_cols,
+                    tile_dim,
+                    st.mi_cols,
                     num_planes,
-                    is_col,
-                );
-                if is_col {
-                    c.img.d_w = crop.display_dim;
-                } else {
-                    c.img.d_h = crop.display_dim;
-                }
-                crop
-            });
+                    st.img_x_chroma_shift,
+                    st.img_fmt & AOM_IMG_FMT_HIGHBITDEPTH as u32 != 0,
+                )
+            } else {
+                super::core::compute_single_tile_row_crop(
+                    st.dec_tile_row,
+                    st.tiles_rows,
+                    tile_dim,
+                    st.mi_rows,
+                    num_planes,
+                    st.img_y_chroma_shift,
+                    st.img_stride,
+                )
+            };
+            super::core::validate_tile_plane_offsets(
+                st.img_planes_non_null,
+                st.img_h,
+                st.img_y_chroma_shift,
+                st.img_stride,
+                crop.plane_offsets,
+                num_planes,
+                is_col,
+            );
             let n = if num_planes > 1 {
                 MAX_MB_PLANE as usize
             } else {
@@ -1460,77 +1485,53 @@ mod env {
                 for p in 0..n {
                     img.planes[p] = img.planes[p].offset(crop.plane_offsets[p]);
                 }
+                if is_col {
+                    img.d_w = crop.display_dim;
+                } else {
+                    img.d_h = crop.display_dim;
+                }
             }
         }
 
-        #[inline]
-        pub(super) fn has_worker(&self) -> bool {
-            // SAFETY: `self.ctx` is valid for `'a` while not destroyed.
-            unsafe { !self.ctx.is_null() && !(*self.ctx).frame_worker.is_null() }
-        }
-
-        #[inline]
-        pub(super) fn with_ctx<R>(&mut self, f: impl FnOnce(&mut aom_codec_alg_priv) -> R) -> R {
-            assert!(!self.ctx.is_null());
-            // SAFETY: `self.ctx` is exclusively owned for `'a` and the borrow
-            // ends before any FFI or worker call.
-            unsafe { f(&mut *self.ctx) }
-        }
-
-        #[inline]
-        pub(super) fn with_ctx_pbi<R>(
-            &mut self,
-            f: impl FnOnce(&mut aom_codec_alg_priv, DxPbi<'_>) -> R,
-        ) -> R {
-            assert!(!self.ctx.is_null());
-            // SAFETY: `ctx` and `pbi` are distinct heap allocations; `pbi` is
-            // projected to disjoint fields excluding `error.detail` so
-            // `(*ctx).base.err_detail` provenance stays valid, and all borrows
-            // end before return.
-            unsafe {
-                let p = pbi_of_ctx(self.ctx).expect("active pbi");
-                f(
-                    &mut *self.ctx,
-                    DxPbi {
-                        common: &mut *(&raw mut (*p).common),
-                        error_code: &mut *(&raw mut (*p).error.error_code),
-                        error_has_detail: &mut *(&raw mut (*p).error.has_detail),
-                        need_resync: &mut *(&raw mut (*p).need_resync),
-                        allow_lowbitdepth: &mut *(&raw mut (*p).allow_lowbitdepth),
-                        max_threads: &mut *(&raw mut (*p).max_threads),
-                        inv_tile_order: &mut *(&raw mut (*p).inv_tile_order),
-                        is_annexb: &mut *(&raw mut (*p).is_annexb),
-                        dec_tile_row: &mut *(&raw mut (*p).dec_tile_row),
-                        dec_tile_col: &mut *(&raw mut (*p).dec_tile_col),
-                        operating_point: &mut *(&raw mut (*p).operating_point),
-                        output_all_layers: &mut *(&raw mut (*p).output_all_layers),
-                        frame_size_limit: &mut *(&raw mut (*p).frame_size_limit),
-                        ext_tile_debug: &mut *(&raw mut (*p).ext_tile_debug),
-                        row_mt: &mut *(&raw mut (*p).row_mt),
-                        is_fwd_kf_present: &mut *(&raw mut (*p).is_fwd_kf_present),
-                        is_arf_frame_present: &mut *(&raw mut (*p).is_arf_frame_present),
-                        skip_loop_filter: &mut *(&raw mut (*p).skip_loop_filter),
-                        skip_film_grain: &mut *(&raw mut (*p).skip_film_grain),
-                        ext_refs: &mut *(&raw mut (*p).ext_refs),
-                        num_output_frames: &mut *(&raw mut (*p).num_output_frames),
-                    },
-                )
-            }
-        }
-
-        pub(super) fn op(&mut self, op: DxOp) -> DxOut {
+        pub(super) fn op(&mut self, op: DxOp<'_>) -> DxOut {
             use DxOp as O;
             use DxOut as R;
             assert!(!self.ctx.is_null());
             match &op {
                 O::ExecuteFrameWorker { offset, size } => {
+                    assert!(self.pool_alive, "pool must be alive");
                     assert!(
                         !self.data.is_null()
                             && offset.checked_add(*size).is_some_and(|e| e <= self.data_sz)
                     );
                 }
+                O::CreateDecoder | O::InitFrameBufferCallbacks(_) | O::SyncWorker => {
+                    assert!(self.pool_alive, "pool must be alive");
+                }
+                O::DestroyPool => {
+                    assert!(!self.pool_locked, "pool must not be locked");
+                    self.pool_alive = false;
+                }
+                O::FreeImgAndCtx => {
+                    assert!(!self.pool_locked, "pool must not be locked");
+                    self.pool_alive = false;
+                }
+                O::LockPool(true) => {
+                    assert!(self.pool_alive, "pool must be alive");
+                    assert!(!self.pool_locked, "pool must not already be locked");
+                    self.pool_locked = true;
+                }
+                O::LockPool(false) => {
+                    assert!(self.pool_alive, "pool must be alive");
+                    assert!(self.pool_locked, "pool must be locked");
+                    self.pool_locked = false;
+                }
                 O::ReleaseOutputFrame(j) | O::ReleaseGrainFb(j) => {
+                    assert!(self.pool_alive, "pool must be alive");
                     assert!(*j < MAX_NUM_SPATIAL_LAYERS as usize);
+                }
+                O::SetNumGrainBufs(n) => {
+                    assert!(*n <= MAX_NUM_SPATIAL_LAYERS as usize);
                 }
                 O::FetchRawFrame(j) if *j >= MAX_NUM_SPATIAL_LAYERS as usize => {
                     return R::Bool(false);
@@ -1542,7 +1543,8 @@ mod env {
                     ..
                 } => {
                     assert!(
-                        self.main_img_populated
+                        self.pool_alive
+                            && self.main_img_populated
                             && *grain_idx < MAX_NUM_SPATIAL_LAYERS as usize
                             && *w_even > 0
                             && *h_even > 0
@@ -1563,9 +1565,9 @@ mod env {
             let c = self.ctx;
             let wi = aom_get_worker_interface();
             // SAFETY: `DxEnv::new` guarantees `self.ctx` and input range are
-            // valid; indices, offsets, and tile-crop invariants were validated
-            // above, partial allocations roll back on OOM, and no whole-struct
-            // borrow crosses FFI or worker calls.
+            // valid; pool lifetime, lock state, indices, and offsets were
+            // validated above, and no whole-struct borrow crosses FFI or worker
+            // calls.
             unsafe {
                 let move_meta = |pbi: *mut AV1Decoder, img: *mut aom_image_t| {
                     if !(*pbi).metadata.is_null() && !img.is_null() {
@@ -1574,6 +1576,79 @@ mod env {
                     }
                 };
                 match op {
+                    O::PrepareInitFields => {
+                        ((*c).last_show_frame, (*c).need_resync, (*c).flushed) =
+                            (ptr::null_mut(), 1, 0);
+                        R::Unit
+                    }
+                    O::SetStaticErrDetail(msg) => {
+                        (*c).base.err_detail = msg.as_ptr();
+                        R::Unit
+                    }
+                    O::SyncInitParamsToPbi => {
+                        let p = pbi_of_ctx(c).expect("pbi");
+                        (*p).allow_lowbitdepth = (*c).cfg.allow_lowbitdepth as i32;
+                        (*p).max_threads = (*c).cfg.threads as i32;
+                        (*p).inv_tile_order = (*c).invert_tile_order;
+                        (*p).common.tiles.large_scale = (*c).tile_mode;
+                        (*p).is_annexb = (*c).is_annexb as i32;
+                        (*p).dec_tile_row = (*c).decode_tile_row;
+                        (*p).dec_tile_col = (*c).decode_tile_col;
+                        (*p).operating_point = (*c).operating_point;
+                        (*p).output_all_layers = (*c).output_all_layers;
+                        (*p).frame_size_limit = (*c).frame_size_limit;
+                        (*p).ext_tile_debug = (*c).ext_tile_debug;
+                        (*p).row_mt = (*c).row_mt;
+                        (*p).is_fwd_kf_present = 0;
+                        (*p).is_arf_frame_present = 0;
+                        (*p).common.cur_frame = ptr::null_mut();
+                        (*p).common.features.byte_alignment = (*c).byte_alignment;
+                        (*p).skip_loop_filter = (*c).skip_loop_filter;
+                        (*p).skip_film_grain = (*c).skip_film_grain;
+                        R::Unit
+                    }
+                    O::SyncDecodeParamsToPbi => {
+                        let p = pbi_of_ctx(c).expect("pbi");
+                        (*p).common.tiles.large_scale = (*c).tile_mode;
+                        (*p).dec_tile_row = (*c).decode_tile_row;
+                        (*p).dec_tile_col = (*c).decode_tile_col;
+                        (*p).ext_tile_debug = (*c).ext_tile_debug;
+                        (*p).row_mt = (*c).row_mt;
+                        (*p).ext_refs = (*c).ext_refs;
+                        (*p).is_annexb = (*c).is_annexb as i32;
+                        R::Unit
+                    }
+                    O::ResetOutputFrames => {
+                        (*pbi_of_ctx(c).expect("pbi")).num_output_frames = 0;
+                        R::Unit
+                    }
+                    O::SetNumGrainBufs(n) => {
+                        (*c).num_grain_image_frame_buffers = n;
+                        R::Unit
+                    }
+                    O::SetFlushed(v) => {
+                        (*c).flushed = v;
+                        R::Unit
+                    }
+                    O::SetNeedResync(v) => {
+                        (*c).need_resync = v;
+                        R::Unit
+                    }
+                    O::ClearPbiError => {
+                        let p = pbi_of_ctx(c).expect("pbi");
+                        ((*p).error.error_code, (*p).error.has_detail) = (AOM_CODEC_OK, 0);
+                        R::Unit
+                    }
+                    O::PeekSi(frame_bytes) => {
+                        let si = &mut (*c).si;
+                        si.is_annexb = (*c).is_annexb;
+                        let err = match super::core::peek_stream_info(frame_bytes, si) {
+                            Ok(intra_only) if si.is_kf == 0 && intra_only == 0 => AOM_CODEC_ERROR,
+                            Ok(_) => AOM_CODEC_OK,
+                            Err(e) => e,
+                        };
+                        R::Err(err)
+                    }
                     O::DestroyWorker => {
                         let w = (*c).frame_worker;
                         if !w.is_null() {
@@ -2825,6 +2900,44 @@ mod tests {
             env.op(env::DxOp::FetchRawFrame(usize::MAX)),
             env::DxOut::Bool(false)
         ));
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must be alive")]
+    fn dx_env_rejects_execute_after_destroy_pool() {
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let buf = [1u8, 2, 3, 4];
+        // SAFETY: `priv_box` and `buf` are valid exclusively owned allocations.
+        let mut env = unsafe {
+            env::DxEnv::new(&raw mut *priv_box, buf.as_ptr(), buf.len(), ptr::null_mut())
+        };
+        assert_eq!(env.init_pool(4), 0);
+        env.op(env::DxOp::DestroyPool);
+        let _ = env.op(env::DxOp::ExecuteFrameWorker { offset: 0, size: 1 });
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must be locked")]
+    fn dx_env_rejects_unlock_without_lock() {
+        struct PoolGuard(*mut aom_codec_alg_priv);
+        impl Drop for PoolGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `priv_box` whose pool
+                // must be destroyed during unwind to keep Miri leak-free.
+                unsafe {
+                    let mut env = env::DxEnv::new(self.0, ptr::null(), 0, ptr::null_mut());
+                    env.op(env::DxOp::DestroyPool);
+                }
+            }
+        }
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = PoolGuard(priv_ptr);
+        // SAFETY: `priv_box` is exclusively owned for this test; `priv_ptr`
+        // is derived once so `_guard`'s unwind cleanup preserves SB/TB provenance.
+        let mut env = unsafe { env::DxEnv::new(priv_ptr, ptr::null(), 0, ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
+        let _ = env.op(env::DxOp::LockPool(false));
     }
 
     #[test]

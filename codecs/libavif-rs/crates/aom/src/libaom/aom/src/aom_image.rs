@@ -441,49 +441,18 @@ mod core {
         Some(offsets)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn alloc_image_flow<'a>(
-        img: *mut aom_image_t,
-        fmt: aom_img_fmt_t,
-        d_w: u32,
-        d_h: u32,
-        align: u32,
-        has_cb: bool,
-        mut write_zero: impl FnMut(*mut aom_image_t),
-        mut free_img: impl FnMut(*mut aom_image_t),
-        mut alloc_self: impl FnMut() -> Option<&'a mut aom_image_t>,
-        mut alloc_data: impl FnMut(usize, usize, usize) -> (*mut u8, i32),
-        mut align_ptr: impl FnMut(*mut u8, usize) -> *mut u8,
-        mut finish: impl FnMut(*mut aom_image_t, *mut u8, i32, usize, &ImageLayout, u32, u32) -> i32,
-    ) -> *mut aom_image_t {
-        if !img.is_null() {
-            write_zero(img);
-        }
-        let Some(layout) = compute_image_layout(fmt, d_w, d_h, align, align, 1, 0) else {
-            free_img(img);
-            return ::core::ptr::null_mut();
-        };
-        let img = if img.is_null() {
-            let Some(p) = alloc_self() else {
-                return ::core::ptr::null_mut();
-            };
-            p.self_allocd = 1;
-            ::core::ptr::from_mut(p)
-        } else {
-            img
-        };
-        let ba = layout.buf_align as usize;
-        let (raw, owner) = alloc_data(ba, layout.alloc_size, layout.padded_alloc_size);
-        if raw.is_null() {
-            free_img(img);
-            return ::core::ptr::null_mut();
-        }
-        let ptr = if has_cb {
-            align_ptr(raw, raw.align_offset(ba))
-        } else {
-            raw
-        };
-        let ret = finish(img, ptr, owner, layout.alloc_size, &layout, d_w, d_h);
+    pub(super) fn finish_alloc_fields(
+        img: &mut aom_image_t,
+        owner: i32,
+        sz: usize,
+        layout: &ImageLayout,
+    ) {
+        img.img_data_owner = owner;
+        img.sz = sz;
+        apply_layout_fields(img, layout);
+    }
+
+    pub(super) fn assert_alloc_rect_ok(ret: i32) {
         c_assert!(
             ret == 0,
             c"ret == 0",
@@ -491,157 +460,6 @@ mod core {
             202,
             c"img_alloc_helper"
         );
-        img
-    }
-
-    #[cfg(feature = "encode")]
-    pub(super) const fn make_plane_ref<'a>(
-        data: *const u8,
-        stride: usize,
-        byte_len: usize,
-    ) -> PlaneRef<'a> {
-        PlaneRef {
-            data,
-            stride,
-            byte_len,
-            _marker: ::core::marker::PhantomData,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn alloc_metadata_flow(
-        type_0: u32,
-        data: *const u8,
-        sz: usize,
-        insert_flag: aom_metadata_insert_flags_t,
-        mut do_malloc: impl FnMut(usize) -> *mut ::core::ffi::c_void,
-        mut do_free: impl FnMut(*mut ::core::ffi::c_void),
-        mut copy_and_write: impl FnMut(*mut aom_metadata_t, *mut u8, aom_metadata_t),
-    ) -> *mut aom_metadata_t {
-        if data.is_null() || sz == 0 {
-            return ::core::ptr::null_mut();
-        }
-        let meta = do_malloc(::core::mem::size_of::<aom_metadata_t>()).cast::<aom_metadata_t>();
-        if meta.is_null() {
-            return ::core::ptr::null_mut();
-        }
-        let payload = do_malloc(sz).cast::<u8>();
-        if payload.is_null() {
-            do_free(meta.cast());
-            return ::core::ptr::null_mut();
-        }
-        copy_and_write(
-            meta,
-            payload,
-            aom_metadata_t {
-                type_0,
-                payload,
-                sz,
-                insert_flag,
-            },
-        );
-        meta
-    }
-
-    pub(super) fn alloc_metadata_array_flow(
-        sz: usize,
-        mut do_calloc: impl FnMut(usize, usize) -> *mut ::core::ffi::c_void,
-        mut free_arr: impl FnMut(*mut aom_metadata_array_t),
-        mut set_entries: impl FnMut(*mut aom_metadata_array_t, *mut *mut aom_metadata_t, usize),
-    ) -> *mut aom_metadata_array_t {
-        let arr = do_calloc(1, ::core::mem::size_of::<aom_metadata_array_t>())
-            .cast::<aom_metadata_array_t>();
-        if arr.is_null() {
-            return ::core::ptr::null_mut();
-        }
-        if sz > 0 {
-            let entries = do_calloc(sz, ::core::mem::size_of::<*mut aom_metadata_t>())
-                .cast::<*mut aom_metadata_t>();
-            if entries.is_null() {
-                free_arr(arr);
-                return ::core::ptr::null_mut();
-            }
-            set_entries(arr, entries, sz);
-        }
-        arr
-    }
-
-    pub(super) fn finish_alloc_fields(
-        img: &mut aom_image_t,
-        data: *mut u8,
-        owner: i32,
-        sz: usize,
-        layout: &ImageLayout,
-    ) {
-        img.img_data = data;
-        img.img_data_owner = owner;
-        img.sz = sz;
-        apply_layout_fields(img, layout);
-    }
-
-    pub(super) fn free_metadata_array_flow(
-        arr: *mut aom_metadata_array_t,
-        read_fields: impl FnOnce(*mut aom_metadata_array_t) -> (*mut *mut aom_metadata_t, usize),
-        mut free_item: impl FnMut(*mut *mut aom_metadata_t, usize),
-        mut free_raw: impl FnMut(*mut ::core::ffi::c_void),
-    ) {
-        if arr.is_null() {
-            return;
-        }
-        let (entries, sz) = read_fields(arr);
-        if !entries.is_null() {
-            for i in 0..sz {
-                free_item(entries, i);
-            }
-            free_raw(entries.cast());
-        }
-        free_raw(arr.cast());
-    }
-
-    pub(super) fn free_img_flow(
-        img: *mut aom_image_t,
-        read_fields: impl FnOnce(*mut aom_image_t) -> (*mut u8, i32, i32),
-        rm_meta: impl FnOnce(*mut aom_image_t),
-        free_data: impl FnOnce(*mut ::core::ffi::c_void),
-        free_self: impl FnOnce(*mut ::core::ffi::c_void),
-    ) {
-        if img.is_null() {
-            return;
-        }
-        rm_meta(img);
-        let (data, owner, self_allocd) = read_fields(img);
-        if !data.is_null() && owner != 0 {
-            free_data(data.cast());
-        }
-        if self_allocd != 0 {
-            free_self(img.cast());
-        }
-    }
-
-    pub(super) fn apply_rect_flow(
-        img: &mut aom_image_t,
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
-        border: u32,
-        mut offset_ptr: impl FnMut(*mut u8, isize) -> *mut u8,
-    ) -> i32 {
-        let Some(offsets) = prepare_rect_offsets(img, x, y, w, h, border) else {
-            return -1;
-        };
-        let base = img.img_data;
-        match offsets {
-            RectPlaneOffsets::Packed { offset } => img.planes[0] = offset_ptr(base, offset),
-            RectPlaneOffsets::Planar { y, u, v } => {
-                img.planes = [
-                    offset_ptr(base, y),
-                    offset_ptr(base, u),
-                    v.map_or(::core::ptr::null_mut(), |v| offset_ptr(base, v)),
-                ];
-            }
-        }
-        0
     }
 }
 
@@ -698,7 +516,12 @@ impl<'a> PlaneRef<'a> {
     // and lifetime invariants documented in `# Safety` above; this constructor
     // only stores the pointer and metadata.
     pub const unsafe fn from_raw_parts(data: *const u8, stride: usize, byte_len: usize) -> Self {
-        core::make_plane_ref(data, stride, byte_len)
+        Self {
+            data,
+            stride,
+            byte_len,
+            _marker: PhantomData,
+        }
     }
 }
 
@@ -841,30 +664,40 @@ pub unsafe extern "C-unwind" fn aom_img_alloc_with_cb(
     alloc_cb: aom_alloc_img_data_cb_fn_t,
     cb_priv: *mut ::core::ffi::c_void,
 ) -> *mut aom_image_t {
-    core::alloc_image_flow(
-        img,
-        fmt,
-        d_w,
-        d_h,
-        align,
-        alloc_cb.is_some(),
-        |p| p.write(core::zeroed_image()),
-        |p| aom_img_free(p),
-        || {
-            calloc(1, ::core::mem::size_of::<aom_image_t>())
-                .cast::<aom_image_t>()
-                .as_mut()
-        },
-        |ba, sz, pad| match alloc_cb {
-            Some(cb) => (cb(cb_priv, pad).cast(), 0),
-            None => (aom_memalign(ba, sz).cast(), 1),
-        },
-        |p, off| p.add(off),
-        |p, d, own, sz, lay, w, h| {
-            core::finish_alloc_fields(&mut *p, d, own, sz, lay);
-            aom_img_set_rect(p, 0, 0, w, h, 0)
-        },
-    )
+    if !img.is_null() {
+        img.write(core::zeroed_image());
+    }
+    let Some(layout) = core::compute_image_layout(fmt, d_w, d_h, align, align, 1, 0) else {
+        aom_img_free(img);
+        return ::core::ptr::null_mut();
+    };
+    let img = if img.is_null() {
+        let p = calloc(1, ::core::mem::size_of::<aom_image_t>()).cast::<aom_image_t>();
+        if p.is_null() {
+            return ::core::ptr::null_mut();
+        }
+        (*p).self_allocd = 1;
+        p
+    } else {
+        img
+    };
+    let ba = layout.buf_align as usize;
+    let (raw, owner) = match alloc_cb {
+        Some(cb) => (cb(cb_priv, layout.padded_alloc_size).cast::<u8>(), 0),
+        None => (aom_memalign(ba, layout.alloc_size).cast::<u8>(), 1),
+    };
+    if raw.is_null() {
+        aom_img_free(img);
+        return ::core::ptr::null_mut();
+    }
+    (*img).img_data = if alloc_cb.is_some() {
+        raw.add(raw.align_offset(ba))
+    } else {
+        raw
+    };
+    core::finish_alloc_fields(&mut *img, owner, layout.alloc_size, &layout);
+    core::assert_alloc_rect_ok(aom_img_set_rect(img, 0, 0, d_w, d_h, 0));
+    img
 }
 
 // SAFETY: caller guarantees `img` points to a valid `aom_image_t` whose
@@ -877,20 +710,37 @@ pub unsafe extern "C-unwind" fn aom_img_set_rect(
     h: u32,
     border: u32,
 ) -> i32 {
-    core::apply_rect_flow(&mut *img, x, y, w, h, border, |b, o| b.offset(o))
+    let img_ref = &mut *img;
+    let Some(offsets) = core::prepare_rect_offsets(img_ref, x, y, w, h, border) else {
+        return -1;
+    };
+    let base = img_ref.img_data;
+    match offsets {
+        core::RectPlaneOffsets::Packed { offset } => img_ref.planes[0] = base.offset(offset),
+        core::RectPlaneOffsets::Planar { y, u, v } => {
+            img_ref.planes = [
+                base.offset(y),
+                base.offset(u),
+                v.map_or(::core::ptr::null_mut(), |v| base.offset(v)),
+            ];
+        }
+    }
+    0
 }
 
 // SAFETY: caller guarantees `img` is null or exclusively owned, with any
 // owned `metadata`, `img_data` (`img_data_owner != 0`), and `img`
 // (`self_allocd != 0`) allocated by the matching allocators in this module.
 pub unsafe extern "C-unwind" fn aom_img_free(img: *mut aom_image_t) {
-    core::free_img_flow(
-        img,
-        |p| ((*p).img_data, (*p).img_data_owner, (*p).self_allocd),
-        |p| aom_img_remove_metadata(p),
-        |p| aom_free(p),
-        |p| free(p),
-    );
+    if !img.is_null() {
+        aom_img_remove_metadata(img);
+        if !(*img).img_data.is_null() && (*img).img_data_owner != 0 {
+            aom_free((*img).img_data.cast());
+        }
+        if (*img).self_allocd != 0 {
+            free(img.cast());
+        }
+    }
 }
 
 // SAFETY: caller guarantees `img` points to a readable `aom_image_t`.
@@ -911,18 +761,26 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_alloc(
     sz: usize,
     insert_flag: aom_metadata_insert_flags_t,
 ) -> *mut aom_metadata_t {
-    core::alloc_metadata_flow(
+    if data.is_null() || sz == 0 {
+        return ::core::ptr::null_mut();
+    }
+    let meta = malloc(::core::mem::size_of::<aom_metadata_t>()).cast::<aom_metadata_t>();
+    if meta.is_null() {
+        return ::core::ptr::null_mut();
+    }
+    let payload = malloc(sz).cast::<u8>();
+    if payload.is_null() {
+        free(meta.cast());
+        return ::core::ptr::null_mut();
+    }
+    ::core::ptr::copy_nonoverlapping(data, payload, sz);
+    meta.write(aom_metadata_t {
         type_0,
-        data,
+        payload,
         sz,
         insert_flag,
-        |n| malloc(n),
-        |p| free(p),
-        |m, dst, val| {
-            ::core::ptr::copy_nonoverlapping(data, dst, sz);
-            m.write(val);
-        },
-    )
+    });
+    meta
 }
 
 // SAFETY: caller guarantees `metadata` is null or was returned by
@@ -940,23 +798,35 @@ pub unsafe extern "C-unwind" fn aom_img_metadata_free(metadata: *mut aom_metadat
 pub unsafe extern "C-unwind" fn aom_img_metadata_array_alloc(
     sz: usize,
 ) -> *mut aom_metadata_array_t {
-    core::alloc_metadata_array_flow(
-        sz,
-        |n, s| calloc(n, s),
-        |a| aom_img_metadata_array_free(a),
-        |a, e, s| ((*a).metadata_array, (*a).sz) = (e, s),
-    )
+    let arr =
+        calloc(1, ::core::mem::size_of::<aom_metadata_array_t>()).cast::<aom_metadata_array_t>();
+    if arr.is_null() {
+        return ::core::ptr::null_mut();
+    }
+    if sz > 0 {
+        let entries =
+            calloc(sz, ::core::mem::size_of::<*mut aom_metadata_t>()).cast::<*mut aom_metadata_t>();
+        if entries.is_null() {
+            aom_img_metadata_array_free(arr);
+            return ::core::ptr::null_mut();
+        }
+        ((*arr).metadata_array, (*arr).sz) = (entries, sz);
+    }
+    arr
 }
 
 // SAFETY: caller guarantees `arr` is null or was allocated by
 // `aom_img_metadata_array_alloc` with `arr.sz` owned (or null) entries.
 pub unsafe extern "C-unwind" fn aom_img_metadata_array_free(arr: *mut aom_metadata_array_t) {
-    core::free_metadata_array_flow(
-        arr,
-        |a| ((*a).metadata_array, (*a).sz),
-        |e, i| aom_img_metadata_free(*e.add(i)),
-        |p| free(p),
-    );
+    if !arr.is_null() {
+        if !(*arr).metadata_array.is_null() {
+            for i in 0..(*arr).sz {
+                aom_img_metadata_free(*(*arr).metadata_array.add(i));
+            }
+            free((*arr).metadata_array.cast());
+        }
+        free(arr.cast());
+    }
 }
 
 // SAFETY: caller guarantees `img` is null or points to a valid `aom_image_t`
