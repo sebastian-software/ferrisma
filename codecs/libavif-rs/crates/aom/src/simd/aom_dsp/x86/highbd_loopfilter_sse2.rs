@@ -36,6 +36,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use crate::simd::aom_dsp__x86__lpf_common_sse2::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use core::arch::x86_64::*;
@@ -61,56 +62,52 @@ fn abs_diff16(a: __m128i, b: __m128i) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_limit_ref(
-    bl: *const u8,
-    l: *const u8,
-    t: *const u8,
-    bd: i32,
-    blt: &mut __m128i,
-    lt: &mut __m128i,
-    thr: &mut __m128i,
-    t80_out: &mut __m128i,
+fn get_limit_ref_body(
+    (bd, blt, lt, thr, t80_out): (i32, &mut __m128i, &mut __m128i, &mut __m128i, &mut __m128i),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`bl`, `l`, `t`) are valid for the region and alignment accessed by `get_limit_ref`.
     let shift: i32 = bd - 8;
     let zero: __m128i = _mm_setzero_si128();
-    let mut x: __m128i = _mm_unpacklo_epi8(_mm_load_si128(bl as *const __m128i), zero);
+    let mut x: __m128i = _mm_unpacklo_epi8(_op0(0_isize), zero);
     *blt = _mm_sll_epi16(x, _mm_cvtsi32_si128(shift));
-    x = _mm_unpacklo_epi8(_mm_load_si128(l as *const __m128i), zero);
+    x = _mm_unpacklo_epi8(_op1(0_isize), zero);
     *lt = _mm_sll_epi16(x, _mm_cvtsi32_si128(shift));
-    x = _mm_unpacklo_epi8(_mm_load_si128(t as *const __m128i), zero);
+    x = _mm_unpacklo_epi8(_op2(0_isize), zero);
     *thr = _mm_sll_epi16(x, _mm_cvtsi32_si128(shift));
     *t80_out = _mm_set1_epi16((1 << (bd - 1)) as i16);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn get_limit_dual_ref(
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
-    blt_out: &mut __m128i,
-    lt_out: &mut __m128i,
-    thr_out: &mut __m128i,
-    t80_out: &mut __m128i,
+fn get_limit_dual_ref_body(
+    (bd, blt_out, lt_out, thr_out, t80_out): (
+        i32,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+    ),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
+    _op3: impl Fn(isize) -> __m128i,
+    _op4: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `get_limit_dual_ref`.
     let shift: i32 = bd - 8;
     let zero: __m128i = _mm_setzero_si128();
-    let mut x0: __m128i = _mm_unpacklo_epi8(_mm_load_si128(_blimit0 as *const __m128i), zero);
-    let mut x1: __m128i = _mm_unpacklo_epi8(_mm_load_si128(_blimit1 as *const __m128i), zero);
+    let mut x0: __m128i = _mm_unpacklo_epi8(_op0(0_isize), zero);
+    let mut x1: __m128i = _mm_unpacklo_epi8(_op1(0_isize), zero);
     x0 = _mm_unpacklo_epi64(x0, x1);
     *blt_out = _mm_sll_epi16(x0, _mm_cvtsi32_si128(shift));
-    x0 = _mm_unpacklo_epi8(_mm_load_si128(_limit0 as *const __m128i), zero);
-    x1 = _mm_unpacklo_epi8(_mm_load_si128(_limit1 as *const __m128i), zero);
+    x0 = _mm_unpacklo_epi8(_op2(0_isize), zero);
+    x1 = _mm_unpacklo_epi8(_op3(0_isize), zero);
     x0 = _mm_unpacklo_epi64(x0, x1);
     *lt_out = _mm_sll_epi16(x0, _mm_cvtsi32_si128(shift));
-    x0 = _mm_unpacklo_epi8(_mm_load_si128(_thresh0 as *const __m128i), zero);
-    x1 = _mm_unpacklo_epi8(_mm_load_si128(_thresh1 as *const __m128i), zero);
+    x0 = _mm_unpacklo_epi8(_op4(0_isize), zero);
+    x1 = _mm_unpacklo_epi8(_op5(0_isize), zero);
     x0 = _mm_unpacklo_epi64(x0, x1);
     *thr_out = _mm_sll_epi16(x0, _mm_cvtsi32_si128(shift));
     *t80_out = _mm_set1_epi16((1 << (bd - 1)) as i16);
@@ -118,23 +115,16 @@ unsafe fn get_limit_dual_ref(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn load_highbd_pixel_ref(
-    s: *const u16,
-    size: i32,
-    pitch: i32,
-    p: &mut [__m128i],
-    q: &mut [__m128i],
+fn load_highbd_pixel_ref_body(
+    (size, pitch, p, q): (i32, i32, &mut [__m128i], &mut [__m128i]),
+    _op0: impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`) are valid for the region and alignment accessed by `load_highbd_pixel_ref`.
     let mut i: i32 = 0;
     {
         i = 0;
         while i < size {
-            p[i as usize] = _mm_loadu_si128(
-                s.offset(-(((i + 1) * pitch) as isize)) as *mut __m128i as *const __m128i,
-            );
-            q[i as usize] =
-                _mm_loadu_si128(s.offset((i * pitch) as isize) as *mut __m128i as *const __m128i);
+            p[i as usize] = _op0(-(((i + 1) * pitch) as isize) * 2_isize);
+            q[i as usize] = _op0(((i * pitch) as isize) * 2_isize);
             i += 1;
         }
     }
@@ -441,27 +431,24 @@ fn highbd_filter4_dual_sse2_core(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_14_sse2_simd_1(_esc128: &mut [__m128i; 5]) {
+fn highbd_lpf_internal_14_sse2_ref_body(
+    (p, q, pq, bd): (&[__m128i; 7], &[__m128i; 7], &mut [__m128i; 7], i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
+) {
+    let mut i: i32 = 0;
     let zero: __m128i = _mm_setzero_si128();
     let mut blimit: __m128i = _mm_setzero_si128();
     let mut limit: __m128i = _mm_setzero_si128();
     let mut thresh: __m128i = _mm_setzero_si128();
     let mut t80: __m128i = _mm_setzero_si128();
-    *_esc128 = [zero, blimit, limit, thresh, t80];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_14_sse2_simd_2(
-    bd: i32,
-    i_out: &mut i32,
-    p: &[__m128i; 7],
-    pq: &mut [__m128i; 7],
-    q: &[__m128i; 7],
-    _in128: [__m128i; 5],
-) {
-    let mut i: i32 = *i_out;
-    let [blimit, limit, t80, thresh, zero] = _in128;
+    get_limit_ref_body(
+        (bd, &mut blimit, &mut limit, &mut thresh, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
+    );
     {
         i = 0;
         while i < 7 {
@@ -508,14 +495,14 @@ fn highbd_lpf_internal_14_sse2_simd_2(
         let mut flat2_p: [__m128i; 6] = [_mm_setzero_si128(); 6];
         let mut flat2_q: [__m128i; 6] = [_mm_setzero_si128(); 6];
         let mut flat2_pq: [__m128i; 6] = [_mm_setzero_si128(); 6];
-        let mut sum_p6: __m128i = _mm_setzero_si128();
-        let mut sum_p3: __m128i = _mm_setzero_si128();
+        let mut sum_p6: __m128i;
+        let mut sum_p3: __m128i;
         let eight: __m128i = _mm_set1_epi16(8);
         let four: __m128i = _mm_set1_epi16(4);
-        let mut work0: __m128i = _mm_setzero_si128();
-        let mut work0_0: __m128i = _mm_setzero_si128();
-        let mut work0_1: __m128i = _mm_setzero_si128();
-        let mut sum_p_0: __m128i = _mm_setzero_si128();
+        let mut work0: __m128i;
+        let mut work0_0: __m128i;
+        let mut work0_1: __m128i;
+        let mut sum_p_0: __m128i;
         let mut sum_p: __m128i = _mm_add_epi16(pq[5], _mm_add_epi16(pq[4], pq[3]));
         let mut sum_lp: __m128i = _mm_add_epi16(pq[0], _mm_add_epi16(pq[2], pq[1]));
         sum_p = _mm_add_epi16(sum_p, sum_lp);
@@ -614,36 +601,46 @@ fn highbd_lpf_internal_14_sse2_simd_2(
         pq[0] = _mm_unpacklo_epi64(ps0ps1, qs0qs1);
         pq[1] = _mm_unpackhi_epi64(ps0ps1, qs0qs1);
     }
-    *i_out = i;
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_14_sse2_ref(
-    p: &[__m128i; 7],
-    q: &[__m128i; 7],
-    pq: &mut [__m128i; 7],
-    blt: *const u8,
-    lt: *const u8,
-    thr: *const u8,
-    bd: i32,
+fn aom_highbd_lpf_horizontal_14_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, i64)>(
+    (_op1, _op4, pitch, bd): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> i64,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`blt`, `lt`, `thr`) are valid for the region and alignment accessed by `highbd_lpf_internal_14_sse2_ref`.
+    let mut p: [__m128i; 7] = [_mm_setzero_si128(); 7];
+    let mut q: [__m128i; 7] = [_mm_setzero_si128(); 7];
+    let mut pq: [__m128i; 7] = [_mm_setzero_si128(); 7];
     let mut i: i32 = 0;
-    let mut _esc128 = [_mm_setzero_si128(); 5];
-    highbd_lpf_internal_14_sse2_simd_1(&mut _esc128);
-    let [mut zero, mut blimit, mut limit, mut thresh, mut t80] = _esc128;
-    get_limit_ref(
-        blt,
-        lt,
-        thr,
-        bd,
-        &mut blimit,
-        &mut limit,
-        &mut thresh,
-        &mut t80,
+    {
+        i = 0;
+        while i < 7 {
+            p[i as usize] = _mm_cvtsi64_si128(_op0(-(((i + 1) * pitch) as isize) * 2_isize));
+            q[i as usize] = _mm_cvtsi64_si128(_op0(((i * pitch) as isize) * 2_isize));
+            i += 1;
+        }
+    }
+    highbd_lpf_internal_14_sse2_ref_body(
+        (&p, &q, &mut pq, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
-    highbd_lpf_internal_14_sse2_simd_2(bd, &mut i, p, pq, q, [blimit, limit, t80, thresh, zero]);
+    {
+        i = 0;
+        while i < 6 {
+            _op4(
+                -(((i + 1) * pitch) as isize) * 2_isize,
+                _mm_cvtsi128_si64(pq[i as usize]),
+            );
+            _op4(
+                ((i * pitch) as isize) * 2_isize,
+                _mm_cvtsi128_si64(_mm_srli_si128::<8>(pq[i as usize])),
+            );
+            i += 1;
+        }
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -656,35 +653,222 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_14_sse2`.
-    let mut p: [__m128i; 7] = [_mm_setzero_si128(); 7];
-    let mut q: [__m128i; 7] = [_mm_setzero_si128(); 7];
-    let mut pq: [__m128i; 7] = [_mm_setzero_si128(); 7];
-    let mut i: i32 = 0;
-    {
-        i = 0;
-        while i < 7 {
-            p[i as usize] = _mm_loadl_epi64(
-                s.offset(-(((i + 1) * pitch) as isize)) as *mut __m128i as *const __m128i,
-            );
-            q[i as usize] =
-                _mm_loadl_epi64(s.offset((i * pitch) as isize) as *mut __m128i as *const __m128i);
-            i += 1;
+    aom_highbd_lpf_horizontal_14_sse2_body(
+        (_rda_n([blimit, limit, thresh]), _wru_b(s), pitch, bd),
+        _rdu_b(s.cast_const()),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn highbd_lpf_internal_14_dual_sse2_ref_body(
+    (p, q, bd): (&mut [__m128i; 7], &mut [__m128i; 7], i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
+    _op3: impl Fn(isize) -> __m128i,
+    _op4: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize) -> __m128i,
+) {
+    let mut blimit: __m128i = _mm_setzero_si128();
+    let mut limit: __m128i = _mm_setzero_si128();
+    let mut thresh: __m128i = _mm_setzero_si128();
+    let mut t80: __m128i = _mm_setzero_si128();
+    let zero: __m128i = _mm_setzero_si128();
+    get_limit_dual_ref_body(
+        (bd, &mut blimit, &mut limit, &mut thresh, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
+        &_op3,
+        &_op4,
+        &_op5,
+    );
+    let mut mask: __m128i = _mm_setzero_si128();
+    highbd_filter_mask_dual_core(
+        (&p[..4]).try_into().unwrap(),
+        (&q[..4]).try_into().unwrap(),
+        limit,
+        blimit,
+        &mut mask,
+    );
+    let mut flat: __m128i = _mm_setzero_si128();
+    let mut flat2: __m128i = _mm_setzero_si128();
+    highbd_flat_mask4_dual_sse2_core(&*p, &*q, &mut flat, &mut flat2, bd);
+    flat = _mm_and_si128(flat, mask);
+    flat2 = _mm_and_si128(flat2, flat);
+    let mut ps: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    let mut qs: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    highbd_filter4_dual_sse2_core(
+        (&p[..2]).try_into().unwrap(),
+        (&q[..2]).try_into().unwrap(),
+        &mut ps,
+        &mut qs,
+        mask,
+        thresh,
+        bd,
+        t80,
+    );
+    // flat and wide flat calculations
+    // if flat ==0 then flat2 is zero as well and we don't need any calc below
+    // sse4.1 if (0==_mm_test_all_zeros(flat,ff))
+    if 0xffff != _mm_movemask_epi8(_mm_cmpeq_epi16(flat, zero)) {
+        let mut flat_p: [__m128i; 3] = [_mm_setzero_si128(); 3];
+        let mut flat_q: [__m128i; 3] = [_mm_setzero_si128(); 3];
+        let mut flat2_p: [__m128i; 6] = [_mm_setzero_si128(); 6];
+        let mut flat2_q: [__m128i; 6] = [_mm_setzero_si128(); 6];
+        let eight: __m128i = _mm_set1_epi16(8);
+        let four: __m128i = _mm_set1_epi16(4);
+        let mut sum_p_0: __m128i = _mm_add_epi16(p[5], _mm_add_epi16(p[4], p[3]));
+        let mut sum_q: __m128i = _mm_add_epi16(q[5], _mm_add_epi16(q[4], q[3]));
+        let mut sum_lp: __m128i = _mm_add_epi16(p[0], _mm_add_epi16(p[2], p[1]));
+        sum_p_0 = _mm_add_epi16(sum_p_0, sum_lp);
+        let mut sum_lq: __m128i = _mm_add_epi16(q[0], _mm_add_epi16(q[2], q[1]));
+        sum_q = _mm_add_epi16(sum_q, sum_lq);
+        sum_p_0 = _mm_add_epi16(eight, _mm_add_epi16(sum_p_0, sum_q));
+        sum_lp = _mm_add_epi16(four, _mm_add_epi16(sum_lp, sum_lq));
+        flat_p[0] = _mm_srli_epi16::<{ 3 }>(_mm_add_epi16(sum_lp, _mm_add_epi16(p[3], p[0])));
+        flat_q[0] = _mm_srli_epi16::<{ 3 }>(_mm_add_epi16(sum_lp, _mm_add_epi16(q[3], q[0])));
+        let mut sum_p6: __m128i = _mm_add_epi16(p[6], p[6]);
+        let mut sum_q6: __m128i = _mm_add_epi16(q[6], q[6]);
+        let mut sum_p3: __m128i = _mm_add_epi16(p[3], p[3]);
+        let mut sum_q3: __m128i = _mm_add_epi16(q[3], q[3]);
+        sum_q = _mm_sub_epi16(sum_p_0, p[5]);
+        let mut sum_p: __m128i = _mm_sub_epi16(sum_p_0, q[5]);
+        sum_lq = _mm_sub_epi16(sum_lp, p[2]);
+        sum_lp = _mm_sub_epi16(sum_lp, q[2]);
+        flat_p[1] = _mm_srli_epi16::<{ 3 }>(_mm_add_epi16(sum_lp, _mm_add_epi16(sum_p3, p[1])));
+        flat_q[1] = _mm_srli_epi16::<{ 3 }>(_mm_add_epi16(sum_lq, _mm_add_epi16(sum_q3, q[1])));
+        sum_lp = _mm_sub_epi16(sum_lp, q[1]);
+        sum_lq = _mm_sub_epi16(sum_lq, p[1]);
+        sum_p3 = _mm_add_epi16(sum_p3, p[3]);
+        sum_q3 = _mm_add_epi16(sum_q3, q[3]);
+        flat_p[2] = _mm_srli_epi16::<{ 3 }>(_mm_add_epi16(sum_lp, _mm_add_epi16(sum_p3, p[2])));
+        flat_q[2] = _mm_srli_epi16::<{ 3 }>(_mm_add_epi16(sum_lq, _mm_add_epi16(sum_q3, q[2])));
+        let mut flat2_mask: i32 =
+            (0xffff != _mm_movemask_epi8(_mm_cmpeq_epi16(flat2, zero))) as i32;
+        if flat2_mask != 0 {
+            flat2_p[0] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_p_0,
+                _mm_add_epi16(_mm_add_epi16(p[6], p[0]), _mm_add_epi16(p[1], q[0])),
+            ));
+            flat2_q[0] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_p_0,
+                _mm_add_epi16(_mm_add_epi16(q[6], q[0]), _mm_add_epi16(p[0], q[1])),
+            ));
+            flat2_p[1] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_p,
+                _mm_add_epi16(sum_p6, _mm_add_epi16(p[1], _mm_add_epi16(p[2], p[0]))),
+            ));
+            flat2_q[1] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_q,
+                _mm_add_epi16(sum_q6, _mm_add_epi16(q[1], _mm_add_epi16(q[0], q[2]))),
+            ));
+            sum_p6 = _mm_add_epi16(sum_p6, p[6]);
+            sum_q6 = _mm_add_epi16(sum_q6, q[6]);
+            sum_p = _mm_sub_epi16(sum_p, q[4]);
+            sum_q = _mm_sub_epi16(sum_q, p[4]);
+            flat2_p[2] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_p,
+                _mm_add_epi16(sum_p6, _mm_add_epi16(p[2], _mm_add_epi16(p[3], p[1]))),
+            ));
+            flat2_q[2] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_q,
+                _mm_add_epi16(sum_q6, _mm_add_epi16(q[2], _mm_add_epi16(q[1], q[3]))),
+            ));
+            sum_p6 = _mm_add_epi16(sum_p6, p[6]);
+            sum_q6 = _mm_add_epi16(sum_q6, q[6]);
+            sum_p = _mm_sub_epi16(sum_p, q[3]);
+            sum_q = _mm_sub_epi16(sum_q, p[3]);
+            flat2_p[3] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_p,
+                _mm_add_epi16(sum_p6, _mm_add_epi16(p[3], _mm_add_epi16(p[4], p[2]))),
+            ));
+            flat2_q[3] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_q,
+                _mm_add_epi16(sum_q6, _mm_add_epi16(q[3], _mm_add_epi16(q[2], q[4]))),
+            ));
+            sum_p6 = _mm_add_epi16(sum_p6, p[6]);
+            sum_q6 = _mm_add_epi16(sum_q6, q[6]);
+            sum_p = _mm_sub_epi16(sum_p, q[2]);
+            sum_q = _mm_sub_epi16(sum_q, p[2]);
+            flat2_p[4] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_p,
+                _mm_add_epi16(sum_p6, _mm_add_epi16(p[4], _mm_add_epi16(p[5], p[3]))),
+            ));
+            flat2_q[4] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_q,
+                _mm_add_epi16(sum_q6, _mm_add_epi16(q[4], _mm_add_epi16(q[3], q[5]))),
+            ));
+            sum_p6 = _mm_add_epi16(sum_p6, p[6]);
+            sum_q6 = _mm_add_epi16(sum_q6, q[6]);
+            sum_p = _mm_sub_epi16(sum_p, q[1]);
+            sum_q = _mm_sub_epi16(sum_q, p[1]);
+            flat2_p[5] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_p,
+                _mm_add_epi16(sum_p6, _mm_add_epi16(p[5], _mm_add_epi16(p[6], p[4]))),
+            ));
+            flat2_q[5] = _mm_srli_epi16::<{ 4 }>(_mm_add_epi16(
+                sum_q,
+                _mm_add_epi16(sum_q6, _mm_add_epi16(q[5], _mm_add_epi16(q[4], q[6]))),
+            ));
         }
-    }
-    highbd_lpf_internal_14_sse2_ref(&p, &q, &mut pq, blimit, limit, thresh, bd);
-    {
-        i = 0;
-        while i < 6 {
-            _mm_storel_epi64(
-                s.offset(-(((i + 1) * pitch) as isize)) as *mut __m128i,
-                pq[i as usize],
-            );
-            _mm_storel_epi64(
-                s.offset((i * pitch) as isize) as *mut __m128i,
-                _mm_srli_si128::<8>(pq[i as usize]),
-            );
-            i += 1;
+        // highbd_filter8
+        let mut i: i32 = 0;
+        {
+            i = 0;
+            while i < 2 {
+                ps[i as usize] = _mm_andnot_si128(flat, ps[i as usize]);
+                flat_p[i as usize] = _mm_and_si128(flat, flat_p[i as usize]);
+                p[i as usize] = _mm_or_si128(ps[i as usize], flat_p[i as usize]);
+                qs[i as usize] = _mm_andnot_si128(flat, qs[i as usize]);
+                flat_q[i as usize] = _mm_and_si128(flat, flat_q[i as usize]);
+                q[i as usize] = _mm_or_si128(qs[i as usize], flat_q[i as usize]);
+                i += 1;
+            }
         }
+        p[2] = _mm_andnot_si128(flat, p[2]);
+        //  p2 remains unchanged if !(flat && mask)
+        flat_p[2] = _mm_and_si128(flat, flat_p[2]);
+        //  when (flat && mask)
+        p[2] = _mm_or_si128(p[2], flat_p[2]); // full list of p2 values
+        q[2] = _mm_andnot_si128(flat, q[2]);
+        flat_q[2] = _mm_and_si128(flat, flat_q[2]);
+        q[2] = _mm_or_si128(q[2], flat_q[2]); // full list of q2 values
+        {
+            i = 0;
+            while i < 2 {
+                ps[i as usize] = _mm_andnot_si128(flat, ps[i as usize]);
+                flat_p[i as usize] = _mm_and_si128(flat, flat_p[i as usize]);
+                p[i as usize] = _mm_or_si128(ps[i as usize], flat_p[i as usize]);
+                qs[i as usize] = _mm_andnot_si128(flat, qs[i as usize]);
+                flat_q[i as usize] = _mm_and_si128(flat, flat_q[i as usize]);
+                q[i as usize] = _mm_or_si128(qs[i as usize], flat_q[i as usize]);
+                i += 1;
+            }
+        }
+        // highbd_filter16
+        if flat2_mask != 0 {
+            {
+                i = 0;
+                while i < 6 {
+                    //  p[i] remains unchanged if !(flat2 && flat && mask)
+                    p[i as usize] = _mm_andnot_si128(flat2, p[i as usize]);
+                    flat2_p[i as usize] = _mm_and_si128(flat2, flat2_p[i as usize]);
+                    //  get values for when (flat2 && flat && mask)
+                    p[i as usize] = _mm_or_si128(p[i as usize], flat2_p[i as usize]); // full list of p values
+                    q[i as usize] = _mm_andnot_si128(flat2, q[i as usize]);
+                    flat2_q[i as usize] = _mm_and_si128(flat2, flat2_q[i as usize]);
+                    q[i as usize] = _mm_or_si128(q[i as usize], flat2_q[i as usize]);
+                    i += 1;
+                }
+            }
+        }
+    } else {
+        p[0] = ps[0];
+        q[0] = qs[0];
+        p[1] = ps[1];
+        q[1] = qs[1];
     }
 }
 
@@ -889,44 +1073,34 @@ fn highbd_lpf_internal_14_dual_sse2_simd_1(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_14_dual_sse2_ref(
-    p: &mut [__m128i; 7],
-    q: &mut [__m128i; 7],
-    blt0: *const u8,
-    lt0: *const u8,
-    thr0: *const u8,
-    blt1: *const u8,
-    lt1: *const u8,
-    thr1: *const u8,
-    bd: i32,
+fn aom_highbd_lpf_horizontal_14_dual_sse2_body<
+    _F0: Fn(isize) -> __m128i,
+    _F1: Fn(isize, __m128i),
+>(
+    (_op0, _op7, pitch, bd): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`blt0`, `lt0`, `thr0`, `blt1`, `lt1`, `thr1`) are valid for the region and alignment accessed by `highbd_lpf_internal_14_dual_sse2_ref`.
-    let mut blimit: __m128i = _mm_setzero_si128();
-    let mut limit: __m128i = _mm_setzero_si128();
-    let mut thresh: __m128i = _mm_setzero_si128();
-    let mut t80: __m128i = _mm_setzero_si128();
-    let zero: __m128i = _mm_setzero_si128();
-    get_limit_dual_ref(
-        blt0,
-        lt0,
-        thr0,
-        blt1,
-        lt1,
-        thr1,
-        bd,
-        &mut blimit,
-        &mut limit,
-        &mut thresh,
-        &mut t80,
+    let mut p: [__m128i; 7] = [_mm_setzero_si128(); 7];
+    let mut q: [__m128i; 7] = [_mm_setzero_si128(); 7];
+    let mut i: i32 = 0;
+    load_highbd_pixel_ref_body((7, pitch, &mut p, &mut q), &_op0);
+    highbd_lpf_internal_14_dual_sse2_ref_body(
+        (&mut p, &mut q, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    let mut mask: __m128i = _mm_setzero_si128();
-    highbd_lpf_internal_14_dual_sse2_simd_1(
-        bd,
-        &mut mask,
-        p,
-        q,
-        [blimit, limit, t80, thresh, zero],
-    );
+    {
+        i = 0;
+        while i < 6 {
+            _op7(-(((i + 1) * pitch) as isize) * 2_isize, p[i as usize]);
+            _op7(((i * pitch) as isize) * 2_isize, q[i as usize]);
+            i += 1;
+        }
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -942,37 +1116,44 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_14_dual_sse2`.
-    let mut p: [__m128i; 7] = [_mm_setzero_si128(); 7];
-    let mut q: [__m128i; 7] = [_mm_setzero_si128(); 7];
-    let mut i: i32 = 0;
-    load_highbd_pixel_ref(s as *const u16, 7, pitch, &mut p, &mut q);
-    highbd_lpf_internal_14_dual_sse2_ref(
-        &mut p, &mut q, _blimit0, _limit0, _thresh0, _blimit1, _limit1, _thresh1, bd,
+    aom_highbd_lpf_horizontal_14_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), pitch, bd),
+        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
     );
-    {
-        i = 0;
-        while i < 6 {
-            _mm_storeu_si128(
-                s.offset(-(((i + 1) * pitch) as isize)) as *mut __m128i,
-                p[i as usize],
-            );
-            _mm_storeu_si128(
-                s.offset((i * pitch) as isize) as *mut __m128i,
-                q[i as usize],
-            );
-            i += 1;
-        }
-    }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_6_sse2_simd_1(
-    pq: &mut [__m128i; 3],
-    _in128: [__m128i; 6],
-    _esc128: &mut [__m128i; 4],
+fn highbd_lpf_internal_6_sse2_ref_body(
+    (p2, p1, p0, q0, q1, q2, p1p0_out, q1q0_out, bd): (
+        __m128i,
+        __m128i,
+        __m128i,
+        __m128i,
+        __m128i,
+        __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        i32,
+    ),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
 ) {
-    let [p0, p1, p2, q0, q1, q2] = _in128;
+    let mut blimit: __m128i = _mm_setzero_si128();
+    let mut limit: __m128i = _mm_setzero_si128();
+    let mut thresh: __m128i = _mm_setzero_si128();
+    let mut mask: __m128i = _mm_setzero_si128();
+    let mut hev: __m128i = _mm_setzero_si128();
+    let mut flat: __m128i;
+    let mut pq: [__m128i; 3] = [_mm_setzero_si128(); 3];
+    let mut p1p0: __m128i = _mm_setzero_si128();
+    let mut q1q0: __m128i = _mm_setzero_si128();
+    let mut abs_p1p0: __m128i = _mm_setzero_si128();
+    let mut ps1ps0: __m128i;
+    let mut qs1qs0: __m128i;
+    let mut flat_p1p0: __m128i;
+    let mut flat_q0q1: __m128i;
     pq[0] = _mm_unpacklo_epi64(p0, q0);
     pq[1] = _mm_unpacklo_epi64(p1, q1);
     pq[2] = _mm_unpacklo_epi64(p2, q2);
@@ -980,24 +1161,14 @@ fn highbd_lpf_internal_6_sse2_simd_1(
     let four: __m128i = _mm_set1_epi16(4);
     let mut t80: __m128i = _mm_setzero_si128();
     let one: __m128i = _mm_set1_epi16(0x1);
-    *_esc128 = [zero, four, t80, one];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_6_sse2_simd_2(
-    bd: i32,
-    p1p0_out: &mut __m128i,
-    pq: &[__m128i; 3],
-    q1q0_out: &mut __m128i,
-    _in128: [__m128i; 9],
-    _rw128: &mut [__m128i; 10],
-) {
-    let [blimit, four, limit, one, q0, q2, t80, thresh, zero] = _in128;
-    let [mut abs_p1p0, mut flat, mut flat_p1p0, mut flat_q0q1, mut hev, mut mask, mut p1p0, mut ps1ps0, mut q1q0, mut qs1qs0] =
-        *_rw128;
+    get_limit_ref_body(
+        (bd, &mut blimit, &mut limit, &mut thresh, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
+    );
     highbd_hev_filter_mask_x_sse2_core(
-        pq,
+        &pq,
         3,
         &mut p1p0,
         &mut q1q0,
@@ -1021,11 +1192,11 @@ fn highbd_lpf_internal_6_sse2_simd_2(
     // 5 tap filter
     // need it only if flat !=0
     if 0xffff != _mm_movemask_epi8(_mm_cmpeq_epi16(flat, zero)) {
-        let mut workp_a: __m128i = _mm_setzero_si128();
-        let mut workp_b: __m128i = _mm_setzero_si128();
-        let mut workp_c: __m128i = _mm_setzero_si128();
-        let mut pq0x2_pq1: __m128i = _mm_setzero_si128();
-        let mut pq1_pq2: __m128i = _mm_setzero_si128();
+        let mut workp_a: __m128i;
+        let mut workp_b: __m128i;
+        let mut workp_c: __m128i;
+        let mut pq0x2_pq1: __m128i;
+        let mut pq1_pq2: __m128i;
         // op1
         pq0x2_pq1 = _mm_add_epi16(_mm_add_epi16(pq[0], pq[0]), pq[1]); // p0 *2 + p1
         pq1_pq2 = _mm_add_epi16(pq[1], pq[2]); // p1 + p2
@@ -1055,115 +1226,57 @@ fn highbd_lpf_internal_6_sse2_simd_2(
         p1p0 = _mm_and_si128(flat, flat_p1p0);
         *p1p0_out = _mm_or_si128(ps1ps0, p1p0);
     }
-    *_rw128 = [
-        abs_p1p0, flat, flat_p1p0, flat_q0q1, hev, mask, p1p0, ps1ps0, q1q0, qs1qs0,
-    ];
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_6_sse2_ref(
-    p2: __m128i,
-    p1: __m128i,
-    p0: __m128i,
-    q0: __m128i,
-    q1: __m128i,
-    q2: __m128i,
-    p1p0_out: &mut __m128i,
-    q1q0_out: &mut __m128i,
-    _blimit: *const u8,
-    _limit: *const u8,
-    _thresh: *const u8,
-    bd: i32,
+fn highbd_lpf_internal_6_dual_sse2_ref_body(
+    (p2, p1, p0, q0, q1, q2, bd): (
+        __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        __m128i,
+        i32,
+    ),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
+    _op3: impl Fn(isize) -> __m128i,
+    _op4: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `highbd_lpf_internal_6_sse2_ref`.
-    let mut blimit: __m128i = _mm_setzero_si128();
-    let mut limit: __m128i = _mm_setzero_si128();
-    let mut thresh: __m128i = _mm_setzero_si128();
-    let mut mask: __m128i = _mm_setzero_si128();
-    let mut hev: __m128i = _mm_setzero_si128();
-    let mut flat: __m128i = _mm_setzero_si128();
-    let mut pq: [__m128i; 3] = [_mm_setzero_si128(); 3];
-    let mut p1p0: __m128i = _mm_setzero_si128();
-    let mut q1q0: __m128i = _mm_setzero_si128();
-    let mut abs_p1p0: __m128i = _mm_setzero_si128();
-    let mut ps1ps0: __m128i = _mm_setzero_si128();
-    let mut qs1qs0: __m128i = _mm_setzero_si128();
-    let mut flat_p1p0: __m128i = _mm_setzero_si128();
-    let mut flat_q0q1: __m128i = _mm_setzero_si128();
-    let mut _esc128 = [_mm_setzero_si128(); 4];
-    highbd_lpf_internal_6_sse2_simd_1(&mut pq, [p0, p1, p2, q0, q1, q2], &mut _esc128);
-    let [mut zero, mut four, mut t80, mut one] = _esc128;
-    get_limit_ref(
-        _blimit,
-        _limit,
-        _thresh,
-        bd,
-        &mut blimit,
-        &mut limit,
-        &mut thresh,
-        &mut t80,
-    );
-    let mut _rw128 = [
-        abs_p1p0, flat, flat_p1p0, flat_q0q1, hev, mask, p1p0, ps1ps0, q1q0, qs1qs0,
-    ];
-    highbd_lpf_internal_6_sse2_simd_2(
-        bd,
-        p1p0_out,
-        &pq,
-        q1q0_out,
-        [blimit, four, limit, one, q0, q2, t80, thresh, zero],
-        &mut _rw128,
-    );
-    [
-        abs_p1p0, flat, flat_p1p0, flat_q0q1, hev, mask, p1p0, ps1ps0, q1q0, qs1qs0,
-    ] = _rw128;
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_6_dual_sse2_simd_1(_esc128: &mut [__m128i; 21]) {
     let zero: __m128i = _mm_setzero_si128();
     let mut blimit0: __m128i = _mm_setzero_si128();
     let mut limit0: __m128i = _mm_setzero_si128();
     let mut thresh0: __m128i = _mm_setzero_si128();
     let mut t80: __m128i = _mm_setzero_si128();
     let mut mask: __m128i = _mm_setzero_si128();
-    let mut flat: __m128i = _mm_setzero_si128();
-    let mut work: __m128i = _mm_setzero_si128();
-    let mut abs_p1q1: __m128i = _mm_setzero_si128();
-    let mut abs_p0q0: __m128i = _mm_setzero_si128();
-    let mut abs_p1p0: __m128i = _mm_setzero_si128();
-    let mut abs_p2p1: __m128i = _mm_setzero_si128();
-    let mut abs_q1q0: __m128i = _mm_setzero_si128();
-    let mut abs_q2q1: __m128i = _mm_setzero_si128();
-    let mut op1: __m128i = _mm_setzero_si128();
-    let mut op0: __m128i = _mm_setzero_si128();
-    let mut oq0: __m128i = _mm_setzero_si128();
-    let mut oq1: __m128i = _mm_setzero_si128();
+    let mut flat: __m128i;
+    let mut work: __m128i;
+    let mut abs_p1q1: __m128i;
+    let mut abs_p0q0: __m128i;
+    let mut abs_p1p0: __m128i;
+    let mut abs_p2p1: __m128i;
+    let mut abs_q1q0: __m128i;
+    let mut abs_q2q1: __m128i;
+    let mut op1: __m128i;
+    let mut op0: __m128i;
+    let mut oq0: __m128i;
+    let mut oq1: __m128i;
     let four: __m128i = _mm_set1_epi16(4);
     let one: __m128i = _mm_set1_epi16(0x1);
     let ffff: __m128i = _mm_cmpeq_epi16(one, one);
-    *_esc128 = [
-        zero, blimit0, limit0, thresh0, t80, mask, flat, work, abs_p1q1, abs_p0q0, abs_p1p0,
-        abs_p2p1, abs_q1q0, abs_q2q1, op1, op0, oq0, oq1, four, one, ffff,
-    ];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_6_dual_sse2_simd_2(
-    bd: i32,
-    p0: &mut __m128i,
-    p1: &mut __m128i,
-    q0: &mut __m128i,
-    q1: &mut __m128i,
-    _in128: [__m128i; 10],
-    _rw128: &mut [__m128i; 13],
-) {
-    let [blimit0, ffff, four, limit0, one, p2, q2, t80, thresh0, zero] = _in128;
-    let [mut abs_p0q0, mut abs_p1p0, mut abs_p1q1, mut abs_p2p1, mut abs_q1q0, mut abs_q2q1, mut flat, mut mask, mut op0, mut op1, mut oq0, mut oq1, mut work] =
-        *_rw128;
+    get_limit_dual_ref_body(
+        (bd, &mut blimit0, &mut limit0, &mut thresh0, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
+        &_op3,
+        &_op4,
+        &_op5,
+    );
     abs_p2p1 = abs_diff16(p2, *p1);
     abs_p1p0 = abs_diff16(*p1, *p0);
     abs_q1q0 = abs_diff16(*q1, *q0);
@@ -1205,10 +1318,10 @@ fn highbd_lpf_internal_6_dual_sse2_simd_2(
                                       // 5 tap filter
                                       // need it only if flat !=0
     if 0xffff != _mm_movemask_epi8(_mm_cmpeq_epi16(flat, zero)) {
-        let mut workp_a: __m128i = _mm_setzero_si128();
-        let mut workp_b: __m128i = _mm_setzero_si128();
-        let mut workp_shft0: __m128i = _mm_setzero_si128();
-        let mut workp_shft1: __m128i = _mm_setzero_si128();
+        let mut workp_a: __m128i;
+        let mut workp_b: __m128i;
+        let mut workp_shft0: __m128i;
+        let mut workp_shft1: __m128i;
         // op1
         workp_a = _mm_add_epi16(_mm_add_epi16(*p0, *p0), _mm_add_epi16(*p1, *p1)); // *p0 *2 + *p1 * 2
         workp_a = _mm_add_epi16(_mm_add_epi16(workp_a, four), p2); // *p2 + *p0 * 2 + *p1 * 2 + 4
@@ -1247,64 +1360,44 @@ fn highbd_lpf_internal_6_dual_sse2_simd_2(
         *p0 = ps[0];
         *p1 = ps[1];
     }
-    *_rw128 = [
-        abs_p0q0, abs_p1p0, abs_p1q1, abs_p2p1, abs_q1q0, abs_q2q1, flat, mask, op0, op1, oq0, oq1,
-        work,
-    ];
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_6_dual_sse2_ref(
-    p2: __m128i,
-    p1: &mut __m128i,
-    p0: &mut __m128i,
-    q0: &mut __m128i,
-    q1: &mut __m128i,
-    q2: __m128i,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
+fn aom_highbd_lpf_horizontal_6_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, i64)>(
+    (_op1, _op4, bd, p): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> i64,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `highbd_lpf_internal_6_dual_sse2_ref`.
-    let mut _esc128 = [_mm_setzero_si128(); 21];
-    highbd_lpf_internal_6_dual_sse2_simd_1(&mut _esc128);
-    let [mut zero, mut blimit0, mut limit0, mut thresh0, mut t80, mut mask, mut flat, mut work, mut abs_p1q1, mut abs_p0q0, mut abs_p1p0, mut abs_p2p1, mut abs_q1q0, mut abs_q2q1, mut op1, mut op0, mut oq0, mut oq1, mut four, mut one, mut ffff] =
-        _esc128;
-    get_limit_dual_ref(
-        _blimit0,
-        _limit0,
-        _thresh0,
-        _blimit1,
-        _limit1,
-        _thresh1,
-        bd,
-        &mut blimit0,
-        &mut limit0,
-        &mut thresh0,
-        &mut t80,
+    let mut p2: __m128i = _mm_setzero_si128();
+    let mut p1: __m128i = _mm_setzero_si128();
+    let mut p0: __m128i = _mm_setzero_si128();
+    let mut q0: __m128i = _mm_setzero_si128();
+    let mut q1: __m128i = _mm_setzero_si128();
+    let mut q2: __m128i = _mm_setzero_si128();
+    let mut p1p0_out: __m128i = _mm_setzero_si128();
+    let mut q1q0_out: __m128i = _mm_setzero_si128();
+    p2 = _mm_cvtsi64_si128(_op0(-((3 * p) as isize) * 2_isize));
+    p1 = _mm_cvtsi64_si128(_op0(-((2 * p) as isize) * 2_isize));
+    p0 = _mm_cvtsi64_si128(_op0(-((1 * p) as isize) * 2_isize));
+    q0 = _mm_cvtsi64_si128(_op0(((0 * p) as isize) * 2_isize));
+    q1 = _mm_cvtsi64_si128(_op0(((1 * p) as isize) * 2_isize));
+    q2 = _mm_cvtsi64_si128(_op0(((2 * p) as isize) * 2_isize));
+    highbd_lpf_internal_6_sse2_ref_body(
+        (p2, p1, p0, q0, q1, q2, &mut p1p0_out, &mut q1q0_out, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
-    let mut _rw128 = [
-        abs_p0q0, abs_p1p0, abs_p1q1, abs_p2p1, abs_q1q0, abs_q2q1, flat, mask, op0, op1, oq0, oq1,
-        work,
-    ];
-    highbd_lpf_internal_6_dual_sse2_simd_2(
-        bd,
-        p0,
-        p1,
-        q0,
-        q1,
-        [blimit0, ffff, four, limit0, one, p2, q2, t80, thresh0, zero],
-        &mut _rw128,
+    _op4(
+        -((2 * p) as isize) * 2_isize,
+        _mm_cvtsi128_si64(_mm_srli_si128::<8>(p1p0_out)),
     );
-    [
-        abs_p0q0, abs_p1p0, abs_p1q1, abs_p2p1, abs_q1q0, abs_q2q1, flat, mask, op0, op1, oq0, oq1,
-        work,
-    ] = _rw128;
+    _op4(-((1 * p) as isize) * 2_isize, _mm_cvtsi128_si64(p1p0_out));
+    _op4(((0 * p) as isize) * 2_isize, _mm_cvtsi128_si64(q1q0_out));
+    _op4(
+        ((1 * p) as isize) * 2_isize,
+        _mm_cvtsi128_si64(_mm_srli_si128::<8>(q1q0_out)),
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -1317,44 +1410,46 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_6_sse2`.
+    aom_highbd_lpf_horizontal_6_sse2_body(
+        (_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p),
+        _rdu_b(s.cast_const()),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_horizontal_6_dual_sse2_body<
+    _F0: Fn(isize) -> __m128i,
+    _F1: Fn(isize, __m128i),
+>(
+    (_op0, _op7, bd, p): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
+) {
     let mut p2: __m128i = _mm_setzero_si128();
     let mut p1: __m128i = _mm_setzero_si128();
     let mut p0: __m128i = _mm_setzero_si128();
     let mut q0: __m128i = _mm_setzero_si128();
     let mut q1: __m128i = _mm_setzero_si128();
     let mut q2: __m128i = _mm_setzero_si128();
-    let mut p1p0_out: __m128i = _mm_setzero_si128();
-    let mut q1q0_out: __m128i = _mm_setzero_si128();
-    p2 = _mm_loadl_epi64(s.offset(-((3 * p) as isize)) as *mut __m128i as *const __m128i);
-    p1 = _mm_loadl_epi64(s.offset(-((2 * p) as isize)) as *mut __m128i as *const __m128i);
-    p0 = _mm_loadl_epi64(s.offset(-((1 * p) as isize)) as *mut __m128i as *const __m128i);
-    q0 = _mm_loadl_epi64(s.offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    q1 = _mm_loadl_epi64(s.offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    q2 = _mm_loadl_epi64(s.offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_lpf_internal_6_sse2_ref(
-        p2,
-        p1,
-        p0,
-        q0,
-        q1,
-        q2,
-        &mut p1p0_out,
-        &mut q1q0_out,
-        _blimit,
-        _limit,
-        _thresh,
-        bd,
+    p2 = _op0(-((3 * p) as isize) * 2_isize);
+    p1 = _op0(-((2 * p) as isize) * 2_isize);
+    p0 = _op0(-((1 * p) as isize) * 2_isize);
+    q0 = _op0(((0 * p) as isize) * 2_isize);
+    q1 = _op0(((1 * p) as isize) * 2_isize);
+    q2 = _op0(((2 * p) as isize) * 2_isize);
+    highbd_lpf_internal_6_dual_sse2_ref_body(
+        (p2, &mut p1, &mut p0, &mut q0, &mut q1, q2, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    _mm_storel_epi64(
-        s.offset(-((2 * p) as isize)) as *mut __m128i,
-        _mm_srli_si128::<8>(p1p0_out),
-    );
-    _mm_storel_epi64(s.offset(-((1 * p) as isize)) as *mut __m128i, p1p0_out);
-    _mm_storel_epi64(s.offset((0 * p) as isize) as *mut __m128i, q1q0_out);
-    _mm_storel_epi64(
-        s.offset((1 * p) as isize) as *mut __m128i,
-        _mm_srli_si128::<8>(q1q0_out),
-    );
+    _op7(-((2 * p) as isize) * 2_isize, p1);
+    _op7(-((1 * p) as isize) * 2_isize, p0);
+    _op7(((0 * p) as isize) * 2_isize, q0);
+    _op7(((1 * p) as isize) * 2_isize, q1);
 }
 
 #[target_feature(enable = "sse2")]
@@ -1370,73 +1465,64 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_6_dual_sse2`.
-    let mut p2: __m128i = _mm_setzero_si128();
-    let mut p1: __m128i = _mm_setzero_si128();
-    let mut p0: __m128i = _mm_setzero_si128();
-    let mut q0: __m128i = _mm_setzero_si128();
-    let mut q1: __m128i = _mm_setzero_si128();
-    let mut q2: __m128i = _mm_setzero_si128();
-    p2 = _mm_loadu_si128(s.offset(-((3 * p) as isize)) as *mut __m128i as *const __m128i);
-    p1 = _mm_loadu_si128(s.offset(-((2 * p) as isize)) as *mut __m128i as *const __m128i);
-    p0 = _mm_loadu_si128(s.offset(-((1 * p) as isize)) as *mut __m128i as *const __m128i);
-    q0 = _mm_loadu_si128(s.offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    q1 = _mm_loadu_si128(s.offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    q2 = _mm_loadu_si128(s.offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_lpf_internal_6_dual_sse2_ref(
-        p2, &mut p1, &mut p0, &mut q0, &mut q1, q2, _blimit0, _limit0, _thresh0, _blimit1, _limit1,
-        _thresh1, bd,
+    aom_highbd_lpf_horizontal_6_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
+        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
     );
-    _mm_storeu_si128(s.offset(-((2 * p) as isize)) as *mut __m128i, p1);
-    _mm_storeu_si128(s.offset(-((1 * p) as isize)) as *mut __m128i, p0);
-    _mm_storeu_si128(s.offset((0 * p) as isize) as *mut __m128i, q0);
-    _mm_storeu_si128(s.offset((1 * p) as isize) as *mut __m128i, q1);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_8_sse2_simd_1(_esc128: &mut [__m128i; 7]) {
+fn highbd_lpf_internal_8_sse2_ref_body(
+    (p3, q3, p2, q2, p1, q1, p0, q0, q1q0_out, p1p0_out, bd): (
+        __m128i,
+        __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        __m128i,
+        __m128i,
+        __m128i,
+        __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        i32,
+    ),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
+) {
     let zero: __m128i = _mm_setzero_si128();
     let mut blimit: __m128i = _mm_setzero_si128();
     let mut limit: __m128i = _mm_setzero_si128();
     let mut thresh: __m128i = _mm_setzero_si128();
     let mut mask: __m128i = _mm_setzero_si128();
     let mut hev: __m128i = _mm_setzero_si128();
-    let mut flat: __m128i = _mm_setzero_si128();
-    *_esc128 = [zero, blimit, limit, thresh, mask, hev, flat];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_8_sse2_simd_2(
-    p2: &mut __m128i,
-    pq: &mut [__m128i; 4],
-    q2: &mut __m128i,
-    _in128: [__m128i; 6],
-) {
-    let [p0, p1, p3, q0, q1, q3] = _in128;
+    let mut flat: __m128i;
+    let mut pq: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    let mut p1p0: __m128i = _mm_setzero_si128();
+    let mut q1q0: __m128i = _mm_setzero_si128();
+    let mut ps1ps0: __m128i;
+    let mut qs1qs0: __m128i;
+    let mut work_a: __m128i;
+    let mut opq2: __m128i;
+    let mut flat_p1p0: __m128i;
+    let mut flat_q0q1: __m128i;
     pq[0] = _mm_unpacklo_epi64(p0, q0);
     pq[1] = _mm_unpacklo_epi64(p1, q1);
     pq[2] = _mm_unpacklo_epi64(*p2, *q2);
     pq[3] = _mm_unpacklo_epi64(p3, q3);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_8_sse2_simd_3(
-    bd: i32,
-    p1p0_out: &mut __m128i,
-    p2: &mut __m128i,
-    pq: &[__m128i; 4],
-    q1q0_out: &mut __m128i,
-    q2: &mut __m128i,
-    _in128: [__m128i; 13],
-    _rw128: &mut [__m128i; 12],
-) {
-    let [blimit, four, limit, one, p0, p1, p3, q0, q1, q3, t80, thresh, zero] = _in128;
-    let [mut abs_p1p0, mut flat, mut flat_p1p0, mut flat_q0q1, mut hev, mut mask, mut opq2, mut p1p0, mut ps1ps0, mut q1q0, mut qs1qs0, mut work_a] =
-        *_rw128;
+    let mut abs_p1p0: __m128i = _mm_setzero_si128();
+    let four: __m128i = _mm_set1_epi16(4);
+    let mut t80: __m128i = _mm_setzero_si128();
+    let one: __m128i = _mm_set1_epi16(0x1);
+    get_limit_ref_body(
+        (bd, &mut blimit, &mut limit, &mut thresh, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
+    );
     highbd_hev_filter_mask_x_sse2_core(
-        pq,
+        &pq,
         4,
         &mut p1p0,
         &mut q1q0,
@@ -1459,11 +1545,11 @@ fn highbd_lpf_internal_8_sse2_simd_3(
     // replicate for the further "merged variables" usage
     flat = _mm_unpacklo_epi64(flat, flat);
     if 0xffff != _mm_movemask_epi8(_mm_cmpeq_epi16(flat, zero)) {
-        let mut workp_a: __m128i = _mm_setzero_si128();
-        let mut workp_b: __m128i = _mm_setzero_si128();
-        let mut workp_c: __m128i = _mm_setzero_si128();
-        let mut workp_shft0: __m128i = _mm_setzero_si128();
-        let mut workp_shft1: __m128i = _mm_setzero_si128();
+        let mut workp_a: __m128i;
+        let mut workp_b: __m128i;
+        let mut workp_c: __m128i;
+        let mut workp_shft0: __m128i;
+        let mut workp_shft1: __m128i;
         // Added before shift for rounding part of ROUND_POWER_OF_TWO
         // o*p2
         workp_a = _mm_add_epi16(_mm_add_epi16(p3, p3), _mm_add_epi16(*p2, p1));
@@ -1503,93 +1589,60 @@ fn highbd_lpf_internal_8_sse2_simd_3(
         *p2 = _mm_or_si128(work_a, *p2);
         *q2 = _mm_srli_si128::<8>(*p2);
     }
-    *_rw128 = [
-        abs_p1p0, flat, flat_p1p0, flat_q0q1, hev, mask, opq2, p1p0, ps1ps0, q1q0, qs1qs0, work_a,
-    ];
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_8_sse2_ref(
-    p3: __m128i,
-    q3: __m128i,
-    p2: &mut __m128i,
-    q2: &mut __m128i,
-    p1: __m128i,
-    q1: __m128i,
-    p0: __m128i,
-    q0: __m128i,
-    q1q0_out: &mut __m128i,
-    p1p0_out: &mut __m128i,
-    _blimit: *const u8,
-    _limit: *const u8,
-    _thresh: *const u8,
-    bd: i32,
+fn highbd_lpf_internal_8_dual_sse2_ref_body(
+    (p3, q3, p2, q2, p1, q1, p0, q0, bd): (
+        __m128i,
+        __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        i32,
+    ),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
+    _op3: impl Fn(isize) -> __m128i,
+    _op4: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `highbd_lpf_internal_8_sse2_ref`.
-    let mut _esc128 = [_mm_setzero_si128(); 7];
-    highbd_lpf_internal_8_sse2_simd_1(&mut _esc128);
-    let [mut zero, mut blimit, mut limit, mut thresh, mut mask, mut hev, mut flat] = _esc128;
-    let mut pq: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    let mut p1p0: __m128i = _mm_setzero_si128();
-    let mut q1q0: __m128i = _mm_setzero_si128();
-    let mut ps1ps0: __m128i = _mm_setzero_si128();
-    let mut qs1qs0: __m128i = _mm_setzero_si128();
-    let mut work_a: __m128i = _mm_setzero_si128();
-    let mut opq2: __m128i = _mm_setzero_si128();
-    let mut flat_p1p0: __m128i = _mm_setzero_si128();
-    let mut flat_q0q1: __m128i = _mm_setzero_si128();
-    highbd_lpf_internal_8_sse2_simd_2(p2, &mut pq, q2, [p0, p1, p3, q0, q1, q3]);
-    let mut abs_p1p0: __m128i = _mm_setzero_si128();
-    let four: __m128i = _mm_set1_epi16(4);
+    let mut blimit0: __m128i = _mm_setzero_si128();
+    let mut limit0: __m128i = _mm_setzero_si128();
+    let mut thresh0: __m128i = _mm_setzero_si128();
     let mut t80: __m128i = _mm_setzero_si128();
+    let mut mask: __m128i = _mm_setzero_si128();
+    let mut flat: __m128i;
+    let mut work_a: __m128i;
+    let mut op2: __m128i;
+    let mut oq2: __m128i;
+    let mut op1: __m128i;
+    let mut op0: __m128i;
+    let mut oq0: __m128i;
+    let mut oq1: __m128i;
+    let mut abs_p1q1: __m128i;
+    let mut abs_p0q0: __m128i;
+    let mut work0: __m128i;
+    let mut work1: __m128i;
+    let mut work2: __m128i;
+    let zero: __m128i = _mm_setzero_si128();
+    let four: __m128i = _mm_set1_epi16(4);
     let one: __m128i = _mm_set1_epi16(0x1);
-    get_limit_ref(
-        _blimit,
-        _limit,
-        _thresh,
-        bd,
-        &mut blimit,
-        &mut limit,
-        &mut thresh,
-        &mut t80,
+    let ffff: __m128i = _mm_cmpeq_epi16(one, one);
+    get_limit_dual_ref_body(
+        (bd, &mut blimit0, &mut limit0, &mut thresh0, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
+        &_op3,
+        &_op4,
+        &_op5,
     );
-    let mut _rw128 = [
-        abs_p1p0, flat, flat_p1p0, flat_q0q1, hev, mask, opq2, p1p0, ps1ps0, q1q0, qs1qs0, work_a,
-    ];
-    highbd_lpf_internal_8_sse2_simd_3(
-        bd,
-        p1p0_out,
-        p2,
-        &pq,
-        q1q0_out,
-        q2,
-        [
-            blimit, four, limit, one, p0, p1, p3, q0, q1, q3, t80, thresh, zero,
-        ],
-        &mut _rw128,
-    );
-    [
-        abs_p1p0, flat, flat_p1p0, flat_q0q1, hev, mask, opq2, p1p0, ps1ps0, q1q0, qs1qs0, work_a,
-    ] = _rw128;
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_8_dual_sse2_simd_1(
-    bd: i32,
-    p0: &mut __m128i,
-    p1: &mut __m128i,
-    p2: &mut __m128i,
-    q0: &mut __m128i,
-    q1: &mut __m128i,
-    q2: &mut __m128i,
-    _in128: [__m128i; 10],
-    _rw128: &mut [__m128i; 14],
-) {
-    let [blimit0, ffff, four, limit0, one, p3, q3, t80, thresh0, zero] = _in128;
-    let [mut abs_p0q0, mut abs_p1q1, mut flat, mut mask, mut op0, mut op1, mut op2, mut oq0, mut oq1, mut oq2, mut work0, mut work1, mut work2, mut work_a] =
-        *_rw128;
     abs_p0q0 = abs_diff16(*p0, *q0);
     abs_p1q1 = abs_diff16(*p1, *q1);
     abs_p0q0 = _mm_adds_epu16(abs_p0q0, abs_p0q0);
@@ -1629,8 +1682,8 @@ fn highbd_lpf_internal_8_dual_sse2_simd_1(
     flat = _mm_and_si128(flat, mask); // flat & mask
                                       // filter8 need it only if flat !=0
     if 0xffff != _mm_movemask_epi8(_mm_cmpeq_epi16(flat, zero)) {
-        let mut workp_a: __m128i = _mm_setzero_si128();
-        let mut workp_b: __m128i = _mm_setzero_si128();
+        let mut workp_a: __m128i;
+        let mut workp_b: __m128i;
         // Added before shift for rounding part of ROUND_POWER_OF_TWO
         // o*p2
         workp_a = _mm_add_epi16(_mm_add_epi16(p3, p3), _mm_add_epi16(*p2, *p1));
@@ -1680,83 +1733,52 @@ fn highbd_lpf_internal_8_dual_sse2_simd_1(
         *p0 = ps[0];
         *p1 = ps[1];
     }
-    *_rw128 = [
-        abs_p0q0, abs_p1q1, flat, mask, op0, op1, op2, oq0, oq1, oq2, work0, work1, work2, work_a,
-    ];
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_8_dual_sse2_ref(
-    p3: __m128i,
-    q3: __m128i,
-    p2: &mut __m128i,
-    q2: &mut __m128i,
-    p1: &mut __m128i,
-    q1: &mut __m128i,
-    p0: &mut __m128i,
-    q0: &mut __m128i,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
+fn aom_highbd_lpf_horizontal_8_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, i64)>(
+    (_op1, _op4, bd, p): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> i64,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `highbd_lpf_internal_8_dual_sse2_ref`.
-    let mut blimit0: __m128i = _mm_setzero_si128();
-    let mut limit0: __m128i = _mm_setzero_si128();
-    let mut thresh0: __m128i = _mm_setzero_si128();
-    let mut t80: __m128i = _mm_setzero_si128();
-    let mut mask: __m128i = _mm_setzero_si128();
-    let mut flat: __m128i = _mm_setzero_si128();
-    let mut work_a: __m128i = _mm_setzero_si128();
-    let mut op2: __m128i = _mm_setzero_si128();
-    let mut oq2: __m128i = _mm_setzero_si128();
-    let mut op1: __m128i = _mm_setzero_si128();
-    let mut op0: __m128i = _mm_setzero_si128();
-    let mut oq0: __m128i = _mm_setzero_si128();
-    let mut oq1: __m128i = _mm_setzero_si128();
-    let mut abs_p1q1: __m128i = _mm_setzero_si128();
-    let mut abs_p0q0: __m128i = _mm_setzero_si128();
-    let mut work0: __m128i = _mm_setzero_si128();
-    let mut work1: __m128i = _mm_setzero_si128();
-    let mut work2: __m128i = _mm_setzero_si128();
-    let zero: __m128i = _mm_setzero_si128();
-    let four: __m128i = _mm_set1_epi16(4);
-    let one: __m128i = _mm_set1_epi16(0x1);
-    let ffff: __m128i = _mm_cmpeq_epi16(one, one);
-    get_limit_dual_ref(
-        _blimit0,
-        _limit0,
-        _thresh0,
-        _blimit1,
-        _limit1,
-        _thresh1,
-        bd,
-        &mut blimit0,
-        &mut limit0,
-        &mut thresh0,
-        &mut t80,
+    let mut p2: __m128i = _mm_setzero_si128();
+    let mut p1: __m128i = _mm_setzero_si128();
+    let mut p0: __m128i = _mm_setzero_si128();
+    let mut q0: __m128i = _mm_setzero_si128();
+    let mut q1: __m128i = _mm_setzero_si128();
+    let mut q2: __m128i = _mm_setzero_si128();
+    let mut p3: __m128i = _mm_setzero_si128();
+    let mut q3: __m128i = _mm_setzero_si128();
+    let mut q1q0: __m128i = _mm_setzero_si128();
+    let mut p1p0: __m128i = _mm_setzero_si128();
+    p3 = _mm_cvtsi64_si128(_op0(-((4 * p) as isize) * 2_isize));
+    q3 = _mm_cvtsi64_si128(_op0(((3 * p) as isize) * 2_isize));
+    p2 = _mm_cvtsi64_si128(_op0(-((3 * p) as isize) * 2_isize));
+    q2 = _mm_cvtsi64_si128(_op0(((2 * p) as isize) * 2_isize));
+    p1 = _mm_cvtsi64_si128(_op0(-((2 * p) as isize) * 2_isize));
+    q1 = _mm_cvtsi64_si128(_op0(((1 * p) as isize) * 2_isize));
+    p0 = _mm_cvtsi64_si128(_op0(-((1 * p) as isize) * 2_isize));
+    q0 = _mm_cvtsi64_si128(_op0(((0 * p) as isize) * 2_isize));
+    highbd_lpf_internal_8_sse2_ref_body(
+        (
+            p3, q3, &mut p2, &mut q2, p1, q1, p0, q0, &mut q1q0, &mut p1p0, bd,
+        ),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
-    let mut _rw128 = [
-        abs_p0q0, abs_p1q1, flat, mask, op0, op1, op2, oq0, oq1, oq2, work0, work1, work2, work_a,
-    ];
-    highbd_lpf_internal_8_dual_sse2_simd_1(
-        bd,
-        p0,
-        p1,
-        p2,
-        q0,
-        q1,
-        q2,
-        [blimit0, ffff, four, limit0, one, p3, q3, t80, thresh0, zero],
-        &mut _rw128,
+    _op4(-((3 * p) as isize) * 2_isize, _mm_cvtsi128_si64(p2));
+    _op4(
+        -((2 * p) as isize) * 2_isize,
+        _mm_cvtsi128_si64(_mm_srli_si128::<8>(p1p0)),
     );
-    [
-        abs_p0q0, abs_p1q1, flat, mask, op0, op1, op2, oq0, oq1, oq2, work0, work1, work2, work_a,
-    ] = _rw128;
+    _op4(-((1 * p) as isize) * 2_isize, _mm_cvtsi128_si64(p1p0));
+    _op4(((0 * p) as isize) * 2_isize, _mm_cvtsi128_si64(q1q0));
+    _op4(
+        ((1 * p) as isize) * 2_isize,
+        _mm_cvtsi128_si64(_mm_srli_si128::<8>(q1q0)),
+    );
+    _op4(((2 * p) as isize) * 2_isize, _mm_cvtsi128_si64(q2));
 }
 
 #[target_feature(enable = "sse2")]
@@ -1769,6 +1791,21 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_8_sse2`.
+    aom_highbd_lpf_horizontal_8_sse2_body(
+        (_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p),
+        _rdu_b(s.cast_const()),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_horizontal_8_dual_sse2_body<
+    _F0: Fn(isize) -> __m128i,
+    _F1: Fn(isize, __m128i),
+>(
+    (_op0, _op7, bd, p): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
+) {
     let mut p2: __m128i = _mm_setzero_si128();
     let mut p1: __m128i = _mm_setzero_si128();
     let mut p0: __m128i = _mm_setzero_si128();
@@ -1777,32 +1814,31 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_sse2(
     let mut q2: __m128i = _mm_setzero_si128();
     let mut p3: __m128i = _mm_setzero_si128();
     let mut q3: __m128i = _mm_setzero_si128();
-    let mut q1q0: __m128i = _mm_setzero_si128();
-    let mut p1p0: __m128i = _mm_setzero_si128();
-    p3 = _mm_loadl_epi64(s.offset(-((4 * p) as isize)) as *mut __m128i as *const __m128i);
-    q3 = _mm_loadl_epi64(s.offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    p2 = _mm_loadl_epi64(s.offset(-((3 * p) as isize)) as *mut __m128i as *const __m128i);
-    q2 = _mm_loadl_epi64(s.offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    p1 = _mm_loadl_epi64(s.offset(-((2 * p) as isize)) as *mut __m128i as *const __m128i);
-    q1 = _mm_loadl_epi64(s.offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    p0 = _mm_loadl_epi64(s.offset(-((1 * p) as isize)) as *mut __m128i as *const __m128i);
-    q0 = _mm_loadl_epi64(s.offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_lpf_internal_8_sse2_ref(
-        p3, q3, &mut p2, &mut q2, p1, q1, p0, q0, &mut q1q0, &mut p1p0, _blimit, _limit, _thresh,
-        bd,
+    p3 = _op0(-((4 * p) as isize) * 2_isize);
+    q3 = _op0(((3 * p) as isize) * 2_isize);
+    p2 = _op0(-((3 * p) as isize) * 2_isize);
+    q2 = _op0(((2 * p) as isize) * 2_isize);
+    p1 = _op0(-((2 * p) as isize) * 2_isize);
+    q1 = _op0(((1 * p) as isize) * 2_isize);
+    p0 = _op0(-((1 * p) as isize) * 2_isize);
+    q0 = _op0(((0 * p) as isize) * 2_isize);
+    highbd_lpf_internal_8_dual_sse2_ref_body(
+        (
+            p3, q3, &mut p2, &mut q2, &mut p1, &mut q1, &mut p0, &mut q0, bd,
+        ),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    _mm_storel_epi64(s.offset(-((3 * p) as isize)) as *mut __m128i, p2);
-    _mm_storel_epi64(
-        s.offset(-((2 * p) as isize)) as *mut __m128i,
-        _mm_srli_si128::<8>(p1p0),
-    );
-    _mm_storel_epi64(s.offset(-((1 * p) as isize)) as *mut __m128i, p1p0);
-    _mm_storel_epi64(s.offset((0 * p) as isize) as *mut __m128i, q1q0);
-    _mm_storel_epi64(
-        s.offset((1 * p) as isize) as *mut __m128i,
-        _mm_srli_si128::<8>(q1q0),
-    );
-    _mm_storel_epi64(s.offset((2 * p) as isize) as *mut __m128i, q2);
+    _op7(-((3 * p) as isize) * 2_isize, p2);
+    _op7(-((2 * p) as isize) * 2_isize, p1);
+    _op7(-((1 * p) as isize) * 2_isize, p0);
+    _op7(((0 * p) as isize) * 2_isize, q0);
+    _op7(((1 * p) as isize) * 2_isize, q1);
+    _op7(((2 * p) as isize) * 2_isize, q2);
 }
 
 #[target_feature(enable = "sse2")]
@@ -1818,49 +1854,28 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_8_dual_sse2`.
-    let mut p2: __m128i = _mm_setzero_si128();
-    let mut p1: __m128i = _mm_setzero_si128();
-    let mut p0: __m128i = _mm_setzero_si128();
-    let mut q0: __m128i = _mm_setzero_si128();
-    let mut q1: __m128i = _mm_setzero_si128();
-    let mut q2: __m128i = _mm_setzero_si128();
-    let mut p3: __m128i = _mm_setzero_si128();
-    let mut q3: __m128i = _mm_setzero_si128();
-    p3 = _mm_loadu_si128(s.offset(-((4 * p) as isize)) as *mut __m128i as *const __m128i);
-    q3 = _mm_loadu_si128(s.offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    p2 = _mm_loadu_si128(s.offset(-((3 * p) as isize)) as *mut __m128i as *const __m128i);
-    q2 = _mm_loadu_si128(s.offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    p1 = _mm_loadu_si128(s.offset(-((2 * p) as isize)) as *mut __m128i as *const __m128i);
-    q1 = _mm_loadu_si128(s.offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    p0 = _mm_loadu_si128(s.offset(-((1 * p) as isize)) as *mut __m128i as *const __m128i);
-    q0 = _mm_loadu_si128(s.offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_lpf_internal_8_dual_sse2_ref(
-        p3, q3, &mut p2, &mut q2, &mut p1, &mut q1, &mut p0, &mut q0, _blimit0, _limit0, _thresh0,
-        _blimit1, _limit1, _thresh1, bd,
+    aom_highbd_lpf_horizontal_8_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
+        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
     );
-    _mm_storeu_si128(s.offset(-((3 * p) as isize)) as *mut __m128i, p2);
-    _mm_storeu_si128(s.offset(-((2 * p) as isize)) as *mut __m128i, p1);
-    _mm_storeu_si128(s.offset(-((1 * p) as isize)) as *mut __m128i, p0);
-    _mm_storeu_si128(s.offset((0 * p) as isize) as *mut __m128i, q0);
-    _mm_storeu_si128(s.offset((1 * p) as isize) as *mut __m128i, q1);
-    _mm_storeu_si128(s.offset((2 * p) as isize) as *mut __m128i, q2);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_4_sse2_ref(
-    p1: __m128i,
-    p0: __m128i,
-    q0: __m128i,
-    q1: __m128i,
-    q1q0_out: &mut __m128i,
-    p1p0_out: &mut __m128i,
-    _blimit: *const u8,
-    _limit: *const u8,
-    _thresh: *const u8,
-    bd: i32,
+fn highbd_lpf_internal_4_sse2_ref_body(
+    (p1, p0, q0, q1, q1q0_out, p1p0_out, bd): (
+        __m128i,
+        __m128i,
+        __m128i,
+        __m128i,
+        &mut __m128i,
+        &mut __m128i,
+        i32,
+    ),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `highbd_lpf_internal_4_sse2_ref`.
     let mut blimit: __m128i = _mm_setzero_si128();
     let mut limit: __m128i = _mm_setzero_si128();
     let mut thresh: __m128i = _mm_setzero_si128();
@@ -1871,15 +1886,11 @@ unsafe fn highbd_lpf_internal_4_sse2_ref(
     let mut pq: [__m128i; 2] = [_mm_setzero_si128(); 2];
     let mut abs_p1p0: __m128i = _mm_setzero_si128();
     let mut t80: __m128i = _mm_setzero_si128();
-    get_limit_ref(
-        _blimit,
-        _limit,
-        _thresh,
-        bd,
-        &mut blimit,
-        &mut limit,
-        &mut thresh,
-        &mut t80,
+    get_limit_ref_body(
+        (bd, &mut blimit, &mut limit, &mut thresh, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
     );
     pq[0] = _mm_unpacklo_epi64(p0, q0);
     pq[1] = _mm_unpacklo_epi64(p1, q1);
@@ -1900,8 +1911,30 @@ unsafe fn highbd_lpf_internal_4_sse2_ref(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_4_dual_sse2_simd_1(_in128: [__m128i; 4], _esc128: &mut [__m128i; 8]) {
-    let [p0, p1, q0, q1] = _in128;
+fn highbd_lpf_internal_4_dual_sse2_ref_body(
+    (p1, p0, q0, q1, ps, qs, bd): (
+        __m128i,
+        __m128i,
+        __m128i,
+        __m128i,
+        &mut [__m128i; 2],
+        &mut [__m128i; 2],
+        i32,
+    ),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize) -> __m128i,
+    _op3: impl Fn(isize) -> __m128i,
+    _op4: impl Fn(isize) -> __m128i,
+    _op5: impl Fn(isize) -> __m128i,
+) {
+    let mut blimit0: __m128i = _mm_setzero_si128();
+    let mut limit0: __m128i = _mm_setzero_si128();
+    let mut thresh0: __m128i = _mm_setzero_si128();
+    let mut mask: __m128i = _mm_setzero_si128();
+    let mut flat: __m128i;
+    let mut p: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    let mut q: [__m128i; 2] = [_mm_setzero_si128(); 2];
     let zero: __m128i = _mm_setzero_si128();
     let mut abs_p0q0: __m128i = abs_diff16(q0, p0);
     let mut abs_p1q1: __m128i = abs_diff16(q1, p1);
@@ -1910,23 +1943,15 @@ fn highbd_lpf_internal_4_dual_sse2_simd_1(_in128: [__m128i; 4], _esc128: &mut [_
     let ffff: __m128i = _mm_cmpeq_epi16(abs_p1p0, abs_p1p0);
     let one: __m128i = _mm_set1_epi16(1);
     let mut t80: __m128i = _mm_setzero_si128();
-    *_esc128 = [zero, abs_p0q0, abs_p1q1, abs_p1p0, abs_q1q0, ffff, one, t80];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn highbd_lpf_internal_4_dual_sse2_simd_2(
-    bd: i32,
-    p: &mut [__m128i; 2],
-    ps: &mut [__m128i; 2],
-    q: &mut [__m128i; 2],
-    qs: &mut [__m128i; 2],
-    _in128: [__m128i; 13],
-    _rw128: &mut [__m128i; 4],
-) {
-    let [abs_p1p0, abs_q1q0, blimit0, ffff, limit0, one, p0, p1, q0, q1, t80, thresh0, zero] =
-        _in128;
-    let [mut abs_p0q0, mut abs_p1q1, mut flat, mut mask] = *_rw128;
+    get_limit_dual_ref_body(
+        (bd, &mut blimit0, &mut limit0, &mut thresh0, &mut t80),
+        &_op0,
+        &_op1,
+        &_op2,
+        &_op3,
+        &_op4,
+        &_op5,
+    );
     // filter_mask and hev_mask
     flat = _mm_max_epi16(abs_p1p0, abs_q1q0);
     abs_p0q0 = _mm_adds_epu16(abs_p0q0, abs_p0q0);
@@ -1943,65 +1968,37 @@ fn highbd_lpf_internal_4_dual_sse2_simd_2(
     p[1] = p1;
     q[0] = q0;
     q[1] = q1;
-    highbd_filter4_dual_sse2_core(&*p, &*q, ps, qs, mask, thresh0, bd, t80);
-    *_rw128 = [abs_p0q0, abs_p1q1, flat, mask];
+    highbd_filter4_dual_sse2_core(&p, &q, ps, qs, mask, thresh0, bd, t80);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_lpf_internal_4_dual_sse2_ref(
-    p1: __m128i,
-    p0: __m128i,
-    q0: __m128i,
-    q1: __m128i,
-    ps: &mut [__m128i; 2],
-    qs: &mut [__m128i; 2],
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
+fn aom_highbd_lpf_horizontal_4_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, i64)>(
+    (_op1, _op4, bd, p): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> i64,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `highbd_lpf_internal_4_dual_sse2_ref`.
-    let mut blimit0: __m128i = _mm_setzero_si128();
-    let mut limit0: __m128i = _mm_setzero_si128();
-    let mut thresh0: __m128i = _mm_setzero_si128();
-    let mut mask: __m128i = _mm_setzero_si128();
-    let mut flat: __m128i = _mm_setzero_si128();
-    let mut p: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    let mut q: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    let mut _esc128 = [_mm_setzero_si128(); 8];
-    highbd_lpf_internal_4_dual_sse2_simd_1([p0, p1, q0, q1], &mut _esc128);
-    let [mut zero, mut abs_p0q0, mut abs_p1q1, mut abs_p1p0, mut abs_q1q0, mut ffff, mut one, mut t80] =
-        _esc128;
-    get_limit_dual_ref(
-        _blimit0,
-        _limit0,
-        _thresh0,
-        _blimit1,
-        _limit1,
-        _thresh1,
-        bd,
-        &mut blimit0,
-        &mut limit0,
-        &mut thresh0,
-        &mut t80,
+    let mut p1p0: __m128i = _mm_setzero_si128();
+    let mut q1q0: __m128i = _mm_setzero_si128();
+    let mut p1: __m128i = _mm_cvtsi64_si128(_op0(-((2 * p) as isize) * 2_isize));
+    let mut p0: __m128i = _mm_cvtsi64_si128(_op0(-((1 * p) as isize) * 2_isize));
+    let mut q0: __m128i = _mm_cvtsi64_si128(_op0(-((0 * p) as isize) * 2_isize));
+    let mut q1: __m128i = _mm_cvtsi64_si128(_op0(((1 * p) as isize) * 2_isize));
+    highbd_lpf_internal_4_sse2_ref_body(
+        (p1, p0, q0, q1, &mut q1q0, &mut p1p0, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
-    let mut _rw128 = [abs_p0q0, abs_p1q1, flat, mask];
-    highbd_lpf_internal_4_dual_sse2_simd_2(
-        bd,
-        &mut p,
-        ps,
-        &mut q,
-        qs,
-        [
-            abs_p1p0, abs_q1q0, blimit0, ffff, limit0, one, p0, p1, q0, q1, t80, thresh0, zero,
-        ],
-        &mut _rw128,
+    _op4(
+        -((2 * p) as isize) * 2_isize,
+        _mm_cvtsi128_si64(_mm_srli_si128::<8>(p1p0)),
     );
-    [abs_p0q0, abs_p1q1, flat, mask] = _rw128;
+    _op4(-((1 * p) as isize) * 2_isize, _mm_cvtsi128_si64(p1p0));
+    _op4(((0 * p) as isize) * 2_isize, _mm_cvtsi128_si64(q1q0));
+    _op4(
+        ((1 * p) as isize) * 2_isize,
+        _mm_cvtsi128_si64(_mm_srli_si128::<8>(q1q0)),
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -2014,29 +2011,40 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_4_sse2`.
-    let mut p1p0: __m128i = _mm_setzero_si128();
-    let mut q1q0: __m128i = _mm_setzero_si128();
-    let mut p1: __m128i =
-        _mm_loadl_epi64(s.offset(-((2 * p) as isize)) as *mut __m128i as *const __m128i);
-    let mut p0: __m128i =
-        _mm_loadl_epi64(s.offset(-((1 * p) as isize)) as *mut __m128i as *const __m128i);
-    let mut q0: __m128i =
-        _mm_loadl_epi64(s.offset(-((0 * p) as isize)) as *mut __m128i as *const __m128i);
-    let mut q1: __m128i =
-        _mm_loadl_epi64(s.offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_lpf_internal_4_sse2_ref(
-        p1, p0, q0, q1, &mut q1q0, &mut p1p0, _blimit, _limit, _thresh, bd,
+    aom_highbd_lpf_horizontal_4_sse2_body(
+        (_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p),
+        _rdu_b(s.cast_const()),
     );
-    _mm_storel_epi64(
-        s.offset(-((2 * p) as isize)) as *mut __m128i,
-        _mm_srli_si128::<8>(p1p0),
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_horizontal_4_dual_sse2_body<
+    _F0: Fn(isize) -> __m128i,
+    _F1: Fn(isize, __m128i),
+>(
+    (_op0, _op7, bd, p): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
+) {
+    let mut p1: __m128i = _op0(-((2 * p) as isize) * 2_isize);
+    let mut p0: __m128i = _op0(-((1 * p) as isize) * 2_isize);
+    let mut q0: __m128i = _op0(-((0 * p) as isize) * 2_isize);
+    let mut q1: __m128i = _op0(((1 * p) as isize) * 2_isize);
+    let mut ps: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    let mut qs: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    highbd_lpf_internal_4_dual_sse2_ref_body(
+        (p1, p0, q0, q1, &mut ps, &mut qs, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    _mm_storel_epi64(s.offset(-((1 * p) as isize)) as *mut __m128i, p1p0);
-    _mm_storel_epi64(s.offset((0 * p) as isize) as *mut __m128i, q1q0);
-    _mm_storel_epi64(
-        s.offset((1 * p) as isize) as *mut __m128i,
-        _mm_srli_si128::<8>(q1q0),
-    );
+    _op7(-((2 * p) as isize) * 2_isize, ps[1]);
+    _op7(-((1 * p) as isize) * 2_isize, ps[0]);
+    _op7(((0 * p) as isize) * 2_isize, qs[0]);
+    _op7(((1 * p) as isize) * 2_isize, qs[1]);
 }
 
 #[target_feature(enable = "sse2")]
@@ -2052,36 +2060,18 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_4_dual_sse2`.
-    let mut p1: __m128i =
-        _mm_loadu_si128(s.offset(-((2 * p) as isize)) as *mut __m128i as *const __m128i);
-    let mut p0: __m128i =
-        _mm_loadu_si128(s.offset(-((1 * p) as isize)) as *mut __m128i as *const __m128i);
-    let mut q0: __m128i =
-        _mm_loadu_si128(s.offset(-((0 * p) as isize)) as *mut __m128i as *const __m128i);
-    let mut q1: __m128i =
-        _mm_loadu_si128(s.offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    let mut ps: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    let mut qs: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    highbd_lpf_internal_4_dual_sse2_ref(
-        p1, p0, q0, q1, &mut ps, &mut qs, _blimit0, _limit0, _thresh0, _blimit1, _limit1, _thresh1,
-        bd,
+    aom_highbd_lpf_horizontal_4_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
+        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
     );
-    _mm_storeu_si128(s.offset(-((2 * p) as isize)) as *mut __m128i, ps[1]);
-    _mm_storeu_si128(s.offset(-((1 * p) as isize)) as *mut __m128i, ps[0]);
-    _mm_storeu_si128(s.offset((0 * p) as isize) as *mut __m128i, qs[0]);
-    _mm_storeu_si128(s.offset((1 * p) as isize) as *mut __m128i, qs[1]);
 }
 
+#[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_sse2(
-    s: *mut u16,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
+fn aom_highbd_lpf_vertical_4_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, i64)>(
+    (_op1, _op4, bd, p): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> i64,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_sse2`.
     let mut x0: __m128i = _mm_setzero_si128();
     let mut x1: __m128i = _mm_setzero_si128();
     let mut x2: __m128i = _mm_setzero_si128();
@@ -2094,55 +2084,61 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_sse2(
     let mut q1q0: __m128i = _mm_setzero_si128();
     let mut p1: __m128i = _mm_setzero_si128();
     let mut q1: __m128i = _mm_setzero_si128();
-    x0 = _mm_loadl_epi64(s.offset(-2).offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    x1 = _mm_loadl_epi64(s.offset(-2).offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    x2 = _mm_loadl_epi64(s.offset(-2).offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    x3 = _mm_loadl_epi64(s.offset(-2).offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose4x8_8x4_low_sse2(
-        &raw mut x0,
-        &raw mut x1,
-        &raw mut x2,
-        &raw mut x3,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-    );
-    highbd_lpf_internal_4_sse2_ref(
-        d0, d1, d2, d3, &mut q1q0, &mut p1p0, blimit, limit, thresh, bd,
+    x0 = _mm_cvtsi64_si128(_op0((-2_isize + ((0 * p) as isize)) * 2_isize));
+    x1 = _mm_cvtsi64_si128(_op0((-2_isize + ((1 * p) as isize)) * 2_isize));
+    x2 = _mm_cvtsi64_si128(_op0((-2_isize + ((2 * p) as isize)) * 2_isize));
+    x3 = _mm_cvtsi64_si128(_op0((-2_isize + ((3 * p) as isize)) * 2_isize));
+    [d0, d1, d2, d3] = highbd_transpose4x8_8x4_low_sse2_val(x0, x1, x2, x3);
+    highbd_lpf_internal_4_sse2_ref_body(
+        (d0, d1, d2, d3, &mut q1q0, &mut p1p0, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
     p1 = _mm_srli_si128::<8>(p1p0);
     q1 = _mm_srli_si128::<8>(q1q0);
     // transpose from 8x4 to 4x8
-    highbd_transpose4x8_8x4_low_sse2(
-        &raw mut p1,
-        &raw mut p1p0,
-        &raw mut q1q0,
-        &raw mut q1,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
+    [d0, d1, d2, d3] = highbd_transpose4x8_8x4_low_sse2_val(p1, p1p0, q1q0, q1);
+    _op4(
+        (-2_isize + ((0 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d0),
     );
-    _mm_storel_epi64(s.offset(-2).offset((0 * p) as isize) as *mut __m128i, d0);
-    _mm_storel_epi64(s.offset(-2).offset((1 * p) as isize) as *mut __m128i, d1);
-    _mm_storel_epi64(s.offset(-2).offset((2 * p) as isize) as *mut __m128i, d2);
-    _mm_storel_epi64(s.offset(-2).offset((3 * p) as isize) as *mut __m128i, d3);
+    _op4(
+        (-2_isize + ((1 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d1),
+    );
+    _op4(
+        (-2_isize + ((2 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d2),
+    );
+    _op4(
+        (-2_isize + ((3 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d3),
+    );
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_sse2(
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_sse2(
     s: *mut u16,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_dual_sse2`.
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_sse2`.
+    aom_highbd_lpf_vertical_4_sse2_body(
+        (_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p),
+        _rdu_b(s.cast_const()),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_vertical_4_dual_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize, i64)>(
+    (_op0, _op7, bd, p): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
+) {
     let mut x0: __m128i = _mm_setzero_si128();
     let mut x1: __m128i = _mm_setzero_si128();
     let mut x2: __m128i = _mm_setzero_si128();
@@ -2161,65 +2157,85 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_sse2(
     let mut d7: __m128i = _mm_setzero_si128();
     let mut ps: [__m128i; 2] = [_mm_setzero_si128(); 2];
     let mut qs: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    x0 = _mm_loadl_epi64(s.offset(-2).offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    x1 = _mm_loadl_epi64(s.offset(-2).offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    x2 = _mm_loadl_epi64(s.offset(-2).offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    x3 = _mm_loadl_epi64(s.offset(-2).offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    x4 = _mm_loadl_epi64(s.offset(-2).offset((4 * p) as isize) as *mut __m128i as *const __m128i);
-    x5 = _mm_loadl_epi64(s.offset(-2).offset((5 * p) as isize) as *mut __m128i as *const __m128i);
-    x6 = _mm_loadl_epi64(s.offset(-2).offset((6 * p) as isize) as *mut __m128i as *const __m128i);
-    x7 = _mm_loadl_epi64(s.offset(-2).offset((7 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose8x8_low_sse2(
-        &raw mut x0,
-        &raw mut x1,
-        &raw mut x2,
-        &raw mut x3,
-        &raw mut x4,
-        &raw mut x5,
-        &raw mut x6,
-        &raw mut x7,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
+    x0 = _mm_cvtsi64_si128(_op0((-2_isize + ((0 * p) as isize)) * 2_isize));
+    x1 = _mm_cvtsi64_si128(_op0((-2_isize + ((1 * p) as isize)) * 2_isize));
+    x2 = _mm_cvtsi64_si128(_op0((-2_isize + ((2 * p) as isize)) * 2_isize));
+    x3 = _mm_cvtsi64_si128(_op0((-2_isize + ((3 * p) as isize)) * 2_isize));
+    x4 = _mm_cvtsi64_si128(_op0((-2_isize + ((4 * p) as isize)) * 2_isize));
+    x5 = _mm_cvtsi64_si128(_op0((-2_isize + ((5 * p) as isize)) * 2_isize));
+    x6 = _mm_cvtsi64_si128(_op0((-2_isize + ((6 * p) as isize)) * 2_isize));
+    x7 = _mm_cvtsi64_si128(_op0((-2_isize + ((7 * p) as isize)) * 2_isize));
+    [d0, d1, d2, d3] = highbd_transpose8x8_low_sse2_val([x0, x1, x2, x3, x4, x5, x6, x7]);
+    highbd_lpf_internal_4_dual_sse2_ref_body(
+        (d0, d1, d2, d3, &mut ps, &mut qs, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    highbd_lpf_internal_4_dual_sse2_ref(
-        d0, d1, d2, d3, &mut ps, &mut qs, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
+    [d0, d1, d2, d3, d4, d5, d6, d7] =
+        highbd_transpose4x8_8x4_sse2_val([ps[1], ps[0], qs[0], qs[1]]);
+    _op7(
+        (-2_isize + ((0 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d0),
     );
-    highbd_transpose4x8_8x4_sse2(
-        ps.as_mut_ptr().offset(1),
-        ps.as_mut_ptr(),
-        qs.as_mut_ptr(),
-        qs.as_mut_ptr().offset(1),
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-        &raw mut d4,
-        &raw mut d5,
-        &raw mut d6,
-        &raw mut d7,
+    _op7(
+        (-2_isize + ((1 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d1),
     );
-    _mm_storel_epi64(s.offset(-2).offset((0 * p) as isize) as *mut __m128i, d0);
-    _mm_storel_epi64(s.offset(-2).offset((1 * p) as isize) as *mut __m128i, d1);
-    _mm_storel_epi64(s.offset(-2).offset((2 * p) as isize) as *mut __m128i, d2);
-    _mm_storel_epi64(s.offset(-2).offset((3 * p) as isize) as *mut __m128i, d3);
-    _mm_storel_epi64(s.offset(-2).offset((4 * p) as isize) as *mut __m128i, d4);
-    _mm_storel_epi64(s.offset(-2).offset((5 * p) as isize) as *mut __m128i, d5);
-    _mm_storel_epi64(s.offset(-2).offset((6 * p) as isize) as *mut __m128i, d6);
-    _mm_storel_epi64(s.offset(-2).offset((7 * p) as isize) as *mut __m128i, d7);
+    _op7(
+        (-2_isize + ((2 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d2),
+    );
+    _op7(
+        (-2_isize + ((3 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d3),
+    );
+    _op7(
+        (-2_isize + ((4 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d4),
+    );
+    _op7(
+        (-2_isize + ((5 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d5),
+    );
+    _op7(
+        (-2_isize + ((6 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d6),
+    );
+    _op7(
+        (-2_isize + ((7 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d7),
+    );
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_sse2(
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_sse2(
     s: *mut u16,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_6_sse2`.
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_dual_sse2`.
+    aom_highbd_lpf_vertical_4_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
+        _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1]),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_vertical_6_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize, i64)>(
+    (_op1, _op4, bd, p): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+) {
     let mut d0: __m128i = _mm_setzero_si128();
     let mut d1: __m128i = _mm_setzero_si128();
     let mut d2: __m128i = _mm_setzero_si128();
@@ -2236,58 +2252,60 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_sse2(
     let mut q0: __m128i = _mm_setzero_si128();
     let mut p1p0: __m128i = _mm_setzero_si128();
     let mut q1q0: __m128i = _mm_setzero_si128();
-    x3 = _mm_loadu_si128(s.offset(-3).offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    x2 = _mm_loadu_si128(s.offset(-3).offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    x1 = _mm_loadu_si128(s.offset(-3).offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    x0 = _mm_loadu_si128(s.offset(-3).offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose4x8_8x4_sse2(
-        &raw mut x3,
-        &raw mut x2,
-        &raw mut x1,
-        &raw mut x0,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-        &raw mut d4,
-        &raw mut d5,
-        &raw mut d6,
-        &raw mut d7,
-    );
-    highbd_lpf_internal_6_sse2_ref(
-        d0, d1, d2, d3, d4, d5, &mut p1p0, &mut q1q0, blimit, limit, thresh, bd,
+    x3 = _op0((-3_isize + ((0 * p) as isize)) * 2_isize);
+    x2 = _op0((-3_isize + ((1 * p) as isize)) * 2_isize);
+    x1 = _op0((-3_isize + ((2 * p) as isize)) * 2_isize);
+    x0 = _op0((-3_isize + ((3 * p) as isize)) * 2_isize);
+    [d0, d1, d2, d3, d4, d5, d6, d7] = highbd_transpose4x8_8x4_sse2_val([x3, x2, x1, x0]);
+    highbd_lpf_internal_6_sse2_ref_body(
+        (d0, d1, d2, d3, d4, d5, &mut p1p0, &mut q1q0, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
     p0 = _mm_srli_si128::<8>(p1p0);
     q0 = _mm_srli_si128::<8>(q1q0);
-    highbd_transpose4x8_8x4_low_sse2(
-        &raw mut p0,
-        &raw mut p1p0,
-        &raw mut q1q0,
-        &raw mut q0,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
+    [d0, d1, d2, d3] = highbd_transpose4x8_8x4_low_sse2_val(p0, p1p0, q1q0, q0);
+    _op4(
+        (-2_isize + ((0 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d0),
     );
-    _mm_storel_epi64(s.offset(-2).offset((0 * p) as isize) as *mut __m128i, d0);
-    _mm_storel_epi64(s.offset(-2).offset((1 * p) as isize) as *mut __m128i, d1);
-    _mm_storel_epi64(s.offset(-2).offset((2 * p) as isize) as *mut __m128i, d2);
-    _mm_storel_epi64(s.offset(-2).offset((3 * p) as isize) as *mut __m128i, d3);
+    _op4(
+        (-2_isize + ((1 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d1),
+    );
+    _op4(
+        (-2_isize + ((2 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d2),
+    );
+    _op4(
+        (-2_isize + ((3 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d3),
+    );
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_sse2(
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_sse2(
     s: *mut u16,
     p: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_6_dual_sse2`.
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_6_sse2`.
+    aom_highbd_lpf_vertical_6_sse2_body(
+        (_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p),
+        _rdu_b(s.cast_const()),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_vertical_6_dual_sse2_body<_F0: Fn(isize) -> __m128i, _F1: Fn(isize, i64)>(
+    (_op0, _op7, bd, p): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
+) {
     let mut d0: __m128i = _mm_setzero_si128();
     let mut d1: __m128i = _mm_setzero_si128();
     let mut d2: __m128i = _mm_setzero_si128();
@@ -2310,70 +2328,88 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_sse2(
     let mut q1: __m128i = _mm_setzero_si128();
     let mut p2: __m128i = _mm_setzero_si128();
     let mut q2: __m128i = _mm_setzero_si128();
-    x0 = _mm_loadu_si128(s.offset(-3).offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    x1 = _mm_loadu_si128(s.offset(-3).offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    x2 = _mm_loadu_si128(s.offset(-3).offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    x3 = _mm_loadu_si128(s.offset(-3).offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    x4 = _mm_loadu_si128(s.offset(-3).offset((4 * p) as isize) as *mut __m128i as *const __m128i);
-    x5 = _mm_loadu_si128(s.offset(-3).offset((5 * p) as isize) as *mut __m128i as *const __m128i);
-    x6 = _mm_loadu_si128(s.offset(-3).offset((6 * p) as isize) as *mut __m128i as *const __m128i);
-    x7 = _mm_loadu_si128(s.offset(-3).offset((7 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose8x8_sse2(
-        &raw mut x0,
-        &raw mut x1,
-        &raw mut x2,
-        &raw mut x3,
-        &raw mut x4,
-        &raw mut x5,
-        &raw mut x6,
-        &raw mut x7,
-        &raw mut p2,
-        &raw mut p1,
-        &raw mut p0,
-        &raw mut q0,
-        &raw mut q1,
-        &raw mut q2,
-        &raw mut d6,
-        &raw mut d7,
+    x0 = _op0((-3_isize + ((0 * p) as isize)) * 2_isize);
+    x1 = _op0((-3_isize + ((1 * p) as isize)) * 2_isize);
+    x2 = _op0((-3_isize + ((2 * p) as isize)) * 2_isize);
+    x3 = _op0((-3_isize + ((3 * p) as isize)) * 2_isize);
+    x4 = _op0((-3_isize + ((4 * p) as isize)) * 2_isize);
+    x5 = _op0((-3_isize + ((5 * p) as isize)) * 2_isize);
+    x6 = _op0((-3_isize + ((6 * p) as isize)) * 2_isize);
+    x7 = _op0((-3_isize + ((7 * p) as isize)) * 2_isize);
+    [p2, p1, p0, q0, q1, q2, d6, d7] =
+        highbd_transpose8x8_sse2_val([x0, x1, x2, x3, x4, x5, x6, x7]);
+    highbd_lpf_internal_6_dual_sse2_ref_body(
+        (p2, &mut p1, &mut p0, &mut q0, &mut q1, q2, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    highbd_lpf_internal_6_dual_sse2_ref(
-        p2, &mut p1, &mut p0, &mut q0, &mut q1, q2, _blimit0, _limit0, _thresh0, _blimit1, _limit1,
-        _thresh1, bd,
+    [d0, d1, d2, d3, d4, d5, d6, d7] = highbd_transpose4x8_8x4_sse2_val([p1, p0, q0, q1]);
+    _op7(
+        (-2_isize + ((0 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d0),
     );
-    highbd_transpose4x8_8x4_sse2(
-        &raw mut p1,
-        &raw mut p0,
-        &raw mut q0,
-        &raw mut q1,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-        &raw mut d4,
-        &raw mut d5,
-        &raw mut d6,
-        &raw mut d7,
+    _op7(
+        (-2_isize + ((1 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d1),
     );
-    _mm_storel_epi64(s.offset(-2).offset((0 * p) as isize) as *mut __m128i, d0);
-    _mm_storel_epi64(s.offset(-2).offset((1 * p) as isize) as *mut __m128i, d1);
-    _mm_storel_epi64(s.offset(-2).offset((2 * p) as isize) as *mut __m128i, d2);
-    _mm_storel_epi64(s.offset(-2).offset((3 * p) as isize) as *mut __m128i, d3);
-    _mm_storel_epi64(s.offset(-2).offset((4 * p) as isize) as *mut __m128i, d4);
-    _mm_storel_epi64(s.offset(-2).offset((5 * p) as isize) as *mut __m128i, d5);
-    _mm_storel_epi64(s.offset(-2).offset((6 * p) as isize) as *mut __m128i, d6);
-    _mm_storel_epi64(s.offset(-2).offset((7 * p) as isize) as *mut __m128i, d7);
+    _op7(
+        (-2_isize + ((2 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d2),
+    );
+    _op7(
+        (-2_isize + ((3 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d3),
+    );
+    _op7(
+        (-2_isize + ((4 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d4),
+    );
+    _op7(
+        (-2_isize + ((5 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d5),
+    );
+    _op7(
+        (-2_isize + ((6 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d6),
+    );
+    _op7(
+        (-2_isize + ((7 * p) as isize)) * 2_isize,
+        _mm_cvtsi128_si64(d7),
+    );
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_sse2(
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_sse2(
     s: *mut u16,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    _blimit0: *const u8,
+    _limit0: *const u8,
+    _thresh0: *const u8,
+    _blimit1: *const u8,
+    _limit1: *const u8,
+    _thresh1: *const u8,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_sse2`.
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_6_dual_sse2`.
+    aom_highbd_lpf_vertical_6_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
+        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_vertical_8_sse2_body<
+    _F0: Fn(usize, isize) -> __m128i,
+    _F1: Fn(isize, __m128i),
+>(
+    (_op1, _op4, bd, p): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+) {
     let mut d0: __m128i = _mm_setzero_si128();
     let mut d1: __m128i = _mm_setzero_si128();
     let mut d2: __m128i = _mm_setzero_si128();
@@ -2389,63 +2425,51 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_sse2(
     let mut q0: __m128i = _mm_setzero_si128();
     let mut q1q0: __m128i = _mm_setzero_si128();
     let mut p1p0: __m128i = _mm_setzero_si128();
-    p3 = _mm_loadu_si128(s.offset(-4).offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    p2 = _mm_loadu_si128(s.offset(-4).offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    p1 = _mm_loadu_si128(s.offset(-4).offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    p0 = _mm_loadu_si128(s.offset(-4).offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose4x8_8x4_sse2(
-        &raw mut p3,
-        &raw mut p2,
-        &raw mut p1,
-        &raw mut p0,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-        &raw mut d4,
-        &raw mut d5,
-        &raw mut d6,
-        &raw mut d7,
-    );
+    p3 = _op0((-4_isize + ((0 * p) as isize)) * 2_isize);
+    p2 = _op0((-4_isize + ((1 * p) as isize)) * 2_isize);
+    p1 = _op0((-4_isize + ((2 * p) as isize)) * 2_isize);
+    p0 = _op0((-4_isize + ((3 * p) as isize)) * 2_isize);
+    [d0, d1, d2, d3, d4, d5, d6, d7] = highbd_transpose4x8_8x4_sse2_val([p3, p2, p1, p0]);
     // Loop filtering
-    highbd_lpf_internal_8_sse2_ref(
-        d0, d7, &mut d1, &mut d6, d2, d5, d3, d4, &mut q1q0, &mut p1p0, blimit, limit, thresh, bd,
+    highbd_lpf_internal_8_sse2_ref_body(
+        (
+            d0, d7, &mut d1, &mut d6, d2, d5, d3, d4, &mut q1q0, &mut p1p0, bd,
+        ),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
     p0 = _mm_srli_si128::<8>(p1p0);
     q0 = _mm_srli_si128::<8>(q1q0);
-    highbd_transpose8x8_low_sse2(
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut p0,
-        &raw mut p1p0,
-        &raw mut q1q0,
-        &raw mut q0,
-        &raw mut d6,
-        &raw mut d7,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-    );
-    _mm_storeu_si128(s.offset(-4).offset((0 * p) as isize) as *mut __m128i, d0);
-    _mm_storeu_si128(s.offset(-4).offset((1 * p) as isize) as *mut __m128i, d1);
-    _mm_storeu_si128(s.offset(-4).offset((2 * p) as isize) as *mut __m128i, d2);
-    _mm_storeu_si128(s.offset(-4).offset((3 * p) as isize) as *mut __m128i, d3);
+    [d0, d1, d2, d3] = highbd_transpose8x8_low_sse2_val([d0, d1, p0, p1p0, q1q0, q0, d6, d7]);
+    _op4((-4_isize + ((0 * p) as isize)) * 2_isize, d0);
+    _op4((-4_isize + ((1 * p) as isize)) * 2_isize, d1);
+    _op4((-4_isize + ((2 * p) as isize)) * 2_isize, d2);
+    _op4((-4_isize + ((3 * p) as isize)) * 2_isize, d3);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_sse2(
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_sse2(
     s: *mut u16,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_dual_sse2`.
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_sse2`.
+    aom_highbd_lpf_vertical_8_sse2_body(
+        (_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p),
+        _rdu_b(s.cast_const()),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_vertical_8_dual_sse2_body<_F0: Fn(isize) -> __m128i, _F1: Fn(isize, __m128i)>(
+    (_op0, _op7, bd, p): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
+) {
     let mut x0: __m128i = _mm_setzero_si128();
     let mut x1: __m128i = _mm_setzero_si128();
     let mut x2: __m128i = _mm_setzero_si128();
@@ -2462,85 +2486,67 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_sse2(
     let mut d5: __m128i = _mm_setzero_si128();
     let mut d6: __m128i = _mm_setzero_si128();
     let mut d7: __m128i = _mm_setzero_si128();
-    x0 = _mm_loadu_si128(s.offset(-4).offset((0 * p) as isize) as *mut __m128i as *const __m128i);
-    x1 = _mm_loadu_si128(s.offset(-4).offset((1 * p) as isize) as *mut __m128i as *const __m128i);
-    x2 = _mm_loadu_si128(s.offset(-4).offset((2 * p) as isize) as *mut __m128i as *const __m128i);
-    x3 = _mm_loadu_si128(s.offset(-4).offset((3 * p) as isize) as *mut __m128i as *const __m128i);
-    x4 = _mm_loadu_si128(s.offset(-4).offset((4 * p) as isize) as *mut __m128i as *const __m128i);
-    x5 = _mm_loadu_si128(s.offset(-4).offset((5 * p) as isize) as *mut __m128i as *const __m128i);
-    x6 = _mm_loadu_si128(s.offset(-4).offset((6 * p) as isize) as *mut __m128i as *const __m128i);
-    x7 = _mm_loadu_si128(s.offset(-4).offset((7 * p) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose8x8_sse2(
-        &raw mut x0,
-        &raw mut x1,
-        &raw mut x2,
-        &raw mut x3,
-        &raw mut x4,
-        &raw mut x5,
-        &raw mut x6,
-        &raw mut x7,
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-        &raw mut d4,
-        &raw mut d5,
-        &raw mut d6,
-        &raw mut d7,
+    x0 = _op0((-4_isize + ((0 * p) as isize)) * 2_isize);
+    x1 = _op0((-4_isize + ((1 * p) as isize)) * 2_isize);
+    x2 = _op0((-4_isize + ((2 * p) as isize)) * 2_isize);
+    x3 = _op0((-4_isize + ((3 * p) as isize)) * 2_isize);
+    x4 = _op0((-4_isize + ((4 * p) as isize)) * 2_isize);
+    x5 = _op0((-4_isize + ((5 * p) as isize)) * 2_isize);
+    x6 = _op0((-4_isize + ((6 * p) as isize)) * 2_isize);
+    x7 = _op0((-4_isize + ((7 * p) as isize)) * 2_isize);
+    [d0, d1, d2, d3, d4, d5, d6, d7] =
+        highbd_transpose8x8_sse2_val([x0, x1, x2, x3, x4, x5, x6, x7]);
+    highbd_lpf_internal_8_dual_sse2_ref_body(
+        (
+            d0, d7, &mut d1, &mut d6, &mut d2, &mut d5, &mut d3, &mut d4, bd,
+        ),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    highbd_lpf_internal_8_dual_sse2_ref(
-        d0, d7, &mut d1, &mut d6, &mut d2, &mut d5, &mut d3, &mut d4, blimit0, limit0, thresh0,
-        blimit1, limit1, thresh1, bd,
+    [x0, x1, x2, x3, x4, x5, x6, x7] =
+        highbd_transpose8x8_sse2_val([d0, d1, d2, d3, d4, d5, d6, d7]);
+    _op7((-4_isize + ((0 * p) as isize)) * 2_isize, x0);
+    _op7((-4_isize + ((1 * p) as isize)) * 2_isize, x1);
+    _op7((-4_isize + ((2 * p) as isize)) * 2_isize, x2);
+    _op7((-4_isize + ((3 * p) as isize)) * 2_isize, x3);
+    _op7((-4_isize + ((4 * p) as isize)) * 2_isize, x4);
+    _op7((-4_isize + ((5 * p) as isize)) * 2_isize, x5);
+    _op7((-4_isize + ((6 * p) as isize)) * 2_isize, x6);
+    _op7((-4_isize + ((7 * p) as isize)) * 2_isize, x7);
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_sse2(
+    s: *mut u16,
+    p: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
+    bd: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_dual_sse2`.
+    aom_highbd_lpf_vertical_8_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
+        _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1]),
     );
-    highbd_transpose8x8_sse2(
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-        &raw mut d4,
-        &raw mut d5,
-        &raw mut d6,
-        &raw mut d7,
-        &raw mut x0,
-        &raw mut x1,
-        &raw mut x2,
-        &raw mut x3,
-        &raw mut x4,
-        &raw mut x5,
-        &raw mut x6,
-        &raw mut x7,
-    );
-    _mm_storeu_si128(s.offset(-4).offset((0 * p) as isize) as *mut __m128i, x0);
-    _mm_storeu_si128(s.offset(-4).offset((1 * p) as isize) as *mut __m128i, x1);
-    _mm_storeu_si128(s.offset(-4).offset((2 * p) as isize) as *mut __m128i, x2);
-    _mm_storeu_si128(s.offset(-4).offset((3 * p) as isize) as *mut __m128i, x3);
-    _mm_storeu_si128(s.offset(-4).offset((4 * p) as isize) as *mut __m128i, x4);
-    _mm_storeu_si128(s.offset(-4).offset((5 * p) as isize) as *mut __m128i, x5);
-    _mm_storeu_si128(s.offset(-4).offset((6 * p) as isize) as *mut __m128i, x6);
-    _mm_storeu_si128(s.offset(-4).offset((7 * p) as isize) as *mut __m128i, x7);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_highbd_lpf_vertical_14_sse2_simd_1(pq: &[__m128i; 7], q: &mut [__m128i; 7]) {
-    q[0] = _mm_srli_si128::<8>(pq[0]);
-    q[1] = _mm_srli_si128::<8>(pq[1]);
-    q[2] = _mm_srli_si128::<8>(pq[2]);
-    q[3] = _mm_srli_si128::<8>(pq[3]);
-    q[4] = _mm_srli_si128::<8>(pq[4]);
-    q[5] = _mm_srli_si128::<8>(pq[5]);
-}
-
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_sse2(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
+fn aom_highbd_lpf_vertical_14_sse2_body<
+    _F0: Fn(usize, isize) -> __m128i,
+    _F1: Fn(isize, __m128i),
+>(
+    (_op1, _op4, pitch, bd): (_F0, _F1, i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_sse2`.
     let mut q: [__m128i; 7] = [_mm_setzero_si128(); 7];
     let mut p: [__m128i; 7] = [_mm_setzero_si128(); 7];
     let mut pq: [__m128i; 7] = [_mm_setzero_si128(); 7];
@@ -2561,115 +2567,66 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_sse2(
     let mut d2_2: __m128i = _mm_setzero_si128();
     let mut d3_2: __m128i = _mm_setzero_si128();
     let mut d7_2: __m128i = _mm_setzero_si128();
-    p6 = _mm_loadu_si128(
-        s.offset(-8).offset((0 * pitch) as isize) as *mut __m128i as *const __m128i
+    p6 = _op0((-8_isize + ((0 * pitch) as isize)) * 2_isize);
+    p5 = _op0((-8_isize + ((1 * pitch) as isize)) * 2_isize);
+    p4 = _op0((-8_isize + ((2 * pitch) as isize)) * 2_isize);
+    p3 = _op0((-8_isize + ((3 * pitch) as isize)) * 2_isize);
+    [d0, p[6], p[5], p[4], p[3], p[2], p[1], p[0]] =
+        highbd_transpose4x8_8x4_sse2_val([p6, p5, p4, p3]);
+    p6_2 = _op0(((0 * pitch) as isize) * 2_isize);
+    p5_2 = _op0(((1 * pitch) as isize) * 2_isize);
+    p4_2 = _op0(((2 * pitch) as isize) * 2_isize);
+    p3_2 = _op0(((3 * pitch) as isize) * 2_isize);
+    [q[0], q[1], q[2], q[3], q[4], q[5], q[6], d7_2] =
+        highbd_transpose4x8_8x4_sse2_val([p6_2, p5_2, p4_2, p3_2]);
+    highbd_lpf_internal_14_sse2_ref_body(
+        (&p, &q, &mut pq, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
     );
-    p5 = _mm_loadu_si128(
-        s.offset(-8).offset((1 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    p4 = _mm_loadu_si128(
-        s.offset(-8).offset((2 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    p3 = _mm_loadu_si128(
-        s.offset(-8).offset((3 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    highbd_transpose4x8_8x4_sse2(
-        &raw mut p6,
-        &raw mut p5,
-        &raw mut p4,
-        &raw mut p3,
-        &raw mut d0,
-        p.as_mut_ptr().offset(6),
-        p.as_mut_ptr().offset(5),
-        p.as_mut_ptr().offset(4),
-        p.as_mut_ptr().offset(3),
-        p.as_mut_ptr().offset(2),
-        p.as_mut_ptr().offset(1),
-        p.as_mut_ptr(),
-    );
-    p6_2 = _mm_loadu_si128(s.offset((0 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p5_2 = _mm_loadu_si128(s.offset((1 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p4_2 = _mm_loadu_si128(s.offset((2 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p3_2 = _mm_loadu_si128(s.offset((3 * pitch) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose4x8_8x4_sse2(
-        &raw mut p6_2,
-        &raw mut p5_2,
-        &raw mut p4_2,
-        &raw mut p3_2,
-        q.as_mut_ptr(),
-        q.as_mut_ptr().offset(1),
-        q.as_mut_ptr().offset(2),
-        q.as_mut_ptr().offset(3),
-        q.as_mut_ptr().offset(4),
-        q.as_mut_ptr().offset(5),
-        q.as_mut_ptr().offset(6),
-        &raw mut d7_2,
-    );
-    highbd_lpf_internal_14_sse2_ref(&p, &q, &mut pq, blimit, limit, thresh, bd);
-    highbd_transpose8x8_low_sse2(
-        &raw mut d0,
-        p.as_mut_ptr().offset(6),
-        pq.as_mut_ptr().offset(5),
-        pq.as_mut_ptr().offset(4),
-        pq.as_mut_ptr().offset(3),
-        pq.as_mut_ptr().offset(2),
-        pq.as_mut_ptr().offset(1),
-        pq.as_mut_ptr(),
-        &raw mut d0,
-        &raw mut d1,
-        &raw mut d2,
-        &raw mut d3,
-    );
-    aom_highbd_lpf_vertical_14_sse2_simd_1(&pq, &mut q);
-    highbd_transpose8x8_low_sse2(
-        q.as_mut_ptr(),
-        q.as_mut_ptr().offset(1),
-        q.as_mut_ptr().offset(2),
-        q.as_mut_ptr().offset(3),
-        q.as_mut_ptr().offset(4),
-        q.as_mut_ptr().offset(5),
-        q.as_mut_ptr().offset(6),
-        &raw mut d7_2,
-        &raw mut d0_2,
-        &raw mut d1_2,
-        &raw mut d2_2,
-        &raw mut d3_2,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((0 * pitch) as isize) as *mut __m128i,
-        d0,
-    );
-    _mm_storeu_si128(s.offset((0 * pitch) as isize) as *mut __m128i, d0_2);
-    _mm_storeu_si128(
-        s.offset(-8).offset((1 * pitch) as isize) as *mut __m128i,
-        d1,
-    );
-    _mm_storeu_si128(s.offset((1 * pitch) as isize) as *mut __m128i, d1_2);
-    _mm_storeu_si128(
-        s.offset(-8).offset((2 * pitch) as isize) as *mut __m128i,
-        d2,
-    );
-    _mm_storeu_si128(s.offset((2 * pitch) as isize) as *mut __m128i, d2_2);
-    _mm_storeu_si128(
-        s.offset(-8).offset((3 * pitch) as isize) as *mut __m128i,
-        d3,
-    );
-    _mm_storeu_si128(s.offset((3 * pitch) as isize) as *mut __m128i, d3_2);
+    [d0, d1, d2, d3] =
+        highbd_transpose8x8_low_sse2_val([d0, p[6], pq[5], pq[4], pq[3], pq[2], pq[1], pq[0]]);
+    q[0] = _mm_srli_si128::<8>(pq[0]);
+    q[1] = _mm_srli_si128::<8>(pq[1]);
+    q[2] = _mm_srli_si128::<8>(pq[2]);
+    q[3] = _mm_srli_si128::<8>(pq[3]);
+    q[4] = _mm_srli_si128::<8>(pq[4]);
+    q[5] = _mm_srli_si128::<8>(pq[5]);
+    [d0_2, d1_2, d2_2, d3_2] =
+        highbd_transpose8x8_low_sse2_val([q[0], q[1], q[2], q[3], q[4], q[5], q[6], d7_2]);
+    _op4((-8_isize + ((0 * pitch) as isize)) * 2_isize, d0);
+    _op4(((0 * pitch) as isize) * 2_isize, d0_2);
+    _op4((-8_isize + ((1 * pitch) as isize)) * 2_isize, d1);
+    _op4(((1 * pitch) as isize) * 2_isize, d1_2);
+    _op4((-8_isize + ((2 * pitch) as isize)) * 2_isize, d2);
+    _op4(((2 * pitch) as isize) * 2_isize, d2_2);
+    _op4((-8_isize + ((3 * pitch) as isize)) * 2_isize, d3);
+    _op4(((3 * pitch) as isize) * 2_isize, d3_2);
 }
 
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_sse2(
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_sse2(
     s: *mut u16,
     pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
     bd: i32,
 ) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_dual_sse2`.
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_sse2`.
+    aom_highbd_lpf_vertical_14_sse2_body(
+        (_rda_n([blimit, limit, thresh]), _wru_b(s), pitch, bd),
+        _rdu_b(s.cast_const()),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_highbd_lpf_vertical_14_dual_sse2_body<_F0: Fn(isize) -> __m128i, _F1: Fn(isize, __m128i)>(
+    (_op0, _op7, pitch, bd): (_F0, _F1, i32, i32),
+    _op1: impl Fn(usize, isize) -> __m128i,
+) {
     let mut q: [__m128i; 7] = [_mm_setzero_si128(); 7];
     let mut p: [__m128i; 7] = [_mm_setzero_si128(); 7];
     let mut p6: __m128i = _mm_setzero_si128();
@@ -2698,151 +2655,74 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_sse2(
     let mut d5_out: __m128i = _mm_setzero_si128();
     let mut d6_out: __m128i = _mm_setzero_si128();
     let mut d7_out: __m128i = _mm_setzero_si128();
-    p6 = _mm_loadu_si128(
-        s.offset(-8).offset((0 * pitch) as isize) as *mut __m128i as *const __m128i
+    p6 = _op0((-8_isize + ((0 * pitch) as isize)) * 2_isize);
+    p5 = _op0((-8_isize + ((1 * pitch) as isize)) * 2_isize);
+    p4 = _op0((-8_isize + ((2 * pitch) as isize)) * 2_isize);
+    p3 = _op0((-8_isize + ((3 * pitch) as isize)) * 2_isize);
+    p2 = _op0((-8_isize + ((4 * pitch) as isize)) * 2_isize);
+    p1 = _op0((-8_isize + ((5 * pitch) as isize)) * 2_isize);
+    p0 = _op0((-8_isize + ((6 * pitch) as isize)) * 2_isize);
+    q0 = _op0((-8_isize + ((7 * pitch) as isize)) * 2_isize);
+    [d0, p[6], p[5], p[4], p[3], p[2], p[1], p[0]] =
+        highbd_transpose8x8_sse2_val([p6, p5, p4, p3, p2, p1, p0, q0]);
+    p6_2 = _op0(((0 * pitch) as isize) * 2_isize);
+    p5_2 = _op0(((1 * pitch) as isize) * 2_isize);
+    p4_2 = _op0(((2 * pitch) as isize) * 2_isize);
+    p3_2 = _op0(((3 * pitch) as isize) * 2_isize);
+    p2_2 = _op0(((4 * pitch) as isize) * 2_isize);
+    p1_2 = _op0(((5 * pitch) as isize) * 2_isize);
+    p0_2 = _op0(((6 * pitch) as isize) * 2_isize);
+    q0_2 = _op0(((7 * pitch) as isize) * 2_isize);
+    [q[0], q[1], q[2], q[3], q[4], q[5], q[6], d7] =
+        highbd_transpose8x8_sse2_val([p6_2, p5_2, p4_2, p3_2, p2_2, p1_2, p0_2, q0_2]);
+    highbd_lpf_internal_14_dual_sse2_ref_body(
+        (&mut p, &mut q, bd),
+        |_r0| _op1(0, _r0),
+        |_r0| _op1(1, _r0),
+        |_r0| _op1(2, _r0),
+        |_r0| _op1(3, _r0),
+        |_r0| _op1(4, _r0),
+        |_r0| _op1(5, _r0),
     );
-    p5 = _mm_loadu_si128(
-        s.offset(-8).offset((1 * pitch) as isize) as *mut __m128i as *const __m128i
+    [
+        d0_out, d1_out, d2_out, d3_out, d4_out, d5_out, d6_out, d7_out,
+    ] = highbd_transpose8x8_sse2_val([d0, p[6], p[5], p[4], p[3], p[2], p[1], p[0]]);
+    _op7((-8_isize + ((0 * pitch) as isize)) * 2_isize, d0_out);
+    _op7((-8_isize + ((1 * pitch) as isize)) * 2_isize, d1_out);
+    _op7((-8_isize + ((2 * pitch) as isize)) * 2_isize, d2_out);
+    _op7((-8_isize + ((3 * pitch) as isize)) * 2_isize, d3_out);
+    _op7((-8_isize + ((4 * pitch) as isize)) * 2_isize, d4_out);
+    _op7((-8_isize + ((5 * pitch) as isize)) * 2_isize, d5_out);
+    _op7((-8_isize + ((6 * pitch) as isize)) * 2_isize, d6_out);
+    _op7((-8_isize + ((7 * pitch) as isize)) * 2_isize, d7_out);
+    [
+        d0_out, d1_out, d2_out, d3_out, d4_out, d5_out, d6_out, d7_out,
+    ] = highbd_transpose8x8_sse2_val([q[0], q[1], q[2], q[3], q[4], q[5], q[6], d7]);
+    _op7(((0 * pitch) as isize) * 2_isize, d0_out);
+    _op7(((1 * pitch) as isize) * 2_isize, d1_out);
+    _op7(((2 * pitch) as isize) * 2_isize, d2_out);
+    _op7(((3 * pitch) as isize) * 2_isize, d3_out);
+    _op7(((4 * pitch) as isize) * 2_isize, d4_out);
+    _op7(((5 * pitch) as isize) * 2_isize, d5_out);
+    _op7(((6 * pitch) as isize) * 2_isize, d6_out);
+    _op7(((7 * pitch) as isize) * 2_isize, d7_out);
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_sse2(
+    s: *mut u16,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
+    bd: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_dual_sse2`.
+    aom_highbd_lpf_vertical_14_dual_sse2_body(
+        (_rdu_b(s.cast_const()), _wru_b(s), pitch, bd),
+        _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1]),
     );
-    p4 = _mm_loadu_si128(
-        s.offset(-8).offset((2 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    p3 = _mm_loadu_si128(
-        s.offset(-8).offset((3 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    p2 = _mm_loadu_si128(
-        s.offset(-8).offset((4 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    p1 = _mm_loadu_si128(
-        s.offset(-8).offset((5 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    p0 = _mm_loadu_si128(
-        s.offset(-8).offset((6 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    q0 = _mm_loadu_si128(
-        s.offset(-8).offset((7 * pitch) as isize) as *mut __m128i as *const __m128i
-    );
-    highbd_transpose8x8_sse2(
-        &raw mut p6,
-        &raw mut p5,
-        &raw mut p4,
-        &raw mut p3,
-        &raw mut p2,
-        &raw mut p1,
-        &raw mut p0,
-        &raw mut q0,
-        &raw mut d0,
-        p.as_mut_ptr().offset(6),
-        p.as_mut_ptr().offset(5),
-        p.as_mut_ptr().offset(4),
-        p.as_mut_ptr().offset(3),
-        p.as_mut_ptr().offset(2),
-        p.as_mut_ptr().offset(1),
-        p.as_mut_ptr(),
-    );
-    p6_2 = _mm_loadu_si128(s.offset((0 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p5_2 = _mm_loadu_si128(s.offset((1 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p4_2 = _mm_loadu_si128(s.offset((2 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p3_2 = _mm_loadu_si128(s.offset((3 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p2_2 = _mm_loadu_si128(s.offset((4 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p1_2 = _mm_loadu_si128(s.offset((5 * pitch) as isize) as *mut __m128i as *const __m128i);
-    p0_2 = _mm_loadu_si128(s.offset((6 * pitch) as isize) as *mut __m128i as *const __m128i);
-    q0_2 = _mm_loadu_si128(s.offset((7 * pitch) as isize) as *mut __m128i as *const __m128i);
-    highbd_transpose8x8_sse2(
-        &raw mut p6_2,
-        &raw mut p5_2,
-        &raw mut p4_2,
-        &raw mut p3_2,
-        &raw mut p2_2,
-        &raw mut p1_2,
-        &raw mut p0_2,
-        &raw mut q0_2,
-        q.as_mut_ptr(),
-        q.as_mut_ptr().offset(1),
-        q.as_mut_ptr().offset(2),
-        q.as_mut_ptr().offset(3),
-        q.as_mut_ptr().offset(4),
-        q.as_mut_ptr().offset(5),
-        q.as_mut_ptr().offset(6),
-        &raw mut d7,
-    );
-    highbd_lpf_internal_14_dual_sse2_ref(
-        &mut p, &mut q, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
-    );
-    highbd_transpose8x8_sse2(
-        &raw mut d0,
-        p.as_mut_ptr().offset(6),
-        p.as_mut_ptr().offset(5),
-        p.as_mut_ptr().offset(4),
-        p.as_mut_ptr().offset(3),
-        p.as_mut_ptr().offset(2),
-        p.as_mut_ptr().offset(1),
-        p.as_mut_ptr(),
-        &raw mut d0_out,
-        &raw mut d1_out,
-        &raw mut d2_out,
-        &raw mut d3_out,
-        &raw mut d4_out,
-        &raw mut d5_out,
-        &raw mut d6_out,
-        &raw mut d7_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((0 * pitch) as isize) as *mut __m128i,
-        d0_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((1 * pitch) as isize) as *mut __m128i,
-        d1_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((2 * pitch) as isize) as *mut __m128i,
-        d2_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((3 * pitch) as isize) as *mut __m128i,
-        d3_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((4 * pitch) as isize) as *mut __m128i,
-        d4_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((5 * pitch) as isize) as *mut __m128i,
-        d5_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((6 * pitch) as isize) as *mut __m128i,
-        d6_out,
-    );
-    _mm_storeu_si128(
-        s.offset(-8).offset((7 * pitch) as isize) as *mut __m128i,
-        d7_out,
-    );
-    highbd_transpose8x8_sse2(
-        q.as_mut_ptr(),
-        q.as_mut_ptr().offset(1),
-        q.as_mut_ptr().offset(2),
-        q.as_mut_ptr().offset(3),
-        q.as_mut_ptr().offset(4),
-        q.as_mut_ptr().offset(5),
-        q.as_mut_ptr().offset(6),
-        &raw mut d7,
-        &raw mut d0_out,
-        &raw mut d1_out,
-        &raw mut d2_out,
-        &raw mut d3_out,
-        &raw mut d4_out,
-        &raw mut d5_out,
-        &raw mut d6_out,
-        &raw mut d7_out,
-    );
-    _mm_storeu_si128(s.offset((0 * pitch) as isize) as *mut __m128i, d0_out);
-    _mm_storeu_si128(s.offset((1 * pitch) as isize) as *mut __m128i, d1_out);
-    _mm_storeu_si128(s.offset((2 * pitch) as isize) as *mut __m128i, d2_out);
-    _mm_storeu_si128(s.offset((3 * pitch) as isize) as *mut __m128i, d3_out);
-    _mm_storeu_si128(s.offset((4 * pitch) as isize) as *mut __m128i, d4_out);
-    _mm_storeu_si128(s.offset((5 * pitch) as isize) as *mut __m128i, d5_out);
-    _mm_storeu_si128(s.offset((6 * pitch) as isize) as *mut __m128i, d6_out);
-    _mm_storeu_si128(s.offset((7 * pitch) as isize) as *mut __m128i, d7_out);
 }

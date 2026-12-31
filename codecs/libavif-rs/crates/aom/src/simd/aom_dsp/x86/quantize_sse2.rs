@@ -36,13 +36,20 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use crate::simd::aom_dsp__x86__quantize_x86::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn aom_quantize_b_sse2_simd_1(_esc128: &mut [__m128i; 16], index_out: &mut i32) {
+fn aom_quantize_b_sse2_body<_F0: Fn(isize, u16)>(
+    (_op5, n_coeffs): (_F0, isize),
+    _op0: impl Fn(&mut __m128i, &mut __m128i, &mut __m128i, &mut __m128i, &mut __m128i),
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(usize, __m128i, isize),
+    _op4: impl Fn(&mut __m128i, &mut __m128i, __m128i, __m128i, i32, __m128i) -> __m128i,
+) {
     let zero: __m128i = _mm_setzero_si128();
     let mut index: i32 = 16;
     let mut zbin: __m128i = _mm_setzero_si128();
@@ -52,40 +59,20 @@ fn aom_quantize_b_sse2_simd_1(_esc128: &mut [__m128i; 16], index_out: &mut i32) 
     let mut shift: __m128i = _mm_setzero_si128();
     let mut coeff0: __m128i = _mm_setzero_si128();
     let mut coeff1: __m128i = _mm_setzero_si128();
-    let mut coeff0_sign: __m128i = _mm_setzero_si128();
-    let mut coeff1_sign: __m128i = _mm_setzero_si128();
+    let mut coeff0_sign: __m128i;
+    let mut coeff1_sign: __m128i;
     let mut qcoeff0: __m128i = _mm_setzero_si128();
     let mut qcoeff1: __m128i = _mm_setzero_si128();
-    let mut cmp_mask0: __m128i = _mm_setzero_si128();
-    let mut cmp_mask1: __m128i = _mm_setzero_si128();
-    let mut eob: __m128i = _mm_setzero_si128();
-    let mut eob0: __m128i = _mm_setzero_si128();
-    *_esc128 = [
-        zero,
-        zbin,
-        round,
-        quant,
-        dequant,
-        shift,
-        coeff0,
-        coeff1,
-        coeff0_sign,
-        coeff1_sign,
-        qcoeff0,
-        qcoeff1,
-        cmp_mask0,
-        cmp_mask1,
-        eob,
-        eob0,
-    ];
-    *index_out = index;
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn aom_quantize_b_sse2_simd_2(coeff0: __m128i, coeff1: __m128i, _rw128: &mut [__m128i; 10]) {
-    let [mut cmp_mask0, mut cmp_mask1, mut coeff0_sign, mut coeff1_sign, mut qcoeff0, mut qcoeff1, mut quant, mut round, mut shift, mut zbin] =
-        *_rw128;
+    let mut cmp_mask0: __m128i;
+    let mut cmp_mask1: __m128i;
+    let mut eob: __m128i;
+    let mut eob0: __m128i;
+    let _ = 0_isize;
+    // Setup global values.
+    _op0(&mut zbin, &mut round, &mut quant, &mut dequant, &mut shift);
+    // Do DC and first 15 AC.
+    coeff0 = _op1(0_isize);
+    coeff1 = _op1(8_isize);
     // Poor man's abs().
     coeff0_sign = _mm_srai_epi16::<{ 15 }>(coeff0);
     coeff1_sign = _mm_srai_epi16::<{ 15 }>(coeff1);
@@ -105,46 +92,41 @@ fn aom_quantize_b_sse2_simd_2(coeff0: __m128i, coeff1: __m128i, _rw128: &mut [__
     // Mask out zbin threshold coeffs
     qcoeff0 = _mm_and_si128(qcoeff0, cmp_mask0);
     qcoeff1 = _mm_and_si128(qcoeff1, cmp_mask1);
-    *_rw128 = [
-        cmp_mask0,
-        cmp_mask1,
-        coeff0_sign,
-        coeff1_sign,
-        qcoeff0,
-        qcoeff1,
-        quant,
-        round,
-        shift,
-        zbin,
-    ];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn aom_quantize_b_sse2_simd_3(_in128: [__m128i; 6], _rw128: &mut [__m128i; 6]) {
-    let [coeff0, coeff1, quant, round, shift, zbin] = _in128;
-    let [mut cmp_mask0, mut cmp_mask1, mut coeff0_sign, mut coeff1_sign, mut qcoeff0, mut qcoeff1] =
-        *_rw128;
-    coeff0_sign = _mm_srai_epi16::<{ 15 }>(coeff0);
-    coeff1_sign = _mm_srai_epi16::<{ 15 }>(coeff1);
-    qcoeff0 = invert_sign_sse2(coeff0, coeff0_sign);
-    qcoeff1 = invert_sign_sse2(coeff1, coeff1_sign);
-    cmp_mask0 = _mm_cmpgt_epi16(qcoeff0, zbin);
-    cmp_mask1 = _mm_cmpgt_epi16(qcoeff1, zbin);
-    calculate_qcoeff_core(&mut qcoeff0, round, quant, shift);
-    calculate_qcoeff_core(&mut qcoeff1, round, quant, shift);
-    qcoeff0 = invert_sign_sse2(qcoeff0, coeff0_sign);
-    qcoeff1 = invert_sign_sse2(qcoeff1, coeff1_sign);
-    qcoeff0 = _mm_and_si128(qcoeff0, cmp_mask0);
-    qcoeff1 = _mm_and_si128(qcoeff1, cmp_mask1);
-    *_rw128 = [
-        cmp_mask0,
-        cmp_mask1,
-        coeff0_sign,
-        coeff1_sign,
-        qcoeff0,
-        qcoeff1,
-    ];
+    _op2(0, qcoeff0, 0_isize);
+    _op2(0, qcoeff1, 8_isize);
+    coeff0 = calculate_dqcoeff(qcoeff0, dequant);
+    dequant = _mm_unpackhi_epi64(dequant, dequant);
+    coeff1 = calculate_dqcoeff(qcoeff1, dequant);
+    _op2(1, coeff0, 0_isize);
+    _op2(1, coeff1, 8_isize);
+    eob = _op4(&mut coeff0, &mut coeff1, cmp_mask0, cmp_mask1, 0, zero);
+    // AC only loop.
+    while (index as isize) < n_coeffs {
+        coeff0 = _op1(index as isize);
+        coeff1 = _op1((index as isize) + 8_isize);
+        coeff0_sign = _mm_srai_epi16::<{ 15 }>(coeff0);
+        coeff1_sign = _mm_srai_epi16::<{ 15 }>(coeff1);
+        qcoeff0 = invert_sign_sse2(coeff0, coeff0_sign);
+        qcoeff1 = invert_sign_sse2(coeff1, coeff1_sign);
+        cmp_mask0 = _mm_cmpgt_epi16(qcoeff0, zbin);
+        cmp_mask1 = _mm_cmpgt_epi16(qcoeff1, zbin);
+        calculate_qcoeff_core(&mut qcoeff0, round, quant, shift);
+        calculate_qcoeff_core(&mut qcoeff1, round, quant, shift);
+        qcoeff0 = invert_sign_sse2(qcoeff0, coeff0_sign);
+        qcoeff1 = invert_sign_sse2(qcoeff1, coeff1_sign);
+        qcoeff0 = _mm_and_si128(qcoeff0, cmp_mask0);
+        qcoeff1 = _mm_and_si128(qcoeff1, cmp_mask1);
+        _op2(0, qcoeff0, index as isize);
+        _op2(0, qcoeff1, (index as isize) + 8_isize);
+        coeff0 = calculate_dqcoeff(qcoeff0, dequant);
+        coeff1 = calculate_dqcoeff(qcoeff1, dequant);
+        _op2(1, coeff0, index as isize);
+        _op2(1, coeff1, (index as isize) + 8_isize);
+        eob0 = _op4(&mut coeff0, &mut coeff1, cmp_mask0, cmp_mask1, index, zero);
+        eob = _mm_max_epi16(eob, eob0);
+        index += 16;
+    }
+    _op5(0_isize, accumulate_eob(eob) as u16);
 }
 
 #[target_feature(enable = "sse2")]
@@ -163,107 +145,28 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_sse2(
     iscan_ptr: *const i16,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `aom_quantize_b_sse2`.
-    let mut _esc128 = [_mm_setzero_si128(); 16];
-    let mut index: i32 = 0;
-    aom_quantize_b_sse2_simd_1(&mut _esc128, &mut index);
-    let [mut zero, mut zbin, mut round, mut quant, mut dequant, mut shift, mut coeff0, mut coeff1, mut coeff0_sign, mut coeff1_sign, mut qcoeff0, mut qcoeff1, mut cmp_mask0, mut cmp_mask1, mut eob, mut eob0] =
-        _esc128;
-    let _ = scan_ptr;
-    // Setup global values.
-    load_b_values(
-        zbin_ptr,
-        &raw mut zbin,
-        round_ptr,
-        &raw mut round,
-        quant_ptr,
-        &raw mut quant,
-        dequant_ptr,
-        &raw mut dequant,
-        quant_shift_ptr,
-        &raw mut shift,
+    aom_quantize_b_sse2_body(
+        (_wr(eob_ptr), n_coeffs),
+        |a1, a3, a5, a7, a9| unsafe {
+            load_b_values(
+                zbin_ptr,
+                a1 as *mut _,
+                round_ptr,
+                a3 as *mut _,
+                quant_ptr,
+                a5 as *mut _,
+                dequant_ptr,
+                a7 as *mut _,
+                quant_shift_ptr,
+                a9 as *mut _,
+            )
+        },
+        |o0| unsafe { load_coefficients(coeff_ptr.offset(o0)) },
+        |i: usize, a0, o1| unsafe {
+            store_coefficients(a0, [qcoeff_ptr, dqcoeff_ptr][i].offset(o1))
+        },
+        |a0, a1, a2, a3, a5, a6| unsafe {
+            scan_for_eob(a0 as *mut _, a1 as *mut _, a2, a3, iscan_ptr, a5, a6)
+        },
     );
-    // Do DC and first 15 AC.
-    coeff0 = load_coefficients(coeff_ptr);
-    coeff1 = load_coefficients(coeff_ptr.offset(8));
-    let mut _rw128 = [
-        cmp_mask0,
-        cmp_mask1,
-        coeff0_sign,
-        coeff1_sign,
-        qcoeff0,
-        qcoeff1,
-        quant,
-        round,
-        shift,
-        zbin,
-    ];
-    aom_quantize_b_sse2_simd_2(coeff0, coeff1, &mut _rw128);
-    [
-        cmp_mask0,
-        cmp_mask1,
-        coeff0_sign,
-        coeff1_sign,
-        qcoeff0,
-        qcoeff1,
-        quant,
-        round,
-        shift,
-        zbin,
-    ] = _rw128;
-    store_coefficients(qcoeff0, qcoeff_ptr);
-    store_coefficients(qcoeff1, qcoeff_ptr.offset(8));
-    coeff0 = calculate_dqcoeff(qcoeff0, dequant);
-    dequant = _mm_unpackhi_epi64(dequant, dequant);
-    coeff1 = calculate_dqcoeff(qcoeff1, dequant);
-    store_coefficients(coeff0, dqcoeff_ptr);
-    store_coefficients(coeff1, dqcoeff_ptr.offset(8));
-    eob = scan_for_eob(
-        &raw mut coeff0,
-        &raw mut coeff1,
-        cmp_mask0,
-        cmp_mask1,
-        iscan_ptr,
-        0,
-        zero,
-    );
-    // AC only loop.
-    while (index as isize) < n_coeffs {
-        coeff0 = load_coefficients(coeff_ptr.offset(index as isize));
-        coeff1 = load_coefficients(coeff_ptr.offset(index as isize).offset(8));
-        let mut _rw128 = [
-            cmp_mask0,
-            cmp_mask1,
-            coeff0_sign,
-            coeff1_sign,
-            qcoeff0,
-            qcoeff1,
-        ];
-        aom_quantize_b_sse2_simd_3([coeff0, coeff1, quant, round, shift, zbin], &mut _rw128);
-        [
-            cmp_mask0,
-            cmp_mask1,
-            coeff0_sign,
-            coeff1_sign,
-            qcoeff0,
-            qcoeff1,
-        ] = _rw128;
-        store_coefficients(qcoeff0, qcoeff_ptr.offset(index as isize));
-        store_coefficients(qcoeff1, qcoeff_ptr.offset(index as isize).offset(8));
-        coeff0 = calculate_dqcoeff(qcoeff0, dequant);
-        coeff1 = calculate_dqcoeff(qcoeff1, dequant);
-        store_coefficients(coeff0, dqcoeff_ptr.offset(index as isize));
-        store_coefficients(coeff1, dqcoeff_ptr.offset(index as isize).offset(8));
-        eob0 = scan_for_eob(
-            &raw mut coeff0,
-            &raw mut coeff1,
-            cmp_mask0,
-            cmp_mask1,
-            iscan_ptr,
-            index,
-            zero,
-        );
-        eob = _mm_max_epi16(eob, eob0);
-        index += 16;
-    }
-    *eob_ptr = accumulate_eob(eob) as u16;
 }

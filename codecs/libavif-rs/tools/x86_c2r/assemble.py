@@ -89,7 +89,16 @@ def run(cfg):
     return c2r.translate(HERE / 'configs' / cfg, WORK)
 
 
+PTR_OPS_RE = re.compile(r'\b_(?:(?:rd|rdm|wr|rdu|wru|rda|wra)(?:_n|_b|_bn)?|rd_tab|wbytes|fn_var|fn_tx[23](?:_n)?|tr(?:4x4|8x8|4x8|8x4))\(')
+
+
 def write(rel, text):
+    if PTR_OPS_RE.search(text):
+        imp = ('use ptr_ops::*;' if rel == 'aom_dsp/x86/intrapred_avx2.rs'
+               else 'use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;')
+        if imp not in text:
+            text = text.replace('use core::arch::x86_64::*;',
+                                f'use core::arch::x86_64::*;\n{imp}', 1)
     path = OUT / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)

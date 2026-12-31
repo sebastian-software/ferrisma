@@ -47,6 +47,7 @@ use crate::av1::common::av1_txfm::{
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::encoder::av1_fwd_txfm2d::*;
 use crate::av1::encoder::hybrid_fwd_txfm::av1_lowbd_fwd_txfm_c;
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::*;
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
@@ -91,6 +92,22 @@ pub unsafe fn fidentity4x4_new_sse2(input: *const __m128i, output: *mut __m128i,
 
 #[inline]
 #[target_feature(enable = "sse2")]
+pub(crate) fn fidentity4x4_new_sse2_body(
+    cos_bit: i8,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
+    let _ = cos_bit;
+    let one: __m128i = _mm_set1_epi16(1);
+    for i in 0..4 {
+        let a: __m128i = _mm_unpacklo_epi16(_op0(i as isize), one);
+        let b: __m128i = scale_round_sse2(a, NewSqrt2);
+        _op1(i as isize, _mm_packs_epi32(b, b));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 fn fidentity8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
     let _ = cos_bit;
     let one: __m128i = _mm_set1_epi16(1);
@@ -113,6 +130,24 @@ pub unsafe fn fidentity8x4_new_sse2(input: *const __m128i, output: *mut __m128i,
 
 #[inline]
 #[target_feature(enable = "sse2")]
+pub(crate) fn fidentity8x4_new_sse2_body(
+    cos_bit: i8,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
+    let _ = cos_bit;
+    let one: __m128i = _mm_set1_epi16(1);
+    for i in 0..4 {
+        let a_lo: __m128i = _mm_unpacklo_epi16(_op0(i as isize), one);
+        let a_hi: __m128i = _mm_unpackhi_epi16(_op0(i as isize), one);
+        let b_lo: __m128i = scale_round_sse2(a_lo, NewSqrt2);
+        let b_hi: __m128i = scale_round_sse2(a_hi, NewSqrt2);
+        _op1(i as isize, _mm_packs_epi32(b_lo, b_hi));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 fn fidentity8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bit: i8) {
     let _ = cos_bit;
     output[0] = _mm_adds_epi16(input[0], input[0]);
@@ -131,6 +166,24 @@ pub unsafe fn fidentity8x8_new_sse2(input: *const __m128i, output: *mut __m128i,
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
     let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
     fidentity8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn fidentity8x8_new_sse2_body(
+    cos_bit: i8,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
+    let _ = cos_bit;
+    _op1(0_isize, _mm_adds_epi16(_op0(0_isize), _op0(0_isize)));
+    _op1(1_isize, _mm_adds_epi16(_op0(1_isize), _op0(1_isize)));
+    _op1(2_isize, _mm_adds_epi16(_op0(2_isize), _op0(2_isize)));
+    _op1(3_isize, _mm_adds_epi16(_op0(3_isize), _op0(3_isize)));
+    _op1(4_isize, _mm_adds_epi16(_op0(4_isize), _op0(4_isize)));
+    _op1(5_isize, _mm_adds_epi16(_op0(5_isize), _op0(5_isize)));
+    _op1(6_isize, _mm_adds_epi16(_op0(6_isize), _op0(6_isize)));
+    _op1(7_isize, _mm_adds_epi16(_op0(7_isize), _op0(7_isize)));
 }
 
 #[inline]
@@ -410,6 +463,24 @@ pub unsafe fn fidentity8x16_new_sse2(input: *const __m128i, output: *mut __m128i
 
 #[inline]
 #[target_feature(enable = "sse2")]
+pub(crate) fn fidentity8x16_new_sse2_body(
+    cos_bit: i8,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
+    let _ = cos_bit;
+    let one: __m128i = _mm_set1_epi16(1);
+    for i in 0..16 {
+        let a_lo: __m128i = _mm_unpacklo_epi16(_op0(i as isize), one);
+        let a_hi: __m128i = _mm_unpackhi_epi16(_op0(i as isize), one);
+        let b_lo: __m128i = scale_round_sse2(a_lo, 2 * NewSqrt2);
+        let b_hi: __m128i = scale_round_sse2(a_hi, 2 * NewSqrt2);
+        _op1(i as isize, _mm_packs_epi32(b_lo, b_hi));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 fn fidentity8x32_new_sse2_core(input: &[__m128i; 32], output: &mut [__m128i; 32], cos_bit: i8) {
     let _ = cos_bit;
     for i in 0..32 {
@@ -423,6 +494,19 @@ pub unsafe fn fidentity8x32_new_sse2(input: *const __m128i, output: *mut __m128i
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 32 `__m128i`).
     let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
     fidentity8x32_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 32]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn fidentity8x32_new_sse2_body(
+    cos_bit: i8,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
+    let _ = cos_bit;
+    for i in 0..32 {
+        _op1(i as isize, _mm_slli_epi16::<{ 2 }>(_op0(i as isize)));
+    }
 }
 
 pub static col_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
@@ -4038,22 +4122,106 @@ static row_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
 // H_FLIPADST
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_4x4_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_4x4_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> i64,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let mut buf: (bool, isize) = (false, 0);
+    let _shift_ti: usize = TX_4X4 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_4X4 as u8);
     let txh_idx: i32 = get_txh_idx(TX_4X4 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 4;
     let height: i32 = 4;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm4x4_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm4x4_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    if ud_flip != 0 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_w4_flip_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    } else {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_w4_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    }
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift + 1_isize) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op5(0_isize, 0_isize);
+    if lr_flip != 0 {
+        buf = (false, 0_isize);
+        {
+            let _fsz = width as isize;
+            for _fi in 0.._fsz {
+                _op7((buf.0, (buf.1) + _fsz - _fi - 1), _op3(1, (0_isize) + _fi));
+            }
+        };
+    } else {
+        buf = (true, 0_isize);
+    }
+    _op8(row_txfm, buf, buf, cos_bit_row as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (width, _op2(_shift_ti, shift + 2_isize) as i32),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        |o, v| {
+            if buf.0 {
+                _op1(1, (buf.1) + o, v)
+            } else {
+                _op1(0, (buf.1) + o, v)
+            }
+        },
+    );
+    crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w4_body(
+        (height, width),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        &_op10,
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -4065,68 +4233,122 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x4_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x4_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    let mut buf1: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    let mut buf: *mut __m128i = core::ptr::null_mut();
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_4X4 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_4x4_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 4], [_mm_setzero_si128(); 4]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_4x4_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr4x4(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rdu_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm4x4_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm4x4_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    if ud_flip != 0 {
-        load_buffer_16bit_to_16bit_w4_flip(input, stride, buf0.as_mut_ptr(), height);
-    } else {
-        load_buffer_16bit_to_16bit_w4(input, stride, buf0.as_mut_ptr(), height);
-    }
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-    col_txfm.unwrap()(
-        buf0.as_mut_ptr() as *const __m128i,
-        buf0.as_mut_ptr(),
-        cos_bit_col as i8,
-    );
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-    transpose_16bit_4x4(buf0.as_mut_ptr() as *const __m128i, buf1.as_mut_ptr());
-    if lr_flip != 0 {
-        buf = buf0.as_mut_ptr();
-        flip_buf_sse2(buf1.as_mut_ptr(), buf, width);
-    } else {
-        buf = buf1.as_mut_ptr();
-    }
-    row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-    round_shift_16bit(buf, width, *shift.offset(2) as i32);
-    store_buffer_16bit_to_32bit_w4(buf as *const __m128i, output, height, width);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_4x8_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_4x8_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> i64,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = stride;
+    let _ = bd;
+    let mut buf: (bool, isize) = (false, 0);
+    let _shift_ti: usize = TX_4X8 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_4X8 as u8);
     let txh_idx: i32 = get_txh_idx(TX_4X8 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 4;
     let height: i32 = 8;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm4x8_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x4_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    if ud_flip != 0 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_w4_flip_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    } else {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_w4_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    }
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift + 1_isize) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op5(0_isize, 0_isize);
+    if lr_flip != 0 {
+        buf = (false, 0_isize);
+        {
+            let _fsz = width as isize;
+            for _fi in 0.._fsz {
+                _op7((buf.0, (buf.1) + _fsz - _fi - 1), _op3(1, (0_isize) + _fi));
+            }
+        };
+    } else {
+        buf = (true, 0_isize);
+    }
+    _op8(row_txfm, buf, buf, cos_bit_row as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (width, _op2(_shift_ti, shift + 2_isize) as i32),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        |o, v| {
+            if buf.0 {
+                _op1(1, (buf.1) + o, v)
+            } else {
+                _op1(0, (buf.1) + o, v)
+            }
+        },
+    );
+    crate::simd::av1__common__x86__av1_txfm_sse2::store_rect_buffer_16bit_to_32bit_w8_body(
+        (height, width),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        &_op10,
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -4138,69 +4360,127 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x8_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x8_sse2`.
-    let _ = stride;
-    let _ = bd;
-    let mut buf0: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let mut buf1: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let mut buf: *mut __m128i = core::ptr::null_mut();
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_4X8 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_4x8_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 8], [_mm_setzero_si128(); 8]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_4x8_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr4x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rdu_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm4x8_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x4_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    if ud_flip != 0 {
-        load_buffer_16bit_to_16bit_w4_flip(input, stride, buf0.as_mut_ptr(), height);
-    } else {
-        load_buffer_16bit_to_16bit_w4(input, stride, buf0.as_mut_ptr(), height);
-    }
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-    col_txfm.unwrap()(
-        buf0.as_mut_ptr() as *const __m128i,
-        buf0.as_mut_ptr(),
-        cos_bit_col as i8,
-    );
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-    transpose_16bit_4x8(buf0.as_mut_ptr() as *const __m128i, buf1.as_mut_ptr());
-    if lr_flip != 0 {
-        buf = buf0.as_mut_ptr();
-        flip_buf_sse2(buf1.as_mut_ptr(), buf, width);
-    } else {
-        buf = buf1.as_mut_ptr();
-    }
-    row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-    round_shift_16bit(buf, width, *shift.offset(2) as i32);
-    store_rect_buffer_16bit_to_32bit_w8(buf as *const __m128i, output, height, width);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_4x16_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_4x16_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> i64,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_4X16 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_4X16 as u8);
     let txh_idx: i32 = get_txh_idx(TX_4X16 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 4;
     let height: i32 = 16;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x4_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    if ud_flip != 0 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_w4_flip_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    } else {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_w4_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    }
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift + 1_isize) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op5(0_isize, 0_isize);
+    _op5(8_isize, 8_isize);
+    for i in 0..2 {
+        let mut buf: (bool, isize) = (false, 0);
+        if lr_flip != 0 {
+            buf = (false, 0_isize);
+            {
+                let _fsz = width as isize;
+                for _fi in 0.._fsz {
+                    _op7(
+                        (buf.0, (buf.1) + _fsz - _fi - 1),
+                        _op3(1, ((8 * i) as isize) + _fi),
+                    );
+                }
+            };
+        } else {
+            buf = (true, (8 * i) as isize);
+        }
+        _op8(row_txfm, buf, buf, cos_bit_row as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (width, _op2(_shift_ti, shift + 2_isize) as i32),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| {
+                if buf.0 {
+                    _op1(1, (buf.1) + o, v)
+                } else {
+                    _op1(0, (buf.1) + o, v)
+                }
+            },
+        );
+        crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+            (height, width),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+        );
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -4212,79 +4492,121 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_4x16_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_4x16_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_4X16 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_4x16_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_4x16_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr4x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rdu_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x4_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    if ud_flip != 0 {
-        load_buffer_16bit_to_16bit_w4_flip(input, stride, buf0.as_mut_ptr(), height);
-    } else {
-        load_buffer_16bit_to_16bit_w4(input, stride, buf0.as_mut_ptr(), height);
-    }
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-    col_txfm.unwrap()(
-        buf0.as_mut_ptr() as *const __m128i,
-        buf0.as_mut_ptr(),
-        cos_bit_col as i8,
-    );
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-    transpose_16bit_4x8(buf0.as_mut_ptr() as *const __m128i, buf1.as_mut_ptr());
-    transpose_16bit_4x8(
-        buf0.as_mut_ptr().offset(8) as *const __m128i,
-        buf1.as_mut_ptr().offset(8),
-    );
-    for i in 0..2 {
-        let mut buf: *mut __m128i = core::ptr::null_mut();
-        if lr_flip != 0 {
-            buf = buf0.as_mut_ptr();
-            flip_buf_sse2(buf1.as_mut_ptr().offset((8 * i) as isize), buf, width);
-        } else {
-            buf = buf1.as_mut_ptr().offset((8 * i) as isize);
-        }
-        row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-        round_shift_16bit(buf, width, *shift.offset(2) as i32);
-        store_buffer_16bit_to_32bit_w8(
-            buf as *const __m128i,
-            output.offset((8 * i) as isize),
-            height,
-            width,
-        );
-    }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_8x4_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_8x4_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let mut buf: (bool, isize) = (false, 0);
+    let _shift_ti: usize = TX_8X4 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_8X4 as u8);
     let txh_idx: i32 = get_txh_idx(TX_8X4 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 8;
     let height: i32 = 4;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x4_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm4x8_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    if ud_flip != 0 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    } else {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    }
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift + 1_isize) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op5(0_isize, 0_isize);
+    if lr_flip != 0 {
+        buf = (false, 0_isize);
+        {
+            let _fsz = width as isize;
+            for _fi in 0.._fsz {
+                _op7((buf.0, (buf.1) + _fsz - _fi - 1), _op3(1, (0_isize) + _fi));
+            }
+        };
+    } else {
+        buf = (true, 0_isize);
+    }
+    _op8(row_txfm, buf, buf, cos_bit_row as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (width, _op2(_shift_ti, shift + 2_isize) as i32),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        |o, v| {
+            if buf.0 {
+                _op1(1, (buf.1) + o, v)
+            } else {
+                _op1(0, (buf.1) + o, v)
+            }
+        },
+    );
+    crate::simd::av1__common__x86__av1_txfm_sse2::store_rect_buffer_16bit_to_32bit_w4_body(
+        (height, width),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        &_op10,
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -4296,68 +4618,121 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x4_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x4_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let mut buf1: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let mut buf: *mut __m128i = core::ptr::null_mut();
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X4 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_8x4_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 8], [_mm_setzero_si128(); 8]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_8x4_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x4_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm4x8_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    if ud_flip != 0 {
-        load_buffer_16bit_to_16bit_flip(input, stride, buf0.as_mut_ptr(), height);
-    } else {
-        load_buffer_16bit_to_16bit(input, stride, buf0.as_mut_ptr(), height);
-    }
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-    col_txfm.unwrap()(
-        buf0.as_mut_ptr() as *const __m128i,
-        buf0.as_mut_ptr(),
-        cos_bit_col as i8,
-    );
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-    transpose_16bit_8x8(buf0.as_mut_ptr() as *const __m128i, buf1.as_mut_ptr());
-    if lr_flip != 0 {
-        buf = buf0.as_mut_ptr();
-        flip_buf_sse2(buf1.as_mut_ptr(), buf, width);
-    } else {
-        buf = buf1.as_mut_ptr();
-    }
-    row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-    round_shift_16bit(buf, width, *shift.offset(2) as i32);
-    store_rect_buffer_16bit_to_32bit_w4(buf as *const __m128i, output, height, width);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_8x8_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_8x8_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let mut buf: (bool, isize) = (false, 0);
+    let _shift_ti: usize = TX_8X8 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_8X8 as u8);
     let txh_idx: i32 = get_txh_idx(TX_8X8 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 8;
     let height: i32 = 8;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    if ud_flip != 0 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    } else {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    }
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift + 1_isize) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op5(0_isize, 0_isize);
+    if lr_flip != 0 {
+        buf = (false, 0_isize);
+        {
+            let _fsz = width as isize;
+            for _fi in 0.._fsz {
+                _op7((buf.0, (buf.1) + _fsz - _fi - 1), _op3(1, (0_isize) + _fi));
+            }
+        };
+    } else {
+        buf = (true, 0_isize);
+    }
+    _op8(row_txfm, buf, buf, cos_bit_row as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (width, _op2(_shift_ti, shift + 2_isize) as i32),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        |o, v| {
+            if buf.0 {
+                _op1(1, (buf.1) + o, v)
+            } else {
+                _op1(0, (buf.1) + o, v)
+            }
+        },
+    );
+    crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+        (height, width),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        &_op10,
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -4369,68 +4744,127 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x8_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x8_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let mut buf1: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let mut buf: *mut __m128i = core::ptr::null_mut();
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X8 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_8x8_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 8], [_mm_setzero_si128(); 8]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_8x8_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    if ud_flip != 0 {
-        load_buffer_16bit_to_16bit_flip(input, stride, buf0.as_mut_ptr(), height);
-    } else {
-        load_buffer_16bit_to_16bit(input, stride, buf0.as_mut_ptr(), height);
-    }
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-    col_txfm.unwrap()(
-        buf0.as_mut_ptr() as *const __m128i,
-        buf0.as_mut_ptr(),
-        cos_bit_col as i8,
-    );
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-    transpose_16bit_8x8(buf0.as_mut_ptr() as *const __m128i, buf1.as_mut_ptr());
-    if lr_flip != 0 {
-        buf = buf0.as_mut_ptr();
-        flip_buf_sse2(buf1.as_mut_ptr(), buf, width);
-    } else {
-        buf = buf1.as_mut_ptr();
-    }
-    row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-    round_shift_16bit(buf, width, *shift.offset(2) as i32);
-    store_buffer_16bit_to_32bit_w8(buf as *const __m128i, output, height, width);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_8x16_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_8x16_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_8X16 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_8X16 as u8);
     let txh_idx: i32 = get_txh_idx(TX_8X16 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 8;
     let height: i32 = 16;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    if ud_flip != 0 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    } else {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    }
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift + 1_isize) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op5(0_isize, 0_isize);
+    _op5(8_isize, 8_isize);
+    for i in 0..2 {
+        let mut buf: (bool, isize) = (false, 0);
+        if lr_flip != 0 {
+            buf = (false, 0_isize);
+            {
+                let _fsz = width as isize;
+                for _fi in 0.._fsz {
+                    _op7(
+                        (buf.0, (buf.1) + _fsz - _fi - 1),
+                        _op3(1, ((width * i) as isize) + _fi),
+                    );
+                }
+            };
+        } else {
+            buf = (true, (width * i) as isize);
+        }
+        _op8(row_txfm, buf, buf, cos_bit_row as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (width, _op2(_shift_ti, shift + 2_isize) as i32),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| {
+                if buf.0 {
+                    _op1(1, (buf.1) + o, v)
+                } else {
+                    _op1(0, (buf.1) + o, v)
+                }
+            },
+        );
+        crate::simd::av1__common__x86__av1_txfm_sse2::store_rect_buffer_16bit_to_32bit_w8_body(
+            (height, width),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+        );
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -4442,79 +4876,129 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x16_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x16_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X16 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_8x16_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_8x16_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    if ud_flip != 0 {
-        load_buffer_16bit_to_16bit_flip(input, stride, buf0.as_mut_ptr(), height);
-    } else {
-        load_buffer_16bit_to_16bit(input, stride, buf0.as_mut_ptr(), height);
-    }
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-    col_txfm.unwrap()(
-        buf0.as_mut_ptr() as *const __m128i,
-        buf0.as_mut_ptr(),
-        cos_bit_col as i8,
-    );
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-    transpose_16bit_8x8(buf0.as_mut_ptr() as *const __m128i, buf1.as_mut_ptr());
-    transpose_16bit_8x8(
-        buf0.as_mut_ptr().offset(8) as *const __m128i,
-        buf1.as_mut_ptr().offset(8),
-    );
-    for i in 0..2 {
-        let mut buf: *mut __m128i = core::ptr::null_mut();
-        if lr_flip != 0 {
-            buf = buf0.as_mut_ptr();
-            flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
-        } else {
-            buf = buf1.as_mut_ptr().offset((width * i) as isize);
-        }
-        row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-        round_shift_16bit(buf, width, *shift.offset(2) as i32);
-        store_rect_buffer_16bit_to_32bit_w8(
-            buf as *const __m128i,
-            output.offset((8 * i) as isize),
-            height,
-            width,
-        );
-    }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_8x32_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_8x32_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_8X32 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_8X32 as u8);
     let txh_idx: i32 = get_txh_idx(TX_8X32 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 8;
     let height: i32 = 32;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    if ud_flip != 0 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    } else {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+            (stride, height),
+            &_op0,
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+    }
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (height, _op2(_shift_ti, shift + 1_isize) as i32),
+        |_r0| _op3(0, _r0),
+        |_r0, _r1| _op1(0, _r0, _r1),
+    );
+    _op5(0_isize, 0_isize);
+    _op5(8_isize, 8_isize);
+    _op5(16_isize, 16_isize);
+    _op5(24_isize, 24_isize);
+    for i in 0..4 {
+        let mut buf: (bool, isize) = (false, 0);
+        if lr_flip != 0 {
+            buf = (false, 0_isize);
+            {
+                let _fsz = width as isize;
+                for _fi in 0.._fsz {
+                    _op7(
+                        (buf.0, (buf.1) + _fsz - _fi - 1),
+                        _op3(1, ((width * i) as isize) + _fi),
+                    );
+                }
+            };
+        } else {
+            buf = (true, (width * i) as isize);
+        }
+        _op8(row_txfm, buf, buf, cos_bit_row as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (width, _op2(_shift_ti, shift + 2_isize) as i32),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| {
+                if buf.0 {
+                    _op1(1, (buf.1) + o, v)
+                } else {
+                    _op1(0, (buf.1) + o, v)
+                }
+            },
+        );
+        crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+            (height, width),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+        );
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -4526,87 +5010,123 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_8x32_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x32_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut buf1: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X32 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_8x32_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 32]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_8x32_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    if ud_flip != 0 {
-        load_buffer_16bit_to_16bit_flip(input, stride, buf0.as_mut_ptr(), height);
-    } else {
-        load_buffer_16bit_to_16bit(input, stride, buf0.as_mut_ptr(), height);
-    }
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-    col_txfm.unwrap()(
-        buf0.as_mut_ptr() as *const __m128i,
-        buf0.as_mut_ptr(),
-        cos_bit_col as i8,
-    );
-    round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-    transpose_16bit_8x8(buf0.as_mut_ptr() as *const __m128i, buf1.as_mut_ptr());
-    transpose_16bit_8x8(
-        buf0.as_mut_ptr().offset(8) as *const __m128i,
-        buf1.as_mut_ptr().offset(8),
-    );
-    transpose_16bit_8x8(
-        buf0.as_mut_ptr().offset(16) as *const __m128i,
-        buf1.as_mut_ptr().offset(16),
-    );
-    transpose_16bit_8x8(
-        buf0.as_mut_ptr().offset(24) as *const __m128i,
-        buf1.as_mut_ptr().offset(24),
-    );
-    for i in 0..4 {
-        let mut buf: *mut __m128i = core::ptr::null_mut();
-        if lr_flip != 0 {
-            buf = buf0.as_mut_ptr();
-            flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
-        } else {
-            buf = buf1.as_mut_ptr().offset((width * i) as isize);
-        }
-        row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-        round_shift_16bit(buf, width, *shift.offset(2) as i32);
-        store_buffer_16bit_to_32bit_w8(
-            buf as *const __m128i,
-            output.offset((8 * i) as isize),
-            height,
-            width,
-        );
-    }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_16x4_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_16x4_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_16X4 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_16X4 as u8);
     let txh_idx: i32 = get_txh_idx(TX_16X4 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 16;
     let height: i32 = 4;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x4_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
+    let mut buf: (bool, isize) = (false, 0);
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    for i in 0..2 {
+        if ud_flip != 0 {
+            crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+                (stride, height),
+                |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+        } else {
+            crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+                (stride, height),
+                |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+        }
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift + 1_isize) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op5(0_isize, (8 * i) as isize);
+    }
+    if lr_flip != 0 {
+        buf = (false, 0_isize);
+        {
+            let _fsz = width as isize;
+            for _fi in 0.._fsz {
+                _op7((buf.0, (buf.1) + _fsz - _fi - 1), _op3(1, (0_isize) + _fi));
+            }
+        };
+    } else {
+        buf = (true, 0_isize);
+    }
+    _op8(row_txfm, buf, buf, cos_bit_row as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (width, _op2(_shift_ti, shift + 2_isize) as i32),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        |o, v| {
+            if buf.0 {
+                _op1(1, (buf.1) + o, v)
+            } else {
+                _op1(0, (buf.1) + o, v)
+            }
+        },
+    );
+    crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w4_body(
+        (height, width),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        &_op10,
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -4618,83 +5138,123 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x4_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x4_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X4 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_16x4_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_16x4_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x4(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x4_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
-    let mut buf: *mut __m128i = core::ptr::null_mut();
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    for i in 0..2 {
-        if ud_flip != 0 {
-            load_buffer_16bit_to_16bit_flip(
-                input.offset((8 * i) as isize),
-                stride,
-                buf0.as_mut_ptr(),
-                height,
-            );
-        } else {
-            load_buffer_16bit_to_16bit(
-                input.offset((8 * i) as isize),
-                stride,
-                buf0.as_mut_ptr(),
-                height,
-            );
-        }
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-        col_txfm.unwrap()(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf0.as_mut_ptr(),
-            cos_bit_col as i8,
-        );
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-        transpose_16bit_8x4(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf1.as_mut_ptr().offset((8 * i) as isize),
-        );
-    }
-    if lr_flip != 0 {
-        buf = buf0.as_mut_ptr();
-        flip_buf_sse2(buf1.as_mut_ptr(), buf, width);
-    } else {
-        buf = buf1.as_mut_ptr();
-    }
-    row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-    round_shift_16bit(buf, width, *shift.offset(2) as i32);
-    store_buffer_16bit_to_32bit_w4(buf as *const __m128i, output, height, width);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_16x8_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_16x8_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_16X8 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_16X8 as u8);
     let txh_idx: i32 = get_txh_idx(TX_16X8 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 16;
     let height: i32 = 8;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
+    let mut buf: (bool, isize) = (false, 0);
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    for i in 0..2 {
+        if ud_flip != 0 {
+            crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+                (stride, height),
+                |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+        } else {
+            crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+                (stride, height),
+                |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+        }
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift + 1_isize) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op5(0_isize, (8 * i) as isize);
+    }
+    if lr_flip != 0 {
+        buf = (false, 0_isize);
+        {
+            let _fsz = width as isize;
+            for _fi in 0.._fsz {
+                _op7((buf.0, (buf.1) + _fsz - _fi - 1), _op3(1, (0_isize) + _fi));
+            }
+        };
+    } else {
+        buf = (true, 0_isize);
+    }
+    _op8(row_txfm, buf, buf, cos_bit_row as i8);
+    crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+        (width, _op2(_shift_ti, shift + 2_isize) as i32),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        |o, v| {
+            if buf.0 {
+                _op1(1, (buf.1) + o, v)
+            } else {
+                _op1(0, (buf.1) + o, v)
+            }
+        },
+    );
+    crate::simd::av1__common__x86__av1_txfm_sse2::store_rect_buffer_16bit_to_32bit_w8_body(
+        (height, width),
+        |o| {
+            if buf.0 {
+                _op3(1, (buf.1) + o)
+            } else {
+                _op3(0, (buf.1) + o)
+            }
+        },
+        &_op10,
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -4706,80 +5266,129 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x8_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x8_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X8 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_16x8_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_16x8_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
-    let mut buf: *mut __m128i = core::ptr::null_mut();
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    for i in 0..2 {
-        if ud_flip != 0 {
-            load_buffer_16bit_to_16bit_flip(
-                input.offset((8 * i) as isize),
-                stride,
-                buf0.as_mut_ptr(),
-                height,
-            );
-        } else {
-            load_buffer_16bit_to_16bit(
-                input.offset((8 * i) as isize),
-                stride,
-                buf0.as_mut_ptr(),
-                height,
-            );
-        }
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-        col_txfm.unwrap()(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf0.as_mut_ptr(),
-            cos_bit_col as i8,
-        );
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-        transpose_16bit_8x8(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf1.as_mut_ptr().offset((8 * i) as isize),
-        );
-    }
-    if lr_flip != 0 {
-        buf = buf0.as_mut_ptr();
-        flip_buf_sse2(buf1.as_mut_ptr(), buf, width);
-    } else {
-        buf = buf1.as_mut_ptr();
-    }
-    row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-    round_shift_16bit(buf, width, *shift.offset(2) as i32);
-    store_rect_buffer_16bit_to_32bit_w8(buf as *const __m128i, output, height, width);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_16x16_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_16x16_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_16X16 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_16X16 as u8);
     let txh_idx: i32 = get_txh_idx(TX_16X16 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 16;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
+    let height: i32 = 16;
+    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
+    let mut ud_flip: i32 = 0;
+    let mut lr_flip: i32 = 0;
+    {
+        let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+        ud_flip = _ud;
+        lr_flip = _lr;
+    };
+    for i in 0..2 {
+        if ud_flip != 0 {
+            crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+                (stride, height),
+                |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+        } else {
+            crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+                (stride, height),
+                |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+        }
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift + 1_isize) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op5(0_isize, ((0 * width) as isize) + ((8 * i) as isize));
+        _op5(8_isize, ((1 * width) as isize) + ((8 * i) as isize));
+    }
+    for i in 0..2 {
+        let mut buf: (bool, isize) = (false, 0);
+        if lr_flip != 0 {
+            buf = (false, 0_isize);
+            {
+                let _fsz = width as isize;
+                for _fi in 0.._fsz {
+                    _op7(
+                        (buf.0, (buf.1) + _fsz - _fi - 1),
+                        _op3(1, ((width * i) as isize) + _fi),
+                    );
+                }
+            };
+        } else {
+            buf = (true, (width * i) as isize);
+        }
+        _op8(row_txfm, buf, buf, cos_bit_row as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (width, _op2(_shift_ti, shift + 2_isize) as i32),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| {
+                if buf.0 {
+                    _op1(1, (buf.1) + o, v)
+                } else {
+                    _op1(0, (buf.1) + o, v)
+                }
+            },
+        );
+        crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+            (height, width),
+            |o| {
+                if buf.0 {
+                    _op3(1, (buf.1) + o)
+                } else {
+                    _op3(0, (buf.1) + o)
+                }
+            },
+            |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+        );
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -4791,90 +5400,148 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x16_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x16_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    let mut buf1: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X16 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    av1_lowbd_fwd_txfm2d_16x16_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
-    let height: i32 = 16;
-    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-    for i in 0..2 {
-        if ud_flip != 0 {
-            load_buffer_16bit_to_16bit_flip(
-                input.offset((8 * i) as isize),
-                stride,
-                buf0.as_mut_ptr(),
-                height,
-            );
-        } else {
-            load_buffer_16bit_to_16bit(
-                input.offset((8 * i) as isize),
-                stride,
-                buf0.as_mut_ptr(),
-                height,
-            );
-        }
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-        col_txfm.unwrap()(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf0.as_mut_ptr(),
-            cos_bit_col as i8,
-        );
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-        transpose_16bit_8x8(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf1.as_mut_ptr()
-                .offset((0 * width) as isize)
-                .offset((8 * i) as isize),
-        );
-        transpose_16bit_8x8(
-            buf0.as_mut_ptr().offset(8) as *const __m128i,
-            buf1.as_mut_ptr()
-                .offset((1 * width) as isize)
-                .offset((8 * i) as isize),
-        );
-    }
-    for i in 0..2 {
-        let mut buf: *mut __m128i = core::ptr::null_mut();
-        if lr_flip != 0 {
-            buf = buf0.as_mut_ptr();
-            flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
-        } else {
-            buf = buf1.as_mut_ptr().offset((width * i) as isize);
-        }
-        row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-        round_shift_16bit(buf, width, *shift.offset(2) as i32);
-        store_buffer_16bit_to_32bit_w8(
-            buf as *const __m128i,
-            output.offset((8 * i) as isize),
-            height,
-            width,
-        );
-    }
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 32]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_16x16_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+    );
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_16x32_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_16x32_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _op11: impl Fn(i32, u8, i32),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_16X32 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_16X32 as u8);
     let txh_idx: i32 = get_txh_idx(TX_16X32 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 16;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
+    let height: i32 = 32;
+    let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
+    if !col_txfm.is_none() && !row_txfm.is_none() {
+        let mut ud_flip: i32 = 0;
+        let mut lr_flip: i32 = 0;
+        {
+            let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+            ud_flip = _ud;
+            lr_flip = _lr;
+        };
+        for i in 0..2 {
+            if ud_flip != 0 {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            } else {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            }
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift + 1_isize) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op5(
+                (0 * 8) as isize,
+                ((0 * width) as isize) + ((8 * i) as isize),
+            );
+            _op5(
+                (1 * 8) as isize,
+                ((1 * width) as isize) + ((8 * i) as isize),
+            );
+            _op5(
+                (2 * 8) as isize,
+                ((2 * width) as isize) + ((8 * i) as isize),
+            );
+            _op5(
+                (3 * 8) as isize,
+                ((3 * width) as isize) + ((8 * i) as isize),
+            );
+        }
+        for i in 0..4 {
+            let mut buf: (bool, isize) = (false, 0);
+            if lr_flip != 0 {
+                buf = (false, 0_isize);
+                {
+                    let _fsz = width as isize;
+                    for _fi in 0.._fsz {
+                        _op7(
+                            (buf.0, (buf.1) + _fsz - _fi - 1),
+                            _op3(1, ((width * i) as isize) + _fi),
+                        );
+                    }
+                };
+            } else {
+                buf = (true, (width * i) as isize);
+            }
+            _op8(row_txfm, buf, buf, cos_bit_row as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (width, _op2(_shift_ti, shift + 2_isize) as i32),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| {
+                    if buf.0 {
+                        _op1(1, (buf.1) + o, v)
+                    } else {
+                        _op1(0, (buf.1) + o, v)
+                    }
+                },
+            );
+            crate::simd::av1__common__x86__av1_txfm_sse2::store_rect_buffer_16bit_to_32bit_w8_body(
+                (height, width),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+            );
+        }
+    } else {
+        _op11(stride, tx_type, bd);
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -4886,109 +5553,134 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x32_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x32_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut buf1: [__m128i; 64] = [_mm_setzero_si128(); 64];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X32 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    av1_lowbd_fwd_txfm2d_16x32_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
-    let height: i32 = 32;
-    let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x16_arr[tx_type as usize];
-    if !col_txfm.is_none() && !row_txfm.is_none() {
-        let mut ud_flip: i32 = 0;
-        let mut lr_flip: i32 = 0;
-        get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-        for i in 0..2 {
-            if ud_flip != 0 {
-                load_buffer_16bit_to_16bit_flip(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            } else {
-                load_buffer_16bit_to_16bit(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            }
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-            col_txfm.unwrap()(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf0.as_mut_ptr(),
-                cos_bit_col as i8,
-            );
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((0 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((0 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((1 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((1 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((2 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((2 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((3 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((3 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-        }
-        for i in 0..4 {
-            let mut buf: *mut __m128i = core::ptr::null_mut();
-            if lr_flip != 0 {
-                buf = buf0.as_mut_ptr();
-                flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
-            } else {
-                buf = buf1.as_mut_ptr().offset((width * i) as isize);
-            }
-            row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-            round_shift_16bit(buf, width, *shift.offset(2) as i32);
-            store_rect_buffer_16bit_to_32bit_w8(
-                buf as *const __m128i,
-                output.offset((8 * i) as isize),
-                height,
-                width,
-            );
-        }
-    } else {
-        av1_fwd_txfm2d_16x32_c(input, output, stride, tx_type, bd);
-    }
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 64]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_16x32_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        |a2, a3, a4| unsafe { av1_fwd_txfm2d_16x32_c(input, output, a2, a3, a4) },
+    );
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_32x8_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
-    height_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_32x8_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _op11: impl Fn(i32, u8, i32),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_32X8 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_32X8 as u8);
     let txh_idx: i32 = get_txh_idx(TX_32X8 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 32;
     let height: i32 = 8;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
-    *height_out = height;
+    let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
+    if !col_txfm.is_none() && !row_txfm.is_none() {
+        let mut ud_flip: i32 = 0;
+        let mut lr_flip: i32 = 0;
+        {
+            let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+            ud_flip = _ud;
+            lr_flip = _lr;
+        };
+        for i in 0..4 {
+            if ud_flip != 0 {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            } else {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            }
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift + 1_isize) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op5(0_isize, ((0 * width) as isize) + ((8 * i) as isize));
+        }
+        for i in 0..1 {
+            let mut buf: (bool, isize) = (false, 0);
+            if lr_flip != 0 {
+                buf = (false, 0_isize);
+                {
+                    let _fsz = width as isize;
+                    for _fi in 0.._fsz {
+                        _op7(
+                            (buf.0, (buf.1) + _fsz - _fi - 1),
+                            _op3(1, ((width * i) as isize) + _fi),
+                        );
+                    }
+                };
+            } else {
+                buf = (true, (width * i) as isize);
+            }
+            _op8(row_txfm, buf, buf, cos_bit_row as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (width, _op2(_shift_ti, shift + 2_isize) as i32),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| {
+                    if buf.0 {
+                        _op1(1, (buf.1) + o, v)
+                    } else {
+                        _op1(0, (buf.1) + o, v)
+                    }
+                },
+            );
+            crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+                (height, width),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+            );
+        }
+    } else {
+        _op11(stride, tx_type, bd);
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -5000,93 +5692,135 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x8_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x8_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut buf1: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_32X8 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    av1_lowbd_fwd_txfm2d_32x8_sse2_simd_1(
-        &mut cos_bit_col,
-        &mut cos_bit_row,
-        &mut width,
-        &mut height,
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 32]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_32x8_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        |a2, a3, a4| unsafe { av1_fwd_txfm2d_32x16_c(input, output, a2, a3, a4) },
     );
-    let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
-    if !col_txfm.is_none() && !row_txfm.is_none() {
-        let mut ud_flip: i32 = 0;
-        let mut lr_flip: i32 = 0;
-        get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-        for i in 0..4 {
-            if ud_flip != 0 {
-                load_buffer_16bit_to_16bit_flip(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            } else {
-                load_buffer_16bit_to_16bit(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            }
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-            col_txfm.unwrap()(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf0.as_mut_ptr(),
-                cos_bit_col as i8,
-            );
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((0 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-        }
-        for i in 0..1 {
-            let mut buf: *mut __m128i = core::ptr::null_mut();
-            if lr_flip != 0 {
-                buf = buf0.as_mut_ptr();
-                flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
-            } else {
-                buf = buf1.as_mut_ptr().offset((width * i) as isize);
-            }
-            row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-            round_shift_16bit(buf, width, *shift.offset(2) as i32);
-            store_buffer_16bit_to_32bit_w8(
-                buf as *const __m128i,
-                output.offset((8 * i) as isize),
-                height,
-                width,
-            );
-        }
-    } else {
-        av1_fwd_txfm2d_32x16_c(input, output, stride, tx_type, bd);
-    }
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_32x16_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_32x16_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _op11: impl Fn(i32, u8, i32),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_32X16 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_32X16 as u8);
     let txh_idx: i32 = get_txh_idx(TX_32X16 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 32;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
+    let height: i32 = 16;
+    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
+    if !col_txfm.is_none() && !row_txfm.is_none() {
+        let mut ud_flip: i32 = 0;
+        let mut lr_flip: i32 = 0;
+        {
+            let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+            ud_flip = _ud;
+            lr_flip = _lr;
+        };
+        for i in 0..4 {
+            if ud_flip != 0 {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            } else {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            }
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift + 1_isize) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op5(0_isize, ((0 * width) as isize) + ((8 * i) as isize));
+            _op5(8_isize, ((1 * width) as isize) + ((8 * i) as isize));
+        }
+        for i in 0..2 {
+            let mut buf: (bool, isize) = (false, 0);
+            if lr_flip != 0 {
+                buf = (false, 0_isize);
+                {
+                    let _fsz = width as isize;
+                    for _fi in 0.._fsz {
+                        _op7(
+                            (buf.0, (buf.1) + _fsz - _fi - 1),
+                            _op3(1, ((width * i) as isize) + _fi),
+                        );
+                    }
+                };
+            } else {
+                buf = (true, (width * i) as isize);
+            }
+            _op8(row_txfm, buf, buf, cos_bit_row as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (width, _op2(_shift_ti, shift + 2_isize) as i32),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| {
+                    if buf.0 {
+                        _op1(1, (buf.1) + o, v)
+                    } else {
+                        _op1(0, (buf.1) + o, v)
+                    }
+                },
+            );
+            crate::simd::av1__common__x86__av1_txfm_sse2::store_rect_buffer_16bit_to_32bit_w8_body(
+                (height, width),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+            );
+        }
+    } else {
+        _op11(stride, tx_type, bd);
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -5098,94 +5832,149 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x16_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x16_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut buf1: [__m128i; 64] = [_mm_setzero_si128(); 64];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_32X16 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    av1_lowbd_fwd_txfm2d_32x16_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
-    let height: i32 = 16;
-    let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
-    if !col_txfm.is_none() && !row_txfm.is_none() {
-        let mut ud_flip: i32 = 0;
-        let mut lr_flip: i32 = 0;
-        get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-        for i in 0..4 {
-            if ud_flip != 0 {
-                load_buffer_16bit_to_16bit_flip(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            } else {
-                load_buffer_16bit_to_16bit(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            }
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-            col_txfm.unwrap()(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf0.as_mut_ptr(),
-                cos_bit_col as i8,
-            );
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((0 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset(8) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((1 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-        }
-        for i in 0..2 {
-            let mut buf: *mut __m128i = core::ptr::null_mut();
-            if lr_flip != 0 {
-                buf = buf0.as_mut_ptr();
-                flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
-            } else {
-                buf = buf1.as_mut_ptr().offset((width * i) as isize);
-            }
-            row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-            round_shift_16bit(buf, width, *shift.offset(2) as i32);
-            store_rect_buffer_16bit_to_32bit_w8(
-                buf as *const __m128i,
-                output.offset((8 * i) as isize),
-                height,
-                width,
-            );
-        }
-    } else {
-        av1_fwd_txfm2d_32x16_c(input, output, stride, tx_type, bd);
-    }
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 64]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_32x16_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        |a2, a3, a4| unsafe { av1_fwd_txfm2d_32x16_c(input, output, a2, a3, a4) },
+    );
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_32x32_sse2_simd_1(
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-    width_out: &mut i32,
+fn av1_lowbd_fwd_txfm2d_32x32_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, isize) -> __m128i,
+    _F4: Fn(usize, isize, __m128i),
+    _F5: Fn(transform_1d_sse2, isize, isize, i8),
+    _F6: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op10): (_F1, _F2),
+    (_op3, _op1): (_F3, _F4),
+    (_op4, _op0, stride): (_F5, _F6, i32),
+    _op7: impl Fn((bool, isize), __m128i),
+    _op8: impl Fn(transform_1d_sse2, (bool, isize), (bool, isize), i8),
+    _op11: impl Fn(i32, u8, i32),
 ) {
+    let _ = bd;
+    let _shift_ti: usize = TX_32X32 as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(TX_32X32 as u8);
     let txh_idx: i32 = get_txh_idx(TX_32X32 as u8);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
     let width: i32 = 32;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
-    *width_out = width;
+    let height: i32 = 32;
+    let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
+    let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
+    if !col_txfm.is_none() && !row_txfm.is_none() {
+        let mut ud_flip: i32 = 0;
+        let mut lr_flip: i32 = 0;
+        {
+            let (_ud, _lr) = crate::av1::common::av1_txfm::flip_cfg(tx_type);
+            ud_flip = _ud;
+            lr_flip = _lr;
+        };
+        for i in 0..4 {
+            if ud_flip != 0 {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_flip_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            } else {
+                crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+                    (stride, height),
+                    |o| _op0((((8 * i) as isize) * 2_isize) + o),
+                    |_r0, _r1| _op1(0, _r0, _r1),
+                );
+            }
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op4(col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (height, _op2(_shift_ti, shift + 1_isize) as i32),
+                |_r0| _op3(0, _r0),
+                |_r0, _r1| _op1(0, _r0, _r1),
+            );
+            _op5(
+                (0 * 8) as isize,
+                ((0 * width) as isize) + ((8 * i) as isize),
+            );
+            _op5(
+                (1 * 8) as isize,
+                ((1 * width) as isize) + ((8 * i) as isize),
+            );
+            _op5(
+                (2 * 8) as isize,
+                ((2 * width) as isize) + ((8 * i) as isize),
+            );
+            _op5(
+                (3 * 8) as isize,
+                ((3 * width) as isize) + ((8 * i) as isize),
+            );
+        }
+        for i in 0..4 {
+            let mut buf: (bool, isize) = (false, 0);
+            if lr_flip != 0 {
+                buf = (false, 0_isize);
+                {
+                    let _fsz = width as isize;
+                    for _fi in 0.._fsz {
+                        _op7(
+                            (buf.0, (buf.1) + _fsz - _fi - 1),
+                            _op3(1, ((width * i) as isize) + _fi),
+                        );
+                    }
+                };
+            } else {
+                buf = (true, (width * i) as isize);
+            }
+            _op8(row_txfm, buf, buf, cos_bit_row as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (width, _op2(_shift_ti, shift + 2_isize) as i32),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| {
+                    if buf.0 {
+                        _op1(1, (buf.1) + o, v)
+                    } else {
+                        _op1(0, (buf.1) + o, v)
+                    }
+                },
+            );
+            crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+                (height, width),
+                |o| {
+                    if buf.0 {
+                        _op3(1, (buf.1) + o)
+                    } else {
+                        _op3(0, (buf.1) + o)
+                    }
+                },
+                |o, v| _op10((((8 * i) as isize) * 4_isize) + o, v),
+            );
+        }
+    } else {
+        _op11(stride, tx_type, bd);
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -5197,114 +5986,99 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_32x32_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x32_sse2`.
-    let _ = bd;
-    let mut buf0: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    let mut buf1: [__m128i; 128] = [_mm_setzero_si128(); 128];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_32X32 as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    let mut width: i32 = 0;
-    av1_lowbd_fwd_txfm2d_32x32_sse2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width);
-    let height: i32 = 32;
-    let col_txfm: transform_1d_sse2 = col_txfm8x32_arr[tx_type as usize];
-    let row_txfm: transform_1d_sse2 = row_txfm8x32_arr[tx_type as usize];
-    if !col_txfm.is_none() && !row_txfm.is_none() {
-        let mut ud_flip: i32 = 0;
-        let mut lr_flip: i32 = 0;
-        get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-        for i in 0..4 {
-            if ud_flip != 0 {
-                load_buffer_16bit_to_16bit_flip(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            } else {
-                load_buffer_16bit_to_16bit(
-                    input.offset((8 * i) as isize),
-                    stride,
-                    buf0.as_mut_ptr(),
-                    height,
-                );
-            }
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-            col_txfm.unwrap()(
-                buf0.as_mut_ptr() as *const __m128i,
-                buf0.as_mut_ptr(),
-                cos_bit_col as i8,
-            );
-            round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((0 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((0 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((1 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((1 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((2 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((2 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((3 * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((3 * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-        }
-        for i in 0..4 {
-            let mut buf: *mut __m128i = core::ptr::null_mut();
-            if lr_flip != 0 {
-                buf = buf0.as_mut_ptr();
-                flip_buf_sse2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
-            } else {
-                buf = buf1.as_mut_ptr().offset((width * i) as isize);
-            }
-            row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-            round_shift_16bit(buf, width, *shift.offset(2) as i32);
-            store_buffer_16bit_to_32bit_w8(
-                buf as *const __m128i,
-                output.offset((8 * i) as isize),
-                height,
-                width,
-            );
-        }
-    } else {
-        av1_fwd_txfm2d_32x32_c(input, output, stride, tx_type, bd);
-    }
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 32], [_mm_setzero_si128(); 128]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    let _s0 = |(s, o): (bool, isize)| unsafe { (if s { _p_buf1 } else { _p_buf0 }).offset(o) };
+    av1_lowbd_fwd_txfm2d_32x32_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_fn_tx3(_p_buf0), _rda_b(input), stride),
+        |(s, o), v| unsafe { *(_s0((s, o))) = v },
+        |f, p0, p1, a2| unsafe { f.unwrap()(_s0(p0) as *const _, _s0(p1), a2) },
+        |a2, a3, a4| unsafe { av1_fwd_txfm2d_32x32_c(input, output, a2, a3, a4) },
+    );
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_64x16_sse2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+fn av1_lowbd_fwd_txfm2d_64x16_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, u8, usize),
+    _F3: Fn(usize, transform_1d_sse2, isize, isize, i8),
+    _F4: Fn(isize, __m128i),
+    _F5: Fn(usize, isize) -> __m128i,
+    _F6: Fn(usize, isize, __m128i),
+    _F7: Fn(isize) -> i32,
+    _F8: Fn(isize) -> __m128i,
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op11): (_F1, _F2),
+    (_op4, _op9, stride): (_F3, _F4, i32),
+    (_op3, _op1): (_F5, _F6),
+    (_op10, _op0): (_F7, _F8),
+) {
     let _ = bd;
     let _ = tx_type;
     debug_assert!((tx_type as i32) == DCT_DCT);
     let tx_size: u8 = TX_64X16 as u8;
-    *tx_size_out = tx_size;
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_64x16_sse2_simd_2(
-    tx_size: u8,
-    cos_bit_col_out: &mut i32,
-    cos_bit_row_out: &mut i32,
-) {
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
     let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
     let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    *cos_bit_col_out = cos_bit_col;
-    *cos_bit_row_out = cos_bit_row;
+    let width: i32 = tx_size_wide[tx_size as usize];
+    let height: i32 = tx_size_high[tx_size as usize];
+    let col_txfm: transform_1d_sse2 = Some(fdct8x16_new_sse2);
+    let row_txfm: transform_1d_sse2 = Some(av1_fdct8x64_new_sse2);
+    let width_div8: i32 = width >> 3;
+    let height_div8: i32 = height >> 3;
+    for i in 0..width_div8 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+            (stride, height),
+            |o| _op0((((8 * i) as isize) * 2_isize) + o),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op4(0, col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift + 1_isize) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        for j in 0..height_div8 {
+            _op5(
+                (j * 8) as isize,
+                ((j * width) as isize) + ((8 * i) as isize),
+            );
+        }
+    }
+    for i in 0..height_div8 {
+        let mut buf: isize = (width * i) as isize;
+        _op4(1, row_txfm, buf, buf, cos_bit_row as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (width, _op2(_shift_ti, shift + 2_isize) as i32),
+            |o| _op3(1, (buf) + o),
+            |o, v| _op1(1, (buf) + o, v),
+        );
+        crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+            (16, 32),
+            |o| _op3(1, (buf) + o),
+            |o, v| _op9((((8 * i) as isize) * 4_isize) + o, v),
+        );
+    }
+    // Zero out the bottom 16x32 area.
+    _op11(
+        (16 * 32) as isize,
+        0,
+        (16 * 32) as usize * core::mem::size_of::<i32>(),
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -5316,70 +6090,91 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_64x16_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_64x16_sse2`.
-    let mut tx_size: u8 = 0;
-    av1_lowbd_fwd_txfm2d_64x16_sse2_simd_1(bd, tx_type, &mut tx_size);
-    let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
-    let mut buf1: [__m128i; 128] = [_mm_setzero_si128(); 128];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    av1_lowbd_fwd_txfm2d_64x16_sse2_simd_2(tx_size, &mut cos_bit_col, &mut cos_bit_row);
-    let width: i32 = tx_size_wide[tx_size as usize];
-    let height: i32 = tx_size_high[tx_size as usize];
-    let col_txfm: transform_1d_sse2 = Some(fdct8x16_new_sse2);
-    let row_txfm: transform_1d_sse2 = Some(av1_fdct8x64_new_sse2);
-    let width_div8: i32 = width >> 3;
-    let height_div8: i32 = height >> 3;
-    for i in 0..width_div8 {
-        load_buffer_16bit_to_16bit(
-            input.offset((8 * i) as isize),
-            stride,
-            buf0.as_mut_ptr(),
-            height,
-        );
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-        col_txfm.unwrap()(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf0.as_mut_ptr(),
-            cos_bit_col as i8,
-        );
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-        for j in 0..height_div8 {
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((j * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((j * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-        }
-    }
-    for i in 0..height_div8 {
-        let mut buf: *mut __m128i = buf1.as_mut_ptr().offset((width * i) as isize);
-        row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-        round_shift_16bit(buf, width, *shift.offset(2) as i32);
-        store_buffer_16bit_to_32bit_w8(
-            buf as *const __m128i,
-            output.offset((8 * i) as isize),
-            16,
-            32,
-        );
-    }
-    // Zero out the bottom 16x32 area.
-    core::ptr::write_bytes(
-        output.offset((16 * 32) as isize) as *mut u8,
-        0,
-        (16 * 32) as usize * core::mem::size_of::<i32>(),
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 64], [_mm_setzero_si128(); 128]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    av1_lowbd_fwd_txfm2d_64x16_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wbytes(output)),
+        (_fn_tx3_n([_p_buf0, _p_buf1]), _wra_b(output), stride),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+        (_rd(output.cast_const()), _rda_b(input)),
     );
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn av1_lowbd_fwd_txfm2d_16x64_sse2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+fn av1_lowbd_fwd_txfm2d_16x64_sse2_body<
+    _F0: Fn(usize, isize) -> i8,
+    _F1: Fn(isize, isize),
+    _F2: Fn(isize, __m128i),
+    _F3: Fn(usize, transform_1d_sse2, isize, isize, i8),
+    _F4: Fn(isize) -> __m128i,
+    _F5: Fn(usize, isize) -> __m128i,
+    _F6: Fn(usize, isize, __m128i),
+>(
+    (_op2, tx_type, bd): (_F0, u8, i32),
+    (_op5, _op9): (_F1, _F2),
+    (_op4, _op0, stride): (_F3, _F4, i32),
+    (_op3, _op1): (_F5, _F6),
+) {
     let _ = bd;
     let _ = tx_type;
     debug_assert!((tx_type as i32) == DCT_DCT);
     let tx_size: u8 = TX_16X64 as u8;
-    *tx_size_out = tx_size;
+    let _shift_ti: usize = tx_size as usize;
+    let mut shift: isize = 0_isize;
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = tx_size_wide[tx_size as usize];
+    let height: i32 = tx_size_high[tx_size as usize];
+    let col_txfm: transform_1d_sse2 = Some(av1_fdct8x64_new_sse2);
+    let row_txfm: transform_1d_sse2 = Some(fdct8x16_new_sse2);
+    let width_div8: i32 = width >> 3;
+    let height_div8: i32 = height >> 3;
+    for i in 0..width_div8 {
+        crate::simd::av1__common__x86__av1_txfm_sse2::load_buffer_16bit_to_16bit_body(
+            (stride, height),
+            |o| _op0((((8 * i) as isize) * 2_isize) + o),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        _op4(0, col_txfm, 0_isize, 0_isize, cos_bit_col as i8);
+        crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+            (height, _op2(_shift_ti, shift + 1_isize) as i32),
+            |_r0| _op3(0, _r0),
+            |_r0, _r1| _op1(0, _r0, _r1),
+        );
+        for j in 0..height_div8 {
+            _op5(
+                (j * 8) as isize,
+                ((j * width) as isize) + ((8 * i) as isize),
+            );
+        }
+    }
+    {
+        let mut i: i32 = 0;
+        while i < AOMMIN(4, height_div8) {
+            let mut buf: isize = (width * i) as isize;
+            _op4(1, row_txfm, buf, buf, cos_bit_row as i8);
+            crate::simd::av1__common__x86__av1_txfm_sse2::round_shift_16bit_body(
+                (width, _op2(_shift_ti, shift + 2_isize) as i32),
+                |o| _op3(1, (buf) + o),
+                |o, v| _op1(1, (buf) + o, v),
+            );
+            crate::simd::av1__common__x86__av1_txfm_sse2::store_buffer_16bit_to_32bit_w8_body(
+                (32, 16),
+                |o| _op3(1, (buf) + o),
+                |o, v| _op9((((8 * i) as isize) * 4_isize) + o, v),
+            );
+            i += 1;
+        }
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -5391,58 +6186,14 @@ pub unsafe fn av1_lowbd_fwd_txfm2d_16x64_sse2(
     bd: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x64_sse2`.
-    let mut tx_size: u8 = 0;
-    av1_lowbd_fwd_txfm2d_16x64_sse2_simd_1(bd, tx_type, &mut tx_size);
-    let mut buf0: [__m128i; 64] = [_mm_setzero_si128(); 64];
-    let mut buf1: [__m128i; 128] = [_mm_setzero_si128(); 128];
-    let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let mut cos_bit_col: i32 = 0;
-    let mut cos_bit_row: i32 = 0;
-    av1_lowbd_fwd_txfm2d_64x16_sse2_simd_2(tx_size, &mut cos_bit_col, &mut cos_bit_row);
-    let width: i32 = tx_size_wide[tx_size as usize];
-    let height: i32 = tx_size_high[tx_size as usize];
-    let col_txfm: transform_1d_sse2 = Some(av1_fdct8x64_new_sse2);
-    let row_txfm: transform_1d_sse2 = Some(fdct8x16_new_sse2);
-    let width_div8: i32 = width >> 3;
-    let height_div8: i32 = height >> 3;
-    for i in 0..width_div8 {
-        load_buffer_16bit_to_16bit(
-            input.offset((8 * i) as isize),
-            stride,
-            buf0.as_mut_ptr(),
-            height,
-        );
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift as i32);
-        col_txfm.unwrap()(
-            buf0.as_mut_ptr() as *const __m128i,
-            buf0.as_mut_ptr(),
-            cos_bit_col as i8,
-        );
-        round_shift_16bit(buf0.as_mut_ptr(), height, *shift.offset(1) as i32);
-        for j in 0..height_div8 {
-            transpose_16bit_8x8(
-                buf0.as_mut_ptr().offset((j * 8) as isize) as *const __m128i,
-                buf1.as_mut_ptr()
-                    .offset((j * width) as isize)
-                    .offset((8 * i) as isize),
-            );
-        }
-    }
-    {
-        let mut i: i32 = 0;
-        while i < AOMMIN(4, height_div8) {
-            let mut buf: *mut __m128i = buf1.as_mut_ptr().offset((width * i) as isize);
-            row_txfm.unwrap()(buf as *const __m128i, buf, cos_bit_row as i8);
-            round_shift_16bit(buf, width, *shift.offset(2) as i32);
-            store_buffer_16bit_to_32bit_w8(
-                buf as *const __m128i,
-                output.offset((8 * i) as isize),
-                32,
-                16,
-            );
-            i += 1;
-        }
-    }
+    let (mut buf0, mut buf1) = ([_mm_setzero_si128(); 64], [_mm_setzero_si128(); 128]);
+    let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+    av1_lowbd_fwd_txfm2d_16x64_sse2_body(
+        (_rd_tab(&raw const av1_fwd_txfm_shift_ls), tx_type, bd),
+        (_tr8x8(_p_buf0.cast_const(), _p_buf1), _wra_b(output)),
+        (_fn_tx3_n([_p_buf0, _p_buf1]), _rda_b(input), stride),
+        (_rdm_n([_p_buf0, _p_buf1]), _wr_n([_p_buf0, _p_buf1])),
+    );
 }
 
 // Include top-level function only for 32-bit x86, to support Valgrind.
