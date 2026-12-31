@@ -22,10 +22,11 @@
 // and 4 are written here as constants. `assert` becomes `debug_assert!`.
 #![allow(unused_mut, unused_parens, clippy::all)]
 
-use crate::av1::encoder::types::{CNN_LAYER_CONFIG, PADDING_VALID};
-use core::arch::aarch64::*;
-
 use crate::av1::encoder::cnn::av1_cnn_convolve_no_maxpool_padding_valid_c;
+use crate::av1::encoder::types::{CNN_LAYER_CONFIG, PADDING_VALID};
+use crate::simd::av1__encoder__arm__txfm_neon::{array_mut, array_ref, load_f32x4, store_f32x4};
+use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 // av1_intra_mode_cnn_partition_cnn_config.layer_config[2, 3, 4].output_num
 // (av1/encoder/partition_cnn_weights.h).
@@ -778,376 +779,432 @@ static weights_layer_5: [f32; 500] = [
     0.565984, 0.592690,
 ];
 
-#[inline(always)]
-unsafe fn add_f32x4_x4(a: &[float32x4_t; 4]) -> float32x4_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn add_f32x4_x4(a: &[float32x4_t; 4]) -> float32x4_t {
     let sum01: float32x4_t = vaddq_f32(a[0], a[1]);
     let sum23: float32x4_t = vaddq_f32(a[2], a[3]);
     vaddq_f32(sum01, sum23)
 }
 
-#[inline(always)]
-unsafe fn av1_cnn_convolve_no_maxpool_padding_valid_2x2_large_neon(
-    mut input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    mut bias: *const f32,
-    skip_width: i32,
-    skip_height: i32,
-    filter_width: i32,
-    filter_height: i32,
-    in_channels: i32,
-    out_channels: i32,
-    mut output: *mut *mut f32,
-    out_stride: i32,
-    mut start_idx: i32,
-    mut weights: *const f32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_f32x4x2(s: &[f32; 8]) -> (float32x4_t, float32x4_t) {
+    let a = load_f32x4(array_ref(s, 0));
+    let b = load_f32x4(array_ref(s, 4));
+    (vuzp1q_f32(a, b), vuzp2q_f32(a, b))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_f32x4x4(s: &[f32; 16]) -> [float32x4_t; 4] {
+    let r0 = load_f32x4(array_ref(s, 0));
+    let r1 = load_f32x4(array_ref(s, 4));
+    let r2 = load_f32x4(array_ref(s, 8));
+    let r3 = load_f32x4(array_ref(s, 12));
+    let e0 = vuzp1q_f32(r0, r1);
+    let o0 = vuzp2q_f32(r0, r1);
+    let e1 = vuzp1q_f32(r2, r3);
+    let o1 = vuzp2q_f32(r2, r3);
+    [
+        vuzp1q_f32(e0, e1),
+        vuzp1q_f32(o0, o1),
+        vuzp2q_f32(e0, e1),
+        vuzp2q_f32(o0, o1),
+    ]
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+fn cnn_convolve_2x2_large_channel_neon(
+    input: &[f32],
+    in_width: usize,
+    in_height: usize,
+    in_stride: usize,
+    bias_val: f32,
+    skip_width: usize,
+    skip_height: usize,
+    filter_width: usize,
+    filter_height: usize,
+    in_channels: usize,
+    output: &mut [MaybeUninit<f32>],
+    out_stride: usize,
+    weights: &[f32],
 ) {
     debug_assert!(filter_height == 2 && filter_width == 2);
     debug_assert!(skip_width == 2 && skip_height == 2);
     debug_assert!(in_width >= 16);
-    let in_size: i32 = in_height * in_width;
+    let in_size = in_height * in_width;
+    let bias_v: float32x4_t = vdupq_n_f32(bias_val);
+    let (w_chunks, _) = weights[..in_channels * 4].as_chunks::<8>();
+
+    if in_width == 16 && in_height == 16 && in_stride == 16 {
+        let (ch_pairs, _) = input.as_chunks::<512>();
+        let zero = vdupq_n_f32(0.0);
+        for h_idx in 0..8 {
+            let mut sum0: [float32x4_t; 4] = [bias_v, zero, zero, zero];
+            let mut sum1: [float32x4_t; 4] = [bias_v, zero, zero, zero];
+            for (w8, ch2) in w_chunks.iter().zip(ch_pairs.iter()) {
+                let weights0: float32x4_t = load_f32x4(array_ref(w8, 0));
+                let weights1: float32x4_t = load_f32x4(array_ref(w8, 4));
+                let (ch2_rows, _) = ch2.as_chunks::<32>();
+                let r0 = &ch2_rows[h_idx];
+                let r1 = &ch2_rows[8 + h_idx];
+
+                let in0_lo_0 = load_f32x4x2(array_ref(r0, 0));
+                let in0_hi_0 = load_f32x4x2(array_ref(r0, 16));
+                let in1_lo_0 = load_f32x4x2(array_ref(r1, 0));
+                let in1_hi_0 = load_f32x4x2(array_ref(r1, 16));
+
+                sum0[0] = vmlaq_laneq_f32::<0>(sum0[0], in0_lo_0.0, weights0);
+                sum0[0] = vmlaq_laneq_f32::<1>(sum0[0], in0_lo_0.1, weights0);
+                sum0[1] = vmlaq_laneq_f32::<2>(sum0[1], in0_hi_0.0, weights0);
+                sum0[1] = vmlaq_laneq_f32::<3>(sum0[1], in0_hi_0.1, weights0);
+                sum0[2] = vmlaq_laneq_f32::<0>(sum0[2], in1_lo_0.0, weights1);
+                sum0[2] = vmlaq_laneq_f32::<1>(sum0[2], in1_lo_0.1, weights1);
+                sum0[3] = vmlaq_laneq_f32::<2>(sum0[3], in1_hi_0.0, weights1);
+                sum0[3] = vmlaq_laneq_f32::<3>(sum0[3], in1_hi_0.1, weights1);
+
+                let in0_lo_1 = load_f32x4x2(array_ref(r0, 8));
+                let in0_hi_1 = load_f32x4x2(array_ref(r0, 24));
+                let in1_lo_1 = load_f32x4x2(array_ref(r1, 8));
+                let in1_hi_1 = load_f32x4x2(array_ref(r1, 24));
+
+                sum1[0] = vmlaq_laneq_f32::<0>(sum1[0], in0_lo_1.0, weights0);
+                sum1[0] = vmlaq_laneq_f32::<1>(sum1[0], in0_lo_1.1, weights0);
+                sum1[1] = vmlaq_laneq_f32::<2>(sum1[1], in0_hi_1.0, weights0);
+                sum1[1] = vmlaq_laneq_f32::<3>(sum1[1], in0_hi_1.1, weights0);
+                sum1[2] = vmlaq_laneq_f32::<0>(sum1[2], in1_lo_1.0, weights1);
+                sum1[2] = vmlaq_laneq_f32::<1>(sum1[2], in1_lo_1.1, weights1);
+                sum1[3] = vmlaq_laneq_f32::<2>(sum1[3], in1_hi_1.0, weights1);
+                sum1[3] = vmlaq_laneq_f32::<3>(sum1[3], in1_hi_1.1, weights1);
+            }
+            let out8: &mut [MaybeUninit<f32>; 8] = array_mut(output, h_idx * out_stride);
+            store_f32x4(array_mut(out8, 0), add_f32x4_x4(&sum0));
+            store_f32x4(array_mut(out8, 4), add_f32x4_x4(&sum1));
+        }
+        return;
+    }
+
+    let mut in_row = 0usize;
+    let mut out_row = 0usize;
+    let mut h = 0usize;
 
     loop {
-        let bias_v: float32x4_t = vdupq_n_f32(*bias.offset(0));
-        let weight_ptr0: *const f32 = weights;
-        let mut in_ptr0: *const f32 = *input;
-        let mut out_ptr0: *mut f32 = *output;
-        let mut h: i32 = 0;
+        let mut in_col = in_row;
+        let mut out_col = out_row;
+        let mut w = 0usize;
 
         loop {
-            let mut in_ptr1: *const f32 = in_ptr0;
-            let mut out_ptr1: *mut f32 = out_ptr0;
-            let mut w: i32 = 0;
+            let mut in_ch = in_col;
+            let mut sum0: [float32x4_t; 4] = [
+                bias_v,
+                vdupq_n_f32(0.0),
+                vdupq_n_f32(0.0),
+                vdupq_n_f32(0.0),
+            ];
+            let mut sum1: [float32x4_t; 4] = [
+                bias_v,
+                vdupq_n_f32(0.0),
+                vdupq_n_f32(0.0),
+                vdupq_n_f32(0.0),
+            ];
 
-            loop {
-                let mut weight_ptr1: *const f32 = weight_ptr0;
-                let mut in_ptr2: *const f32 = in_ptr1;
-                let mut k: i32 = 0;
-                let mut sum0: [float32x4_t; 4] = [bias_v, vdupq_n_f32(0.0), vdupq_n_f32(0.0),
-                                                  vdupq_n_f32(0.0)];
-                let mut sum1: [float32x4_t; 4] = [bias_v, vdupq_n_f32(0.0), vdupq_n_f32(0.0),
-                                                  vdupq_n_f32(0.0)];
+            for w8 in w_chunks {
+                let weights0: float32x4_t = load_f32x4(array_ref(w8, 0));
+                let weights1: float32x4_t = load_f32x4(array_ref(w8, 4));
 
-                loop {
-                    let weights0: float32x4_t = vld1q_f32(weight_ptr1);
-                    let weights1: float32x4_t = vld1q_f32(weight_ptr1.offset(4));
-                    let weights0_lo: float32x2_t = vget_low_f32(weights0);
-                    let weights0_hi: float32x2_t = vget_high_f32(weights0);
-                    let weights1_lo: float32x2_t = vget_low_f32(weights1);
-                    let weights1_hi: float32x2_t = vget_high_f32(weights1);
+                let r0_lo: &[f32; 16] = array_ref(input, in_ch);
+                let r0_hi: &[f32; 16] = array_ref(input, in_ch + in_stride);
+                let r1_lo: &[f32; 16] = array_ref(input, in_ch + in_size);
+                let r1_hi: &[f32; 16] = array_ref(input, in_ch + in_size + in_stride);
 
-                    let in0_lo_0: float32x4x2_t = vld2q_f32(in_ptr2);
-                    let in0_hi_0: float32x4x2_t = vld2q_f32(in_ptr2.offset(in_stride as isize));
-                    let in1_lo_0: float32x4x2_t = vld2q_f32(in_ptr2.offset(in_size as isize));
-                    let in1_hi_0: float32x4x2_t =
-                        vld2q_f32(in_ptr2.offset((in_size + in_stride) as isize));
+                let in0_lo_0 = load_f32x4x2(array_ref(r0_lo, 0));
+                let in0_hi_0 = load_f32x4x2(array_ref(r0_hi, 0));
+                let in1_lo_0 = load_f32x4x2(array_ref(r1_lo, 0));
+                let in1_hi_0 = load_f32x4x2(array_ref(r1_hi, 0));
 
-                    sum0[0] = vmlaq_lane_f32::<0>(sum0[0], in0_lo_0.0, weights0_lo);
-                    sum0[0] = vmlaq_lane_f32::<1>(sum0[0], in0_lo_0.1, weights0_lo);
+                sum0[0] = vmlaq_laneq_f32::<0>(sum0[0], in0_lo_0.0, weights0);
+                sum0[0] = vmlaq_laneq_f32::<1>(sum0[0], in0_lo_0.1, weights0);
 
-                    sum0[1] = vmlaq_lane_f32::<0>(sum0[1], in0_hi_0.0, weights0_hi);
-                    sum0[1] = vmlaq_lane_f32::<1>(sum0[1], in0_hi_0.1, weights0_hi);
+                sum0[1] = vmlaq_laneq_f32::<2>(sum0[1], in0_hi_0.0, weights0);
+                sum0[1] = vmlaq_laneq_f32::<3>(sum0[1], in0_hi_0.1, weights0);
 
-                    sum0[2] = vmlaq_lane_f32::<0>(sum0[2], in1_lo_0.0, weights1_lo);
-                    sum0[2] = vmlaq_lane_f32::<1>(sum0[2], in1_lo_0.1, weights1_lo);
+                sum0[2] = vmlaq_laneq_f32::<0>(sum0[2], in1_lo_0.0, weights1);
+                sum0[2] = vmlaq_laneq_f32::<1>(sum0[2], in1_lo_0.1, weights1);
 
-                    sum0[3] = vmlaq_lane_f32::<0>(sum0[3], in1_hi_0.0, weights1_hi);
-                    sum0[3] = vmlaq_lane_f32::<1>(sum0[3], in1_hi_0.1, weights1_hi);
+                sum0[3] = vmlaq_laneq_f32::<2>(sum0[3], in1_hi_0.0, weights1);
+                sum0[3] = vmlaq_laneq_f32::<3>(sum0[3], in1_hi_0.1, weights1);
 
-                    let in0_lo_1: float32x4x2_t = vld2q_f32(in_ptr2.offset(8));
-                    let in0_hi_1: float32x4x2_t =
-                        vld2q_f32(in_ptr2.offset((in_stride + 8) as isize));
-                    let in1_lo_1: float32x4x2_t = vld2q_f32(in_ptr2.offset((in_size + 8) as isize));
-                    let in1_hi_1: float32x4x2_t =
-                        vld2q_f32(in_ptr2.offset((in_size + in_stride + 8) as isize));
+                let in0_lo_1 = load_f32x4x2(array_ref(r0_lo, 8));
+                let in0_hi_1 = load_f32x4x2(array_ref(r0_hi, 8));
+                let in1_lo_1 = load_f32x4x2(array_ref(r1_lo, 8));
+                let in1_hi_1 = load_f32x4x2(array_ref(r1_hi, 8));
 
-                    sum1[0] = vmlaq_lane_f32::<0>(sum1[0], in0_lo_1.0, weights0_lo);
-                    sum1[0] = vmlaq_lane_f32::<1>(sum1[0], in0_lo_1.1, weights0_lo);
+                sum1[0] = vmlaq_laneq_f32::<0>(sum1[0], in0_lo_1.0, weights0);
+                sum1[0] = vmlaq_laneq_f32::<1>(sum1[0], in0_lo_1.1, weights0);
 
-                    sum1[1] = vmlaq_lane_f32::<0>(sum1[1], in0_hi_1.0, weights0_hi);
-                    sum1[1] = vmlaq_lane_f32::<1>(sum1[1], in0_hi_1.1, weights0_hi);
+                sum1[1] = vmlaq_laneq_f32::<2>(sum1[1], in0_hi_1.0, weights0);
+                sum1[1] = vmlaq_laneq_f32::<3>(sum1[1], in0_hi_1.1, weights0);
 
-                    sum1[2] = vmlaq_lane_f32::<0>(sum1[2], in1_lo_1.0, weights1_lo);
-                    sum1[2] = vmlaq_lane_f32::<1>(sum1[2], in1_lo_1.1, weights1_lo);
+                sum1[2] = vmlaq_laneq_f32::<0>(sum1[2], in1_lo_1.0, weights1);
+                sum1[2] = vmlaq_laneq_f32::<1>(sum1[2], in1_lo_1.1, weights1);
 
-                    sum1[3] = vmlaq_lane_f32::<0>(sum1[3], in1_hi_1.0, weights1_hi);
-                    sum1[3] = vmlaq_lane_f32::<1>(sum1[3], in1_hi_1.1, weights1_hi);
+                sum1[3] = vmlaq_laneq_f32::<2>(sum1[3], in1_hi_1.0, weights1);
+                sum1[3] = vmlaq_laneq_f32::<3>(sum1[3], in1_hi_1.1, weights1);
 
-                    weight_ptr1 = weight_ptr1.offset(8);
-                    in_ptr2 = in_ptr2.offset((2 * in_size) as isize);
-                    k += 2;
-                    if !(k < in_channels) {
-                        break;
-                    }
-                }
-
-                vst1q_f32(out_ptr1, add_f32x4_x4(&sum0));
-                vst1q_f32(out_ptr1.offset(4), add_f32x4_x4(&sum1));
-
-                out_ptr1 = out_ptr1.offset(8);
-                in_ptr1 = in_ptr1.offset((8 * skip_width) as isize);
-                w += 8 * skip_width;
-                if !(w < in_width - filter_width + 1) {
-                    break;
-                }
+                in_ch += 2 * in_size;
             }
 
-            out_ptr0 = out_ptr0.offset(out_stride as isize);
-            in_ptr0 = in_ptr0.offset((skip_height * in_stride) as isize);
-            h += skip_height;
-            if !(h < in_height - filter_height + 1) {
+            let out8: &mut [MaybeUninit<f32>; 8] = array_mut(output, out_col);
+            store_f32x4(array_mut(out8, 0), add_f32x4_x4(&sum0));
+            store_f32x4(array_mut(out8, 4), add_f32x4_x4(&sum1));
+
+            out_col += 8;
+            in_col += 8 * skip_width;
+            w += 8 * skip_width;
+            if !(w < in_width - filter_width + 1) {
                 break;
             }
         }
 
-        bias = bias.offset(1);
-        output = output.offset(1);
-        weights = weights.offset((in_channels * filter_height * filter_width) as isize);
-        start_idx += 1;
-        if !(start_idx < out_channels) {
+        out_row += out_stride;
+        in_row += skip_height * in_stride;
+        h += skip_height;
+        if !(h < in_height - filter_height + 1) {
             break;
         }
     }
 }
 
-#[inline(always)]
-unsafe fn av1_cnn_convolve_no_maxpool_padding_valid_2x2_neon(
-    mut input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    mut bias: *const f32,
-    skip_width: i32,
-    skip_height: i32,
-    filter_width: i32,
-    filter_height: i32,
-    in_channels: i32,
-    out_channels: i32,
-    mut output: *mut *mut f32,
-    out_stride: i32,
-    mut start_idx: i32,
-    mut weights: *const f32,
+#[inline]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+fn cnn_convolve_2x2_channel_neon(
+    input: &[f32],
+    in_width: usize,
+    in_height: usize,
+    in_stride: usize,
+    bias_val: f32,
+    skip_width: usize,
+    skip_height: usize,
+    filter_width: usize,
+    filter_height: usize,
+    in_channels: usize,
+    output: &mut [MaybeUninit<f32>],
+    out_stride: usize,
+    weights: &[f32],
 ) {
     debug_assert!(filter_height == 2 && filter_width == 2);
     debug_assert!(skip_width == 2 && skip_height == 2);
     debug_assert!(in_width == 8);
-    let in_size: i32 = in_height * in_width;
+    let in_size = in_height * in_width;
+    let bias_v: float32x4_t = vdupq_n_f32(bias_val);
+    let (w_chunks, _) = weights[..in_channels * 4].as_chunks::<8>();
+
+    if in_height == 8 && in_stride == 8 {
+        let (ch_pairs, _) = input.as_chunks::<128>();
+        let zero = vdupq_n_f32(0.0);
+        for h_idx in 0..4 {
+            let mut sum: [float32x4_t; 4] = [bias_v, zero, zero, zero];
+            for (w8, ch2) in w_chunks.iter().zip(ch_pairs.iter()) {
+                let weights0: float32x4_t = load_f32x4(array_ref(w8, 0));
+                let weights1: float32x4_t = load_f32x4(array_ref(w8, 4));
+                let (ch2_rows, _) = ch2.as_chunks::<16>();
+                let r0 = &ch2_rows[h_idx];
+                let r1 = &ch2_rows[4 + h_idx];
+
+                let in0_lo = load_f32x4x2(array_ref(r0, 0));
+                let in0_hi = load_f32x4x2(array_ref(r0, 8));
+                let in1_lo = load_f32x4x2(array_ref(r1, 0));
+                let in1_hi = load_f32x4x2(array_ref(r1, 8));
+
+                sum[0] = vmlaq_laneq_f32::<0>(sum[0], in0_lo.0, weights0);
+                sum[0] = vmlaq_laneq_f32::<1>(sum[0], in0_lo.1, weights0);
+                sum[1] = vmlaq_laneq_f32::<2>(sum[1], in0_hi.0, weights0);
+                sum[1] = vmlaq_laneq_f32::<3>(sum[1], in0_hi.1, weights0);
+                sum[2] = vmlaq_laneq_f32::<0>(sum[2], in1_lo.0, weights1);
+                sum[2] = vmlaq_laneq_f32::<1>(sum[2], in1_lo.1, weights1);
+                sum[3] = vmlaq_laneq_f32::<2>(sum[3], in1_hi.0, weights1);
+                sum[3] = vmlaq_laneq_f32::<3>(sum[3], in1_hi.1, weights1);
+            }
+            store_f32x4(array_mut(output, h_idx * out_stride), add_f32x4_x4(&sum));
+        }
+        return;
+    }
+
+    let mut in_row = 0usize;
+    let mut out_row = 0usize;
+    let mut h = 0usize;
+
     loop {
-        let bias_v: float32x4_t = vdupq_n_f32(*bias);
-        let weight_ptr0: *const f32 = weights;
-        let mut in_ptr0: *const f32 = *input;
-        let mut out_ptr0: *mut f32 = *output;
-        let mut h: i32 = 0;
+        let mut in_col = in_row;
+        let mut out_col = out_row;
+        let mut w = 0usize;
 
         loop {
-            let mut in_ptr1: *const f32 = in_ptr0;
-            let mut out_ptr1: *mut f32 = out_ptr0;
-            let mut w: i32 = 0;
+            let mut in_ch = in_col;
+            let mut sum: [float32x4_t; 4] = [
+                bias_v,
+                vdupq_n_f32(0.0),
+                vdupq_n_f32(0.0),
+                vdupq_n_f32(0.0),
+            ];
 
-            loop {
-                let mut weight_ptr1: *const f32 = weight_ptr0;
-                let mut in_ptr2: *const f32 = in_ptr1;
-                let mut k: i32 = 0;
-                let mut sum: [float32x4_t; 4] = [bias_v, vdupq_n_f32(0.0), vdupq_n_f32(0.0),
-                                                 vdupq_n_f32(0.0)];
+            for w8 in w_chunks {
+                let weights0: float32x4_t = load_f32x4(array_ref(w8, 0));
+                let weights1: float32x4_t = load_f32x4(array_ref(w8, 4));
 
-                loop {
-                    let weights0: float32x4_t = vld1q_f32(weight_ptr1);
-                    let weights1: float32x4_t = vld1q_f32(weight_ptr1.offset(4));
-                    let weights0_lo: float32x2_t = vget_low_f32(weights0);
-                    let weights0_hi: float32x2_t = vget_high_f32(weights0);
-                    let weights1_lo: float32x2_t = vget_low_f32(weights1);
-                    let weights1_hi: float32x2_t = vget_high_f32(weights1);
+                let in0_lo = load_f32x4x2(array_ref(input, in_ch));
+                let in0_hi = load_f32x4x2(array_ref(input, in_ch + in_stride));
+                let in1_lo = load_f32x4x2(array_ref(input, in_ch + in_size));
+                let in1_hi = load_f32x4x2(array_ref(input, in_ch + in_size + in_stride));
 
-                    let in0_lo: float32x4x2_t = vld2q_f32(in_ptr2);
-                    let in0_hi: float32x4x2_t = vld2q_f32(in_ptr2.offset(in_stride as isize));
-                    let in1_lo: float32x4x2_t = vld2q_f32(in_ptr2.offset(in_size as isize));
-                    let in1_hi: float32x4x2_t =
-                        vld2q_f32(in_ptr2.offset((in_size + in_stride) as isize));
+                sum[0] = vmlaq_laneq_f32::<0>(sum[0], in0_lo.0, weights0);
+                sum[0] = vmlaq_laneq_f32::<1>(sum[0], in0_lo.1, weights0);
 
-                    sum[0] = vmlaq_lane_f32::<0>(sum[0], in0_lo.0, weights0_lo);
-                    sum[0] = vmlaq_lane_f32::<1>(sum[0], in0_lo.1, weights0_lo);
+                sum[1] = vmlaq_laneq_f32::<2>(sum[1], in0_hi.0, weights0);
+                sum[1] = vmlaq_laneq_f32::<3>(sum[1], in0_hi.1, weights0);
 
-                    sum[1] = vmlaq_lane_f32::<0>(sum[1], in0_hi.0, weights0_hi);
-                    sum[1] = vmlaq_lane_f32::<1>(sum[1], in0_hi.1, weights0_hi);
+                sum[2] = vmlaq_laneq_f32::<0>(sum[2], in1_lo.0, weights1);
+                sum[2] = vmlaq_laneq_f32::<1>(sum[2], in1_lo.1, weights1);
 
-                    sum[2] = vmlaq_lane_f32::<0>(sum[2], in1_lo.0, weights1_lo);
-                    sum[2] = vmlaq_lane_f32::<1>(sum[2], in1_lo.1, weights1_lo);
+                sum[3] = vmlaq_laneq_f32::<2>(sum[3], in1_hi.0, weights1);
+                sum[3] = vmlaq_laneq_f32::<3>(sum[3], in1_hi.1, weights1);
 
-                    sum[3] = vmlaq_lane_f32::<0>(sum[3], in1_hi.0, weights1_hi);
-                    sum[3] = vmlaq_lane_f32::<1>(sum[3], in1_hi.1, weights1_hi);
-
-                    weight_ptr1 = weight_ptr1.offset(8);
-                    in_ptr2 = in_ptr2.offset((2 * in_size) as isize);
-                    k += 2;
-                    if !(k < in_channels) {
-                        break;
-                    }
-                }
-
-                vst1q_f32(out_ptr1, add_f32x4_x4(&sum));
-
-                out_ptr1 = out_ptr1.offset(4);
-                in_ptr1 = in_ptr1.offset((4 * skip_width) as isize);
-                w += 4 * skip_width;
-                if !(w < in_width - filter_width + 1) {
-                    break;
-                }
+                in_ch += 2 * in_size;
             }
 
-            out_ptr0 = out_ptr0.offset(out_stride as isize);
-            in_ptr0 = in_ptr0.offset((skip_height * in_stride) as isize);
-            h += skip_height;
-            if !(h < in_height - filter_height + 1) {
+            store_f32x4(array_mut(output, out_col), add_f32x4_x4(&sum));
+
+            out_col += 4;
+            in_col += 4 * skip_width;
+            w += 4 * skip_width;
+            if !(w < in_width - filter_width + 1) {
                 break;
             }
         }
 
-        bias = bias.offset(1);
-        output = output.offset(1);
-        weights = weights.offset((in_channels * filter_height * filter_width) as isize);
-        start_idx += 1;
-        if !(start_idx < out_channels) {
+        out_row += out_stride;
+        in_row += skip_height * in_stride;
+        h += skip_height;
+        if !(h < in_height - filter_height + 1) {
             break;
         }
     }
 }
 
-#[inline(always)]
-unsafe fn av1_cnn_convolve_no_maxpool_padding_valid_5x5_neon(
-    mut input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    mut bias: *const f32,
-    skip_width: i32,
-    skip_height: i32,
-    filter_width: i32,
-    filter_height: i32,
-    in_channels: i32,
-    out_channels: i32,
-    mut output: *mut *mut f32,
-    out_stride: i32,
-    mut start_idx: i32,
-    mut weights: *const f32,
+#[inline]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+fn cnn_convolve_5x5_channel_neon(
+    input: &[f32],
+    in_width: usize,
+    in_height: usize,
+    in_stride: usize,
+    bias_val: f32,
+    skip_width: usize,
+    skip_height: usize,
+    filter_width: usize,
+    filter_height: usize,
+    output: &mut [MaybeUninit<f32>],
+    out_stride: usize,
+    weights: &[f32; 25],
 ) {
     debug_assert!(filter_height == 5 && filter_width == 5);
     debug_assert!(skip_width == 4 && skip_height == 4);
     debug_assert!(in_width >= 16);
-    debug_assert!(in_channels == 1);
-    let _ = in_channels;
+
+    let bias_v: float32x4_t = vdupq_n_f32(bias_val);
+    let weight_0_3: float32x4_t = load_f32x4(array_ref(weights, 0));
+    let weight_4_7: float32x4_t = load_f32x4(array_ref(weights, 4));
+    let weight_8_11: float32x4_t = load_f32x4(array_ref(weights, 8));
+    let weight_12_15: float32x4_t = load_f32x4(array_ref(weights, 12));
+    let weight_16_19: float32x4_t = load_f32x4(array_ref(weights, 16));
+    let weight_20_23: float32x4_t = load_f32x4(array_ref(weights, 20));
+    let weight_24: float32x4_t = vdupq_n_f32(weights[24]);
+
+    let mut in_row = 0usize;
+    let mut out_row = 0usize;
+    let mut h = 0usize;
+    let w_end = in_width - filter_width + 1;
+    let h_end = in_height - filter_height + 1;
+    let n_w_steps = (w_end + 15) >> 4;
 
     loop {
-        let bias_v: float32x4_t = vdupq_n_f32(*bias);
-        let mut in_ptr0: *const f32 = *input;
-        let weights_ptr0: *const f32 = weights;
-        let mut out_ptr0: *mut f32 = *output;
-        let mut h: i32 = 0;
+        let row0 = &input[in_row..in_row + in_width];
+        let row1 = &input[in_row + in_stride..in_row + in_stride + in_width];
+        let row2 = &input[in_row + 2 * in_stride..in_row + 2 * in_stride + in_width];
+        let row3 = &input[in_row + 3 * in_stride..in_row + 3 * in_stride + in_width];
+        let row4 = &input[in_row + 4 * in_stride..in_row + 4 * in_stride + in_width];
+        let (out_chunks, _) = output[out_row..out_row + n_w_steps * 4].as_chunks_mut::<4>();
+        let mut x = 0usize;
 
-        loop {
-            let mut in_ptr1: *const f32 = in_ptr0;
-            let mut out_ptr1: *mut f32 = out_ptr0;
-            let mut w: i32 = 0;
+        for out4 in out_chunks.iter_mut() {
+            let mut sum: [float32x4_t; 2] = [bias_v, vdupq_n_f32(0.0)];
 
-            loop {
-                let mut sum: [float32x4_t; 2] = [bias_v, vdupq_n_f32(0.0)];
+            let r0: &[f32; 17] = array_ref(row0, x);
+            let r1: &[f32; 17] = array_ref(row1, x);
+            let r2: &[f32; 17] = array_ref(row2, x);
+            let r3: &[f32; 17] = array_ref(row3, x);
+            let r4: &[f32; 17] = array_ref(row4, x);
 
-                let weight_0_3: float32x4_t = vld1q_f32(weights_ptr0);
-                let weight_4_7: float32x4_t = vld1q_f32(weights_ptr0.offset(4));
-                let weight_8_11: float32x4_t = vld1q_f32(weights_ptr0.offset(8));
-                let weight_12_15: float32x4_t = vld1q_f32(weights_ptr0.offset(12));
-                let weight_16_19: float32x4_t = vld1q_f32(weights_ptr0.offset(16));
-                let weight_20_23: float32x4_t = vld1q_f32(weights_ptr0.offset(20));
+            let in0 = load_f32x4x4(array_ref(r0, 0));
+            let in1 = load_f32x4x4(array_ref(r1, 0));
+            let in2 = load_f32x4x4(array_ref(r2, 0));
+            let in3 = load_f32x4x4(array_ref(r3, 0));
+            let in4 = load_f32x4x4(array_ref(r4, 0));
 
-                let weight_0_3_lo: float32x2_t = vget_low_f32(weight_0_3);
-                let weight_0_3_hi: float32x2_t = vget_high_f32(weight_0_3);
-                let weight_4_7_lo: float32x2_t = vget_low_f32(weight_4_7);
-                let weight_4_7_hi: float32x2_t = vget_high_f32(weight_4_7);
-                let weight_8_11_lo: float32x2_t = vget_low_f32(weight_8_11);
-                let weight_8_11_hi: float32x2_t = vget_high_f32(weight_8_11);
-                let weight_12_15_lo: float32x2_t = vget_low_f32(weight_12_15);
-                let weight_12_15_hi: float32x2_t = vget_high_f32(weight_12_15);
-                let weight_16_19_lo: float32x2_t = vget_low_f32(weight_16_19);
-                let weight_16_19_hi: float32x2_t = vget_high_f32(weight_16_19);
-                let weight_20_23_lo: float32x2_t = vget_low_f32(weight_20_23);
-                let weight_20_23_hi: float32x2_t = vget_high_f32(weight_20_23);
+            let in0_4: float32x4_t = vextq_f32::<1>(in0[0], vdupq_n_f32(r0[16]));
+            let in1_4: float32x4_t = vextq_f32::<1>(in1[0], vdupq_n_f32(r1[16]));
+            let in2_4: float32x4_t = vextq_f32::<1>(in2[0], vdupq_n_f32(r2[16]));
+            let in3_4: float32x4_t = vextq_f32::<1>(in3[0], vdupq_n_f32(r3[16]));
+            let in4_4: float32x4_t = vextq_f32::<1>(in4[0], vdupq_n_f32(r4[16]));
 
-                let in0: float32x4x4_t = vld4q_f32(in_ptr1.offset((0 * in_stride) as isize));
-                let in1: float32x4x4_t = vld4q_f32(in_ptr1.offset((1 * in_stride) as isize));
-                let in2: float32x4x4_t = vld4q_f32(in_ptr1.offset((2 * in_stride) as isize));
-                let in3: float32x4x4_t = vld4q_f32(in_ptr1.offset((3 * in_stride) as isize));
-                let in4: float32x4x4_t = vld4q_f32(in_ptr1.offset((4 * in_stride) as isize));
+            // Kernel row 0.
+            sum[0] = vmlaq_laneq_f32::<0>(sum[0], in0[0], weight_0_3);
+            sum[1] = vmlaq_laneq_f32::<1>(sum[1], in0[1], weight_0_3);
+            sum[0] = vmlaq_laneq_f32::<2>(sum[0], in0[2], weight_0_3);
+            sum[1] = vmlaq_laneq_f32::<3>(sum[1], in0[3], weight_0_3);
+            sum[0] = vmlaq_laneq_f32::<0>(sum[0], in0_4, weight_4_7);
 
-                let in0_4: float32x4_t = vextq_f32::<1>(
-                    in0.0, vdupq_n_f32(*in_ptr1.offset((16 + 0 * in_stride) as isize)));
-                let in1_4: float32x4_t = vextq_f32::<1>(
-                    in1.0, vdupq_n_f32(*in_ptr1.offset((16 + 1 * in_stride) as isize)));
-                let in2_4: float32x4_t = vextq_f32::<1>(
-                    in2.0, vdupq_n_f32(*in_ptr1.offset((16 + 2 * in_stride) as isize)));
-                let in3_4: float32x4_t = vextq_f32::<1>(
-                    in3.0, vdupq_n_f32(*in_ptr1.offset((16 + 3 * in_stride) as isize)));
-                let in4_4: float32x4_t = vextq_f32::<1>(
-                    in4.0, vdupq_n_f32(*in_ptr1.offset((16 + 4 * in_stride) as isize)));
+            // Kernel row 1.
+            sum[1] = vmlaq_laneq_f32::<1>(sum[1], in1[0], weight_4_7);
+            sum[0] = vmlaq_laneq_f32::<2>(sum[0], in1[1], weight_4_7);
+            sum[1] = vmlaq_laneq_f32::<3>(sum[1], in1[2], weight_4_7);
+            sum[0] = vmlaq_laneq_f32::<0>(sum[0], in1[3], weight_8_11);
+            sum[1] = vmlaq_laneq_f32::<1>(sum[1], in1_4, weight_8_11);
 
-                // Kernel row 0.
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in0.0, weight_0_3_lo);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in0.1, weight_0_3_lo);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in0.2, weight_0_3_hi);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in0.3, weight_0_3_hi);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in0_4, weight_4_7_lo);
+            // Kernel row 2.
+            sum[0] = vmlaq_laneq_f32::<2>(sum[0], in2[0], weight_8_11);
+            sum[1] = vmlaq_laneq_f32::<3>(sum[1], in2[1], weight_8_11);
+            sum[0] = vmlaq_laneq_f32::<0>(sum[0], in2[2], weight_12_15);
+            sum[1] = vmlaq_laneq_f32::<1>(sum[1], in2[3], weight_12_15);
+            sum[0] = vmlaq_laneq_f32::<2>(sum[0], in2_4, weight_12_15);
 
-                // Kernel row 1.
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in1.0, weight_4_7_lo);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in1.1, weight_4_7_hi);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in1.2, weight_4_7_hi);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in1.3, weight_8_11_lo);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in1_4, weight_8_11_lo);
+            // Kernel row 3.
+            sum[1] = vmlaq_laneq_f32::<3>(sum[1], in3[0], weight_12_15);
+            sum[0] = vmlaq_laneq_f32::<0>(sum[0], in3[1], weight_16_19);
+            sum[1] = vmlaq_laneq_f32::<1>(sum[1], in3[2], weight_16_19);
+            sum[0] = vmlaq_laneq_f32::<2>(sum[0], in3[3], weight_16_19);
+            sum[1] = vmlaq_laneq_f32::<3>(sum[1], in3_4, weight_16_19);
 
-                // Kernel row 2.
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in2.0, weight_8_11_hi);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in2.1, weight_8_11_hi);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in2.2, weight_12_15_lo);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in2.3, weight_12_15_lo);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in2_4, weight_12_15_hi);
+            // Kernel row 4.
+            sum[0] = vmlaq_laneq_f32::<0>(sum[0], in4[0], weight_20_23);
+            sum[1] = vmlaq_laneq_f32::<1>(sum[1], in4[1], weight_20_23);
+            sum[0] = vmlaq_laneq_f32::<2>(sum[0], in4[2], weight_20_23);
+            sum[1] = vmlaq_laneq_f32::<3>(sum[1], in4[3], weight_20_23);
+            sum[0] = vmlaq_f32(sum[0], weight_24, in4_4);
 
-                // Kernel row 3.
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in3.0, weight_12_15_hi);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in3.1, weight_16_19_lo);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in3.2, weight_16_19_lo);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in3.3, weight_16_19_hi);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in3_4, weight_16_19_hi);
-
-                // Kernel row 4.
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in4.0, weight_20_23_lo);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in4.1, weight_20_23_lo);
-                sum[0] = vmlaq_lane_f32::<0>(sum[0], in4.2, weight_20_23_hi);
-                sum[1] = vmlaq_lane_f32::<1>(sum[1], in4.3, weight_20_23_hi);
-                sum[0] = vmlaq_f32(sum[0], vdupq_n_f32(*weights_ptr0.offset(24)), in4_4);
-
-                vst1q_f32(out_ptr1, vaddq_f32(sum[0], sum[1]));
-
-                out_ptr1 = out_ptr1.offset(4);
-                in_ptr1 = in_ptr1.offset((4 * skip_width) as isize);
-                w += 4 * skip_width;
-                if !(w < in_width - filter_width + 1) {
-                    break;
-                }
-            }
-
-            out_ptr0 = out_ptr0.offset(out_stride as isize);
-            in_ptr0 = in_ptr0.offset((skip_height * in_stride) as isize);
-            h += skip_height;
-            if !(h < in_height - filter_height + 1) {
-                break;
-            }
+            store_f32x4(out4, vaddq_f32(sum[0], sum[1]));
+            x += 4 * skip_width;
         }
 
-        output = output.offset(1);
-        bias = bias.offset(1);
-        weights = weights.offset(25);
-        start_idx += 1;
-        if !(start_idx < out_channels) {
+        out_row += out_stride;
+        in_row += skip_height * in_stride;
+        h += skip_height;
+        if !(h < h_end) {
             break;
         }
     }
@@ -1167,6 +1224,13 @@ unsafe fn av1_cnn_convolve_no_maxpool_padding_valid_5x5_neon(
 // Here,
 // filter_wd = filter_width and filter_ht = filter_height,
 // skip_wd = skip_width and skip_ht = skip_height.
+// SAFETY: caller guarantees `layer_config` points to a valid `CNN_LAYER_CONFIG`
+// with `start_idx < out_channels`, `bias` points to `out_channels - start_idx`
+// readable `f32` values, `input` points to a base plane pointer covering
+// `in_channels` contiguous `in_height * in_width` planes (at `in_stride`),
+// `output` points to `out_channels - start_idx` writable (possibly
+// uninitialized) non-aliasing plane pointers of `out_height` rows at
+// `out_stride`, and any fallback path satisfies `av1_cnn_convolve_no_maxpool_padding_valid_c`.
 pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_neon(
     input: *mut *const f32,
     in_width: i32,
@@ -1179,55 +1243,128 @@ pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_neon(
     cstep: i32,
     channel_step: i32,
 ) {
-    debug_assert!(((*layer_config).skip_height == 1 && (*layer_config).skip_width == 1)
-                  || (*layer_config).maxpool == 0);
-    debug_assert!((*layer_config).filter_height > 1 || (*layer_config).filter_width > 1);
-    debug_assert!((*layer_config).pad as i32 == PADDING_VALID as i32);
+    let cfg = &*layer_config;
+    debug_assert!((cfg.skip_height == 1 && cfg.skip_width == 1) || cfg.maxpool == 0);
+    debug_assert!(cfg.filter_height > 1 || cfg.filter_width > 1);
+    debug_assert!(cfg.pad as i32 == PADDING_VALID as i32);
     debug_assert!(channel_step == 1);
-    debug_assert!(cstep == (*layer_config).in_channels * (*layer_config).out_channels);
+    debug_assert!(cstep == cfg.in_channels * cfg.out_channels);
 
-    if (*layer_config).filter_width == 5 && (*layer_config).filter_height == 5
-        && (*layer_config).skip_width == 4 && (*layer_config).skip_height == 4
+    if cfg.filter_width == 5
+        && cfg.filter_height == 5
+        && cfg.skip_width == 4
+        && cfg.skip_height == 4
     {
-        av1_cnn_convolve_no_maxpool_padding_valid_5x5_neon(
-            input, in_width, in_height, in_stride, (*layer_config).bias,
-            (*layer_config).skip_width, (*layer_config).skip_height,
-            (*layer_config).filter_width, (*layer_config).filter_height,
-            (*layer_config).in_channels, (*layer_config).out_channels, output,
-            out_stride, start_idx, weights_layer_5.as_ptr());
-    } else if (*layer_config).filter_width == 2 && (*layer_config).filter_height == 2
-        && (*layer_config).skip_width == 2 && (*layer_config).skip_height == 2
-    {
-        let mut weights: *const f32 = weights_layer_1.as_ptr();
-        if (*layer_config).output_num == LAYER_2_OUTPUT_NUM {
-            weights = weights_layer_2.as_ptr();
-        } else if (*layer_config).output_num == LAYER_3_OUTPUT_NUM {
-            weights = weights_layer_3.as_ptr();
-        } else if (*layer_config).output_num == LAYER_4_OUTPUT_NUM {
-            weights = weights_layer_4.as_ptr();
+        debug_assert!(cfg.in_channels == 1);
+        let in_w = in_width as usize;
+        let in_h = in_height as usize;
+        let in_s = in_stride as usize;
+        let out_s = out_stride as usize;
+        let out_w = (in_w - 5) / 4 + 1;
+        let out_h = (in_h - 5) / 4 + 1;
+        let in_slice = core::slice::from_raw_parts(*input, (in_h - 1) * in_s + in_w);
+        let out_len = (out_h - 1) * out_s + out_w;
+        let n_out = (cfg.out_channels - start_idx) as usize;
+        for c in 0..n_out {
+            let out_slice = core::slice::from_raw_parts_mut(
+                (*output.add(c)).cast::<MaybeUninit<f32>>(),
+                out_len,
+            );
+            cnn_convolve_5x5_channel_neon(
+                in_slice,
+                in_w,
+                in_h,
+                in_s,
+                *cfg.bias.add(c),
+                cfg.skip_width as usize,
+                cfg.skip_height as usize,
+                cfg.filter_width as usize,
+                cfg.filter_height as usize,
+                out_slice,
+                out_s,
+                array_ref(&weights_layer_5, c * 25),
+            );
         }
-        if in_width >= 16 {
-            av1_cnn_convolve_no_maxpool_padding_valid_2x2_large_neon(
-                input, in_width, in_height, in_stride, (*layer_config).bias,
-                (*layer_config).skip_width, (*layer_config).skip_height,
-                (*layer_config).filter_width, (*layer_config).filter_height,
-                (*layer_config).in_channels, (*layer_config).out_channels, output,
-                out_stride, start_idx, weights);
-        } else if in_width == 8 {
-            av1_cnn_convolve_no_maxpool_padding_valid_2x2_neon(
-                input, in_width, in_height, in_stride, (*layer_config).bias,
-                (*layer_config).skip_width, (*layer_config).skip_height,
-                (*layer_config).filter_width, (*layer_config).filter_height,
-                (*layer_config).in_channels, (*layer_config).out_channels, output,
-                out_stride, start_idx, weights);
+    } else if cfg.filter_width == 2
+        && cfg.filter_height == 2
+        && cfg.skip_width == 2
+        && cfg.skip_height == 2
+        && (in_width >= 16 || in_width == 8)
+    {
+        let weights: &[f32] = if cfg.output_num == LAYER_2_OUTPUT_NUM {
+            &weights_layer_2
+        } else if cfg.output_num == LAYER_3_OUTPUT_NUM {
+            &weights_layer_3
+        } else if cfg.output_num == LAYER_4_OUTPUT_NUM {
+            &weights_layer_4
         } else {
-            av1_cnn_convolve_no_maxpool_padding_valid_c(
-                input, in_width, in_height, in_stride, layer_config, output,
-                out_stride, start_idx, cstep, channel_step);
+            &weights_layer_1
+        };
+        let in_w = in_width as usize;
+        let in_h = in_height as usize;
+        let in_s = in_stride as usize;
+        let out_s = out_stride as usize;
+        let in_ch = cfg.in_channels as usize;
+        let in_size = in_h * in_w;
+        let in_len = (in_ch - 1) * in_size + (in_h - 1) * in_s + in_w;
+        let in_slice = core::slice::from_raw_parts(*input, in_len);
+        let out_w = (in_w - 2) / 2 + 1;
+        let out_h = (in_h - 2) / 2 + 1;
+        let out_len = (out_h - 1) * out_s + out_w;
+        let w_step = in_ch * 4;
+        let n_out = (cfg.out_channels - start_idx) as usize;
+        for c in 0..n_out {
+            let out_slice = core::slice::from_raw_parts_mut(
+                (*output.add(c)).cast::<MaybeUninit<f32>>(),
+                out_len,
+            );
+            let w_slice = &weights[c * w_step..(c + 1) * w_step];
+            if in_width >= 16 {
+                cnn_convolve_2x2_large_channel_neon(
+                    in_slice,
+                    in_w,
+                    in_h,
+                    in_s,
+                    *cfg.bias.add(c),
+                    cfg.skip_width as usize,
+                    cfg.skip_height as usize,
+                    cfg.filter_width as usize,
+                    cfg.filter_height as usize,
+                    in_ch,
+                    out_slice,
+                    out_s,
+                    w_slice,
+                );
+            } else {
+                cnn_convolve_2x2_channel_neon(
+                    in_slice,
+                    in_w,
+                    in_h,
+                    in_s,
+                    *cfg.bias.add(c),
+                    cfg.skip_width as usize,
+                    cfg.skip_height as usize,
+                    cfg.filter_width as usize,
+                    cfg.filter_height as usize,
+                    in_ch,
+                    out_slice,
+                    out_s,
+                    w_slice,
+                );
+            }
         }
     } else {
         av1_cnn_convolve_no_maxpool_padding_valid_c(
-            input, in_width, in_height, in_stride, layer_config, output, out_stride,
-            start_idx, cstep, channel_step);
+            input,
+            in_width,
+            in_height,
+            in_stride,
+            layer_config,
+            output,
+            out_stride,
+            start_idx,
+            cstep,
+            channel_step,
+        );
     }
 }
