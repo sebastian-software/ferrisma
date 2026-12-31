@@ -4189,7 +4189,7 @@ mod raw_host {
                             if is_x4 {
                                 rb.offset(offs[3]).cast_const()
                             } else {
-                                ptr::null()
+                                rb.offset(offs[2]).cast_const()
                             },
                         ];
                         (if is_x4 {
