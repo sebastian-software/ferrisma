@@ -11,18 +11,131 @@
 
 // Ported from upstream/aom/aom_dsp/aom_convolve.c.
 
+use ::core::marker::PhantomData;
 use ::core::mem::MaybeUninit;
 
+use crate::aom_dsp::variance::Plane2D;
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::types::*;
+
+/// A mutable 2D strided plane view of `height` rows, each `width` elements wide.
+///
+/// Unlike a flat `&mut [T]`, `Plane2DMut` supports arbitrary signed strides
+/// without forming references over inter-row padding or trailing padding past
+/// the final row, and works with both initialized `T` and `MaybeUninit<T>`.
+pub(crate) struct Plane2DMut<'a, T>(*mut T, isize, usize, usize, PhantomData<&'a mut T>);
+
+impl<'a, T> Plane2DMut<'a, T> {
+    // SAFETY: caller guarantees that for every `y in 0..height`,
+    // `base.offset((y as isize) * stride)` is properly aligned for `T` and
+    // points to `width` valid writable `T` elements exclusively accessible for
+    // `'a`, and that `(y as isize) * stride` does not overflow `isize` (with
+    // `height <= isize::MAX as usize`).
+    #[inline(always)]
+    pub(crate) unsafe fn from_raw(b: *mut T, s: isize, w: usize, h: usize) -> Self {
+        Self(b, s, w, h, PhantomData)
+    }
+
+    #[inline(always)]
+    pub(crate) fn width(&self) -> usize {
+        self.2
+    }
+
+    #[inline(always)]
+    pub(crate) fn height(&self) -> usize {
+        self.3
+    }
+
+    /// Returns row `y` as a mutable slice of `self.width` elements.
+    #[inline(always)]
+    pub(crate) fn row_mut(&mut self, y: usize) -> &mut [T] {
+        assert!(y < self.3);
+        if self.2 == 0 {
+            return &mut [];
+        }
+        debug_assert!(!self.0.is_null());
+        let ptr = self.0.wrapping_offset((y as isize) * self.1);
+        // SAFETY: `y < self.height` is checked above; `Plane2DMut::from_raw`
+        // guarantees that `base.offset((y as isize) * stride)` is aligned and
+        // points to `self.width` exclusively writable `T` elements, and `&mut self`
+        // prevents aliasing across concurrent row borrows.
+        unsafe { ::core::slice::from_raw_parts_mut(ptr, self.2) }
+    }
+}
+
+/// Alias-safe 2D plane views for 3-operand blend kernels (`dst`, `src0`, `src1`).
+pub(crate) enum BlendPlanes<'a, T> {
+    Disjoint {
+        dst: Plane2DMut<'a, MaybeUninit<T>>,
+        src0: Plane2D<'a, T>,
+        src1: Plane2D<'a, T>,
+    },
+    InPlaceSrc0 {
+        dst: Plane2DMut<'a, T>,
+        src1: Plane2D<'a, T>,
+    },
+    InPlaceSrc1 {
+        dst: Plane2DMut<'a, T>,
+        src0: Plane2D<'a, T>,
+    },
+    InPlaceBoth {
+        dst: Plane2DMut<'a, T>,
+    },
+}
+
+impl<'a, T> BlendPlanes<'a, T> {
+    // SAFETY: caller guarantees `dst` has `h` writable rows of `w` `T` samples
+    // at `dst_stride` (initialized if `src0 == dst` or `src1 == dst`, with
+    // matching stride), `src0` and `src1` have `h` initialized readable rows
+    // of `w` `T` samples at their strides, and any pointer unequal to `dst`
+    // does not overlap `dst`.
+    #[inline(always)]
+    pub(crate) unsafe fn from_raw(
+        d: (*mut T, u32),
+        s0: (*const T, u32),
+        s1: (*const T, u32),
+        w: usize,
+        h: usize,
+    ) -> Self {
+        let (ds, a, b) = (d.1 as isize, s0.1 as isize, s1.1 as isize);
+        match (s0.0 == d.0, s1.0 == d.0) {
+            (false, false) => {
+                let dst = Plane2DMut::from_raw(d.0.cast(), ds, w, h);
+                let src0 = Plane2D::from_raw(s0.0, a, w, h);
+                let src1 = Plane2D::from_raw(s1.0, b, w, h);
+                Self::Disjoint { dst, src0, src1 }
+            }
+            (true, false) => {
+                let dst = Plane2DMut::from_raw(d.0, ds, w, h);
+                Self::InPlaceSrc0 {
+                    dst,
+                    src1: Plane2D::from_raw(s1.0, b, w, h),
+                }
+            }
+            (false, true) => {
+                let dst = Plane2DMut::from_raw(d.0, ds, w, h);
+                Self::InPlaceSrc1 {
+                    dst,
+                    src0: Plane2D::from_raw(s0.0, a, w, h),
+                }
+            }
+            (true, true) => Self::InPlaceBoth {
+                dst: Plane2DMut::from_raw(d.0, ds, w, h),
+            },
+        }
+    }
+}
 
 #[forbid(unsafe_code)]
 mod core {
     use ::core::mem::MaybeUninit;
 
     use crate::aom_dsp::aom_dsp_common::{clip_pixel, clip_pixel_highbd};
+    use crate::aom_dsp::variance::Plane2D;
     use crate::platform::c_assert;
     use crate::types::*;
+
+    use super::Plane2DMut;
 
     pub(super) const HALF_TAPS: isize = (SUBPEL_TAPS / 2 - 1) as isize;
     pub(super) const TAPS: usize = SUBPEL_TAPS as usize;
@@ -63,11 +176,26 @@ mod core {
 
     #[inline]
     pub(super) fn horiz_col_bounds(x0_q4: i32, x_step_q4: i32, w: i32) -> (isize, usize) {
+        if w <= 0 {
+            return (0, 0);
+        }
         let first_col = (x0_q4 >> SUBPEL_BITS) as isize - HALF_TAPS;
         let last_col = ((x0_q4 + (w - 1) * x_step_q4) >> SUBPEL_BITS) as isize - HALF_TAPS;
         let min_col = first_col.min(last_col);
         let max_col = first_col.max(last_col) + TAPS as isize;
         (min_col, (max_col - min_col) as usize)
+    }
+
+    #[inline]
+    pub(super) fn vert_row_bounds(y0_q4: i32, y_step_q4: i32, h: i32) -> (isize, usize) {
+        if h <= 0 {
+            return (0, 0);
+        }
+        let first_row = (y0_q4 >> SUBPEL_BITS) as isize - HALF_TAPS;
+        let last_row = ((y0_q4 + (h - 1) * y_step_q4) >> SUBPEL_BITS) as isize - HALF_TAPS;
+        let min_row = first_row.min(last_row);
+        let max_row = first_row.max(last_row) + TAPS as isize;
+        (min_row, (max_row - min_row) as usize)
     }
 
     #[inline]
@@ -91,6 +219,29 @@ mod core {
             }
             dst_px.write(T::clip(round_shift7(sum), bd));
             x_q4 += x_step_q4;
+        }
+    }
+
+    #[inline]
+    pub(super) fn convolve_horiz<T: ConvPixel>(
+        src: Plane2D<'_, T>,
+        min_col: isize,
+        mut dst: Plane2DMut<'_, MaybeUninit<T>>,
+        x_filters: &[InterpKernel; 16],
+        x0_q4: i32,
+        x_step_q4: i32,
+        bd: i32,
+    ) {
+        for y in 0..dst.height() {
+            convolve_horiz_row(
+                src.row(y),
+                min_col,
+                dst.row_mut(y),
+                x_filters,
+                x0_q4,
+                x_step_q4,
+                bd,
+            );
         }
     }
 
@@ -131,6 +282,26 @@ mod core {
     }
 
     #[inline]
+    pub(super) fn convolve_vert<T: ConvPixel>(
+        src: Plane2D<'_, T>,
+        min_row: isize,
+        mut dst: Plane2DMut<'_, MaybeUninit<T>>,
+        y_filters: &[InterpKernel; 16],
+        y0_q4: i32,
+        y_step_q4: i32,
+        bd: i32,
+    ) {
+        let mut y_q4 = y0_q4;
+        for y in 0..dst.height() {
+            let base_row = ((y_q4 >> SUBPEL_BITS) as isize - HALF_TAPS - min_row) as usize;
+            let y_filter = &y_filters[(y_q4 & SUBPEL_MASK) as usize];
+            let src_rows: [&[T]; 8] = ::core::array::from_fn(|k| src.row(base_row + k));
+            convolve_vert_row(&src_rows, dst.row_mut(y), y_filter, bd);
+            y_q4 += y_step_q4;
+        }
+    }
+
+    #[inline]
     pub(super) fn validate_scaled_2d(w: i32, h: i32, x_step_q4: i32, y_step_q4: i32) {
         c_assert!(
             w <= 64,
@@ -163,122 +334,216 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn scaled_intermediate_height(h: i32, y0_q4: i32, y_step_q4: i32) -> i32 {
-        (((h - 1) * y_step_q4 + y0_q4) >> SUBPEL_BITS) + SUBPEL_TAPS
+    pub(super) fn scaled_2d_bounds(
+        x0_q4: i32,
+        x_step_q4: i32,
+        y0_q4: i32,
+        y_step_q4: i32,
+        w: i32,
+        h: i32,
+    ) -> (isize, usize, usize) {
+        let (min_col, row_len) = horiz_col_bounds(x0_q4, x_step_q4, w);
+        let im_h = ((((h - 1) * y_step_q4 + y0_q4) >> SUBPEL_BITS) + SUBPEL_TAPS) as usize;
+        (min_col, row_len, im_h)
     }
 
     #[inline]
-    pub(super) fn convolve_vert_packed_row(
-        temp: &[u8],
-        w: usize,
-        dst_row: &mut [MaybeUninit<u8>],
-        y_filters: &[InterpKernel; 16],
-        y_q4: i32,
+    pub(super) fn scaled_2d(
+        src: Plane2D<'_, u8>,
+        min_col: isize,
+        mut dst: Plane2DMut<'_, MaybeUninit<u8>>,
+        filters: &[InterpKernel; 16],
+        x0_q4: i32,
+        x_step_q4: i32,
+        y0_q4: i32,
+        y_step_q4: i32,
     ) {
-        let base_row = (y_q4 >> SUBPEL_BITS) as usize;
-        let y_filter = &y_filters[(y_q4 & SUBPEL_MASK) as usize];
-        let src_rows: [&[u8]; 8] = ::core::array::from_fn(|k| {
-            let start = (base_row + k) * w;
-            &temp[start..start + w]
-        });
-        convolve_vert_row(&src_rows, dst_row, y_filter, 8);
+        let w = dst.width();
+        let h = dst.height();
+        let im_h = src.height();
+        let mut temp = [0u8; 64 * 135];
+        for y in 0..im_h {
+            let src_row = src.row(y);
+            let mut x_q4 = x0_q4;
+            for dst_px in &mut temp[y * w..(y + 1) * w] {
+                let col = ((x_q4 >> SUBPEL_BITS) as isize - HALF_TAPS - min_col) as usize;
+                let x_filter = &filters[(x_q4 & SUBPEL_MASK) as usize];
+                let mut sum = 0i32;
+                for (&s, &f) in src_row[col..col + TAPS].iter().zip(x_filter) {
+                    sum += i32::from(s) * i32::from(f);
+                }
+                *dst_px = clip_pixel(round_shift7(sum));
+                x_q4 += x_step_q4;
+            }
+        }
+        let mut y_q4 = y0_q4;
+        for y in 0..h {
+            let base_row = (y_q4 >> SUBPEL_BITS) as usize;
+            let y_filter = &filters[(y_q4 & SUBPEL_MASK) as usize];
+            let src_rows: [&[u8]; 8] = ::core::array::from_fn(|k| {
+                let start = (base_row + k) * w;
+                &temp[start..start + w]
+            });
+            convolve_vert_row(&src_rows, dst.row_mut(y), y_filter, 8);
+            y_q4 += y_step_q4;
+        }
     }
-}
+    #[derive(Clone, Copy)]
+    pub(super) struct HorizSetup {
+        pub filters: *const [InterpKernel; 16],
+        pub min_col: isize,
+        pub row_len: usize,
+        pub w: usize,
+        pub h: usize,
+        pub x0_q4: i32,
+        pub x_step_q4: i32,
+        pub bd: i32,
+    }
 
-// SAFETY: caller guarantees `src` points to `h` readable rows covering columns
-// `[min_col, min_col + row_len)` at `src_stride` (where `min_col`/`row_len`
-// match `core::horiz_col_bounds(x0_q4, x_step_q4, w)`), `dst` points to `h`
-// writable (possibly uninitialized) rows of `w` `T` samples at `dst_stride`
-// not aliasing `src`, and `x_filters` points to 16 readable `InterpKernel`s.
-#[allow(clippy::too_many_arguments)]
-unsafe fn convolve_horiz_raw<T: core::ConvPixel>(
-    src: *const T,
-    src_stride: isize,
-    dst: *mut T,
-    dst_stride: isize,
-    x_filters: *const InterpKernel,
-    x0_q4: i32,
-    x_step_q4: i32,
-    w: i32,
-    h: i32,
-    bd: i32,
-) {
-    if w <= 0 || h <= 0 {
-        return;
+    #[derive(Clone, Copy)]
+    pub(super) struct VertSetup {
+        pub filters: *const [InterpKernel; 16],
+        pub min_row: isize,
+        pub row_cnt: usize,
+        pub w: usize,
+        pub h: usize,
+        pub y0_q4: i32,
+        pub y_step_q4: i32,
+        pub bd: i32,
     }
-    let filters = &*x_filters.cast::<[InterpKernel; 16]>();
-    let (min_col, row_len) = core::horiz_col_bounds(x0_q4, x_step_q4, w);
-    let w_usize = w as usize;
-    for y in 0..h as isize {
-        let src_row = ::core::slice::from_raw_parts(src.offset(y * src_stride + min_col), row_len);
-        let dst_row = ::core::slice::from_raw_parts_mut(
-            dst.offset(y * dst_stride).cast::<MaybeUninit<T>>(),
-            w_usize,
-        );
-        core::convolve_horiz_row(src_row, min_col, dst_row, filters, x0_q4, x_step_q4, bd);
-    }
-}
 
-// SAFETY: caller guarantees `src` points to readable rows covering
-// `((y0_q4 + y * y_step_q4) >> SUBPEL_BITS) - 3 .. +8` of width `w` at
-// `src_stride` for every `0 <= y < h`, `dst` points to `h` writable (possibly
-// uninitialized) rows of `w` `T` samples at `dst_stride` not aliasing `src`,
-// and `y_filters` points to 16 readable `InterpKernel`s.
-#[allow(clippy::too_many_arguments)]
-unsafe fn convolve_vert_raw<T: core::ConvPixel>(
-    src: *const T,
-    src_stride: isize,
-    dst: *mut T,
-    dst_stride: isize,
-    y_filters: *const InterpKernel,
-    y0_q4: i32,
-    y_step_q4: i32,
-    w: i32,
-    h: i32,
-    bd: i32,
-) {
-    if w <= 0 || h <= 0 {
-        return;
+    #[derive(Clone, Copy)]
+    pub(super) struct ScaledSetup {
+        pub src_off: isize,
+        pub min_col: isize,
+        pub row_len: usize,
+        pub im_h: usize,
+        pub w: usize,
+        pub h: usize,
+        pub x0_q4: i32,
+        pub x_step_q4: i32,
+        pub y0_q4: i32,
+        pub y_step_q4: i32,
     }
-    let filters = &*y_filters.cast::<[InterpKernel; 16]>();
-    let w_usize = w as usize;
-    let mut y_q4 = y0_q4;
-    for y in 0..h as isize {
-        let base_row = (y_q4 >> SUBPEL_BITS) as isize - core::HALF_TAPS;
-        let y_filter = &filters[(y_q4 & SUBPEL_MASK) as usize];
-        let src_rows: [&[T]; 8] = ::core::array::from_fn(|k| {
-            ::core::slice::from_raw_parts(src.offset((base_row + k as isize) * src_stride), w_usize)
-        });
-        let dst_row = ::core::slice::from_raw_parts_mut(
-            dst.offset(y * dst_stride).cast::<MaybeUninit<T>>(),
-            w_usize,
-        );
-        core::convolve_vert_row(&src_rows, dst_row, y_filter, bd);
-        y_q4 += y_step_q4;
-    }
-}
 
-// SAFETY: caller guarantees that when `w > 0 && h > 0`, `src` points to `h`
-// readable rows of `w` `T` elements at `src_stride` and `dst` points to `h`
-// writable (possibly uninitialized) rows of `w` `T` elements at `dst_stride`
-// (overlapping `src` and `dst` is permitted per upstream `memmove` semantics).
-unsafe fn convolve_copy_raw<T: Copy>(
-    src: *const T,
-    src_stride: isize,
-    dst: *mut T,
-    dst_stride: isize,
-    w: i32,
-    h: i32,
-) {
-    if w <= 0 || h <= 0 {
-        return;
+    #[inline]
+    pub(super) fn prep_horiz(
+        filter_x: *const i16,
+        x_step_q4: i32,
+        w: i32,
+        h: i32,
+        bd: i32,
+    ) -> Option<HorizSetup> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let base = super::get_filter_base(filter_x);
+        let x0_q4 = super::get_filter_offset(filter_x, base);
+        let (min_col, row_len) = horiz_col_bounds(x0_q4, x_step_q4, w);
+        Some(HorizSetup {
+            filters: base.cast(),
+            min_col,
+            row_len,
+            w: w as usize,
+            h: h as usize,
+            x0_q4,
+            x_step_q4,
+            bd,
+        })
     }
-    let w_usize = w as usize;
-    for y in 0..h as isize {
-        ::core::ptr::copy(
-            src.offset(y * src_stride),
-            dst.offset(y * dst_stride),
-            w_usize,
+
+    #[inline]
+    pub(super) fn prep_vert(
+        filter_y: *const i16,
+        y_step_q4: i32,
+        w: i32,
+        h: i32,
+        bd: i32,
+    ) -> Option<VertSetup> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let base = super::get_filter_base(filter_y);
+        let y0_q4 = super::get_filter_offset(filter_y, base);
+        let (min_row, row_cnt) = vert_row_bounds(y0_q4, y_step_q4, h);
+        Some(VertSetup {
+            filters: base.cast(),
+            min_row,
+            row_cnt,
+            w: w as usize,
+            h: h as usize,
+            y0_q4,
+            y_step_q4,
+            bd,
+        })
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prep_scaled(
+        src_stride: isize,
+        x0_q4: i32,
+        x_step_q4: i32,
+        y0_q4: i32,
+        y_step_q4: i32,
+        w: i32,
+        h: i32,
+    ) -> Option<ScaledSetup> {
+        validate_scaled_2d(w, h, x_step_q4, y_step_q4);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let (min_col, row_len, im_h) = scaled_2d_bounds(x0_q4, x_step_q4, y0_q4, y_step_q4, w, h);
+        Some(ScaledSetup {
+            src_off: -src_stride * HALF_TAPS + min_col,
+            min_col,
+            row_len,
+            im_h,
+            w: w as usize,
+            h: h as usize,
+            x0_q4,
+            x_step_q4,
+            y0_q4,
+            y_step_q4,
+        })
+    }
+
+    #[inline]
+    pub(super) fn run_horiz<T: ConvPixel>(
+        src: Plane2D<'_, T>,
+        dst: Plane2DMut<'_, MaybeUninit<T>>,
+        filters: &[InterpKernel; 16],
+        p: HorizSetup,
+    ) {
+        convolve_horiz(src, p.min_col, dst, filters, p.x0_q4, p.x_step_q4, p.bd);
+    }
+
+    #[inline]
+    pub(super) fn run_vert<T: ConvPixel>(
+        src: Plane2D<'_, T>,
+        dst: Plane2DMut<'_, MaybeUninit<T>>,
+        filters: &[InterpKernel; 16],
+        p: VertSetup,
+    ) {
+        convolve_vert(src, p.min_row, dst, filters, p.y0_q4, p.y_step_q4, p.bd);
+    }
+
+    #[inline]
+    pub(super) fn run_scaled(
+        src: Plane2D<'_, u8>,
+        dst: Plane2DMut<'_, MaybeUninit<u8>>,
+        filters: &[InterpKernel; 16],
+        p: ScaledSetup,
+    ) {
+        scaled_2d(
+            src,
+            p.min_col,
+            dst,
+            filters,
+            p.x0_q4,
+            p.x_step_q4,
+            p.y0_q4,
+            p.y_step_q4,
         );
     }
 }
@@ -287,57 +552,55 @@ pub(crate) extern "C-unwind" fn get_filter_base(filter: *const i16) -> *const In
     filter.map_addr(|addr| addr & !0xff).cast::<InterpKernel>()
 }
 
-// SAFETY: caller guarantees `f` and `base` lie in the same 256-byte-aligned
-// `[InterpKernel; 16]` table allocation, with `f` aligned to `InterpKernel`.
-pub(crate) unsafe extern "C-unwind" fn get_filter_offset(
-    f: *const i16,
-    base: *const InterpKernel,
-) -> i32 {
-    f.cast::<InterpKernel>().offset_from(base) as i32
+pub(crate) extern "C-unwind" fn get_filter_offset(f: *const i16, base: *const InterpKernel) -> i32 {
+    (f.addr().wrapping_sub(base.addr()) as isize / ::core::mem::size_of::<InterpKernel>() as isize)
+        as i32
 }
 
 // SAFETY: caller guarantees `filter_x` points into a 256-byte-aligned
-// `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_horiz_raw::<u8>`
-// preconditions.
+// `[InterpKernel; 16]` table, `src` has `h` readable rows covering horizontal
+// tap bounds at `src_stride`, and `dst` has `h` writable rows of `w` `u8`
+// samples at `dst_stride` not aliasing `src`.
 pub unsafe extern "C-unwind" fn aom_convolve8_horiz_c(
     src: *const u8,
-    src_stride: isize,
+    ss: isize,
     dst: *mut u8,
-    dst_stride: isize,
-    filter_x: *const i16,
-    x_step_q4: i32,
-    _filter_y: *const i16,
-    _y_step_q4: i32,
+    ds: isize,
+    fx: *const i16,
+    xs: i32,
+    _fy: *const i16,
+    _ys: i32,
     w: i32,
     h: i32,
 ) {
-    let filters_x = get_filter_base(filter_x);
-    let x0_q4 = get_filter_offset(filter_x, filters_x);
-    convolve_horiz_raw(
-        src, src_stride, dst, dst_stride, filters_x, x0_q4, x_step_q4, w, h, 8,
-    );
+    if let Some(p) = core::prep_horiz(fx, xs, w, h, 8) {
+        let sp = Plane2D::from_raw(src.offset(p.min_col), ss, p.row_len, p.h);
+        let dp = Plane2DMut::from_raw(dst.cast(), ds, p.w, p.h);
+        core::run_horiz(sp, dp, &*p.filters, p);
+    }
 }
 
 // SAFETY: caller guarantees `filter_y` points into a 256-byte-aligned
-// `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_vert_raw::<u8>`
-// preconditions.
+// `[InterpKernel; 16]` table, `src` has readable rows covering vertical tap
+// bounds of width `w` at `src_stride`, and `dst` has `h` writable rows of `w`
+// `u8` samples at `dst_stride` not aliasing `src`.
 pub unsafe extern "C-unwind" fn aom_convolve8_vert_c(
     src: *const u8,
-    src_stride: isize,
+    ss: isize,
     dst: *mut u8,
-    dst_stride: isize,
-    _filter_x: *const i16,
-    _x_step_q4: i32,
-    filter_y: *const i16,
-    y_step_q4: i32,
+    ds: isize,
+    _fx: *const i16,
+    _xs: i32,
+    fy: *const i16,
+    ys: i32,
     w: i32,
     h: i32,
 ) {
-    let filters_y = get_filter_base(filter_y);
-    let y0_q4 = get_filter_offset(filter_y, filters_y);
-    convolve_vert_raw(
-        src, src_stride, dst, dst_stride, filters_y, y0_q4, y_step_q4, w, h, 8,
-    );
+    if let Some(p) = core::prep_vert(fy, ys, w, h, 8) {
+        let sp = Plane2D::from_raw(src.offset(p.min_row * ss), ss, p.w, p.row_cnt);
+        let dp = Plane2DMut::from_raw(dst.cast(), ds, p.w, p.h);
+        core::run_vert(sp, dp, &*p.filters, p);
+    }
 }
 
 // SAFETY: caller guarantees `w <= 64`, `h <= 64`, `x_step_q4 <= 64`,
@@ -348,145 +611,106 @@ pub unsafe extern "C-unwind" fn aom_convolve8_vert_c(
 // not aliasing `src`.
 pub unsafe extern "C-unwind" fn aom_scaled_2d_c(
     src: *const u8,
-    src_stride: isize,
+    ss: isize,
     dst: *mut u8,
-    dst_stride: isize,
-    filter: *const InterpKernel,
-    x0_q4: i32,
-    x_step_q4: i32,
-    y0_q4: i32,
-    y_step_q4: i32,
+    ds: isize,
+    f: *const InterpKernel,
+    x0: i32,
+    xs: i32,
+    y0: i32,
+    ys: i32,
     w: i32,
     h: i32,
 ) {
-    core::validate_scaled_2d(w, h, x_step_q4, y_step_q4);
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let intermediate_height = core::scaled_intermediate_height(h, y0_q4, y_step_q4);
-    let w_usize = w as usize;
-    let im_h_usize = intermediate_height as usize;
-    let filters = &*filter.cast::<[InterpKernel; 16]>();
-    let (min_col, row_len) = core::horiz_col_bounds(x0_q4, x_step_q4, w);
-
-    // Pack the intermediate block tightly at stride `w` so the entire active
-    // prefix `0..im_h_usize * w_usize` is initialized with zero stack zeroing.
-    let mut temp = [MaybeUninit::<u8>::uninit(); 64 * 135];
-    let src_top = src.offset(-src_stride * core::HALF_TAPS);
-    for y in 0..im_h_usize {
-        let src_row = ::core::slice::from_raw_parts(
-            src_top.offset(y as isize * src_stride + min_col),
-            row_len,
-        );
-        let dst_row = &mut temp[y * w_usize..(y + 1) * w_usize];
-        core::convolve_horiz_row(src_row, min_col, dst_row, filters, x0_q4, x_step_q4, 8);
-    }
-
-    // All `im_h_usize * w_usize` elements of `temp` were written above.
-    let temp_init = ::core::slice::from_raw_parts(temp.as_ptr().cast::<u8>(), im_h_usize * w_usize);
-    let mut y_q4 = y0_q4;
-    for y in 0..h as isize {
-        let dst_row = ::core::slice::from_raw_parts_mut(
-            dst.offset(y * dst_stride).cast::<MaybeUninit<u8>>(),
-            w_usize,
-        );
-        core::convolve_vert_packed_row(temp_init, w_usize, dst_row, filters, y_q4);
-        y_q4 += y_step_q4;
+    if let Some(p) = core::prep_scaled(ss, x0, xs, y0, ys, w, h) {
+        let sp = Plane2D::from_raw(src.offset(p.src_off), ss, p.row_len, p.im_h);
+        let dp = Plane2DMut::from_raw(dst.cast(), ds, p.w, p.h);
+        core::run_scaled(sp, dp, &*f.cast(), p);
     }
 }
 
 // SAFETY: caller guarantees that when `w > 0 && h > 0`, `src` points to `h`
 // readable rows of `w` `u8` samples at `src_stride` and `dst` points to `h`
-// writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride`.
+// writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride`
+// (overlapping `src` and `dst` is permitted per upstream `memmove` semantics).
 pub unsafe extern "C-unwind" fn aom_convolve_copy_c(
     src: *const u8,
-    src_stride: isize,
+    ss: isize,
     dst: *mut u8,
-    dst_stride: isize,
+    ds: isize,
     w: i32,
     h: i32,
 ) {
-    convolve_copy_raw(src, src_stride, dst, dst_stride, w, h);
+    for y in 0..if w > 0 { h.max(0) as isize } else { 0 } {
+        ::core::ptr::copy(src.offset(y * ss), dst.offset(y * ds), w as usize);
+    }
 }
 
 // SAFETY: caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded
-// pointers to 2-byte-aligned `u16` buffers satisfying `convolve_horiz_raw::<u16>`
-// preconditions, and `filter_x` points into a 256-byte-aligned
-// `[InterpKernel; 16]` table.
+// pointers to 2-byte-aligned `u16` buffers with readable tap bounds and `h`
+// writable rows of `w` samples not aliasing `src`, and `filter_x` points into
+// a 256-byte-aligned `[InterpKernel; 16]` table.
 pub unsafe extern "C-unwind" fn aom_highbd_convolve8_horiz_c(
     src: *const u8,
-    src_stride: isize,
+    ss: isize,
     dst: *mut u8,
-    dst_stride: isize,
-    filter_x: *const i16,
-    x_step_q4: i32,
-    _filter_y: *const i16,
-    _y_step_q4: i32,
+    ds: isize,
+    fx: *const i16,
+    xs: i32,
+    _fy: *const i16,
+    _ys: i32,
     w: i32,
     h: i32,
     bd: i32,
 ) {
-    let filters_x = get_filter_base(filter_x);
-    let x0_q4 = get_filter_offset(filter_x, filters_x);
-    convolve_horiz_raw(
-        CONVERT_TO_SHORTPTR(src).cast_const(),
-        src_stride,
-        CONVERT_TO_SHORTPTR(dst),
-        dst_stride,
-        filters_x,
-        x0_q4,
-        x_step_q4,
-        w,
-        h,
-        bd,
-    );
+    if let Some(p) = core::prep_horiz(fx, xs, w, h, bd) {
+        let s = CONVERT_TO_SHORTPTR(src).offset(p.min_col);
+        let sp = Plane2D::from_raw(s, ss, p.row_len, p.h);
+        let dp = Plane2DMut::from_raw(CONVERT_TO_SHORTPTR(dst).cast(), ds, p.w, p.h);
+        core::run_horiz(sp, dp, &*p.filters, p);
+    }
 }
 
 // SAFETY: caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded
-// pointers to 2-byte-aligned `u16` buffers satisfying `convolve_vert_raw::<u16>`
-// preconditions, and `filter_y` points into a 256-byte-aligned
-// `[InterpKernel; 16]` table.
+// pointers to 2-byte-aligned `u16` buffers with readable vertical tap bounds
+// and `h` writable rows of `w` samples not aliasing `src`, and `filter_y`
+// points into a 256-byte-aligned `[InterpKernel; 16]` table.
 pub unsafe extern "C-unwind" fn aom_highbd_convolve8_vert_c(
     src: *const u8,
-    src_stride: isize,
+    ss: isize,
     dst: *mut u8,
-    dst_stride: isize,
-    _filter_x: *const i16,
-    _x_step_q4: i32,
-    filter_y: *const i16,
-    y_step_q4: i32,
+    ds: isize,
+    _fx: *const i16,
+    _xs: i32,
+    fy: *const i16,
+    ys: i32,
     w: i32,
     h: i32,
     bd: i32,
 ) {
-    let filters_y = get_filter_base(filter_y);
-    let y0_q4 = get_filter_offset(filter_y, filters_y);
-    convolve_vert_raw(
-        CONVERT_TO_SHORTPTR(src).cast_const(),
-        src_stride,
-        CONVERT_TO_SHORTPTR(dst),
-        dst_stride,
-        filters_y,
-        y0_q4,
-        y_step_q4,
-        w,
-        h,
-        bd,
-    );
+    if let Some(p) = core::prep_vert(fy, ys, w, h, bd) {
+        let s = CONVERT_TO_SHORTPTR(src).offset(p.min_row * ss);
+        let sp = Plane2D::from_raw(s, ss, p.w, p.row_cnt);
+        let dp = Plane2DMut::from_raw(CONVERT_TO_SHORTPTR(dst).cast(), ds, p.w, p.h);
+        core::run_vert(sp, dp, &*p.filters, p);
+    }
 }
 
 // SAFETY: caller guarantees that when `w > 0 && h > 0`, `src` points to `h`
 // readable rows of `w` `u16` samples at `src_stride` and `dst` points to `h`
-// writable (possibly uninitialized) rows of `w` `u16` samples at `dst_stride`.
+// writable (possibly uninitialized) rows of `w` `u16` samples at `dst_stride`
+// (overlapping `src` and `dst` is permitted per upstream `memmove` semantics).
 pub unsafe extern "C-unwind" fn aom_highbd_convolve_copy_c(
     src: *const u16,
-    src_stride: isize,
+    ss: isize,
     dst: *mut u16,
-    dst_stride: isize,
+    ds: isize,
     w: i32,
     h: i32,
 ) {
-    convolve_copy_raw(src, src_stride, dst, dst_stride, w, h);
+    for y in 0..if w > 0 { h.max(0) as isize } else { 0 } {
+        ::core::ptr::copy(src.offset(y * ss), dst.offset(y * ds), w as usize);
+    }
 }
 
 #[cfg(test)]
@@ -507,8 +731,7 @@ mod tests {
             let f_ptr = unsafe { base_ptr.offset(idx).cast::<i16>() };
             let got_base = get_filter_base(f_ptr);
             assert_eq!(got_base, base_ptr);
-            // SAFETY: `f_ptr` and `got_base` lie in `IDENTITY_TABLE`.
-            assert_eq!(unsafe { get_filter_offset(f_ptr, got_base) }, idx as i32);
+            assert_eq!(get_filter_offset(f_ptr, got_base), idx as i32);
         }
     }
 
@@ -624,30 +847,21 @@ mod tests {
         // SAFETY: `src16` has 8px padding and outputs cover `H x W` at `DSTRIDE`.
         unsafe {
             let s16 = src16.as_ptr().add(PAD * SSTRIDE + PAD);
-            convolve_horiz_raw(
-                s16,
+            let (min_col, row_len) = core::horiz_col_bounds(0, 16, W as i32);
+            let src_h = Plane2D::from_raw(s16.offset(min_col), SSTRIDE as isize, row_len, H);
+            let dst_h = Plane2DMut::from_raw(h16.as_mut_ptr(), DSTRIDE as isize, W, H);
+            core::convolve_horiz(src_h, min_col, dst_h, &IDENTITY_TABLE.0, 0, 16, 10);
+
+            let (min_row, row_cnt) = core::vert_row_bounds(0, 16, H as i32);
+            let src_v = Plane2D::from_raw(
+                s16.offset(min_row * SSTRIDE as isize),
                 SSTRIDE as isize,
-                h16.as_mut_ptr().cast(),
-                DSTRIDE as isize,
-                IDENTITY_TABLE.0.as_ptr(),
-                0,
-                16,
-                W as i32,
-                H as i32,
-                10,
+                W,
+                row_cnt,
             );
-            convolve_vert_raw(
-                s16,
-                SSTRIDE as isize,
-                v16.as_mut_ptr().cast(),
-                DSTRIDE as isize,
-                HALF_AVG_TABLE.0.as_ptr(),
-                0,
-                16,
-                W as i32,
-                H as i32,
-                10,
-            );
+            let dst_v = Plane2DMut::from_raw(v16.as_mut_ptr(), DSTRIDE as isize, W, H);
+            core::convolve_vert(src_v, min_row, dst_v, &HALF_AVG_TABLE.0, 0, 16, 10);
+
             aom_highbd_convolve_copy_c(
                 s16,
                 SSTRIDE as isize,

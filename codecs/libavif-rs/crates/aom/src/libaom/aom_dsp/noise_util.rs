@@ -150,120 +150,118 @@ mod core {
         }
         ret_value
     }
+
+    pub(super) type Fft2dFn = unsafe extern "C-unwind" fn(*const f32, *mut f32, *mut f32);
+
+    pub(super) fn select_noise_tx_spec(
+        block_size: i32,
+    ) -> Option<(Fft2dFn, Fft2dFn, usize, usize)> {
+        let (fft, ifft): (Fft2dFn, Fft2dFn) = match block_size {
+            2 => (super::aom_fft2x2_float_c, super::aom_ifft2x2_float_c),
+            4 => (super::aom_fft4x4_float_c, super::aom_ifft4x4_float_c),
+            8 => (super::aom_fft8x8_float_c, super::aom_ifft8x8_float_c),
+            16 => (super::aom_fft16x16_float_c, super::aom_ifft16x16_float_c),
+            32 => (super::aom_fft32x32_float_c, super::aom_ifft32x32_float_c),
+            _ => {
+                eprintln!("Unsupported block size {block_size}");
+                return None;
+            }
+        };
+        let bs = block_size as usize;
+        let elems = 2usize.wrapping_mul(bs).wrapping_mul(bs);
+        let bytes = elems.wrapping_mul(::core::mem::size_of::<f32>());
+        Some((fft, ifft, elems, bytes))
+    }
+
+    pub(super) fn make_noise_tx(
+        block_size: i32,
+        fft: Fft2dFn,
+        ifft: Fft2dFn,
+        tx_block: *mut f32,
+        temp: *mut f32,
+    ) -> crate::types::aom_noise_tx_t {
+        crate::types::aom_noise_tx_t {
+            block_size,
+            tx_block,
+            temp,
+            fft: Some(fft),
+            ifft: Some(ifft),
+        }
+    }
 }
 
 pub extern "C-unwind" fn aom_noise_psd_get_default_value(block_size: i32, factor: f32) -> f32 {
     core::noise_psd_get_default_value(block_size, factor)
 }
 
+use ::core::ptr::null_mut as nm;
+use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+
 // SAFETY: returned `aom_noise_tx_t` (when non-null) owns zero-initialized
 // 32-byte-aligned `tx_block` and `temp` buffers and must be freed with
 // `aom_noise_tx_free`.
-pub unsafe extern "C-unwind" fn aom_noise_tx_malloc(block_size: i32) -> *mut aom_noise_tx_t {
-    let noise_tx = aom_malloc(::core::mem::size_of::<aom_noise_tx_t>()) as *mut aom_noise_tx_t;
-    if noise_tx.is_null() {
-        return ::core::ptr::null_mut();
+pub unsafe extern "C-unwind" fn aom_noise_tx_malloc(bs: i32) -> *mut aom_noise_tx_t {
+    let tx = aom_malloc(::core::mem::size_of::<aom_noise_tx_t>()) as *mut aom_noise_tx_t;
+    if tx.is_null() {
+        return nm();
     }
-    ::core::ptr::write_bytes(noise_tx, 0, 1);
-    let (fft, ifft): (
-        unsafe extern "C-unwind" fn(*const f32, *mut f32, *mut f32),
-        unsafe extern "C-unwind" fn(*const f32, *mut f32, *mut f32),
-    ) = match block_size {
-        2 => (aom_fft2x2_float_c, aom_ifft2x2_float_c),
-        4 => (aom_fft4x4_float_c, aom_ifft4x4_float_c),
-        8 => (aom_fft8x8_float_c, aom_ifft8x8_float_c),
-        16 => (aom_fft16x16_float_c, aom_ifft16x16_float_c),
-        32 => (aom_fft32x32_float_c, aom_ifft32x32_float_c),
-        _ => {
-            aom_free(noise_tx.cast());
-            eprintln!("Unsupported block size {block_size}");
-            return ::core::ptr::null_mut();
-        }
+    let Some((fft, ifft, elems, bytes)) = core::select_noise_tx_spec(bs) else {
+        aom_free(tx.cast());
+        return nm();
     };
-    (*noise_tx).fft = Some(fft);
-    (*noise_tx).ifft = Some(ifft);
-    (*noise_tx).block_size = block_size;
-
-    let bs = block_size as usize;
-    let elems = 2usize.wrapping_mul(bs).wrapping_mul(bs);
-    let bytes = elems.wrapping_mul(::core::mem::size_of::<f32>());
-    (*noise_tx).tx_block = aom_memalign(32, bytes) as *mut f32;
-    (*noise_tx).temp = aom_memalign(32, bytes) as *mut f32;
-    if (*noise_tx).tx_block.is_null() || (*noise_tx).temp.is_null() {
-        aom_noise_tx_free(noise_tx);
-        return ::core::ptr::null_mut();
+    let (tb, tmp) = (
+        aom_memalign(32, bytes).cast(),
+        aom_memalign(32, bytes).cast(),
+    );
+    tx.write(core::make_noise_tx(bs, fft, ifft, tb, tmp));
+    if tb.is_null() || tmp.is_null() {
+        aom_noise_tx_free(tx);
+        return nm();
     }
-    ::core::ptr::write_bytes((*noise_tx).tx_block, 0, elems);
-    ::core::ptr::write_bytes((*noise_tx).temp, 0, elems);
-    noise_tx
+    ::core::ptr::write_bytes(tb, 0, elems);
+    ::core::ptr::write_bytes(tmp, 0, elems);
+    tx
 }
 
 // SAFETY: caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc`
 // and `data` points to `block_size * block_size` readable `f32` values.
-pub unsafe extern "C-unwind" fn aom_noise_tx_forward(
-    noise_tx: *mut aom_noise_tx_t,
-    data: *const f32,
-) {
-    ((*noise_tx).fft).expect("non-null function pointer")(
-        data,
-        (*noise_tx).temp,
-        (*noise_tx).tx_block,
-    );
+pub unsafe extern "C-unwind" fn aom_noise_tx_forward(tx: *mut aom_noise_tx_t, data: *const f32) {
+    (*tx).fft.unwrap()(data, (*tx).temp, (*tx).tx_block);
 }
 
 // SAFETY: caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc`
 // and `psd` points to `block_size * block_size` readable `f32` values disjoint
 // from `(*noise_tx).tx_block`.
-pub unsafe extern "C-unwind" fn aom_noise_tx_filter(
-    noise_tx: *mut aom_noise_tx_t,
-    psd: *const f32,
-) {
-    let bs = (*noise_tx).block_size as usize;
-    let tx_block = ::core::slice::from_raw_parts_mut((*noise_tx).tx_block, 2 * bs * bs);
-    let psd_slice = ::core::slice::from_raw_parts(psd, bs * bs);
-    core::noise_tx_filter(tx_block, psd_slice, bs);
+pub unsafe extern "C-unwind" fn aom_noise_tx_filter(tx: *mut aom_noise_tx_t, psd: *const f32) {
+    let bs = (*tx).block_size as usize;
+    core::noise_tx_filter(slm((*tx).tx_block, 2 * bs * bs), sl(psd, bs * bs), bs);
 }
 
 // SAFETY: caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc`
 // and `data` points to `block_size * block_size` writable `f32` values disjoint
 // from `(*noise_tx).tx_block` and `(*noise_tx).temp`.
-pub unsafe extern "C-unwind" fn aom_noise_tx_inverse(
-    noise_tx: *mut aom_noise_tx_t,
-    data: *mut f32,
-) {
-    let bs = (*noise_tx).block_size as usize;
-    let n = bs * bs;
-    ((*noise_tx).ifft).expect("non-null function pointer")(
-        (*noise_tx).tx_block,
-        (*noise_tx).temp,
-        data,
-    );
-    let data_slice = ::core::slice::from_raw_parts_mut(data, n);
-    core::scale_inverse(data_slice, n);
+pub unsafe extern "C-unwind" fn aom_noise_tx_inverse(tx: *mut aom_noise_tx_t, data: *mut f32) {
+    let n = ((*tx).block_size as usize) * ((*tx).block_size as usize);
+    (*tx).ifft.unwrap()((*tx).tx_block, (*tx).temp, data);
+    core::scale_inverse(slm(data, n), n);
 }
 
 // SAFETY: caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc`
 // and `psd` points to `block_size * block_size` initialized writable `f32`
 // values disjoint from `(*noise_tx).tx_block`.
-pub unsafe extern "C-unwind" fn aom_noise_tx_add_energy(
-    noise_tx: *const aom_noise_tx_t,
-    psd: *mut f32,
-) {
-    let bs = (*noise_tx).block_size as usize;
-    let tx_block = ::core::slice::from_raw_parts((*noise_tx).tx_block, 2 * bs * bs);
-    let psd_slice = ::core::slice::from_raw_parts_mut(psd, bs * bs);
-    core::noise_tx_add_energy(tx_block, psd_slice, bs);
+pub unsafe extern "C-unwind" fn aom_noise_tx_add_energy(tx: *const aom_noise_tx_t, psd: *mut f32) {
+    let bs = (*tx).block_size as usize;
+    core::noise_tx_add_energy(sl((*tx).tx_block, 2 * bs * bs), slm(psd, bs * bs), bs);
 }
 
 // SAFETY: caller guarantees `noise_tx` is either null or an exclusively owned
 // pointer returned by `aom_noise_tx_malloc`.
-pub unsafe extern "C-unwind" fn aom_noise_tx_free(noise_tx: *mut aom_noise_tx_t) {
-    if noise_tx.is_null() {
-        return;
+pub unsafe extern "C-unwind" fn aom_noise_tx_free(tx: *mut aom_noise_tx_t) {
+    if !tx.is_null() {
+        aom_free((*tx).tx_block.cast());
+        aom_free((*tx).temp.cast());
+        aom_free(tx.cast());
     }
-    aom_free((*noise_tx).tx_block.cast());
-    aom_free((*noise_tx).temp.cast());
-    aom_free(noise_tx.cast());
 }
 
 // SAFETY: caller guarantees that when `n > 0`, `a` and `b` each point to `n`
@@ -273,27 +271,16 @@ pub unsafe extern "C-unwind" fn aom_normalized_cross_correlation(
     b: *const f64,
     n: i32,
 ) -> f64 {
-    let len = n.max(0) as usize;
-    let a_slice = if len > 0 {
-        ::core::slice::from_raw_parts(a, len)
-    } else {
-        &[]
-    };
-    let b_slice = if len > 0 {
-        ::core::slice::from_raw_parts(b, len)
-    } else {
-        &[]
-    };
-    core::normalized_cross_correlation(a_slice, b_slice)
+    let l = n.max(0) as usize;
+    let (sa, sb) = (l > 0).then(|| (sl(a, l), sl(b, l))).unwrap_or((&[], &[]));
+    core::normalized_cross_correlation(sa, sb)
 }
 
 // SAFETY: caller guarantees `w > 0`, `h > 0`, and `data` points to `w * h`
 // readable `f64` values.
 pub unsafe extern "C-unwind" fn aom_noise_data_validate(data: *const f64, w: i32, h: i32) -> i32 {
-    let wu = w as usize;
-    let hu = h as usize;
-    let slice = ::core::slice::from_raw_parts(data, wu * hu);
-    core::noise_data_validate(slice, wu, hu)
+    let (wu, hu) = (w as usize, h as usize);
+    core::noise_data_validate(sl(data, wu * hu), wu, hu)
 }
 
 #[cfg(test)]

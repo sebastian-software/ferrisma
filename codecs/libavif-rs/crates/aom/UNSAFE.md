@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 79.46 % |
-| Function-body lines | 275,882 |
-| Safe function-body lines | 219,228 |
-| `unsafe` function-body lines | 56,654 |
-| `unsafe` regions | 4,203 |
+| Safe share of function-body lines | 80.02 % |
+| Function-body lines | 275,686 |
+| Safe function-body lines | 220,618 |
+| `unsafe` function-body lines | 55,068 |
+| `unsafe` regions | 4,198 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 1,525 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,673 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,668 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -103,17 +103,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_metadata_array_alloc` | translated C | allocates a zero-initialized `aom_metadata_array_t` (and optional pointer array of `sz` null slots) owned by the caller until freed with `aom_img_metadata_array_free`. |
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_metadata_array_free` | translated C | caller guarantees `arr` is null or was allocated by `aom_img_metadata_array_alloc` with `arr.sz` owned (or null) entries. |
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_remove_metadata` | translated C | caller guarantees `img` is null or points to a valid `aom_image_t` whose non-null `metadata` field is exclusively owned. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_horiz_raw` | translated C | caller guarantees `src` points to `h` readable rows covering columns `[min_col, min_col + row_len)` at `src_stride` (where `min_col`/`row_len` match `core::horiz_col_bounds(x0_q4, x_step_q4, w)`), `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` samples at `dst_stride` not aliasing `src`, and `x_filters` points to 16 readable `InterpKernel`s. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_vert_raw` | translated C | caller guarantees `src` points to readable rows covering `((y0_q4 + y * y_step_q4) >> SUBPEL_BITS) - 3 .. +8` of width `w` at `src_stride` for every `0 <= y < h`, `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` samples at `dst_stride` not aliasing `src`, and `y_filters` points to 16 readable `InterpKernel`s. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_copy_raw` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `T` elements at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` elements at `dst_stride` (overlapping `src` and `dst` is permitted per upstream `memmove` semantics). |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn get_filter_offset` | translated C | caller guarantees `f` and `base` lie in the same 256-byte-aligned `[InterpKernel; 16]` table allocation, with `f` aligned to `InterpKernel`. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_horiz_c` | translated C | caller guarantees `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_horiz_raw::<u8>` preconditions. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_vert_c` | translated C | caller guarantees `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_vert_raw::<u8>` preconditions. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn from_raw` | translated C | caller guarantees that for every `y in 0..height`, `base.offset((y as isize) * stride)` is properly aligned for `T` and points to `width` valid writable `T` elements exclusively accessible for `'a`, and that `(y as isize) * stride` does not overflow `isize` (with `height <= isize::MAX as usize`). |
+| `libaom/aom_dsp/aom_convolve.rs` | `unsafe` block in `row_mut` | translated C | `y < self.height` is checked above; `Plane2DMut::from_raw` guarantees that `base.offset((y as isize) * stride)` is aligned and points to `self.width` exclusively writable `T` elements, and `&mut self` prevents aliasing across concurrent row borrows. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn from_raw` | translated C | caller guarantees `dst` has `h` writable rows of `w` `T` samples at `dst_stride` (initialized if `src0 == dst` or `src1 == dst`, with matching stride), `src0` and `src1` have `h` initialized readable rows of `w` `T` samples at their strides, and any pointer unequal to `dst` does not overlap `dst`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_horiz_c` | translated C | caller guarantees `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table, `src` has `h` readable rows covering horizontal tap bounds at `src_stride`, and `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` not aliasing `src`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_vert_c` | translated C | caller guarantees `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table, `src` has readable rows covering vertical tap bounds of width `w` at `src_stride`, and `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` not aliasing `src`. |
 | `libaom/aom_dsp/aom_convolve.rs` | `fn aom_scaled_2d_c` | translated C | caller guarantees `w <= 64`, `h <= 64`, `x_step_q4 <= 64`, `y_step_q4 <= 32 \|\| (y_step_q4 <= 64 && h <= 32)`, `filter` points to 16 readable `InterpKernel`s, `src` has readable horizontal and vertical tap borders around the scaled footprint at `src_stride`, and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride` not aliasing `src`. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u8` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride`. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_horiz_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers satisfying `convolve_horiz_raw::<u16>` preconditions, and `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_vert_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers satisfying `convolve_vert_raw::<u16>` preconditions, and `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u16` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u16` samples at `dst_stride`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u8` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride` (overlapping `src` and `dst` is permitted per upstream `memmove` semantics). |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_horiz_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with readable tap bounds and `h` writable rows of `w` samples not aliasing `src`, and `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_vert_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with readable vertical tap bounds and `h` writable rows of `w` samples not aliasing `src`, and `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u16` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u16` samples at `dst_stride` (overlapping `src` and `dst` is permitted per upstream `memmove` semantics). |
 | `libaom/aom_dsp/avg.rs` | `fn aom_minmax_8x8_c` | translated C | caller guarantees `s` and `d` point to 8 readable rows of 8 `u8` samples at strides `p` and `dp`, and `min`/`max` are valid for writes. |
 | `libaom/aom_dsp/avg.rs` | `fn aom_avg_4x4_c` | translated C | caller guarantees `s` points to 4 readable rows of 4 `u8` samples at stride `p`. |
 | `libaom/aom_dsp/avg.rs` | `fn aom_avg_8x8_c` | translated C | caller guarantees `s` points to 8 readable rows of 8 `u8` samples at stride `p`. |
@@ -138,10 +137,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/avg.rs` | `fn aom_vector_var_c` | translated C | caller guarantees `bwl >= 0` and `ref_0` and `src` each point to `4 << bwl` readable `i16` values. |
 | `libaom/aom_dsp/bitreader.rs` | `fn aom_reader_init` | translated C | caller guarantees `r` is valid for writes (it may point to uninitialized `aom_reader` storage) and, when `size != 0`, `buffer` points to at least `size` readable bytes that remain valid for the reader's lifetime. |
 | `libaom/aom_dsp/bitreader.rs` | `fn reader_parts` | translated C | caller guarantees `r` points to an initialized `aom_reader` whose underlying buffer (`ec.buf[..ec.len]`) remains valid and readable for `'a`. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_bit_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_cdf_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer and `cdf` points to at least `nsymbs` readable entries. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_literal_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_symbol_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer, and `cdf` points to `nsymbs` readable entries (plus a writable count entry at index `nsymbs` when `(*r).allow_update_cdf != 0`). |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn raw_read_buf` | translated C | caller guarantees `rb` is valid, `bit_buffer..bit_buffer_end` (when `bit_buffer < bit_buffer_end`) is readable for the call, and `error_handler` (when `Some`) may be called with `error_handler_data` without aliasing `rb`. |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_bit` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_literal` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
@@ -185,7 +180,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/fft.rs` | `fn aom_fft8x8_float_c` | translated C | caller guarantees `input` has 64 readable floats, `temp` has 64 writable floats, and `output` has 128 writable floats disjoint from `temp`. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_fft16x16_float_c` | translated C | caller guarantees `input` has 256 readable floats, `temp` has 256 writable floats, and `output` has 512 writable floats disjoint from `temp`. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_fft32x32_float_c` | translated C | caller guarantees `input` has 1024 readable floats, `temp` has 1024 writable floats, and `output` has 2048 writable floats disjoint from `temp`. |
-| `libaom/aom_dsp/fft.rs` | `fn aom_ifft_2d_gen` | translated C | caller guarantees `input`, `temp`, and `output` satisfy the sizes required by `n` and the provided callback pointers `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`, with `vec_size > 0`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft_2d_gen` | translated C | caller guarantees `input` holds initialized edge entries for `y in 0..=n/2, x in 0..=n/2` (`n + 2` floats per row at stride `2 * n`) and interior entries for `y in 0..n, x in 1..n/2` (`n` floats per row at stride `2 * n`), `temp` and `output` are disjoint `n * n`-float writable buffers satisfying `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`, with `vec_size > 0`. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_ifft2x2_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 2x2 (row stride 4), and `temp` and `output` are disjoint 4-float writable buffers. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_ifft4x4_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 4x4 (row stride 8), and `temp` and `output` are disjoint 16-float writable buffers. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_ifft8x8_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 8x8 (row stride 16), and `temp` and `output` are disjoint 64-float writable buffers. |
@@ -593,48 +588,48 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/intrapred.rs` | `fn aom_highbd_dc_predictor_64x16_c` | translated C | caller guarantees aligned pointers where `dst` has 16 writable rows of 64 `u16` at `stride`, `above` has 64 and `left` has 16 initialized readable `u16`, not overlapping `dst`. |
 | `libaom/aom_dsp/intrapred.rs` | `fn aom_highbd_dc_predictor_64x32_c` | translated C | caller guarantees aligned pointers where `dst` has 32 writable rows of 64 `u16` at `stride`, `above` has 64 and `left` has 32 initialized readable `u16`, not overlapping `dst`. |
 | `libaom/aom_dsp/intrapred.rs` | `fn aom_highbd_dc_predictor_64x64_c` | translated C | caller guarantees aligned pointers where `dst` has 64 writable rows of 64 `u16` at `stride`, `above` has 64 and `left` has 64 initialized readable `u16`, not overlapping `dst`. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_h` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized elements across `N` rows centered at `-HALF..HALF` by stride `p` for `COLS` columns (writable on the filtered inner rows), and `blimit`, `limit`, `thresh` each point to an initialized readable `u8`. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_v` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized, writable elements on the `N` contiguous pixels at `row * pitch - HALF..row * pitch + HALF` for `row in 0..ROWS`, and `blimit`, `limit`, `thresh` each point to an initialized readable `u8`. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap horizontal edge window (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap horizontal edge window (rows `-2..2` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap horizontal edge window (rows `-2..2` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap vertical edge window (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap vertical edge window (cols `-2..2`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap vertical edge window (cols `-2..2`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap horizontal edge window (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap horizontal edge window (rows `-3..3` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap horizontal edge window (rows `-3..3` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap horizontal edge window (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap horizontal edge window (rows `-4..4` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap horizontal edge window (rows `-4..4` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap vertical edge window (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap vertical edge window (cols `-3..3`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap vertical edge window (cols `-3..3`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap vertical edge window (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap vertical edge window (cols `-4..4`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap vertical edge window (cols `-4..4`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap horizontal edge window (rows `-7..7` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap horizontal edge window (rows `-7..7` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap horizontal edge window (rows `-7..7` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap vertical edge window (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap vertical edge window (cols `-7..7`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap vertical edge window (cols `-7..7`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a properly aligned, initialized 4-tap highbd horizontal edge window (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd horizontal edge window (rows `-2..2` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_c` | translated C | caller guarantees `s` has a properly aligned, initialized 4-tap highbd vertical edge window (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd vertical edge window (cols `-2..2`, rows `0..8` at `pitch`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a properly aligned, initialized 8-tap highbd horizontal edge window (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a properly aligned, initialized 6-tap highbd horizontal edge window (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd horizontal edge window (rows `-3..3` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd horizontal edge window (rows `-4..4` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_c` | translated C | caller guarantees `s` has a properly aligned, initialized 6-tap highbd vertical edge window (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd vertical edge window (cols `-3..3`, rows `0..8` at `pitch`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_c` | translated C | caller guarantees `s` has a properly aligned, initialized 8-tap highbd vertical edge window (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd vertical edge window (cols `-4..4`, rows `0..8` at `pitch`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a properly aligned, initialized 14-tap highbd horizontal edge window (rows `-7..7` at stride `pitch`, cols `0..4`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd horizontal edge window (rows `-7..7` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_c` | translated C | caller guarantees `s` has a properly aligned, initialized 14-tap highbd vertical edge window (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd vertical edge window (cols `-7..7`, rows `0..8` at `pitch`) and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_h` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized elements across `N` rows centered at `-HALF..HALF` by stride `p` for `COLS` columns (or `2 * COLS` when `t1` is `Some`), and threshold pointers each point to an initialized readable `u8`. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_v` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized, writable elements on the `N` contiguous pixels at `row * pitch - HALF..row * pitch + HALF` for `row in 0..ROWS` (or `0..2*ROWS` when `t1` is `Some`), and threshold pointers are readable. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a properly aligned initialized 4-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 4-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_c` | translated C | caller guarantees `s` has a properly aligned initialized 4-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 4-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a properly aligned initialized 6-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 6-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_c` | translated C | caller guarantees `s` has a properly aligned initialized 6-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 6-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a properly aligned initialized 8-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 8-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_c` | translated C | caller guarantees `s` has a properly aligned initialized 8-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 8-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a properly aligned initialized 14-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 14-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_c` | translated C | caller guarantees `s` has a properly aligned initialized 14-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 14-tap highbd vertical edge window and readable thresholds. |
 | `libaom/aom_dsp/noise_model.rs` | `fn alloc_typed` | translated C | returns a `aom_malloc`-allocated buffer for `n` elements of `T` (zeroed when `zero` is true), or null on OOM. |
 | `libaom/aom_dsp/noise_model.rs` | `fn equation_system_init` | translated C | caller guarantees `eqns` is valid for writes (it may be uninitialized). |
 | `libaom/aom_dsp/noise_model.rs` | `fn equation_system_free` | translated C | caller guarantees `eqns` is either null or points to a valid `aom_equation_system_t` initialized by `equation_system_init`. |
@@ -4269,50 +4264,50 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_decoder.rs` | 6 | 0 | 67 | 93 | translated C |
 | `libaom/aom/src/aom_encoder.rs` | 9 | 0 | 110 | 134 | translated C |
 | `libaom/aom/src/aom_image.rs` | 16 | 0 | 327 | 186 | translated C |
-| `libaom/aom_dsp/aom_convolve.rs` | 11 | 0 | 86 | 114 | translated C |
-| `libaom/aom_dsp/avg.rs` | 22 | 0 | 246 | 181 | translated C |
-| `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 51 | translated C |
+| `libaom/aom_dsp/aom_convolve.rs` | 10 | 0 | 211 | 61 | translated C |
+| `libaom/aom_dsp/avg.rs` | 22 | 0 | 354 | 41 | translated C |
+| `libaom/aom_dsp/bitreader.rs` | 2 | 0 | 31 | 15 | translated C |
 | `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
 | `libaom/aom_dsp/bitwriter.rs` | 5 | 0 | 14 | 29 | translated C |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | 8 | 0 | 84 | 19 | translated C |
-| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 0 | 83 | 57 | translated C |
-| `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 0 | 303 | 177 | translated C |
-| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 0 | 82 | 57 | translated C |
+| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 0 | 139 | 11 | translated C |
+| `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 0 | 584 | 36 | translated C |
+| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 0 | 138 | 11 | translated C |
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 0 | 8 | 13 | translated C |
-| `libaom/aom_dsp/fft.rs` | 20 | 0 | 776 | 170 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 5 | 0 | 70 | 86 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 3 | 0 | 151 | 136 | translated C |
-| `libaom/aom_dsp/flow_estimation/disflow.rs` | 2 | 0 | 405 | 130 | translated C |
+| `libaom/aom_dsp/fft.rs` | 20 | 0 | 839 | 44 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 5 | 0 | 88 | 40 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 3 | 0 | 204 | 44 | translated C |
+| `libaom/aom_dsp/flow_estimation/disflow.rs` | 2 | 0 | 464 | 25 | translated C |
 | `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 0 | 0 | 32 | translated C |
-| `libaom/aom_dsp/flow_estimation/ransac.rs` | 1 | 0 | 243 | 49 | translated C |
+| `libaom/aom_dsp/flow_estimation/ransac.rs` | 1 | 0 | 275 | 9 | translated C |
 | `libaom/aom_dsp/fwd_txfm.rs` | 2 | 0 | 95 | 18 | translated C |
-| `libaom/aom_dsp/grain_table.rs` | 5 | 0 | 355 | 178 | translated C |
+| `libaom/aom_dsp/grain_table.rs` | 5 | 0 | 524 | 93 | translated C |
 | `libaom/aom_dsp/intrapred.rs` | 383 | 0 | 145 | 407 | translated C |
-| `libaom/aom_dsp/loopfilter.rs` | 42 | 0 | 215 | 86 | translated C |
+| `libaom/aom_dsp/loopfilter.rs` | 42 | 0 | 238 | 54 | translated C |
 | `libaom/aom_dsp/noise_model.rs` | 29 | 0 | 1,605 | 635 | translated C |
-| `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 104 | 79 | translated C |
+| `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 126 | 38 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 23 | 0 | 291 | 80 | translated C |
 | `libaom/aom_dsp/pyramid.rs` | 6 | 0 | 197 | 122 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 16 | 0 | 230 | 122 | translated C |
-| `libaom/aom_dsp/sad.rs` | 12 | 0 | 64 | 88 | translated C |
+| `libaom/aom_dsp/sad.rs` | 12 | 0 | 52 | 16 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 4 | 0 | 53 | 21 | translated C |
 | `libaom/aom_dsp/sse.rs` | 2 | 0 | 8 | 24 | translated C |
 | `libaom/aom_dsp/ssim.rs` | 4 | 0 | 120 | 42 | translated C |
 | `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
-| `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 27 | 53 | translated C |
+| `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 52 | 12 | translated C |
 | `libaom/aom_dsp/variance.rs` | 134 | 0 | 619 | 300 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 4 | 0 | 31 | 27 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 0 | 7 | 1 | translated C |
 | `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 261 | 131 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 324 | 72 | translated C |
-| `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
+| `libaom/aom_util/aom_thread.rs` | 8 | 0 | 193 | 116 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 34 | 0 | 338 | 842 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 18 | 0 | 355 | 400 | translated C |
 | `libaom/av1/common/av1_common_int.rs` | 41 | 0 | 392 | 315 | translated C |
-| `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,472 | 138 | translated C |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,493 | 11 | translated C |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 11 | 0 | 1,142 | 125 | translated C |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
@@ -4321,13 +4316,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 263 | 135 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 406 | 158 | translated C |
 | `libaom/av1/common/convolve.rs` | 35 | 0 | 1,309 | 209 | translated C |
-| `libaom/av1/common/entropymode.rs` | 3 | 0 | 171 | 61 | translated C |
+| `libaom/av1/common/entropymode.rs` | 3 | 0 | 191 | 37 | translated C |
 | `libaom/av1/common/filter.rs` | 3 | 0 | 23 | 6 | translated C |
-| `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 25 | 94 | translated C |
-| `libaom/av1/common/idct.rs` | 4 | 0 | 46 | 116 | translated C |
+| `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 31 | 62 | translated C |
+| `libaom/av1/common/idct.rs` | 4 | 0 | 134 | 38 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
 | `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,554 | 346 | translated C |
-| `libaom/av1/common/obmc.rs` | 2 | 0 | 30 | 66 | translated C |
+| `libaom/av1/common/obmc.rs` | 2 | 0 | 67 | 18 | translated C |
 | `libaom/av1/common/pred_common.rs` | 44 | 0 | 386 | 164 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
@@ -4337,7 +4332,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
 | `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |
 | `libaom/av1/common/thread_common.rs` | 33 | 0 | 1,200 | 938 | translated C |
-| `libaom/av1/common/tile_common.rs` | 10 | 0 | 159 | 51 | translated C |
+| `libaom/av1/common/tile_common.rs` | 10 | 0 | 190 | 10 | translated C |
 | `libaom/av1/common/txb_common.rs` | 5 | 0 | 175 | 39 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 8 | 0 | 530 | 95 | translated C |
 | `libaom/av1/decoder/decodeframe.rs` | 89 | 0 | 7,339 | 1,045 | translated C |
@@ -4418,7 +4413,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 1,802 | 365 | translated C |
 | `libaom/av1/encoder/wedge_utils.rs` | 3 | 0 | 39 | 34 | translated C |
-| `libaom/third_party/vector/vector.rs` | 10 | 0 | 35 | 115 | translated C |
+| `libaom/third_party/vector/vector.rs` | 10 | 0 | 100 | 69 | translated C |
 | `platform.rs` | 5 | 0 | 19 | 190 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 1 | 0 | 65 | 16 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 0 | 173 | 68 | SIMD kernel |
