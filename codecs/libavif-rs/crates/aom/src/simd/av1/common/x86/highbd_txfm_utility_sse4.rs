@@ -58,81 +58,108 @@ pub(crate) use TRANSPOSE_4X4;
 
 #[inline]
 #[target_feature(enable = "sse2")]
+fn transpose_4x4_vals(x: [__m128i; 4]) -> [__m128i; 4] {
+    let u0 = _mm_unpacklo_epi32(x[0], x[1]);
+    let u1 = _mm_unpackhi_epi32(x[0], x[1]);
+    let u2 = _mm_unpacklo_epi32(x[2], x[3]);
+    let u3 = _mm_unpackhi_epi32(x[2], x[3]);
+    [
+        _mm_unpacklo_epi64(u0, u2),
+        _mm_unpackhi_epi64(u0, u2),
+        _mm_unpacklo_epi64(u1, u3),
+        _mm_unpackhi_epi64(u1, u3),
+    ]
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_8x8_arr(in_: &[__m128i; 16]) -> [__m128i; 16] {
+    let mut out = [_mm_setzero_si128(); 16];
+    TRANSPOSE_4X4!(in_[0], in_[2], in_[4], in_[6], out[0], out[2], out[4], out[6]);
+    TRANSPOSE_4X4!(in_[1], in_[3], in_[5], in_[7], out[8], out[10], out[12], out[14]);
+    TRANSPOSE_4X4!(in_[8], in_[10], in_[12], in_[14], out[1], out[3], out[5], out[7]);
+    TRANSPOSE_4X4!(in_[9], in_[11], in_[13], in_[15], out[9], out[11], out[13], out[15]);
+    out
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 pub unsafe fn transpose_8x8(in_: *const __m128i, out: *mut __m128i) {
-    TRANSPOSE_4X4!(*in_.add(0), *in_.add(2), *in_.add(4), *in_.add(6), *out.add(0), *out.add(2),
-                   *out.add(4), *out.add(6));
-    TRANSPOSE_4X4!(*in_.add(1), *in_.add(3), *in_.add(5), *in_.add(7), *out.add(8), *out.add(10),
-                   *out.add(12), *out.add(14));
-    TRANSPOSE_4X4!(*in_.add(8), *in_.add(10), *in_.add(12), *in_.add(14), *out.add(1),
-                   *out.add(3), *out.add(5), *out.add(7));
-    TRANSPOSE_4X4!(*in_.add(9), *in_.add(11), *in_.add(13), *in_.add(15), *out.add(9),
-                   *out.add(11), *out.add(13), *out.add(15));
+    // SAFETY: caller guarantees `in_` points to 16 initialized `__m128i` values and `out`
+    // points to 16 writable `__m128i` slots (may alias `in_`).
+    let src = (in_ as *const [__m128i; 16]).read();
+    (out as *mut [__m128i; 16]).write(transpose_8x8_arr(&src));
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_16x16_arr(in_: &[__m128i; 64]) -> [__m128i; 64] {
+    let mut out = [_mm_setzero_si128(); 64];
+    // Upper left 8x8
+    TRANSPOSE_4X4!(in_[0], in_[4], in_[8], in_[12], out[0], out[4], out[8], out[12]);
+    TRANSPOSE_4X4!(in_[1], in_[5], in_[9], in_[13], out[16], out[20], out[24], out[28]);
+    TRANSPOSE_4X4!(in_[16], in_[20], in_[24], in_[28], out[1], out[5], out[9], out[13]);
+    TRANSPOSE_4X4!(in_[17], in_[21], in_[25], in_[29], out[17], out[21], out[25], out[29]);
+
+    // Upper right 8x8
+    TRANSPOSE_4X4!(in_[2], in_[6], in_[10], in_[14], out[32], out[36], out[40], out[44]);
+    TRANSPOSE_4X4!(in_[3], in_[7], in_[11], in_[15], out[48], out[52], out[56], out[60]);
+    TRANSPOSE_4X4!(in_[18], in_[22], in_[26], in_[30], out[33], out[37], out[41], out[45]);
+    TRANSPOSE_4X4!(in_[19], in_[23], in_[27], in_[31], out[49], out[53], out[57], out[61]);
+
+    // Lower left 8x8
+    TRANSPOSE_4X4!(in_[32], in_[36], in_[40], in_[44], out[2], out[6], out[10], out[14]);
+    TRANSPOSE_4X4!(in_[33], in_[37], in_[41], in_[45], out[18], out[22], out[26], out[30]);
+    TRANSPOSE_4X4!(in_[48], in_[52], in_[56], in_[60], out[3], out[7], out[11], out[15]);
+    TRANSPOSE_4X4!(in_[49], in_[53], in_[57], in_[61], out[19], out[23], out[27], out[31]);
+
+    // Lower right 8x8
+    TRANSPOSE_4X4!(in_[34], in_[38], in_[42], in_[46], out[34], out[38], out[42], out[46]);
+    TRANSPOSE_4X4!(in_[35], in_[39], in_[43], in_[47], out[50], out[54], out[58], out[62]);
+    TRANSPOSE_4X4!(in_[50], in_[54], in_[58], in_[62], out[35], out[39], out[43], out[47]);
+    TRANSPOSE_4X4!(in_[51], in_[55], in_[59], in_[63], out[51], out[55], out[59], out[63]);
+    out
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn transpose_16x16(in_: *const __m128i, out: *mut __m128i) {
-    // Upper left 8x8
-    TRANSPOSE_4X4!(*in_.add(0), *in_.add(4), *in_.add(8), *in_.add(12), *out.add(0), *out.add(4),
-                   *out.add(8), *out.add(12));
-    TRANSPOSE_4X4!(*in_.add(1), *in_.add(5), *in_.add(9), *in_.add(13), *out.add(16),
-                   *out.add(20), *out.add(24), *out.add(28));
-    TRANSPOSE_4X4!(*in_.add(16), *in_.add(20), *in_.add(24), *in_.add(28), *out.add(1),
-                   *out.add(5), *out.add(9), *out.add(13));
-    TRANSPOSE_4X4!(*in_.add(17), *in_.add(21), *in_.add(25), *in_.add(29), *out.add(17),
-                   *out.add(21), *out.add(25), *out.add(29));
-
-    // Upper right 8x8
-    TRANSPOSE_4X4!(*in_.add(2), *in_.add(6), *in_.add(10), *in_.add(14), *out.add(32),
-                   *out.add(36), *out.add(40), *out.add(44));
-    TRANSPOSE_4X4!(*in_.add(3), *in_.add(7), *in_.add(11), *in_.add(15), *out.add(48),
-                   *out.add(52), *out.add(56), *out.add(60));
-    TRANSPOSE_4X4!(*in_.add(18), *in_.add(22), *in_.add(26), *in_.add(30), *out.add(33),
-                   *out.add(37), *out.add(41), *out.add(45));
-    TRANSPOSE_4X4!(*in_.add(19), *in_.add(23), *in_.add(27), *in_.add(31), *out.add(49),
-                   *out.add(53), *out.add(57), *out.add(61));
-
-    // Lower left 8x8
-    TRANSPOSE_4X4!(*in_.add(32), *in_.add(36), *in_.add(40), *in_.add(44), *out.add(2),
-                   *out.add(6), *out.add(10), *out.add(14));
-    TRANSPOSE_4X4!(*in_.add(33), *in_.add(37), *in_.add(41), *in_.add(45), *out.add(18),
-                   *out.add(22), *out.add(26), *out.add(30));
-    TRANSPOSE_4X4!(*in_.add(48), *in_.add(52), *in_.add(56), *in_.add(60), *out.add(3),
-                   *out.add(7), *out.add(11), *out.add(15));
-    TRANSPOSE_4X4!(*in_.add(49), *in_.add(53), *in_.add(57), *in_.add(61), *out.add(19),
-                   *out.add(23), *out.add(27), *out.add(31));
-    // Lower right 8x8
-    TRANSPOSE_4X4!(*in_.add(34), *in_.add(38), *in_.add(42), *in_.add(46), *out.add(34),
-                   *out.add(38), *out.add(42), *out.add(46));
-    TRANSPOSE_4X4!(*in_.add(35), *in_.add(39), *in_.add(43), *in_.add(47), *out.add(50),
-                   *out.add(54), *out.add(58), *out.add(62));
-    TRANSPOSE_4X4!(*in_.add(50), *in_.add(54), *in_.add(58), *in_.add(62), *out.add(35),
-                   *out.add(39), *out.add(43), *out.add(47));
-    TRANSPOSE_4X4!(*in_.add(51), *in_.add(55), *in_.add(59), *in_.add(63), *out.add(51),
-                   *out.add(55), *out.add(59), *out.add(63));
+    // SAFETY: caller guarantees `in_` points to 64 initialized `__m128i` values and `out`
+    // points to 64 writable `__m128i` slots (may alias `in_`).
+    let src = (in_ as *const [__m128i; 64]).read();
+    (out as *mut [__m128i; 64]).write(transpose_16x16_arr(&src));
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn transpose_8nx8n(input: *const __m128i, output: *mut __m128i, width: i32,
-                              height: i32) {
+pub unsafe fn transpose_8nx8n(
+    input: *const __m128i,
+    output: *mut __m128i,
+    width: i32,
+    height: i32,
+) {
+    // SAFETY: caller guarantees `width >= 0` and `height >= 0` are multiples of 4, `input` points
+    // to `(height / 4) * width` initialized `__m128i` values, and `output` points to
+    // `(width / 4) * height` writable `__m128i` slots not overlapping `input`.
     let numcol = height >> 2;
     let numrow = width >> 2;
-    let mut j: i32 = 0;
-    while j < numrow {
-        let mut i: i32 = 0;
-        while i < numcol {
-            TRANSPOSE_4X4!(*input.offset((i * width + j + (numrow * 0)) as isize),
-                           *input.offset((i * width + j + (numrow * 1)) as isize),
-                           *input.offset((i * width + j + (numrow * 2)) as isize),
-                           *input.offset((i * width + j + (numrow * 3)) as isize),
-                           *output.offset((j * height + i + (numcol * 0)) as isize),
-                           *output.offset((j * height + i + (numcol * 1)) as isize),
-                           *output.offset((j * height + i + (numcol * 2)) as isize),
-                           *output.offset((j * height + i + (numcol * 3)) as isize));
-            i += 1;
+    for j in 0..numrow {
+        for i in 0..numcol {
+            let in_base = (i * width + j) as isize;
+            let nr = numrow as isize;
+            let y = transpose_4x4_vals([
+                *input.offset(in_base),
+                *input.offset(in_base + nr),
+                *input.offset(in_base + 2 * nr),
+                *input.offset(in_base + 3 * nr),
+            ]);
+            let out_base = (j * height + i) as isize;
+            let nc = numcol as isize;
+            *output.offset(out_base) = y[0];
+            *output.offset(out_base + nc) = y[1];
+            *output.offset(out_base + 2 * nc) = y[2];
+            *output.offset(out_base + 3 * nc) = y[3];
         }
-        j += 1;
     }
 }
 
@@ -140,31 +167,55 @@ pub unsafe fn transpose_8nx8n(input: *const __m128i, output: *mut __m128i, width
 //  rounding = 1 << (bit - 1)
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn half_btf_sse4_1(w0: *const __m128i, n0: *const __m128i, w1: *const __m128i,
-                              n1: *const __m128i, rounding: *const __m128i, bit: i32) -> __m128i {
-    let mut x: __m128i;
-    let y: __m128i;
-
-    x = _mm_mullo_epi32(*w0, *n0);
-    y = _mm_mullo_epi32(*w1, *n1);
-    x = _mm_add_epi32(x, y);
-    x = _mm_add_epi32(x, *rounding);
+fn half_btf_vals_sse4_1(
+    w0: __m128i,
+    n0: __m128i,
+    w1: __m128i,
+    n1: __m128i,
+    rounding: __m128i,
+    bit: i32,
+) -> __m128i {
+    let x = _mm_mullo_epi32(w0, n0);
+    let y = _mm_mullo_epi32(w1, n1);
+    let x = _mm_add_epi32(_mm_add_epi32(x, y), rounding);
     // _mm_srai_epi32(x, bit) with a run-time count.
-    x = _mm_sra_epi32(x, _mm_cvtsi32_si128(bit));
-    x
+    _mm_sra_epi32(x, _mm_cvtsi32_si128(bit))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn half_btf_0_sse4_1(w0: *const __m128i, n0: *const __m128i, rounding: *const __m128i,
-                                bit: i32) -> __m128i {
-    let mut x: __m128i;
+pub unsafe fn half_btf_sse4_1(
+    w0: *const __m128i,
+    n0: *const __m128i,
+    w1: *const __m128i,
+    n1: *const __m128i,
+    rounding: *const __m128i,
+    bit: i32,
+) -> __m128i {
+    // SAFETY: caller guarantees `w0`, `n0`, `w1`, `n1`, and `rounding` each point to an
+    // initialized, 16-byte-aligned `__m128i`.
+    half_btf_vals_sse4_1(*w0, *n0, *w1, *n1, *rounding, bit)
+}
 
-    x = _mm_mullo_epi32(*w0, *n0);
-    x = _mm_add_epi32(x, *rounding);
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn half_btf_0_vals_sse4_1(w0: __m128i, n0: __m128i, rounding: __m128i, bit: i32) -> __m128i {
+    let x = _mm_add_epi32(_mm_mullo_epi32(w0, n0), rounding);
     // _mm_srai_epi32(x, bit) with a run-time count.
-    x = _mm_sra_epi32(x, _mm_cvtsi32_si128(bit));
-    x
+    _mm_sra_epi32(x, _mm_cvtsi32_si128(bit))
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+pub unsafe fn half_btf_0_sse4_1(
+    w0: *const __m128i,
+    n0: *const __m128i,
+    rounding: *const __m128i,
+    bit: i32,
+) -> __m128i {
+    // SAFETY: caller guarantees `w0`, `n0`, and `rounding` each point to an initialized,
+    // 16-byte-aligned `__m128i`.
+    half_btf_0_vals_sse4_1(*w0, *n0, *rounding, bit)
 }
 
 pub type transform_1d_sse4_1 =

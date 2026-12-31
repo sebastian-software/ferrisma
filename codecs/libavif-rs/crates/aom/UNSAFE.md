@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 26.42 % |
-| Function-body lines | 273,476 |
-| Safe function-body lines | 72,276 |
-| `unsafe` function-body lines | 201,200 |
-| `unsafe` regions | 5,778 |
-| Regions without a `SAFETY:` comment | 3,113 |
+| Safe share of function-body lines | 28.49 % |
+| Function-body lines | 271,598 |
+| Safe function-body lines | 77,394 |
+| `unsafe` function-body lines | 194,204 |
+| `unsafe` regions | 5,696 |
+| Regions without a `SAFETY:` comment | 2,844 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 43 |
 | Modules under `#![forbid(unsafe_code)]` | 41 |
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 2,714 | 2,525 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,977 | 319 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -2721,7 +2721,194 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `platform.rs` | `fn ferrisma_fedisableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX/Win32 mutex, condition-variable, and thread initialization, in-place address stability, balanced lock ownership, single-join, NUL-terminated thread-name, and destroy-after-last-use contracts for the pointed-to OS objects. |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_fdct4x4_neon` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `final_output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
+| `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | `fn v128_load_aligned` | SIMD kernel | caller guarantees `p` is 16-byte aligned and points to 16 readable, initialized bytes. |
+| `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | `fn v128_load_unaligned` | SIMD kernel | caller guarantees `p` points to 16 readable, initialized bytes. #if defined(__SSSE3__) |
+| `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | `fn v128_store_unaligned` | SIMD kernel | caller guarantees `p` is valid for a 16-byte write. |
+| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | `fn u32_store_aligned` | SIMD kernel | caller guarantees `p` is valid for a 4-byte write. |
+| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | `fn v64_load_aligned` | SIMD kernel | caller guarantees `p` points to 8 readable, initialized bytes. |
+| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | `fn v64_load_unaligned` | SIMD kernel | caller guarantees `p` points to 8 readable, initialized bytes. |
+| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | `fn v64_store_aligned` | SIMD kernel | caller guarantees `p` is valid for an 8-byte write. |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | `fn aom_highbd_quantize_b_adaptive_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize` reads `qcoeff`/`dqcoeff`. |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | `fn aom_highbd_quantize_b_32x32_adaptive_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 16` is a multiple of 16, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize` reads `qcoeff`/`dqcoeff`. |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_highbd_quantize_b_64x64_adaptive_sse2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr`, `scan`, and `iscan` each point to `n_coeffs` initialized elements (with `scan` indices in `0..n_coeffs`), `zbin_ptr`/`round_ptr`/`quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. The loop initializes every slot in `0..n_coeffs` before `finalize` reads `qcoeff`/`dqcoeff`. |
 | `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_fdct4x4_sse2` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_rows_4` | SIMD kernel | caller guarantees `dst` has `rows.len()` writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_fill_4` | SIMD kernel | caller guarantees `dst` has `height` writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_rows_8n` | SIMD kernel | caller guarantees `dst` has `rows.len()` 16-byte-aligned writable rows of `8 * VECS` `u16` samples at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_fill_8n` | SIMD kernel | caller guarantees `dst` has `height` 16-byte-aligned writable rows of `8 * VECS` `u16` samples at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn store_v_8n` | SIMD kernel | caller guarantees `dst` has `height` 16-byte-aligned writable rows of `8 * VECS` `u16` samples at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_4x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_4x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_8x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_8x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_8x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_16x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_16x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_16x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_32x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_h_predictor_32x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_4x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_4x4_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16` and `dst` has 4 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_4x4_sse2` | SIMD kernel | caller guarantees `dst` has 4 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_4x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_4x8_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_4x8_sse2` | SIMD kernel | caller guarantees `dst` has 8 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_8x4_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_8x8_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_8x16_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_8x4_sse2` | SIMD kernel | caller guarantees `left` points to 4 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_8x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_8x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_8x4_sse2` | SIMD kernel | caller guarantees `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_8x8_sse2` | SIMD kernel | caller guarantees `dst` has 8 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_8x16_sse2` | SIMD kernel | caller guarantees `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_16x8_sse2` | SIMD kernel | caller guarantees `left` points to 8 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_16x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_16x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_16x8_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_16x16_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_16x32_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_16x8_sse2` | SIMD kernel | caller guarantees `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_16x16_sse2` | SIMD kernel | caller guarantees `dst` has 16 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_16x32_sse2` | SIMD kernel | caller guarantees `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_32x16_sse2` | SIMD kernel | caller guarantees `left` points to 16 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_left_predictor_32x32_sse2` | SIMD kernel | caller guarantees `left` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_32x16_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_32x16_sse2` | SIMD kernel | caller guarantees `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_top_predictor_32x32_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_128_predictor_32x32_sse2` | SIMD kernel | caller guarantees `dst` has 32 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_4x8_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16` and `dst` has 8 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_8x4_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_8x16_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_16x8_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_16x32_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16` and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_v_predictor_32x16_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16` and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_4x8_sse2` | SIMD kernel | caller guarantees `above` points to 4 initialized `u16`, `left` points to 8 initialized `u16`, and `dst` has 8 writable rows of 4 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_8x4_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16`, `left` points to 4 initialized `u16`, and `dst` has 4 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_8x16_sse2` | SIMD kernel | caller guarantees `above` points to 8 initialized `u16`, `left` points to 16 initialized `u16`, and `dst` has 16 16-byte-aligned writable rows of 8 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_16x8_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16`, `left` points to 8 initialized `u16`, and `dst` has 8 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_16x32_sse2` | SIMD kernel | caller guarantees `above` points to 16 initialized `u16`, `left` points to 32 initialized `u16`, and `dst` has 32 16-byte-aligned writable rows of 16 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | `fn aom_highbd_dc_predictor_32x16_sse2` | SIMD kernel | caller guarantees `above` points to 32 initialized `u16`, `left` points to 16 initialized `u16`, and `dst` has 16 16-byte-aligned writable rows of 32 `u16` at `stride`. |
+| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
+| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_32x32_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
+| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_64x64_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
+| `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | `fn aom_highbd_subtract_block_sse2` | SIMD kernel | caller guarantees `(rows, cols)` is a valid AV1 block size, `src8` and `pred8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `rows` readable, initialized rows of `cols` `u16` samples at `src_stride`/`pred_stride`, and `diff` points to `rows` writable rows of `cols` `i16` slots at `diff_stride` not overlapping `src` or `pred`. |
+| `simd/aom_dsp/x86/subtract_avx2.rs` | `fn aom_subtract_block_avx2` | SIMD kernel | caller guarantees `src_ptr` and `pred_ptr` each point to `rows` readable, initialized rows of `cols` `u8` samples at `src_stride`/`pred_stride`, and `diff_ptr` points to `rows` writable rows of `cols` `i16` slots at `diff_stride` (32-byte aligned per row for `cols` in `{16, 32, 64, 128}`) not overlapping `src_ptr` or `pred_ptr`. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_loadl_32` | SIMD kernel | caller guarantees `a` points to 4 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_loadl_64` | SIMD kernel | caller guarantees `a` points to 8 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_load_128` | SIMD kernel | caller guarantees `a` is 16-byte aligned and points to 16 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_loadu_128` | SIMD kernel | caller guarantees `a` points to 16 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_loadu_2x64` | SIMD kernel | caller guarantees `hi` and `lo` each point to 8 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_storel_16` | SIMD kernel | caller guarantees `a` is valid for a 2-byte write. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_storel_32` | SIMD kernel | caller guarantees `a` is valid for a 4-byte write. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_storel_64` | SIMD kernel | caller guarantees `a` is valid for an 8-byte write. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_store_128` | SIMD kernel | caller guarantees `a` is 16-byte aligned and valid for a 16-byte write. |
+| `simd/aom_dsp/x86/synonyms.rs` | `fn xx_storeu_128` | SIMD kernel | caller guarantees `a` is valid for a 16-byte write. |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | `fn yy_load_256` | SIMD kernel | caller guarantees `a` is 32-byte aligned and points to 32 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | `fn yy_loadu_256` | SIMD kernel | caller guarantees `a` points to 32 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | `fn yy_store_256` | SIMD kernel | caller guarantees `a` is 32-byte aligned and valid for a 32-byte write. |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | `fn yy_storeu_256` | SIMD kernel | caller guarantees `a` is valid for a 32-byte write. |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | `fn yy_loadu_4x64` | SIMD kernel | caller guarantees `e0`, `e1`, `e2`, and `e3` each point to 8 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | `fn yy_loadu2_128` | SIMD kernel | caller guarantees `hi` and `lo` each point to 16 readable, initialized bytes. |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | `fn yy_storeu2_128` | SIMD kernel | caller guarantees `hi` and `lo` are each valid for a 16-byte write. |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_8bit_4x4` | SIMD kernel | caller guarantees `in_` points to 4 initialized, 16-byte-aligned `__m128i` values. |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_8bit_8x8` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_4x4` | SIMD kernel | caller guarantees `in_` points to 4 initialized `__m128i` values and `out` points to 4 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_4x8` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 4 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_8x4` | SIMD kernel | caller guarantees `in_` points to 4 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_8x8` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_16bit_16x16` | SIMD kernel | caller guarantees `left` and `right` each point to 16 initialized, writable `__m128i` values. |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_32bit_4x4` | SIMD kernel | caller guarantees `in_` points to 4 initialized `__m128i` values and `out` points to 4 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_32bit_4x4x2` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | `fn transpose_32bit_8x4` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m128i` values and `out` points to 8 writable `__m128i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn btf_16_w16_avx2` | SIMD kernel | caller guarantees `in0` and `in1` each point to an initialized, writable, 32-byte-aligned `__m256i`. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn btf_16_adds_subs_avx2` | SIMD kernel | caller guarantees `in0` and `in1` each point to an initialized, writable, 32-byte-aligned `__m256i`. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn btf_32_add_sub_avx2` | SIMD kernel | caller guarantees `in0` and `in1` each point to an initialized, writable, 32-byte-aligned `__m256i`. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn btf_16_adds_subs_out_avx2` | SIMD kernel | caller guarantees `out0` and `out1` each point to a writable, 32-byte-aligned `__m256i`. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn btf_32_add_sub_out_avx2` | SIMD kernel | caller guarantees `out0` and `out1` each point to a writable, 32-byte-aligned `__m256i`. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn load_16bit_to_16bit_avx2` | SIMD kernel | caller guarantees `a` is 32-byte aligned and points to 16 initialized `i16` values. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn load_buffer_16bit_to_16bit_avx2` | SIMD kernel | caller guarantees `in_` has `out_size.max(0)` 32-byte-aligned rows of 16 initialized `i16` values at `stride`, and `out` has `out_size.max(0)` writable `__m256i` slots. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn load_buffer_16bit_to_16bit_flip_avx2` | SIMD kernel | caller guarantees `in_` has `out_size.max(0)` 32-byte-aligned rows of 16 initialized `i16` values at `stride`, and `out` has `out_size.max(0)` writable `__m256i` slots. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn load_32bit_to_16bit_w16_avx2` | SIMD kernel | caller guarantees `a` points to 16 readable, initialized `i32` values. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn load_buffer_32bit_to_16bit_w16_avx2` | SIMD kernel | caller guarantees `in_` has `out_size.max(0)` rows of 16 initialized `i32` values at `stride`, and `out` has `out_size.max(0)` writable `__m256i` slots. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn transpose2_8x8_avx2` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m256i` values and `out` points to 8 writable `__m256i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn transpose_16bit_16x16_avx2` | SIMD kernel | caller guarantees `in_` points to 16 initialized `__m256i` values and `out` points to 16 writable `__m256i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn transpose_16bit_16x8_avx2` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m256i` values and `out` points to 8 writable `__m256i` slots (may alias `in_`). |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn flip_buf_avx2` | SIMD kernel | caller guarantees `in_` points to `size.max(0)` initialized `__m256i` values and `out` points to `size.max(0)` writable `__m256i` slots not overlapping `in_`. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn round_shift_16bit_w16_avx2` | SIMD kernel | caller guarantees `in_` points to `size.max(0)` initialized, writable, 32-byte-aligned `__m256i` values. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn round_shift_array_32_avx2` | SIMD kernel | caller guarantees `input` points to `size.max(0)` initialized `__m256i` values and `output` points to `size.max(0)` writable `__m256i` slots (may alias `input`). |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn round_shift_rect_array_32_avx2` | SIMD kernel | caller guarantees `input` points to `size.max(0)` initialized `__m256i` values and `output` points to `size.max(0)` writable `__m256i` slots (may alias `input`). |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn store_rect_16bit_to_32bit_w8_avx2` | SIMD kernel | caller guarantees `b` is 32-byte aligned and valid for aligned stores at `b[0..4]`, `b[4..8]`, and `b[64..72]`. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn store_rect_buffer_16bit_to_32bit_w8_avx2` | SIMD kernel | caller guarantees `in_` points to `out_size.max(0)` initialized `__m256i` values and each `out.offset(i * stride)` meets `store_rect_16bit_to_32bit_w8_avx2`'s alignment and extent invariants. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn pack_reg` | SIMD kernel | caller guarantees `in1` and `in2` each point to 8 initialized `__m128i` values and `out` points to 8 writable `__m256i` slots. |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | `fn extract_reg` | SIMD kernel | caller guarantees `in_` points to 8 initialized `__m256i` values and `out1` points to 16 writable `__m128i` slots. |
+| `simd/av1/common/x86/av1_txfm_sse4.rs` | `fn av1_round_shift_array_32_sse4_1` | SIMD kernel | caller guarantees `input` points to `size.max(0)` initialized `__m128i` values and `output` points to `size.max(0)` writable `__m128i` slots (may alias `input`). |
+| `simd/av1/common/x86/av1_txfm_sse4.rs` | `fn av1_round_shift_rect_array_32_sse4_1` | SIMD kernel | caller guarantees `input` points to `size.max(0)` initialized `__m128i` values and `output` points to `size.max(0)` writable `__m128i` slots (may alias `input`). |
+| `simd/av1/common/x86/av1_txfm_sse4.rs` | `fn av1_round_shift_array_sse4_1` | SIMD kernel | caller guarantees `arr` is 16-byte aligned and points to `size.max(0)` initialized, writable `i32` elements (at least `(size >> 2).max(0)` `__m128i` vectors). |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_find_dir_avx2` | SIMD kernel | caller guarantees `img` points to 8 readable, initialized rows of 8 `u16` samples spaced by `stride`, and `var` is valid for a write. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn load_4x4_v256_avx2` | SIMD kernel | caller guarantees `in_` has 4 readable, initialized rows of 4 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..4`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn load_8x2_v256_avx2` | SIMD kernel | caller guarantees `in_` has 2 readable, initialized rows of 8 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..2`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn filter_block_4x4` | SIMD kernel | caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 4 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 4 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn filter_block_8x8` | SIMD kernel | caller guarantees `in_` sits inside a 16-byte-aligned CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 8 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 8 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn copy_block_4xh` | SIMD kernel | caller guarantees `in_` has `height` (multiple of 4) readable, initialized rows of 4 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 4 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn copy_block_8xh` | SIMD kernel | caller guarantees `in_` is 16-byte aligned with `height` (even) readable, initialized rows of 8 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 8 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_0_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_1_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_2_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_8_3_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_0_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_1_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_2_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_filter_16_3_avx2` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_copy_rect8_16bit_to_16bit_avx2` | SIMD kernel | caller guarantees `src` has `height` readable, initialized rows of `width` `u16` samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at `dstride` not overlapping `src`. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_find_dir_dual_avx2` | SIMD kernel | caller guarantees `img1` and `img2` each point to 8 readable, initialized rows of 8 `u16` samples at `stride`, and `var_out_1st`, `var_out_2nd`, `out_dir_1st_8x8`, and `out_dir_2nd_8x8` are each valid for writes. |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | `fn cdef_copy_rect8_8bit_to_16bit_avx2` | SIMD kernel | caller guarantees `width > 0`, `height > 0`, `src` has `height` readable, initialized rows of `width` `u8` samples at `sstride`, and `dst` has `height` writable (possibly uninitialized) rows of `width` `u16` slots at `dstride` not overlapping `src`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_find_dir_sse4_1` | SIMD kernel | caller guarantees `img` points to 8 readable, initialized rows of 8 `u16` samples spaced by `stride`, and `var` is valid for a write. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn load_4x4_v256_sse4` | SIMD kernel | caller guarantees `in_` has 4 readable, initialized rows of 4 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..4`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn load_8x2_v256_sse4` | SIMD kernel | caller guarantees `in_` has 2 readable, initialized rows of 8 `u16` samples at `(base_row + r) * CDEF_BSTRIDE + off` for `r in 0..2`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn filter_block_4x4` | SIMD kernel | caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 4 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 4 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn filter_block_8x8` | SIMD kernel | caller guarantees `in_` sits inside a 16-byte-aligned CDEF-padded buffer with `CDEF_BSTRIDE` row stride covering `height` rows of 8 `u16` samples plus 2-pixel border on all sides, and `dest` has `height` writable rows of 8 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn copy_block_4xh` | SIMD kernel | caller guarantees `in_` has `height` (multiple of 4) readable, initialized rows of 4 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 4 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn copy_block_8xh` | SIMD kernel | caller guarantees `in_` is 16-byte aligned with `height` (even) readable, initialized rows of 8 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 8 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_0_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` (when `block_width == 8`) or `filter_block_4x4` (when `block_width == 4`) extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_1_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_2_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_8_3_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 8-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_0_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_1_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_2_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_filter_16_3_sse4_1` | SIMD kernel | caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh` extents for 16-bit `dest`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_copy_rect8_16bit_to_16bit_sse4_1` | SIMD kernel | caller guarantees `src` has `height` readable, initialized rows of `width` `u16` samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at `dstride` not overlapping `src`. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_find_dir_dual_sse4_1` | SIMD kernel | caller guarantees `img1` and `img2` each point to 8 readable, initialized rows of 8 `u16` samples at `stride`, and `var_out_1st`, `var_out_2nd`, `out_dir_1st_8x8`, and `out_dir_2nd_8x8` are each valid for writes. |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | `fn cdef_copy_rect8_8bit_to_16bit_sse4_1` | SIMD kernel | caller guarantees `src` has `height` readable, initialized rows of `width` `u8` samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at `dstride` not overlapping `src`. |
+| `simd/av1/common/x86/filterintra_sse4.rs` | `fn av1_filter_intra_predictor_sse4_1` | SIMD kernel | caller guarantees `tx_size` has `bw, bh <= 32` (multiples of 4), `mode` in `0..5`, `above` is initialized for `-1..bw`, `left` is initialized for `0..bh`, and `dst` has `bh` writable rows of `bw` `u8` samples at `stride` not overlapping `above` or `left`. |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_8x8` | SIMD kernel | caller guarantees `in_` points to 16 initialized `__m128i` values and `out` points to 16 writable `__m128i` slots (may alias `in_`). |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_16x16` | SIMD kernel | caller guarantees `in_` points to 64 initialized `__m128i` values and `out` points to 64 writable `__m128i` slots (may alias `in_`). |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_8nx8n` | SIMD kernel | caller guarantees `width >= 0` and `height >= 0` are multiples of 4, `input` points to `(height / 4) * width` initialized `__m128i` values, and `output` points to `(width / 4) * height` writable `__m128i` slots not overlapping `input`. |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn half_btf_sse4_1` | SIMD kernel | caller guarantees `w0`, `n0`, `w1`, `n1`, and `rounding` each point to an initialized, 16-byte-aligned `__m128i`. |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn half_btf_0_sse4_1` | SIMD kernel | caller guarantees `w0`, `n0`, and `rounding` each point to an initialized, 16-byte-aligned `__m128i`. |
+| `simd/av1/common/x86/intra_edge_sse4.rs` | `fn av1_filter_intra_edge_sse4_1` | SIMD kernel | caller guarantees `sz >= 1`, `strength` in `0..=3`, and `p` sits in an intra-edge buffer with initialized readable/writable padding from `p[-1]` through `p[sz + 16]` (and 16 readable bytes beyond the final 8-byte step of the filter window). |
+| `simd/av1/common/x86/intra_edge_sse4.rs` | `fn av1_upsample_intra_edge_sse4_1` | SIMD kernel | caller guarantees `1 <= sz <= 24` and `p` sits in an intra-edge buffer with initialized readable/writable padding from `p[-2]` through `p[62]` (32 input bytes read starting at `p[-2]`, up to 64 output bytes written starting at `p[-2]`). |
+| `simd/av1/common/x86/intra_edge_sse4.rs` | `fn av1_highbd_filter_intra_edge_sse4_1` | SIMD kernel | caller guarantees `sz >= 1`, `strength` in `0..=3`, and `p` sits in an intra-edge `u16` buffer with initialized readable/writable padding from `p[-1]` through `p[sz + 8]` (and 8 readable `u16` elements beyond the final 8-sample step). |
+| `simd/av1/common/x86/intra_edge_sse4.rs` | `fn av1_highbd_upsample_intra_edge_sse4_1` | SIMD kernel | caller guarantees `1 <= sz <= 24` and `p` sits in an intra-edge `u16` buffer with initialized readable/writable padding from `p[-2]` through `p[62]` (32 `u16` inputs read starting at `p[-2]`, up to 64 `u16` outputs written starting at `p[-2]`). |
+| `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | `fn av1_fdct32_sse4_1` | SIMD kernel | caller guarantees `input` has 32 initialized `__m128i` values at offsets `i * stride` (`0..32`), `output` has 32 writable `__m128i` slots at offsets `i * stride` (may alias `input`), and `cos_bit` is in `10..=13`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | `fn av1_fdct64_sse4_1` | SIMD kernel | caller guarantees `input` has 64 initialized `__m128i` values at offsets `i * instride` (`0..64`), `output` has 64 writable `__m128i` slots at offsets `i * outstride` (may alias `input`), and `cos_bit` is in `10..=13`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | `fn av1_idtx32_sse4_1` | SIMD kernel | caller guarantees `input` has 32 initialized `__m128i` values at offsets `i * col_num` (`0..32`) and `output` has 32 writable `__m128i` slots at offsets `i * col_num` (may alias `input`, as each lane is read before its slot is written). |
+| `simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs` | `fn av1_highbd_quantize_fp_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `round_ptr`/`quant_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
+| `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | `fn transpose_32_4x4` | SIMD kernel | caller guarantees `input` has 4 initialized `__m128i` rows spaced by `stride` and `output` has 4 writable `__m128i` rows spaced by `stride` (may alias `input`). |
+| `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | `fn transpose_32` | SIMD kernel | caller guarantees `txfm_size >= 0` is a multiple of 4, `input` points to `txfm_size * (txfm_size / 4)` initialized `__m128i` values, and `output` points to `txfm_size * (txfm_size / 4)` writable `__m128i` slots not overlapping `input` (or `txfm_size == 4` where `transpose_32_4x4` handles in-place aliasing). |
+| `simd/av1/encoder/x86/error_intrin_avx2.rs` | `fn av1_block_error_lp_avx2` | SIMD kernel | caller guarantees `block_size >= 0` is a multiple of 16 (and of 64 when > 32), and `coeff` and `dqcoeff` each point to `block_size` initialized `i16` values. |
+| `simd/av1/encoder/x86/error_intrin_avx2.rs` | `fn av1_block_error_avx2` | SIMD kernel | caller guarantees `block_size >= 0` is a multiple of 16, `coeff` and `dqcoeff` each point to `block_size` initialized `tran_low_t` values, and `ssz` is valid for a write. |
+| `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | `fn av1_highbd_block_error_avx2` | SIMD kernel | caller guarantees `block_size >= 0` is a multiple of 16, `coeff` and `dqcoeff` each point to `block_size` initialized `tran_low_t` values, and `ssz` is valid for a write. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn load_rows_8x8_avx2` | SIMD kernel | caller guarantees `input` is 16-byte aligned at every row `r * stride` (`0..8`) and each row has at least 8 initialized `i16` values. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn load_rows_16xn_avx2` | SIMD kernel | caller guarantees `input` has `H` rows spaced by `stride`, each with at least 16 initialized `i16` values. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn store_buffer_avx2` | SIMD kernel | caller guarantees `out` is 32-byte aligned at every row `i * stride` (`0..in_.len()`) and each row has at least 8 writable `i32` slots. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_8x8_avx2` | SIMD kernel | caller guarantees `input` has 8 rows of 8 initialized `i16` values (each row 16-byte aligned, spaced by `stride`), and `coeff` is 32-byte aligned with 64 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_8X8]` points to a static `[i8; 3]`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_8x16_avx2` | SIMD kernel | caller guarantees `input` has 16 rows of 8 initialized `i16` values (each row 16-byte aligned, spaced by `stride`), and `coeff` is 32-byte aligned with 128 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_8X16]` points to a static `[i8; 3]`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_16x8_avx2` | SIMD kernel | caller guarantees `input` has 8 rows of 16 initialized `i16` values spaced by `stride`, and `coeff` is 32-byte aligned with 128 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_16X8]` points to a static `[i8; 3]`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_16x16_avx2` | SIMD kernel | caller guarantees `input` has 16 rows of 16 initialized `i16` values spaced by `stride`, and `coeff` is 32-byte aligned with 256 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_16X16]` points to a static `[i8; 3]`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_32x32_avx2` | SIMD kernel | caller guarantees `input` has 32 rows of 32 initialized `i16` values spaced by `stride`, and `output` is 32-byte aligned with 1024 writable `i32` slots. `av1_fwd_txfm_shift_ls[TX_32X32]` points to a static `[i8; 3]`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | `fn av1_fwd_txfm2d_64x64_avx2` | SIMD kernel | caller guarantees `input` has 64 rows of 64 initialized `i16` values spaced by `stride`, and `output` is 32-byte aligned with 1024 writable `i32` slots (the top-left 32x32 coefficients). `av1_fwd_txfm_shift_ls[TX_64X64]` points to a static `[i8; 3]`. |
 
 ## Modules with `unsafe` regions
 
@@ -2899,8 +3086,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/arm/sum_squares_neon.rs` | 18 | 18 | 0 | 380 | SIMD kernel |
 | `simd/aom_dsp/arm/transpose_neon.rs` | 44 | 44 | 0 | 484 | SIMD kernel |
 | `simd/aom_dsp/arm/variance_neon.rs` | 17 | 17 | 0 | 263 | SIMD kernel |
-| `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 3 | 3 | 44 | 3 | SIMD kernel |
-| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 4 | 4 | 3 | 4 | SIMD kernel |
+| `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 3 | 0 | 44 | 3 | SIMD kernel |
+| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 4 | 0 | 3 | 4 | SIMD kernel |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | 11 | 11 | 0 | 501 | SIMD kernel |
 | `simd/aom_dsp/x86/avg_intrin_sse2.rs` | 13 | 13 | 0 | 394 | SIMD kernel |
 | `simd/aom_dsp/x86/bitdepth_conversion_avx2.rs` | 2 | 2 | 0 | 10 | SIMD kernel |
@@ -2908,13 +3095,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/blk_sse_sum_avx2.rs` | 5 | 5 | 0 | 153 | SIMD kernel |
 | `simd/aom_dsp/x86/blk_sse_sum_sse2.rs` | 3 | 3 | 0 | 104 | SIMD kernel |
 | `simd/aom_dsp/x86/convolve_avx2.rs` | 3 | 3 | 0 | 24 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | 9 | 9 | 1 | 373 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 4 | 3 | 27 | 213 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | 69 | 69 | 0 | 619 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | 2 | 0 | 220 | 60 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 2 | 0 | 237 | 37 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | 57 | 0 | 84 | 120 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | 6 | 6 | 0 | 18 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | 37 | 37 | 0 | 2,230 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | 10 | 10 | 13 | 151 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | 7 | 7 | 36 | 190 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | 3 | 0 | 109 | 36 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | 1 | 0 | 15 | 46 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_avx2.rs` | 24 | 24 | 0 | 533 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse2.rs` | 3 | 3 | 0 | 94 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse4.rs` | 4 | 4 | 0 | 72 | SIMD kernel |
@@ -2934,13 +3121,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/quantize_x86.rs` | 14 | 14 | 0 | 122 | SIMD kernel |
 | `simd/aom_dsp/x86/sse_avx2.rs` | 11 | 11 | 0 | 507 | SIMD kernel |
 | `simd/aom_dsp/x86/sse_sse4.rs` | 9 | 9 | 0 | 562 | SIMD kernel |
-| `simd/aom_dsp/x86/subtract_avx2.rs` | 6 | 6 | 0 | 56 | SIMD kernel |
+| `simd/aom_dsp/x86/subtract_avx2.rs` | 1 | 0 | 10 | 38 | SIMD kernel |
 | `simd/aom_dsp/x86/sum_squares_avx2.rs` | 8 | 8 | 0 | 266 | SIMD kernel |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | 17 | 17 | 0 | 379 | SIMD kernel |
-| `simd/aom_dsp/x86/synonyms.rs` | 10 | 10 | 17 | 14 | SIMD kernel |
-| `simd/aom_dsp/x86/synonyms_avx2.rs` | 7 | 7 | 4 | 16 | SIMD kernel |
-| `simd/aom_dsp/x86/transpose_sse2.rs` | 10 | 10 | 0 | 135 | SIMD kernel |
-| `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 21 | 9 | 211 | SIMD kernel |
+| `simd/aom_dsp/x86/synonyms.rs` | 10 | 0 | 17 | 14 | SIMD kernel |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | 7 | 0 | 4 | 16 | SIMD kernel |
+| `simd/aom_dsp/x86/transpose_sse2.rs` | 10 | 0 | 145 | 23 | SIMD kernel |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 0 | 154 | 63 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 42 | 42 | 0 | 678 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 49 | 49 | 0 | 654 | SIMD kernel |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 48 | 48 | 22 | 3,332 | SIMD kernel |
@@ -2956,19 +3143,19 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | 57 | 57 | 0 | 3,153 | SIMD kernel |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 79 | 79 | 0 | 4,443 | SIMD kernel |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | 23 | 23 | 0 | 97 | SIMD kernel |
-| `simd/av1/common/x86/av1_txfm_sse4.rs` | 3 | 3 | 5 | 39 | SIMD kernel |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | 24 | 24 | 26 | 841 | SIMD kernel |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | 20 | 20 | 26 | 609 | SIMD kernel |
+| `simd/av1/common/x86/av1_txfm_sse4.rs` | 3 | 0 | 23 | 12 | SIMD kernel |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | 18 | 0 | 373 | 329 | SIMD kernel |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | 18 | 0 | 223 | 324 | SIMD kernel |
 | `simd/av1/common/x86/cfl_avx2.rs` | 58 | 58 | 0 | 475 | SIMD kernel |
 | `simd/av1/common/x86/cfl_sse2.rs` | 17 | 17 | 0 | 130 | SIMD kernel |
 | `simd/av1/common/x86/cfl_ssse3.rs` | 133 | 133 | 0 | 649 | SIMD kernel |
-| `simd/av1/common/x86/filterintra_sse4.rs` | 5 | 5 | 0 | 176 | SIMD kernel |
+| `simd/av1/common/x86/filterintra_sse4.rs` | 1 | 0 | 189 | 7 | SIMD kernel |
 | `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 43 | 43 | 26 | 6,712 | SIMD kernel |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 68 | 68 | 45 | 8,416 | SIMD kernel |
-| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | 5 | 5 | 0 | 71 | SIMD kernel |
+| `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | 5 | 0 | 40 | 26 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_avx2.rs` | 1 | 1 | 0 | 176 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_ssse3.rs` | 1 | 1 | 0 | 176 | SIMD kernel |
-| `simd/av1/common/x86/intra_edge_sse4.rs` | 4 | 4 | 0 | 228 | SIMD kernel |
+| `simd/av1/common/x86/intra_edge_sse4.rs` | 4 | 0 | 70 | 117 | SIMD kernel |
 | `simd/av1/common/x86/selfguided_avx2.rs` | 18 | 18 | 0 | 583 | SIMD kernel |
 | `simd/av1/common/x86/selfguided_sse4.rs` | 17 | 17 | 0 | 568 | SIMD kernel |
 | `simd/av1/common/x86/wiener_convolve_avx2.rs` | 1 | 1 | 0 | 201 | SIMD kernel |
@@ -2986,22 +3173,22 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/arm/rdopt_neon.rs` | 2 | 2 | 0 | 333 | SIMD kernel |
 | `simd/av1/encoder/arm/shift_neon.rs` | 1 | 1 | 0 | 9 | SIMD kernel |
 | `simd/av1/encoder/arm/txfm_neon.rs` | 1 | 1 | 0 | 4 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | 3 | 3 | 0 | 1,303 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | 3 | 0 | 993 | 21 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | 41 | 41 | 0 | 5,539 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs` | 13 | 13 | 7 | 413 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | 33 | 33 | 0 | 4,187 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs` | 4 | 4 | 3 | 78 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs` | 1 | 0 | 127 | 11 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_highbd_quantize_sse4.rs` | 5 | 5 | 0 | 194 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_quantize_avx2.rs` | 14 | 14 | 0 | 297 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_quantize_sse2.rs` | 7 | 7 | 0 | 246 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | 2 | 2 | 0 | 27 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | 2 | 0 | 10 | 25 | SIMD kernel |
 | `simd/av1/encoder/x86/cnn_avx2.rs` | 10 | 10 | 0 | 421 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_avx2.rs` | 1 | 1 | 0 | 132 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_sse2.rs` | 14 | 14 | 0 | 548 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_sse4.rs` | 1 | 1 | 0 | 74 | SIMD kernel |
-| `simd/av1/encoder/x86/error_intrin_avx2.rs` | 6 | 6 | 0 | 124 | SIMD kernel |
-| `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | 1 | 1 | 0 | 42 | SIMD kernel |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | 33 | 33 | 0 | 2,918 | SIMD kernel |
+| `simd/av1/encoder/x86/error_intrin_avx2.rs` | 2 | 0 | 107 | 22 | SIMD kernel |
+| `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | 1 | 0 | 41 | 12 | SIMD kernel |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | 9 | 0 | 2,094 | 79 | SIMD kernel |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | 49 | 49 | 0 | 2,812 | SIMD kernel |
 | `simd/av1/encoder/x86/ml_avx2.rs` | 5 | 5 | 0 | 247 | SIMD kernel |
 | `simd/av1/encoder/x86/ml_sse3.rs` | 12 | 12 | 0 | 229 | SIMD kernel |
