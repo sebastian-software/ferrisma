@@ -14,16 +14,13 @@
 
 use ::core::ffi::{c_char, c_ulong, c_void, CStr};
 
-use crate::aom::aom_codec::{aom_internal_error_copy, aom_internal_error_static, write_c_string};
+use crate::aom::aom_codec::{aom_internal_error_copy, aom_internal_error_static};
 use crate::aom::aom_encoder::{aom_codec_pkt_list_add, aom_codec_pkt_list_get};
 use crate::aom::aom_image::{aom_img_plane_height, aom_img_plane_width};
-use crate::aom::aom_integer::aom_uleb_size_in_bytes;
-use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::av1_iface_common::{image2yuvconfig, yuvconfig2image};
 use crate::av1::common::alloccommon::av1_free_ref_frame_buffers;
 use crate::av1::common::av1_common_int::{frame_is_intra_only, get_ref_frame};
-use crate::av1::common::scale::valid_ref_frame_size;
 use crate::av1::encoder::av1_quantize::av1_qindex_to_quantizer;
 use crate::av1::encoder::bitstream::{av1_write_obu_header, av1_write_uleb_obu_size};
 use crate::av1::encoder::encoder::{
@@ -36,11 +33,11 @@ use crate::av1::encoder::encoder::{
     av1_receive_raw_frame, av1_remove_compressor, av1_remove_primary_compressor,
     av1_set_active_map, av1_set_internal_size, av1_set_reference_enc, av1_set_roi_map,
     av1_set_svc_seq_params, av1_use_as_reference, is_one_pass_rt_lag_params, is_one_pass_rt_params,
-    is_stat_consumption_stage, is_stat_generation_stage, ticks_to_timebase_units,
+    is_stat_consumption_stage, is_stat_generation_stage,
 };
 use crate::av1::encoder::encoder_alloc::free_thread_data;
 use crate::av1::encoder::encoder_utils::{
-    av1_get_enc_border_size, av1_is_resize_needed, av1_save_all_coding_context, av1_select_sb_size,
+    av1_get_enc_border_size, av1_save_all_coding_context, av1_select_sb_size,
     restore_all_coding_context,
 };
 use crate::av1::encoder::ethread::{
@@ -59,7 +56,6 @@ use crate::av1::encoder::svc_layercontext::{
 };
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
-use crate::platform::pthread_mutexattr_t;
 use crate::types::*;
 use libc::{free, malloc};
 
@@ -256,18 +252,21 @@ static DEFAULT_RATE_DISTRIBUTION_INFO: [u8; 15] = *b"./rate_map.txt\0";
 
 #[forbid(unsafe_code)]
 mod core {
-    use ::core::ffi::{c_char, CStr};
+    use ::core::ffi::{c_char, c_ulong, CStr};
 
     use super::{
         av1_extracfg, DEFAULT_PARTITION_INFO_PATH, DEFAULT_RATE_DISTRIBUTION_INFO,
         DEFAULT_VMAF_MODEL_PATH,
     };
     use crate::aom::aom_codec::write_c_string;
+    use crate::aom::aom_integer::aom_uleb_size_in_bytes;
     use crate::aom_dsp::aom_dsp_common::clamp;
     use crate::av1::arg_defs::g_av1_codec_arg_defs;
     use crate::av1::common::av1_common_int::is_valid_seq_level_idx;
     use crate::av1::common::common_data::mi_size_wide_log2;
+    use crate::av1::common::scale::valid_ref_frame_size;
     use crate::av1::encoder::av1_quantize::av1_quantizer_to_qindex;
+    use crate::av1::encoder::encoder_utils::av1_get_enc_border_size;
     use crate::av1::encoder::types::*;
     use crate::common::args_helper::{
         arg_match, arg_parse_enum, arg_parse_int, arg_parse_list, arg_parse_uint,
@@ -3280,23 +3279,2249 @@ mod core {
         }
         OptionAction::Matched
     }
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub(super) enum StringUpdatePlan {
+        NullInput,
+        Unchanged,
+        UseDefault,
+        AllocCopy(usize),
+        Overflow,
+    }
+
+    #[inline]
+    pub(super) fn classify_string_update(
+        src: Option<&[u8]>,
+        old: Option<&[u8]>,
+        def: Option<&[u8]>,
+    ) -> StringUpdatePlan {
+        let Some(s) = src else {
+            return StringUpdatePlan::NullInput;
+        };
+        if old == Some(s) {
+            return StringUpdatePlan::Unchanged;
+        }
+        if def == Some(s) {
+            return StringUpdatePlan::UseDefault;
+        }
+        match s.len().checked_add(1) {
+            Some(len) => StringUpdatePlan::AllocCopy(len),
+            None => StringUpdatePlan::Overflow,
+        }
+    }
+
+    #[inline]
+    pub(super) fn make_err_buf(msg: &[u8]) -> [c_char; 200] {
+        let mut buf = [0 as c_char; 200];
+        write_c_string(&mut buf, msg);
+        buf
+    }
+
+    pub(super) fn build_option_arg(name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+        let opt_len = name.len().checked_add(value.len())?.checked_add(3)?;
+        let _alloc_len = opt_len.checked_add(1)?;
+        let mut v = Vec::new();
+        v.try_reserve_exact(opt_len).ok()?;
+        v.extend_from_slice(b"--");
+        v.extend_from_slice(name);
+        v.push(b'=');
+        v.extend_from_slice(value);
+        Some(v)
+    }
+
+    #[inline]
+    pub(super) fn string_option_slot(
+        field: StringOptionField,
+    ) -> (
+        *const c_char,
+        fn(&av1_extracfg) -> *const c_char,
+        fn(&mut av1_extracfg, *const c_char),
+    ) {
+        match field {
+            StringOptionField::PartitionInfoPath => (
+                DEFAULT_EXTRA_CFG.partition_info_path,
+                |c| c.partition_info_path,
+                |c, p| c.partition_info_path = p,
+            ),
+            StringOptionField::RateDistributionInfo => (
+                DEFAULT_EXTRA_CFG.rate_distribution_info,
+                |c| c.rate_distribution_info,
+                |c, p| c.rate_distribution_info = p,
+            ),
+            StringOptionField::FilmGrainTable => (
+                DEFAULT_EXTRA_CFG.film_grain_table_filename,
+                |c| c.film_grain_table_filename,
+                |c, p| c.film_grain_table_filename = p,
+            ),
+            StringOptionField::TwoPassOutput => (
+                DEFAULT_EXTRA_CFG.two_pass_output,
+                |c| c.two_pass_output,
+                |c, p| c.two_pass_output = p,
+            ),
+            StringOptionField::SecondPassLog => (
+                DEFAULT_EXTRA_CFG.second_pass_log,
+                |c| c.second_pass_log,
+                |c, p| c.second_pass_log = p,
+            ),
+        }
+    }
+
+    #[inline]
+    pub(super) fn num_frame_bufs_for_mode(mode: MODE) -> u8 {
+        if mode as i32 == ALLINTRA as i32 {
+            FRAME_BUFFERS_ALLINTRA as u8
+        } else {
+            (REF_FRAMES + 1 + INTER_REFS_PER_FRAME) as u8
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_cfg_string_slots(
+        extra: &av1_extracfg,
+    ) -> [(*const c_char, *const c_char); 6] {
+        [
+            (DEFAULT_EXTRA_CFG.vmaf_model_path, extra.vmaf_model_path),
+            (DEFAULT_EXTRA_CFG.two_pass_output, extra.two_pass_output),
+            (DEFAULT_EXTRA_CFG.second_pass_log, extra.second_pass_log),
+            (
+                DEFAULT_EXTRA_CFG.partition_info_path,
+                extra.partition_info_path,
+            ),
+            (
+                DEFAULT_EXTRA_CFG.rate_distribution_info,
+                extra.rate_distribution_info,
+            ),
+            (
+                DEFAULT_EXTRA_CFG.film_grain_table_filename,
+                extra.film_grain_table_filename,
+            ),
+        ]
+    }
+
+    #[inline]
+    pub(super) fn clear_extra_cfg_strings(extra: &mut av1_extracfg) {
+        if extra.vmaf_model_path != DEFAULT_EXTRA_CFG.vmaf_model_path {
+            extra.vmaf_model_path = ::core::ptr::null();
+        }
+        if extra.two_pass_output != DEFAULT_EXTRA_CFG.two_pass_output {
+            extra.two_pass_output = ::core::ptr::null();
+        }
+        if extra.second_pass_log != DEFAULT_EXTRA_CFG.second_pass_log {
+            extra.second_pass_log = ::core::ptr::null();
+        }
+        if extra.partition_info_path != DEFAULT_EXTRA_CFG.partition_info_path {
+            extra.partition_info_path = ::core::ptr::null();
+        }
+        if extra.rate_distribution_info != DEFAULT_EXTRA_CFG.rate_distribution_info {
+            extra.rate_distribution_info = ::core::ptr::null();
+        }
+        if extra.film_grain_table_filename != DEFAULT_EXTRA_CFG.film_grain_table_filename {
+            extra.film_grain_table_filename = ::core::ptr::null();
+        }
+    }
+
+    pub(super) fn validate_config(
+        env: &mut super::env::CxEnv<'_>,
+        cfg: &aom_codec_enc_cfg_t,
+        extra: &av1_extracfg,
+        use_pending_cfg: bool,
+    ) -> aom_codec_err_t {
+        let n_packets = match validate_config_pre_twopass(cfg, extra) {
+            Ok(n) => n,
+            Err(msg) => {
+                env.with_ctx(|c| c.base.err_detail = msg.as_ptr());
+                return AOM_CODEC_INVALID_PARAM;
+            }
+        };
+        let eos = n_packets.map(|n| {
+            let super::env::CxOut::F64(cnt) =
+                env.op(super::env::CxOp::ReadTwoPassEosCount(use_pending_cfg, n))
+            else {
+                unreachable!()
+            };
+            (cnt, n)
+        });
+        if let Err(msg) = validate_config_post_twopass(cfg, extra, eos) {
+            env.with_ctx(|c| c.base.err_detail = msg.as_ptr());
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        AOM_CODEC_OK
+    }
+
+    #[inline]
+    pub(super) fn is_resize_needed_oxcf(oxcf: &AV1EncoderConfig) -> bool {
+        oxcf.resize_cfg.resize_mode as i32 != 0 || oxcf.superres_cfg.superres_mode as u32 != 0
+    }
+
+    #[inline]
+    fn ticks_to_timebase_units_safe(timestamp_ratio: &aom_rational64_t, n: i64) -> i64 {
+        let mut round = timestamp_ratio.num / 2;
+        if round > 0 {
+            round -= 1;
+        }
+        (n * timestamp_ratio.den as i64 + round) / timestamp_ratio.num
+    }
+
+    pub(super) fn set_encoder_config_on_ctx(env: &mut super::env::CxEnv<'_>) {
+        env.with_ctx(|c| {
+            set_encoder_config_fields(&mut c.oxcf, &c.cfg, &mut c.extra_cfg);
+            let resize = is_resize_needed_oxcf(&c.oxcf);
+            c.oxcf.border_in_pixels =
+                av1_get_enc_border_size(resize, c.oxcf.kf_cfg.key_freq_max == 0, BLOCK_128X128);
+        });
+    }
+
+    pub(super) fn apply_config_to_compressors(env: &mut super::env::CxEnv<'_>) -> aom_codec_err_t {
+        let super::env::CxOut::SeqCfg(sb_chg, num_fp, has_lap) =
+            env.op(super::env::CxOp::ChangeConfigSeq)
+        else {
+            unreachable!()
+        };
+        for i in 0..num_fp as usize {
+            let t = super::env::CpiTarget::Parallel(i);
+            let err = env.trap_cpi(t, |e| {
+                e.op(super::env::CxOp::ChangeConfig(t, sb_chg));
+                AOM_CODEC_OK
+            });
+            if err != AOM_CODEC_OK {
+                return err;
+            }
+        }
+        if has_lap {
+            let t = super::env::CpiTarget::Lap;
+            let err = env.trap_cpi(t, |e| {
+                e.op(super::env::CxOp::ChangeConfig(t, sb_chg));
+                AOM_CODEC_OK
+            });
+            if err != AOM_CODEC_OK {
+                return err;
+            }
+        }
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn update_encoder_cfg(env: &mut super::env::CxEnv<'_>) -> aom_codec_err_t {
+        env.with_cpi(|c, cpi| {
+            if cpi.svc.number_spatial_layers > 1 {
+                c.extra_cfg.noise_sensitivity = 0;
+            }
+        });
+        set_encoder_config_on_ctx(env);
+        env.op(super::env::CxOp::CheckFpmt(false));
+        apply_config_to_compressors(env)
+    }
+
+    pub(super) fn update_extra_cfg(
+        env: &mut super::env::CxEnv<'_>,
+        extra_cfg: &av1_extracfg,
+    ) -> aom_codec_err_t {
+        let cfg = env.with_ctx(|c| c.cfg);
+        let res = validate_config(env, &cfg, extra_cfg, false);
+        if res == AOM_CODEC_OK {
+            env.with_ctx(|c| c.extra_cfg = *extra_cfg);
+            return update_encoder_cfg(env);
+        }
+        res
+    }
+
+    pub(super) fn encoder_set_config(
+        env: &mut super::env::CxEnv<'_>,
+        cfg: &aom_codec_enc_cfg_t,
+    ) -> aom_codec_err_t {
+        let (old_cfg, old_extra, mono_init, num_lap, last_w, last_h, nsl) =
+            env.with_cpi(|c, cpi| {
+                (
+                    c.cfg,
+                    c.extra_cfg,
+                    c.monochrome_on_init,
+                    c.num_lap_buffers,
+                    cpi.last_coded_width,
+                    cpi.last_coded_height,
+                    cpi.svc.number_spatial_layers,
+                )
+            });
+        let valid_ref = if last_w != 0 && last_h != 0 {
+            valid_ref_frame_size(last_w, last_h, cfg.g_w as i32, cfg.g_h as i32) != 0
+        } else {
+            true
+        };
+        let mut force_key = match validate_encoder_set_config_change(
+            &old_cfg, cfg, mono_init, num_lap, nsl, last_w, last_h, valid_ref,
+        ) {
+            Ok(fk) => fk,
+            Err(msg) => {
+                env.with_ctx(|c| c.base.err_detail = msg.as_ptr());
+                return AOM_CODEC_INVALID_PARAM;
+            }
+        };
+        let res = validate_config(env, cfg, &old_extra, true);
+        if res == AOM_CODEC_OK {
+            env.with_ctx(|c| c.cfg = *cfg);
+            set_encoder_config_on_ctx(env);
+            let prof_chg =
+                env.with_ppi(|c, p| p.seq_params.profile as i32 != c.oxcf.profile as i32);
+            force_key |= prof_chg;
+            let apply_res = apply_config_to_compressors(env);
+            if apply_res != AOM_CODEC_OK {
+                return apply_res;
+            }
+        }
+        if force_key {
+            env.with_ctx(|c| c.next_frame_flags |= AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t);
+        }
+        res
+    }
+
+    pub(super) fn encoder_init(
+        env: &mut super::env::CxEnv<'_>,
+        init_flags: aom_codec_flags_t,
+    ) -> aom_codec_err_t {
+        let (cfg, extra) = env.with_ctx(|c| {
+            c.extra_cfg = DEFAULT_EXTRA_CFG;
+            if c.cfg.g_usage == AOM_USAGE_ALL_INTRA {
+                apply_all_intra_defaults(&mut c.extra_cfg);
+            }
+            (c.cfg, c.extra_cfg)
+        });
+        env.op(super::env::CxOp::InitEnc(cfg.g_usage, cfg.rc_end_usage));
+        let res = validate_config(env, &cfg, &extra, false);
+        if res != AOM_CODEC_OK {
+            return res;
+        }
+        env.with_ctx(|c| {
+            c.timestamp_ratio.den = c.cfg.g_timebase.den;
+            c.timestamp_ratio.num = i64::from(c.cfg.g_timebase.num) * i64::from(TICKS_PER_SEC);
+            reduce_ratio(&mut c.timestamp_ratio);
+        });
+        set_encoder_config_on_ctx(env);
+        let (num_lap, lap_lag) = env.with_ctx(|c| {
+            let (nl, ll) = compute_num_lap_buffers(
+                c.oxcf.pass,
+                c.cfg.g_lag_in_frames,
+                c.oxcf.kf_cfg.key_freq_max,
+            );
+            c.num_lap_buffers = nl;
+            c.oxcf.use_highbitdepth =
+                (init_flags & AOM_CODEC_USE_HIGHBITDEPTH as aom_codec_flags_t) != 0;
+            c.monochrome_on_init = c.cfg.monochrome != 0;
+            (nl, ll)
+        });
+        let stats_size = get_stats_buf_size(num_lap, MAX_LAG_BUFFERS);
+        c_assert!(
+            48 >= 48,
+            c"MAX_LAP_BUFFERS >= MAX_LAG_BUFFERS",
+            c"upstream/aom/av1/av1_cx_iface.c",
+            3160,
+            c"encoder_init"
+        );
+        let super::env::CxOut::ErrAndI32(res, num_fp) =
+            env.op(super::env::CxOp::InitPrimaryAndStats(num_lap, stats_size))
+        else {
+            unreachable!()
+        };
+        if res != AOM_CODEC_OK {
+            return res;
+        }
+        c_assert!(
+            num_fp >= 1,
+            c"priv->ppi->num_fp_contexts >= 1",
+            c"upstream/aom/av1/av1_cx_iface.c",
+            3168,
+            c"encoder_init"
+        );
+        let super::env::CxOut::Err(res) = env.op(super::env::CxOp::CreateComp(0, false, -1)) else {
+            unreachable!()
+        };
+        if res != AOM_CODEC_OK {
+            env.with_ctx(|c| {
+                c.base.err_detail = c"av1_create_context_and_bufferpool() failed".as_ptr();
+            });
+            return res;
+        }
+        if num_lap != 0 {
+            let super::env::CxOut::Err(r) = env.op(super::env::CxOp::CreateComp(
+                0,
+                true,
+                clamp(lap_lag, 0, MAX_LAG_BUFFERS),
+            )) else {
+                unreachable!()
+            };
+            return r;
+        }
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn encoder_destroy(env: &mut super::env::CxEnv<'_>) -> aom_codec_err_t {
+        let has_ppi = env.with_ctx(|c| !c.ppi.is_null());
+        env.op(super::env::CxOp::FreeCxAndExtraStrings);
+        if has_ppi {
+            for i in 0..(MAX_PARALLEL_FRAMES - 1) as usize {
+                env.op(super::env::CxOp::FreeParallelCxData(i));
+            }
+            for i in 0..MAX_PARALLEL_FRAMES as usize {
+                env.op(super::env::CxOp::DestroyParallelComp(i));
+            }
+            env.op(super::env::CxOp::DestroyLapAndPrimary);
+        }
+        env.op(super::env::CxOp::FreeStatsAndCtx);
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_fp_mt(env: &mut super::env::CxEnv<'_>, fp_mt: u32) -> aom_codec_err_t {
+        let mut extra = env.with_ctx(|c| c.extra_cfg);
+        extra.fp_mt = fp_mt;
+        let result = update_extra_cfg(env, &extra);
+        let cur_nfp = env.with_ppi(|_, p| *p.num_fp_contexts);
+        let mut nfp = 1;
+        if cur_nfp == 1 {
+            let super::env::CxOut::I32(comp) = env.op(super::env::CxOp::ComputeNumFp(true)) else {
+                unreachable!()
+            };
+            nfp = comp;
+            for i in 1..nfp as usize {
+                let super::env::CxOut::Err(r) = env.op(super::env::CxOp::CreateComp(i, false, -1))
+                else {
+                    unreachable!()
+                };
+                if r != AOM_CODEC_OK {
+                    return r;
+                }
+            }
+        }
+        env.with_ppi(|_, p| *p.num_fp_contexts = nfp);
+        result
+    }
+
+    pub(super) fn ctrl_set_tile_dim(
+        env: &mut super::env::CxEnv<'_>,
+        val: u32,
+        is_cols: bool,
+    ) -> aom_codec_err_t {
+        let (auto_t, mut extra) = env.with_ctx(|c| (c.extra_cfg.auto_tiles, c.extra_cfg));
+        if auto_t != 0 {
+            let msg = if is_cols {
+                c"AUTO_TILES is set so AV1E_SET_TILE_COLUMNS should not be called."
+            } else {
+                c"AUTO_TILES is set so AV1E_SET_TILE_ROWS should not be called."
+            };
+            env.with_ctx(|c| c.base.err_detail = msg.as_ptr());
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        let slot = if is_cols {
+            &mut extra.tile_columns
+        } else {
+            &mut extra.tile_rows
+        };
+        if val == *slot {
+            return AOM_CODEC_OK;
+        }
+        *slot = val;
+        update_extra_cfg(env, &extra)
+    }
+
+    pub(super) fn ctrl_set_tile_columns(
+        env: &mut super::env::CxEnv<'_>,
+        v: u32,
+    ) -> aom_codec_err_t {
+        ctrl_set_tile_dim(env, v, true)
+    }
+
+    pub(super) fn ctrl_set_tile_rows(env: &mut super::env::CxEnv<'_>, v: u32) -> aom_codec_err_t {
+        ctrl_set_tile_dim(env, v, false)
+    }
+
+    pub(super) fn ctrl_set_row_mt(env: &mut super::env::CxEnv<'_>, v: u32) -> aom_codec_err_t {
+        let mut e = env.with_ctx(|c| c.extra_cfg);
+        if v == e.row_mt {
+            return AOM_CODEC_OK;
+        }
+        e.row_mt = v;
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_set_auto_tiles(env: &mut super::env::CxEnv<'_>, v: u32) -> aom_codec_err_t {
+        let mut e = env.with_ctx(|c| c.extra_cfg);
+        if v == e.auto_tiles {
+            return AOM_CODEC_OK;
+        }
+        e.auto_tiles = v;
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_set_tuning(env: &mut super::env::CxEnv<'_>, v: i32) -> aom_codec_err_t {
+        let mut e = env.with_ctx(|c| c.extra_cfg);
+        e.tuning = v as aom_tune_metric;
+        handle_tuning(&mut e);
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_set_aq_mode(env: &mut super::env::CxEnv<'_>, v: u32) -> aom_codec_err_t {
+        let mut e = env.with_cpi(|c, cpi| {
+            let mut ex = c.extra_cfg;
+            ex.aq_mode = if cpi.rc.use_external_qp_one_pass != 0 {
+                0
+            } else {
+                v
+            } as AQ_MODE;
+            ex
+        });
+        let _ = &mut e;
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_set_denoise_noise_level(
+        env: &mut super::env::CxEnv<'_>,
+        v: i32,
+    ) -> aom_codec_err_t {
+        let mut e = env.with_ctx(|c| c.extra_cfg);
+        e.noise_level = v as f32 / 10.0f32;
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_set_skip_postproc_filtering(
+        env: &mut super::env::CxEnv<'_>,
+        v: u32,
+    ) -> aom_codec_err_t {
+        let (usage, mut e) = env.with_ctx(|c| (c.cfg.g_usage, c.extra_cfg));
+        if usage != AOM_USAGE_ALL_INTRA {
+            return AOM_CODEC_INCAPABLE;
+        }
+        e.skip_postproc_filtering = v;
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_set_rtc_external_rc(
+        env: &mut super::env::CxEnv<'_>,
+        v: i32,
+    ) -> aom_codec_err_t {
+        env.with_cpi(|_, cpi| cpi.rc.rtc_external_ratectrl = v);
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_quantizer_one_pass(
+        env: &mut super::env::CxEnv<'_>,
+        qp: i32,
+    ) -> aom_codec_err_t {
+        if !(0..=63).contains(&qp) {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        let e = env.with_cpi(|c, cpi| {
+            let mut ex = c.extra_cfg;
+            c.cfg.rc_max_quantizer = qp as u32;
+            c.cfg.rc_min_quantizer = qp as u32;
+            ex.aq_mode = 0 as AQ_MODE;
+            cpi.rc.use_external_qp_one_pass = 1;
+            ex
+        });
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_set_max_consec_frame_drop_cbr(
+        env: &mut super::env::CxEnv<'_>,
+        v: i32,
+    ) -> aom_codec_err_t {
+        if v < 0 {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        env.with_cpi(|_, cpi| {
+            cpi.rc.max_consec_drop = v;
+            cpi.rc.drop_count_consec = 0;
+        });
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_max_consec_frame_drop_ms_cbr(
+        env: &mut super::env::CxEnv<'_>,
+        v: i32,
+    ) -> aom_codec_err_t {
+        if v < 0 {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        env.with_cpi(|c, cpi| {
+            c.oxcf.rc_cfg.max_consec_drop_ms = v;
+            cpi.rc.drop_count_consec = 0;
+        });
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_svc_frame_drop_mode(
+        env: &mut super::env::CxEnv<'_>,
+        v: u32,
+    ) -> aom_codec_err_t {
+        let m = v as AOM_SVC_FRAME_DROP_MODE;
+        env.with_cpi(|_, cpi| cpi.svc.framedrop_mode = m);
+        if m != AOM_LAYER_DROP && m != AOM_FULL_SUPERFRAME_DROP {
+            AOM_CODEC_INVALID_PARAM
+        } else {
+            AOM_CODEC_OK
+        }
+    }
+
+    pub(super) fn ctrl_set_postencode_drop_rtc(
+        env: &mut super::env::CxEnv<'_>,
+        v: i32,
+    ) -> aom_codec_err_t {
+        if !(0..=1).contains(&v) {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        env.with_cpi(|_, cpi| cpi.rc.postencode_drop = v);
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_spatial_layer_id(
+        env: &mut super::env::CxEnv<'_>,
+        id: i32,
+    ) -> aom_codec_err_t {
+        let nsl = env.with_ppi(|_, p| *p.number_spatial_layers);
+        if id < 0 || id >= nsl as i32 {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        env.with_cpi(|_, cpi| cpi.common.spatial_layer_id = id);
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_number_spatial_layers(
+        env: &mut super::env::CxEnv<'_>,
+        n: i32,
+    ) -> aom_codec_err_t {
+        let (use_svc, locked) = env.with_ppi(|_, p| (*p.use_svc, *p.seq_params_locked != 0));
+        if n <= 0 || n > MAX_NUM_SPATIAL_LAYERS || use_svc != 0 {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        env.with_ppi(|_, p| *p.number_spatial_layers = n as u32);
+        env.with_cpi(|_, cpi| {
+            cpi.common.spatial_layer_id = clamp(cpi.common.spatial_layer_id, 0, n - 1);
+        });
+        if !locked {
+            update_encoder_cfg(env)
+        } else {
+            AOM_CODEC_OK
+        }
+    }
+
+    pub(super) fn ctrl_set_layer_id(
+        env: &mut super::env::CxEnv<'_>,
+        d: &aom_svc_layer_id_t,
+    ) -> aom_codec_err_t {
+        let (nsl, ntl) = env.with_ppi(|_, p| (*p.number_spatial_layers, *p.number_temporal_layers));
+        let ok = env.with_cpi(|_, cpi| {
+            if !validate_svc_layer_id(
+                d,
+                nsl,
+                ntl,
+                cpi.svc.number_spatial_layers,
+                cpi.svc.number_temporal_layers,
+            ) {
+                return false;
+            }
+            cpi.common.spatial_layer_id = d.spatial_layer_id;
+            cpi.common.temporal_layer_id = d.temporal_layer_id;
+            cpi.svc.spatial_layer_id = d.spatial_layer_id;
+            cpi.svc.temporal_layer_id = d.temporal_layer_id;
+            true
+        });
+        if ok {
+            AOM_CODEC_OK
+        } else {
+            AOM_CODEC_INVALID_PARAM
+        }
+    }
+
+    pub(super) fn ctrl_set_scale_mode(
+        env: &mut super::env::CxEnv<'_>,
+        m: &aom_scaling_mode_t,
+    ) -> aom_codec_err_t {
+        let locked = env.with_ppi(|_, p| *p.seq_params_locked != 0);
+        let super::env::CxOut::Bool(ok) = env.op(super::env::CxOp::SetInternalSize(
+            locked,
+            m.h_scaling_mode,
+            m.v_scaling_mode,
+        )) else {
+            unreachable!()
+        };
+        if !ok {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        if locked {
+            env.op(super::env::CxOp::CheckFpmt(true));
+            AOM_CODEC_OK
+        } else {
+            update_encoder_cfg(env)
+        }
+    }
+
+    pub(super) fn ctrl_set_svc_ref_frame_config(
+        env: &mut super::env::CxEnv<'_>,
+        cfg: &aom_svc_ref_frame_config_t,
+    ) -> aom_codec_err_t {
+        if !env.with_ppi(|_, p| validate_and_apply_svc_ref_frame_config(cfg, p.rtc_ref)) {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        env.with_cpi(|_, cpi| {
+            cpi.svc.use_flexible_mode = 1;
+            cpi.svc.ksvc_fixed_mode = 0;
+        });
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_svc_ref_frame_comp_pred(
+        env: &mut super::env::CxEnv<'_>,
+        d: &aom_svc_ref_frame_comp_pred_t,
+    ) -> aom_codec_err_t {
+        env.with_ppi(|_, p| p.rtc_ref.ref_frame_comp = d.use_comp_pred);
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_get_gop_info(
+        env: &mut super::env::CxEnv<'_>,
+        gop: &mut aom_gop_info_t,
+    ) -> aom_codec_err_t {
+        env.with_ppi(|_, p| copy_gop_info(gop, p.gf_group));
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_render_size(
+        env: &mut super::env::CxEnv<'_>,
+        rs: &[i32; 2],
+    ) -> aom_codec_err_t {
+        let mut e = env.with_ctx(|c| c.extra_cfg);
+        e.render_width = rs[0];
+        e.render_height = rs[1];
+        update_extra_cfg(env, &e)
+    }
+
+    pub(super) fn ctrl_get_luma_cdef_strength(
+        env: &mut super::env::CxEnv<'_>,
+        out: &mut [i32; CDEF_MAX_STRENGTHS as usize],
+    ) -> aom_codec_err_t {
+        env.with_cpi(|_, cpi| {
+            out.copy_from_slice(&cpi.common.cdef_info.cdef_strengths);
+        });
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_target_seq_level_idx(
+        env: &mut super::env::CxEnv<'_>,
+        val: i32,
+    ) -> aom_codec_err_t {
+        let mut extra = env.with_ctx(|c| c.extra_cfg);
+        match parse_target_seq_level_idx(val) {
+            Ok((op_idx, level)) => {
+                extra.target_seq_level_idx[op_idx] = level;
+                update_extra_cfg(env, &extra)
+            }
+            Err(op_idx) => {
+                let mut detail = [0 as c_char; 200];
+                format_invalid_op_idx(&mut detail, op_idx);
+                env.op(super::env::CxOp::WritePpiDetailAndLink(&detail));
+                AOM_CODEC_INVALID_PARAM
+            }
+        }
+    }
+
+    pub(super) fn ctrl_set_bitrate_one_pass_cbr(
+        env: &mut super::env::CxEnv<'_>,
+        new_bitrate: u32,
+    ) -> aom_codec_err_t {
+        let super::env::CxOut::Bool(ok) = env.op(super::env::CxOp::CheckCbrUpdateAllowed) else {
+            unreachable!()
+        };
+        if !ok {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        let br = new_bitrate as i32;
+        env.with_cpi(|c, cpi| {
+            c.cfg.rc_target_bitrate = br as u32;
+            cpi.oxcf.rc_cfg.target_bandwidth = i64::from(br * 1000);
+        });
+        env.op(super::env::CxOp::FinishCbrBitrateUpdate);
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn ctrl_set_svc_params(
+        env: &mut super::env::CxEnv<'_>,
+        params: &aom_svc_params_t,
+    ) -> aom_codec_err_t {
+        if !validate_svc_params_counts(params) {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        let num_sl = params.number_spatial_layers as u32;
+        let num_tl = params.number_temporal_layers as u32;
+        let (changed, lag) = env.with_cpi(|c, cpi| {
+            cpi.svc.number_spatial_layers = params.number_spatial_layers;
+            cpi.svc.number_temporal_layers = params.number_temporal_layers;
+            let chg = cpi.svc.prev_number_temporal_layers != 0
+                && cpi.svc.prev_number_spatial_layers != 0
+                && (cpi.svc.number_temporal_layers != cpi.svc.prev_number_temporal_layers
+                    || cpi.svc.number_spatial_layers != cpi.svc.prev_number_spatial_layers);
+            if chg {
+                c.next_frame_flags |= AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t;
+            }
+            cpi.svc.spatial_layer_id = clamp(
+                cpi.svc.spatial_layer_id,
+                0,
+                cpi.svc.number_spatial_layers - 1,
+            );
+            cpi.common.spatial_layer_id = cpi.svc.spatial_layer_id;
+            cpi.svc.temporal_layer_id = clamp(
+                cpi.svc.temporal_layer_id,
+                0,
+                cpi.svc.number_temporal_layers - 1,
+            );
+            cpi.common.temporal_layer_id = cpi.svc.temporal_layer_id;
+            (chg, cpi.oxcf.gf_cfg.lag_in_frames)
+        });
+        let super::env::CxOut::Bool(locked) =
+            env.op(super::env::CxOp::ApplyPpiSvcCounts(num_sl, num_tl, changed))
+        else {
+            unreachable!()
+        };
+        if num_sl > 1 || num_tl > 1 {
+            if lag > 0 {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            if !validate_svc_layer_ranges(params, num_sl, num_tl) {
+                env.with_cpi(|_, cpi| {
+                    cpi.svc.number_spatial_layers = 1;
+                    cpi.svc.number_temporal_layers = 1;
+                });
+                env.with_ppi(|_, p| {
+                    *p.number_spatial_layers = 1;
+                    *p.number_temporal_layers = 1;
+                    *p.use_svc = 0;
+                });
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            let num_layers = (num_sl * num_tl) as i32;
+            let super::env::CxOut::OptI64(bw_opt) = env.op(super::env::CxOp::AllocAndPopulateSvc(
+                params, num_sl, num_tl, num_layers,
+            )) else {
+                unreachable!()
+            };
+            let Some(target_bw) = bw_opt else {
+                return AOM_CODEC_MEM_ERROR;
+            };
+            env.with_cpi(|c, cpi| {
+                cpi.oxcf.rc_cfg.target_bandwidth = target_bw;
+                c.oxcf.rc_cfg.target_bandwidth = target_bw;
+            });
+            if locked {
+                let err = env.trap_cpi(super::env::CpiTarget::Main, |e| {
+                    e.op(super::env::CxOp::UpdateSvcLocked(target_bw));
+                    AOM_CODEC_OK
+                });
+                if err != AOM_CODEC_OK {
+                    return err;
+                }
+            } else {
+                return env.trap_cpi(super::env::CpiTarget::Main, |e| {
+                    e.op(super::env::CxOp::InitSvcUnlocked(
+                        (num_sl * num_tl - 1) as i32,
+                    ));
+                    update_encoder_cfg(e)
+                });
+            }
+        } else if !locked {
+            return update_encoder_cfg(env);
+        }
+        env.op(super::env::CxOp::CheckFpmt(true));
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn run_set_option(
+        nb: &[u8],
+        vb: &[u8],
+        extra: &mut av1_extracfg,
+        cfg: &mut aom_codec_enc_cfg_t,
+        mut write_detail: impl FnMut(&[c_char; 200]),
+        mut detail_empty: impl FnMut() -> bool,
+        mut prep_str: impl FnMut(
+            *const c_char,
+            *const c_char,
+        ) -> Result<Option<*const c_char>, aom_codec_err_t>,
+        mut free_ptr: impl FnMut(*const c_char),
+        mut link_err: impl FnMut(bool),
+        mut do_update: impl FnMut(&av1_extracfg) -> (aom_codec_err_t, av1_extracfg),
+    ) -> aom_codec_err_t {
+        let Some(opt_buf) = build_option_arg(nb, vb) else {
+            return AOM_CODEC_MEM_ERROR;
+        };
+        let (mut detail, mut err_buf) = ([0 as c_char; 200], [0u8; ARG_ERR_MSG_MAX_LEN as usize]);
+        let action = apply_option(nb, &opt_buf, extra, cfg, &mut detail, &mut err_buf);
+        write_detail(&detail);
+        let (mut err, mut pend) = (AOM_CODEC_OK, None);
+        match action {
+            OptionAction::InvalidParam => err = AOM_CODEC_INVALID_PARAM,
+            OptionAction::SetString(f) => {
+                let (def, get_s, set_s) = string_option_slot(f);
+                let old = get_s(extra);
+                match prep_str(def, old) {
+                    Ok(Some(np)) => {
+                        set_s(extra, np);
+                        pend = Some((def, old, np, get_s));
+                    }
+                    Ok(None) => {}
+                    Err(c) => err = c,
+                }
+            }
+            OptionAction::Matched | OptionAction::NotFound => {}
+        }
+        if detail_empty() && err_buf[0] != 0 {
+            let b = make_err_buf(&err_buf);
+            write_detail(&b);
+        }
+        if err != AOM_CODEC_OK || !detail_empty() {
+            if let Some((def, _, np, _)) = pend {
+                if np != def && !np.is_null() {
+                    free_ptr(np);
+                }
+            }
+            link_err(true);
+            return if err != AOM_CODEC_OK {
+                err
+            } else {
+                AOM_CODEC_INVALID_PARAM
+            };
+        }
+        link_err(false);
+        if matches!(action, OptionAction::NotFound) {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        let (res, committed) = do_update(extra);
+        if let Some((def, old, np, get_s)) = pend {
+            if let Some(p) = string_ptr_to_free(def, old, np, get_s(&committed)) {
+                free_ptr(p);
+            }
+        }
+        res
+    }
+
+    fn validate_img_via_env(env: &mut super::env::CxEnv<'_>) -> aom_codec_err_t {
+        let super::env::CxOut::ImgMeta(img_fmt, hbd_check, bit_depth, mono) =
+            env.op(super::env::CxOp::ValidateImgMeta)
+        else {
+            unreachable!()
+        };
+        if img_fmt == 0 && !hbd_check && bit_depth == 0 && !mono {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        if hbd_check && (img_fmt & AOM_IMG_FMT_HIGHBITDEPTH as u32) != 0 {
+            let max_val = 1i32 << bit_depth;
+            let num_planes = if mono { 1 } else { 3 };
+            for plane in 0..num_planes {
+                let super::env::CxOut::Err(r) =
+                    env.op(super::env::CxOp::ValidateHbdPlane(plane, max_val))
+                else {
+                    unreachable!()
+                };
+                if r != AOM_CODEC_OK {
+                    return r;
+                }
+            }
+        }
+        AOM_CODEC_OK
+    }
+
+    fn prep_workers_and_lap(env: &mut super::env::CxEnv<'_>, pending_sz: usize) {
+        let super::env::CxOut::WorkerPrep(fp_f, nw, mut cur_w, mut nfp, stat_c, has_lap, lap_rt) =
+            env.op(super::env::CxOp::WorkerPrepQuery(pending_sz))
+        else {
+            unreachable!()
+        };
+        if nw > 1 && cur_w < nw {
+            if stat_c {
+                let super::env::CxOut::I32(n) = env.op(super::env::CxOp::ComputeNumFp(false))
+                else {
+                    unreachable!()
+                };
+                nfp = n;
+                env.with_ppi(|_, p| *p.num_fp_contexts = nfp);
+            }
+            if cur_w > 0 {
+                env.op(super::env::CxOp::TeardownWorkers(nfp));
+            }
+            env.op(super::env::CxOp::CreateAndInitWorkers(nw, fp_f));
+            cur_w = nw;
+        }
+        let super::env::CxOut::EncWorkerCheck(prev_enc, new_w) =
+            env.op(super::env::CxOp::CheckEncWorkers)
+        else {
+            unreachable!()
+        };
+        if prev_enc < new_w && new_w <= cur_w {
+            env.op(super::env::CxOp::ReinitTileThreadData(nfp, fp_f));
+        }
+        for i in 0..nfp as usize {
+            env.op(super::env::CxOp::InitFrameMt(
+                super::env::CpiTarget::Parallel(i),
+                cur_w > 1,
+            ));
+        }
+        if has_lap {
+            env.op(super::env::CxOp::InitFrameMt(
+                super::env::CpiTarget::Lap,
+                cur_w > 1,
+            ));
+            if !lap_rt {
+                env.op(super::env::CxOp::RunLapFrame);
+            }
+        }
+        env.op(super::env::CxOp::MaybeRecomputeNumFpEndGop);
+    }
+
+    pub(super) fn encoder_encode(
+        env: &mut super::env::CxEnv<'_>,
+        pts: aom_codec_pts_t,
+        duration: c_ulong,
+        enc_flags: aom_enc_frame_flags_t,
+    ) -> aom_codec_err_t {
+        let (has_cpi, lap_enabled, has_lap, nfp) =
+            env.with_ppi(|_, p| (p.has_cpi, p.lap_enabled, p.has_lap, *p.num_fp_contexts));
+        if !has_cpi {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        let (pass, kf_max, fwd_kf) = env.with_cpi(|_, cpi| {
+            cpi.last_coded_width = cpi.oxcf.frm_dim_cfg.width;
+            cpi.last_coded_height = cpi.oxcf.frm_dim_cfg.height;
+            (
+                cpi.oxcf.pass,
+                cpi.oxcf.kf_cfg.key_freq_max,
+                cpi.oxcf.kf_cfg.fwd_kf_enabled,
+            )
+        });
+        if lap_enabled != 0 && !has_lap && pass == AOM_RC_ONE_PASS {
+            return AOM_CODEC_INVALID_PARAM;
+        }
+        let has_img = env.has_img();
+        let mut res = AOM_CODEC_OK;
+        if has_img {
+            res = validate_img_via_env(env);
+            if res == AOM_CODEC_OK {
+                let (gw, gh) = env.with_ctx(|c| (c.cfg.g_w, c.cfg.g_h));
+                let bps = get_image_bps(env.img_fmt());
+                let Some(data_sz) = compute_cx_data_size(gw, gh, bps, kf_max, fwd_kf) else {
+                    return AOM_CODEC_MEM_ERROR;
+                };
+                for slot in 0..nfp.max(1) as usize {
+                    let super::env::CxOut::Bool(ok_buf) =
+                        env.op(super::env::CxOp::EnsureOneCxBuf(slot, data_sz))
+                    else {
+                        unreachable!()
+                    };
+                    if !ok_buf {
+                        return AOM_CODEC_MEM_ERROR;
+                    }
+                }
+            }
+        }
+        env.with_ctx(|c| {
+            c.pkt_list.alloc.head.cnt = 0;
+            c.pkt_list.alloc.head.max = 256;
+        });
+        env.trap_ppi(|e| encoder_encode_body(e, res, has_img, pts, duration, enc_flags))
+    }
+
+    fn encoder_encode_body(
+        env: &mut super::env::CxEnv<'_>,
+        mut res: aom_codec_err_t,
+        has_img: bool,
+        pts: aom_codec_pts_t,
+        duration: c_ulong,
+        enc_flags: aom_enc_frame_flags_t,
+    ) -> aom_codec_err_t {
+        let mut flags = enc_flags;
+        let super::env::CxOut::Bool(can_fixed_kf) =
+            env.op(super::env::CxOp::ApplyFlagsAndCheckKf(flags))
+        else {
+            unreachable!()
+        };
+        if can_fixed_kf {
+            env.with_ctx(|c| {
+                if c.cfg.kf_mode == AOM_KF_AUTO && c.cfg.kf_min_dist == c.cfg.kf_max_dist {
+                    c.fixed_kf_cntr = c.fixed_kf_cntr.wrapping_add(1);
+                    if c.fixed_kf_cntr > c.cfg.kf_min_dist {
+                        flags |= AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t;
+                        c.fixed_kf_cntr = 1;
+                    }
+                }
+            });
+        }
+        if res != AOM_CODEC_OK {
+            return res;
+        }
+        let (lag_nz, calc_psnr, freeze_state, mono) = env.with_ctx(|c| {
+            (
+                c.cfg.g_lag_in_frames != 0,
+                c.base.init_flags & AOM_CODEC_USE_PSNR as aom_codec_flags_t != 0
+                    || flags & AOM_EFLAG_CALCULATE_PSNR as aom_enc_frame_flags_t != 0,
+                flags & AOM_EFLAG_FREEZE_INTERNAL_STATE as aom_enc_frame_flags_t != 0,
+                c.cfg.monochrome != 0,
+            )
+        });
+        if flags & AOM_EFLAG_CALCULATE_PSNR as aom_enc_frame_flags_t != 0 && lag_nz {
+            env.op(super::env::CxOp::PpiError(
+                AOM_CODEC_INCAPABLE,
+                Some(b"Cannot calculate per-frame PSNR when g_lag_in_frames is nonzero"),
+            ));
+        }
+        if freeze_state && lag_nz {
+            env.op(super::env::CxOp::PpiError(
+                AOM_CODEC_INCAPABLE,
+                Some(b"Cannot freeze internal state when g_lag_in_frames is nonzero"),
+            ));
+        }
+        env.with_ppi(|_, p| {
+            *p.b_calculate_psnr = i32::from(calc_psnr);
+            *p.b_freeze_internal_state = i32::from(freeze_state);
+        });
+
+        if has_img {
+            let ts_res = env.with_ctx(|c| {
+                compute_frame_timestamps(
+                    pts,
+                    &mut c.pts_offset,
+                    &mut c.pts_offset_initialized,
+                    duration as u64,
+                    &c.timestamp_ratio,
+                )
+            });
+            let (ts_start, ts_end) = match ts_res {
+                Ok(ts) => ts,
+                Err(msg) => {
+                    env.op(super::env::CxOp::PpiError(
+                        AOM_CODEC_INVALID_PARAM,
+                        Some(msg),
+                    ));
+                    unreachable!()
+                }
+            };
+            let mut sd = zeroed_yv12_buffer_config();
+            let super::env::CxOut::Err(img_res) = env.op(super::env::CxOp::ImageToYuv(&mut sd))
+            else {
+                unreachable!()
+            };
+            if img_res != AOM_CODEC_OK {
+                env.op(super::env::CxOp::PpiError(
+                    img_res,
+                    Some(b"Failed to set YV12_BUFFER_CONFIG"),
+                ));
+            }
+            let (sx, sy) = (sd.subsampling_x, sd.subsampling_y);
+            if mono && (sx != 1 || sy != 1) {
+                env.op(super::env::CxOp::PpiError(
+                    AOM_CODEC_INVALID_PARAM,
+                    Some(b"Invalid subsampling. Only 4:2:0 is supported for monochrome"),
+                ));
+            }
+            let (la_null, num_fp, has_lap, lap_lag, nsl) = env.with_ppi(|_, p| {
+                (
+                    p.lookahead_null,
+                    *p.num_fp_contexts,
+                    p.has_lap,
+                    p.lap_lag,
+                    *p.number_spatial_layers as i32,
+                )
+            });
+            let (next_flags, hbd) = env.with_ctx(|c| {
+                let nf = c.next_frame_flags;
+                c.next_frame_flags = 0;
+                (nf, i32::from(c.oxcf.use_highbitdepth))
+            });
+            if la_null {
+                let (w, h, mode, byte_align, num_lap, kf_zero, alloc_pyr, cpi_lag) =
+                    env.with_cpi(|c, cpi| {
+                        (
+                            c.cfg.g_w as i32,
+                            c.cfg.g_h as i32,
+                            cpi.oxcf.mode,
+                            cpi.common.features.byte_alignment,
+                            c.num_lap_buffers,
+                            cpi.oxcf.kf_cfg.key_freq_max == 0,
+                            cpi.alloc_pyramid,
+                            cpi.oxcf.gf_cfg.lag_in_frames,
+                        )
+                    });
+                let lag = if has_lap { lap_lag } else { cpi_lag };
+                let super::env::CxOut::SbAndRsz(sb, rsz) =
+                    env.op(super::env::CxOp::SelectSbAndResize(w, h, nsl))
+                else {
+                    unreachable!()
+                };
+                let bdr = av1_get_enc_border_size(rsz, kf_zero, sb);
+                let sbdr = compute_src_border_in_pixels(mode, rsz, bdr, w, h, sb);
+                let super::env::CxOut::Bool(la_ok) = env.op(super::env::CxOp::InitLookahead {
+                    bdr,
+                    w,
+                    h,
+                    sx,
+                    sy,
+                    hbd,
+                    lag,
+                    sbdr,
+                    byte_align,
+                    num_lap,
+                    kf_zero,
+                    alloc_pyr,
+                }) else {
+                    unreachable!()
+                };
+                if !la_ok {
+                    env.op(super::env::CxOp::PpiError(
+                        AOM_CODEC_MEM_ERROR,
+                        Some(b"Failed to allocate lag buffers"),
+                    ));
+                }
+            }
+            for i in 0..num_fp as usize {
+                let super::env::CxOut::Err(e) = env.op(super::env::CxOp::CheckInitWidth(
+                    super::env::CpiTarget::Parallel(i),
+                    hbd,
+                    sx,
+                    sy,
+                )) else {
+                    unreachable!()
+                };
+                if e != AOM_CODEC_OK {
+                    env.op(super::env::CxOp::PpiError(
+                        e,
+                        Some(b"av1_check_initial_width() failed"),
+                    ));
+                }
+            }
+            if has_lap {
+                let super::env::CxOut::Err(e) = env.op(super::env::CxOp::CheckInitWidth(
+                    super::env::CpiTarget::Lap,
+                    hbd,
+                    sx,
+                    sy,
+                )) else {
+                    unreachable!()
+                };
+                if e != AOM_CODEC_OK {
+                    env.op(super::env::CxOp::PpiError(
+                        e,
+                        Some(b"av1_check_initial_width() failed"),
+                    ));
+                }
+            }
+            let super::env::CxOut::Err(rres) = env.op(super::env::CxOp::ReceiveRaw(
+                flags | next_flags,
+                &mut sd,
+                ts_start,
+                ts_end,
+            )) else {
+                unreachable!()
+            };
+            if rres != AOM_CODEC_OK {
+                res = rres;
+            }
+        }
+
+        let (ctx_cx_sz, pending_sz, save_annexb, pts_off) = env.with_ctx(|c| {
+            (
+                c.cx_data_sz,
+                c.pending_cx_data_sz,
+                c.oxcf.save_as_annexb,
+                c.pts_offset,
+            )
+        });
+        let mut rem_sz = ctx_cx_sz.wrapping_sub(pending_sz);
+        if pending_sz != 0 && rem_sz < ctx_cx_sz / 2 {
+            env.op(super::env::CxOp::PpiError(
+                AOM_CODEC_ERROR,
+                Some(b"Compressed data buffer too small"),
+            ));
+        }
+        prep_workers_and_lap(env, pending_sz);
+
+        let mut is_vis = 0_i32;
+        let mut has_no_show_kf = 0_i32;
+        while rem_sz >= ctx_cx_sz / 2 && is_vis == 0 {
+            let super::env::CxOut::StepOut(cont, frame_sz, sp_id, show, is_kf, cpi_sz) =
+                env.op(super::env::CxOp::EncodeOneStep)
+            else {
+                unreachable!()
+            };
+            if cont == 0 {
+                break;
+            }
+            if cont == 2 {
+                continue;
+            }
+            c_assert!(
+                cpi_sz != 0,
+                c"cpi_data.cx_data != NULL && cpi_data.cx_data_sz != 0",
+                c"upstream/aom/av1/av1_cx_iface.c",
+                3764,
+                c"encoder_encode"
+            );
+            if frame_sz > cpi_sz {
+                env.op(super::env::CxOp::PpiError(
+                    AOM_CODEC_ERROR,
+                    Some(b"cpi_data.cx_data buffer overflow"),
+                ));
+            }
+            let cur_pending = env.with_ctx(|c| c.pending_cx_data_sz);
+            let mut cur_frame_sz = frame_sz;
+            if sp_id == 0 && cur_pending == 0 {
+                let len_sz = aom_uleb_size_in_bytes(0);
+                let mv_off = 1usize.wrapping_add(len_sz);
+                c_assert!(
+                    ctx_cx_sz == cpi_sz,
+                    c"ctx->cx_data_sz == cpi_data.cx_data_sz",
+                    c"upstream/aom/av1/av1_cx_iface.c",
+                    3779,
+                    c"encoder_encode"
+                );
+                if mv_off > ctx_cx_sz.wrapping_sub(cur_frame_sz) {
+                    env.op(super::env::CxOp::PpiError(
+                        AOM_CODEC_ERROR,
+                        Some(b"ctx->cx_data buffer full"),
+                    ));
+                }
+                env.op(super::env::CxOp::WriteTemporalDelimiter(mv_off, len_sz));
+                cur_frame_sz = cur_frame_sz.wrapping_add(mv_off);
+            }
+            if save_annexb {
+                let super::env::CxOut::Usize(fsz) = env.op(super::env::CxOp::ConvertToAnnexb)
+                else {
+                    unreachable!()
+                };
+                let len_sz = aom_uleb_size_in_bytes(fsz as u64);
+                if len_sz > cpi_sz.wrapping_sub(fsz) {
+                    env.op(super::env::CxOp::PpiError(
+                        AOM_CODEC_ERROR,
+                        Some(b"cpi_data.cx_data buffer full"),
+                    ));
+                }
+                env.op(super::env::CxOp::PrependAnnexbSize(fsz, len_sz, false));
+                cur_frame_sz = fsz.wrapping_add(len_sz);
+            }
+            env.with_ctx(|c| {
+                c.pending_cx_data_sz = c.pending_cx_data_sz.wrapping_add(cur_frame_sz);
+            });
+            let cd = env.cpi_data_mut();
+            cd.cx_data = cd.cx_data.wrapping_add(cur_frame_sz);
+            cd.cx_data_sz = cd.cx_data_sz.wrapping_sub(cur_frame_sz);
+            rem_sz = rem_sz.wrapping_sub(cur_frame_sz);
+            is_vis = show;
+            has_no_show_kf |= i32::from(is_vis == 0 && is_kf);
+        }
+
+        if is_vis != 0 {
+            if save_annexb {
+                let tu_sz = env.with_ctx(|c| c.pending_cx_data_sz);
+                let len_sz = aom_uleb_size_in_bytes(tu_sz as u64);
+                if tu_sz > ctx_cx_sz {
+                    env.op(super::env::CxOp::PpiError(
+                        AOM_CODEC_ERROR,
+                        Some(b"ctx->cx_data buffer overflow"),
+                    ));
+                }
+                if len_sz > ctx_cx_sz.wrapping_sub(tu_sz) {
+                    env.op(super::env::CxOp::PpiError(
+                        AOM_CODEC_ERROR,
+                        Some(b"ctx->cx_data buffer full"),
+                    ));
+                }
+                env.op(super::env::CxOp::PrependAnnexbSize(tu_sz, len_sz, true));
+                env.with_ctx(|c| c.pending_cx_data_sz = c.pending_cx_data_sz.wrapping_add(len_sz));
+            }
+            let (drop_f, vis_sz, ts_start, ts_end, tr, lib_f) = env.with_ppi(|c, p| {
+                *p.frames_left = (*p.frames_left - 1).max(0);
+                let cd = p.cpi_data;
+                (
+                    p.cur_cpi_droppable,
+                    cd.frame_size,
+                    cd.ts_frame_start,
+                    cd.ts_frame_end,
+                    c.timestamp_ratio,
+                    cd.lib_flags,
+                )
+            });
+            let pkt_pts = ticks_to_timebase_units_safe(&tr, ts_start);
+            let dur64 = ticks_to_timebase_units_safe(&tr, ts_end - ts_start);
+            if dur64 > i64::from(u32::MAX) {
+                env.op(super::env::CxOp::PpiError(AOM_CODEC_ERROR, None));
+            }
+            let mut pkt = zeroed_frame_pkt();
+            pkt.kind = AOM_CODEC_CX_FRAME_PKT;
+            pkt.data.frame.sz = env.with_ctx(|c| c.pending_cx_data_sz);
+            pkt.data.frame.partition_id = -1;
+            pkt.data.frame.vis_frame_size = vis_sz;
+            pkt.data.frame.pts = pkt_pts + pts_off;
+            pkt.data.frame.flags = get_frame_pkt_flags(drop_f, lib_f)
+                | if has_no_show_kf != 0 {
+                    AOM_FRAME_IS_DELAYED_RANDOM_ACCESS_POINT
+                } else {
+                    0
+                };
+            pkt.data.frame.duration = dur64 as u32 as c_ulong;
+            env.op(super::env::CxOp::AddFramePacket(&mut pkt));
+            env.with_ctx(|c| c.pending_cx_data_sz = 0);
+        }
+        res
+    }
 }
 
-// SAFETY: caller guarantees `ctx` and `error` point to valid initialized
-// structs and `error.detail` is NUL-terminated when `error.has_detail != 0`.
-unsafe extern "C-unwind" fn update_error_state(
-    ctx: *mut aom_codec_alg_priv,
-    error: *const aom_internal_error_info,
-) -> aom_codec_err_t {
-    let res = (*error).error_code;
-    if res != AOM_CODEC_OK {
-        (*ctx).base.err_detail = if (*error).has_detail != 0 {
-            (&raw const (*error).detail).cast::<c_char>()
-        } else {
-            ::core::ptr::null()
-        };
+mod env {
+    use ::core::marker::PhantomData;
+
+    use super::core;
+    use super::*;
+
+    #[derive(Copy, Clone)]
+    pub(super) enum CpiTarget {
+        Main,
+        Parallel(usize),
+        Lap,
     }
-    res
+
+    pub(super) enum CxOp<'b> {
+        ReadTwoPassEosCount(bool, i32),
+        ChangeConfigSeq,
+        ChangeConfig(CpiTarget, bool),
+        CheckFpmt(bool),
+        InitEnc(u32, aom_rc_mode),
+        InitPrimaryAndStats(i32, i32),
+        CreateComp(usize, bool, i32),
+        FreeCxAndExtraStrings,
+        FreeParallelCxData(usize),
+        DestroyParallelComp(usize),
+        DestroyLapAndPrimary,
+        FreeStatsAndCtx,
+        ComputeNumFp(bool),
+        WritePpiDetailAndLink(&'b [c_char; 200]),
+        CheckCbrUpdateAllowed,
+        FinishCbrBitrateUpdate,
+        SetInternalSize(bool, AOM_SCALING_MODE, AOM_SCALING_MODE),
+        ApplyPpiSvcCounts(u32, u32, bool),
+        AllocAndPopulateSvc(&'b aom_svc_params_t, u32, u32, i32),
+        UpdateSvcLocked(i64),
+        InitSvcUnlocked(i32),
+        ValidateImgMeta,
+        ValidateHbdPlane(i32, i32),
+        EnsureOneCxBuf(usize, usize),
+        ApplyFlagsAndCheckKf(aom_enc_frame_flags_t),
+        PpiError(aom_codec_err_t, Option<&'static [u8]>),
+        ImageToYuv(&'b mut YV12_BUFFER_CONFIG),
+        SelectSbAndResize(i32, i32, i32),
+        InitLookahead {
+            bdr: i32,
+            w: i32,
+            h: i32,
+            sx: i32,
+            sy: i32,
+            hbd: i32,
+            lag: i32,
+            sbdr: i32,
+            byte_align: i32,
+            num_lap: i32,
+            kf_zero: bool,
+            alloc_pyr: bool,
+        },
+        CheckInitWidth(CpiTarget, i32, i32, i32),
+        ReceiveRaw(aom_enc_frame_flags_t, &'b mut YV12_BUFFER_CONFIG, i64, i64),
+        WorkerPrepQuery(usize),
+        TeardownWorkers(i32),
+        CreateAndInitWorkers(i32, i32),
+        CheckEncWorkers,
+        ReinitTileThreadData(i32, i32),
+        InitFrameMt(CpiTarget, bool),
+        RunLapFrame,
+        MaybeRecomputeNumFpEndGop,
+        EncodeOneStep,
+        WriteTemporalDelimiter(usize, usize),
+        ConvertToAnnexb,
+        PrependAnnexbSize(usize, usize, bool),
+        AddFramePacket(&'b mut aom_codec_cx_pkt_t),
+    }
+
+    pub(super) enum CxOut {
+        Unit,
+        Bool(bool),
+        I32(i32),
+        F64(f64),
+        Usize(usize),
+        OptI64(Option<i64>),
+        Err(aom_codec_err_t),
+        ErrAndI32(aom_codec_err_t, i32),
+        SeqCfg(bool, i32, bool),
+        ImgMeta(aom_img_fmt_t, bool, u32, bool),
+        SbAndRsz(BLOCK_SIZE, bool),
+        WorkerPrep(i32, i32, i32, i32, bool, bool, bool),
+        EncWorkerCheck(i32, i32),
+        StepOut(u8, usize, i32, i32, bool, usize),
+    }
+
+    pub(super) struct PpiFields<'a> {
+        pub seq_params: &'a SequenceHeader,
+        pub gf_group: &'a GF_GROUP,
+        pub rtc_ref: &'a mut RTC_REF,
+        pub num_fp_contexts: &'a mut i32,
+        pub number_spatial_layers: &'a mut u32,
+        pub number_temporal_layers: &'a mut u32,
+        pub use_svc: &'a mut i32,
+        pub seq_params_locked: &'a mut i32,
+        pub b_calculate_psnr: &'a mut i32,
+        pub b_freeze_internal_state: &'a mut i32,
+        pub frames_left: &'a mut i32,
+        pub cpi_data: &'a AV1_COMP_DATA,
+        pub lap_enabled: i32,
+        pub has_lap: bool,
+        pub lap_lag: i32,
+        pub lookahead_null: bool,
+        pub has_cpi: bool,
+        pub cur_cpi_droppable: i32,
+    }
+
+    pub(super) struct CxEnv<'a> {
+        ctx: *mut aom_codec_alg_priv,
+        img: *const aom_image_t,
+        pending_cfg: *const aom_codec_enc_cfg_t,
+        cur_cpi: *mut AV1_COMP,
+        cpi_data: AV1_COMP_DATA,
+        _m: PhantomData<&'a ()>,
+    }
+
+    impl<'a> CxEnv<'a> {
+        // SAFETY: `ctx` must point to a valid, exclusively owned `aom_codec_alg_priv` for `'a`,
+        // `img` must be null or a valid readable `aom_image_t`, and `pending_cfg` must be null
+        // or a valid readable `aom_codec_enc_cfg_t` for `'a`.
+        #[inline]
+        pub(super) unsafe fn new(
+            ctx: *mut aom_codec_alg_priv,
+            img: *const aom_image_t,
+            pending_cfg: *const aom_codec_enc_cfg_t,
+        ) -> Self {
+            let ppi = (*ctx).ppi;
+            let cur_cpi = if ppi.is_null() {
+                ::core::ptr::null_mut()
+            } else {
+                (*ppi).cpi
+            };
+            Self {
+                ctx,
+                img,
+                pending_cfg,
+                cur_cpi,
+                cpi_data: core::zeroed_comp_data(&raw const (*ctx).timestamp_ratio, img.is_null()),
+                _m: PhantomData,
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn has_img(&self) -> bool {
+            !self.img.is_null()
+        }
+
+        #[inline(always)]
+        pub(super) fn cpi_data_mut(&mut self) -> &mut AV1_COMP_DATA {
+            &mut self.cpi_data
+        }
+
+        #[inline(always)]
+        pub(super) fn img_fmt(&self) -> aom_img_fmt_t {
+            // SAFETY: `self.img` is null or a valid readable `aom_image_t` per `CxEnv::new`.
+            unsafe {
+                if self.img.is_null() {
+                    0 as aom_img_fmt_t
+                } else {
+                    (*self.img).fmt
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn with_ctx<R>(&mut self, f: impl FnOnce(&mut aom_codec_alg_priv) -> R) -> R {
+            // SAFETY: `ctx` is exclusively owned by the caller thread for `'a` and does not
+            // overlap `(*ctx).ppi`; the borrow ends before any raw-pointer call.
+            unsafe { f(&mut *self.ctx) }
+        }
+
+        #[inline(always)]
+        pub(super) fn with_cpi<R>(
+            &mut self,
+            f: impl FnOnce(&mut aom_codec_alg_priv, &mut AV1_COMP) -> R,
+        ) -> R {
+            // SAFETY: `ctx` and `(*(*ctx).ppi).cpi` are distinct exclusively owned heap structs,
+            // both disjoint from `(*(*ctx).ppi).error.detail`; borrows end on return.
+            unsafe { f(&mut *self.ctx, &mut *(*(*self.ctx).ppi).cpi) }
+        }
+
+        #[inline(always)]
+        pub(super) fn with_ppi<R>(
+            &mut self,
+            f: impl FnOnce(&mut aom_codec_alg_priv, PpiFields<'_>) -> R,
+        ) -> R {
+            // SAFETY: `ctx` and disjoint non-`error` fields of `(*ctx).ppi` are exclusively
+            // accessed on the encoder API thread; `(*ppi).error` is never borrowed here so
+            // `(*ctx).base.err_detail` provenance remains valid.
+            unsafe {
+                let p = (*self.ctx).ppi;
+                let lap = (*p).cpi_lap;
+                let fields = PpiFields {
+                    seq_params: &(*p).seq_params,
+                    gf_group: &(*p).gf_group,
+                    rtc_ref: &mut (*p).rtc_ref,
+                    num_fp_contexts: &mut (*p).num_fp_contexts,
+                    number_spatial_layers: &mut (*p).number_spatial_layers,
+                    number_temporal_layers: &mut (*p).number_temporal_layers,
+                    use_svc: &mut (*p).use_svc,
+                    seq_params_locked: &mut (*p).seq_params_locked,
+                    b_calculate_psnr: &mut (*p).b_calculate_psnr,
+                    b_freeze_internal_state: &mut (*p).b_freeze_internal_state,
+                    frames_left: &mut (*p).frames_left,
+                    cpi_data: &self.cpi_data,
+                    lap_enabled: (*p).lap_enabled,
+                    has_lap: !lap.is_null(),
+                    lap_lag: if lap.is_null() {
+                        0
+                    } else {
+                        (*lap).oxcf.gf_cfg.lag_in_frames
+                    },
+                    lookahead_null: (*p).lookahead.is_null(),
+                    has_cpi: !(*p).cpi.is_null(),
+                    cur_cpi_droppable: if self.cur_cpi.is_null() {
+                        0
+                    } else {
+                        (*self.cur_cpi).droppable
+                    },
+                };
+                f(&mut *self.ctx, fields)
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn op(&mut self, op: CxOp<'_>) -> CxOut {
+            // SAFETY: `CxEnv::new` guarantees pointer validity for `'a`.
+            unsafe { dispatch_cx(self, op) }
+        }
+
+        #[inline]
+        pub(super) fn trap_ppi(
+            &mut self,
+            f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
+        ) -> aom_codec_err_t {
+            // SAFETY: `(*self.ctx).ppi` is initialized; `f` uses only `Copy` locals across longjmp.
+            unsafe {
+                let err = &raw mut (*(*self.ctx).ppi).error;
+                trap_err(self, err, f)
+            }
+        }
+
+        #[inline]
+        pub(super) fn trap_cpi(
+            &mut self,
+            t: CpiTarget,
+            f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
+        ) -> aom_codec_err_t {
+            // SAFETY: target compressor and its `common.error` are live; `f` uses only `Copy` locals.
+            unsafe {
+                let ppi = (*self.ctx).ppi;
+                let c = match t {
+                    CpiTarget::Main => (*ppi).cpi,
+                    CpiTarget::Parallel(i) => (*ppi).parallel_cpi[i],
+                    CpiTarget::Lap => (*ppi).cpi_lap,
+                };
+                trap_err(self, (*c).common.error, f)
+            }
+        }
+    }
+
+    // SAFETY: `e.ctx` and `err` must be valid initialized pointers; `f` holds only `Copy` locals.
+    #[inline]
+    unsafe fn trap_err(
+        e: &mut CxEnv<'_>,
+        err: *mut aom_internal_error_info,
+        f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
+    ) -> aom_codec_err_t {
+        let r = crate::jump::scope((&raw mut (*err).jmp).cast(), || {
+            (*err).setjmp = 1;
+            f(e)
+        });
+        (*err).setjmp = 0;
+        match r {
+            Some(v) => v,
+            None => copy_err_to_ctx(e.ctx, err),
+        }
+    }
+
+    // SAFETY: `ctx` and `error` must be valid initialized pointers.
+    #[inline]
+    unsafe fn copy_err_to_ctx(
+        ctx: *mut aom_codec_alg_priv,
+        error: *const aom_internal_error_info,
+    ) -> aom_codec_err_t {
+        let res = (*error).error_code;
+        if res != AOM_CODEC_OK {
+            (*ctx).base.err_detail = if (*error).has_detail != 0 {
+                (&raw const (*error).detail).cast::<c_char>()
+            } else {
+                ::core::ptr::null()
+            };
+        }
+        res
+    }
+
+    // SAFETY: Caller holds a valid `CxEnv` constructed by `CxEnv::new`.
+    #[inline]
+    unsafe fn dispatch_cx(env: &mut CxEnv<'_>, op: CxOp<'_>) -> CxOut {
+        let (ctx, ppi) = (env.ctx, (*env.ctx).ppi);
+        let cpi_of = |t: CpiTarget| match t {
+            CpiTarget::Main => (*ppi).cpi,
+            CpiTarget::Parallel(i) => (*ppi).parallel_cpi[i],
+            CpiTarget::Lap => (*ppi).cpi_lap,
+        };
+        let mut out = CxOut::Unit;
+        match op {
+            CxOp::ReadTwoPassEosCount(up, n) => {
+                let c = if up && !env.pending_cfg.is_null() {
+                    env.pending_cfg
+                } else {
+                    &raw const (*ctx).cfg
+                };
+                let s = (*c).rc_twopass_stats_in;
+                assert!(
+                    n >= 1
+                        && (n as usize) <= s.sz / ::core::mem::size_of::<FIRSTPASS_STATS>()
+                        && !s.buf.is_null()
+                );
+                out = CxOut::F64((*s.buf.cast::<FIRSTPASS_STATS>().add((n - 1) as usize)).count);
+            }
+            CxOp::ChangeConfigSeq => {
+                let mut chg = false;
+                av1_change_config_seq(ppi, &raw mut (*ctx).oxcf, &raw mut chg);
+                out = CxOut::SeqCfg(chg, (*ppi).num_fp_contexts, !(*ppi).cpi_lap.is_null());
+            }
+            CxOp::ChangeConfig(t, chg) => av1_change_config(cpi_of(t), &raw mut (*ctx).oxcf, chg),
+            CxOp::CheckFpmt(uc) => {
+                av1_check_fpmt_config(
+                    ppi,
+                    if uc {
+                        &raw mut (*(*ppi).cpi).oxcf
+                    } else {
+                        &raw mut (*ctx).oxcf
+                    },
+                );
+            }
+            CxOp::InitEnc(u, rc) => av1_initialize_enc(u, rc),
+            CxOp::InitPrimaryAndStats(nl, sz) => {
+                (*ctx).ppi = av1_create_primary_compressor(
+                    (&raw mut (*ctx).pkt_list).cast(),
+                    nl,
+                    &raw mut (*ctx).oxcf,
+                );
+                let p = (*ctx).ppi;
+                let fsb = if p.is_null() {
+                    ::core::ptr::null_mut()
+                } else {
+                    aom_calloc(sz as usize, ::core::mem::size_of::<FIRSTPASS_STATS>())
+                        .cast::<FIRSTPASS_STATS>()
+                };
+                (*ctx).frame_stats_buffer = fsb;
+                let sbc = &raw mut (*ctx).stats_buf_context;
+                if p.is_null() || fsb.is_null() {
+                    return CxOut::ErrAndI32(AOM_CODEC_MEM_ERROR, 0);
+                }
+                (
+                    (*sbc).stats_in_start,
+                    (*sbc).stats_in_end,
+                    (*sbc).stats_in_buf_end,
+                ) = (fsb, fsb, fsb.offset(sz as isize));
+                for sl in [
+                    &raw mut (*sbc).total_left_stats,
+                    &raw mut (*sbc).total_stats,
+                ] {
+                    *sl = aom_calloc(1, ::core::mem::size_of::<FIRSTPASS_STATS>()).cast();
+                    if (*sl).is_null() {
+                        return CxOut::ErrAndI32(AOM_CODEC_MEM_ERROR, 0);
+                    }
+                    av1_twopass_zero_stats(*sl);
+                }
+                for i in 0..sz {
+                    (*p).twopass.frame_stats_arr[i as usize] = fsb.offset(i as isize);
+                }
+                (*p).twopass.stats_buf_ctx = sbc;
+                out = CxOut::ErrAndI32(AOM_CODEC_OK, (*p).num_fp_contexts);
+            }
+            CxOp::CreateComp(idx, lap, lag) => {
+                let (dst, bp, stg) = if lap {
+                    (
+                        &raw mut (*ppi).cpi_lap,
+                        &raw mut (*ctx).buffer_pool_lap,
+                        LAP_STAGE,
+                    )
+                } else {
+                    (
+                        &raw mut (*ppi).parallel_cpi[idx],
+                        &raw mut (*ctx).buffer_pool,
+                        ENCODE_STAGE,
+                    )
+                };
+                let r = av1_create_context_and_bufferpool(
+                    ppi,
+                    dst,
+                    bp,
+                    &raw const (*ctx).oxcf,
+                    stg as COMPRESSOR_STAGE,
+                    lag,
+                );
+                if r == AOM_CODEC_OK && !lap {
+                    (*(*ppi).parallel_cpi[idx]).twopass_frame.stats_in =
+                        (*(*ppi).twopass.stats_buf_ctx).stats_in_start;
+                    if idx == 0 {
+                        (*ppi).cpi = (*ppi).parallel_cpi[0];
+                    }
+                }
+                out = CxOut::Err(r);
+            }
+            CxOp::FreeCxAndExtraStrings => {
+                free((*ctx).cx_data.cast());
+                for (def, p) in core::extra_cfg_string_slots(&(*ctx).extra_cfg) {
+                    if p != def {
+                        aom_free(p as *mut c_void);
+                    }
+                }
+                core::clear_extra_cfg_strings(&mut (*ctx).extra_cfg);
+            }
+            CxOp::FreeParallelCxData(i) => {
+                let p = (*ppi).parallel_frames_data[i].cx_data;
+                if !p.is_null() {
+                    free(p.cast());
+                }
+            }
+            CxOp::DestroyParallelComp(i) => av1_destroy_context_and_bufferpool(
+                (*ppi).parallel_cpi[i],
+                &raw mut (*ctx).buffer_pool,
+            ),
+            CxOp::DestroyLapAndPrimary => {
+                (*ppi).cpi = ::core::ptr::null_mut();
+                if !(*ppi).cpi_lap.is_null() {
+                    av1_destroy_context_and_bufferpool(
+                        (*ppi).cpi_lap,
+                        &raw mut (*ctx).buffer_pool_lap,
+                    );
+                }
+                av1_remove_primary_compressor(ppi);
+            }
+            CxOp::FreeStatsAndCtx => {
+                for p in [
+                    (*ctx).stats_buf_context.total_left_stats.cast(),
+                    (*ctx).stats_buf_context.total_stats.cast(),
+                    (*ctx).frame_stats_buffer.cast(),
+                    ctx.cast(),
+                ] {
+                    aom_free(p);
+                }
+            }
+            CxOp::ComputeNumFp(p0) => {
+                out = CxOut::I32(av1_compute_num_fp_contexts(
+                    ppi,
+                    if p0 {
+                        &raw mut (*(*ppi).parallel_cpi[0]).oxcf
+                    } else {
+                        &raw mut (*(*ppi).cpi).oxcf
+                    },
+                ))
+            }
+            CxOp::WritePpiDetailAndLink(b) => {
+                ::core::ptr::copy_nonoverlapping(
+                    b.as_ptr(),
+                    (&raw mut (*ppi).error.detail).cast(),
+                    b.len(),
+                );
+                (*ctx).base.err_detail = (&raw const (*ppi).error.detail).cast();
+            }
+            CxOp::CheckCbrUpdateAllowed => {
+                let c = (*ppi).cpi;
+                out = CxOut::Bool(
+                    is_one_pass_rt_params(c) != 0
+                        && (*c).oxcf.rc_cfg.mode == AOM_CBR
+                        && (*(*c).ppi).use_svc == 0
+                        && (*ppi).num_fp_contexts == 1
+                        && (*ppi).cpi_lap.is_null(),
+                );
+            }
+            CxOp::FinishCbrBitrateUpdate => {
+                let c = (*ppi).cpi;
+                set_primary_rc_buffer_sizes(&raw mut (*c).oxcf, ppi);
+                av1_new_framerate(c, (*c).framerate);
+                check_reset_rc_flag(c);
+            }
+            CxOp::SetInternalSize(locked, h, v) => {
+                let c = (*ppi).cpi;
+                let ox = if locked {
+                    &raw mut (*c).oxcf
+                } else {
+                    &raw mut (*ctx).oxcf
+                };
+                out = CxOut::Bool(
+                    av1_set_internal_size(ox, &raw mut (*c).resize_pending_params, h, v) == 0,
+                );
+            }
+            CxOp::ApplyPpiSvcCounts(nsl, ntl, chg) => {
+                ((*ppi).number_spatial_layers, (*ppi).number_temporal_layers) = (nsl, ntl);
+                if chg {
+                    (*ppi).seq_params.operating_points_cnt_minus_1 = (nsl * ntl - 1) as i32;
+                    av1_set_svc_seq_params(ppi);
+                    av1_free_svc_cyclic_refresh((*ppi).cpi);
+                }
+                out = CxOut::Bool((*ppi).seq_params_locked != 0);
+            }
+            CxOp::AllocAndPopulateSvc(params, nsl, ntl, nl) => {
+                let c = (*ppi).cpi;
+                out = CxOut::OptI64(av1_alloc_layer_context(c, nl).then(|| {
+                    (*ppi).use_svc = 1;
+                    core::populate_svc_layer_contexts(
+                        params,
+                        nsl,
+                        ntl,
+                        ::core::slice::from_raw_parts_mut((*c).svc.layer_context, nl as usize),
+                    )
+                }));
+            }
+            CxOp::UpdateSvcLocked(bw) => {
+                let c = (*ppi).cpi;
+                set_primary_rc_buffer_sizes(&raw mut (*c).oxcf, ppi);
+                av1_update_layer_context_change_config(c, bw);
+                (*(*c).common.error).setjmp = 0;
+                check_reset_rc_flag(c);
+            }
+            CxOp::InitSvcUnlocked(cnt) => {
+                let c = (*ppi).cpi;
+                (*ppi).seq_params.operating_points_cnt_minus_1 = cnt;
+                av1_init_layer_context(c);
+                (*(*c).common.error).setjmp = 0;
+            }
+            CxOp::ValidateImgMeta => {
+                if let Err(msg) =
+                    core::validate_img_metadata(&(*ctx).cfg, &(*ctx).extra_cfg, &*env.img)
+                {
+                    (*ctx).base.err_detail = msg.as_ptr();
+                    return CxOut::ImgMeta(0 as aom_img_fmt_t, false, 0, false);
+                }
+                out = CxOut::ImgMeta(
+                    (*env.img).fmt,
+                    (*ctx).extra_cfg.validate_hbd_input != 0,
+                    (*ctx).cfg.g_bit_depth,
+                    (*ctx).cfg.monochrome != 0,
+                );
+            }
+            CxOp::ValidateHbdPlane(pl, mv) => {
+                let base = (*env.img).planes[pl as usize];
+                if base.is_null() {
+                    return CxOut::Err(AOM_CODEC_INVALID_PARAM);
+                }
+                let (st, ph, len) = (
+                    ((*env.img).stride[pl as usize] / 2) as isize * 2,
+                    aom_img_plane_height(env.img, pl) as u32,
+                    aom_img_plane_width(env.img, pl) as usize * 2,
+                );
+                for i in 0..ph {
+                    let row = if len == 0 {
+                        &[]
+                    } else {
+                        ::core::slice::from_raw_parts(base.offset(i as isize * st), len)
+                    };
+                    if !core::validate_hbd_row(row, mv) {
+                        (*ctx).base.err_detail =
+                            c"Input pixel value out of range for encoder bit depth".as_ptr();
+                        return CxOut::Err(AOM_CODEC_INVALID_PARAM);
+                    }
+                }
+                out = CxOut::Err(AOM_CODEC_OK);
+            }
+            CxOp::EnsureOneCxBuf(slot, sz) => {
+                let (p, s) = if slot == 0 {
+                    (&raw mut (*ctx).cx_data, &raw mut (*ctx).cx_data_sz)
+                } else {
+                    let sl = &raw mut (*ppi).parallel_frames_data[slot - 1];
+                    if (*sl).cx_data.is_null() || (*sl).cx_data_sz < sz {
+                        (*sl).frame_size = 0;
+                    }
+                    (&raw mut (*sl).cx_data, &raw mut (*sl).cx_data_sz)
+                };
+                if (*p).is_null() || *s < sz {
+                    (*s, *p) = (sz, {
+                        free((*p).cast());
+                        malloc(sz).cast()
+                    });
+                    if (*p).is_null() {
+                        *s = 0;
+                    }
+                }
+                out = CxOut::Bool(!(*p).is_null());
+            }
+            CxOp::ApplyFlagsAndCheckKf(fl) => {
+                let (c, lap) = ((*ppi).cpi, (*ppi).cpi_lap);
+                if (*ppi).use_svc != 0 && (*c).svc.use_flexible_mode == 0 && fl == 0 {
+                    av1_set_svc_fixed_mode(c);
+                }
+                av1_apply_encoding_flags(c, fl);
+                if !lap.is_null() {
+                    av1_apply_encoding_flags(lap, fl);
+                }
+                out = CxOut::Bool(
+                    (is_stat_generation_stage(c) != 0 || is_one_pass_rt_params(c) != 0)
+                        && (*c).common.spatial_layer_id == 0,
+                );
+            }
+            CxOp::PpiError(code, msg) => {
+                aom_internal_error_static(&raw mut (*ppi).error, code, msg)
+            }
+            CxOp::ImageToYuv(sd) => out = CxOut::Err(image2yuvconfig(env.img, sd)),
+            CxOp::SelectSbAndResize(w, h, nsl) => {
+                let ox = &raw mut (*(*ppi).cpi).oxcf;
+                out = CxOut::SbAndRsz(
+                    av1_select_sb_size(ox, w, h, nsl),
+                    core::is_resize_needed_oxcf(&*ox),
+                );
+            }
+            CxOp::InitLookahead {
+                bdr,
+                w,
+                h,
+                sx,
+                sy,
+                hbd,
+                lag,
+                sbdr,
+                byte_align,
+                num_lap,
+                kf_zero,
+                alloc_pyr,
+            } => {
+                (*(*ppi).cpi).oxcf.border_in_pixels = bdr;
+                for i in 0..(*ppi).num_fp_contexts as usize {
+                    (*(*ppi).parallel_cpi[i]).oxcf.border_in_pixels = bdr;
+                }
+                (*ppi).lookahead = av1_lookahead_init(
+                    w, h, sx, sy, hbd, lag, sbdr, byte_align, num_lap, kf_zero, alloc_pyr,
+                );
+                out = CxOut::Bool(!(*ppi).lookahead.is_null());
+            }
+            CxOp::CheckInitWidth(t, hbd, sx, sy) => {
+                out = CxOut::Err(av1_check_initial_width(cpi_of(t), hbd, sx, sy))
+            }
+            CxOp::ReceiveRaw(fl, sd, ts, te) => {
+                let c = (*ppi).cpi;
+                out = CxOut::Err(if av1_receive_raw_frame(c, fl, sd, ts, te) != 0 {
+                    copy_err_to_ctx(ctx, (*c).common.error)
+                } else {
+                    AOM_CODEC_OK
+                });
+            }
+            CxOp::WorkerPrepQuery(pend) => {
+                let (c, lap) = ((*ppi).cpi, (*ppi).cpi_lap);
+                (env.cur_cpi, env.cpi_data.cx_data, env.cpi_data.cx_data_sz) = (
+                    c,
+                    (*ctx).cx_data.add(pend),
+                    (*ctx).cx_data_sz.wrapping_sub(pend),
+                );
+                let fp_f = i32::from((*c).oxcf.pass == AOM_RC_FIRST_PASS);
+                let nw = if fp_f != 0 {
+                    (*ppi).p_mt_info.num_mod_workers[MOD_FP as usize] =
+                        av1_fp_compute_num_enc_workers(c);
+                    (*ppi).p_mt_info.num_mod_workers[MOD_FP as usize]
+                } else {
+                    av1_compute_num_workers_for_mt(c);
+                    av1_get_max_num_workers(c)
+                };
+                out = CxOut::WorkerPrep(
+                    fp_f,
+                    nw,
+                    (*ppi).p_mt_info.num_workers,
+                    (*ppi).num_fp_contexts,
+                    is_stat_consumption_stage(c) != 0,
+                    !lap.is_null(),
+                    is_one_pass_rt_lag_params(c) != 0,
+                );
+            }
+            CxOp::TeardownWorkers(nfp) => {
+                av1_terminate_workers(ppi);
+                free_thread_data(ppi);
+                let mt = &raw mut (*ppi).p_mt_info;
+                aom_free((*mt).tile_thr_data.cast());
+                aom_free((*mt).workers.cast());
+                ((*mt).tile_thr_data, (*mt).workers, (*mt).num_workers) =
+                    (::core::ptr::null_mut(), ::core::ptr::null_mut(), 0);
+                for j in 0..nfp as usize {
+                    aom_free((*(*ppi).parallel_cpi[j]).td.tctx.cast());
+                    (*(*ppi).parallel_cpi[j]).td.tctx = ::core::ptr::null_mut();
+                }
+            }
+            CxOp::CreateAndInitWorkers(nw, fp_f) => {
+                av1_create_workers(ppi, nw);
+                av1_init_tile_thread_data(ppi, fp_f);
+            }
+            CxOp::CheckEncWorkers => {
+                out = CxOut::EncWorkerCheck(
+                    (*ppi).p_mt_info.prev_num_enc_workers,
+                    av1_get_num_mod_workers_for_alloc(&raw mut (*ppi).p_mt_info, MOD_ENC),
+                );
+            }
+            CxOp::ReinitTileThreadData(nfp, fp_f) => {
+                free_thread_data(ppi);
+                for j in 0..nfp as usize {
+                    aom_free((*(*ppi).parallel_cpi[j]).td.tctx.cast());
+                    (*(*ppi).parallel_cpi[j]).td.tctx = ::core::ptr::null_mut();
+                }
+                av1_init_tile_thread_data(ppi, fp_f);
+            }
+            CxOp::InitFrameMt(t, sync) => {
+                let c = cpi_of(t);
+                av1_init_frame_mt(ppi, c);
+                if sync {
+                    av1_init_mt_sync(
+                        c,
+                        if matches!(t, CpiTarget::Lap) {
+                            1
+                        } else {
+                            i32::from((*c).oxcf.pass == AOM_RC_FIRST_PASS)
+                        },
+                    );
+                }
+            }
+            CxOp::RunLapFrame => {
+                let lap = (*ppi).cpi_lap;
+                if (*(*lap).ppi).b_freeze_internal_state != 0 {
+                    av1_save_all_coding_context(lap);
+                }
+                let mut ld =
+                    core::zeroed_comp_data(&raw const (*ctx).timestamp_ratio, env.img.is_null());
+                if av1_get_compressed_data(lap, &raw mut ld) > AOM_CODEC_OK as i32 {
+                    aom_internal_error_copy(&raw mut (*ppi).error, (*lap).common.error);
+                }
+                av1_post_encode_updates(lap, &raw mut ld);
+                if (*(*lap).ppi).b_freeze_internal_state != 0 {
+                    restore_all_coding_context(lap);
+                }
+            }
+            CxOp::MaybeRecomputeNumFpEndGop => {
+                let c = (*ppi).cpi;
+                if is_stat_consumption_stage(c) != 0
+                    && (*ppi).gf_group.size > 0
+                    && (*c).gf_frame_index as i32 == (*ppi).gf_group.size
+                {
+                    (*ppi).num_fp_contexts = av1_compute_num_fp_contexts(ppi, &raw mut (*c).oxcf);
+                }
+            }
+            CxOp::EncodeOneStep => {
+                let mut c = env.cur_cpi;
+                (
+                    (*c).do_frame_data_update,
+                    (*c).ref_idx_to_skip,
+                    (*c).ref_refresh_index,
+                    (*c).refresh_idx_available,
+                ) = (true, INVALID_IDX, INVALID_IDX, false);
+                if (*(*c).ppi).b_freeze_internal_state != 0 {
+                    av1_save_all_coding_context(c);
+                }
+                if (*c).gf_frame_index as i32 >= MAX_STATIC_GF_GROUP_LENGTH {
+                    aom_internal_error_static(
+                        &raw mut (*ppi).error,
+                        AOM_CODEC_ERROR,
+                        Some(b"cpi->gf_frame_index is out of range"),
+                    );
+                }
+                let st = match (*ppi).gf_group.frame_parallel_level[(*c).gf_frame_index as usize] {
+                    0 => av1_get_compressed_data(c, &raw mut env.cpi_data),
+                    1 => {
+                        av1_compress_parallel_frames(ppi, &raw mut env.cpi_data);
+                        AOM_CODEC_OK as i32
+                    }
+                    _ => {
+                        c = av1_get_parallel_frame_enc_data(ppi, &raw mut env.cpi_data);
+                        env.cur_cpi = c;
+                        AOM_CODEC_OK as i32
+                    }
+                };
+                if st == -1 {
+                    return CxOut::StepOut(0, 0, 0, 0, false, 0);
+                }
+                if st != AOM_CODEC_OK as i32 {
+                    aom_internal_error_copy(&raw mut (*ppi).error, (*c).common.error);
+                }
+                if (*ppi).num_fp_contexts > 0 && frame_is_intra_only(&raw mut (*c).common) != 0 {
+                    av1_init_sc_decisions(ppi);
+                }
+                (*ppi).seq_params_locked = 1;
+                av1_post_encode_updates(c, &raw mut env.cpi_data);
+                if (*(*c).ppi).b_freeze_internal_state != 0 {
+                    restore_all_coding_context(c);
+                }
+                if env.cpi_data.frame_size == 0 {
+                    return CxOut::StepOut(2, 0, 0, 0, false, 0);
+                }
+                out = CxOut::StepOut(
+                    1,
+                    env.cpi_data.frame_size,
+                    (*c).common.spatial_layer_id,
+                    (*c).common.show_frame,
+                    (*c).common.current_frame.frame_type as i32 == KEY_FRAME as i32,
+                    if env.cpi_data.cx_data.is_null() {
+                        0
+                    } else {
+                        env.cpi_data.cx_data_sz
+                    },
+                );
+            }
+            CxOp::WriteTemporalDelimiter(mv_off, len_sz) => {
+                ::core::ptr::copy(
+                    (*ctx).cx_data,
+                    (*ctx).cx_data.add(mv_off),
+                    env.cpi_data.frame_size,
+                );
+                let h = av1_write_obu_header(
+                    &raw mut (*ppi).level_params,
+                    &raw mut (*env.cur_cpi).frame_header_count,
+                    OBU_TEMPORAL_DELIMITER,
+                    (*ppi).seq_params.has_nonzero_operating_point_idc,
+                    false,
+                    0,
+                    (*ctx).cx_data,
+                );
+                if h != 1
+                    || av1_write_uleb_obu_size(0, (*ctx).cx_data.add(h as usize), len_sz)
+                        != AOM_CODEC_OK as i32
+                {
+                    aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
+                }
+                env.cpi_data.frame_size = env.cpi_data.frame_size.wrapping_add(mv_off);
+            }
+            CxOp::ConvertToAnnexb => {
+                if av1_convert_sect5obus_to_annexb(
+                    env.cpi_data.cx_data,
+                    env.cpi_data.cx_data_sz,
+                    &raw mut env.cpi_data.frame_size,
+                ) != AOM_CODEC_OK as i32
+                {
+                    aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
+                }
+                out = CxOut::Usize(env.cpi_data.frame_size);
+            }
+            CxOp::PrependAnnexbSize(sz, len_sz, is_tu) => {
+                let dst = if is_tu {
+                    (*ctx).cx_data
+                } else {
+                    env.cpi_data.cx_data
+                };
+                ::core::ptr::copy(dst, dst.add(len_sz), sz);
+                if av1_write_uleb_obu_size(sz, dst, len_sz) != AOM_CODEC_OK as i32 {
+                    aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
+                }
+                if !is_tu {
+                    env.cpi_data.frame_size = sz.wrapping_add(len_sz);
+                }
+            }
+            CxOp::AddFramePacket(pkt) => {
+                pkt.data.frame.buf = (*ctx).cx_data.cast();
+                aom_codec_pkt_list_add((&raw mut (*ctx).pkt_list).cast(), pkt);
+            }
+        }
+        out
+    }
 }
 
 /// Allocates a replacement C string (or reuses `default_src` / unchanged `old_ptr`)
@@ -3311,40 +5536,38 @@ unsafe fn prepare_string_update(
     old_ptr: *const c_char,
     err_detail: *mut [c_char; 200],
 ) -> Result<Option<*const c_char>, aom_codec_err_t> {
-    if src.is_null() {
-        let mut buf = [0 as c_char; 200];
-        write_c_string(&mut buf, b"Null pointer given to a string parameter.");
-        ::core::ptr::copy_nonoverlapping(buf.as_ptr(), err_detail.cast::<c_char>(), buf.len());
-        return Err(AOM_CODEC_INVALID_PARAM);
-    }
-    let src_bytes = CStr::from_ptr(src).to_bytes();
-    if !old_ptr.is_null() && CStr::from_ptr(old_ptr).to_bytes() == src_bytes {
-        return Ok(None);
-    }
-    if !default_src.is_null() && CStr::from_ptr(default_src).to_bytes() == src_bytes {
-        return Ok(Some(default_src));
-    }
-    let Some(len) = src_bytes.len().checked_add(1) else {
-        let mut buf = [0 as c_char; 200];
-        write_c_string(
-            &mut buf,
-            b"Failed to allocate memory for copying parameters.",
-        );
-        ::core::ptr::copy_nonoverlapping(buf.as_ptr(), err_detail.cast::<c_char>(), buf.len());
-        return Err(AOM_CODEC_MEM_ERROR);
+    let s = (!src.is_null()).then(|| CStr::from_ptr(src).to_bytes());
+    let o = (!old_ptr.is_null()).then(|| CStr::from_ptr(old_ptr).to_bytes());
+    let d = (!default_src.is_null()).then(|| CStr::from_ptr(default_src).to_bytes());
+    let err = |msg: &[u8], code| {
+        let b = core::make_err_buf(msg);
+        ::core::ptr::copy_nonoverlapping(b.as_ptr(), err_detail.cast(), b.len());
+        Err(code)
     };
-    let tmp = aom_malloc(len).cast::<c_char>();
-    if tmp.is_null() {
-        let mut buf = [0 as c_char; 200];
-        write_c_string(
-            &mut buf,
+    match core::classify_string_update(s, o, d) {
+        core::StringUpdatePlan::NullInput => err(
+            b"Null pointer given to a string parameter.",
+            AOM_CODEC_INVALID_PARAM,
+        ),
+        core::StringUpdatePlan::Unchanged => Ok(None),
+        core::StringUpdatePlan::UseDefault => Ok(Some(default_src)),
+        core::StringUpdatePlan::AllocCopy(len) => {
+            let tmp = aom_malloc(len).cast::<c_char>();
+            if tmp.is_null() {
+                err(
+                    b"Failed to allocate memory for copying parameters.",
+                    AOM_CODEC_MEM_ERROR,
+                )
+            } else {
+                ::core::ptr::copy_nonoverlapping(src, tmp, len);
+                Ok(Some(tmp))
+            }
+        }
+        core::StringUpdatePlan::Overflow => err(
             b"Failed to allocate memory for copying parameters.",
-        );
-        ::core::ptr::copy_nonoverlapping(buf.as_ptr(), err_detail.cast::<c_char>(), buf.len());
-        return Err(AOM_CODEC_MEM_ERROR);
+            AOM_CODEC_MEM_ERROR,
+        ),
     }
-    ::core::ptr::copy_nonoverlapping(src, tmp, len);
-    Ok(Some(tmp))
 }
 
 /// Applies a prepared string field update through `update_fn`, retiring the
@@ -3367,195 +5590,42 @@ unsafe fn set_string_extra_cfg(
         *const av1_extracfg,
     ) -> aom_codec_err_t,
 ) -> aom_codec_err_t {
-    let old_ptr = get_field(&(*ctx).extra_cfg);
-    let new_ptr_opt = if allow_null && src.is_null() {
-        if old_ptr.is_null() {
-            None
-        } else {
-            Some(::core::ptr::null())
-        }
+    let old = get_field(&(*ctx).extra_cfg);
+    let new_opt = if allow_null && src.is_null() {
+        (!old.is_null()).then_some(::core::ptr::null())
     } else {
-        match prepare_string_update(
-            src,
-            default_src,
-            old_ptr,
-            &raw mut (*(*ctx).ppi).error.detail,
-        ) {
+        match prepare_string_update(src, default_src, old, &raw mut (*(*ctx).ppi).error.detail) {
             Ok(opt) => opt,
-            Err(err) => return err,
+            Err(e) => return e,
         }
     };
-    let mut extra_cfg = (*ctx).extra_cfg;
-    if let Some(new_ptr) = new_ptr_opt {
-        set_field(&mut extra_cfg, new_ptr);
+    let mut extra = (*ctx).extra_cfg;
+    if let Some(np) = new_opt {
+        set_field(&mut extra, np);
     }
-    let res = update_fn(ctx, &raw const extra_cfg);
-    if let Some(new_ptr) = new_ptr_opt {
-        let committed_ptr = get_field(&(*ctx).extra_cfg);
-        if let Some(ptr) = core::string_ptr_to_free(default_src, old_ptr, new_ptr, committed_ptr) {
-            aom_free(ptr as *mut c_void);
+    let res = update_fn(ctx, &raw const extra);
+    if let Some(np) = new_opt {
+        if let Some(p) =
+            core::string_ptr_to_free(default_src, old, np, get_field(&(*ctx).extra_cfg))
+        {
+            aom_free(p as *mut c_void);
         }
     }
     res
-}
-
-// SAFETY: caller guarantees `ctx`, `cfg`, and `extra_cfg` are valid readable
-// pointers, `ctx.base.err_detail` is writable, and when `cfg.g_pass >=
-// AOM_RC_SECOND_PASS` and `rc_twopass_stats_in` passes size checks, `buf`
-// points to at least `n_packets` readable `FIRSTPASS_STATS` entries.
-unsafe extern "C-unwind" fn validate_config(
-    ctx: *mut aom_codec_alg_priv,
-    cfg: *const aom_codec_enc_cfg_t,
-    extra_cfg: *const av1_extracfg,
-) -> aom_codec_err_t {
-    let cfg_ref = &*cfg;
-    let extra_ref = &*extra_cfg;
-    let n_packets = match core::validate_config_pre_twopass(cfg_ref, extra_ref) {
-        Ok(n) => n,
-        Err(msg) => {
-            (*ctx).base.err_detail = msg.as_ptr();
-            return AOM_CODEC_INVALID_PARAM;
-        }
-    };
-    let twopass_eos_check = n_packets.map(|n| {
-        let stats = cfg_ref
-            .rc_twopass_stats_in
-            .buf
-            .cast::<FIRSTPASS_STATS>()
-            .add((n - 1) as usize);
-        ((*stats).count, n)
-    });
-    if let Err(msg) = core::validate_config_post_twopass(cfg_ref, extra_ref, twopass_eos_check) {
-        (*ctx).base.err_detail = msg.as_ptr();
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    AOM_CODEC_OK
-}
-
-// SAFETY: caller guarantees `ctx` and `img` point to valid initialized structs,
-// and when `img` is high-bit-depth with `validate_hbd_input != 0`, each non-null
-// active plane pointer covers `plane_height` rows of `plane_width * 2` readable
-// bytes at byte stride `img.stride[plane]`.
-unsafe extern "C-unwind" fn validate_img(
-    ctx: *mut aom_codec_alg_priv,
-    img: *const aom_image_t,
-) -> aom_codec_err_t {
-    if let Err(msg) = core::validate_img_metadata(&(*ctx).cfg, &(*ctx).extra_cfg, &*img) {
-        (*ctx).base.err_detail = msg.as_ptr();
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if (*ctx).extra_cfg.validate_hbd_input != 0
-        && ((*img).fmt & AOM_IMG_FMT_HIGHBITDEPTH as u32) != 0
-    {
-        let max_val = 1i32 << (*ctx).cfg.g_bit_depth;
-        let num_planes = if (*ctx).cfg.monochrome != 0 { 1 } else { 3 };
-        for plane in 0..num_planes {
-            let base = (*img).planes[plane as usize];
-            if base.is_null() {
-                return AOM_CODEC_INVALID_PARAM;
-            }
-            let row_step_bytes = ((*img).stride[plane as usize] / 2) as isize * 2;
-            let ph = aom_img_plane_height(img, plane) as u32;
-            let pw = aom_img_plane_width(img, plane) as u32;
-            let row_len_bytes = (pw as usize) * 2;
-            for i in 0..ph {
-                let row_ptr = base.offset(i as isize * row_step_bytes);
-                let row_bytes = if row_len_bytes == 0 {
-                    &[]
-                } else {
-                    ::core::slice::from_raw_parts(row_ptr, row_len_bytes)
-                };
-                if !core::validate_hbd_row(row_bytes, max_val) {
-                    (*ctx).base.err_detail =
-                        c"Input pixel value out of range for encoder bit depth".as_ptr();
-                    return AOM_CODEC_INVALID_PARAM;
-                }
-            }
-        }
-    }
-    AOM_CODEC_OK
-}
-
-// SAFETY: caller guarantees `oxcf`, `cfg`, and `extra_cfg` are valid non-aliasing
-// pointers.
-unsafe extern "C-unwind" fn set_encoder_config(
-    oxcf: *mut AV1EncoderConfig,
-    cfg: *const aom_codec_enc_cfg_t,
-    extra_cfg: *mut av1_extracfg,
-) {
-    core::set_encoder_config_fields(&mut *oxcf, &*cfg, &mut *extra_cfg);
-    (*oxcf).border_in_pixels = av1_get_enc_border_size(
-        av1_is_resize_needed(oxcf),
-        (*oxcf).kf_cfg.key_freq_max == 0,
-        BLOCK_128X128,
-    );
 }
 
 // SAFETY: caller guarantees `cfg` points to a readable `aom_codec_enc_cfg_t`.
 pub unsafe extern "C-unwind" fn av1_get_encoder_config(
     cfg: *const aom_codec_enc_cfg_t,
 ) -> AV1EncoderConfig {
-    let mut oxcf = core::zeroed_encoder_config();
-    let mut extra_cfg = core::DEFAULT_EXTRA_CFG;
-    set_encoder_config(&raw mut oxcf, cfg, &raw mut extra_cfg);
-    oxcf
-}
-
-/// Applies `av1_change_config` inside a `jump::scope` error trap for one
-/// compressor instance, copying any error detail to `ctx->base.err_detail`.
-// SAFETY: caller guarantees `ctx` and `cpi` are live initialized encoder
-// structures and `(*cpi).common.error` is valid and non-null.
-unsafe fn change_config_with_trap(
-    ctx: *mut aom_codec_alg_priv,
-    cpi: *mut AV1_COMP,
-    is_sb_size_changed: bool,
-) -> aom_codec_err_t {
-    let err_info = (*cpi).common.error;
-    match crate::jump::scope((&raw mut (*err_info).jmp).cast(), || {
-        (*err_info).setjmp = 1;
-        av1_change_config(cpi, &raw mut (*ctx).oxcf, is_sb_size_changed);
-        (*(*cpi).common.error).setjmp = 0;
-    }) {
-        Some(()) => AOM_CODEC_OK,
-        None => {
-            (*err_info).setjmp = 0;
-            (*ctx).base.err_detail = if (*err_info).has_detail != 0 {
-                (&raw const (*err_info).detail).cast::<c_char>()
-            } else {
-                ::core::ptr::null()
-            };
-            (*err_info).error_code
-        }
-    }
-}
-
-/// Applies `av1_change_config_seq` and `av1_change_config` across all parallel
-/// compressors and the optional LAP compressor.
-// SAFETY: caller guarantees `ctx` and `(*ctx).ppi` are initialized with
-// `num_fp_contexts` live `parallel_cpi` entries and an optional `cpi_lap`.
-unsafe fn apply_config_to_compressors(ctx: *mut aom_codec_alg_priv) -> aom_codec_err_t {
-    let mut is_sb_size_changed = false;
-    av1_change_config_seq(
-        (*ctx).ppi,
-        &raw mut (*ctx).oxcf,
-        &raw mut is_sb_size_changed,
+    let (mut oxcf, mut extra) = (core::zeroed_encoder_config(), core::DEFAULT_EXTRA_CFG);
+    core::set_encoder_config_fields(&mut oxcf, &*cfg, &mut extra);
+    oxcf.border_in_pixels = av1_get_enc_border_size(
+        core::is_resize_needed_oxcf(&oxcf),
+        oxcf.kf_cfg.key_freq_max == 0,
+        BLOCK_128X128,
     );
-    let num_fp = (*(*ctx).ppi).num_fp_contexts;
-    for i in 0..num_fp {
-        let cpi = (*(*ctx).ppi).parallel_cpi[i as usize];
-        let err = change_config_with_trap(ctx, cpi, is_sb_size_changed);
-        if err != AOM_CODEC_OK {
-            return err;
-        }
-    }
-    let cpi_lap = (*(*ctx).ppi).cpi_lap;
-    if !cpi_lap.is_null() {
-        let err = change_config_with_trap(ctx, cpi_lap, is_sb_size_changed);
-        if err != AOM_CODEC_OK {
-            return err;
-        }
-    }
-    AOM_CODEC_OK
+    oxcf
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv`
@@ -3564,133 +5634,201 @@ unsafe extern "C-unwind" fn encoder_set_config(
     ctx: *mut aom_codec_alg_priv_t,
     cfg: *const aom_codec_enc_cfg_t,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi = (*(*ctx).ppi).cpi;
-    let last_w = (*cpi).last_coded_width;
-    let last_h = (*cpi).last_coded_height;
-    let valid_ref = if last_w != 0 && last_h != 0 {
-        valid_ref_frame_size(last_w, last_h, (*cfg).g_w as i32, (*cfg).g_h as i32) != 0
-    } else {
-        true
-    };
-    let mut force_key = match core::validate_encoder_set_config_change(
-        &(*ctx).cfg,
+    core::encoder_set_config(
+        &mut env::CxEnv::new(ctx.cast(), ::core::ptr::null(), cfg),
         &*cfg,
-        (*ctx).monochrome_on_init,
-        (*ctx).num_lap_buffers,
-        (*cpi).svc.number_spatial_layers,
-        last_w,
-        last_h,
-        valid_ref,
-    ) {
-        Ok(fk) => fk,
-        Err(msg) => {
-            (*ctx).base.err_detail = msg.as_ptr();
-            return AOM_CODEC_INVALID_PARAM;
-        }
-    };
-    let res = validate_config(ctx, cfg, &raw const (*ctx).extra_cfg);
-    if res == AOM_CODEC_OK {
-        (*ctx).cfg = *cfg;
-        set_encoder_config(
-            &raw mut (*ctx).oxcf,
-            &raw const (*ctx).cfg,
-            &raw mut (*ctx).extra_cfg,
-        );
-        force_key |= (*(*ctx).ppi).seq_params.profile as i32 != (*ctx).oxcf.profile as i32;
-        let apply_res = apply_config_to_compressors(ctx);
-        if apply_res != AOM_CODEC_OK {
-            return apply_res;
-        }
-    }
-    if force_key {
-        (*ctx).next_frame_flags |= AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t;
-    }
-    res
+    )
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv`.
 unsafe extern "C-unwind" fn encoder_get_global_headers(
     ctx: *mut aom_codec_alg_priv_t,
 ) -> *mut aom_fixed_buf_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    av1_get_global_headers((*ctx).ppi)
+    av1_get_global_headers((*ctx.cast::<aom_codec_alg_priv>()).ppi)
 }
 
-// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
-// `args` contains a `*mut i32` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_quantizer(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    arg.write(av1_get_quantizer((*(*ctx).ppi).cpi));
-    AOM_CODEC_OK
+macro_rules! ctrl_get_i32 {
+    ($fn_name:ident, |$ctx:ident| $val:expr) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut i32` (null or writable).
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let arg = args.next_arg::<*mut i32>();
+            if arg.is_null() {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            let $ctx: *mut aom_codec_alg_priv = ctx.cast();
+            arg.write($val);
+            AOM_CODEC_OK
+        }
+    };
 }
 
-// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
-// `args` contains a `*mut i32` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_quantizer64(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    arg.write(av1_qindex_to_quantizer(av1_get_quantizer(
-        (*(*ctx).ppi).cpi,
-    )));
-    AOM_CODEC_OK
+ctrl_get_i32!(ctrl_get_quantizer, |c| av1_get_quantizer((*(*c).ppi).cpi));
+ctrl_get_i32!(ctrl_get_quantizer64, |c| av1_qindex_to_quantizer(
+    av1_get_quantizer((*(*c).ppi).cpi)
+));
+ctrl_get_i32!(ctrl_get_loopfilter_level, |c| (*(*(*c).ppi).cpi)
+    .common
+    .lf
+    .filter_level[0]);
+ctrl_get_i32!(ctrl_get_baseline_gf_interval, |c| (*(*c).ppi)
+    .p_rc
+    .baseline_gf_interval);
+ctrl_get_i32!(ctrl_get_num_operating_points, |c| (*(*c).ppi)
+    .seq_params
+    .operating_points_cnt_minus_1
+    + 1);
+ctrl_get_i32!(ctrl_get_high_motion_content_screen_rtc, |c| (*(*(*c).ppi)
+    .cpi)
+    .rc
+    .high_motion_content_screen_rtc);
+
+macro_rules! ctrl_set_str {
+    ($fn_name:ident, $field:ident, $allow_null:expr) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*const c_char` (null or valid C string).
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            set_string_extra_cfg(
+                ctx.cast(),
+                args.next_arg::<*const c_char>(),
+                core::DEFAULT_EXTRA_CFG.$field,
+                $allow_null,
+                |c| c.$field,
+                |c, p| c.$field = p,
+                update_extra_cfg,
+            )
+        }
+    };
 }
 
-// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
-// `args` contains a `*mut i32` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_loopfilter_level(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    arg.write((*(*(*ctx).ppi).cpi).common.lf.filter_level[0]);
-    AOM_CODEC_OK
+ctrl_set_str!(ctrl_set_vmaf_model_path, vmaf_model_path, false);
+ctrl_set_str!(ctrl_set_partition_info_path, partition_info_path, false);
+ctrl_set_str!(
+    ctrl_set_rate_distribution_info,
+    rate_distribution_info,
+    false
+);
+ctrl_set_str!(ctrl_set_film_grain_table, film_grain_table_filename, true);
+
+macro_rules! ctrl_va {
+    ($fn_name:ident, $ty:ty, $handler:path) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `$ty`.
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let mut env = env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null());
+            $handler(&mut env, args.next_arg::<$ty>())
+        }
+    };
 }
 
-// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
-// `args` contains a `*mut i32` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_baseline_gf_interval(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    arg.write((*(*ctx).ppi).p_rc.baseline_gf_interval);
-    AOM_CODEC_OK
+macro_rules! ctrl_va_ref {
+    ($fn_name:ident, $ty:ty, $check_null:expr, $handler:path) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut $ty` (null or readable).
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let p = args.next_arg::<*mut $ty>();
+            if $check_null && p.is_null() {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            let mut env = env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null());
+            $handler(&mut env, &*p)
+        }
+    };
 }
 
-// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv`.
-unsafe extern "C-unwind" fn update_encoder_cfg(ctx: *mut aom_codec_alg_priv) -> aom_codec_err_t {
-    if (*(*(*ctx).ppi).cpi).svc.number_spatial_layers > 1 {
-        (*ctx).extra_cfg.noise_sensitivity = 0;
-    }
-    set_encoder_config(
-        &raw mut (*ctx).oxcf,
-        &raw const (*ctx).cfg,
-        &raw mut (*ctx).extra_cfg,
-    );
-    av1_check_fpmt_config((*ctx).ppi, &raw mut (*ctx).oxcf);
-    apply_config_to_compressors(ctx)
+macro_rules! ctrl_active_map {
+    ($fn_name:ident, $callee:ident) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut aom_active_map_t` (null or valid).
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let m = args.next_arg::<*mut aom_active_map_t>();
+            if m.is_null() {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            if $callee(
+                (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi,
+                (*m).active_map,
+                (*m).rows as i32,
+                (*m).cols as i32,
+            ) == 0
+            {
+                AOM_CODEC_OK
+            } else {
+                AOM_CODEC_INVALID_PARAM
+            }
+        }
+    };
+}
+
+macro_rules! ctrl_seq_level_idx {
+    ($fn_name:ident, $callee:ident) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut i32` (null or writable buffer of `MAX_NUM_OPERATING_POINTS`).
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let arg = args.next_arg::<*mut i32>();
+            if arg.is_null() {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            let ppi = (*ctx.cast::<aom_codec_alg_priv>()).ppi;
+            $callee(
+                &raw mut (*ppi).seq_params,
+                &raw mut (*ppi).level_params,
+                arg,
+            )
+        }
+    };
+}
+
+macro_rules! ctrl_va_mut_ref {
+    ($fn_name:ident, $arg_ty:ty, $cast_ty:ty, $handler:path) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut $arg_ty` (null or valid writable `$cast_ty`).
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let p = args.next_arg::<*mut $arg_ty>();
+            if p.is_null() {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            let mut env = env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null());
+            $handler(&mut env, &mut *(p.cast::<$cast_ty>()))
+        }
+    };
+}
+
+macro_rules! ctrl_ref_frame {
+    ($fn_name:ident, $check_skip:expr, $callee:ident) => {
+        // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut av1_ref_frame_t` (null or valid).
+        unsafe extern "C-unwind" fn $fn_name(
+            ctx: *mut aom_codec_alg_priv_t,
+            mut args: ::core::ffi::VaList<'_>,
+        ) -> aom_codec_err_t {
+            let cpi = (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi;
+            if $check_skip && (*cpi).oxcf.algo_cfg.skip_postproc_filtering {
+                return AOM_CODEC_INCAPABLE;
+            }
+            let f = args.next_arg::<*mut av1_ref_frame_t>();
+            if f.is_null() {
+                return AOM_CODEC_INVALID_PARAM;
+            }
+            let mut sd = core::zeroed_yv12_buffer_config();
+            image2yuvconfig(&raw const (*f).img, &raw mut sd);
+            $callee(cpi, (*f).idx, &raw mut sd);
+            AOM_CODEC_OK
+        }
+    };
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
@@ -3699,28 +5837,26 @@ unsafe extern "C-unwind" fn update_extra_cfg(
     ctx: *mut aom_codec_alg_priv,
     extra_cfg: *const av1_extracfg,
 ) -> aom_codec_err_t {
-    let res = validate_config(ctx, &raw const (*ctx).cfg, extra_cfg);
-    if res == AOM_CODEC_OK {
-        (*ctx).extra_cfg = *extra_cfg;
-        return update_encoder_cfg(ctx);
-    }
-    res
+    core::update_extra_cfg(
+        &mut env::CxEnv::new(ctx, ::core::ptr::null(), ::core::ptr::null()),
+        &*extra_cfg,
+    )
 }
 
-// SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
-// `args` contains a `*mut aom_gop_info_t` (null or valid for writes).
-unsafe extern "C-unwind" fn ctrl_get_gop_info(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let gop_info = args.next_arg::<*mut aom_gop_info_t>();
-    if gop_info.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    core::copy_gop_info(&mut *gop_info, &(*(*ctx).ppi).gf_group);
-    AOM_CODEC_OK
-}
+ctrl_va_mut_ref!(
+    ctrl_get_gop_info,
+    aom_gop_info_t,
+    aom_gop_info_t,
+    core::ctrl_get_gop_info
+);
+ctrl_va_mut_ref!(
+    ctrl_get_luma_cdef_strength,
+    i32,
+    [i32; CDEF_MAX_STRENGTHS as usize],
+    core::ctrl_get_luma_cdef_strength
+);
+ctrl_ref_frame!(ctrl_set_reference, false, av1_set_reference_enc);
+ctrl_ref_frame!(ctrl_copy_reference, true, av1_copy_reference_enc);
 
 macro_rules! extra_cfg_ctrl {
     ($fn_name:ident, $arg_ty:ty, $field:ident $(as $cast_ty:ty)?) => {
@@ -3976,379 +6112,115 @@ extra_cfg_ctrl!(
 extra_cfg_ctrl!(ctrl_set_chroma_subsampling_x, u32, chroma_subsampling_x);
 extra_cfg_ctrl!(ctrl_set_chroma_subsampling_y, u32, chroma_subsampling_y);
 
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_row_mt(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let row_mt = args.next_arg::<u32>();
-    if row_mt == (*ctx).extra_cfg.row_mt {
-        return AOM_CODEC_OK;
-    }
-    let mut extra_cfg = (*ctx).extra_cfg;
-    extra_cfg.row_mt = row_mt;
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
+ctrl_va!(ctrl_set_row_mt, u32, core::ctrl_set_row_mt);
+ctrl_va!(ctrl_set_tile_columns, u32, core::ctrl_set_tile_columns);
+ctrl_va!(ctrl_set_tile_rows, u32, core::ctrl_set_tile_rows);
+ctrl_va!(ctrl_set_tuning, i32, core::ctrl_set_tuning);
+ctrl_va!(ctrl_set_aq_mode, u32, core::ctrl_set_aq_mode);
+ctrl_va!(
+    ctrl_set_denoise_noise_level,
+    i32,
+    core::ctrl_set_denoise_noise_level
+);
+ctrl_va!(
+    ctrl_set_target_seq_level_idx,
+    i32,
+    core::ctrl_set_target_seq_level_idx
+);
+ctrl_va!(
+    ctrl_set_skip_postproc_filtering,
+    u32,
+    core::ctrl_set_skip_postproc_filtering
+);
+ctrl_va!(
+    ctrl_set_rtc_external_rc,
+    i32,
+    core::ctrl_set_rtc_external_rc
+);
+ctrl_va!(
+    ctrl_set_quantizer_one_pass,
+    i32,
+    core::ctrl_set_quantizer_one_pass
+);
+ctrl_va!(
+    ctrl_set_bitrate_one_pass_cbr,
+    u32,
+    core::ctrl_set_bitrate_one_pass_cbr
+);
+ctrl_va!(
+    ctrl_set_max_consec_frame_drop_cbr,
+    i32,
+    core::ctrl_set_max_consec_frame_drop_cbr
+);
+ctrl_va!(
+    ctrl_set_max_consec_frame_drop_ms_cbr,
+    i32,
+    core::ctrl_set_max_consec_frame_drop_ms_cbr
+);
+ctrl_va!(
+    ctrl_set_svc_frame_drop_mode,
+    u32,
+    core::ctrl_set_svc_frame_drop_mode
+);
+ctrl_va!(ctrl_set_auto_tiles, u32, core::ctrl_set_auto_tiles);
+ctrl_va!(
+    ctrl_set_postencode_drop_rtc,
+    i32,
+    core::ctrl_set_postencode_drop_rtc
+);
+ctrl_va!(ctrl_set_fp_mt, u32, core::ctrl_set_fp_mt);
+ctrl_va!(
+    ctrl_set_spatial_layer_id,
+    i32,
+    core::ctrl_set_spatial_layer_id
+);
+ctrl_va!(
+    ctrl_set_number_spatial_layers,
+    i32,
+    core::ctrl_set_number_spatial_layers
+);
 
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_tile_columns(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    if (*ctx).extra_cfg.auto_tiles != 0 {
-        (*ctx).base.err_detail =
-            c"AUTO_TILES is set so AV1E_SET_TILE_COLUMNS should not be called.".as_ptr();
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let mut extra_cfg = (*ctx).extra_cfg;
-    let tile_columns = args.next_arg::<u32>();
-    if tile_columns == extra_cfg.tile_columns {
-        return AOM_CODEC_OK;
-    }
-    extra_cfg.tile_columns = tile_columns;
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
+ctrl_va_ref!(
+    ctrl_set_scale_mode,
+    aom_scaling_mode_t,
+    true,
+    core::ctrl_set_scale_mode
+);
+ctrl_va_ref!(
+    ctrl_set_layer_id,
+    aom_svc_layer_id_t,
+    false,
+    core::ctrl_set_layer_id
+);
+ctrl_va_ref!(
+    ctrl_set_svc_params,
+    aom_svc_params_t,
+    false,
+    core::ctrl_set_svc_params
+);
+ctrl_va_ref!(
+    ctrl_set_svc_ref_frame_config,
+    aom_svc_ref_frame_config_t,
+    false,
+    core::ctrl_set_svc_ref_frame_config
+);
+ctrl_va_ref!(
+    ctrl_set_svc_ref_frame_comp_pred,
+    aom_svc_ref_frame_comp_pred_t,
+    false,
+    core::ctrl_set_svc_ref_frame_comp_pred
+);
 
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_tile_rows(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    if (*ctx).extra_cfg.auto_tiles != 0 {
-        (*ctx).base.err_detail =
-            c"AUTO_TILES is set so AV1E_SET_TILE_ROWS should not be called.".as_ptr();
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let mut extra_cfg = (*ctx).extra_cfg;
-    let tile_rows = args.next_arg::<u32>();
-    if tile_rows == extra_cfg.tile_rows {
-        return AOM_CODEC_OK;
-    }
-    extra_cfg.tile_rows = tile_rows;
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_tuning(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut extra_cfg = (*ctx).extra_cfg;
-    extra_cfg.tuning = args.next_arg::<i32>() as aom_tune_metric;
-    core::handle_tuning(&mut extra_cfg);
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_aq_mode(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut extra_cfg = (*ctx).extra_cfg;
-    extra_cfg.aq_mode = args.next_arg::<u32>() as AQ_MODE;
-    if (*(*(*ctx).ppi).cpi).rc.use_external_qp_one_pass != 0 {
-        extra_cfg.aq_mode = 0 as AQ_MODE;
-    }
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*const c_char` (null or valid NUL-terminated string).
-unsafe extern "C-unwind" fn ctrl_set_vmaf_model_path(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let str_ptr = args.next_arg::<*const c_char>();
-    set_string_extra_cfg(
-        ctx,
-        str_ptr,
-        core::DEFAULT_EXTRA_CFG.vmaf_model_path,
-        false,
-        |c| c.vmaf_model_path,
-        |c, p| c.vmaf_model_path = p,
-        update_extra_cfg,
-    )
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*const c_char` (null or valid NUL-terminated string).
-unsafe extern "C-unwind" fn ctrl_set_partition_info_path(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let str_ptr = args.next_arg::<*const c_char>();
-    set_string_extra_cfg(
-        ctx,
-        str_ptr,
-        core::DEFAULT_EXTRA_CFG.partition_info_path,
-        false,
-        |c| c.partition_info_path,
-        |c, p| c.partition_info_path = p,
-        update_extra_cfg,
-    )
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*const c_char` (null or valid NUL-terminated string).
-unsafe extern "C-unwind" fn ctrl_set_rate_distribution_info(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let str_ptr = args.next_arg::<*const c_char>();
-    set_string_extra_cfg(
-        ctx,
-        str_ptr,
-        core::DEFAULT_EXTRA_CFG.rate_distribution_info,
-        false,
-        |c| c.rate_distribution_info,
-        |c, p| c.rate_distribution_info = p,
-        update_extra_cfg,
-    )
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*const c_char` (null to clear, or valid NUL-terminated string).
-unsafe extern "C-unwind" fn ctrl_set_film_grain_table(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let str_ptr = args.next_arg::<*const c_char>();
-    set_string_extra_cfg(
-        ctx,
-        str_ptr,
-        core::DEFAULT_EXTRA_CFG.film_grain_table_filename,
-        true,
-        |c| c.film_grain_table_filename,
-        |c, p| c.film_grain_table_filename = p,
-        update_extra_cfg,
-    )
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_denoise_noise_level(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut extra_cfg = (*ctx).extra_cfg;
-    extra_cfg.noise_level = args.next_arg::<i32>() as f32 / 10.0f32;
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
+ctrl_active_map!(ctrl_set_active_map, av1_set_active_map);
+ctrl_active_map!(ctrl_get_active_map, av1_get_active_map);
+ctrl_seq_level_idx!(ctrl_get_seq_level_idx, av1_get_seq_level_idx);
+ctrl_seq_level_idx!(ctrl_get_target_seq_level_idx, av1_get_target_seq_level_idx);
 
 extern "C-unwind" fn ctrl_enable_fpmt_unit_test(
     _ctx: *mut aom_codec_alg_priv_t,
     _args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
     AOM_CODEC_INCAPABLE
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_target_seq_level_idx(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut extra_cfg = (*ctx).extra_cfg;
-    let val = args.next_arg::<i32>();
-    match core::parse_target_seq_level_idx(val) {
-        Ok((op_idx, level)) => {
-            extra_cfg.target_seq_level_idx[op_idx] = level;
-            update_extra_cfg(ctx, &raw const extra_cfg)
-        }
-        Err(op_idx) => {
-            core::format_invalid_op_idx(&mut (*(*ctx).ppi).error.detail, op_idx);
-            (*ctx).base.err_detail = (&raw const (*(*ctx).ppi).error.detail).cast::<c_char>();
-            AOM_CODEC_INVALID_PARAM
-        }
-    }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_skip_postproc_filtering(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    if (*ctx).cfg.g_usage != AOM_USAGE_ALL_INTRA {
-        return AOM_CODEC_INCAPABLE;
-    }
-    let mut extra_cfg = (*ctx).extra_cfg;
-    extra_cfg.skip_postproc_filtering = args.next_arg::<u32>();
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_rtc_external_rc(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    (*(*(*ctx).ppi).cpi).rc.rtc_external_ratectrl = args.next_arg::<i32>();
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_quantizer_one_pass(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let qp = args.next_arg::<i32>();
-    if !(0..=63).contains(&qp) {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let mut extra_cfg = (*ctx).extra_cfg;
-    (*ctx).cfg.rc_max_quantizer = qp as u32;
-    (*ctx).cfg.rc_min_quantizer = qp as u32;
-    extra_cfg.aq_mode = 0 as AQ_MODE;
-    (*(*(*ctx).ppi).cpi).rc.use_external_qp_one_pass = 1;
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_bitrate_one_pass_cbr(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let ppi = (*ctx).ppi;
-    let cpi = (*ppi).cpi;
-    let oxcf = &raw mut (*cpi).oxcf;
-    if is_one_pass_rt_params(cpi) == 0
-        || (*oxcf).rc_cfg.mode != AOM_CBR
-        || (*(*cpi).ppi).use_svc != 0
-        || (*ppi).num_fp_contexts != 1
-        || !(*ppi).cpi_lap.is_null()
-    {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let new_bitrate = args.next_arg::<u32>() as i32;
-    (*ctx).cfg.rc_target_bitrate = new_bitrate as u32;
-    (*oxcf).rc_cfg.target_bandwidth = i64::from(new_bitrate * 1000);
-    set_primary_rc_buffer_sizes(oxcf, ppi);
-    av1_new_framerate(cpi, (*cpi).framerate);
-    check_reset_rc_flag(cpi);
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_max_consec_frame_drop_cbr(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi = (*(*ctx).ppi).cpi;
-    let max_consec_drop = args.next_arg::<i32>();
-    if max_consec_drop < 0 {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*cpi).rc.max_consec_drop = max_consec_drop;
-    (*cpi).rc.drop_count_consec = 0;
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_max_consec_frame_drop_ms_cbr(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi = (*(*ctx).ppi).cpi;
-    let max_consec_drop_ms = args.next_arg::<i32>();
-    if max_consec_drop_ms < 0 {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*ctx).oxcf.rc_cfg.max_consec_drop_ms = max_consec_drop_ms;
-    (*cpi).rc.drop_count_consec = 0;
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_svc_frame_drop_mode(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi = (*(*ctx).ppi).cpi;
-    let mode = args.next_arg::<u32>() as AOM_SVC_FRAME_DROP_MODE;
-    (*cpi).svc.framedrop_mode = mode;
-    if mode != AOM_LAYER_DROP && mode != AOM_FULL_SUPERFRAME_DROP {
-        AOM_CODEC_INVALID_PARAM
-    } else {
-        AOM_CODEC_OK
-    }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_auto_tiles(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let auto_tiles = args.next_arg::<u32>();
-    if auto_tiles == (*ctx).extra_cfg.auto_tiles {
-        return AOM_CODEC_OK;
-    }
-    let mut extra_cfg = (*ctx).extra_cfg;
-    extra_cfg.auto_tiles = auto_tiles;
-    update_extra_cfg(ctx, &raw const extra_cfg)
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_postencode_drop_rtc(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi = (*(*ctx).ppi).cpi;
-    let enable_postencode_drop = args.next_arg::<i32>();
-    if !(0..=1).contains(&enable_postencode_drop) {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*cpi).rc.postencode_drop = enable_postencode_drop;
-    AOM_CODEC_OK
-}
-
-// SAFETY: caller guarantees `frame_stats_buffer` and `stats_buf_context` are
-// valid writable pointers owned by the encoder context, and `destroy_stats_buffer`
-// frees any partial allocations on `AOM_CODEC_MEM_ERROR`.
-unsafe extern "C-unwind" fn create_stats_buffer(
-    frame_stats_buffer: *mut *mut FIRSTPASS_STATS,
-    stats_buf_context: *mut STATS_BUFFER_CTX,
-    num_lap_buffers: i32,
-) -> aom_codec_err_t {
-    let size = core::get_stats_buf_size(num_lap_buffers, MAX_LAG_BUFFERS);
-    *frame_stats_buffer = aom_calloc(size as usize, ::core::mem::size_of::<FIRSTPASS_STATS>())
-        .cast::<FIRSTPASS_STATS>();
-    if (*frame_stats_buffer).is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    (*stats_buf_context).stats_in_start = *frame_stats_buffer;
-    (*stats_buf_context).stats_in_end = (*stats_buf_context).stats_in_start;
-    (*stats_buf_context).stats_in_buf_end =
-        (*stats_buf_context).stats_in_start.offset(size as isize);
-    (*stats_buf_context).total_left_stats =
-        aom_calloc(1, ::core::mem::size_of::<FIRSTPASS_STATS>()).cast::<FIRSTPASS_STATS>();
-    if (*stats_buf_context).total_left_stats.is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    av1_twopass_zero_stats((*stats_buf_context).total_left_stats);
-    (*stats_buf_context).total_stats =
-        aom_calloc(1, ::core::mem::size_of::<FIRSTPASS_STATS>()).cast::<FIRSTPASS_STATS>();
-    if (*stats_buf_context).total_stats.is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    av1_twopass_zero_stats((*stats_buf_context).total_stats);
-    AOM_CODEC_OK
 }
 
 // SAFETY: caller guarantees `ppi`, `p_cpi`, `p_buffer_pool`, and `oxcf` are
@@ -4362,82 +6234,35 @@ pub unsafe extern "C-unwind" fn av1_create_context_and_bufferpool(
     stage: COMPRESSOR_STAGE,
     lap_lag_in_frames: i32,
 ) -> aom_codec_err_t {
-    let mut buffer_pool = *p_buffer_pool;
-    if buffer_pool.is_null() {
-        buffer_pool = aom_calloc(1, ::core::mem::size_of::<BufferPool>()).cast::<BufferPool>();
-        if buffer_pool.is_null() {
+    let mut bp = *p_buffer_pool;
+    if bp.is_null() {
+        bp = aom_calloc(1, ::core::mem::size_of::<BufferPool>()).cast();
+        if bp.is_null() {
             return AOM_CODEC_MEM_ERROR;
         }
-        let num_frame_bufs = if (*oxcf).mode as i32 == ALLINTRA as i32 {
-            FRAME_BUFFERS_ALLINTRA
-        } else {
-            REF_FRAMES + 1 + INTER_REFS_PER_FRAME
-        } as u8;
-        (*buffer_pool).num_frame_bufs = num_frame_bufs;
-        (*buffer_pool).frame_bufs = aom_calloc(
-            usize::from(num_frame_bufs),
-            ::core::mem::size_of::<RefCntBuffer>(),
-        )
-        .cast::<RefCntBuffer>();
-        if (*buffer_pool).frame_bufs.is_null() {
-            (*buffer_pool).num_frame_bufs = 0;
-            aom_free(buffer_pool.cast());
-            return AOM_CODEC_MEM_ERROR;
-        }
-        if crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-            &raw mut (*buffer_pool).pool_mutex,
-            ::core::ptr::null::<pthread_mutexattr_t>(),
-        )) != 0
+        let n = core::num_frame_bufs_for_mode((*oxcf).mode);
+        ((*bp).num_frame_bufs, (*bp).frame_bufs) = (
+            n,
+            aom_calloc(usize::from(n), ::core::mem::size_of::<RefCntBuffer>()).cast(),
+        );
+        if (*bp).frame_bufs.is_null()
+            || crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+                &raw mut (*bp).pool_mutex,
+                ::core::ptr::null(),
+            )) != 0
         {
-            aom_free((*buffer_pool).frame_bufs.cast());
-            (*buffer_pool).frame_bufs = ::core::ptr::null_mut();
-            (*buffer_pool).num_frame_bufs = 0;
-            aom_free(buffer_pool.cast());
+            aom_free((*bp).frame_bufs.cast());
+            aom_free(bp.cast());
             return AOM_CODEC_MEM_ERROR;
         }
-        *p_buffer_pool = buffer_pool;
+        *p_buffer_pool = bp;
     }
-    *p_cpi = av1_create_compressor(ppi, oxcf, buffer_pool, stage, lap_lag_in_frames);
+    *p_cpi = av1_create_compressor(ppi, oxcf, bp, stage, lap_lag_in_frames);
     if (*p_cpi).is_null() {
         AOM_CODEC_MEM_ERROR
     } else {
         AOM_CODEC_OK
     }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `u32`.
-unsafe extern "C-unwind" fn ctrl_set_fp_mt(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut extra_cfg = (*ctx).extra_cfg;
-    extra_cfg.fp_mt = args.next_arg::<u32>();
-    let result = update_extra_cfg(ctx, &raw const extra_cfg);
-    let mut num_fp_contexts = 1;
-    if (*(*ctx).ppi).num_fp_contexts == 1 {
-        let ppi = (*ctx).ppi;
-        num_fp_contexts = av1_compute_num_fp_contexts(ppi, &raw mut (*(*ppi).parallel_cpi[0]).oxcf);
-        if num_fp_contexts > 1 {
-            for i in 1..num_fp_contexts {
-                let res = av1_create_context_and_bufferpool(
-                    ppi,
-                    &raw mut (*ppi).parallel_cpi[i as usize],
-                    &raw mut (*ctx).buffer_pool,
-                    &raw const (*ctx).oxcf,
-                    ENCODE_STAGE as COMPRESSOR_STAGE,
-                    -1,
-                );
-                if res != AOM_CODEC_OK {
-                    return res;
-                }
-                (*(*ppi).parallel_cpi[i as usize]).twopass_frame.stats_in =
-                    (*(*ppi).twopass.stats_buf_ctx).stats_in_start;
-            }
-        }
-    }
-    (*(*ctx).ppi).num_fp_contexts = num_fp_contexts;
-    result
 }
 
 // SAFETY: caller guarantees `ctx` points to a valid `aom_codec_ctx_t` with a
@@ -4446,12 +6271,12 @@ unsafe extern "C-unwind" fn encoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec
     if !(*ctx).priv_0.is_null() {
         return AOM_CODEC_OK;
     }
-    let priv_0 =
+    let p =
         aom_calloc(1, ::core::mem::size_of::<aom_codec_alg_priv>()).cast::<aom_codec_alg_priv>();
-    if priv_0.is_null() {
+    if p.is_null() {
         return AOM_CODEC_MEM_ERROR;
     }
-    (*ctx).priv_0 = priv_0.cast::<aom_codec_priv_t>();
+    (*ctx).priv_0 = p.cast();
     (*(*ctx).priv_0).init_flags = (*ctx).init_flags;
     c_assert!(
         !(*ctx).config.enc.is_null(),
@@ -4460,101 +6285,12 @@ unsafe extern "C-unwind" fn encoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec
         3085,
         c"encoder_init"
     );
-    (*priv_0).cfg = *(*ctx).config.enc;
-    (*ctx).config.enc = &raw const (*priv_0).cfg;
-    (*priv_0).extra_cfg = core::DEFAULT_EXTRA_CFG;
-    if (*priv_0).cfg.g_usage == AOM_USAGE_ALL_INTRA {
-        core::apply_all_intra_defaults(&mut (*priv_0).extra_cfg);
-    }
-    av1_initialize_enc((*priv_0).cfg.g_usage, (*priv_0).cfg.rc_end_usage);
-    let res = validate_config(
-        priv_0,
-        &raw const (*priv_0).cfg,
-        &raw const (*priv_0).extra_cfg,
-    );
-    if res != AOM_CODEC_OK {
-        return res;
-    }
-    (*priv_0).timestamp_ratio.den = (*priv_0).cfg.g_timebase.den;
-    (*priv_0).timestamp_ratio.num =
-        i64::from((*priv_0).cfg.g_timebase.num) * i64::from(TICKS_PER_SEC);
-    core::reduce_ratio(&mut (*priv_0).timestamp_ratio);
-    set_encoder_config(
-        &raw mut (*priv_0).oxcf,
-        &raw const (*priv_0).cfg,
-        &raw mut (*priv_0).extra_cfg,
-    );
-    let (num_lap_buffers, lap_lag_in_frames) = core::compute_num_lap_buffers(
-        (*priv_0).oxcf.pass,
-        (*priv_0).cfg.g_lag_in_frames,
-        (*priv_0).oxcf.kf_cfg.key_freq_max,
-    );
-    (*priv_0).num_lap_buffers = num_lap_buffers;
-    (*priv_0).oxcf.use_highbitdepth =
-        ((*ctx).init_flags & AOM_CODEC_USE_HIGHBITDEPTH as aom_codec_flags_t) != 0;
-    (*priv_0).monochrome_on_init = (*priv_0).cfg.monochrome != 0;
-    (*priv_0).ppi = av1_create_primary_compressor(
-        (&raw mut (*priv_0).pkt_list).cast::<aom_codec_pkt_list>(),
-        num_lap_buffers,
-        &raw mut (*priv_0).oxcf,
-    );
-    if (*priv_0).ppi.is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    let res = create_stats_buffer(
-        &raw mut (*priv_0).frame_stats_buffer,
-        &raw mut (*priv_0).stats_buf_context,
-        num_lap_buffers,
-    );
-    if res != AOM_CODEC_OK {
-        return res;
-    }
-    c_assert!(
-        48 >= 48,
-        c"MAX_LAP_BUFFERS >= MAX_LAG_BUFFERS",
-        c"upstream/aom/av1/av1_cx_iface.c",
-        3160,
-        c"encoder_init"
-    );
-    let size = core::get_stats_buf_size(num_lap_buffers, MAX_LAG_BUFFERS);
-    for i in 0..size {
-        (*(*priv_0).ppi).twopass.frame_stats_arr[i as usize] =
-            (*priv_0).frame_stats_buffer.offset(i as isize);
-    }
-    (*(*priv_0).ppi).twopass.stats_buf_ctx = &raw mut (*priv_0).stats_buf_context;
-    c_assert!(
-        (*(*priv_0).ppi).num_fp_contexts >= 1,
-        c"priv->ppi->num_fp_contexts >= 1",
-        c"upstream/aom/av1/av1_cx_iface.c",
-        3168,
-        c"encoder_init"
-    );
-    let res = av1_create_context_and_bufferpool(
-        (*priv_0).ppi,
-        &raw mut (*(*priv_0).ppi).parallel_cpi[0],
-        &raw mut (*priv_0).buffer_pool,
-        &raw const (*priv_0).oxcf,
-        ENCODE_STAGE as COMPRESSOR_STAGE,
-        -1,
-    );
-    if res != AOM_CODEC_OK {
-        (*priv_0).base.err_detail = c"av1_create_context_and_bufferpool() failed".as_ptr();
-        return res;
-    }
-    (*(*(*priv_0).ppi).parallel_cpi[0]).twopass_frame.stats_in =
-        (*(*(*priv_0).ppi).twopass.stats_buf_ctx).stats_in_start;
-    (*(*priv_0).ppi).cpi = (*(*priv_0).ppi).parallel_cpi[0];
-    if num_lap_buffers != 0 {
-        return av1_create_context_and_bufferpool(
-            (*priv_0).ppi,
-            &raw mut (*(*priv_0).ppi).cpi_lap,
-            &raw mut (*priv_0).buffer_pool_lap,
-            &raw const (*priv_0).oxcf,
-            LAP_STAGE as COMPRESSOR_STAGE,
-            clamp(lap_lag_in_frames, 0, MAX_LAG_BUFFERS),
-        );
-    }
-    AOM_CODEC_OK
+    (*p).cfg = *(*ctx).config.enc;
+    (*ctx).config.enc = &raw const (*p).cfg;
+    core::encoder_init(
+        &mut env::CxEnv::new(p, ::core::ptr::null(), ::core::ptr::null()),
+        (*ctx).init_flags,
+    )
 }
 
 // SAFETY: caller guarantees `cpi` is null or exclusively owned and
@@ -4575,135 +6311,27 @@ pub unsafe extern "C-unwind" fn av1_destroy_context_and_bufferpool(
     }
 }
 
-// SAFETY: caller guarantees `stats_buf_context` is valid and its owned stats
-// pointers plus `frame_stats_buffer` are null or allocated by `aom_calloc`.
-unsafe extern "C-unwind" fn destroy_stats_buffer(
-    stats_buf_context: *mut STATS_BUFFER_CTX,
-    frame_stats_buffer: *mut FIRSTPASS_STATS,
-) {
-    aom_free((*stats_buf_context).total_left_stats.cast());
-    aom_free((*stats_buf_context).total_stats.cast());
-    aom_free(frame_stats_buffer.cast());
-}
-
 // SAFETY: caller guarantees `*ptr` is null, equal to `default_str`, or a
 // buffer allocated by `aom_malloc` and exclusively owned by `extra_cfg`.
+#[cfg(test)]
 unsafe extern "C-unwind" fn check_and_free_string(
     default_str: *const c_char,
     ptr: *mut *const c_char,
 ) {
-    if *ptr == default_str {
-        return;
+    if *ptr != default_str {
+        aom_free((*ptr) as *mut c_void);
+        *ptr = ::core::ptr::null();
     }
-    aom_free((*ptr) as *mut c_void);
-    *ptr = ::core::ptr::null();
-}
-
-// SAFETY: caller guarantees `extra_cfg` points to an exclusively owned
-// `av1_extracfg` being torn down.
-unsafe extern "C-unwind" fn destroy_extra_config(extra_cfg: *mut av1_extracfg) {
-    check_and_free_string(
-        core::DEFAULT_EXTRA_CFG.vmaf_model_path,
-        &raw mut (*extra_cfg).vmaf_model_path,
-    );
-    check_and_free_string(
-        core::DEFAULT_EXTRA_CFG.two_pass_output,
-        &raw mut (*extra_cfg).two_pass_output,
-    );
-    check_and_free_string(
-        core::DEFAULT_EXTRA_CFG.second_pass_log,
-        &raw mut (*extra_cfg).second_pass_log,
-    );
-    check_and_free_string(
-        core::DEFAULT_EXTRA_CFG.partition_info_path,
-        &raw mut (*extra_cfg).partition_info_path,
-    );
-    check_and_free_string(
-        core::DEFAULT_EXTRA_CFG.rate_distribution_info,
-        &raw mut (*extra_cfg).rate_distribution_info,
-    );
-    check_and_free_string(
-        core::DEFAULT_EXTRA_CFG.film_grain_table_filename,
-        &raw mut (*extra_cfg).film_grain_table_filename,
-    );
 }
 
 // SAFETY: caller guarantees `ctx` is an exclusively owned `aom_codec_alg_priv`
 // allocated by `encoder_init`.
 unsafe extern "C-unwind" fn encoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    free((*ctx).cx_data.cast());
-    destroy_extra_config(&raw mut (*ctx).extra_cfg);
-    if !(*ctx).ppi.is_null() {
-        let ppi = (*ctx).ppi;
-        for i in 0..(MAX_PARALLEL_FRAMES - 1) as usize {
-            if !(*ppi).parallel_frames_data[i].cx_data.is_null() {
-                free((*ppi).parallel_frames_data[i].cx_data.cast());
-            }
-        }
-        for i in 0..(MAX_PARALLEL_FRAMES as usize) {
-            av1_destroy_context_and_bufferpool((*ppi).parallel_cpi[i], &raw mut (*ctx).buffer_pool);
-        }
-        (*ppi).cpi = ::core::ptr::null_mut();
-        if !(*ppi).cpi_lap.is_null() {
-            av1_destroy_context_and_bufferpool((*ppi).cpi_lap, &raw mut (*ctx).buffer_pool_lap);
-        }
-        av1_remove_primary_compressor(ppi);
-    }
-    destroy_stats_buffer(&raw mut (*ctx).stats_buf_context, (*ctx).frame_stats_buffer);
-    aom_free(ctx.cast());
-    AOM_CODEC_OK
-}
-
-// SAFETY: caller guarantees `cpi` is a valid initialized `AV1_COMP`.
-#[inline]
-unsafe extern "C-unwind" fn get_src_border_in_pixels(
-    cpi: *mut AV1_COMP,
-    sb_size: BLOCK_SIZE,
-) -> i32 {
-    let resize_needed = av1_is_resize_needed(&raw mut (*cpi).oxcf);
-    core::compute_src_border_in_pixels(
-        (*cpi).oxcf.mode,
-        resize_needed,
-        (*cpi).oxcf.border_in_pixels,
-        (*cpi).oxcf.frm_dim_cfg.width,
-        (*cpi).oxcf.frm_dim_cfg.height,
-        sb_size,
-    )
-}
-
-/// Ensures `ctx.cx_data` and all parallel frame compressed-data buffers are at
-/// least `data_sz` bytes, preserving clean failure (`AOM_CODEC_MEM_ERROR`) if
-/// allocation fails.
-// SAFETY: caller guarantees `ctx` and `ppi` are initialized encoder contexts.
-unsafe fn ensure_cx_data_buffers(
-    ctx: *mut aom_codec_alg_priv,
-    ppi: *mut AV1_PRIMARY,
-    data_sz: usize,
-) -> aom_codec_err_t {
-    if (*ctx).cx_data.is_null() || (*ctx).cx_data_sz < data_sz {
-        (*ctx).cx_data_sz = data_sz;
-        free((*ctx).cx_data.cast());
-        (*ctx).cx_data = malloc((*ctx).cx_data_sz).cast::<u8>();
-        if (*ctx).cx_data.is_null() {
-            (*ctx).cx_data_sz = 0;
-            return AOM_CODEC_MEM_ERROR;
-        }
-    }
-    for i in 0..((*ppi).num_fp_contexts - 1).max(0) as usize {
-        let slot = &raw mut (*ppi).parallel_frames_data[i];
-        if (*slot).cx_data.is_null() || (*slot).cx_data_sz < data_sz {
-            (*slot).cx_data_sz = data_sz;
-            free((*slot).cx_data.cast());
-            (*slot).frame_size = 0;
-            (*slot).cx_data = malloc((*slot).cx_data_sz).cast::<u8>();
-            if (*slot).cx_data.is_null() {
-                (*slot).cx_data_sz = 0;
-                return AOM_CODEC_MEM_ERROR;
-            }
-        }
-    }
-    AOM_CODEC_OK
+    core::encoder_destroy(&mut env::CxEnv::new(
+        ctx.cast(),
+        ::core::ptr::null(),
+        ::core::ptr::null(),
+    ))
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
@@ -4716,528 +6344,12 @@ unsafe extern "C-unwind" fn encoder_encode(
     duration: c_ulong,
     enc_flags: aom_enc_frame_flags_t,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let ppi = (*ctx).ppi;
-    let mut cpi_data = core::zeroed_comp_data(&raw const (*ctx).timestamp_ratio, img.is_null());
-    let cpi_lap = (*ppi).cpi_lap;
-    if (*ppi).cpi.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*(*ppi).cpi).last_coded_width = (*(*ppi).cpi).oxcf.frm_dim_cfg.width;
-    (*(*ppi).cpi).last_coded_height = (*(*ppi).cpi).oxcf.frm_dim_cfg.height;
-    if (*ppi).lap_enabled != 0 && cpi_lap.is_null() && (*(*ppi).cpi).oxcf.pass == AOM_RC_ONE_PASS {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-
-    let mut res = AOM_CODEC_OK;
-    if !img.is_null() {
-        res = validate_img(ctx, img);
-        if res == AOM_CODEC_OK {
-            let bps = core::get_image_bps((*img).fmt);
-            let Some(data_sz) = core::compute_cx_data_size(
-                (*ctx).cfg.g_w,
-                (*ctx).cfg.g_h,
-                bps,
-                (*(*ppi).cpi).oxcf.kf_cfg.key_freq_max,
-                (*(*ppi).cpi).oxcf.kf_cfg.fwd_kf_enabled,
-            ) else {
-                return AOM_CODEC_MEM_ERROR;
-            };
-            let alloc_res = ensure_cx_data_buffers(ctx, ppi, data_sz);
-            if alloc_res != AOM_CODEC_OK {
-                return alloc_res;
-            }
-        }
-    }
-
-    (*ctx).pkt_list.alloc.head.cnt = 0;
-    (*ctx).pkt_list.alloc.head.max = 256;
-    let mut flags = enc_flags;
-
-    match crate::jump::scope((&raw mut (*ppi).error.jmp).cast(), || {
-        (*ppi).error.setjmp = 1;
-        if (*ppi).use_svc != 0 && (*(*ppi).cpi).svc.use_flexible_mode == 0 && flags == 0 {
-            av1_set_svc_fixed_mode((*ppi).cpi);
-        }
-        av1_apply_encoding_flags((*ppi).cpi, flags);
-        if !cpi_lap.is_null() {
-            av1_apply_encoding_flags(cpi_lap, flags);
-        }
-        if (is_stat_generation_stage((*ppi).cpi) != 0 || is_one_pass_rt_params((*ppi).cpi) != 0)
-            && (*ctx).cfg.kf_mode == AOM_KF_AUTO
-            && (*ctx).cfg.kf_min_dist == (*ctx).cfg.kf_max_dist
-            && (*(*ppi).cpi).common.spatial_layer_id == 0
-        {
-            (*ctx).fixed_kf_cntr = (*ctx).fixed_kf_cntr.wrapping_add(1);
-            if (*ctx).fixed_kf_cntr > (*ctx).cfg.kf_min_dist {
-                flags |= AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t;
-                (*ctx).fixed_kf_cntr = 1;
-            }
-        }
-
-        if res == AOM_CODEC_OK {
-            let mut cpi = (*ppi).cpi;
-            if flags & AOM_EFLAG_CALCULATE_PSNR as aom_enc_frame_flags_t != 0
-                && (*ctx).cfg.g_lag_in_frames != 0
-            {
-                aom_internal_error_static(
-                    &raw mut (*ppi).error,
-                    AOM_CODEC_INCAPABLE,
-                    Some(b"Cannot calculate per-frame PSNR when g_lag_in_frames is nonzero"),
-                );
-            }
-            if flags & AOM_EFLAG_FREEZE_INTERNAL_STATE as aom_enc_frame_flags_t != 0
-                && (*ctx).cfg.g_lag_in_frames != 0
-            {
-                aom_internal_error_static(
-                    &raw mut (*ppi).error,
-                    AOM_CODEC_INCAPABLE,
-                    Some(b"Cannot freeze internal state when g_lag_in_frames is nonzero"),
-                );
-            }
-            (*ppi).b_calculate_psnr = i32::from(
-                (*ctx).base.init_flags & AOM_CODEC_USE_PSNR as aom_codec_flags_t != 0
-                    || flags & AOM_EFLAG_CALCULATE_PSNR as aom_enc_frame_flags_t != 0,
-            );
-            (*ppi).b_freeze_internal_state =
-                i32::from(flags & AOM_EFLAG_FREEZE_INTERNAL_STATE as aom_enc_frame_flags_t != 0);
-
-            if !img.is_null() {
-                let (src_time_stamp, src_end_time_stamp) = match core::compute_frame_timestamps(
-                    pts,
-                    &mut (*ctx).pts_offset,
-                    &mut (*ctx).pts_offset_initialized,
-                    duration as u64,
-                    &(*ctx).timestamp_ratio,
-                ) {
-                    Ok(ts) => ts,
-                    Err(msg) => {
-                        aom_internal_error_static(
-                            &raw mut (*ppi).error,
-                            AOM_CODEC_INVALID_PARAM,
-                            Some(msg),
-                        );
-                        unreachable!()
-                    }
-                };
-
-                let mut sd = core::zeroed_yv12_buffer_config();
-                res = image2yuvconfig(img, &raw mut sd);
-                if (*ctx).cfg.monochrome != 0 {
-                    sd.c2rust_unnamed_4.c2rust_unnamed.v_buffer = ::core::ptr::null_mut();
-                    sd.c2rust_unnamed_4.c2rust_unnamed.u_buffer = ::core::ptr::null_mut();
-                    sd.c2rust_unnamed_3.c2rust_unnamed.uv_stride = 0;
-                    sd.monochrome = 1;
-                }
-                let use_highbitdepth = i32::from(sd.flags & YV12_FLAG_HIGHBITDEPTH != 0);
-                let subsampling_x = sd.subsampling_x;
-                let subsampling_y = sd.subsampling_y;
-
-                if (*ppi).lookahead.is_null() {
-                    let lag_in_frames = if !cpi_lap.is_null() {
-                        (*cpi_lap).oxcf.gf_cfg.lag_in_frames
-                    } else {
-                        (*cpi).oxcf.gf_cfg.lag_in_frames
-                    };
-                    let oxcf = &raw mut (*cpi).oxcf;
-                    let sb_size = av1_select_sb_size(
-                        oxcf,
-                        (*oxcf).frm_dim_cfg.width,
-                        (*oxcf).frm_dim_cfg.height,
-                        (*ppi).number_spatial_layers as i32,
-                    );
-                    (*oxcf).border_in_pixels = av1_get_enc_border_size(
-                        av1_is_resize_needed(oxcf),
-                        (*oxcf).kf_cfg.key_freq_max == 0,
-                        sb_size,
-                    );
-                    for i in 0..(*ppi).num_fp_contexts as usize {
-                        (*(*ppi).parallel_cpi[i]).oxcf.border_in_pixels = (*oxcf).border_in_pixels;
-                    }
-                    let src_border_in_pixels = get_src_border_in_pixels(cpi, sb_size);
-                    (*ppi).lookahead = av1_lookahead_init(
-                        (*cpi).oxcf.frm_dim_cfg.width,
-                        (*cpi).oxcf.frm_dim_cfg.height,
-                        subsampling_x,
-                        subsampling_y,
-                        use_highbitdepth,
-                        lag_in_frames,
-                        src_border_in_pixels,
-                        (*cpi).common.features.byte_alignment,
-                        (*ctx).num_lap_buffers,
-                        (*cpi).oxcf.kf_cfg.key_freq_max == 0,
-                        (*cpi).alloc_pyramid,
-                    );
-                }
-                if (*ppi).lookahead.is_null() {
-                    aom_internal_error_static(
-                        &raw mut (*ppi).error,
-                        AOM_CODEC_MEM_ERROR,
-                        Some(b"Failed to allocate lag buffers"),
-                    );
-                }
-                for i in 0..(*ppi).num_fp_contexts as usize {
-                    let err = av1_check_initial_width(
-                        (*ppi).parallel_cpi[i],
-                        use_highbitdepth,
-                        subsampling_x,
-                        subsampling_y,
-                    );
-                    if err != AOM_CODEC_OK {
-                        aom_internal_error_static(
-                            &raw mut (*ppi).error,
-                            err,
-                            Some(b"av1_check_initial_width() failed"),
-                        );
-                    }
-                }
-                if !cpi_lap.is_null() {
-                    let err = av1_check_initial_width(
-                        cpi_lap,
-                        use_highbitdepth,
-                        subsampling_x,
-                        subsampling_y,
-                    );
-                    if err != AOM_CODEC_OK {
-                        aom_internal_error_static(
-                            &raw mut (*ppi).error,
-                            err,
-                            Some(b"av1_check_initial_width() failed"),
-                        );
-                    }
-                }
-                if av1_receive_raw_frame(
-                    cpi,
-                    flags | (*ctx).next_frame_flags,
-                    &raw mut sd,
-                    src_time_stamp,
-                    src_end_time_stamp,
-                ) != 0
-                {
-                    res = update_error_state(ctx, (*cpi).common.error);
-                }
-                (*ctx).next_frame_flags = 0;
-            }
-
-            cpi_data.cx_data = (*ctx).cx_data;
-            cpi_data.cx_data_sz = (*ctx).cx_data_sz;
-            if (*ctx).pending_cx_data_sz != 0 {
-                cpi_data.cx_data = cpi_data.cx_data.add((*ctx).pending_cx_data_sz);
-                cpi_data.cx_data_sz = cpi_data.cx_data_sz.wrapping_sub((*ctx).pending_cx_data_sz);
-                if cpi_data.cx_data_sz < (*ctx).cx_data_sz / 2 {
-                    aom_internal_error_static(
-                        &raw mut (*ppi).error,
-                        AOM_CODEC_ERROR,
-                        Some(b"Compressed data buffer too small"),
-                    );
-                }
-            }
-
-            let mut is_frame_visible = 0;
-            let mut has_no_show_keyframe = 0;
-            let num_workers = if (*cpi).oxcf.pass == AOM_RC_FIRST_PASS {
-                (*ppi).p_mt_info.num_mod_workers[MOD_FP as usize] =
-                    av1_fp_compute_num_enc_workers(cpi);
-                (*ppi).p_mt_info.num_mod_workers[MOD_FP as usize]
-            } else {
-                av1_compute_num_workers_for_mt(cpi);
-                av1_get_max_num_workers(cpi)
-            };
-
-            if num_workers > 1 && (*ppi).p_mt_info.num_workers < num_workers {
-                if is_stat_consumption_stage(cpi) != 0 {
-                    (*ppi).num_fp_contexts = av1_compute_num_fp_contexts(ppi, &raw mut (*cpi).oxcf);
-                }
-                if (*ppi).p_mt_info.num_workers > 0 {
-                    av1_terminate_workers(ppi);
-                    free_thread_data(ppi);
-                    aom_free((*ppi).p_mt_info.tile_thr_data.cast());
-                    (*ppi).p_mt_info.tile_thr_data = ::core::ptr::null_mut();
-                    aom_free((*ppi).p_mt_info.workers.cast());
-                    (*ppi).p_mt_info.workers = ::core::ptr::null_mut();
-                    (*ppi).p_mt_info.num_workers = 0;
-                    for j in 0..(*ppi).num_fp_contexts as usize {
-                        aom_free((*(*ppi).parallel_cpi[j]).td.tctx.cast());
-                        (*(*ppi).parallel_cpi[j]).td.tctx = ::core::ptr::null_mut();
-                    }
-                }
-                av1_create_workers(ppi, num_workers);
-                av1_init_tile_thread_data(ppi, i32::from((*cpi).oxcf.pass == AOM_RC_FIRST_PASS));
-            }
-
-            let num_enc_workers =
-                av1_get_num_mod_workers_for_alloc(&raw mut (*ppi).p_mt_info, MOD_ENC);
-            if (*ppi).p_mt_info.prev_num_enc_workers < num_enc_workers
-                && num_enc_workers <= (*ppi).p_mt_info.num_workers
-            {
-                free_thread_data(ppi);
-                for j in 0..(*ppi).num_fp_contexts as usize {
-                    aom_free((*(*ppi).parallel_cpi[j]).td.tctx.cast());
-                    (*(*ppi).parallel_cpi[j]).td.tctx = ::core::ptr::null_mut();
-                }
-                av1_init_tile_thread_data(ppi, i32::from((*cpi).oxcf.pass == AOM_RC_FIRST_PASS));
-            }
-
-            for i in 0..(*ppi).num_fp_contexts as usize {
-                av1_init_frame_mt(ppi, (*ppi).parallel_cpi[i]);
-            }
-            if !cpi_lap.is_null() {
-                av1_init_frame_mt(ppi, cpi_lap);
-            }
-            if (*ppi).p_mt_info.num_workers > 1 {
-                for i in 0..(*ppi).num_fp_contexts as usize {
-                    let pcpi = (*ppi).parallel_cpi[i];
-                    av1_init_mt_sync(pcpi, i32::from((*pcpi).oxcf.pass == AOM_RC_FIRST_PASS));
-                }
-                if !cpi_lap.is_null() {
-                    av1_init_mt_sync(cpi_lap, 1);
-                }
-            }
-
-            if !cpi_lap.is_null() && is_one_pass_rt_lag_params(cpi) == 0 {
-                if (*(*cpi_lap).ppi).b_freeze_internal_state != 0 {
-                    av1_save_all_coding_context(cpi_lap);
-                }
-                let mut cpi_lap_data =
-                    core::zeroed_comp_data(&raw const (*ctx).timestamp_ratio, img.is_null());
-                let status = av1_get_compressed_data(cpi_lap, &raw mut cpi_lap_data);
-                if status > AOM_CODEC_OK as i32 {
-                    aom_internal_error_copy(&raw mut (*ppi).error, (*cpi_lap).common.error);
-                }
-                av1_post_encode_updates(cpi_lap, &raw mut cpi_lap_data);
-                if (*(*cpi_lap).ppi).b_freeze_internal_state != 0 {
-                    restore_all_coding_context(cpi_lap);
-                }
-            }
-
-            if is_stat_consumption_stage(cpi) != 0
-                && (*ppi).gf_group.size > 0
-                && (*cpi).gf_frame_index as i32 == (*ppi).gf_group.size
-            {
-                (*ppi).num_fp_contexts = av1_compute_num_fp_contexts(ppi, &raw mut (*cpi).oxcf);
-            }
-
-            while cpi_data.cx_data_sz >= (*ctx).cx_data_sz / 2 && is_frame_visible == 0 {
-                (*cpi).do_frame_data_update = true;
-                (*cpi).ref_idx_to_skip = INVALID_IDX;
-                (*cpi).ref_refresh_index = INVALID_IDX;
-                (*cpi).refresh_idx_available = false;
-                if (*(*cpi).ppi).b_freeze_internal_state != 0 {
-                    av1_save_all_coding_context(cpi);
-                }
-                if (*cpi).gf_frame_index as i32 >= MAX_STATIC_GF_GROUP_LENGTH {
-                    aom_internal_error_static(
-                        &raw mut (*ppi).error,
-                        AOM_CODEC_ERROR,
-                        Some(b"cpi->gf_frame_index is out of range"),
-                    );
-                }
-                let status =
-                    match (*ppi).gf_group.frame_parallel_level[(*cpi).gf_frame_index as usize] {
-                        0 => av1_get_compressed_data(cpi, &raw mut cpi_data),
-                        1 => {
-                            av1_compress_parallel_frames(ppi, &raw mut cpi_data);
-                            AOM_CODEC_OK as i32
-                        }
-                        _ => {
-                            cpi = av1_get_parallel_frame_enc_data(ppi, &raw mut cpi_data);
-                            AOM_CODEC_OK as i32
-                        }
-                    };
-                if status == -1 {
-                    break;
-                }
-                if status != AOM_CODEC_OK as i32 {
-                    aom_internal_error_copy(&raw mut (*ppi).error, (*cpi).common.error);
-                }
-                if (*ppi).num_fp_contexts > 0 && frame_is_intra_only(&raw mut (*cpi).common) != 0 {
-                    av1_init_sc_decisions(ppi);
-                }
-                (*ppi).seq_params_locked = 1;
-                av1_post_encode_updates(cpi, &raw mut cpi_data);
-                if (*(*cpi).ppi).b_freeze_internal_state != 0 {
-                    restore_all_coding_context(cpi);
-                }
-                if cpi_data.frame_size == 0 {
-                    continue;
-                }
-                c_assert!(
-                    !cpi_data.cx_data.is_null() && cpi_data.cx_data_sz != 0,
-                    c"cpi_data.cx_data != NULL && cpi_data.cx_data_sz != 0",
-                    c"upstream/aom/av1/av1_cx_iface.c",
-                    3764,
-                    c"encoder_encode"
-                );
-                if cpi_data.frame_size > cpi_data.cx_data_sz {
-                    aom_internal_error_static(
-                        &raw mut (*ppi).error,
-                        AOM_CODEC_ERROR,
-                        Some(b"cpi_data.cx_data buffer overflow"),
-                    );
-                }
-
-                let write_temporal_delimiter =
-                    (*cpi).common.spatial_layer_id == 0 && (*ctx).pending_cx_data_sz == 0;
-                if write_temporal_delimiter {
-                    let obu_payload_size: u32 = 0;
-                    let length_field_size = aom_uleb_size_in_bytes(u64::from(obu_payload_size));
-                    let move_offset = 1usize.wrapping_add(length_field_size);
-                    c_assert!(
-                        (*ctx).cx_data_sz == cpi_data.cx_data_sz,
-                        c"ctx->cx_data_sz == cpi_data.cx_data_sz",
-                        c"upstream/aom/av1/av1_cx_iface.c",
-                        3779,
-                        c"encoder_encode"
-                    );
-                    if move_offset > (*ctx).cx_data_sz.wrapping_sub(cpi_data.frame_size) {
-                        aom_internal_error_static(
-                            &raw mut (*ppi).error,
-                            AOM_CODEC_ERROR,
-                            Some(b"ctx->cx_data buffer full"),
-                        );
-                    }
-                    ::core::ptr::copy(
-                        (*ctx).cx_data,
-                        (*ctx).cx_data.add(move_offset),
-                        cpi_data.frame_size,
-                    );
-                    let obu_header_size = av1_write_obu_header(
-                        &raw mut (*ppi).level_params,
-                        &raw mut (*cpi).frame_header_count,
-                        OBU_TEMPORAL_DELIMITER,
-                        (*ppi).seq_params.has_nonzero_operating_point_idc,
-                        false,
-                        0,
-                        (*ctx).cx_data,
-                    );
-                    if obu_header_size != 1 {
-                        aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
-                    }
-                    if av1_write_uleb_obu_size(
-                        obu_payload_size as usize,
-                        (*ctx).cx_data.add(obu_header_size as usize),
-                        length_field_size,
-                    ) != AOM_CODEC_OK as i32
-                    {
-                        aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
-                    }
-                    cpi_data.frame_size = cpi_data.frame_size.wrapping_add(move_offset);
-                }
-
-                if (*ctx).oxcf.save_as_annexb {
-                    if av1_convert_sect5obus_to_annexb(
-                        cpi_data.cx_data,
-                        cpi_data.cx_data_sz,
-                        &raw mut cpi_data.frame_size,
-                    ) != AOM_CODEC_OK as i32
-                    {
-                        aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
-                    }
-                    let length_field_size = aom_uleb_size_in_bytes(cpi_data.frame_size as u64);
-                    if length_field_size > cpi_data.cx_data_sz.wrapping_sub(cpi_data.frame_size) {
-                        aom_internal_error_static(
-                            &raw mut (*ppi).error,
-                            AOM_CODEC_ERROR,
-                            Some(b"cpi_data.cx_data buffer full"),
-                        );
-                    }
-                    ::core::ptr::copy(
-                        cpi_data.cx_data,
-                        cpi_data.cx_data.add(length_field_size),
-                        cpi_data.frame_size,
-                    );
-                    if av1_write_uleb_obu_size(
-                        cpi_data.frame_size,
-                        cpi_data.cx_data,
-                        length_field_size,
-                    ) != AOM_CODEC_OK as i32
-                    {
-                        aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
-                    }
-                    cpi_data.frame_size = cpi_data.frame_size.wrapping_add(length_field_size);
-                }
-
-                (*ctx).pending_cx_data_sz =
-                    (*ctx).pending_cx_data_sz.wrapping_add(cpi_data.frame_size);
-                cpi_data.cx_data = cpi_data.cx_data.add(cpi_data.frame_size);
-                cpi_data.cx_data_sz = cpi_data.cx_data_sz.wrapping_sub(cpi_data.frame_size);
-                is_frame_visible = (*cpi).common.show_frame;
-                has_no_show_keyframe |= i32::from(
-                    is_frame_visible == 0
-                        && (*cpi).common.current_frame.frame_type as i32 == KEY_FRAME as i32,
-                );
-            }
-
-            if is_frame_visible != 0 {
-                let mut pkt = core::zeroed_frame_pkt();
-                (*ppi).frames_left = ((*ppi).frames_left - 1).max(0);
-                if (*ctx).oxcf.save_as_annexb {
-                    let tu_size = (*ctx).pending_cx_data_sz;
-                    let length_field_size = aom_uleb_size_in_bytes(tu_size as u64);
-                    if tu_size > (*ctx).cx_data_sz {
-                        aom_internal_error_static(
-                            &raw mut (*ppi).error,
-                            AOM_CODEC_ERROR,
-                            Some(b"ctx->cx_data buffer overflow"),
-                        );
-                    }
-                    if length_field_size > (*ctx).cx_data_sz.wrapping_sub(tu_size) {
-                        aom_internal_error_static(
-                            &raw mut (*ppi).error,
-                            AOM_CODEC_ERROR,
-                            Some(b"ctx->cx_data buffer full"),
-                        );
-                    }
-                    ::core::ptr::copy(
-                        (*ctx).cx_data,
-                        (*ctx).cx_data.add(length_field_size),
-                        tu_size,
-                    );
-                    if av1_write_uleb_obu_size(tu_size, (*ctx).cx_data, length_field_size)
-                        != AOM_CODEC_OK as i32
-                    {
-                        aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
-                    }
-                    (*ctx).pending_cx_data_sz =
-                        (*ctx).pending_cx_data_sz.wrapping_add(length_field_size);
-                }
-                pkt.kind = AOM_CODEC_CX_FRAME_PKT;
-                pkt.data.frame.buf = (*ctx).cx_data.cast();
-                pkt.data.frame.sz = (*ctx).pending_cx_data_sz;
-                pkt.data.frame.partition_id = -1;
-                pkt.data.frame.vis_frame_size = cpi_data.frame_size;
-                pkt.data.frame.pts =
-                    ticks_to_timebase_units(cpi_data.timestamp_ratio, cpi_data.ts_frame_start)
-                        + (*ctx).pts_offset;
-                pkt.data.frame.flags =
-                    core::get_frame_pkt_flags((*cpi).droppable, cpi_data.lib_flags);
-                if has_no_show_keyframe != 0 {
-                    pkt.data.frame.flags |= AOM_FRAME_IS_DELAYED_RANDOM_ACCESS_POINT;
-                }
-                let duration64 = ticks_to_timebase_units(
-                    cpi_data.timestamp_ratio,
-                    cpi_data.ts_frame_end - cpi_data.ts_frame_start,
-                );
-                if duration64 > i64::from(u32::MAX) {
-                    aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
-                }
-                pkt.data.frame.duration = duration64 as u32 as c_ulong;
-                aom_codec_pkt_list_add(
-                    (&raw mut (*ctx).pkt_list).cast::<aom_codec_pkt_list>(),
-                    &raw const pkt,
-                );
-                (*ctx).pending_cx_data_sz = 0;
-            }
-        }
-        (*ppi).error.setjmp = 0;
-        res
-    }) {
-        Some(value) => value,
-        None => {
-            (*ppi).error.setjmp = 0;
-            update_error_state(ctx, &raw const (*ppi).error)
-        }
-    }
+    core::encoder_encode(
+        &mut env::CxEnv::new(ctx.cast(), img, ::core::ptr::null()),
+        pts,
+        duration,
+        enc_flags,
+    )
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
@@ -5246,48 +6358,10 @@ unsafe extern "C-unwind" fn encoder_get_cxdata(
     ctx: *mut aom_codec_alg_priv_t,
     iter: *mut aom_codec_iter_t,
 ) -> *const aom_codec_cx_pkt_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
     aom_codec_pkt_list_get(
-        (&raw mut (*ctx).pkt_list).cast::<aom_codec_pkt_list>(),
+        (&raw mut (*ctx.cast::<aom_codec_alg_priv>()).pkt_list).cast(),
         iter,
     )
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut av1_ref_frame_t` (null or readable).
-unsafe extern "C-unwind" fn ctrl_set_reference(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let frame = args.next_arg::<*mut av1_ref_frame_t>();
-    if frame.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let mut sd = core::zeroed_yv12_buffer_config();
-    image2yuvconfig(&raw const (*frame).img, &raw mut sd);
-    av1_set_reference_enc((*(*ctx).ppi).cpi, (*frame).idx, &raw mut sd);
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut av1_ref_frame_t` (null or writable).
-unsafe extern "C-unwind" fn ctrl_copy_reference(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    if (*(*(*ctx).ppi).cpi).oxcf.algo_cfg.skip_postproc_filtering {
-        return AOM_CODEC_INCAPABLE;
-    }
-    let frame = args.next_arg::<*mut av1_ref_frame_t>();
-    if frame.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let mut sd = core::zeroed_yv12_buffer_config();
-    image2yuvconfig(&raw const (*frame).img, &raw mut sd);
-    av1_copy_reference_enc((*(*ctx).ppi).cpi, (*frame).idx, &raw mut sd);
-    AOM_CODEC_OK
 }
 
 // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
@@ -5296,19 +6370,19 @@ unsafe extern "C-unwind" fn ctrl_get_reference(
     ctx: *mut aom_codec_alg_priv_t,
     mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    if (*(*(*ctx).ppi).cpi).oxcf.algo_cfg.skip_postproc_filtering {
+    let cpi = (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi;
+    if (*cpi).oxcf.algo_cfg.skip_postproc_filtering {
         return AOM_CODEC_INCAPABLE;
     }
-    let frame = args.next_arg::<*mut av1_ref_frame_t>();
-    if frame.is_null() {
+    let f = args.next_arg::<*mut av1_ref_frame_t>();
+    if f.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    let fb = get_ref_frame(&raw mut (*(*(*ctx).ppi).cpi).common, (*frame).idx);
+    let fb = get_ref_frame(&raw mut (*cpi).common, (*f).idx);
     if fb.is_null() {
         return AOM_CODEC_ERROR;
     }
-    yuvconfig2image(&raw mut (*frame).img, fb, ::core::ptr::null_mut());
+    yuvconfig2image(&raw mut (*f).img, fb, ::core::ptr::null_mut());
     AOM_CODEC_OK
 }
 
@@ -5318,14 +6392,13 @@ unsafe extern "C-unwind" fn ctrl_get_new_frame_image(
     ctx: *mut aom_codec_alg_priv_t,
     mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let new_img = args.next_arg::<*mut aom_image_t>();
-    if new_img.is_null() {
+    let img = args.next_arg::<*mut aom_image_t>();
+    if img.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    let mut new_frame = core::zeroed_yv12_buffer_config();
-    if av1_get_last_show_frame((*(*ctx).ppi).cpi, &raw mut new_frame) == 0 {
-        yuvconfig2image(new_img, &raw const new_frame, ::core::ptr::null_mut());
+    let mut nf = core::zeroed_yv12_buffer_config();
+    if av1_get_last_show_frame((*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi, &raw mut nf) == 0 {
+        yuvconfig2image(img, &raw const nf, ::core::ptr::null_mut());
         AOM_CODEC_OK
     } else {
         AOM_CODEC_ERROR
@@ -5338,20 +6411,16 @@ unsafe extern "C-unwind" fn ctrl_copy_new_frame_image(
     ctx: *mut aom_codec_alg_priv_t,
     mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let new_img = args.next_arg::<*mut aom_image_t>();
-    if new_img.is_null() {
+    let img = args.next_arg::<*mut aom_image_t>();
+    if img.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    let mut new_frame = core::zeroed_yv12_buffer_config();
-    if av1_get_last_show_frame((*(*ctx).ppi).cpi, &raw mut new_frame) == 0 {
+    let cpi = (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi;
+    let mut nf = core::zeroed_yv12_buffer_config();
+    if av1_get_last_show_frame(cpi, &raw mut nf) == 0 {
         let mut sd = core::zeroed_yv12_buffer_config();
-        image2yuvconfig(new_img, &raw mut sd);
-        av1_copy_new_frame_enc(
-            &raw mut (*(*(*ctx).ppi).cpi).common,
-            &raw mut new_frame,
-            &raw mut sd,
-        )
+        image2yuvconfig(img, &raw mut sd);
+        av1_copy_new_frame_enc(&raw mut (*cpi).common, &raw mut nf, &raw mut sd)
     } else {
         AOM_CODEC_ERROR
     }
@@ -5380,11 +6449,11 @@ unsafe extern "C-unwind" fn ctrl_use_reference(
     ctx: *mut aom_codec_alg_priv_t,
     mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let reference_flag = args.next_arg::<i32>();
     av1_use_as_reference(
-        &raw mut (*(*(*ctx).ppi).cpi).ext_flags.ref_frame_flags,
-        reference_flag,
+        &raw mut (*(*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi)
+            .ext_flags
+            .ref_frame_flags,
+        args.next_arg::<i32>(),
     );
     AOM_CODEC_OK
 }
@@ -5395,319 +6464,20 @@ unsafe extern "C-unwind" fn ctrl_set_roi_map(
     ctx: *mut aom_codec_alg_priv_t,
     mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let roi = args.next_arg::<*mut aom_roi_map_t>();
-    if roi.is_null() {
+    let r = args.next_arg::<*mut aom_roi_map_t>();
+    if r.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
     av1_set_roi_map(
-        (*(*ctx).ppi).cpi,
-        (*roi).roi_map,
-        (*roi).rows,
-        (*roi).cols,
-        (*roi).delta_q.as_mut_ptr(),
-        (*roi).delta_lf.as_mut_ptr(),
-        (*roi).skip.as_mut_ptr(),
-        (*roi).ref_frame.as_mut_ptr(),
+        (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi,
+        (*r).roi_map,
+        (*r).rows,
+        (*r).cols,
+        (*r).delta_q.as_mut_ptr(),
+        (*r).delta_lf.as_mut_ptr(),
+        (*r).skip.as_mut_ptr(),
+        (*r).ref_frame.as_mut_ptr(),
     ) as aom_codec_err_t
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut aom_active_map_t` (null or readable).
-unsafe extern "C-unwind" fn ctrl_set_active_map(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let map = args.next_arg::<*mut aom_active_map_t>();
-    if map.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if av1_set_active_map(
-        (*(*ctx).ppi).cpi,
-        (*map).active_map,
-        (*map).rows as i32,
-        (*map).cols as i32,
-    ) == 0
-    {
-        AOM_CODEC_OK
-    } else {
-        AOM_CODEC_INVALID_PARAM
-    }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut aom_active_map_t` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_active_map(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let map = args.next_arg::<*mut aom_active_map_t>();
-    if map.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if av1_get_active_map(
-        (*(*ctx).ppi).cpi,
-        (*map).active_map,
-        (*map).rows as i32,
-        (*map).cols as i32,
-    ) == 0
-    {
-        AOM_CODEC_OK
-    } else {
-        AOM_CODEC_INVALID_PARAM
-    }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut aom_scaling_mode_t` (null or readable).
-unsafe extern "C-unwind" fn ctrl_set_scale_mode(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mode = args.next_arg::<*mut aom_scaling_mode_t>();
-    if mode.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let oxcf = if (*(*ctx).ppi).seq_params_locked != 0 {
-        &raw mut (*(*(*ctx).ppi).cpi).oxcf
-    } else {
-        &raw mut (*ctx).oxcf
-    };
-    let res = av1_set_internal_size(
-        oxcf,
-        &raw mut (*(*(*ctx).ppi).cpi).resize_pending_params,
-        (*mode).h_scaling_mode,
-        (*mode).v_scaling_mode,
-    );
-    if res != 0 {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    if (*(*ctx).ppi).seq_params_locked != 0 {
-        av1_check_fpmt_config((*ctx).ppi, &raw mut (*(*(*ctx).ppi).cpi).oxcf);
-        AOM_CODEC_OK
-    } else {
-        update_encoder_cfg(ctx)
-    }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_spatial_layer_id(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let spatial_layer_id = args.next_arg::<i32>();
-    if spatial_layer_id < 0 || spatial_layer_id >= (*(*ctx).ppi).number_spatial_layers as i32 {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*(*(*ctx).ppi).cpi).common.spatial_layer_id = spatial_layer_id;
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_set_number_spatial_layers(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let number_spatial_layers = args.next_arg::<i32>();
-    if number_spatial_layers <= 0
-        || number_spatial_layers > MAX_NUM_SPATIAL_LAYERS
-        || (*(*ctx).ppi).use_svc != 0
-    {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*(*ctx).ppi).number_spatial_layers = number_spatial_layers as u32;
-    (*(*(*ctx).ppi).cpi).common.spatial_layer_id = clamp(
-        (*(*(*ctx).ppi).cpi).common.spatial_layer_id,
-        0,
-        number_spatial_layers - 1,
-    );
-    if (*(*ctx).ppi).seq_params_locked == 0 {
-        return update_encoder_cfg(ctx);
-    }
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// valid `*mut aom_svc_layer_id_t`.
-unsafe extern "C-unwind" fn ctrl_set_layer_id(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let data = args.next_arg::<*mut aom_svc_layer_id_t>();
-    let ppi = (*ctx).ppi;
-    let cpi = (*ppi).cpi;
-    if !core::validate_svc_layer_id(
-        &*data,
-        (*ppi).number_spatial_layers,
-        (*ppi).number_temporal_layers,
-        (*cpi).svc.number_spatial_layers,
-        (*cpi).svc.number_temporal_layers,
-    ) {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*cpi).common.spatial_layer_id = (*data).spatial_layer_id;
-    (*cpi).common.temporal_layer_id = (*data).temporal_layer_id;
-    (*cpi).svc.spatial_layer_id = (*data).spatial_layer_id;
-    (*cpi).svc.temporal_layer_id = (*data).temporal_layer_id;
-    AOM_CODEC_OK
-}
-
-// SAFETY: caller guarantees `ppi` and `cpi` point to live initialized structs.
-unsafe extern "C-unwind" fn disable_svc(ppi: *mut AV1_PRIMARY, cpi: *mut AV1_COMP) {
-    (*cpi).svc.number_spatial_layers = 1;
-    (*cpi).svc.number_temporal_layers = 1;
-    (*ppi).number_spatial_layers = 1;
-    (*ppi).number_temporal_layers = 1;
-    (*ppi).use_svc = 0;
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// valid readable `*mut aom_svc_params_t`.
-unsafe extern "C-unwind" fn ctrl_set_svc_params(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let ppi = (*ctx).ppi;
-    let cpi = (*ppi).cpi;
-    let params = args.next_arg::<*mut aom_svc_params_t>();
-    if !core::validate_svc_params_counts(&*params) {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let num_sl = (*params).number_spatial_layers as u32;
-    let num_tl = (*params).number_temporal_layers as u32;
-    (*ppi).number_spatial_layers = num_sl;
-    (*ppi).number_temporal_layers = num_tl;
-    (*cpi).svc.number_spatial_layers = (*params).number_spatial_layers;
-    (*cpi).svc.number_temporal_layers = (*params).number_temporal_layers;
-    if (*cpi).svc.prev_number_temporal_layers != 0
-        && (*cpi).svc.prev_number_spatial_layers != 0
-        && ((*cpi).svc.number_temporal_layers != (*cpi).svc.prev_number_temporal_layers
-            || (*cpi).svc.number_spatial_layers != (*cpi).svc.prev_number_spatial_layers)
-    {
-        (*ppi).seq_params.operating_points_cnt_minus_1 = (num_sl * num_tl - 1) as i32;
-        (*ctx).next_frame_flags |= AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t;
-        av1_set_svc_seq_params(ppi);
-        av1_free_svc_cyclic_refresh(cpi);
-    }
-    (*cpi).svc.spatial_layer_id = clamp(
-        (*cpi).svc.spatial_layer_id,
-        0,
-        (*cpi).svc.number_spatial_layers - 1,
-    );
-    (*cpi).common.spatial_layer_id = (*cpi).svc.spatial_layer_id;
-    (*cpi).svc.temporal_layer_id = clamp(
-        (*cpi).svc.temporal_layer_id,
-        0,
-        (*cpi).svc.number_temporal_layers - 1,
-    );
-    (*cpi).common.temporal_layer_id = (*cpi).svc.temporal_layer_id;
-
-    if num_sl > 1 || num_tl > 1 {
-        if (*cpi).oxcf.gf_cfg.lag_in_frames > 0 {
-            return AOM_CODEC_INVALID_PARAM;
-        }
-        if !core::validate_svc_layer_ranges(&*params, num_sl, num_tl) {
-            disable_svc(ppi, cpi);
-            return AOM_CODEC_INVALID_PARAM;
-        }
-        let num_layers = (num_sl * num_tl) as i32;
-        if !av1_alloc_layer_context(cpi, num_layers) {
-            return AOM_CODEC_MEM_ERROR;
-        }
-        (*ppi).use_svc = 1;
-        let layer_contexts =
-            ::core::slice::from_raw_parts_mut((*cpi).svc.layer_context, num_layers as usize);
-        let target_bandwidth =
-            core::populate_svc_layer_contexts(&*params, num_sl, num_tl, layer_contexts);
-        let err_info = (*cpi).common.error;
-        if (*ppi).seq_params_locked != 0 {
-            let oxcf = &raw mut (*cpi).oxcf;
-            (*oxcf).rc_cfg.target_bandwidth = target_bandwidth;
-            (*ctx).oxcf.rc_cfg.target_bandwidth = target_bandwidth;
-            set_primary_rc_buffer_sizes(oxcf, ppi);
-            match crate::jump::scope((&raw mut (*err_info).jmp).cast(), || {
-                (*err_info).setjmp = 1;
-                av1_update_layer_context_change_config(cpi, target_bandwidth);
-                (*(*cpi).common.error).setjmp = 0;
-                check_reset_rc_flag(cpi);
-            }) {
-                Some(()) => {}
-                None => {
-                    (*err_info).setjmp = 0;
-                    (*ctx).base.err_detail = if (*err_info).has_detail != 0 {
-                        (&raw const (*err_info).detail).cast::<c_char>()
-                    } else {
-                        ::core::ptr::null()
-                    };
-                    return (*err_info).error_code;
-                }
-            }
-        } else {
-            (*cpi).oxcf.rc_cfg.target_bandwidth = target_bandwidth;
-            (*ctx).oxcf.rc_cfg.target_bandwidth = target_bandwidth;
-            (*ppi).seq_params.operating_points_cnt_minus_1 = (num_sl * num_tl - 1) as i32;
-            return match crate::jump::scope((&raw mut (*err_info).jmp).cast(), || {
-                (*err_info).setjmp = 1;
-                av1_init_layer_context(cpi);
-                (*(*cpi).common.error).setjmp = 0;
-                update_encoder_cfg(ctx)
-            }) {
-                Some(value) => value,
-                None => {
-                    (*err_info).setjmp = 0;
-                    (*ctx).base.err_detail = if (*err_info).has_detail != 0 {
-                        (&raw const (*err_info).detail).cast::<c_char>()
-                    } else {
-                        ::core::ptr::null()
-                    };
-                    (*err_info).error_code
-                }
-            };
-        }
-    } else if (*ppi).seq_params_locked == 0 {
-        return update_encoder_cfg(ctx);
-    }
-    av1_check_fpmt_config((*ctx).ppi, &raw mut (*(*(*ctx).ppi).cpi).oxcf);
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// valid readable `*mut aom_svc_ref_frame_config_t`.
-unsafe extern "C-unwind" fn ctrl_set_svc_ref_frame_config(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi = (*(*ctx).ppi).cpi;
-    let data = args.next_arg::<*mut aom_svc_ref_frame_config_t>();
-    if !core::validate_and_apply_svc_ref_frame_config(&*data, &mut (*(*cpi).ppi).rtc_ref) {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*cpi).svc.use_flexible_mode = 1;
-    (*cpi).svc.ksvc_fixed_mode = 0;
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// valid readable `*mut aom_svc_ref_frame_comp_pred_t`.
-unsafe extern "C-unwind" fn ctrl_set_svc_ref_frame_comp_pred(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let cpi = (*(*ctx).ppi).cpi;
-    let data = args.next_arg::<*mut aom_svc_ref_frame_comp_pred_t>();
-    (*(*cpi).ppi).rtc_ref.ref_frame_comp[0] = (*data).use_comp_pred[0];
-    (*(*cpi).ppi).rtc_ref.ref_frame_comp[1] = (*data).use_comp_pred[1];
-    (*(*cpi).ppi).rtc_ref.ref_frame_comp[2] = (*data).use_comp_pred[2];
-    AOM_CODEC_OK
 }
 
 // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
@@ -5716,12 +6486,11 @@ unsafe extern "C-unwind" fn ctrl_set_render_size(
     ctx: *mut aom_codec_alg_priv_t,
     mut args: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut extra_cfg = (*ctx).extra_cfg;
-    let render_size = args.next_arg::<*mut i32>();
-    extra_cfg.render_width = *render_size.add(0);
-    extra_cfg.render_height = *render_size.add(1);
-    update_extra_cfg(ctx, &raw const extra_cfg)
+    let rs = args.next_arg::<*mut i32>();
+    core::ctrl_set_render_size(
+        &mut env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null()),
+        &*(rs as *const [i32; 2]),
+    )
 }
 
 // SAFETY: caller guarantees `ctx` is null or an initialized `aom_codec_alg_priv`,
@@ -5740,150 +6509,26 @@ unsafe fn encoder_set_option_with_update(
     if ctx.is_null() || name.is_null() || value.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    let mut extra_cfg = (*ctx).extra_cfg;
-    (*(*ctx).ppi).error.detail[0] = 0;
-
-    let name_bytes = CStr::from_ptr(name).to_bytes();
-    let value_bytes = CStr::from_ptr(value).to_bytes();
-    let Some(opt_len) = name_bytes
-        .len()
-        .checked_add(value_bytes.len())
-        .and_then(|n| n.checked_add(3))
-    else {
-        return AOM_CODEC_MEM_ERROR;
-    };
-    let Some(alloc_len) = opt_len.checked_add(1) else {
-        return AOM_CODEC_MEM_ERROR;
-    };
-    let opt_ptr = aom_malloc(alloc_len).cast::<u8>();
-    if opt_ptr.is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    ::core::ptr::copy_nonoverlapping(b"--".as_ptr(), opt_ptr, 2);
-    ::core::ptr::copy_nonoverlapping(name_bytes.as_ptr(), opt_ptr.add(2), name_bytes.len());
-    *opt_ptr.add(2 + name_bytes.len()) = b'=';
-    ::core::ptr::copy_nonoverlapping(
-        value_bytes.as_ptr(),
-        opt_ptr.add(3 + name_bytes.len()),
-        value_bytes.len(),
-    );
-    *opt_ptr.add(opt_len) = 0;
-
-    let mut err_buf = [0u8; ARG_ERR_MSG_MAX_LEN as usize];
-    let action = {
-        let opt_buf = ::core::slice::from_raw_parts(opt_ptr, opt_len);
-        core::apply_option(
-            name_bytes,
-            opt_buf,
-            &mut extra_cfg,
-            &mut (*ctx).cfg,
-            &mut (*(*ctx).ppi).error.detail,
-            &mut err_buf,
-        )
-    };
-    aom_free(opt_ptr.cast());
-
-    let mut err = AOM_CODEC_OK;
-    let mut pending_string: Option<(
-        *const c_char,
-        *const c_char,
-        *const c_char,
-        fn(&av1_extracfg) -> *const c_char,
-    )> = None;
-
-    match action {
-        core::OptionAction::Matched => {}
-        core::OptionAction::InvalidParam => {
-            err = AOM_CODEC_INVALID_PARAM;
-        }
-        core::OptionAction::NotFound => {}
-        core::OptionAction::SetString(field) => {
-            let (default_src, old_ptr, get_slot, set_slot): (
-                *const c_char,
-                *const c_char,
-                fn(&av1_extracfg) -> *const c_char,
-                fn(&mut av1_extracfg, *const c_char),
-            ) = match field {
-                core::StringOptionField::PartitionInfoPath => (
-                    core::DEFAULT_EXTRA_CFG.partition_info_path,
-                    extra_cfg.partition_info_path,
-                    |c| c.partition_info_path,
-                    |c, p| c.partition_info_path = p,
-                ),
-                core::StringOptionField::RateDistributionInfo => (
-                    core::DEFAULT_EXTRA_CFG.rate_distribution_info,
-                    extra_cfg.rate_distribution_info,
-                    |c| c.rate_distribution_info,
-                    |c, p| c.rate_distribution_info = p,
-                ),
-                core::StringOptionField::FilmGrainTable => (
-                    core::DEFAULT_EXTRA_CFG.film_grain_table_filename,
-                    extra_cfg.film_grain_table_filename,
-                    |c| c.film_grain_table_filename,
-                    |c, p| c.film_grain_table_filename = p,
-                ),
-                core::StringOptionField::TwoPassOutput => (
-                    core::DEFAULT_EXTRA_CFG.two_pass_output,
-                    extra_cfg.two_pass_output,
-                    |c| c.two_pass_output,
-                    |c, p| c.two_pass_output = p,
-                ),
-                core::StringOptionField::SecondPassLog => (
-                    core::DEFAULT_EXTRA_CFG.second_pass_log,
-                    extra_cfg.second_pass_log,
-                    |c| c.second_pass_log,
-                    |c, p| c.second_pass_log = p,
-                ),
-            };
-            match prepare_string_update(
-                value,
-                default_src,
-                old_ptr,
-                &raw mut (*(*ctx).ppi).error.detail,
-            ) {
-                Ok(Some(new_ptr)) => {
-                    set_slot(&mut extra_cfg, new_ptr);
-                    pending_string = Some((default_src, old_ptr, new_ptr, get_slot));
-                }
-                Ok(None) => {}
-                Err(code) => err = code,
+    let (mut extra, ppi_det) = ((*ctx).extra_cfg, &raw mut (*(*ctx).ppi).error.detail);
+    (*ppi_det)[0] = 0;
+    core::run_set_option(
+        CStr::from_ptr(name).to_bytes(),
+        CStr::from_ptr(value).to_bytes(),
+        &mut extra,
+        &mut (*ctx).cfg,
+        |b| ::core::ptr::copy_nonoverlapping(b.as_ptr(), ppi_det.cast(), b.len()),
+        || (*ppi_det)[0] == 0,
+        |def, old| prepare_string_update(value, def, old, ppi_det),
+        |p| aom_free(p as *mut c_void),
+        |set| {
+            (*ctx).base.err_detail = if set {
+                ppi_det.cast()
+            } else {
+                ::core::ptr::null()
             }
-        }
-    }
-
-    if (*(*ctx).ppi).error.detail[0] == 0 && err_buf[0] != 0 {
-        write_c_string(&mut (*(*ctx).ppi).error.detail, &err_buf);
-    }
-    if err != AOM_CODEC_OK {
-        if let Some((default_src, _, new_ptr, _)) = pending_string {
-            if new_ptr != default_src && !new_ptr.is_null() {
-                aom_free(new_ptr as *mut c_void);
-            }
-        }
-        (*ctx).base.err_detail = (&raw const (*(*ctx).ppi).error.detail).cast::<c_char>();
-        return err;
-    }
-    if (*(*ctx).ppi).error.detail[0] != 0 {
-        if let Some((default_src, _, new_ptr, _)) = pending_string {
-            if new_ptr != default_src && !new_ptr.is_null() {
-                aom_free(new_ptr as *mut c_void);
-            }
-        }
-        (*ctx).base.err_detail = (&raw const (*(*ctx).ppi).error.detail).cast::<c_char>();
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    (*ctx).base.err_detail = ::core::ptr::null();
-    if matches!(action, core::OptionAction::NotFound) {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let res = update_fn(ctx, &raw const extra_cfg);
-    if let Some((default_src, old_ptr, new_ptr, get_slot)) = pending_string {
-        let committed_ptr = get_slot(&(*ctx).extra_cfg);
-        if let Some(ptr) = core::string_ptr_to_free(default_src, old_ptr, new_ptr, committed_ptr) {
-            aom_free(ptr as *mut c_void);
-        }
-    }
-    res
+        },
+        |ex| (update_fn(ctx, ex as *const av1_extracfg), (*ctx).extra_cfg),
+    )
 }
 
 // SAFETY: caller guarantees `ctx` is null or an initialized `aom_codec_alg_priv`
@@ -5894,92 +6539,6 @@ unsafe extern "C-unwind" fn encoder_set_option(
     value: *const c_char,
 ) -> aom_codec_err_t {
     encoder_set_option_with_update(ctx, name, value, update_extra_cfg)
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut i32` (null or writable buffer of `MAX_NUM_OPERATING_POINTS` entries).
-unsafe extern "C-unwind" fn ctrl_get_seq_level_idx(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    av1_get_seq_level_idx(
-        &raw mut (*(*ctx).ppi).seq_params,
-        &raw mut (*(*ctx).ppi).level_params,
-        arg,
-    )
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut i32` (null or writable buffer of `MAX_NUM_OPERATING_POINTS` entries).
-unsafe extern "C-unwind" fn ctrl_get_target_seq_level_idx(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    av1_get_target_seq_level_idx(
-        &raw mut (*(*ctx).ppi).seq_params,
-        &raw mut (*(*ctx).ppi).level_params,
-        arg,
-    )
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut i32` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_num_operating_points(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    arg.write((*(*ctx).ppi).seq_params.operating_points_cnt_minus_1 + 1);
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut i32` (null or writable buffer of `CDEF_MAX_STRENGTHS` entries).
-unsafe extern "C-unwind" fn ctrl_get_luma_cdef_strength(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let cm = &raw const (*(*(*ctx).ppi).cpi).common;
-    ::core::ptr::copy_nonoverlapping(
-        (*cm).cdef_info.cdef_strengths.as_ptr(),
-        arg,
-        CDEF_MAX_STRENGTHS as usize,
-    );
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut i32` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_high_motion_content_screen_rtc(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let arg = args.next_arg::<*mut i32>();
-    if arg.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    arg.write((*(*(*ctx).ppi).cpi).rc.high_motion_content_screen_rtc);
-    AOM_CODEC_OK
 }
 
 static ENCODER_CTRL_MAPS: [aom_codec_ctrl_fn_map_t; 166] = [
