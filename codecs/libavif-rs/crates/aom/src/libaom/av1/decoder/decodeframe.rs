@@ -11281,7 +11281,7 @@ mod tests {
     fn multitile_and_film_grain_round_trip_matches_across_threading_modes() {
         use crate::{
             DecodeConfig, Decoder, DecoderControl, EncodeConfig, EncodeFlags, Encoder,
-            EncoderControl, Frame, Packet, PixelFormat, SuperblockSize, Usage,
+            EncoderControl, Frame, Packet, PixelFormat, Usage,
         };
 
         let width = 128usize;
@@ -13018,7 +13018,7 @@ mod tests {
         let mut enc = Encoder::open(&cfg).expect("open encoder");
         enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
         enc.set_control(EncoderControl::TuneContent(1)).unwrap(); // AOM_CONTENT_SCREEN
-        enc.set_control(EncoderControl::SuperblockSize(SuperblockSize::S128x128))
+        enc.set_control(EncoderControl::SuperblockSize(SuperblockSize::Size128x128))
             .unwrap();
         enc.set_control(EncoderControl::EnablePalette(true))
             .unwrap();
