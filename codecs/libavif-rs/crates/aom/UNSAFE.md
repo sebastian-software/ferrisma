@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 45.45 % |
-| Function-body lines | 272,418 |
-| Safe function-body lines | 123,838 |
-| `unsafe` function-body lines | 148,580 |
-| `unsafe` regions | 5,429 |
-| Regions without a `SAFETY:` comment | 1,285 |
+| Safe share of function-body lines | 48.99 % |
+| Function-body lines | 266,740 |
+| Safe function-body lines | 130,676 |
+| `unsafe` function-body lines | 136,064 |
+| `unsafe` regions | 5,311 |
+| Regions without a `SAFETY:` comment | 1,139 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 43 |
 | Modules under `#![forbid(unsafe_code)]` | 41 |
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,564 | 1,173 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 2,446 | 1,027 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,860 | 112 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -3598,6 +3598,34 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn mse_8xh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_8xh_16bit_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse_wxh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse_16xh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_16xh_16bit_sse2`. |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `unsafe` block in `transpose_s16_8x8` | SIMD kernel | `src` and `dst` are fixed-size 8-element `int16x8_t` arrays and Rust's aliasing rules guarantee they do not overlap. |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn lowbd_inv_txfm2d_add_small` | SIMD kernel | caller guarantees `input` points to `N` (`W * H`) initialized `i32` coefficients and `output` covers `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`. |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn lowbd_inv_txfm2d_add_sized` | SIMD kernel | caller guarantees `input` points to an initialized `min(32, W) * min(32, H)` block of `i32` coefficients, and `output` covers `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`. |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn av1_lowbd_inv_txfm2d_add_neon` | SIMD kernel | caller guarantees `input` points to at least the full initialized `min(32, tx_size_wide[tx_size]) * min(32, tx_size_high[tx_size])` block of `i32` coefficients, `output` covers `tx_size_high[tx_size]` rows of `tx_size_wide[tx_size]` initialized, writable `u8` pixels at row stride `stride`, and `tx_size`, `tx_type`, and `eob` are valid AV1 transform parameters. |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn av1_inv_txfm_add_neon` | SIMD kernel | caller guarantees `txfm_param` points to a valid `TxfmParam`, `dqcoeff` points to at least the full initialized `min(32, tx_size_wide[tx_size]) * min(32, tx_size_high[tx_size])` block of `tran_low_t` coefficients, and `dst` covers `tx_size_high[tx_size]` rows of `tx_size_wide[tx_size]` initialized, writable `u8` pixels at row stride `stride`. |
+| `simd/av1/common/arm/av1_txfm_neon.rs` | `fn av1_round_shift_array_neon` | SIMD kernel | caller guarantees that when `size > 0 && bit != 0`, `arr` points to `size` initialized, writable, 4-byte-aligned `i32` elements with `size % 4 == 0`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn highbd_write_buffer_4xn_neon` | SIMD kernel | caller guarantees `output` covers `H` rows of 4 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn highbd_write_buffer_8xn_neon` | SIMD kernel | caller guarantees `output` covers `H` rows of 8 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_4x4_neon` | SIMD kernel | caller guarantees `input` points to 16 initialized `i32` coefficients and `output` covers 4 rows of 4 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_8x8_neon` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients and `output` covers 8 rows of 8 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_4x8_neon` | SIMD kernel | caller guarantees `input` points to 32 initialized `tran_low_t` coefficients and `output` covers 8 rows of 4 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_8x4_neon` | SIMD kernel | caller guarantees `input` points to 32 initialized `i32` coefficients and `output` covers 4 rows of 8 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_4x16_neon` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients and `output` covers 16 rows of 4 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_16x4_neon` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients and `output` covers 4 rows of 16 initialized, writable `u16` pixels at row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn inv_txfm2d_add_universe_neon` | SIMD kernel | caller guarantees `input` points to at least the full initialized `W_IN * H_IN` (`min(32, W) * min(32, H)`) block of `i32` coefficients, and `output` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable `u16` destination block of `H` rows by `W` columns at row stride `stride`. Every slot of `buf1_uninit` (`[0..W_DIV4][0..H_IN]`) is written by `inv_txfm2d_rows_dispatch` whenever it returns `Some(...)` before `assume_init_mut()`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_8x16_neon` | SIMD kernel | caller guarantees `input` points to 128 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 8x16 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_16x8_neon` | SIMD kernel | caller guarantees `input` points to 128 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 16x8 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_16x32_neon` | SIMD kernel | caller guarantees `input` points to 512 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 16x32 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_32x16_neon` | SIMD kernel | caller guarantees `input` points to 512 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 32x16 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_32x32_neon` | SIMD kernel | caller guarantees `input` points to 1024 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 32x32 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_64x64_neon` | SIMD kernel | caller guarantees `input` points to 1024 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 64x64 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_32x64_neon` | SIMD kernel | caller guarantees `input` points to 1024 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 32x64 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_64x32_neon` | SIMD kernel | caller guarantees `input` points to 1024 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 64x32 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_64x16_neon` | SIMD kernel | caller guarantees `input` points to 512 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 64x16 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_16x64_neon` | SIMD kernel | caller guarantees `input` points to 512 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 16x64 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_32x8_neon` | SIMD kernel | caller guarantees `input` points to 256 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 32x8 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_inv_txfm2d_add_8x32_neon` | SIMD kernel | caller guarantees `input` points to 256 initialized `tran_low_t` coefficients and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable 8x32 `u16` destination block with row stride `stride`. |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `fn av1_highbd_inv_txfm_add_neon` | SIMD kernel | caller guarantees `txfm_param` points to a valid `TxfmParam`, `input` points to at least the full initialized `min(32, tx_size_wide[tx_size]) * min(32, tx_size_high[tx_size])` block of `tran_low_t` coefficients, and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to an initialized, writable `u16` destination block of `tx_size_high[tx_size]` rows by `tx_size_wide[tx_size]` columns at row stride `stride`. |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn round_shift_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `round_shift_avx2`. |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn write_recon_w16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`output`) are valid for the region and alignment accessed by `write_recon_w16_avx2`. |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_write_buffer_16xn_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_16xn_avx2`. |
@@ -4422,11 +4450,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 0 | 154 | 63 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 38 | 0 | 278 | 503 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 46 | 0 | 119 | 504 | SIMD kernel |
-| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 48 | 48 | 22 | 3,332 | SIMD kernel |
-| `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 1 | 0 | 13 | SIMD kernel |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 5 | 0 | 3,119 | 116 | SIMD kernel |
+| `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 0 | 17 | 6 | SIMD kernel |
 | `simd/av1/common/arm/cdef_block_neon.rs` | 19 | 19 | 2 | 854 | SIMD kernel |
 | `simd/av1/common/arm/cfl_neon.rs` | 32 | 32 | 0 | 442 | SIMD kernel |
-| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | 97 | 97 | 0 | 9,589 | SIMD kernel |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | 22 | 0 | 3,724 | 296 | SIMD kernel |
 | `simd/av1/common/arm/highbd_reconintra_neon.rs` | 2 | 2 | 0 | 166 | SIMD kernel |
 | `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | 9 | 9 | 1 | 305 | SIMD kernel |
 | `simd/av1/common/arm/reconintra_neon.rs` | 4 | 4 | 0 | 273 | SIMD kernel |
