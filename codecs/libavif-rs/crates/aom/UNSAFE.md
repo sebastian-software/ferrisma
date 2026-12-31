@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 21.03 % |
-| Function-body lines | 285,791 |
-| Safe function-body lines | 60,127 |
-| `unsafe` function-body lines | 225,664 |
-| `unsafe` regions | 5,949 |
-| Regions without a `SAFETY:` comment | 3,583 |
+| Safe share of function-body lines | 23.07 % |
+| Function-body lines | 275,384 |
+| Safe function-body lines | 63,549 |
+| `unsafe` function-body lines | 211,835 |
+| `unsafe` regions | 5,879 |
+| Regions without a `SAFETY:` comment | 3,429 |
 | Modules | 324 |
-| Modules without an `unsafe` region | 32 |
-| Modules under `#![forbid(unsafe_code)]` | 30 |
+| Modules without an `unsafe` region | 35 |
+| Modules under `#![forbid(unsafe_code)]` | 33 |
 
 ## Categories
 
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 3,131 | 772 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 3,061 | 618 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -171,8 +171,45 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/blend_a64_vmask.rs` | `fn aom_blend_a64_vmask_c` | translated C | caller guarantees `w` and `h` are positive powers of two, `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` (initialized if equal to `src0` or `src1`, with matching stride), `src0` and `src1` have `h` initialized readable rows of `w` `u8` samples at their strides, and `mask` has `h` initialized weights not overlapping `dst`. |
 | `libaom/aom_dsp/blend_a64_vmask.rs` | `fn aom_highbd_blend_a64_vmask_c` | translated C | caller guarantees `dst_8`, `src0_8`, and `src1_8` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with `h` rows of `w` elements at their strides (`dst` initialized if equal to `src0` or `src1`, with matching stride), `w` and `h` are positive powers of two, `bd` is 8/10/12, and `mask` has `h` initialized weights not overlapping `dst`. |
 | `libaom/aom_dsp/blk_sse_sum.rs` | `fn aom_get_blk_sse_sum_c` | translated C | caller guarantees `x_sum` and `x2_sum` are valid for writes (they may be uninitialized) and, when `bw > 0 && bh > 0`, `data` points to `bh` readable rows of `bw` `i16` values at `stride`. |
+| `libaom/aom_dsp/fft.rs` | `fn run_fft1d` | translated C | caller guarantees `input` is readable at `0..N` stepped by `stride` and `output` is writable at `0..N` stepped by `stride`. In-place aliasing (`input == output`) is supported because all inputs are read before writes. |
+| `libaom/aom_dsp/fft.rs` | `fn run_fft_2d` | translated C | caller guarantees `input` points to `N * N` readable `f32` values, `temp` points to `N * N` writable (possibly uninitialized) `f32` values, and `output` points to `2 * N * N` writable (possibly uninitialized) `f32` values, with `temp` and `output` not aliasing each other. |
+| `libaom/aom_dsp/fft.rs` | `fn run_ifft_2d` | translated C | caller guarantees `input` has readable complex entries for `y in 0..N, x in 0..=N/2` at row stride `2 * N`, `temp` has `N * N` writable (possibly uninitialized) `f32` values, and `output` has `N * N` writable (possibly uninitialized) `f32` values, with `temp` and `output` disjoint. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft_2d_gen` | translated C | caller guarantees `input`, `temp`, and `output` satisfy the sizes required by `n` and the provided callback pointers `tform`, `transpose`, and `unpack`, and `vec_size > 0` divides `n`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft1d_2_float` | translated C | caller guarantees `input` and `output` are valid at offsets `0..2` scaled by `stride`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft1d_4_float` | translated C | caller guarantees `input` and `output` are valid at offsets `0..4` scaled by `stride`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft1d_8_float` | translated C | caller guarantees `input` and `output` are valid at offsets `0..8` scaled by `stride`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft1d_16_float` | translated C | caller guarantees `input` and `output` are valid at offsets `0..16` scaled by `stride`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft1d_32_float` | translated C | caller guarantees `input` and `output` are valid at offsets `0..32` scaled by `stride`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft2x2_float_c` | translated C | caller guarantees `input` has 4 readable floats, `temp` has 4 writable floats, and `output` has 8 writable floats disjoint from `temp`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft4x4_float_c` | translated C | caller guarantees `input` has 16 readable floats, `temp` has 16 writable floats, and `output` has 32 writable floats disjoint from `temp`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft8x8_float_c` | translated C | caller guarantees `input` has 64 readable floats, `temp` has 64 writable floats, and `output` has 128 writable floats disjoint from `temp`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft16x16_float_c` | translated C | caller guarantees `input` has 256 readable floats, `temp` has 256 writable floats, and `output` has 512 writable floats disjoint from `temp`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_fft32x32_float_c` | translated C | caller guarantees `input` has 1024 readable floats, `temp` has 1024 writable floats, and `output` has 2048 writable floats disjoint from `temp`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft_2d_gen` | translated C | caller guarantees `input`, `temp`, and `output` satisfy the sizes required by `n` and the provided callback pointers `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`, with `vec_size > 0`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft2x2_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 2x2 (row stride 4), and `temp` and `output` are disjoint 4-float writable buffers. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft4x4_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 4x4 (row stride 8), and `temp` and `output` are disjoint 16-float writable buffers. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft8x8_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 8x8 (row stride 16), and `temp` and `output` are disjoint 64-float writable buffers. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft16x16_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 16x16 (row stride 32), and `temp` and `output` are disjoint 256-float writable buffers. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft32x32_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 32x32 (row stride 64), and `temp` and `output` are disjoint 1024-float writable buffers. |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | `fn av1_alloc_corner_list` | translated C | returned `CornerList` is zero-initialized with an initialized mutex and must be freed with `av1_free_corner_list`. |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | `fn av1_compute_corner_list` | translated C | caller guarantees `corners` points to an allocated `CornerList` and `frame` points to a valid `YV12_BUFFER_CONFIG` with an allocated `y_pyramid`. Mutable access to `corners` fields is serialized by `(*corners).mutex` without forming `&mut *corners`. |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | `fn aom_is_corner_list_valid` | translated C | caller guarantees `corners` points to an allocated `CornerList`. |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | `fn av1_invalidate_corner_list` | translated C | caller guarantees `corners` is either null or points to an allocated `CornerList`. |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | `fn av1_free_corner_list` | translated C | caller guarantees `corners` is either null or points to an exclusively owned `CornerList` allocated by `av1_alloc_corner_list` with no concurrent users. |
+| `libaom/aom_dsp/flow_estimation/corner_match.rs` | `fn aom_compute_mean_stddev_c` | translated C | caller guarantees `frame` is readable over the `MATCH_SZ x MATCH_SZ` window centered at `(x, y)` with non-negative `stride`, and `mean` and `one_over_stddev` are valid for writes. |
+| `libaom/aom_dsp/flow_estimation/corner_match.rs` | `fn aom_compute_correlation_c` | translated C | caller guarantees `frame1` and `frame2` are readable over their respective `MATCH_SZ x MATCH_SZ` windows centered at `(x1, y1)` and `(x2, y2)` with non-negative strides `stride1` and `stride2`. |
+| `libaom/aom_dsp/flow_estimation/corner_match.rs` | `fn av1_compute_global_motion_feature_match` | translated C | caller guarantees `src` and `ref_0` point to valid `YV12_BUFFER_CONFIG` buffers with allocated pyramids and corner lists, `src_layer0.buffer` and `ref_layer0.buffer` each have at least 1 sample of initialized right and bottom border (matching libaom's `YV12_BUFFER_CONFIG` frame border contract, since `MATCH_SZ = 16` with `MATCH_SZ_BY2 = 7` reads up to row `height` and column `width` for corners at `(width - 8, height - 8)`), `motion_models` points to `num_motion_models` writable `MotionModel` entries, and `mem_alloc_failed` is valid for writes. Shared pyramid/corner reads avoid forming `&mut` references to shared structs. |
+| `libaom/aom_dsp/flow_estimation/disflow.rs` | `fn aom_compute_flow_at_point_c` | translated C | caller guarantees `src` is readable over `[y - 1 .. y + 9] x [x - 1 .. x + 9]` at `stride`, `ref_0` is readable over `[y0 - 1 .. y0 + 10] x [x0 - 1 .. x0 + 10]` for any clamped `(x0, y0)` in `[-9..=width] x [-9..=height]` reached during iteration, and `u` and `v` are valid, initialized, non-overlapping `*mut f64`. |
+| `libaom/aom_dsp/flow_estimation/disflow.rs` | `fn av1_compute_global_motion_disflow` | translated C | caller guarantees `src` and `ref_0` point to valid `YV12_BUFFER_CONFIG` buffers with allocated `y_pyramid` (and `src.corners`), `motion_models` points to `num_motion_models` writable `MotionModel` entries, and `mem_alloc_failed` is valid for writes. Shared reads of `src`/`ref_0` pyramids and corners never take `&mut` references to shared structs. |
+| `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | `fn aom_compute_global_motion` | translated C | caller guarantees `src` and `ref_0` point to valid `YV12_BUFFER_CONFIG` buffers with allocated pyramids (and corners for `src`, plus `ref_0` when using feature match), `motion_models` points to `num_motion_models` writable `MotionModel` slots, and `mem_alloc_failed` is valid for writes. |
+| `libaom/aom_dsp/flow_estimation/ransac.rs` | `fn ransac` | translated C | caller guarantees `npoints >= 0`, `num_desired_motions >= 0`, `matched_points` points to `npoints` readable `Correspondence` entries (when `npoints > 0`), `motion_models` points to `num_desired_motions` writable `MotionModel` entries whose `inliers` pointers have space for at least `2 * npoints` `i32`s, and `mem_alloc_failed` is valid for writes. |
 | `libaom/aom_dsp/fwd_txfm.rs` | `fn aom_fdct4x4_c` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` values at `stride`, and `output` points to 16 writable (possibly uninitialized) `tran_low_t` entries not aliasing `input`. |
 | `libaom/aom_dsp/fwd_txfm.rs` | `fn aom_fdct4x4_lp_c` | translated C | caller guarantees `input` points to 4 readable rows of 4 `i16` values at `stride`, and `output` points to 16 writable (possibly uninitialized) `i16` entries not aliasing `input`. |
+| `libaom/aom_dsp/grain_table.rs` | `fn aom_film_grain_table_append` | translated C | caller guarantees `t` points to a valid `aom_film_grain_table_t` and `grain` points to an initialized `aom_film_grain_t`. |
+| `libaom/aom_dsp/grain_table.rs` | `fn aom_film_grain_table_lookup` | translated C | caller guarantees `t` points to a valid `aom_film_grain_table_t` and `grain` is either null or points to a writable `aom_film_grain_t` whose `random_seed` field is initialized. |
+| `libaom/aom_dsp/grain_table.rs` | `fn aom_film_grain_table_read` | translated C | caller guarantees `t` points to a valid `aom_film_grain_table_t`, `filename` points to a NUL-terminated path string, and `error_info` points to a valid `aom_internal_error_info`. |
+| `libaom/aom_dsp/grain_table.rs` | `fn aom_film_grain_table_write` | translated C | caller guarantees `t` points to a valid `aom_film_grain_table_t`, `filename` points to a NUL-terminated path string, and `error_info` points to a valid `aom_internal_error_info`. |
+| `libaom/aom_dsp/grain_table.rs` | `fn aom_film_grain_table_free` | translated C | caller guarantees `t` points to a valid `aom_film_grain_table_t` whose linked entries were allocated via `aom_malloc`. |
 | `libaom/aom_dsp/intrapred.rs` | `fn fill_raw` | translated C | caller guarantees `dst` is properly aligned for `T` and points to `H` writable (possibly uninitialized) rows of `W` elements separated by `stride` elements. |
 | `libaom/aom_dsp/intrapred.rs` | `fn v_raw` | translated C | caller guarantees `dst` and `above` are properly aligned for `T`, `dst` points to `H` writable (possibly uninitialized) rows of `W` elements at `stride`, `above` points to `W` initialized readable elements, and `dst` does not alias `above`. |
 | `libaom/aom_dsp/intrapred.rs` | `fn h_raw` | translated C | caller guarantees `dst` and `left` are properly aligned for `T`, `dst` points to `H` writable (possibly uninitialized) rows of `W` elements at `stride`, `left` points to `H` initialized readable elements, and `dst` does not alias `left`. |
@@ -605,6 +642,43 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd horizontal edge window (rows `-7..7` at stride `p`, cols `0..8`) and readable thresholds. |
 | `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_c` | translated C | caller guarantees `s` has a properly aligned, initialized 14-tap highbd vertical edge window (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers. |
 | `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd vertical edge window (cols `-7..7`, rows `0..8` at `pitch`) and readable thresholds. |
+| `libaom/aom_dsp/noise_model.rs` | `fn equation_system_clear` | translated C | caller guarantees `eqns` points to a valid initialized `aom_equation_system_t`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn equation_system_copy` | translated C | caller guarantees `dst` and `src` point to valid initialized `aom_equation_system_t` instances of matching dimension `(*dst).n`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn equation_system_init` | translated C | caller guarantees `eqns` is valid for writes (it may be uninitialized). |
+| `libaom/aom_dsp/noise_model.rs` | `fn equation_system_free` | translated C | caller guarantees `eqns` is either null or points to a valid `aom_equation_system_t` initialized by `equation_system_init`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn noise_state_init` | translated C | caller guarantees `state` is valid for writes (may be uninitialized). |
+| `libaom/aom_dsp/noise_model.rs` | `fn plane_samples` | translated C | caller guarantees `data` points to `h` rows of `w` samples (`u16` if `use_highbd != 0`, `u8` otherwise) at `stride`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_lut_init` | translated C | caller guarantees `lut` is either null or valid for writes (it may be uninitialized). |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_lut_free` | translated C | caller guarantees `lut` is either null or points to a valid `aom_noise_strength_lut_t` initialized by `aom_noise_strength_lut_init`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_lut_eval` | translated C | caller guarantees `lut` points to an initialized `aom_noise_strength_lut_t` with `num_points >= 1`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_solver_add_measurement` | translated C | caller guarantees `solver` points to an initialized `aom_noise_strength_solver_t`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_solver_solve` | translated C | caller guarantees `solver` points to an initialized `aom_noise_strength_solver_t`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_solver_init` | translated C | caller guarantees `solver` is either null or valid for writes (it may be uninitialized). |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_solver_free` | translated C | caller guarantees `solver` is either null or points to a valid `aom_noise_strength_solver_t`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_solver_get_center` | translated C | caller guarantees `solver` points to an initialized `aom_noise_strength_solver_t`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_strength_solver_fit_piecewise` | translated C | caller guarantees `solver` points to a solved `aom_noise_strength_solver_t` and `lut` is valid for writes. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_flat_block_finder_init` | translated C | caller guarantees `block_finder` is valid for writes (it may be uninitialized) and `block_size > 0`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_flat_block_finder_free` | translated C | caller guarantees `block_finder` is either null or points to a valid `aom_flat_block_finder_t`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_flat_block_finder_extract_block` | translated C | caller guarantees `block_finder` is initialized, `data` points to an `h x w` plane (`u16` if `use_highbd != 0`, `u8` otherwise) at `stride`, and `plane` and `block` each point to `block_size * block_size` writable `f64` entries disjoint from each other. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_flat_block_finder_run` | translated C | caller guarantees `block_finder` is initialized, `data` points to an `h x w` plane at `stride`, and `flat_blocks` points to `ceil(w / block_size) * ceil(h / block_size)` writable (possibly uninitialized) bytes. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_model_init` | translated C | caller guarantees `model` is valid for writes (it may be uninitialized). |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_model_free` | translated C | caller guarantees `model` is either null or points to a valid `aom_noise_model_t` initialized by `aom_noise_model_init`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_model_update` | translated C | caller guarantees `noise_model` is initialized, `data` and `denoised` each point to 3 plane pointers (stopping at the first null channel), `stride` points to 3 plane strides, `chroma_sub_log2` points to 2 subsampling shifts, and `flat_blocks` covers `ceil(w / block_size) * ceil(h / block_size)` bytes. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_model_save_latest` | translated C | caller guarantees `noise_model` is an initialized `aom_noise_model_t`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_noise_model_get_grain_parameters` | translated C | caller guarantees `noise_model` is an initialized `aom_noise_model_t` and `film_grain` is valid for writes with an initialized `random_seed` field. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_wiener_denoise_2d` | translated C | caller guarantees `data`, `denoised`, `stride`, and `noise_psd` each point to 3 entries, `chroma_sub` points to 2 entries, non-null planes in `data` and `denoised` have dimensions `w >> sub_w` by `h >> sub_h` at their respective strides (`u16` samples if `use_highbd != 0`, `u8` otherwise), and `denoised` buffers do not alias `data`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_denoise_and_model_alloc` | translated C | returned `aom_denoise_and_model_t` (when non-null) owns its allocated buffers and must be freed with `aom_denoise_and_model_free`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_denoise_and_model_free` | translated C | caller guarantees `ctx` is either null or an exclusively owned pointer returned by `aom_denoise_and_model_alloc`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn denoise_and_model_realloc_if_necessary` | translated C | caller guarantees `ctx` was allocated by `aom_denoise_and_model_alloc` and `sd` points to a valid `YV12_BUFFER_CONFIG`. |
+| `libaom/aom_dsp/noise_model.rs` | `fn aom_denoise_and_model_run` | translated C | caller guarantees `ctx` was allocated by `aom_denoise_and_model_alloc`, `sd` points to a valid `YV12_BUFFER_CONFIG` (writable when `apply_denoise != 0`), and `film_grain` is valid for writes with an initialized `random_seed` field. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_tx_malloc` | translated C | returned `aom_noise_tx_t` (when non-null) owns zero-initialized 32-byte-aligned `tx_block` and `temp` buffers and must be freed with `aom_noise_tx_free`. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_tx_forward` | translated C | caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc` and `data` points to `block_size * block_size` readable `f32` values. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_tx_filter` | translated C | caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc` and `psd` points to `block_size * block_size` readable `f32` values disjoint from `(*noise_tx).tx_block`. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_tx_inverse` | translated C | caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc` and `data` points to `block_size * block_size` writable `f32` values disjoint from `(*noise_tx).tx_block` and `(*noise_tx).temp`. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_tx_add_energy` | translated C | caller guarantees `noise_tx` was allocated by `aom_noise_tx_malloc` and `psd` points to `block_size * block_size` initialized writable `f32` values disjoint from `(*noise_tx).tx_block`. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_tx_free` | translated C | caller guarantees `noise_tx` is either null or an exclusively owned pointer returned by `aom_noise_tx_malloc`. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_normalized_cross_correlation` | translated C | caller guarantees that when `n > 0`, `a` and `b` each point to `n` readable `f64` values. |
+| `libaom/aom_dsp/noise_util.rs` | `fn aom_noise_data_validate` | translated C | caller guarantees `w > 0`, `h > 0`, and `data` points to `w * h` readable `f64` values. |
 | `libaom/aom_dsp/prob.rs` | `fn update_cdf` | translated C | caller guarantees `cdf` points to at least `nsymbs + 1` writable `aom_cdf_prob` entries (the AV1 `CDF_SIZE(nsymbs)` layout) with `1 <= nsymbs < 17`. |
 | `libaom/aom_dsp/psnr.rs` | `fn get_sse` | translated C | caller guarantees `a` and `b` point to `height` readable rows of `width` `u8` samples at `a_stride` and `b_stride`, and `aom_sse` RTCD is initialized. |
 | `libaom/aom_dsp/psnr.rs` | `fn highbd_get_sse` | translated C | caller guarantees `a8` and `b8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `height` readable rows of `width` `u16` samples at `a_stride` and `b_stride`, and `aom_highbd_sse` RTCD is initialized. |
@@ -632,6 +706,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/psnr.rs` | `fn aom_get_sse_plane` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers with matching crop dimensions for `plane` (`0..=2`), and highbd flags set when `highbd != 0`. |
 | `libaom/aom_dsp/psnr.rs` | `fn aom_calc_highbd_psnr` | translated C | caller guarantees `a` and `b` point to valid `YV12_BUFFER_CONFIG` buffers with matching Y and UV crop dimensions and readable planes, and `psnr` is valid for writes (it may point to uninitialized `PSNR_STATS`). |
 | `libaom/aom_dsp/psnr.rs` | `fn aom_calc_psnr` | translated C | caller guarantees `a` and `b` point to valid 8-bit `YV12_BUFFER_CONFIG` buffers with matching Y and UV crop dimensions and readable planes, and `psnr` is valid for writes (it may point to uninitialized `PSNR_STATS`). |
+| `libaom/aom_dsp/pyramid.rs` | `fn aom_alloc_pyramid` | translated C | caller guarantees `width > 0` and `height > 0` (matching upstream `get_msb` precondition). Returned pyramid must be freed with `aom_free_pyramid`. |
+| `libaom/aom_dsp/pyramid.rs` | `fn fill_pyramid_locked` | translated C | caller holds `(*frame_pyr).mutex`, guarantees `frame` points to a valid `YV12_BUFFER_CONFIG`, `frame_pyr` points to an allocated `ImagePyramid`, and `0 < n_levels <= (*frame_pyr).max_levels`. |
+| `libaom/aom_dsp/pyramid.rs` | `fn aom_compute_pyramid` | translated C | caller guarantees `pyr` points to an allocated `ImagePyramid` and `frame` points to a valid `YV12_BUFFER_CONFIG` matching `pyr`'s dimensions. Access to mutable pyramid fields is serialized by `(*pyr).mutex` without forming `&mut *pyr`. |
+| `libaom/aom_dsp/pyramid.rs` | `fn aom_is_pyramid_valid` | translated C | caller guarantees `pyr` points to an allocated `ImagePyramid`. |
+| `libaom/aom_dsp/pyramid.rs` | `fn aom_invalidate_pyramid` | translated C | caller guarantees `pyr` is either null or points to an allocated `ImagePyramid`. |
+| `libaom/aom_dsp/pyramid.rs` | `fn aom_free_pyramid` | translated C | caller guarantees `pyr` is either null or points to an exclusively owned `ImagePyramid` allocated by `aom_alloc_pyramid` with no concurrent users. |
 | `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_adaptive_helper_c` | translated C | caller guarantees `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 2 readable `i16` entries; `eob_ptr` is valid for writes; and when `n_coeffs > 0`, `coeff_ptr` and `scan` (and non-null `qm_ptr`/`iqm_ptr`) point to `n_coeffs` readable entries, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` non-aliasing writable (possibly uninitialized) `tran_low_t` entries, and `scan` values are in `0..n_coeffs`. |
 | `libaom/aom_dsp/quantize.rs` | `fn aom_quantize_b_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`, plus non-null `iscan` points to `n_coeffs` readable entries. |
 | `libaom/aom_dsp/quantize.rs` | `fn aom_highbd_quantize_b_adaptive_helper_c` | translated C | caller guarantees the same buffer validity, length, non-aliasing, and scan-range preconditions as `aom_quantize_b_adaptive_helper_c`. |
@@ -666,6 +746,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/sad_av1.rs` | `fn $highbd_obmc_fn` | translated C | caller guarantees `ref_0` is a valid `CONVERT_TO_BYTEPTR` handle covering `$w x $h` `u16` samples at `ref_stride`, and `wsrc` and `mask` each point to `$w * $h` readable `i32` elements. |
 | `libaom/aom_dsp/sse.rs` | `fn aom_sse_c` | translated C | caller guarantees that when `width > 0 && height > 0`, `a` and `b` point to `height` readable rows of `width` `u8` samples at `a_stride` and `b_stride`. |
 | `libaom/aom_dsp/sse.rs` | `fn aom_highbd_sse_c` | translated C | caller guarantees that when `width > 0 && height > 0`, `a8` and `b8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `height` readable rows of `width` `u16` samples at `a_stride` and `b_stride`. |
+| `libaom/aom_dsp/ssim.rs` | `fn aom_ssim_parms_8x8_c` | translated C | caller guarantees `s` and `r` point to 8 readable rows of 8 `u8` samples at non-negative strides `sp` and `rp`, and `sum_s`, `sum_r`, `sum_sq_s`, `sum_sq_r`, `sum_sxr` point to valid initialized `u32` slots. |
+| `libaom/aom_dsp/ssim.rs` | `fn aom_ssim2` | translated C | caller guarantees that when `width >= 8 && height >= 8`, `img1` and `img2` point to `height` readable rows of `width` `u8` samples at strides `stride_img1` and `stride_img2`. |
+| `libaom/aom_dsp/ssim.rs` | `fn aom_highbd_ssim_parms_8x8_c` | translated C | caller guarantees `s` and `r` are properly aligned and point to 8 readable rows of 8 `u16` samples at non-negative strides `sp` and `rp`, and `sum_s`, `sum_r`, `sum_sq_s`, `sum_sq_r`, `sum_sxr` point to valid initialized `u32` slots. |
+| `libaom/aom_dsp/ssim.rs` | `fn aom_highbd_ssim2` | translated C | caller guarantees that when `width >= 8 && height >= 8`, `img1` and `img2` are `CONVERT_TO_BYTEPTR`-encoded pointers to `height` readable rows of `width` `u16` samples at strides `stride_img1` and `stride_img2`. |
 | `libaom/aom_dsp/subtract.rs` | `fn aom_subtract_block_c` | translated C | caller guarantees that when `rows > 0 && cols > 0`, `diff` points to `rows` writable (possibly uninitialized) rows of `cols` `i16` values at `diff_stride`, `src` and `pred` point to `rows` readable rows of `cols` `u8` values at `src_stride` and `pred_stride`, and `diff` does not alias `src` or `pred`. |
 | `libaom/aom_dsp/subtract.rs` | `fn aom_highbd_subtract_block_c` | translated C | caller guarantees that when `rows > 0 && cols > 0`, `diff` points to `rows` writable (possibly uninitialized) rows of `cols` `i16` values at `diff_stride`, `src8` and `pred8` are `CONVERT_TO_BYTEPTR`-encoded pointers to `rows` readable rows of `cols` `u16` values at `src_stride` and `pred_stride`, and `diff` does not alias those source rows. |
 | `libaom/aom_dsp/sum_squares.rs` | `fn aom_sum_squares_2d_i16_c` | translated C | caller guarantees that when `width > 0 && height > 0`, `src` points to `height` readable rows of `width` `i16` values at `src_stride`. |
@@ -2443,26 +2527,26 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 0 | 303 | 177 | translated C |
 | `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 0 | 82 | 57 | translated C |
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 0 | 8 | 13 | translated C |
-| `libaom/aom_dsp/fft.rs` | 25 | 25 | 3 | 1,941 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 6 | 6 | 1 | 162 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 4 | 4 | 7 | 277 | translated C |
-| `libaom/aom_dsp/flow_estimation/disflow.rs` | 17 | 17 | 0 | 652 | translated C |
-| `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 1 | 0 | 36 | translated C |
-| `libaom/aom_dsp/flow_estimation/ransac.rs` | 12 | 12 | 0 | 398 | translated C |
+| `libaom/aom_dsp/fft.rs` | 20 | 0 | 776 | 170 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 5 | 0 | 70 | 86 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 3 | 0 | 151 | 136 | translated C |
+| `libaom/aom_dsp/flow_estimation/disflow.rs` | 2 | 0 | 405 | 130 | translated C |
+| `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 0 | 0 | 32 | translated C |
+| `libaom/aom_dsp/flow_estimation/ransac.rs` | 1 | 0 | 243 | 49 | translated C |
 | `libaom/aom_dsp/fwd_txfm.rs` | 2 | 0 | 95 | 18 | translated C |
-| `libaom/aom_dsp/grain_table.rs` | 7 | 7 | 0 | 553 | translated C |
+| `libaom/aom_dsp/grain_table.rs` | 5 | 0 | 355 | 178 | translated C |
 | `libaom/aom_dsp/intrapred.rs` | 390 | 0 | 120 | 434 | translated C |
 | `libaom/aom_dsp/loopfilter.rs` | 42 | 0 | 215 | 86 | translated C |
-| `libaom/aom_dsp/noise_model.rs` | 54 | 54 | 7 | 2,510 | translated C |
-| `libaom/aom_dsp/noise_util.rs` | 8 | 8 | 1 | 253 | translated C |
+| `libaom/aom_dsp/noise_model.rs` | 29 | 0 | 931 | 999 | translated C |
+| `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 104 | 79 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 26 | 0 | 142 | 207 | translated C |
-| `libaom/aom_dsp/pyramid.rs` | 8 | 8 | 0 | 311 | translated C |
+| `libaom/aom_dsp/pyramid.rs` | 6 | 0 | 84 | 226 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 16 | 0 | 202 | 370 | translated C |
 | `libaom/aom_dsp/sad.rs` | 12 | 0 | 64 | 88 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 4 | 0 | 53 | 21 | translated C |
 | `libaom/aom_dsp/sse.rs` | 2 | 0 | 8 | 24 | translated C |
-| `libaom/aom_dsp/ssim.rs` | 6 | 6 | 32 | 132 | translated C |
+| `libaom/aom_dsp/ssim.rs` | 4 | 0 | 120 | 42 | translated C |
 | `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 27 | 53 | translated C |
 | `libaom/aom_dsp/variance.rs` | 136 | 0 | 607 | 411 | translated C |
@@ -2588,9 +2672,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 910 | 1,074 | translated C |
 | `libaom/av1/encoder/wedge_utils.rs` | 3 | 0 | 39 | 34 | translated C |
-| `libaom/third_party/fastfeat/fast.rs` | 1 | 1 | 0 | 19 | translated C |
-| `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 8,531 | translated C |
-| `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 181 | translated C |
 | `libaom/third_party/vector/vector.rs` | 10 | 0 | 35 | 115 | translated C |
 | `platform.rs` | 5 | 0 | 19 | 190 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
@@ -2750,6 +2831,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/types.rs` | 9 | yes |
 | `libaom/common/args_helper.rs` | 353 | yes |
 | `libaom/generated/config/aom_config.rs` | 0 | yes |
+| `libaom/third_party/fastfeat/fast.rs` | 3 | yes |
+| `libaom/third_party/fastfeat/fast_9.rs` | 124 | yes |
+| `libaom/third_party/fastfeat/nonmax.rs` | 107 | yes |
 | `libaom/types.rs` | 18 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 21 | yes |

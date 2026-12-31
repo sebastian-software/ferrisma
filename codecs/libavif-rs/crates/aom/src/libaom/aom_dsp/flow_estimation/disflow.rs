@@ -15,15 +15,11 @@
 // Ported from upstream/aom/aom_dsp/flow_estimation/disflow.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
 use crate::aom_dsp::flow_estimation::corner_detect::av1_compute_corner_list;
 use crate::aom_dsp::flow_estimation::ransac::ransac;
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
-use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::platform::c_assert;
-use crate::platform::libm::{fabs, floor, rint};
 use crate::types::*;
-use libc::{memcpy, memset};
 
 pub const DOWNSAMPLE_SHIFT: i32 = 3;
 pub const DOWNSAMPLE_FACTOR: i32 = 1 << DOWNSAMPLE_SHIFT;
@@ -31,576 +27,451 @@ pub const FLOW_UPSCALE_TAPS: i32 = 4;
 pub const FLOW_BORDER_INNER: i32 = DISFLOW_PATCH_SIZE >> 1 >> DOWNSAMPLE_SHIFT;
 pub const FLOW_BORDER_OUTER: i32 = FLOW_UPSCALE_TAPS / 2;
 pub const UPSAMPLE_CENTER_OFFSET: i32 = (DOWNSAMPLE_FACTOR - 1) / 2;
-static flow_upscale_filter: [[f64; 4]; 2] = [
-    [
-        -3 as f64 / 128.0f64,
-        29 as f64 / 128.0f64,
-        111 as f64 / 128.0f64,
-        -9 as f64 / 128.0f64,
-    ],
-    [
-        -9 as f64 / 128.0f64,
-        111 as f64 / 128.0f64,
-        29 as f64 / 128.0f64,
-        -3 as f64 / 128.0f64,
-    ],
-];
-#[inline]
-unsafe extern "C-unwind" fn get_cubic_kernel_dbl(x: f64, kernel: *mut f64) {
-    c_assert!(
-        0 as f64 <= x && x <= 1 as f64,
-        c"0 <= x && x <= 1",
-        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-        73,
-        c"get_cubic_kernel_dbl"
-    );
-    let x2: f64 = x * x;
-    let x3: f64 = x2 * x;
-    *kernel.offset(0) = -0.5f64 * x + x2 - 0.5f64 * x3;
-    *kernel.offset(1) = 1.0f64 - 2.5f64 * x2 + 1.5f64 * x3;
-    *kernel.offset(2) = 0.5f64 * x + 2.0f64 * x2 - 1.5f64 * x3;
-    *kernel.offset(3) = -0.5f64 * x2 + 0.5f64 * x3;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_cubic_kernel_int(x: f64, kernel: *mut i32) {
-    let mut kernel_dbl: [f64; 4] = [0.; 4];
-    get_cubic_kernel_dbl(x, kernel_dbl.as_mut_ptr());
-    *kernel.offset(0) = rint(kernel_dbl[0] * (1 << DISFLOW_INTERP_BITS) as f64) as i32;
-    *kernel.offset(1) = rint(kernel_dbl[1] * (1 << DISFLOW_INTERP_BITS) as f64) as i32;
-    *kernel.offset(2) = rint(kernel_dbl[2] * (1 << DISFLOW_INTERP_BITS) as f64) as i32;
-    *kernel.offset(3) = rint(kernel_dbl[3] * (1 << DISFLOW_INTERP_BITS) as f64) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_cubic_value_dbl(p: *const f64, kernel: *const f64) -> f64 {
-    return *kernel.offset(0) * *p.offset(0)
-        + *kernel.offset(1) * *p.offset(1)
-        + *kernel.offset(2) * *p.offset(2)
-        + *kernel.offset(3) * *p.offset(3);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_cubic_value_int(p: *const i32, kernel: *const i32) -> i32 {
-    return *kernel.offset(0) * *p.offset(0)
-        + *kernel.offset(1) * *p.offset(1)
-        + *kernel.offset(2) * *p.offset(2)
-        + *kernel.offset(3) * *p.offset(3);
-}
-#[inline]
-unsafe extern "C-unwind" fn bicubic_interp_one(
-    arr: *const f64,
-    stride: i32,
-    h_kernel: *const f64,
-    v_kernel: *const f64,
-) -> f64 {
-    let mut tmp: [f64; 4] = [0.; 4];
-    let mut i: i32 = -1;
-    while i < 3 {
-        tmp[(i + 1) as usize] =
-            get_cubic_value_dbl(&*arr.offset((i * stride - 1) as isize), h_kernel);
-        i += 1;
-    }
-    return get_cubic_value_dbl(tmp.as_mut_ptr(), v_kernel);
-}
-unsafe extern "C-unwind" fn determine_disflow_correspondence(
-    src_pyr: *const ImagePyramid,
-    ref_pyr: *const ImagePyramid,
-    corners: *mut CornerList,
-    flow: *const FlowField,
-    correspondences: *mut Correspondence,
-) -> i32 {
-    let width: i32 = (*flow).width;
-    let height: i32 = (*flow).height;
-    let stride: i32 = (*flow).stride;
-    let mut num_correspondences: i32 = 0;
-    let mut i: i32 = 0;
-    while i < (*corners).num_corners {
-        let x0: i32 = (*corners).corners[(2 * i) as usize];
-        let y0: i32 = (*corners).corners[(2 * i + 1) as usize];
-        let x: i32 = x0 - UPSAMPLE_CENTER_OFFSET;
-        let y: i32 = y0 - UPSAMPLE_CENTER_OFFSET;
-        let flow_x: i32 = x >> DOWNSAMPLE_SHIFT;
-        let flow_sub_x: f64 = (x & DOWNSAMPLE_FACTOR - 1) as f64 / DOWNSAMPLE_FACTOR as f64;
-        let flow_y: i32 = y >> DOWNSAMPLE_SHIFT;
-        let flow_sub_y: f64 = (y & DOWNSAMPLE_FACTOR - 1) as f64 / DOWNSAMPLE_FACTOR as f64;
-        if !(flow_x < 1 || flow_x + 2 >= width) {
-            if !(flow_y < 1 || flow_y + 2 >= height) {
-                let mut h_kernel: [f64; 4] = [0.; 4];
-                let mut v_kernel: [f64; 4] = [0.; 4];
-                get_cubic_kernel_dbl(flow_sub_x, h_kernel.as_mut_ptr());
-                get_cubic_kernel_dbl(flow_sub_y, v_kernel.as_mut_ptr());
-                let mut flow_u: f64 = bicubic_interp_one(
-                    &raw mut *((*flow).u).offset((flow_y * stride + flow_x) as isize),
-                    stride,
-                    h_kernel.as_mut_ptr() as *const f64,
-                    v_kernel.as_mut_ptr() as *const f64,
-                );
-                let mut flow_v: f64 = bicubic_interp_one(
-                    &raw mut *((*flow).v).offset((flow_y * stride + flow_x) as isize),
-                    stride,
-                    h_kernel.as_mut_ptr() as *const f64,
-                    v_kernel.as_mut_ptr() as *const f64,
-                );
-                let patch_tl_x: i32 = x0 - DISFLOW_PATCH_CENTER;
-                let patch_tl_y: i32 = y0 - DISFLOW_PATCH_CENTER;
-                aom_compute_flow_at_point_c(
-                    (*((*src_pyr).layers).offset(0)).buffer,
-                    (*((*ref_pyr).layers).offset(0)).buffer,
-                    patch_tl_x,
-                    patch_tl_y,
-                    (*((*src_pyr).layers).offset(0)).width,
-                    (*((*src_pyr).layers).offset(0)).height,
-                    (*((*src_pyr).layers).offset(0)).stride,
-                    &raw mut flow_u,
-                    &raw mut flow_v,
-                );
-                (*correspondences.offset(num_correspondences as isize)).x = x0 as f64;
-                (*correspondences.offset(num_correspondences as isize)).y = y0 as f64;
-                (*correspondences.offset(num_correspondences as isize)).rx = x0 as f64 + flow_u;
-                (*correspondences.offset(num_correspondences as isize)).ry = y0 as f64 + flow_v;
-                num_correspondences += 1;
-            }
-        }
-        i += 1;
-    }
-    return num_correspondences;
-}
-#[inline]
-unsafe extern "C-unwind" fn compute_flow_vector(
-    src: *const u8,
-    ref_0: *const u8,
-    width: i32,
-    height: i32,
-    stride: i32,
-    x: i32,
-    y: i32,
-    u: f64,
-    v: f64,
-    dx: *const i16,
-    dy: *const i16,
-    b: *mut i32,
-) {
-    memset(
-        b as *mut core::ffi::c_void,
-        0,
-        (2 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
-    );
-    let u_int: i32 = floor(u) as i32;
-    let v_int: i32 = floor(v) as i32;
-    let u_frac: f64 = u - floor(u) as f64;
-    let v_frac: f64 = v - floor(v) as f64;
-    let mut h_kernel: [i32; 4] = [0; 4];
-    let mut v_kernel: [i32; 4] = [0; 4];
-    get_cubic_kernel_int(u_frac, h_kernel.as_mut_ptr());
-    get_cubic_kernel_int(v_frac, v_kernel.as_mut_ptr());
-    let mut tmp_: [i32; 88] = [0; 88];
-    let tmp: *mut i32 = tmp_.as_mut_ptr().offset(DISFLOW_PATCH_SIZE as isize);
-    let x0: i32 = clamp(x + u_int, -9, width) as i32;
-    let y0: i32 = clamp(y + v_int, -9, height) as i32;
-    let mut i: i32 = -1;
-    while i < DISFLOW_PATCH_SIZE + 2 {
-        let y_w: i32 = y0 + i;
-        let mut j: i32 = 0;
-        while j < DISFLOW_PATCH_SIZE {
-            let x_w: i32 = x0 + j;
-            let mut arr: [i32; 4] = [0; 4];
-            arr[0] = *ref_0.offset((y_w * stride + (x_w - 1)) as isize) as i32;
-            arr[1] = *ref_0.offset((y_w * stride + (x_w + 0)) as isize) as i32;
-            arr[2] = *ref_0.offset((y_w * stride + (x_w + 1)) as isize) as i32;
-            arr[3] = *ref_0.offset((y_w * stride + (x_w + 2)) as isize) as i32;
-            *tmp.offset((i * DISFLOW_PATCH_SIZE + j) as isize) =
-                get_cubic_value_int(arr.as_mut_ptr(), h_kernel.as_mut_ptr() as *const i32)
-                    + (1 << 14 - 6 >> 1)
-                    >> 14 - 6;
-            j += 1;
-        }
-        i += 1;
-    }
-    let mut i_0: i32 = 0;
-    while i_0 < DISFLOW_PATCH_SIZE {
-        let mut j_0: i32 = 0;
-        while j_0 < DISFLOW_PATCH_SIZE {
-            let p: *const i32 =
-                &raw mut *tmp.offset((i_0 * DISFLOW_PATCH_SIZE + j_0) as isize) as *mut i32;
-            let arr_0: [i32; 4] = [
-                *p.offset(-DISFLOW_PATCH_SIZE as isize),
-                *p.offset(0),
-                *p.offset(DISFLOW_PATCH_SIZE as isize),
-                *p.offset((2 * DISFLOW_PATCH_SIZE) as isize),
-            ];
-            let result: i32 =
-                get_cubic_value_int(arr_0.as_ptr(), v_kernel.as_mut_ptr() as *const i32) as i32;
-            let round_bits: i32 = DISFLOW_INTERP_BITS + 6 - DISFLOW_DERIV_SCALE_LOG2;
-            let warped: i32 = result + (1 << round_bits >> 1) >> round_bits;
-            let src_px: i32 = (*src.offset((x + j_0 + (y + i_0) * stride) as isize) as i32) << 3;
-            let dt: i32 = warped - src_px;
-            *b.offset(0) += *dx.offset((i_0 * DISFLOW_PATCH_SIZE + j_0) as isize) as i32 * dt;
-            *b.offset(1) += *dy.offset((i_0 * DISFLOW_PATCH_SIZE + j_0) as isize) as i32 * dt;
-            j_0 += 1;
-        }
-        i_0 += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn sobel_filter(
-    src: *const u8,
-    src_stride: i32,
-    dst: *mut i16,
-    dst_stride: i32,
-    dir: i32,
-) {
-    let mut tmp_: [i16; 80] = [0; 80];
-    let tmp: *mut i16 = tmp_.as_mut_ptr().offset(DISFLOW_PATCH_SIZE as isize);
-    static sobel_a: [i16; 3] = [1 as i16, 0 as i16, -1 as i16];
-    static sobel_b: [i16; 3] = [1 as i16, 2 as i16, 1 as i16];
-    let taps: i32 = 3;
-    let h_kernel: *const i16 = if dir != 0 {
-        core::ptr::addr_of!(sobel_a).cast::<i16>()
-    } else {
-        core::ptr::addr_of!(sobel_b).cast::<i16>()
+
+#[forbid(unsafe_code)]
+mod core {
+    use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
+    use crate::platform::c_assert;
+    use crate::types::{
+        Correspondence, DISFLOW_DERIV_SCALE_LOG2, DISFLOW_INTERP_BITS, DISFLOW_MAX_ITR,
+        DISFLOW_PATCH_CENTER, DISFLOW_PATCH_SIZE, DISFLOW_STEP_SIZE, DISFLOW_STEP_SIZE_THRESOLD,
     };
-    let mut y: i32 = -1;
-    while y < DISFLOW_PATCH_SIZE + 1 {
-        let mut x: i32 = 0;
-        while x < DISFLOW_PATCH_SIZE {
-            let mut sum: i32 = 0;
-            let mut k: i32 = 0;
-            while k < taps {
-                sum += *h_kernel.offset(k as isize) as i32
-                    * *src.offset((y * src_stride + (x + k - 1)) as isize) as i32;
-                k += 1;
-            }
-            *tmp.offset((y * DISFLOW_PATCH_SIZE + x) as isize) = sum as i16;
-            x += 1;
-        }
-        y += 1;
-    }
-    let v_kernel: *const i16 = if dir != 0 {
-        core::ptr::addr_of!(sobel_b).cast::<i16>()
-    } else {
-        core::ptr::addr_of!(sobel_a).cast::<i16>()
+
+    use super::{
+        DOWNSAMPLE_FACTOR, DOWNSAMPLE_SHIFT, FLOW_BORDER_INNER, FLOW_BORDER_OUTER,
+        FLOW_UPSCALE_TAPS, UPSAMPLE_CENTER_OFFSET,
     };
-    let mut y_0: i32 = 0;
-    while y_0 < DISFLOW_PATCH_SIZE {
-        let mut x_0: i32 = 0;
-        while x_0 < DISFLOW_PATCH_SIZE {
-            let mut sum_0: i32 = 0;
-            let mut k_0: i32 = 0;
-            while k_0 < taps {
-                sum_0 += *v_kernel.offset(k_0 as isize) as i32
-                    * *tmp.offset(((y_0 + k_0 - 1) * DISFLOW_PATCH_SIZE + x_0) as isize) as i32;
-                k_0 += 1;
+
+    const PATCH: usize = DISFLOW_PATCH_SIZE as usize;
+    const FLOW_UPSCALE_FILTER: [[f64; 4]; 2] = [
+        [
+            -3.0f64 / 128.0f64,
+            29.0f64 / 128.0f64,
+            111.0f64 / 128.0f64,
+            -9.0f64 / 128.0f64,
+        ],
+        [
+            -9.0f64 / 128.0f64,
+            111.0f64 / 128.0f64,
+            29.0f64 / 128.0f64,
+            -3.0f64 / 128.0f64,
+        ],
+    ];
+
+    pub(super) struct SafeFlowField {
+        pub u: Vec<f64>,
+        pub v: Vec<f64>,
+        pub width: usize,
+        pub height: usize,
+        pub stride: usize,
+    }
+
+    impl SafeFlowField {
+        pub(super) fn try_new(frame_width: i32, frame_height: i32) -> Option<Self> {
+            // Preserve upstream's two fallible allocations (`FlowField` + `buf0`).
+            if crate::platform::faults::fails() {
+                return None;
             }
-            *dst.offset((y_0 * dst_stride + x_0) as isize) = sum_0 as i16;
-            x_0 += 1;
-        }
-        y_0 += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn compute_flow_matrix(
-    dx: *const i16,
-    dx_stride: i32,
-    dy: *const i16,
-    dy_stride: i32,
-    M: *mut f64,
-) {
-    let mut tmp: [i32; 4] = [0; 4];
-    let mut i: i32 = 0;
-    while i < DISFLOW_PATCH_SIZE {
-        let mut j: i32 = 0;
-        while j < DISFLOW_PATCH_SIZE {
-            tmp[0] += *dx.offset((i * dx_stride + j) as isize) as i32
-                * *dx.offset((i * dx_stride + j) as isize) as i32;
-            tmp[1] += *dx.offset((i * dx_stride + j) as isize) as i32
-                * *dy.offset((i * dy_stride + j) as isize) as i32;
-            tmp[3] += *dy.offset((i * dy_stride + j) as isize) as i32
-                * *dy.offset((i * dy_stride + j) as isize) as i32;
-            j += 1;
-        }
-        i += 1;
-    }
-    tmp[0] += 1;
-    tmp[3] += 1;
-    tmp[2] = tmp[1];
-    *M.offset(0) = tmp[0] as f64;
-    *M.offset(1) = tmp[1] as f64;
-    *M.offset(2) = tmp[2] as f64;
-    *M.offset(3) = tmp[3] as f64;
-}
-#[inline]
-unsafe extern "C-unwind" fn invert_2x2(M: *const f64, M_inv: *mut f64) {
-    let det: f64 = *M.offset(0) * *M.offset(3) - *M.offset(1) * *M.offset(2);
-    c_assert!(
-        det >= 1 as f64,
-        c"det >= 1",
-        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-        404,
-        c"invert_2x2"
-    );
-    let det_inv: f64 = 1 as f64 / det;
-    *M_inv.offset(0) = *M.offset(3) * det_inv;
-    *M_inv.offset(1) = -*M.offset(1) * det_inv;
-    *M_inv.offset(2) = -*M.offset(2) * det_inv;
-    *M_inv.offset(3) = *M.offset(0) * det_inv;
-}
-pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
-    src: *const u8,
-    ref_0: *const u8,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    stride: i32,
-    u: *mut f64,
-    v: *mut f64,
-) {
-    let mut M: [f64; 4] = [0.; 4];
-    let mut M_inv: [f64; 4] = [0.; 4];
-    let mut b: [i32; 2] = [0; 2];
-    let mut dx: [i16; 64] = [0; 64];
-    let mut dy: [i16; 64] = [0; 64];
-    let src_patch: *const u8 = &*src.offset((y * stride + x) as isize) as *const u8;
-    sobel_filter(src_patch, stride, dx.as_mut_ptr(), DISFLOW_PATCH_SIZE, 1);
-    sobel_filter(src_patch, stride, dy.as_mut_ptr(), DISFLOW_PATCH_SIZE, 0);
-    compute_flow_matrix(
-        dx.as_mut_ptr(),
-        DISFLOW_PATCH_SIZE,
-        dy.as_mut_ptr(),
-        DISFLOW_PATCH_SIZE,
-        M.as_mut_ptr(),
-    );
-    invert_2x2(M.as_mut_ptr(), M_inv.as_mut_ptr());
-    let mut itr: i32 = 0;
-    while itr < DISFLOW_MAX_ITR {
-        compute_flow_vector(
-            src,
-            ref_0,
-            width,
-            height,
-            stride,
-            x,
-            y,
-            *u,
-            *v,
-            dx.as_mut_ptr(),
-            dy.as_mut_ptr(),
-            b.as_mut_ptr(),
-        );
-        let step_u: f64 = M_inv[0] * b[0] as f64 + M_inv[1] * b[1] as f64;
-        let step_v: f64 = M_inv[2] * b[0] as f64 + M_inv[3] * b[1] as f64;
-        *u += fclamp(step_u * DISFLOW_STEP_SIZE, -2 as f64, 2 as f64);
-        *v += fclamp(step_v * DISFLOW_STEP_SIZE, -2 as f64, 2 as f64);
-        if fabs(step_u) + fabs(step_v) < DISFLOW_STEP_SIZE_THRESOLD {
-            break;
-        }
-        itr += 1;
-    }
-}
-unsafe extern "C-unwind" fn fill_flow_field_borders(
-    flow: *mut f64,
-    width: i32,
-    height: i32,
-    stride: i32,
-) {
-    let left_index: i32 = FLOW_BORDER_INNER;
-    let right_index: i32 = width - FLOW_BORDER_INNER - 1;
-    let top_index: i32 = FLOW_BORDER_INNER;
-    let bottom_index: i32 = height - FLOW_BORDER_INNER - 1;
-    let mut i: i32 = top_index;
-    while i <= bottom_index {
-        let row: *mut f64 = flow.offset((i * stride) as isize);
-        let left: f64 = *row.offset(left_index as isize);
-        let mut j: i32 = -FLOW_BORDER_OUTER;
-        while j < left_index {
-            *row.offset(j as isize) = left;
-            j += 1;
-        }
-        i += 1;
-    }
-    let mut i_0: i32 = top_index;
-    while i_0 <= bottom_index {
-        let row_0: *mut f64 = flow.offset((i_0 * stride) as isize);
-        let right: f64 = *row_0.offset(right_index as isize);
-        let mut j_0: i32 = right_index + 1;
-        while j_0 < width + FLOW_BORDER_OUTER {
-            *row_0.offset(j_0 as isize) = right;
-            j_0 += 1;
-        }
-        i_0 += 1;
-    }
-    let top_row: *const f64 = flow
-        .offset((top_index * stride) as isize)
-        .offset(-(FLOW_BORDER_OUTER as isize));
-    let mut i_1: i32 = -FLOW_BORDER_OUTER;
-    while i_1 < top_index {
-        let row_1: *mut f64 = flow
-            .offset((i_1 * stride) as isize)
-            .offset(-(FLOW_BORDER_OUTER as isize));
-        let length: usize = (width + 2 * FLOW_BORDER_OUTER) as usize;
-        memcpy(
-            row_1 as *mut core::ffi::c_void,
-            top_row as *const core::ffi::c_void,
-            length.wrapping_mul(::core::mem::size_of::<f64>() as usize),
-        );
-        i_1 += 1;
-    }
-    let bottom_row: *const f64 = flow
-        .offset((bottom_index * stride) as isize)
-        .offset(-(FLOW_BORDER_OUTER as isize));
-    let mut i_2: i32 = bottom_index + 1;
-    while i_2 < height + FLOW_BORDER_OUTER {
-        let row_2: *mut f64 = flow
-            .offset((i_2 * stride) as isize)
-            .offset(-(FLOW_BORDER_OUTER as isize));
-        let length_0: usize = (width + 2 * FLOW_BORDER_OUTER) as usize;
-        memcpy(
-            row_2 as *mut core::ffi::c_void,
-            bottom_row as *const core::ffi::c_void,
-            length_0.wrapping_mul(::core::mem::size_of::<f64>() as usize),
-        );
-        i_2 += 1;
-    }
-}
-unsafe extern "C-unwind" fn upscale_flow_component(
-    flow: *mut f64,
-    cur_width: i32,
-    cur_height: i32,
-    stride: i32,
-    tmpbuf: *mut f64,
-) {
-    let half_len: i32 = FLOW_UPSCALE_TAPS / 2;
-    c_assert!(
-        half_len <= 4 / 2,
-        c"half_len <= FLOW_BORDER_OUTER",
-        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-        548,
-        c"upscale_flow_component"
-    );
-    let mut i: i32 = 0;
-    while i < cur_height {
-        let mut j: i32 = 0;
-        while j < cur_width {
-            let mut left: f64 = 0 as f64;
-            let mut k: i32 = -half_len;
-            while k < half_len {
-                left += *flow.offset((i * stride + (j + k)) as isize)
-                    * flow_upscale_filter[0][(k + half_len) as usize];
-                k += 1;
+            let width = (frame_width >> DOWNSAMPLE_SHIFT) as usize;
+            let height = (frame_height >> DOWNSAMPLE_SHIFT) as usize;
+            let outer = FLOW_BORDER_OUTER as usize;
+            let stride = width + 2 * outer;
+            let flow_size = stride.checked_mul(height + 2 * outer)?;
+            if crate::platform::faults::fails() {
+                return None;
             }
-            *tmpbuf.offset((i * stride + (2 * j + 0)) as isize) = 2.0f64 * left;
-            let mut right: f64 = 0 as f64;
-            let mut k_0: i32 = -(half_len - 1);
-            while k_0 < half_len + 1 {
-                right += *flow.offset((i * stride + (j + k_0)) as isize)
-                    * flow_upscale_filter[1][(k_0 + (half_len - 1)) as usize];
-                k_0 += 1;
-            }
-            *tmpbuf.offset((i * stride + (2 * j + 1)) as isize) = 2.0f64 * right;
-            j += 1;
+            let mut u = Vec::new();
+            u.try_reserve_exact(flow_size).ok()?;
+            u.resize(flow_size, 0.0f64);
+            let mut v = Vec::new();
+            v.try_reserve_exact(flow_size).ok()?;
+            v.resize(flow_size, 0.0f64);
+            Some(Self {
+                u,
+                v,
+                width,
+                height,
+                stride,
+            })
         }
-        i += 1;
-    }
-    let top_row: *const f64 = &raw mut *tmpbuf.offset(0) as *mut f64;
-    let mut i_0: i32 = -FLOW_BORDER_OUTER;
-    while i_0 < 0 {
-        let row: *mut f64 = &raw mut *tmpbuf.offset((i_0 * stride) as isize) as *mut f64;
-        memcpy(
-            row as *mut core::ffi::c_void,
-            top_row as *const core::ffi::c_void,
-            ((2 * cur_width) as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-        );
-        i_0 += 1;
-    }
-    let bottom_row: *const f64 =
-        &raw mut *tmpbuf.offset(((cur_height - 1) * stride) as isize) as *mut f64;
-    let mut i_1: i32 = cur_height;
-    while i_1 < cur_height + FLOW_BORDER_OUTER {
-        let row_0: *mut f64 = &raw mut *tmpbuf.offset((i_1 * stride) as isize) as *mut f64;
-        memcpy(
-            row_0 as *mut core::ffi::c_void,
-            bottom_row as *const core::ffi::c_void,
-            ((2 * cur_width) as usize).wrapping_mul(::core::mem::size_of::<f64>() as usize),
-        );
-        i_1 += 1;
-    }
-    let upscaled_width: i32 = cur_width * 2;
-    let mut i_2: i32 = 0;
-    while i_2 < cur_height {
-        let mut j_0: i32 = 0;
-        while j_0 < upscaled_width {
-            let mut top: f64 = 0 as f64;
-            let mut k_1: i32 = -half_len;
-            while k_1 < half_len {
-                top += *tmpbuf.offset(((i_2 + k_1) * stride + j_0) as isize)
-                    * flow_upscale_filter[0][(k_1 + half_len) as usize];
-                k_1 += 1;
-            }
-            *flow.offset((2 * i_2 * stride + j_0) as isize) = top;
-            let mut bottom: f64 = 0 as f64;
-            let mut k_2: i32 = -(half_len - 1);
-            while k_2 < half_len + 1 {
-                bottom += *tmpbuf.offset(((i_2 + k_2) * stride + j_0) as isize)
-                    * flow_upscale_filter[1][(k_2 + (half_len - 1)) as usize];
-                k_2 += 1;
-            }
-            *flow.offset(((2 * i_2 + 1) * stride + j_0) as isize) = bottom;
-            j_0 += 1;
+
+        #[inline]
+        fn idx(&self, x: isize, y: isize) -> usize {
+            let outer = FLOW_BORDER_OUTER as isize;
+            ((y + outer) as usize) * self.stride + ((x + outer) as usize)
         }
-        i_2 += 1;
     }
-}
-unsafe extern "C-unwind" fn compute_flow_field(
-    src_pyr: *const ImagePyramid,
-    ref_pyr: *const ImagePyramid,
-    n_levels: i32,
-    flow: *mut FlowField,
-) -> bool {
-    let current_block: u64;
-    let mut mem_status: bool = 1 != 0;
-    let flow_u: *mut f64 = (*flow).u;
-    let flow_v: *mut f64 = (*flow).v;
-    let mut tmpbuf0: *mut f64 = 0 as *mut f64;
-    let mut tmpbuf: *mut f64 = 0 as *mut f64;
-    if n_levels < 2 {
-        tmpbuf0 = 0 as *mut f64;
-        tmpbuf = 0 as *mut f64;
-        current_block = 0;
-    } else {
-        let layer1_height: i32 = (*((*src_pyr).layers).offset(1)).height >> DOWNSAMPLE_SHIFT;
-        let tmpbuf_size: usize =
-            ((layer1_height + 2 * FLOW_BORDER_OUTER) * (*flow).stride) as usize;
-        tmpbuf0 = aom_malloc(tmpbuf_size.wrapping_mul(::core::mem::size_of::<f64>() as usize))
-            as *mut f64;
-        if tmpbuf0.is_null() {
-            mem_status = 0 != 0;
-            current_block = 1;
+
+    #[inline]
+    fn get_cubic_kernel_dbl(x: f64) -> [f64; 4] {
+        c_assert!(
+            0.0f64 <= x && x <= 1.0f64,
+            c"0 <= x && x <= 1",
+            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+            73,
+            c"get_cubic_kernel_dbl"
+        );
+        let x2 = x * x;
+        let x3 = x2 * x;
+        [
+            -0.5f64 * x + x2 - 0.5f64 * x3,
+            1.0f64 - 2.5f64 * x2 + 1.5f64 * x3,
+            0.5f64 * x + 2.0f64 * x2 - 1.5f64 * x3,
+            -0.5f64 * x2 + 0.5f64 * x3,
+        ]
+    }
+
+    #[inline]
+    fn get_cubic_kernel_int(x: f64) -> [i32; 4] {
+        let kd = get_cubic_kernel_dbl(x);
+        let scale = (1 << DISFLOW_INTERP_BITS) as f64;
+        [
+            (kd[0] * scale).round_ties_even() as i32,
+            (kd[1] * scale).round_ties_even() as i32,
+            (kd[2] * scale).round_ties_even() as i32,
+            (kd[3] * scale).round_ties_even() as i32,
+        ]
+    }
+
+    #[inline]
+    fn get_cubic_value_dbl(p: &[f64], kernel: &[f64; 4]) -> f64 {
+        kernel[0] * p[0] + kernel[1] * p[1] + kernel[2] * p[2] + kernel[3] * p[3]
+    }
+
+    #[inline]
+    fn get_cubic_value_int(p: &[i32; 4], kernel: &[i32; 4]) -> i32 {
+        kernel[0] * p[0] + kernel[1] * p[1] + kernel[2] * p[2] + kernel[3] * p[3]
+    }
+
+    #[inline]
+    fn bicubic_interp_one(
+        arr: &[f64],
+        center_idx: usize,
+        stride: usize,
+        h_kernel: &[f64; 4],
+        v_kernel: &[f64; 4],
+    ) -> f64 {
+        let mut tmp = [0.0f64; 4];
+        for (slot, row_off) in (-1isize..3).enumerate() {
+            let start = (center_idx as isize + row_off * stride as isize - 1) as usize;
+            tmp[slot] = get_cubic_value_dbl(&arr[start..start + 4], h_kernel);
+        }
+        get_cubic_value_dbl(&tmp, v_kernel)
+    }
+
+    /// Computes horizontal (`dir != 0`) or vertical (`dir == 0`) Sobel gradient
+    /// on the 8x8 interior of a 10x10 `src_patch` (`[y-1..y+9] x [x-1..x+9]`).
+    #[inline]
+    fn sobel_filter(src_patch: &[u8; 100], dst: &mut [i16; 64], dir: bool) {
+        const SOBEL_A: [i16; 3] = [1, 0, -1];
+        const SOBEL_B: [i16; 3] = [1, 2, 1];
+        let h_kernel = if dir { &SOBEL_A } else { &SOBEL_B };
+        let v_kernel = if dir { &SOBEL_B } else { &SOBEL_A };
+
+        // 10 rows of 8 entries (rows -1..9 relative to the 8x8 patch).
+        let mut tmp = [0i16; 80];
+        for y in 0..PATCH + 2 {
+            let src_row = y * 10;
+            let tmp_row = y * PATCH;
+            for x in 0..PATCH {
+                let mut sum = 0i32;
+                for k in 0..3 {
+                    sum += h_kernel[k] as i32 * src_patch[src_row + x + k] as i32;
+                }
+                tmp[tmp_row + x] = sum as i16;
+            }
+        }
+        for y in 0..PATCH {
+            let dst_row = y * PATCH;
+            for x in 0..PATCH {
+                let mut sum = 0i32;
+                for k in 0..3 {
+                    sum += v_kernel[k] as i32 * tmp[(y + k) * PATCH + x] as i32;
+                }
+                dst[dst_row + x] = sum as i16;
+            }
+        }
+    }
+
+    #[inline]
+    fn compute_flow_matrix(dx: &[i16; 64], dy: &[i16; 64]) -> [f64; 4] {
+        let mut tmp = [0i32; 4];
+        for i in 0..64 {
+            let gx = dx[i] as i32;
+            let gy = dy[i] as i32;
+            tmp[0] += gx * gx;
+            tmp[1] += gx * gy;
+            tmp[3] += gy * gy;
+        }
+        tmp[0] += 1;
+        tmp[3] += 1;
+        tmp[2] = tmp[1];
+        [tmp[0] as f64, tmp[1] as f64, tmp[2] as f64, tmp[3] as f64]
+    }
+
+    #[inline]
+    fn invert_2x2(m: &[f64; 4]) -> [f64; 4] {
+        let det = m[0] * m[3] - m[1] * m[2];
+        c_assert!(
+            det >= 1.0f64,
+            c"det >= 1",
+            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+            404,
+            c"invert_2x2"
+        );
+        let det_inv = 1.0f64 / det;
+        [
+            m[3] * det_inv,
+            -m[1] * det_inv,
+            -m[2] * det_inv,
+            m[0] * det_inv,
+        ]
+    }
+
+    /// Evaluates one Lucas-Kanade residual vector `b` from the 10x10 `src_patch`
+    /// and the 11x11 `ref_patch` (`[y0-1..y0+10] x [x0-1..x0+10]`).
+    #[inline]
+    fn compute_flow_vector_from_patches(
+        src_patch: &[u8; 100],
+        ref_patch: &[u8; 121],
+        u_frac: f64,
+        v_frac: f64,
+        dx: &[i16; 64],
+        dy: &[i16; 64],
+    ) -> [i32; 2] {
+        let h_kernel = get_cubic_kernel_int(u_frac);
+        let v_kernel = get_cubic_kernel_int(v_frac);
+
+        // 11 rows of 8 horizontally interpolated values (i = -1..10).
+        let mut tmp = [0i32; 88];
+        for i in 0..PATCH + 3 {
+            let ref_row = i * 11;
+            let tmp_row = i * PATCH;
+            for j in 0..PATCH {
+                let arr = [
+                    ref_patch[ref_row + j] as i32,
+                    ref_patch[ref_row + j + 1] as i32,
+                    ref_patch[ref_row + j + 2] as i32,
+                    ref_patch[ref_row + j + 3] as i32,
+                ];
+                tmp[tmp_row + j] =
+                    (get_cubic_value_int(&arr, &h_kernel) + (1 << (14 - 6 - 1))) >> (14 - 6);
+            }
+        }
+
+        let round_bits = DISFLOW_INTERP_BITS + 6 - DISFLOW_DERIV_SCALE_LOG2;
+        let round_add = 1 << (round_bits - 1);
+        let mut b = [0i32; 2];
+        for i in 0..PATCH {
+            let p_row = (i + 1) * PATCH;
+            let src_row = (i + 1) * 10 + 1;
+            for j in 0..PATCH {
+                let arr = [
+                    tmp[p_row - PATCH + j],
+                    tmp[p_row + j],
+                    tmp[p_row + PATCH + j],
+                    tmp[p_row + 2 * PATCH + j],
+                ];
+                let result = get_cubic_value_int(&arr, &v_kernel);
+                let warped = (result + round_add) >> round_bits;
+                let src_px = (src_patch[src_row + j] as i32) << 3;
+                let dt = warped - src_px;
+                let d_idx = i * PATCH + j;
+                b[0] += dx[d_idx] as i32 * dt;
+                b[1] += dy[d_idx] as i32 * dt;
+            }
+        }
+        b
+    }
+
+    pub(super) fn compute_flow_at_point_with_reader<F>(
+        src_patch: &[u8; 100],
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        u: &mut f64,
+        v: &mut f64,
+        mut read_ref_patch: F,
+    ) where
+        F: FnMut(i32, i32) -> [u8; 121],
+    {
+        let mut dx = [0i16; 64];
+        let mut dy = [0i16; 64];
+        sobel_filter(src_patch, &mut dx, true);
+        sobel_filter(src_patch, &mut dy, false);
+        let m = compute_flow_matrix(&dx, &dy);
+        let m_inv = invert_2x2(&m);
+
+        for _ in 0..DISFLOW_MAX_ITR {
+            let u_floor = u.floor();
+            let v_floor = v.floor();
+            let u_int = u_floor as i32;
+            let v_int = v_floor as i32;
+            let u_frac = *u - u_floor;
+            let v_frac = *v - v_floor;
+            let x0 = clamp(x + u_int, -9, width);
+            let y0 = clamp(y + v_int, -9, height);
+            let ref_patch = read_ref_patch(x0, y0);
+            let b =
+                compute_flow_vector_from_patches(src_patch, &ref_patch, u_frac, v_frac, &dx, &dy);
+            let step_u = m_inv[0] * b[0] as f64 + m_inv[1] * b[1] as f64;
+            let step_v = m_inv[2] * b[0] as f64 + m_inv[3] * b[1] as f64;
+            *u += fclamp(step_u * DISFLOW_STEP_SIZE, -2.0f64, 2.0f64);
+            *v += fclamp(step_v * DISFLOW_STEP_SIZE, -2.0f64, 2.0f64);
+            if step_u.abs() + step_v.abs() < DISFLOW_STEP_SIZE_THRESOLD {
+                break;
+            }
+        }
+    }
+
+    fn fill_flow_field_borders(flow: &mut [f64], width: usize, height: usize, stride: usize) {
+        let outer = FLOW_BORDER_OUTER as usize;
+        let inner = FLOW_BORDER_INNER as usize;
+        let left_index = inner;
+        let right_index = width - inner - 1;
+        let top_index = inner;
+        let bottom_index = height - inner - 1;
+
+        for i in top_index..bottom_index + 1 {
+            let row_start = (i + outer) * stride;
+            let left = flow[row_start + outer + left_index];
+            flow[row_start..row_start + outer + left_index].fill(left);
+        }
+
+        for i in top_index..bottom_index + 1 {
+            let row_start = (i + outer) * stride;
+            let right = flow[row_start + outer + right_index];
+            flow[row_start + outer + right_index + 1..row_start + width + 2 * outer].fill(right);
+        }
+
+        let row_len = width + 2 * outer;
+        let top_row_start = (top_index + outer) * stride;
+        for i in 0..top_index + outer {
+            let dst_start = i * stride;
+            flow.copy_within(top_row_start..top_row_start + row_len, dst_start);
+        }
+
+        let bottom_row_start = (bottom_index + outer) * stride;
+        for i in bottom_index + 1 + outer..height + 2 * outer {
+            let dst_start = i * stride;
+            flow.copy_within(bottom_row_start..bottom_row_start + row_len, dst_start);
+        }
+    }
+
+    fn upscale_flow_component(
+        flow: &mut [f64],
+        cur_width: usize,
+        cur_height: usize,
+        stride: usize,
+        tmpbuf: &mut [f64],
+    ) {
+        let outer = FLOW_BORDER_OUTER as usize;
+        let half_len = (FLOW_UPSCALE_TAPS / 2) as usize;
+        c_assert!(
+            half_len <= outer,
+            c"half_len <= FLOW_BORDER_OUTER",
+            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+            548,
+            c"upscale_flow_component"
+        );
+
+        for i in 0..cur_height {
+            let src_row = (i + outer) * stride;
+            let dst_row = (i + outer) * stride;
+            for j in 0..cur_width {
+                let mut left = 0.0f64;
+                for k in 0..2 * half_len {
+                    left += flow[src_row + outer + j + k - half_len] * FLOW_UPSCALE_FILTER[0][k];
+                }
+                tmpbuf[dst_row + 2 * j] = 2.0f64 * left;
+
+                let mut right = 0.0f64;
+                for k in 0..2 * half_len {
+                    right +=
+                        flow[src_row + outer + j + k + 1 - half_len] * FLOW_UPSCALE_FILTER[1][k];
+                }
+                tmpbuf[dst_row + 2 * j + 1] = 2.0f64 * right;
+            }
+        }
+
+        let upscaled_width = cur_width * 2;
+        let top_src = outer * stride;
+        for i in 0..outer {
+            let dst = i * stride;
+            tmpbuf.copy_within(top_src..top_src + upscaled_width, dst);
+        }
+        let bottom_src = (cur_height - 1 + outer) * stride;
+        for i in cur_height + outer..cur_height + 2 * outer {
+            let dst = i * stride;
+            tmpbuf.copy_within(bottom_src..bottom_src + upscaled_width, dst);
+        }
+
+        for i in 0..cur_height {
+            let dst_top_row = (2 * i + outer) * stride + outer;
+            let dst_bot_row = (2 * i + 1 + outer) * stride + outer;
+            for j in 0..upscaled_width {
+                let mut top = 0.0f64;
+                for k in 0..2 * half_len {
+                    top +=
+                        tmpbuf[(i + outer + k - half_len) * stride + j] * FLOW_UPSCALE_FILTER[0][k];
+                }
+                flow[dst_top_row + j] = top;
+
+                let mut bottom = 0.0f64;
+                for k in 0..2 * half_len {
+                    bottom += tmpbuf[(i + outer + k + 1 - half_len) * stride + j]
+                        * FLOW_UPSCALE_FILTER[1][k];
+                }
+                flow[dst_bot_row + j] = bottom;
+            }
+        }
+    }
+
+    pub(super) fn compute_flow_field<F>(
+        layer_dims: &[(i32, i32)],
+        flow: &mut SafeFlowField,
+        mut compute_point: F,
+    ) -> bool
+    where
+        F: FnMut(usize, i32, i32, &mut f64, &mut f64),
+    {
+        let n_levels = layer_dims.len();
+        let outer = FLOW_BORDER_OUTER as usize;
+        let mut tmpbuf = if n_levels >= 2 {
+            let layer1_height = (layer_dims[1].1 >> DOWNSAMPLE_SHIFT) as usize;
+            let tmpbuf_size = (layer1_height + 2 * outer) * flow.stride;
+            if crate::platform::faults::fails() {
+                return false;
+            }
+            let mut v = Vec::new();
+            if v.try_reserve_exact(tmpbuf_size).is_err() {
+                return false;
+            }
+            v.resize(tmpbuf_size, 0.0f64);
+            v
         } else {
-            tmpbuf = tmpbuf0.offset((FLOW_BORDER_OUTER * (*flow).stride) as isize);
-            current_block = 0;
-        }
-    }
-    match current_block {
-        0 => {
-            let mut level: i32 = n_levels - 1;
-            while level >= 1 {
-                let cur_layer: *const PyramidLayer =
-                    &raw mut *((*src_pyr).layers).offset(level as isize) as *mut PyramidLayer;
-                let cur_width: i32 = (*cur_layer).width;
-                let cur_height: i32 = (*cur_layer).height;
-                let cur_stride: i32 = (*cur_layer).stride;
-                let src_buffer: *const u8 = (*cur_layer).buffer;
-                let ref_buffer: *const u8 = (*((*ref_pyr).layers).offset(level as isize)).buffer;
-                let cur_flow_width: i32 = cur_width >> DOWNSAMPLE_SHIFT;
-                let cur_flow_height: i32 = cur_height >> DOWNSAMPLE_SHIFT;
-                let cur_flow_stride: i32 = (*flow).stride;
-                let mut i: i32 = FLOW_BORDER_INNER;
-                while i < cur_flow_height - FLOW_BORDER_INNER {
-                    let mut j: i32 = FLOW_BORDER_INNER;
-                    while j < cur_flow_width - FLOW_BORDER_INNER {
-                        let flow_field_idx: i32 = i * cur_flow_stride + j;
-                        let patch_center_x: i32 = (j << DOWNSAMPLE_SHIFT) + UPSAMPLE_CENTER_OFFSET;
-                        let patch_center_y: i32 = (i << DOWNSAMPLE_SHIFT) + UPSAMPLE_CENTER_OFFSET;
-                        let patch_tl_x: i32 = patch_center_x - DISFLOW_PATCH_CENTER;
-                        let patch_tl_y: i32 = patch_center_y - DISFLOW_PATCH_CENTER;
+            Vec::new()
+        };
+
+        let inner = FLOW_BORDER_INNER as usize;
+        let stride = flow.stride;
+
+        for level in (1..n_levels).rev() {
+            let (cur_width, cur_height) = layer_dims[level];
+            let cur_flow_width = (cur_width >> DOWNSAMPLE_SHIFT) as usize;
+            let cur_flow_height = (cur_height >> DOWNSAMPLE_SHIFT) as usize;
+
+            if cur_flow_height > 2 * inner && cur_flow_width > 2 * inner {
+                for i in inner..cur_flow_height - inner {
+                    for j in inner..cur_flow_width - inner {
+                        let flow_idx = flow.idx(j as isize, i as isize);
+                        let patch_center_x =
+                            ((j as i32) << DOWNSAMPLE_SHIFT) + UPSAMPLE_CENTER_OFFSET;
+                        let patch_center_y =
+                            ((i as i32) << DOWNSAMPLE_SHIFT) + UPSAMPLE_CENTER_OFFSET;
+                        let patch_tl_x = patch_center_x - DISFLOW_PATCH_CENTER;
+                        let patch_tl_y = patch_center_y - DISFLOW_PATCH_CENTER;
                         c_assert!(
                             patch_tl_x >= 0,
                             c"patch_tl_x >= 0",
@@ -615,121 +486,183 @@ unsafe extern "C-unwind" fn compute_flow_field(
                             670,
                             c"compute_flow_field"
                         );
-                        aom_compute_flow_at_point_c(
-                            src_buffer,
-                            ref_buffer,
+                        compute_point(
+                            level,
                             patch_tl_x,
                             patch_tl_y,
-                            cur_width,
-                            cur_height,
-                            cur_stride,
-                            &raw mut *flow_u.offset(flow_field_idx as isize),
-                            &raw mut *flow_v.offset(flow_field_idx as isize),
+                            &mut flow.u[flow_idx],
+                            &mut flow.v[flow_idx],
                         );
-                        j += 1;
-                    }
-                    i += 1;
-                }
-                fill_flow_field_borders(flow_u, cur_flow_width, cur_flow_height, cur_flow_stride);
-                fill_flow_field_borders(flow_v, cur_flow_width, cur_flow_height, cur_flow_stride);
-                if level > 0 {
-                    let upscale_flow_width: i32 = cur_flow_width << 1;
-                    let upscale_flow_height: i32 = cur_flow_height << 1;
-                    let upscale_stride: i32 = (*flow).stride;
-                    upscale_flow_component(
-                        flow_u,
-                        cur_flow_width,
-                        cur_flow_height,
-                        cur_flow_stride,
-                        tmpbuf,
-                    );
-                    upscale_flow_component(
-                        flow_v,
-                        cur_flow_width,
-                        cur_flow_height,
-                        cur_flow_stride,
-                        tmpbuf,
-                    );
-                    let next_layer: *const PyramidLayer = &raw mut *((*src_pyr).layers)
-                        .offset((level - 1) as isize)
-                        as *mut PyramidLayer;
-                    let next_flow_width: i32 = (*next_layer).width >> DOWNSAMPLE_SHIFT;
-                    let next_flow_height: i32 = (*next_layer).height >> DOWNSAMPLE_SHIFT;
-                    if next_flow_width > upscale_flow_width {
-                        c_assert!(
-                            next_flow_width == upscale_flow_width + 1,
-                            c"next_flow_width == upscale_flow_width + 1",
-                            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-                            705,
-                            c"compute_flow_field"
-                        );
-                        let mut i_0: i32 = 0;
-                        while i_0 < upscale_flow_height {
-                            let index: i32 = i_0 * upscale_stride + upscale_flow_width;
-                            *flow_u.offset(index as isize) = *flow_u.offset((index - 1) as isize);
-                            *flow_v.offset(index as isize) = *flow_v.offset((index - 1) as isize);
-                            i_0 += 1;
-                        }
-                    }
-                    if next_flow_height > upscale_flow_height {
-                        c_assert!(
-                            next_flow_height == upscale_flow_height + 1,
-                            c"next_flow_height == upscale_flow_height + 1",
-                            c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
-                            715,
-                            c"compute_flow_field"
-                        );
-                        let mut j_0: i32 = 0;
-                        while j_0 < next_flow_width {
-                            let index_0: i32 = upscale_flow_height * upscale_stride + j_0;
-                            *flow_u.offset(index_0 as isize) =
-                                *flow_u.offset((index_0 - upscale_stride) as isize);
-                            *flow_v.offset(index_0 as isize) =
-                                *flow_v.offset((index_0 - upscale_stride) as isize);
-                            j_0 += 1;
-                        }
                     }
                 }
-                level -= 1;
+            }
+
+            fill_flow_field_borders(&mut flow.u, cur_flow_width, cur_flow_height, stride);
+            fill_flow_field_borders(&mut flow.v, cur_flow_width, cur_flow_height, stride);
+
+            if level > 0 {
+                let upscale_flow_width = cur_flow_width << 1;
+                let upscale_flow_height = cur_flow_height << 1;
+                upscale_flow_component(
+                    &mut flow.u,
+                    cur_flow_width,
+                    cur_flow_height,
+                    stride,
+                    &mut tmpbuf,
+                );
+                upscale_flow_component(
+                    &mut flow.v,
+                    cur_flow_width,
+                    cur_flow_height,
+                    stride,
+                    &mut tmpbuf,
+                );
+
+                let (next_w, next_h) = layer_dims[level - 1];
+                let next_flow_width = (next_w >> DOWNSAMPLE_SHIFT) as usize;
+                let next_flow_height = (next_h >> DOWNSAMPLE_SHIFT) as usize;
+
+                if next_flow_width > upscale_flow_width {
+                    c_assert!(
+                        next_flow_width == upscale_flow_width + 1,
+                        c"next_flow_width == upscale_flow_width + 1",
+                        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+                        705,
+                        c"compute_flow_field"
+                    );
+                    for i in 0..upscale_flow_height {
+                        let idx = flow.idx(upscale_flow_width as isize, i as isize);
+                        flow.u[idx] = flow.u[idx - 1];
+                        flow.v[idx] = flow.v[idx - 1];
+                    }
+                }
+                if next_flow_height > upscale_flow_height {
+                    c_assert!(
+                        next_flow_height == upscale_flow_height + 1,
+                        c"next_flow_height == upscale_flow_height + 1",
+                        c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
+                        715,
+                        c"compute_flow_field"
+                    );
+                    for j in 0..next_flow_width {
+                        let idx = flow.idx(j as isize, upscale_flow_height as isize);
+                        flow.u[idx] = flow.u[idx - stride];
+                        flow.v[idx] = flow.v[idx - stride];
+                    }
+                }
             }
         }
-        _ => {}
+        true
     }
-    aom_free(tmpbuf0 as *mut core::ffi::c_void);
-    return mem_status;
-}
-unsafe extern "C-unwind" fn alloc_flow_field(
-    frame_width: i32,
-    frame_height: i32,
-) -> *mut FlowField {
-    let flow: *mut FlowField =
-        aom_malloc(::core::mem::size_of::<FlowField>() as usize) as *mut FlowField;
-    if flow.is_null() {
-        return 0 as *mut FlowField;
+
+    pub(super) fn determine_disflow_correspondence<F>(
+        corners_xy: &[i32],
+        num_corners: usize,
+        flow: &SafeFlowField,
+        mut refine_point: F,
+    ) -> Option<Vec<Correspondence>>
+    where
+        F: FnMut(i32, i32, &mut f64, &mut f64),
+    {
+        if crate::platform::faults::fails() {
+            return None;
+        }
+        let mut correspondences = Vec::new();
+        correspondences.try_reserve_exact(num_corners).ok()?;
+
+        let width = flow.width as i32;
+        let height = flow.height as i32;
+        let stride = flow.stride;
+
+        for i in 0..num_corners {
+            let x0 = corners_xy[2 * i];
+            let y0 = corners_xy[2 * i + 1];
+            let x = x0 - UPSAMPLE_CENTER_OFFSET;
+            let y = y0 - UPSAMPLE_CENTER_OFFSET;
+            let flow_x = x >> DOWNSAMPLE_SHIFT;
+            let flow_sub_x = (x & (DOWNSAMPLE_FACTOR - 1)) as f64 / DOWNSAMPLE_FACTOR as f64;
+            let flow_y = y >> DOWNSAMPLE_SHIFT;
+            let flow_sub_y = (y & (DOWNSAMPLE_FACTOR - 1)) as f64 / DOWNSAMPLE_FACTOR as f64;
+
+            if flow_x < 1 || flow_x + 2 >= width {
+                continue;
+            }
+            if flow_y < 1 || flow_y + 2 >= height {
+                continue;
+            }
+
+            let h_kernel = get_cubic_kernel_dbl(flow_sub_x);
+            let v_kernel = get_cubic_kernel_dbl(flow_sub_y);
+            let center_idx = flow.idx(flow_x as isize, flow_y as isize);
+            let mut flow_u = bicubic_interp_one(&flow.u, center_idx, stride, &h_kernel, &v_kernel);
+            let mut flow_v = bicubic_interp_one(&flow.v, center_idx, stride, &h_kernel, &v_kernel);
+
+            let patch_tl_x = x0 - DISFLOW_PATCH_CENTER;
+            let patch_tl_y = y0 - DISFLOW_PATCH_CENTER;
+            refine_point(patch_tl_x, patch_tl_y, &mut flow_u, &mut flow_v);
+
+            correspondences.push(Correspondence {
+                x: x0 as f64,
+                y: y0 as f64,
+                rx: x0 as f64 + flow_u,
+                ry: y0 as f64 + flow_v,
+            });
+        }
+        Some(correspondences)
     }
-    (*flow).width = frame_width >> DOWNSAMPLE_SHIFT;
-    (*flow).height = frame_height >> DOWNSAMPLE_SHIFT;
-    (*flow).stride = (*flow).width + 2 * FLOW_BORDER_OUTER;
-    let flow_size: usize =
-        ((*flow).stride as usize).wrapping_mul(((*flow).height + 2 * FLOW_BORDER_OUTER) as usize);
-    (*flow).buf0 = aom_calloc(
-        (2 as usize).wrapping_mul(flow_size),
-        ::core::mem::size_of::<f64>() as usize,
-    ) as *mut f64;
-    if ((*flow).buf0).is_null() {
-        aom_free(flow as *mut core::ffi::c_void);
-        return 0 as *mut FlowField;
+}
+
+// SAFETY: caller guarantees `src` is readable over `[y - 1 .. y + 9] x [x - 1 .. x + 9]`
+// at `stride`, `ref_0` is readable over `[y0 - 1 .. y0 + 10] x [x0 - 1 .. x0 + 10]`
+// for any clamped `(x0, y0)` in `[-9..=width] x [-9..=height]` reached during
+// iteration, and `u` and `v` are valid, initialized, non-overlapping `*mut f64`.
+pub unsafe extern "C-unwind" fn aom_compute_flow_at_point_c(
+    src: *const u8,
+    ref_0: *const u8,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    stride: i32,
+    u: *mut f64,
+    v: *mut f64,
+) {
+    let mut src_patch = [0u8; 100];
+    for r in 0..10usize {
+        let row_ptr = src.offset(((y - 1 + r as i32) * stride + (x - 1)) as isize);
+        let row = ::core::slice::from_raw_parts(row_ptr, 10);
+        src_patch[r * 10..r * 10 + 10].copy_from_slice(row);
     }
-    (*flow).u = ((*flow).buf0)
-        .offset((FLOW_BORDER_OUTER * (*flow).stride) as isize)
-        .offset(FLOW_BORDER_OUTER as isize);
-    (*flow).v = ((*flow).u).offset(flow_size as isize);
-    return flow;
+
+    let mut u_val = *u;
+    let mut v_val = *v;
+    core::compute_flow_at_point_with_reader(
+        &src_patch,
+        x,
+        y,
+        width,
+        height,
+        &mut u_val,
+        &mut v_val,
+        |x0, y0| {
+            let mut ref_patch = [0u8; 121];
+            for i in 0..11usize {
+                let row_ptr = ref_0.offset(((y0 - 1 + i as i32) * stride + (x0 - 1)) as isize);
+                let row = ::core::slice::from_raw_parts(row_ptr, 11);
+                ref_patch[i * 11..i * 11 + 11].copy_from_slice(row);
+            }
+            ref_patch
+        },
+    );
+    *u = u_val;
+    *v = v_val;
 }
-unsafe extern "C-unwind" fn free_flow_field(flow: *mut FlowField) {
-    aom_free((*flow).buf0 as *mut core::ffi::c_void);
-    aom_free(flow as *mut core::ffi::c_void);
-}
+
+// SAFETY: caller guarantees `src` and `ref_0` point to valid
+// `YV12_BUFFER_CONFIG` buffers with allocated `y_pyramid` (and `src.corners`),
+// `motion_models` points to `num_motion_models` writable `MotionModel` entries,
+// and `mem_alloc_failed` is valid for writes. Shared reads of `src`/`ref_0`
+// pyramids and corners never take `&mut` references to shared structs.
 pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
     type_0: TransformationType,
     src: *mut YV12_BUFFER_CONFIG,
@@ -740,20 +673,18 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
     num_motion_models: i32,
     mem_alloc_failed: *mut bool,
 ) -> bool {
-    let src_pyramid: *mut ImagePyramid = (*src).y_pyramid as *mut ImagePyramid;
-    let src_corners: *mut CornerList = (*src).corners as *mut CornerList;
-    let ref_pyramid: *mut ImagePyramid = (*ref_0).y_pyramid as *mut ImagePyramid;
-    let src_layers: i32 =
-        aom_compute_pyramid(src, bit_depth, DISFLOW_PYRAMID_LEVELS, src_pyramid) as i32;
-    let ref_layers: i32 =
-        aom_compute_pyramid(ref_0, bit_depth, DISFLOW_PYRAMID_LEVELS, ref_pyramid) as i32;
+    let src_pyramid = (*src).y_pyramid;
+    let src_corners = (*src).corners;
+    let ref_pyramid = (*ref_0).y_pyramid;
+    let src_layers = aom_compute_pyramid(src, bit_depth, DISFLOW_PYRAMID_LEVELS, src_pyramid);
+    let ref_layers = aom_compute_pyramid(ref_0, bit_depth, DISFLOW_PYRAMID_LEVELS, ref_pyramid);
     if src_layers < 0 || ref_layers < 0 {
-        *mem_alloc_failed = 1 != 0;
-        return 0 != 0;
+        *mem_alloc_failed = true;
+        return false;
     }
     if !av1_compute_corner_list(src, bit_depth, downsample_level, src_corners) {
-        *mem_alloc_failed = 1 != 0;
-        return 0 != 0;
+        *mem_alloc_failed = true;
+        return false;
     }
     c_assert!(
         src_layers == ref_layers,
@@ -762,57 +693,140 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_disflow(
         788,
         c"av1_compute_global_motion_disflow"
     );
-    let src_width: i32 = (*((*src_pyramid).layers).offset(0)).width;
-    let src_height: i32 = (*((*src_pyramid).layers).offset(0)).height;
+
+    let n_levels = src_layers as usize;
+    let src_layer_slice = ::core::slice::from_raw_parts((*src_pyramid).layers, n_levels);
+    let ref_layer_slice = ::core::slice::from_raw_parts((*ref_pyramid).layers, n_levels);
+    let src_width = src_layer_slice[0].width;
+    let src_height = src_layer_slice[0].height;
     c_assert!(
-        (*((*ref_pyramid).layers).offset(0)).width == src_width,
+        ref_layer_slice[0].width == src_width,
         c"ref_pyramid->layers[0].width == src_width",
         c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
         792,
         c"av1_compute_global_motion_disflow"
     );
     c_assert!(
-        (*((*ref_pyramid).layers).offset(0)).height == src_height,
+        ref_layer_slice[0].height == src_height,
         c"ref_pyramid->layers[0].height == src_height",
         c"upstream/aom/aom_dsp/flow_estimation/disflow.c",
         793,
         c"av1_compute_global_motion_disflow"
     );
-    let flow: *mut FlowField = alloc_flow_field(src_width, src_height);
-    if flow.is_null() {
-        *mem_alloc_failed = 1 != 0;
-        return 0 != 0;
+
+    let Some(mut flow) = core::SafeFlowField::try_new(src_width, src_height) else {
+        *mem_alloc_failed = true;
+        return false;
+    };
+
+    let mut layer_dims = [(0i32, 0i32); 32];
+    for (lvl, layer) in src_layer_slice.iter().enumerate() {
+        layer_dims[lvl] = (layer.width, layer.height);
     }
-    if !compute_flow_field(src_pyramid, ref_pyramid, src_layers, flow) {
-        *mem_alloc_failed = 1 != 0;
-        free_flow_field(flow);
-        return 0 != 0;
+
+    let ok = core::compute_flow_field(&layer_dims[..n_levels], &mut flow, |level, x, y, u, v| {
+        let s = src_layer_slice[level];
+        let r = ref_layer_slice[level];
+        aom_compute_flow_at_point_c(
+            s.buffer,
+            r.buffer,
+            x,
+            y,
+            s.width,
+            s.height,
+            s.stride,
+            u as *mut f64,
+            v as *mut f64,
+        );
+    });
+    if !ok {
+        *mem_alloc_failed = true;
+        return false;
     }
-    let correspondences: *mut Correspondence = aom_malloc(
-        ((*src_corners).num_corners as usize)
-            .wrapping_mul(::core::mem::size_of::<Correspondence>() as usize),
-    ) as *mut Correspondence;
-    if correspondences.is_null() {
-        *mem_alloc_failed = 1 != 0;
-        free_flow_field(flow);
-        return 0 != 0;
-    }
-    let num_correspondences: i32 = determine_disflow_correspondence(
-        src_pyramid,
-        ref_pyramid,
-        src_corners,
-        flow,
-        correspondences,
-    ) as i32;
-    let result: bool = ransac(
-        correspondences,
-        num_correspondences,
+
+    let num_corners = (*src_corners).num_corners.max(0) as usize;
+    let corners_xy = ::core::slice::from_raw_parts(
+        (&raw const (*src_corners).corners).cast::<i32>(),
+        2 * num_corners,
+    );
+    let s0 = src_layer_slice[0];
+    let r0 = ref_layer_slice[0];
+    let Some(correspondences) = core::determine_disflow_correspondence(
+        corners_xy,
+        num_corners,
+        &flow,
+        |patch_tl_x, patch_tl_y, flow_u, flow_v| {
+            aom_compute_flow_at_point_c(
+                s0.buffer,
+                r0.buffer,
+                patch_tl_x,
+                patch_tl_y,
+                s0.width,
+                s0.height,
+                s0.stride,
+                flow_u as *mut f64,
+                flow_v as *mut f64,
+            );
+        },
+    ) else {
+        *mem_alloc_failed = true;
+        return false;
+    };
+
+    ransac(
+        correspondences.as_ptr(),
+        correspondences.len() as i32,
         type_0,
         motion_models,
         num_motion_models,
         mem_alloc_failed,
-    );
-    aom_free(correspondences as *mut core::ffi::c_void);
-    free_flow_field(flow);
-    return result;
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_flow_at_point_recovers_small_translation() {
+        const W: i32 = 48;
+        const H: i32 = 48;
+        let mut src = vec![0u8; (W * H) as usize];
+        let mut ref_img = vec![0u8; (W * H) as usize];
+        for y in 0..H {
+            for x in 0..W {
+                let fx = x as f64 * 0.25;
+                let fy = y as f64 * 0.30;
+                src[(y * W + x) as usize] = (128.0 + 60.0 * (fx.sin() * fy.cos()))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+        // Shift reference by (+1, +1) so src(x, y) matches ref(x + 1, y + 1).
+        for y in 0..H {
+            for x in 0..W {
+                let sx = (x - 1).clamp(0, W - 1);
+                let sy = (y - 1).clamp(0, H - 1);
+                ref_img[(y * W + x) as usize] = src[(sy * W + sx) as usize];
+            }
+        }
+        let mut u = 0.0f64;
+        let mut v = 0.0f64;
+        // SAFETY: (20, 20) is well inside the 48x48 frame for 8x8 patches + borders.
+        unsafe {
+            aom_compute_flow_at_point_c(
+                src.as_ptr(),
+                ref_img.as_ptr(),
+                20,
+                20,
+                W,
+                H,
+                W,
+                &raw mut u,
+                &raw mut v,
+            );
+        }
+        assert!((u - 1.0).abs() < 0.2, "expected u ~ 1.0, got {u}");
+        assert!((v - 1.0).abs() < 0.2, "expected v ~ 1.0, got {v}");
+    }
 }
