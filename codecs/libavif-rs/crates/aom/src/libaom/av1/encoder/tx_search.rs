@@ -13161,31 +13161,39 @@ mod raw_tx {
         cpi: *const AV1_COMP,
         x: *mut MACROBLOCK,
         tx_type_map_cap: usize,
+        mi_w: usize,
+        mi_h: usize,
+        eob_cap: usize,
         last_qmatrix: *const qm_val_t,
     }
 
     impl RawTxSearchOps {
         // SAFETY: caller guarantees `cpi` (when non-null) is valid for concurrent read access
         // across tile threads, `x` is exclusively owned by this tile thread and disjoint from
-        // `(*cpi).common`/`sf`/`oxcf`, and `(*x).e_mbd.tx_type_map` (when non-null) has at least
-        // `(mi_size_high[bs] - 1) * tx_type_map_stride + mi_size_wide[bs]` writable bytes.
+        // `(*cpi).common`/`sf`/`oxcf`, `(*x).e_mbd.tx_type_map` (when non-null) has at least
+        // `(mi_size_high[bs] - 1) * tx_type_map_stride + mi_size_wide[bs]` writable bytes,
+        // `(*x).plane[p].eobs` / `txb_entropy_ctx` have at least `mi_size_wide[bs] * mi_size_high[bs]`
+        // entries, and `above_txfm_context` / `left_txfm_context` cover `mi_size_wide[bs]` / `mi_size_high[bs]`.
         #[inline(always)]
         pub(super) unsafe fn new(cpi: *const AV1_COMP, x: *mut MACROBLOCK, bs: BLOCK_SIZE) -> Self {
             let xd = &(*x).e_mbd;
+            let (h, w) = (
+                mi_size_high[bs as usize] as usize,
+                mi_size_wide[bs as usize] as usize,
+            );
             let cap = if xd.tx_type_map.is_null() {
                 0
             } else {
                 let st = xd.tx_type_map_stride.max(0) as usize;
-                let (h, w) = (
-                    mi_size_high[bs as usize] as usize,
-                    mi_size_wide[bs as usize] as usize,
-                );
                 h.saturating_sub(1).saturating_mul(st).saturating_add(w)
             };
             Self {
                 cpi,
                 x,
                 tx_type_map_cap: cap,
+                mi_w: w,
+                mi_h: h,
+                eob_cap: w.saturating_mul(h).max(1),
                 last_qmatrix: ::core::ptr::null(),
             }
         }
@@ -13236,14 +13244,19 @@ mod raw_tx {
             blk: i32,
             f: impl FnOnce(&mut u16, &mut u8) -> R,
         ) -> R {
+            assert!(
+                (0..MAX_MB_PLANE as i32).contains(&p) && blk >= 0 && (blk as usize) < self.eob_cap
+            );
             let (ep, cp) = self.with_x(|x| {
                 (
                     x.plane[p as usize].eobs,
                     x.plane[p as usize].txb_entropy_ctx,
                 )
             });
-            // SAFETY: `eobs` and `txb_entropy_ctx` are disjoint per-plane arrays with entry `blk`.
-            let (e, c) = unsafe { (&mut *ep.offset(blk as isize), &mut *cp.offset(blk as isize)) };
+            assert!(!ep.is_null() && !cp.is_null());
+            // SAFETY: `p`, `blk < self.eob_cap`, and non-null `ep`/`cp` are checked above;
+            // `eobs` and `txb_entropy_ctx` are disjoint per-plane arrays.
+            let (e, c) = unsafe { (&mut *ep.add(blk as usize), &mut *cp.add(blk as usize)) };
             f(e, c)
         }
 
@@ -13610,9 +13623,19 @@ mod raw_tx {
                 &raw mut x2s,
                 &raw mut txb_c,
             );
+            if let F::CopyTxfmCtxs(ta, tl, w, h) = &op {
+                assert!(
+                    *w <= 32
+                        && *h <= 32
+                        && *w <= ta.len()
+                        && *h <= tl.len()
+                        && *w <= self.mi_w
+                        && *h <= self.mi_h
+                );
+            }
             // SAFETY: `self.cpi` and `self.x` are valid per the entrypoint contract; all plane
-            // buffers, entropy/txfm context arrays, and transform/quantization descriptors satisfy
-            // each libaom helper's alignment, bounds, and non-aliasing preconditions.
+            // buffers, entropy/txfm context arrays (bounds-checked above), and transform/quantization
+            // descriptors satisfy each libaom helper's alignment, bounds, and non-aliasing preconditions.
             unsafe {
                 let cm = &raw const (*cpi).common;
                 match op {

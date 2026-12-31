@@ -2606,7 +2606,6 @@ mod core_impl {
 
     pub(super) enum MotionFfi<'a> {
         CheckScaledRef(i32),
-        InitSubpelParams(BLOCK_SIZE, &'a MV, Option<&'a [i32; 5]>),
         MvBitCost(MV, MV, bool),
         IntProMe(BLOCK_SIZE, i32, i32, &'a MV, i32, i32),
         GetRefMv(i32),
@@ -2631,14 +2630,7 @@ mod core_impl {
             i32,
             &'a mut MB_MODE_INFO,
         ),
-        RefineWarpedMv(
-            usize,
-            i32,
-            BLOCK_SIZE,
-            &'a SUBPEL_MOTION_SEARCH_PARAMS,
-            SEARCH_METHODS,
-            i32,
-        ),
+        RefineWarpedMv(usize, i32, BLOCK_SIZE, MV, SEARCH_METHODS, i32),
         UpdateNumProjRef,
     }
 
@@ -2647,7 +2639,6 @@ mod core_impl {
         I32(i32),
         Bool(bool),
         Mv(int_mv),
-        SubpelParams(SUBPEL_MOTION_SEARCH_PARAMS),
         MotionMode(MOTION_MODE),
         OptU8(Option<u8>),
         Unit,
@@ -2683,7 +2674,7 @@ mod core_impl {
             &'a mut [u32],
         ),
         VfPlane(i32, BLOCK_SIZE),
-        SdfLastRef(i32, BLOCK_SIZE, buf_2d),
+        SdfLastRef(i32, BLOCK_SIZE),
         ModelRdCurvfit(BLOCK_SIZE, i64, i32),
         SwitchableRate(InterpFilter, i32),
         BlockYrd(BLOCK_SIZE, TX_SIZE, &'a mut RD_STATS, &'a mut i32),
@@ -2728,14 +2719,17 @@ mod core_impl {
         FindBestRefMvs(MV_REFERENCE_FRAME),
         FindRefDv(&'a mut int_mv, i32, i32),
         InitIntrabcFullpel(BLOCK_SIZE, &'a mut MV, FULLPEL_MV),
-        IntrabcHashSearch(&'a FULLPEL_MOTION_SEARCH_PARAMS, &'a mut FULLPEL_MV),
+        IntrabcHashSearch(
+            &'a super::raw_nonrd::IntrabcParamsHandle,
+            &'a mut FULLPEL_MV,
+        ),
         IntrabcFullSearch(
             FULLPEL_MV,
-            &'a mut FULLPEL_MOTION_SEARCH_PARAMS,
+            &'a mut super::raw_nonrd::IntrabcParamsHandle,
             i32,
             &'a mut FULLPEL_MV,
         ),
-        IntrabcProbeSad(&'a FULLPEL_MOTION_SEARCH_PARAMS, FULLPEL_MV),
+        IntrabcProbeSad(&'a super::raw_nonrd::IntrabcParamsHandle, FULLPEL_MV),
         IsDvValid(MV, i32, i32, BLOCK_SIZE, i32),
         InitEstimateIntraArgs,
         ForeachEstimateIntra(
@@ -2763,7 +2757,7 @@ mod core_impl {
 
     pub(super) enum IntraMiscFfiRes {
         RefMvs(int_mv, int_mv),
-        FullpelParams(FULLPEL_MOTION_SEARCH_PARAMS),
+        FullpelParams(super::raw_nonrd::IntrabcParamsHandle),
         IntraArgs(estimate_block_intra_args),
         ModePair(PREDICTION_MODE, PREDICTION_MODE),
         I32(i32),
@@ -2790,9 +2784,13 @@ mod core_impl {
             fm: &mut FULLPEL_MV,
             st: &mut FULLPEL_MV_STATS,
         ) -> u32;
+        #[allow(clippy::too_many_arguments)]
         fn subpel_search(
             &mut self,
-            p: &SUBPEL_MOTION_SEARCH_PARAMS,
+            bs: BLOCK_SIZE,
+            rmv: &MV,
+            cl: Option<&[i32; 5]>,
+            forced_stop: Option<SUBPEL_FORCE_STOP>,
             smv: MV,
             bst: Option<&FULLPEL_MV_STATS>,
             agg: bool,
@@ -2935,16 +2933,11 @@ mod core_impl {
         });
         let rv = rdcost_calc(r_mv, 0, rdmult) <= best_rd_sofar;
         if rv {
-            let MotionFfiRes::SubpelParams(mut ms_params) = ops.motion_ffi(
-                MotionFfi::InitSubpelParams(bsize, &ref_mv, Some(&cost_list)),
-            ) else {
-                unreachable!()
-            };
             let fp_well = fullpel_performed_well(bsize, full_var_rd);
-            if fi.reduce_mv_pel_precision_highmotion != 0
+            let forced_stop = if fi.reduce_mv_pel_precision_highmotion != 0
                 || fi.reduce_mv_pel_precision_lowcomplex != 0
             {
-                ms_params.forced_stop = subpel_select(
+                Some(subpel_select(
                     fi.avg_frame_low_motion,
                     fi.reduce_mv_pel_precision_highmotion,
                     fi.reduce_mv_pel_precision_lowcomplex,
@@ -2959,8 +2952,10 @@ mod core_impl {
                     ref_mv,
                     start_mv,
                     fp_well,
-                );
-            }
+                ))
+            } else {
+                None
+            };
             let subpel_start_mv = safe_get_mv_from_fullmv(&out_fullmv);
             let aggressive = use_aggressive_subpel_search_method(
                 qindex,
@@ -2971,7 +2966,10 @@ mod core_impl {
             );
             let mut final_mv = super::mv_bits(*tmp_mv).1;
             let in_range = ops.subpel_search(
-                &ms_params,
+                bsize,
+                &ref_mv,
+                Some(&cost_list),
+                forced_stop,
                 subpel_start_mv,
                 Some(&best_mv_stats),
                 aggressive,
@@ -3053,15 +3051,10 @@ mod core_impl {
             let best_mv_fp = super::mv_bits(int_mv { as_mv: cur_mv }).2;
             frame_mv[NEWMV as usize][ref_frame as usize] = int_mv { as_mv: cur_mv };
 
-            let MotionFfiRes::SubpelParams(mut ms_params) =
-                ops.motion_ffi(MotionFfi::InitSubpelParams(bsize, &ref_mv, None))
-            else {
-                unreachable!()
-            };
-            if fi.reduce_mv_pel_precision_highmotion != 0
+            let forced_stop = if fi.reduce_mv_pel_precision_highmotion != 0
                 || fi.reduce_mv_pel_precision_lowcomplex != 0
             {
-                ms_params.forced_stop = subpel_select(
+                Some(subpel_select(
                     fi.avg_frame_low_motion,
                     fi.reduce_mv_pel_precision_highmotion,
                     fi.reduce_mv_pel_precision_lowcomplex,
@@ -3076,12 +3069,17 @@ mod core_impl {
                     ref_mv,
                     FULLPEL_MV { row: 0, col: 0 },
                     false,
-                );
-            }
+                ))
+            } else {
+                None
+            };
             let start_mv = safe_get_mv_from_fullmv(&best_mv_fp);
             let mut out_mv = cur_mv;
             ops.subpel_search(
-                &ms_params,
+                bsize,
+                &ref_mv,
+                None,
+                forced_stop,
                 start_mv,
                 None,
                 false,
@@ -3943,16 +3941,11 @@ mod core_impl {
                             unreachable!()
                         };
                         let (ref_mv_int, ref_mv_s, _) = super::mv_bits(ref_mv);
-                        let MotionFfiRes::SubpelParams(sp) =
-                            ops.motion_ffi(MotionFfi::InitSubpelParams(bsize, &ref_mv_s, None))
-                        else {
-                            unreachable!()
-                        };
                         ops.motion_ffi(MotionFfi::RefineWarpedMv(
                             ref0,
                             total_samples,
                             bsize,
-                            &sp,
+                            ref_mv_s,
                             fi.warp_search_method,
                             fi.warp_search_iters,
                         ));
@@ -4135,12 +4128,12 @@ mod core_impl {
         ) else {
             unreachable!()
         };
-        fullms_params.mv_limits.col_min = (tile.mi_col_start - mi_col) * MI_SIZE;
-        fullms_params.mv_limits.col_max =
-            (tile.mi_col_end - mi_col) * MI_SIZE - block_size_wide[bsize as usize] as i32;
-        fullms_params.mv_limits.row_min = (tile.mi_row_start - mi_row) * MI_SIZE;
-        fullms_params.mv_limits.row_max =
-            (tile.mi_row_end - mi_row) * MI_SIZE - block_size_high[bsize as usize] as i32;
+        fullms_params.set_mv_limits(FullMvLimits {
+            col_min: (tile.mi_col_start - mi_col) * MI_SIZE,
+            col_max: (tile.mi_col_end - mi_col) * MI_SIZE - block_size_wide[bsize as usize] as i32,
+            row_min: (tile.mi_row_start - mi_row) * MI_SIZE,
+            row_max: (tile.mi_row_end - mi_row) * MI_SIZE - block_size_high[bsize as usize] as i32,
+        });
 
         let mut best_fullmv = FULLPEL_MV { row: 0, col: 0 };
         let mut bestsme = i32::MAX;
@@ -4168,7 +4161,7 @@ mod core_impl {
                 let (sme, mv_fp) = intrabc_miss_probe_core(
                     fi.rt_intrabc_miss_mode,
                     start_mv,
-                    fullms_params.mv_limits,
+                    fullms_params.mv_limits(),
                     |cand_mv| {
                         let dv = safe_get_mv_from_fullmv(&cand_mv);
                         let IntraMiscFfiRes::Bool(valid) = ops.intra_misc_ffi(
@@ -4917,11 +4910,8 @@ mod core_impl {
             && yv12_mb[LAST_FRAME as usize][0].width == fi.width
             && yv12_mb[LAST_FRAME as usize][0].height == fi.height
         {
-            let PredVarFfiRes::I32(y_sad) = ops.pred_var_ffi(PredVarFfi::SdfLastRef(
-                0,
-                bsize,
-                yv12_mb[LAST_FRAME as usize][0],
-            )) else {
+            let PredVarFfiRes::I32(y_sad) = ops.pred_var_ffi(PredVarFfi::SdfLastRef(0, bsize))
+            else {
                 unreachable!()
             };
             if y_sad == 0 {
@@ -5004,11 +4994,7 @@ mod core_impl {
                         source_variance,
                         fi.num_planes,
                         &mut cs,
-                        |plane, bs| match ops.pred_var_ffi(PredVarFfi::SdfLastRef(
-                            plane,
-                            bs,
-                            yv12_mb[LAST_FRAME as usize][plane as usize],
-                        )) {
+                        |plane, bs| match ops.pred_var_ffi(PredVarFfi::SdfLastRef(plane, bs)) {
                             PredVarFfiRes::I32(v) => v,
                             _ => unreachable!(),
                         },
@@ -6020,6 +6006,20 @@ fn read_filter_x(f: int_interpfilters) -> (u32, u16) {
 mod raw_nonrd {
     use super::*;
 
+    pub(super) struct IntrabcParamsHandle(FULLPEL_MOTION_SEARCH_PARAMS);
+
+    impl IntrabcParamsHandle {
+        #[inline(always)]
+        pub(super) fn mv_limits(&self) -> FullMvLimits {
+            self.0.mv_limits
+        }
+
+        #[inline(always)]
+        pub(super) fn set_mv_limits(&mut self, lim: FullMvLimits) {
+            self.0.mv_limits = lim;
+        }
+    }
+
     pub(super) struct RawNonrdOps<'a> {
         cpi: *mut AV1_COMP,
         x: *mut MACROBLOCK,
@@ -6027,6 +6027,7 @@ mod raw_nonrd {
         tx_map_cap: usize,
         tmp_buffer: Option<&'a mut [PRED_BUFFER; 4]>,
         pred_buf: Option<&'a mut [MaybeUninit<u8>; 49152]>,
+        last_ref_bufs: [buf_2d; 3],
     }
 
     impl<'a> RawNonrdOps<'a> {
@@ -6053,6 +6054,7 @@ mod raw_nonrd {
                 tx_map_cap: (*ctx).num_4x4_blk.max(0) as usize,
                 tmp_buffer,
                 pred_buf,
+                last_ref_bufs: [core_impl::ZERO_BUF_2D; 3],
             }
         }
 
@@ -6346,16 +6348,24 @@ mod raw_nonrd {
         #[inline(always)]
         fn subpel_search(
             &mut self,
-            p: &SUBPEL_MOTION_SEARCH_PARAMS,
+            bs: BLOCK_SIZE,
+            rmv: &MV,
+            cl: Option<&[i32; 5]>,
+            forced_stop: Option<SUBPEL_FORCE_STOP>,
             smv: MV,
             bst: Option<&FULLPEL_MV_STATS>,
             agg: bool,
             ri: usize,
             out: &mut MV,
         ) -> bool {
-            let (cpi, mut dis, st, z) = (
+            assert!(ri < REF_FRAMES as usize);
+            let mut sp = MaybeUninit::<SUBPEL_MOTION_SEARCH_PARAMS>::zeroed();
+            let (cpi, x, mut dis, spp, clp, st, z) = (
                 self.cpi,
+                self.x,
                 0i32,
+                sp.as_mut_ptr(),
+                cl.map_or(ptr::null(), |a| a.as_ptr()),
                 bst.map_or(ptr::null(), ptr::from_ref),
                 ptr::null_mut(),
             );
@@ -6365,8 +6375,14 @@ mod raw_nonrd {
                     .wrapping_add(ri),
                 &raw mut dis,
             );
-            // SAFETY: `cpi`, `xd`, `p`, `ps`, and `out` are valid for subpel motion search; `ri < REF_FRAMES`.
+            // SAFETY: `cpi`, `x`, `xd`, `ps` (`ri < REF_FRAMES` checked above), `clp`, and `out`
+            // are valid for subpel motion search; `sp` is initialized before use.
             unsafe {
+                av1_make_default_subpel_ms_params(spp, cpi, x, bs, rmv, clp);
+                let mut p = sp.assume_init();
+                if let Some(fs) = forced_stop {
+                    p.forced_stop = fs;
+                }
                 if av1_is_subpelmv_in_range(&raw const p.mv_limits, smv) == 0 {
                     return false;
                 }
@@ -6378,7 +6394,17 @@ mod raw_nonrd {
                         .find_fractional_mv_step
                         .expect("non-null")
                 };
-                f(xd, &raw const (*cpi).common, p, smv, st, out, dp, ps, z);
+                f(
+                    xd,
+                    &raw const (*cpi).common,
+                    &raw const p,
+                    smv,
+                    st,
+                    out,
+                    dp,
+                    ps,
+                    z,
+                );
                 true
             }
         }
@@ -6423,11 +6449,6 @@ mod raw_nonrd {
                             )
                         })))
                     }
-                    M::InitSubpelParams(bs, rmv, cl) => {
-                        let clp = cl.map_or(ptr::null(), |a| a.as_ptr());
-                        av1_make_default_subpel_ms_params(spp, cpi, x, bs, rmv, clp);
-                        R::SubpelParams(sp.assume_init())
-                    }
                     M::MvBitCost(mv, rmv, dv) => {
                         let (j, c) = if dv {
                             (
@@ -6458,6 +6479,9 @@ mod raw_nonrd {
                             spm,
                             us,
                         );
+                        if rf == LAST_FRAME as MV_REFERENCE_FRAME {
+                            self.last_ref_bufs = ym[LAST_FRAME as usize];
+                        }
                         R::Unit
                     }
                     M::SetupCompPred(rf, dst, np) => {
@@ -6465,6 +6489,9 @@ mod raw_nonrd {
                         if !yv.is_null() {
                             let sf = get_ref_scale_factors_const(cm, rf);
                             av1_setup_pred_block(xd, dst.as_mut_ptr(), yv, sf, sf, np);
+                            if rf == LAST_FRAME as MV_REFERENCE_FRAME {
+                                self.last_ref_bufs = *dst;
+                            }
                         }
                         R::Unit
                     }
@@ -6508,12 +6535,14 @@ mod raw_nonrd {
                             ) == 0,
                         )
                     }
-                    M::RefineWarpedMv(rf, total, bs, sp_ref, m, it) => {
+                    M::RefineWarpedMv(rf, total, bs, rmv, m, it) => {
+                        av1_make_default_subpel_ms_params(spp, cpi, x, bs, &rmv, ptr::null());
+                        let sp_v = sp.assume_init();
                         let w = &mut (*x).warp_sample_info[rf];
                         av1_refine_warped_mv(
                             xd,
                             cm,
-                            sp_ref,
+                            &raw const sp_v,
                             bs,
                             w.pts.as_mut_ptr(),
                             w.pts_inref.as_mut_ptr(),
@@ -6708,7 +6737,10 @@ mod raw_nonrd {
                         let vf = (*(*cpi).ppi).fn_ptr[bs as usize].vf.expect("non-null");
                         R::U32U32(vf(p.buf, p.stride, pd.buf, pd.stride, ssep), sse_u)
                     }
-                    P::SdfLastRef(pl, bs, mr) => {
+                    P::SdfLastRef(pl, bs) => {
+                        assert!((0..3).contains(&pl));
+                        let mr = self.last_ref_bufs[pl as usize];
+                        assert!(!mr.buf.is_null());
                         let p = &(*x).plane[pl as usize].src;
                         let sdf = (*(*cpi).ppi).fn_ptr[bs as usize].sdf.expect("non-null");
                         R::I32(sdf(p.buf, p.stride, mr.buf, mr.stride) as i32)
@@ -6819,19 +6851,25 @@ mod raw_nonrd {
                         let ss = av1_get_search_site_config(cpi, x, m);
                         av1_make_default_fullpel_ms_params(fpp, cpi, x, bs, dv, smv, ss, m, 0);
                         av1_set_ms_to_intra_mode(fpp, dvc);
-                        R::FullpelParams(fp_u.assume_init())
+                        R::FullpelParams(IntrabcParamsHandle(fp_u.assume_init()))
                     }
                     I::IntrabcHashSearch(fp, out) => {
-                        R::I32(av1_intrabc_hash_search(cpi, xd, fp, ih, out))
+                        R::I32(av1_intrabc_hash_search(cpi, xd, &raw const fp.0, ih, out))
                     }
-                    I::IntrabcFullSearch(smv, fp, step, out) => {
-                        R::I32(av1_full_pixel_search(smv, fp, step, z, out, stp, z.cast()))
-                    }
+                    I::IntrabcFullSearch(smv, fp, step, out) => R::I32(av1_full_pixel_search(
+                        smv,
+                        &raw mut fp.0,
+                        step,
+                        z,
+                        out,
+                        stp,
+                        z.cast(),
+                    )),
                     I::IntrabcProbeSad(fp, cand) => {
                         let (src, rf, f) = (
-                            fp.ms_buffers.src,
-                            fp.ms_buffers.ref_0,
-                            (*fp.vfp).sdf.expect("non-null"),
+                            fp.0.ms_buffers.src,
+                            fp.0.ms_buffers.ref_0,
+                            (*fp.0.vfp).sdf.expect("non-null"),
                         );
                         R::U32(f(
                             (*src).buf,

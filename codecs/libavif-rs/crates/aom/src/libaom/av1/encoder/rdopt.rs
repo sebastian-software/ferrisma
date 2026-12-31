@@ -4868,8 +4868,15 @@ mod core {
             &'a [[buf_2d; 3]; 8],
             i32,
         ),
-        RestoreDstBuf(BUFFER_SET, i32),
-        EncBuildInterPredictor(i32, i32, Option<&'a BUFFER_SET>, BLOCK_SIZE, i32, i32),
+        RestoreDstBuf(super::raw_rdopt::DstBufHandle, i32),
+        EncBuildInterPredictor(
+            i32,
+            i32,
+            Option<&'a super::raw_rdopt::DstBufHandle>,
+            BLOCK_SIZE,
+            i32,
+            i32,
+        ),
         EncBuildInterPredictorY(i32, i32),
         CopyYPred(i32, i32),
         BuildObmcInterPrediction(&'a mut HandleInterModeArgs),
@@ -5078,7 +5085,13 @@ mod core {
             Option<MB_MODE_INFO>,
             Option<MB_MODE_INFO>,
         );
-        fn read_xd_bufs(&self) -> (BUFFER_SET, *mut u8);
+        fn read_xd_bufs(
+            &self,
+        ) -> (
+            super::raw_rdopt::DstBufHandle,
+            super::raw_rdopt::DstBufHandle,
+        );
+        fn is_xd_dst_y_eq(&self, orig: &super::raw_rdopt::DstBufHandle) -> bool;
         fn read_search_state_threshes(
             &self,
             segment_id: u8,
@@ -5117,7 +5130,7 @@ mod core {
             ref_best_rd: i64,
             rate_mv: &mut i32,
             rate2: &mut i32,
-            orig_dst: &BUFFER_SET,
+            orig_dst: &super::raw_rdopt::DstBufHandle,
         ) -> i32;
         fn compound_type_rd(
             &mut self,
@@ -5128,8 +5141,8 @@ mod core {
             cur_mv: &mut [int_mv; 2],
             mode_search_mask: i32,
             masked_compound_used: i32,
-            orig_dst: &BUFFER_SET,
-            tmp_dst: &BUFFER_SET,
+            orig_dst: &super::raw_rdopt::DstBufHandle,
+            tmp_dst: &super::raw_rdopt::DstBufHandle,
             rate_mv: &mut i32,
             best_rd_compound: &mut i64,
             rd_stats: &mut RD_STATS,
@@ -5141,8 +5154,8 @@ mod core {
         fn interpolation_filter_search(
             &mut self,
             bsize: BLOCK_SIZE,
-            tmp_dst: &BUFFER_SET,
-            orig_dst: &BUFFER_SET,
+            tmp_dst: &super::raw_rdopt::DstBufHandle,
+            orig_dst: &super::raw_rdopt::DstBufHandle,
             rd: &mut i64,
             rs: &mut i32,
             skip_build_pred: &mut i32,
@@ -5434,15 +5447,7 @@ mod core {
         if ops.query_i32(RdoptQuery::IsInterpNeeded) == 0 {
             return false;
         }
-        let (orig_dst, tmp_buf) = ops.read_xd_bufs();
-        let tmp_dst = BUFFER_SET {
-            plane: [
-                tmp_buf,
-                tmp_buf.wrapping_offset(MAX_SB_SQUARE as isize),
-                tmp_buf.wrapping_offset((2 * MAX_SB_SQUARE) as isize),
-            ],
-            stride: [MAX_SB_SIZE; 3],
-        };
+        let (orig_dst, tmp_dst) = ops.read_xd_bufs();
         let mut dst_is_orig = true;
         let mut best_cost = i64::MAX;
         let mut best_filter_index = -1i32;
@@ -5504,7 +5509,7 @@ mod core {
             ops.pred_op(PredOp::RestoreDstBuf(orig_dst, num_planes));
         } else {
             c_assert!(
-                ops.read_xd_bufs().0.plane[0] == orig_dst.plane[0],
+                ops.is_xd_dst_y_eq(&orig_dst),
                 c"xd->plane[AOM_PLANE_Y].dst.buf == orig_dst.plane[AOM_PLANE_Y]",
                 c"upstream/aom/av1/encoder/rdopt.c",
                 2845,
@@ -6078,7 +6083,7 @@ mod core {
         mut ref_best_rd: i64,
         ref_skip_rd: &mut [i64; 2],
         rate_mv: &mut i32,
-        orig_dst: &BUFFER_SET,
+        orig_dst: &super::raw_rdopt::DstBufHandle,
         best_est_rd: &mut i64,
         do_tx_search: i32,
         eval_motion_mode: i32,
@@ -6590,7 +6595,7 @@ mod core {
         blk: &BlockContext,
         rd_stats: &mut RD_STATS,
         bsize: BLOCK_SIZE,
-        orig_dst: &BUFFER_SET,
+        orig_dst: &super::raw_rdopt::DstBufHandle,
         best_rd: i64,
     ) -> i64 {
         c_assert!(
@@ -6813,8 +6818,8 @@ mod core {
         cur_mv: &mut [int_mv; 2],
         bsize: BLOCK_SIZE,
         compmode_interinter_cost: &mut i32,
-        orig_dst: &BUFFER_SET,
-        tmp_dst: &BUFFER_SET,
+        orig_dst: &super::raw_rdopt::DstBufHandle,
+        tmp_dst: &super::raw_rdopt::DstBufHandle,
         rate_mv: &mut i32,
         rd_stats: &mut RD_STATS,
         skip_rd: &[i64; 2],
@@ -6944,7 +6949,7 @@ mod core {
         search_state: &mut InterModeSearchState,
         interintra_modes: &mut [INTERINTRA_MODE; 8],
         mut ref_best_rd: i64,
-        tmp_buf: *mut u8,
+        tmp_dst: &super::raw_rdopt::DstBufHandle,
         best_est_rd: &mut i64,
         do_tx_search: i32,
         motion_mode_cand: &mut motion_mode_candidate,
@@ -6968,14 +6973,7 @@ mod core {
         let mut rate_mv = 0i32;
         let mut rd = i64::MAX;
         let (orig_dst, _) = ops.read_xd_bufs();
-        let tmp_dst = BUFFER_SET {
-            plane: [
-                tmp_buf,
-                tmp_buf.wrapping_offset(MAX_SB_SQUARE as isize),
-                tmp_buf.wrapping_offset((2 * MAX_SB_SQUARE) as isize),
-            ],
-            stride: [MAX_SB_SIZE; 3],
-        };
+        let tmp_dst = *tmp_dst;
         let rft = ref_frame_type(mbmi.ref_frame) as usize;
         let mut best_rd_stats = ZERO_RD_STATS;
         let mut best_rd_stats_y = ZERO_RD_STATS;
@@ -9177,7 +9175,7 @@ mod core {
                     && num_pels_log2_lookup[bsize as usize] as i32 > 8)),
         );
         ops.update_x_state(XStateUpdate::SetInterModesNum(0));
-        let (_, tmp_buf) = ops.read_xd_bufs();
+        let (_, tmp_dst) = ops.read_xd_bufs();
         let mut ref_frame_rd = [i64::MAX; 8];
         let mut inter_cost = -1i64;
         let mut intra_cost = -1i64;
@@ -9359,7 +9357,7 @@ mod core {
                 &mut search_state,
                 &mut interintra_modes,
                 ref_best_rd,
-                tmp_buf,
+                &tmp_dst,
                 &mut best_est_rd,
                 do_tx_search,
                 &mut motion_mode_cand,
@@ -9781,6 +9779,9 @@ mod core {
 mod raw_rdopt {
     use super::core;
     use super::*;
+
+    #[derive(Copy, Clone)]
+    pub(super) struct DstBufHandle(BUFFER_SET);
 
     pub(super) struct RawRdoptOps {
         cpi: *const AV1_COMP,
@@ -10303,7 +10304,7 @@ mod raw_rdopt {
         }
 
         #[inline(always)]
-        fn read_xd_bufs(&self) -> (BUFFER_SET, *mut u8) {
+        fn read_xd_bufs(&self) -> (DstBufHandle, DstBufHandle) {
             let (bufs, tmp_raw) = self.with_x_ref(|x| {
                 let p = &x.e_mbd.plane;
                 (
@@ -10316,7 +10317,20 @@ mod raw_rdopt {
             });
             // SAFETY: `(*self.x).e_mbd` is valid for `get_buf_by_bd`.
             let tmp_buf = unsafe { get_buf_by_bd(&raw const (*self.x).e_mbd, tmp_raw) };
-            (bufs, tmp_buf)
+            let tmp_dst = BUFFER_SET {
+                plane: [
+                    tmp_buf,
+                    tmp_buf.wrapping_offset(MAX_SB_SQUARE as isize),
+                    tmp_buf.wrapping_offset((2 * MAX_SB_SQUARE) as isize),
+                ],
+                stride: [MAX_SB_SIZE; 3],
+            };
+            (DstBufHandle(bufs), DstBufHandle(tmp_dst))
+        }
+
+        #[inline(always)]
+        fn is_xd_dst_y_eq(&self, orig: &DstBufHandle) -> bool {
+            self.with_x_ref(|x| x.e_mbd.plane[0].dst.buf == orig.0.plane[0])
         }
 
         #[inline(always)]
@@ -10516,13 +10530,29 @@ mod raw_rdopt {
                 ),
             ];
             if let P::RestoreDstBuf(d, n) = op {
+                assert!((0..=MAX_MB_PLANE as i32).contains(&n));
                 self.with_x(|x| {
                     for i in 0..n as usize {
-                        x.e_mbd.plane[i].dst.buf = d.plane[i];
-                        x.e_mbd.plane[i].dst.stride = d.stride[i];
+                        x.e_mbd.plane[i].dst.buf = d.0.plane[i];
+                        x.e_mbd.plane[i].dst.stride = d.0.stride[i];
                     }
                 });
                 return;
+            }
+            match op {
+                P::ObmcInitWsrcMask(n) | P::ObmcScaleWsrcMask(n) => {
+                    assert!(n <= MAX_SB_SQUARE as usize);
+                }
+                P::ObmcFinalizeWsrc(bw, bh) => {
+                    assert!(
+                        bw > 0
+                            && bh > 0
+                            && bw
+                                .checked_mul(bh)
+                                .is_some_and(|n| n <= MAX_SB_SQUARE as usize)
+                    );
+                }
+                _ => {}
             }
             let (mut dw1, mut dw2, mut dh1, mut dh2) = (
                 [MAX_SB_SIZE; 3],
@@ -10557,7 +10587,9 @@ mod raw_rdopt {
                 });
             let (cpi, mut post) = (self.cpi, None);
             let odp = match &op {
-                P::EncBuildInterPredictor(_, _, od, ..) => od.map_or(ptr::null(), ptr::from_ref),
+                P::EncBuildInterPredictor(_, _, od, ..) => {
+                    od.map_or(ptr::null(), |h| ptr::from_ref(&h.0))
+                }
                 _ => ptr::null(),
             };
             let (fin_ss, fin_len, fin_s16) = match op {
@@ -10977,7 +11009,10 @@ mod raw_rdopt {
                         }
                     }
                     O::ReadCand(j) => {
+                        let num = ((*imi).num.max(0) as usize).min(1024);
+                        assert!(j >= 0 && (j as usize) < num);
                         let i = (*imi_pair.add(j as usize)).idx as usize;
+                        assert!(i < 1024);
                         let mb = *imi_mb.cast::<MB_MODE_INFO>().add(i);
                         let (er, mr, se) = (
                             *imi_est.cast::<i64>().add(i),
@@ -11496,7 +11531,7 @@ mod raw_rdopt {
             ref_best_rd: i64,
             rate_mv: &mut i32,
             rate2: &mut i32,
-            orig_dst: &BUFFER_SET,
+            orig_dst: &super::raw_rdopt::DstBufHandle,
         ) -> i32 {
             Self::bind_args(args, search_state, interintra_modes);
             let (cpi, x, mi_p) = (self.cpi, self.x, self.with_x_ref(|x| x.e_mbd.mi));
@@ -11504,7 +11539,7 @@ mod raw_rdopt {
                 args as *mut _,
                 rate_mv as *mut _,
                 rate2 as *mut _,
-                orig_dst as *const _,
+                ptr::from_ref(&orig_dst.0),
             );
             // SAFETY: `cpi`, `x`, `mi_p`, `od`, and freshly bound `ap` are valid.
             unsafe {
@@ -11522,8 +11557,8 @@ mod raw_rdopt {
             cur_mv: &mut [int_mv; 2],
             mode_search_mask: i32,
             masked_compound_used: i32,
-            orig_dst: &BUFFER_SET,
-            tmp_dst: &BUFFER_SET,
+            orig_dst: &super::raw_rdopt::DstBufHandle,
+            tmp_dst: &super::raw_rdopt::DstBufHandle,
             rate_mv: &mut i32,
             best_rd_compound: &mut i64,
             rd_stats: &mut RD_STATS,
@@ -11536,8 +11571,8 @@ mod raw_rdopt {
             let (ap, mvp, od, td, rmv, brc, rds, lid) = (
                 args as *mut _,
                 cur_mv.as_mut_ptr(),
-                orig_dst as *const _,
-                tmp_dst as *const _,
+                ptr::from_ref(&orig_dst.0),
+                ptr::from_ref(&tmp_dst.0),
                 rate_mv as *mut _,
                 best_rd_compound as *mut _,
                 rd_stats as *mut _,
@@ -11565,8 +11600,8 @@ mod raw_rdopt {
         fn interpolation_filter_search(
             &mut self,
             bsize: BLOCK_SIZE,
-            tmp_dst: &BUFFER_SET,
-            orig_dst: &BUFFER_SET,
+            tmp_dst: &super::raw_rdopt::DstBufHandle,
+            orig_dst: &super::raw_rdopt::DstBufHandle,
             rd: &mut i64,
             rs: &mut i32,
             skip_build_pred: &mut i32,
@@ -11577,8 +11612,8 @@ mod raw_rdopt {
         ) -> i64 {
             Self::bind_args(args, search_state, interintra_modes);
             let (td, od, rdp, rsp, sbp, ap) = (
-                tmp_dst as *const _,
-                orig_dst as *const _,
+                ptr::from_ref(&tmp_dst.0),
+                ptr::from_ref(&orig_dst.0),
                 rd as *mut _,
                 rs as *mut _,
                 skip_build_pred as *mut _,
@@ -12705,7 +12740,10 @@ mod tests {
         ) {
             unreachable!()
         }
-        fn read_xd_bufs(&self) -> (BUFFER_SET, *mut u8) {
+        fn read_xd_bufs(&self) -> (raw_rdopt::DstBufHandle, raw_rdopt::DstBufHandle) {
+            unreachable!()
+        }
+        fn is_xd_dst_y_eq(&self, _: &raw_rdopt::DstBufHandle) -> bool {
             unreachable!()
         }
         fn read_search_state_threshes(&self, _: u8, _: BLOCK_SIZE) -> ([i32; 169], [i32; 169]) {
@@ -12763,7 +12801,7 @@ mod tests {
             _: i64,
             _: &mut i32,
             _: &mut i32,
-            _: &BUFFER_SET,
+            _: &raw_rdopt::DstBufHandle,
         ) -> i32 {
             unreachable!()
         }
@@ -12776,8 +12814,8 @@ mod tests {
             _: &mut [int_mv; 2],
             _: i32,
             _: i32,
-            _: &BUFFER_SET,
-            _: &BUFFER_SET,
+            _: &raw_rdopt::DstBufHandle,
+            _: &raw_rdopt::DstBufHandle,
             _: &mut i32,
             _: &mut i64,
             _: &mut RD_STATS,
@@ -12791,8 +12829,8 @@ mod tests {
         fn interpolation_filter_search(
             &mut self,
             _: BLOCK_SIZE,
-            _: &BUFFER_SET,
-            _: &BUFFER_SET,
+            _: &raw_rdopt::DstBufHandle,
+            _: &raw_rdopt::DstBufHandle,
             _: &mut i64,
             _: &mut i32,
             _: &mut i32,
