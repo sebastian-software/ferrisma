@@ -1593,7 +1593,6 @@ mod core {
     }
 
     pub(super) enum QueryOut {
-        Unit,
         PpiSnap(PpiSnap),
         Int(i32),
         I64(i64),
@@ -2452,19 +2451,222 @@ mod core {
 
         AOM_CODEC_OK as i32
     }
+
+    pub(super) fn find_forced_kf(
+        up_to_index: i32,
+        mut peek_flags: impl FnMut(i32) -> Option<aom_enc_frame_flags_t>,
+    ) -> i32 {
+        for i in 0..=up_to_index {
+            match peek_flags(i) {
+                None => return -1,
+                Some(f) if f == AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t => return i,
+                Some(_) => {}
+            }
+        }
+        -1
+    }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn es_brw<'a>(e: &'a mut env::StrategyEnv<'_>, req: env::B) -> env::BO<'a> {
+    use ::core::slice::from_raw_parts as sl;
+    use env::{B, BO as O};
+    let (c, st) = (e.p.cpi, &mut e.st);
+    // SAFETY: `StrategyEnv::new` guarantees valid `cpi` (disjoint/exclusive to this worker)
+    // and valid `(*cpi).ppi`; `ppi` and `gf_group` are only accessed via disjoint leaf fields,
+    // never whole-struct `&*ppi` or `&(*ppi).gf_group` (preserving FPMT concurrency).
+    unsafe {
+        let (p, cm) = ((*c).ppi, &raw mut (*c).common);
+        let g = &raw const (*p).gf_group;
+        match req {
+            B::CpiRo => O::CpiRo(&*c),
+            B::CpiMut => O::CpiMut(&mut *c),
+            B::P0 => O::P0(&(*p).seq_params, &(*p).rtc_ref),
+            B::P0b => O::I2((*p).use_svc, (*p).b_calculate_psnr),
+            B::P1 => O::I2((*p).show_existing_alt_ref, (*p).twopass.first_pass_done),
+            B::P2 => O::Bool((*p).tpl_data.tpl_stats_pool[0].is_null()),
+            B::P2b => O::Fb((*p).fb_of_context_type),
+            B::G0(u) => O::G0((*g).size, (*g).update_type[u], (*g).refbuf_state[u]),
+            B::G1(u) => O::I2((*g).layer_depth[u], (*g).primary_ref_idx[u]),
+            B::G1b(u) => O::I1((*g).src_offset[u]),
+            B::G2(u) => O::G2((*g).frame_parallel_level[u], (*g).arf_src_offset[u]),
+            B::G3(u) => O::G3((*g).frame_type[u], (*g).is_frame_non_ref[u]),
+            B::G4(u) => O::I2((*g).update_ref_idx[u], (*g).skip_frame_as_ref[u]),
+            B::G5(u) => O::G5((*g).use_ext_ref_frame_map[u], (*g).ref_frame_list[u]),
+            B::G6(u) => O::G6((*g).skip_frame_refresh[u], (*g).display_idx[u]),
+            B::GD0(u) => O::U8S(sl((&raw const (*g).update_type).cast(), u + 1)),
+            B::GD1(u) => O::I32S(sl((&raw const (*g).display_idx).cast(), u + 1)),
+            B::GD2(u) => O::BS(sl((&raw const (*g).is_frame_dropped).cast(), u + 1)),
+            B::Rcf => O::Rcf((*p).p_rc.rate_correction_factors, (*p).mv_stats),
+            B::SetFpDone => O::S((*p).twopass.first_pass_done = 1),
+            B::SetShowAlt(v) => O::S((*p).show_existing_alt_ref = v),
+            B::ClrGfSrc(u) => O::S((*p).gf_group.src_offset[u] = 0),
+            B::SetGfBit(u, t) => O::S((*p).gf_group.bit_allocation[u] = t),
+            B::SetGfUt(u, v) => O::S((*p).gf_group.update_type[u] = v),
+            B::SetCurFg(v) => O::S((*(*cm).cur_frame).film_grain_params_present = v),
+            B::La => O::La((*p).lookahead.as_ref()),
+            B::Ent(l) => O::Ent(&mut *if l { st.last_source } else { st.source }),
+            B::Slot(i) => O::Slot((*cm).ref_frame_map[i].as_ref()),
+            B::Uw0 => O::I1((*(*c).unscaled_source).c2rust_unnamed.widths[0]),
+            B::Uw1 => O::I1((*c).svc.source_last_TL0.c2rust_unnamed.widths[0]),
+            B::Uh0 => O::I1((*(*c).unscaled_source).c2rust_unnamed_0.heights[0]),
+            B::Uh1 => O::I1((*c).svc.source_last_TL0.c2rust_unnamed_0.heights[0]),
+            B::SavedMeta => O::Bool(!(*st.saved_source_buf).metadata.is_null()),
+            B::Arf2Ptr => O::Yv12(&raw mut (*p).tf_info.tf_buf_second_arf),
+            B::RefBufP(r) => O::CYv12(&raw const (*r).buf),
+        }
+    }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
+    use aom_copy_metadata_to_frame_buffer as cmeta;
+    use aom_extend_frame_borders_c as extb;
+    use aom_film_grain_table_lookup as fgl;
+    use aom_internal_error as ierr;
+    use aom_realloc_frame_buffer as rfb;
+    use aom_yv12_copy_u_c as cpy_u;
+    use aom_yv12_copy_v_c as cpy_v;
+    use aom_yv12_copy_y_c as cpy_y;
+    use av1_apply_encoding_flags as aef;
+    use av1_calc_iframe_target_size_one_pass_cbr as cif;
+    use av1_calc_pframe_target_size_one_pass_cbr as cpf;
+    use av1_check_show_filtered_frame as csff;
+    use av1_cyclic_refresh_update_parameters as crup;
+    use av1_estimate_noise_level as enl;
+    use av1_get_one_pass_rt_params as goprt;
+    use av1_get_second_pass_params as gspp;
+    use av1_gop_is_second_arf as g2a;
+    use av1_is_temporal_filter_on as itfo;
+    use av1_lookahead_depth as lad;
+    use av1_lookahead_peek as lap;
+    use av1_lookahead_pop_sz as laps;
+    use av1_rc_pick_q_and_bounds as rpq;
+    use av1_rc_set_frame_target as rsft;
+    use av1_realloc_and_scale_if_required as rasr;
+    use av1_set_mv_search_params as smsp;
+    use av1_set_rtc_reference_structure_one_layer as srtc1;
+    use av1_set_screen_content_options as ssco;
+    use av1_setup_past_independence as spi;
+    use av1_setup_tpl_buffers as stpl;
+    use av1_svc_primary_ref_frame as sprf;
+    use av1_svc_set_last_source as ssls;
+    use av1_temporal_filter as atf;
+    use av1_tf_info_get_filtered_buf as tfgb;
+    use av1_tpl_preload_rc_estimate as tpre;
+    use av1_tpl_setup_stats as tss;
+    use env::{F, FO};
+    use get_ref_frame_buf as grfb;
+    use get_ref_frame_flags as grff;
+    use use_rtc_reference_structure_one_layer as urtc1;
+    const NT: i32 = NOISE_ESTIMATION_EDGE_THRESHOLD;
+    const F0: bool = false;
+    const T0: bool = true;
+    let (c, st, dst, dsz, tr) = (e.p.cpi, &mut e.st, e.p.dest, e.p.dest_size, e.p.tr);
+    let (fi, fd, fsz) = (
+        &raw mut st.frame_input,
+        &raw mut st.frame_diff,
+        &raw mut st.frame_size,
+    );
+    let (mut y, mut b, mut t, mut vi, mut v64, mut vb) = (0.0_f64, 0i32, 0i32, 0i32, 0i64, false);
+    let (py, pb, pt, z, zv) = (
+        &raw mut y,
+        &raw mut b,
+        &raw mut t,
+        ptr::null_mut(),
+        ptr::null_mut(),
+    );
+    let mut rp = [RefFrameMapPair {
+        pyr_level: 0,
+        disp_order: 0,
+    }; 8];
+    let (mut opt_fl, mut q) = (None, ptr::null_mut::<u8>());
+    // SAFETY: `StrategyEnv::new` guarantees valid pointers; caller verified all indices and nullness.
+    unsafe {
+        let (p, cm, stg) = ((*c).ppi, &raw mut (*c).common, (*c).compressor_stage);
+        let (la, src, us) = ((*p).lookahead, (*fi).source, (*c).unscaled_source);
+        let (a2, ssb) = (&raw mut (*p).tf_info.tf_buf_second_arf, st.saved_source_buf);
+        let tl0 = &raw mut (*c).svc.source_last_TL0;
+        let ss = &raw mut (*c).scaled_source;
+        let fgp = &raw mut (*cm).film_grain_params;
+        match call {
+            F::EndFp => av1_end_first_pass(c),
+            F::AllocMbmi => alloc_mb_mode_info_buffers(c),
+            F::SetupTpl(w, h, l) => stpl(p, &raw mut (*cm).mi_params, w, h, 0, l),
+            F::SecondPass(fp, f) => gspp(c, fp, f),
+            F::PeekLa(i, 0) => st.last_source = lap(la, i, stg),
+            F::PeekLa(i, 1) => st.source = lap(la, i, stg),
+            F::PeekLa(i, _) => opt_fl = lap(la, i, stg).as_ref().map(|e| e.flags),
+            F::SvcLastSrc(li) => ssls(c, fi, li),
+            F::ApplyFlags(f) => aef(c, f),
+            F::NewFps(fps) => av1_new_framerate(c, fps),
+            F::OnePassRt(fp, f) => goprt(c, &raw mut fp.frame_type, fi, f),
+            F::Rtc1(f) => srtc1(c, f),
+            F::Target(t_, w, h) => rsft(c, t_, w, h),
+            F::CycRef => crup(c),
+            F::ScOpts => ssco(c, &raw mut (*cm).features),
+            F::PastIndep => spi(cm),
+            F::FrameSz(w, h) => av1_set_frame_size(c, w, h),
+            F::TfArf2(o, gi) => atf(c, o, gi, fd, a2),
+            F::ExtArf2 => extb(a2, av1_num_planes(cm)),
+            F::MemErr(m) => ierr((*cm).error, AOM_CODEC_MEM_ERROR, m.as_ptr()),
+            F::MvSearch => smsp(c),
+            F::TplPre(fp) => tpre(c, fp),
+            F::TplSet(fp) => _ = tss(c, 0, fp),
+            F::InitTpl => av1_init_tpl_stats(&raw mut (*p).tpl_data),
+            F::Rasr(f, bp, ap) => (*c).source = rasr(cm, ssb, ss, f, 0, F0, T0, bp, ap),
+            F::CopyY => cpy_y(us, tl0, 1),
+            F::CopyU => cpy_u(us, tl0, 1),
+            F::CopyV => cpy_v(us, tl0, 1),
+            F::LaDepth => vi = lad(la, stg),
+            F::LaPopSz => vi = laps(la, stg),
+            F::Pred(0) => vb = has_no_stats_stage(c) != 0,
+            F::Pred(1) => vb = is_one_pass_rt_params(c) != 0,
+            F::Pred(2) => vb = is_stat_generation_stage(c) != 0,
+            F::Pred(3) => vb = urtc1(c) != 0,
+            F::Pred(_) => vb = itfo(&raw const (*c).oxcf) != 0,
+            F::ForcedKf(o) => vi = is_forced_keyframe_pending(la, o, stg),
+            F::FgLk(s, en) => vi = fgl((*c).film_grain_table, s, en, 0, fgp),
+            F::Ticks(ts) => v64 = ticks_to_timebase_units(tr, ts),
+            F::CbrI => vi = cif(c),
+            F::CbrP(ut) => vi = cpf(c, ut),
+            F::InitRp => init_ref_map_pair(c, rp.as_mut_ptr()),
+            F::Grfb(r) => q = grfb(cm, r).cast(),
+            F::Grff(rb, ef) => vi = grff(&raw mut (*c).sf, is_one_pass_rt_params(c), rb, ef),
+            F::SvcPrim => vi = sprf(c),
+            F::Enc(fp) => vi = av1_encode(c, dst, dsz, fi, fp, fsz),
+            F::Gop2Arf(gi) => vb = g2a(&raw mut (*p).gf_group, gi) != 0,
+            F::EstN(bd) => enl(src, py, AOM_PLANE_Y, AOM_PLANE_Y, bd, NT),
+            F::PickQ(w, h, gi) => vi = rpq(c, w, h, gi, pb, pt),
+            F::TfBuf(gi) => st.tf_buf = tfgb(&raw mut (*p).tf_info, gi, fd),
+            F::CsA(q0, bd, ov, s2) => vi = csff(a2, fd, q0, bd, ov, s2),
+            F::CsT(q0, bd, ov, s2) => vi = csff(st.tf_buf, fd, q0, bd, ov, s2),
+            F::Ra2(a) => vi = rfb(a2, a.0, a.1, a.2, a.3, a.4, a.5, a.6, z, None, zv, a.7, 0),
+            F::CopyMeta => vb = cmeta(src, (*ssb).metadata) != 0,
+        }
+    }
+    FO {
+        vb,
+        vi,
+        v64,
+        y,
+        opt_fl,
+        rp,
+        q,
+    }
 }
 
 mod env {
     use super::*;
 
-    struct Scratch {
-        source: *mut lookahead_entry,
-        last_source: *mut lookahead_entry,
-        saved_source_buf: *mut YV12_BUFFER_CONFIG,
-        tf_buf: *mut YV12_BUFFER_CONFIG,
-        frame_diff: FRAME_DIFF,
-        frame_input: EncodeFrameInput,
-        frame_size: usize,
+    pub(super) struct Scratch {
+        pub(super) source: *mut lookahead_entry,
+        pub(super) last_source: *mut lookahead_entry,
+        pub(super) saved_source_buf: *mut YV12_BUFFER_CONFIG,
+        pub(super) tf_buf: *mut YV12_BUFFER_CONFIG,
+        pub(super) frame_diff: FRAME_DIFF,
+        pub(super) frame_input: EncodeFrameInput,
+        pub(super) frame_size: usize,
     }
 
     impl Scratch {
@@ -2482,45 +2684,183 @@ mod env {
         }
     }
 
+    #[derive(Copy, Clone)]
+    pub(super) struct SPtrs {
+        pub(super) cpi: *mut AV1_COMP,
+        pub(super) dest: *mut u8,
+        pub(super) dest_size: usize,
+        pub(super) tr: *const aom_rational64_t,
+    }
+
+    pub(super) fn sp_cpi(cpi: *mut AV1_COMP) -> SPtrs {
+        SPtrs {
+            cpi,
+            dest: ptr::null_mut(),
+            dest_size: 0,
+            tr: ptr::null(),
+        }
+    }
+
+    pub(super) fn sp_all(
+        cpi: *mut AV1_COMP,
+        dest: *mut u8,
+        dest_size: usize,
+        tr: *const aom_rational64_t,
+    ) -> SPtrs {
+        SPtrs {
+            cpi,
+            dest,
+            dest_size,
+            tr,
+        }
+    }
+
     /// Lifetime-bound boundary around `AV1_COMP` (exclusive to the calling
     /// frame/FPMT worker) and its shared `AV1_PRIMARY` (accessed strictly via
     /// disjoint leaf-field raw pointers, never whole-struct `&*ppi`/`&mut *ppi`).
     pub(super) struct StrategyEnv<'a> {
-        cpi: *mut AV1_COMP,
-        dest: *mut u8,
-        dest_size: usize,
-        timestamp_ratio: *const aom_rational64_t,
-        st: Scratch,
+        pub(super) p: SPtrs,
+        pub(super) st: Scratch,
         _marker: PhantomData<&'a mut AV1_COMP>,
     }
 
-    enum Req<'b> {
-        State,
-        Run(super::core::RunOp, &'b mut EncodeFrameParams),
-        Query(super::core::QueryOp, &'b mut EncodeFrameParams),
+    #[cold]
+    #[inline(never)]
+    fn fail_strat(msg: &str) -> ! {
+        panic!("encode_strategy: {msg}")
     }
 
-    enum Resp<'a> {
-        Cpi(&'a mut AV1_COMP),
-        Out(super::core::QueryOut),
+    pub(super) enum B {
+        CpiRo,
+        CpiMut,
+        P0,
+        P0b,
+        P1,
+        P2,
+        P2b,
+        G0(usize),
+        G1(usize),
+        G1b(usize),
+        G2(usize),
+        G3(usize),
+        G4(usize),
+        G5(usize),
+        G6(usize),
+        GD0(usize),
+        GD1(usize),
+        GD2(usize),
+        Rcf,
+        SetFpDone,
+        SetShowAlt(i32),
+        ClrGfSrc(usize),
+        SetGfBit(usize, i32),
+        SetGfUt(usize, FRAME_UPDATE_TYPE),
+        SetCurFg(u8),
+        La,
+        Ent(bool),
+        Slot(usize),
+        Uw0,
+        Uw1,
+        Uh0,
+        Uh1,
+        SavedMeta,
+        Arf2Ptr,
+        RefBufP(*const RefCntBuffer),
+    }
+
+    pub(super) enum BO<'a> {
+        S(()),
+        CpiRo(&'a AV1_COMP),
+        CpiMut(&'a mut AV1_COMP),
+        P0(&'a SequenceHeader, &'a RTC_REF),
+        Fb([i32; 8]),
+        G0(i32, u8, REFBUF_STATE),
+        I1(i32),
+        G2(i32, u8),
+        G3(u8, bool),
+        G5(i32, [i8; 8]),
+        G6([i32; 8], i32),
+        U8S(&'a [FRAME_UPDATE_TYPE]),
+        I32S(&'a [i32]),
+        BS(&'a [bool]),
+        Rcf([f64; 4], MV_STATS),
+        La(Option<&'a lookahead_ctx>),
+        Ent(&'a mut lookahead_entry),
+        Slot(Option<&'a RefCntBuffer>),
+        I2(i32, i32),
+        Bool(bool),
+        Yv12(*mut YV12_BUFFER_CONFIG),
+        CYv12(*const YV12_BUFFER_CONFIG),
+    }
+
+    pub(super) enum F<'b> {
+        EndFp,
+        AllocMbmi,
+        SetupTpl(i32, i32, i32),
+        SecondPass(&'b mut EncodeFrameParams, u32),
+        PeekLa(i32, u8),
+        SvcLastSrc(*mut YV12_BUFFER_CONFIG),
+        ApplyFlags(aom_enc_frame_flags_t),
+        NewFps(f64),
+        OnePassRt(&'b mut EncodeFrameParams, u32),
+        Rtc1(i32),
+        Target(i32, i32, i32),
+        CycRef,
+        ScOpts,
+        PastIndep,
+        FrameSz(i32, i32),
+        TfArf2(i32, i32),
+        ExtArf2,
+        MemErr(&'static ::core::ffi::CStr),
+        MvSearch,
+        TplPre(&'b mut EncodeFrameParams),
+        TplSet(&'b mut EncodeFrameParams),
+        InitTpl,
+        Rasr(InterpFilter, i32, bool),
+        CopyY,
+        CopyU,
+        CopyV,
+        LaDepth,
+        LaPopSz,
+        Pred(u8),
+        ForcedKf(i32),
+        FgLk(i64, i64),
+        Ticks(i64),
+        CbrI,
+        CbrP(FRAME_UPDATE_TYPE),
+        InitRp,
+        Grfb(MV_REFERENCE_FRAME),
+        Grff(*mut *const YV12_BUFFER_CONFIG, i32),
+        SvcPrim,
+        Enc(&'b mut EncodeFrameParams),
+        Gop2Arf(i32),
+        EstN(i32),
+        PickQ(i32, i32, i32),
+        TfBuf(i32),
+        CsA(i32, u32, i32, i32),
+        CsT(i32, u32, i32, i32),
+        Ra2((i32, i32, i32, i32, i32, i32, i32, bool)),
+        CopyMeta,
+    }
+
+    pub(super) struct FO {
+        pub(super) vb: bool,
+        pub(super) vi: i32,
+        pub(super) v64: i64,
+        pub(super) y: f64,
+        pub(super) opt_fl: Option<aom_enc_frame_flags_t>,
+        pub(super) rp: [RefFrameMapPair; 8],
+        pub(super) q: *mut u8,
     }
 
     impl StrategyEnv<'_> {
-        // SAFETY: `cpi` (exclusively owned by this frame/FPMT worker), `(*cpi).ppi`
-        // (valid shared primary), `dest[..dest_size]`, and `timestamp_ratio` must
-        // remain valid for `'a`.
+        // SAFETY: `p.cpi` (exclusively owned by this frame/FPMT worker, or read-only when
+        // only read methods are invoked), `(*p.cpi).ppi` (valid shared primary), and non-null
+        // `p.dest` (`p.dest_size` bytes) / `p.tr` must remain valid for `'a`.
         #[inline]
-        pub(super) unsafe fn new(
-            cpi: *mut AV1_COMP,
-            dest: *mut u8,
-            dest_size: usize,
-            timestamp_ratio: *const aom_rational64_t,
-        ) -> Self {
+        pub(super) unsafe fn new(p: SPtrs) -> Self {
             Self {
-                cpi,
-                dest,
-                dest_size,
-                timestamp_ratio,
+                p,
                 st: Scratch::zero(),
                 _marker: PhantomData,
             }
@@ -2542,29 +2882,203 @@ mod env {
         }
 
         #[inline]
-        fn enter<'a>(&'a mut self, req: Req<'_>) -> Resp<'a> {
-            // SAFETY: `self` was created by `StrategyEnv::new` with valid pointers;
-            // `&mut self` prevents overlapping borrows of `cpi`, and `ppi` is only
-            // touched through disjoint leaf-field raw pointers.
-            unsafe { dispatch(self, req) }
-        }
-
-        #[inline]
         pub(super) fn state(&mut self) -> &AV1_COMP {
-            self.state_mut()
+            let BO::CpiRo(c) = es_brw(self, B::CpiRo) else {
+                unreachable!()
+            };
+            c
         }
 
         #[inline]
         pub(super) fn state_mut(&mut self) -> &mut AV1_COMP {
-            match self.enter(Req::State) {
-                Resp::Cpi(c) => c,
-                Resp::Out(_) => unreachable!(),
+            let BO::CpiMut(c) = es_brw(self, B::CpiMut) else {
+                unreachable!()
+            };
+            c
+        }
+
+        #[inline]
+        fn checked_gu(&mut self) -> usize {
+            let gu = self.state().gf_frame_index as usize;
+            if gu >= MAX_STATIC_GF_GROUP_LENGTH as usize {
+                fail_strat("gf_frame_index OOB");
             }
+            gu
+        }
+
+        fn build_snap(&mut self, gu: usize) -> core::PpiSnap {
+            let pi = gu.saturating_sub(1);
+            let BO::G0(gs, ut, rbs) = es_brw(self, B::G0(gu)) else {
+                unreachable!()
+            };
+            let BO::I2(ld, pri) = es_brw(self, B::G1(gu)) else {
+                unreachable!()
+            };
+            let BO::I1(so) = es_brw(self, B::G1b(gu)) else {
+                unreachable!()
+            };
+            let BO::G2(fpl, aso) = es_brw(self, B::G2(gu)) else {
+                unreachable!()
+            };
+            let BO::G3(ft, nr) = es_brw(self, B::G3(gu)) else {
+                unreachable!()
+            };
+            let BO::I2(uri, sfar) = es_brw(self, B::G4(gu)) else {
+                unreachable!()
+            };
+            let BO::G5(uerm, rfl) = es_brw(self, B::G5(gu)) else {
+                unreachable!()
+            };
+            let BO::G6(sfr, _) = es_brw(self, B::G6(gu)) else {
+                unreachable!()
+            };
+            let BO::G0(_, put, _) = es_brw(self, B::G0(pi)) else {
+                unreachable!()
+            };
+            let BO::G2(pfpl, _) = es_brw(self, B::G2(pi)) else {
+                unreachable!()
+            };
+            let BO::I2(usvc, psnr) = es_brw(self, B::P0b) else {
+                unreachable!()
+            };
+            let BO::I2(sea, fpd) = es_brw(self, B::P1) else {
+                unreachable!()
+            };
+            let BO::Bool(t0) = es_brw(self, B::P2) else {
+                unreachable!()
+            };
+            let BO::Fb(fb) = es_brw(self, B::P2b) else {
+                unreachable!()
+            };
+            let BO::P0(sp, rr) = es_brw(self, B::P0) else {
+                unreachable!()
+            };
+            core::build_ppi_snap(
+                gs, ut, rbs, ld, pri, fpl, aso, so, ft, nr, uri, sfr, uerm, rfl, sfar, pfpl, put,
+                sp, rr, usvc, psnr, sea, fpd, t0, fb,
+            )
         }
 
         #[inline]
         pub(super) fn run(&mut self, op: core::RunOp, fp: &mut EncodeFrameParams) {
-            let _ = self.enter(Req::Run(op, fp));
+            use super::core::RunOp as R;
+            match op {
+                R::EndFirstPass => _ = es_ffi(self, F::EndFp),
+                R::SetFirstPassDone => _ = es_brw(self, B::SetFpDone),
+                R::AllocMbModeInfoBuffers => _ = es_ffi(self, F::AllocMbmi),
+                R::SetupTplBuffers(w, h, l) => _ = es_ffi(self, F::SetupTpl(w, h, l)),
+                R::SyncSecondPassPpiToCpi => {
+                    let gu = self.checked_gu();
+                    let BO::G2(fpl, _) = es_brw(self, B::G2(gu)) else {
+                        unreachable!()
+                    };
+                    let BO::Rcf(rcf, mvs) = es_brw(self, B::Rcf) else {
+                        unreachable!()
+                    };
+                    let c = self.state_mut();
+                    if fpl > 0 {
+                        c.rc.frame_level_rate_correction_factors = rcf;
+                    }
+                    c.mv_stats = mvs;
+                }
+                R::GetSecondPassParams(f) => _ = es_ffi(self, F::SecondPass(fp, f)),
+                R::SetShowExistingAltRef(v) => _ = es_brw(self, B::SetShowAlt(v)),
+                R::ClearGfSrcOffset => {
+                    let gu = self.checked_gu();
+                    es_brw(self, B::ClrGfSrc(gu));
+                }
+                R::SetGfBitAllocation(t) => {
+                    let gu = self.checked_gu();
+                    es_brw(self, B::SetGfBit(gu, t));
+                }
+                R::SetGfUpdateType(ut) => {
+                    let gu = self.checked_gu();
+                    es_brw(self, B::SetGfUt(gu, ut));
+                }
+                R::PeekLastSource(i) => _ = es_ffi(self, F::PeekLa(i, 0)),
+                R::BindFrameInput(svc) => {
+                    if self.st.source.is_null() {
+                        fail_strat("BindFrameInput: null source");
+                    }
+                    let (src_img, dur) = {
+                        let BO::Ent(s) = es_brw(self, B::Ent(false)) else {
+                            unreachable!()
+                        };
+                        (&raw mut s.img, s.ts_end - s.ts_start)
+                    };
+                    let last_img = if self.st.last_source.is_null() {
+                        ptr::null_mut()
+                    } else {
+                        let BO::Ent(l) = es_brw(self, B::Ent(true)) else {
+                            unreachable!()
+                        };
+                        &raw mut l.img
+                    };
+                    self.st.frame_input.source = src_img;
+                    if svc {
+                        es_ffi(self, F::SvcLastSrc(last_img));
+                    } else {
+                        self.st.frame_input.last_source = last_img;
+                    }
+                    self.st.frame_input.ts_duration = dur;
+                    self.state_mut().unfiltered_source = src_img;
+                }
+                R::ApplyEncodingFlags(f) => _ = es_ffi(self, F::ApplyFlags(f)),
+                R::NewFramerate(fps) => _ = es_ffi(self, F::NewFps(fps)),
+                R::SetCurFrameFgPresent(v) => _ = es_brw(self, B::SetCurFg(v)),
+                R::GetOnePassRtParams(f) => _ = es_ffi(self, F::OnePassRt(fp, f)),
+                R::SetRtcRefOneLayer(f) => _ = es_ffi(self, F::Rtc1(f)),
+                R::SetFrameTarget(t, w, h) => _ = es_ffi(self, F::Target(t, w, h)),
+                R::CyclicRefreshUpdate => _ = es_ffi(self, F::CycRef),
+                R::SetScreenContentOptions => _ = es_ffi(self, F::ScOpts),
+                R::SetupPastIndependence => _ = es_ffi(self, F::PastIndep),
+                R::SetFrameSize(w, h) => _ = es_ffi(self, F::FrameSz(w, h)),
+                R::TemporalFilterSecondArf(o) => {
+                    let gi = self.state().gf_frame_index as i32;
+                    es_ffi(self, F::TfArf2(o, gi));
+                }
+                R::ExtendSecondArfAndBind => {
+                    es_ffi(self, F::ExtArf2);
+                    let BO::Yv12(a2) = es_brw(self, B::Arf2Ptr) else {
+                        unreachable!()
+                    };
+                    self.st.frame_input.source = a2;
+                }
+                R::InternalMemError(m) => _ = es_ffi(self, F::MemErr(m)),
+                R::SetMvSearchParams => _ = es_ffi(self, F::MvSearch),
+                R::TplPreloadAndSetup => {
+                    es_ffi(self, F::TplPre(fp));
+                    es_ffi(self, F::TplSet(fp));
+                }
+                R::InitTplStats => _ = es_ffi(self, F::InitTpl),
+                R::ReallocScaledSourceForPsnr(flt, bp, ap) => {
+                    es_ffi(self, F::Rasr(flt, bp, ap));
+                    let sv = self.st.saved_source_buf;
+                    self.state_mut().unscaled_source = sv;
+                }
+                R::CopySourceLastTl0IfDimsMatch => {
+                    if self.state().unscaled_source.is_null() {
+                        fail_strat("CopySourceLastTl0: null unscaled_source");
+                    }
+                    let BO::I1(w0) = es_brw(self, B::Uw0) else {
+                        unreachable!()
+                    };
+                    let BO::I1(w1) = es_brw(self, B::Uw1) else {
+                        unreachable!()
+                    };
+                    let BO::I1(h0) = es_brw(self, B::Uh0) else {
+                        unreachable!()
+                    };
+                    let BO::I1(h1) = es_brw(self, B::Uh1) else {
+                        unreachable!()
+                    };
+                    if w0 == w1 && h0 == h1 {
+                        es_ffi(self, F::CopyY);
+                        es_ffi(self, F::CopyU);
+                        es_ffi(self, F::CopyV);
+                    }
+                }
+            }
         }
 
         #[inline]
@@ -2573,364 +3087,268 @@ mod env {
             op: core::QueryOp,
             fp: &mut EncodeFrameParams,
         ) -> core::QueryOut {
-            match self.enter(Req::Query(op, fp)) {
-                Resp::Out(o) => o,
-                Resp::Cpi(_) => unreachable!(),
-            }
-        }
-    }
-
-    // SAFETY: caller upholds `StrategyEnv::new` invariants and holds `&mut StrategyEnv`.
-    // Never forms `&*ppi`, `&mut *ppi`, or whole-struct `&(*ppi).gf_group`; every `ppi`
-    // and `gf_group` access is a disjoint leaf read/write through raw pointers so FPMT
-    // workers mutating distinct `gf_group.src_offset[i]` slots cannot alias.
-    #[inline]
-    unsafe fn dispatch<'a>(e: &'a mut StrategyEnv<'_>, req: Req<'_>) -> Resp<'a> {
-        use super::core::{QueryOp as Q, QueryOut as Out, RunOp as R, SourceMeta};
-        let (c, st) = (e.cpi, &mut e.st);
-        let (p, cm, stg, gu) = (
-            (*c).ppi,
-            &raw mut (*c).common,
-            (*c).compressor_stage,
-            (*c).gf_frame_index as usize,
-        );
-        let (la, gi) = ((*p).lookahead, gu as i32);
-        let mut out = Out::Unit;
-        match req {
-            Req::State => return Resp::Cpi(&mut *c),
-            Req::Run(op, fp) => match op {
-                R::EndFirstPass => av1_end_first_pass(c),
-                R::SetFirstPassDone => (*p).twopass.first_pass_done = 1,
-                R::AllocMbModeInfoBuffers => alloc_mb_mode_info_buffers(c),
-                R::SetupTplBuffers(w, h, l) => {
-                    av1_setup_tpl_buffers(p, &raw mut (*cm).mi_params, w, h, 0, l)
+            use super::core::{QueryOp as Q, QueryOut as Out};
+            match op {
+                Q::PpiSnap => {
+                    let gu = self.checked_gu();
+                    Out::PpiSnap(self.build_snap(gu))
                 }
-                R::SyncSecondPassPpiToCpi => {
-                    if (*p).gf_group.frame_parallel_level[gu] > 0 {
-                        (*c).rc.frame_level_rate_correction_factors =
-                            (*p).p_rc.rate_correction_factors;
-                    }
-                    (*c).mv_stats = (*p).mv_stats;
-                }
-                R::GetSecondPassParams(f) => av1_get_second_pass_params(c, fp, f),
-                R::SetShowExistingAltRef(v) => (*p).show_existing_alt_ref = v,
-                R::ClearGfSrcOffset => (*p).gf_group.src_offset[gu] = 0,
-                R::SetGfBitAllocation(t) => (*p).gf_group.bit_allocation[gu] = t,
-                R::SetGfUpdateType(ut) => (*p).gf_group.update_type[gu] = ut,
-                R::PeekLastSource(i) => st.last_source = av1_lookahead_peek(la, i, stg),
-                R::BindFrameInput(svc) => {
-                    assert!(!st.source.is_null());
-                    st.frame_input.source = &raw mut (*st.source).img;
-                    let last_img = if st.last_source.is_null() {
-                        ptr::null_mut()
-                    } else {
-                        &raw mut (*st.last_source).img
-                    };
-                    if svc {
-                        av1_svc_set_last_source(c, &raw mut st.frame_input, last_img);
-                    } else {
-                        st.frame_input.last_source = last_img;
-                    }
-                    st.frame_input.ts_duration = (*st.source).ts_end - (*st.source).ts_start;
-                    (*c).unfiltered_source = st.frame_input.source;
-                }
-                R::ApplyEncodingFlags(f) => av1_apply_encoding_flags(c, f),
-                R::NewFramerate(fps) => av1_new_framerate(c, fps),
-                R::SetCurFrameFgPresent(v) => (*(*cm).cur_frame).film_grain_params_present = v,
-                R::GetOnePassRtParams(f) => av1_get_one_pass_rt_params(
-                    c,
-                    &raw mut fp.frame_type,
-                    &raw mut st.frame_input,
-                    f,
-                ),
-                R::SetRtcRefOneLayer(f) => av1_set_rtc_reference_structure_one_layer(c, f),
-                R::SetFrameTarget(t, w, h) => av1_rc_set_frame_target(c, t, w, h),
-                R::CyclicRefreshUpdate => av1_cyclic_refresh_update_parameters(c),
-                R::SetScreenContentOptions => {
-                    av1_set_screen_content_options(c, &raw mut (*cm).features)
-                }
-                R::SetupPastIndependence => av1_setup_past_independence(cm),
-                R::SetFrameSize(w, h) => av1_set_frame_size(c, w, h),
-                R::TemporalFilterSecondArf(o) => av1_temporal_filter(
-                    c,
-                    o,
-                    gi,
-                    &raw mut st.frame_diff,
-                    &raw mut (*p).tf_info.tf_buf_second_arf,
-                ),
-                R::ExtendSecondArfAndBind => {
-                    let b = &raw mut (*p).tf_info.tf_buf_second_arf;
-                    aom_extend_frame_borders_c(b, av1_num_planes(cm));
-                    st.frame_input.source = b;
-                }
-                R::InternalMemError(m) => {
-                    aom_internal_error((*cm).error, AOM_CODEC_MEM_ERROR, m.as_ptr())
-                }
-                R::SetMvSearchParams => av1_set_mv_search_params(c),
-                R::TplPreloadAndSetup => {
-                    av1_tpl_preload_rc_estimate(c, fp);
-                    av1_tpl_setup_stats(c, 0, fp);
-                }
-                R::InitTplStats => av1_init_tpl_stats(&raw mut (*p).tpl_data),
-                R::ReallocScaledSourceForPsnr(flt, bp, ap) => {
-                    (*c).source = av1_realloc_and_scale_if_required(
-                        cm,
-                        st.saved_source_buf,
-                        &raw mut (*c).scaled_source,
-                        flt,
-                        0,
-                        false,
-                        true,
-                        bp,
-                        ap,
-                    );
-                    (*c).unscaled_source = st.saved_source_buf;
-                }
-                R::CopySourceLastTl0IfDimsMatch => {
-                    assert!(!(*c).unscaled_source.is_null());
-                    let (s, d) = ((*c).unscaled_source, &raw mut (*c).svc.source_last_TL0);
-                    if (*s).c2rust_unnamed.c2rust_unnamed.y_width
-                        == (*d).c2rust_unnamed.c2rust_unnamed.y_width
-                        && (*s).c2rust_unnamed_0.c2rust_unnamed.y_height
-                            == (*d).c2rust_unnamed_0.c2rust_unnamed.y_height
-                    {
-                        aom_yv12_copy_y_c(s, d, 1);
-                        aom_yv12_copy_u_c(s, d, 1);
-                        aom_yv12_copy_v_c(s, d, 1);
-                    }
-                }
-            },
-            Req::Query(op, fp) => {
-                out = match op {
-                    Q::PpiSnap => {
-                        let g = &raw const (*p).gf_group;
-                        let p_idx = gu.saturating_sub(1);
-                        Out::PpiSnap(core::build_ppi_snap(
-                            (*g).size,
-                            (*g).update_type[gu],
-                            (*g).refbuf_state[gu],
-                            (*g).layer_depth[gu],
-                            (*g).primary_ref_idx[gu],
-                            (*g).frame_parallel_level[gu],
-                            (*g).arf_src_offset[gu],
-                            (*g).src_offset[gu],
-                            (*g).frame_type[gu],
-                            (*g).is_frame_non_ref[gu],
-                            (*g).update_ref_idx[gu],
-                            (*g).skip_frame_refresh[gu],
-                            (*g).use_ext_ref_frame_map[gu],
-                            (*g).ref_frame_list[gu],
-                            (*g).skip_frame_as_ref[gu],
-                            (*g).frame_parallel_level[p_idx],
-                            (*g).update_type[p_idx],
-                            &(*p).seq_params,
-                            &(*p).rtc_ref,
-                            (*p).use_svc,
-                            (*p).b_calculate_psnr,
-                            (*p).show_existing_alt_ref,
-                            (*p).twopass.first_pass_done,
-                            (*p).tpl_data.tpl_stats_pool[0].is_null(),
-                            (*p).fb_of_context_type,
-                        ))
-                    }
-                    Q::OverlaySourceDropped => {
-                        let g = &raw const (*p).gf_group;
-                        assert!(gu < MAX_STATIC_GF_GROUP_LENGTH as usize);
-                        Out::Bool(core::check_overlay_source_dropped(
-                            gu,
-                            ::core::slice::from_raw_parts(
-                                (&raw const (*g).update_type).cast(),
-                                gu + 1,
-                            ),
-                            ::core::slice::from_raw_parts(
-                                (&raw const (*g).display_idx).cast(),
-                                gu + 1,
-                            ),
-                            ::core::slice::from_raw_parts(
-                                (&raw const (*g).is_frame_dropped).cast(),
-                                gu + 1,
-                            ),
-                        ))
-                    }
-                    Q::LookaheadDepth => Out::Int(av1_lookahead_depth(la, stg)),
-                    Q::LookaheadPopSz => Out::Int(av1_lookahead_pop_sz(la, stg)),
-                    Q::LookaheadPeekFlags(i) => {
-                        let s = av1_lookahead_peek(la, i, stg);
-                        Out::OptFlags((!s.is_null()).then(|| (*s).flags))
-                    }
-                    Q::LookaheadReadCtx => Out::OptSzPair((!la.is_null()).then(|| {
-                        let r = &raw const (*la).read_ctxs[stg as usize];
-                        ((*r).sz, (*r).pop_sz)
-                    })),
-                    Q::HasNoStatsStage => Out::Bool(has_no_stats_stage(c) != 0),
-                    Q::IsOnePassRtParams => Out::Bool(is_one_pass_rt_params(c) != 0),
-                    Q::IsStatGenerationStage => Out::Bool(is_stat_generation_stage(c) != 0),
-                    Q::IsForcedKeyframePending(o) => {
-                        Out::Int(is_forced_keyframe_pending(la, o, stg))
-                    }
-                    Q::PeekSource(i) => {
-                        st.source = av1_lookahead_peek(la, i, stg);
-                        Out::OptSource((!st.source.is_null()).then(|| SourceMeta {
-                            ts_start: (*st.source).ts_start,
-                            ts_end: (*st.source).ts_end,
-                            flags: (*st.source).flags,
-                            has_last_source: !st.last_source.is_null(),
-                        }))
-                    }
-                    Q::FilmGrainLookup(s, en) => Out::Int(aom_film_grain_table_lookup(
-                        (*c).film_grain_table,
-                        s,
-                        en,
-                        0,
-                        &raw mut (*cm).film_grain_params,
-                    )),
-                    Q::TicksToTimebase(ts) => {
-                        Out::I64(ticks_to_timebase_units(e.timestamp_ratio, ts))
-                    }
-                    Q::CalcOnePassCbrTarget(ut) => Out::Int(if ut as i32 == KF_UPDATE as i32 {
-                        av1_calc_iframe_target_size_one_pass_cbr(c)
-                    } else {
-                        av1_calc_pframe_target_size_one_pass_cbr(c, ut)
-                    }),
-                    Q::InitRefMapPair => {
-                        let mut rp = [RefFrameMapPair {
-                            pyr_level: 0,
-                            disp_order: 0,
-                        }; 8];
-                        init_ref_map_pair(c, rp.as_mut_ptr());
-                        Out::RefPairs(rp)
-                    }
-                    Q::UseRtcRefStructureOneLayer => {
-                        Out::Bool(use_rtc_reference_structure_one_layer(c) != 0)
-                    }
-                    Q::CollectRefFramesAndFlags(ef) => {
-                        let mut b = [ptr::null::<YV12_BUFFER_CONFIG>(); 7];
-                        let mut any = false;
-                        for (i, slot) in b.iter_mut().enumerate() {
-                            let rf = get_ref_frame_buf(cm, ref_frame_priority_order[i]);
-                            if !rf.is_null() {
-                                *slot = &raw const (*rf).buf;
-                                any = true;
-                            }
-                        }
-                        Out::RefFlags {
-                            has_refs: any,
-                            flags: get_ref_frame_flags(
-                                &raw mut (*c).sf,
-                                is_one_pass_rt_params(c),
-                                b.as_mut_ptr(),
-                                ef,
-                            ),
-                        }
-                    }
-                    Q::SvcPrimaryRefFrame => Out::Int(av1_svc_primary_ref_frame(c)),
-                    Q::SlotDisplayOrders => Out::SlotOrders(::core::array::from_fn(|i| {
-                        let b = (*cm).ref_frame_map[i];
-                        (!b.is_null()).then(|| (*b).display_order_hint as i32)
-                    })),
-                    Q::DirectEncode => Out::Int(av1_encode(
-                        c,
-                        e.dest,
-                        e.dest_size,
-                        &raw mut st.frame_input,
-                        fp,
-                        &raw mut st.frame_size,
-                    )),
-                    Q::IsTemporalFilterOn => {
-                        Out::Bool(av1_is_temporal_filter_on(&raw const (*c).oxcf) != 0)
-                    }
-                    Q::GopIsSecondArf => {
-                        Out::Bool(av1_gop_is_second_arf(&raw mut (*p).gf_group, gi) != 0)
-                    }
-                    Q::EstimateYNoise(bd) => {
-                        let mut y = 0.0_f64;
-                        av1_estimate_noise_level(
-                            st.frame_input.source,
-                            &raw mut y,
-                            AOM_PLANE_Y,
-                            AOM_PLANE_Y,
-                            bd,
-                            NOISE_ESTIMATION_EDGE_THRESHOLD,
-                        );
-                        Out::F64(y)
-                    }
-                    Q::RcPickQAndBounds(w, h) => {
-                        let (mut b, mut t) = (0, 0);
-                        Out::Int(av1_rc_pick_q_and_bounds(
-                            c, w, h, gi, &raw mut b, &raw mut t,
-                        ))
-                    }
-                    Q::TfGetFilteredBuf => {
-                        st.frame_diff = FRAME_DIFF { sum: 0, sse: 0 };
-                        st.tf_buf = av1_tf_info_get_filtered_buf(
-                            &raw mut (*p).tf_info,
-                            gi,
-                            &raw mut st.frame_diff,
-                        );
-                        if !st.tf_buf.is_null() {
-                            st.frame_input.source = st.tf_buf;
-                        }
-                        Out::Bool(!st.tf_buf.is_null())
-                    }
-                    Q::CheckShowFiltered(sec, q, bd, ov, s2) => {
-                        let b = if sec {
-                            &raw mut (*p).tf_info.tf_buf_second_arf
-                        } else {
-                            st.tf_buf
+                Q::OverlaySourceDropped => {
+                    let gu = self.checked_gu();
+                    let ut: Vec<_> = {
+                        let BO::U8S(s) = es_brw(self, B::GD0(gu)) else {
+                            unreachable!()
                         };
-                        Out::Int(av1_check_show_filtered_frame(
-                            b,
-                            &raw mut st.frame_diff,
-                            q,
-                            bd,
-                            ov,
-                            s2,
-                        ))
+                        s.to_vec()
+                    };
+                    let di: Vec<_> = {
+                        let BO::I32S(s) = es_brw(self, B::GD1(gu)) else {
+                            unreachable!()
+                        };
+                        s.to_vec()
+                    };
+                    let BO::BS(dr) = es_brw(self, B::GD2(gu)) else {
+                        unreachable!()
+                    };
+                    Out::Bool(core::check_overlay_source_dropped(gu, &ut, &di, dr))
+                }
+                Q::LookaheadDepth => Out::Int(es_ffi(self, F::LaDepth).vi),
+                Q::LookaheadPopSz => Out::Int(es_ffi(self, F::LaPopSz).vi),
+                Q::LookaheadPeekFlags(i) => Out::OptFlags(es_ffi(self, F::PeekLa(i, 2)).opt_fl),
+                Q::LookaheadReadCtx => {
+                    let s = self.state().compressor_stage as usize;
+                    let BO::La(la) = es_brw(self, B::La) else {
+                        unreachable!()
+                    };
+                    Out::OptSzPair(la.map(|l| (l.read_ctxs[s].sz, l.read_ctxs[s].pop_sz)))
+                }
+                Q::HasNoStatsStage => Out::Bool(es_ffi(self, F::Pred(0)).vb),
+                Q::IsOnePassRtParams => Out::Bool(es_ffi(self, F::Pred(1)).vb),
+                Q::IsStatGenerationStage => Out::Bool(es_ffi(self, F::Pred(2)).vb),
+                Q::IsForcedKeyframePending(o) => Out::Int(es_ffi(self, F::ForcedKf(o)).vi),
+                Q::PeekSource(i) => {
+                    es_ffi(self, F::PeekLa(i, 1));
+                    let has_last = !self.st.last_source.is_null();
+                    Out::OptSource((!self.st.source.is_null()).then(|| {
+                        let BO::Ent(s) = es_brw(self, B::Ent(false)) else {
+                            unreachable!()
+                        };
+                        core::SourceMeta {
+                            ts_start: s.ts_start,
+                            ts_end: s.ts_end,
+                            flags: s.flags,
+                            has_last_source: has_last,
+                        }
+                    }))
+                }
+                Q::FilmGrainLookup(s, en) => Out::Int(es_ffi(self, F::FgLk(s, en)).vi),
+                Q::TicksToTimebase(ts) => Out::I64(es_ffi(self, F::Ticks(ts)).v64),
+                Q::CalcOnePassCbrTarget(ut) => Out::Int(if ut as i32 == KF_UPDATE as i32 {
+                    es_ffi(self, F::CbrI).vi
+                } else {
+                    es_ffi(self, F::CbrP(ut)).vi
+                }),
+                Q::InitRefMapPair => Out::RefPairs(es_ffi(self, F::InitRp).rp),
+                Q::UseRtcRefStructureOneLayer => Out::Bool(es_ffi(self, F::Pred(3)).vb),
+                Q::CollectRefFramesAndFlags(ef) => {
+                    let mut rf_bufs = [ptr::null::<YV12_BUFFER_CONFIG>(); 7];
+                    let mut any = false;
+                    for (i, sl) in rf_bufs.iter_mut().enumerate() {
+                        let r = es_ffi(self, F::Grfb(ref_frame_priority_order[i]))
+                            .q
+                            .cast::<RefCntBuffer>();
+                        if !r.is_null() {
+                            let BO::CYv12(b) = es_brw(self, B::RefBufP(r)) else {
+                                unreachable!()
+                            };
+                            (*sl, any) = (b, true);
+                        }
                     }
-                    Q::ReallocSecondArf(w, h, sx, sy, hbd, bp, ba, ap) => {
-                        Out::Int(aom_realloc_frame_buffer(
-                            &raw mut (*p).tf_info.tf_buf_second_arf,
-                            w,
-                            h,
-                            sx,
-                            sy,
-                            hbd,
-                            bp,
-                            ba,
-                            ptr::null_mut(),
-                            None,
-                            ptr::null_mut(),
-                            ap,
-                            0,
-                        ))
+                    let flags = es_ffi(self, F::Grff(rf_bufs.as_mut_ptr(), ef)).vi;
+                    Out::RefFlags {
+                        has_refs: any,
+                        flags,
                     }
-                    Q::CopySourceMetadata => {
-                        assert!(!st.saved_source_buf.is_null() && !st.frame_input.source.is_null());
-                        let m = (*st.saved_source_buf).metadata;
-                        Out::Bool(
-                            !m.is_null()
-                                && aom_copy_metadata_to_frame_buffer(st.frame_input.source, m) != 0,
-                        )
+                }
+                Q::SvcPrimaryRefFrame => Out::Int(es_ffi(self, F::SvcPrim).vi),
+                Q::SlotDisplayOrders => Out::SlotOrders(::core::array::from_fn(|i| {
+                    let BO::Slot(s) = es_brw(self, B::Slot(i)) else {
+                        unreachable!()
+                    };
+                    s.map(|f| f.display_order_hint as i32)
+                })),
+                Q::DirectEncode => Out::Int(es_ffi(self, F::Enc(fp)).vi),
+                Q::IsTemporalFilterOn => Out::Bool(es_ffi(self, F::Pred(4)).vb),
+                Q::GopIsSecondArf => {
+                    let gi = self.state().gf_frame_index as i32;
+                    Out::Bool(es_ffi(self, F::Gop2Arf(gi)).vb)
+                }
+                Q::EstimateYNoise(bd) => Out::F64(es_ffi(self, F::EstN(bd)).y),
+                Q::RcPickQAndBounds(w, h) => {
+                    let gi = self.state().gf_frame_index as i32;
+                    Out::Int(es_ffi(self, F::PickQ(w, h, gi)).vi)
+                }
+                Q::TfGetFilteredBuf => {
+                    let gi = self.state().gf_frame_index as i32;
+                    self.st.frame_diff = FRAME_DIFF { sum: 0, sse: 0 };
+                    es_ffi(self, F::TfBuf(gi));
+                    let ok = !self.st.tf_buf.is_null();
+                    if ok {
+                        self.st.frame_input.source = self.st.tf_buf;
                     }
-                };
+                    Out::Bool(ok)
+                }
+                Q::CheckShowFiltered(sec, q, bd, ov, s2) => Out::Int(if sec {
+                    es_ffi(self, F::CsA(q, bd, ov, s2)).vi
+                } else {
+                    es_ffi(self, F::CsT(q, bd, ov, s2)).vi
+                }),
+                Q::ReallocSecondArf(w, h, sx, sy, hbd, bp, ba, ap) => {
+                    Out::Int(es_ffi(self, F::Ra2((w, h, sx, sy, hbd, bp, ba, ap))).vi)
+                }
+                Q::CopySourceMetadata => {
+                    if self.st.saved_source_buf.is_null() || self.st.frame_input.source.is_null() {
+                        fail_strat("CopySourceMetadata: null source buf");
+                    }
+                    let BO::Bool(has) = es_brw(self, B::SavedMeta) else {
+                        unreachable!()
+                    };
+                    if !has {
+                        return Out::Bool(false);
+                    }
+                    Out::Bool(es_ffi(self, F::CopyMeta).vb)
+                }
             }
         }
-        Resp::Out(out)
+
+        pub(super) fn configure_buf_updates(
+            &mut self,
+            type_0: FRAME_UPDATE_TYPE,
+            refbuf_state: REFBUF_STATE,
+            force_refresh_all: bool,
+        ) -> RefreshFrameInfo {
+            let sg = es_ffi(self, F::Pred(2)).vb;
+            let (info, ut) = core::configure_buffer_updates_apply(
+                self.state_mut(),
+                type_0,
+                refbuf_state,
+                force_refresh_all,
+                sg,
+            );
+            if let Some(u) = ut {
+                let gu = self.checked_gu();
+                es_brw(self, B::SetGfUt(gu, u));
+            }
+            info
+        }
+
+        pub(super) fn calc_intnl_arf(
+            &mut self,
+            pairs: &[RefFrameMapPair; 8],
+            gf_index: i32,
+        ) -> i32 {
+            let idx = usize::try_from(gf_index).unwrap_or(usize::MAX);
+            if idx >= MAX_STATIC_GF_GROUP_LENGTH as usize {
+                fail_strat("calc_refresh_idx_for_intnl_arf: gf_index OOB");
+            }
+            let rt = es_ffi(self, F::Pred(1)).vb;
+            let BO::G6(skip_ref, disp_idx) = es_brw(self, B::G6(idx)) else {
+                unreachable!()
+            };
+            core::calc_refresh_idx_for_intnl_arf(pairs, &skip_ref, !rt, disp_idx)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn refresh_frame_flags(
+            &mut self,
+            fp: &EncodeFrameParams,
+            ut: FRAME_UPDATE_TYPE,
+            gf_index: i32,
+            cur_disp_order: i32,
+            pairs: &[RefFrameMapPair; 8],
+        ) -> i32 {
+            let idx = usize::try_from(gf_index).unwrap_or(usize::MAX);
+            if idx >= MAX_STATIC_GF_GROUP_LENGTH as usize {
+                fail_strat("get_refresh_frame_flags: gf_index OOB");
+            }
+            let (rtc, rt) = (es_ffi(self, F::Pred(3)).vb, es_ffi(self, F::Pred(1)).vb);
+            let BO::G0(_, _, rbs) = es_brw(self, B::G0(idx)) else {
+                unreachable!()
+            };
+            let BO::I2(upd_idx, _) = es_brw(self, B::G4(idx)) else {
+                unreachable!()
+            };
+            let BO::G6(skip_ref, _) = es_brw(self, B::G6(idx)) else {
+                unreachable!()
+            };
+            let rtc_copy = {
+                let BO::P0(_, rr) = es_brw(self, B::P0) else {
+                    unreachable!()
+                };
+                *rr
+            };
+            core::get_refresh_frame_flags_from_raw(
+                self.state(),
+                rbs,
+                &rtc_copy,
+                upd_idx,
+                &skip_ref,
+                fp,
+                ut,
+                cur_disp_order,
+                pairs,
+                rtc,
+                !rt,
+            )
+        }
+
+        pub(super) fn ref_frames(
+            &mut self,
+            pairs: &[RefFrameMapPair; 8],
+            cur_disp: i32,
+            gf_index: i32,
+            is_par: bool,
+        ) -> [i32; 8] {
+            let idx = usize::try_from(gf_index).unwrap_or(usize::MAX);
+            if idx >= MAX_STATIC_GF_GROUP_LENGTH as usize {
+                fail_strat("get_ref_frames: gf_index OOB");
+            }
+            let rt = es_ffi(self, F::Pred(1)).vb;
+            let s = self.build_snap(idx);
+            core::get_ref_frames_from(
+                pairs,
+                cur_disp,
+                self.state(),
+                gf_index,
+                s.gf_frame_parallel_level,
+                s.prev_fp_level,
+                s.prev_update_type,
+                s.gf_skip_frame_as_ref,
+                s.gf_use_ext_ref_frame_map,
+                s.gf_ref_frame_list,
+                s.gf_update_type,
+                is_par,
+                rt,
+            )
+        }
     }
 }
+
+use env::{sp_all, sp_cpi, StrategyEnv as SE};
 
 // SAFETY: `rtc_ref` and `ext_refresh_frame_flags` must point to valid,
 // initialized `RTC_REF` and `ExtRefreshFrameFlagsInfo` structs.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn is_frame_droppable(
-    rtc_ref: *const RTC_REF,
-    ext_refresh_frame_flags: *const ExtRefreshFrameFlagsInfo,
+    r: *const RTC_REF,
+    e: *const ExtRefreshFrameFlagsInfo,
 ) -> i32 {
-    core::is_frame_droppable(
-        (*rtc_ref).set_ref_frame_config != 0,
-        (*rtc_ref).non_reference_frame,
-        core::read_ext_refresh_flags(&*ext_refresh_frame_flags),
-    )
+    let (s, n, x) = (
+        (*r).set_ref_frame_config != 0,
+        (*r).non_reference_frame,
+        core::read_ext_refresh_flags(&*e),
+    );
+    core::is_frame_droppable(s, n, x)
 }
 
 // SAFETY: `cpi` and `(*cpi).ppi` must be valid and initialized with
@@ -2943,42 +3361,28 @@ pub(crate) unsafe extern "C-unwind" fn get_current_frame_ref_type(cpi: *const AV
 // SAFETY: `cpi`, `(*cpi).ppi`, and `refresh_frame` must be valid and writable
 // (`refresh_frame` may be uninitialized on entry as all fields are written).
 pub unsafe extern "C-unwind" fn av1_configure_buffer_updates(
-    cpi: *mut AV1_COMP,
-    refresh_frame: *mut RefreshFrameInfo,
-    type_0: FRAME_UPDATE_TYPE,
-    refbuf_state: REFBUF_STATE,
-    force_refresh_all: i32,
+    c: *mut AV1_COMP,
+    rf: *mut RefreshFrameInfo,
+    ty: FRAME_UPDATE_TYPE,
+    st: REFBUF_STATE,
+    all: i32,
 ) {
-    let sg = is_stat_generation_stage(cpi) != 0;
-    let (info, ut) = core::configure_buffer_updates_apply(
-        &mut *cpi,
-        type_0,
-        refbuf_state,
-        force_refresh_all != 0,
-        sg,
+    ptr::write(
+        rf,
+        SE::new(sp_cpi(c)).configure_buf_updates(ty, st, all != 0),
     );
-    if let Some(u) = ut {
-        (*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize] = u;
-    }
-    ptr::write(refresh_frame, info);
 }
 
 // SAFETY: `lookahead` must be a valid pointer to `lookahead_ctx` (or null if
 // `up_to_index < 0` or handled by `av1_lookahead_peek`).
 pub unsafe extern "C-unwind" fn is_forced_keyframe_pending(
-    lookahead: *mut lookahead_ctx,
-    up_to_index: i32,
-    compressor_stage: COMPRESSOR_STAGE,
+    la: *mut lookahead_ctx,
+    idx: i32,
+    stg: COMPRESSOR_STAGE,
 ) -> i32 {
-    for i in 0..=up_to_index {
-        let e = av1_lookahead_peek(lookahead, i, compressor_stage);
-        if e.is_null() {
-            return -1;
-        } else if (*e).flags == AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t {
-            return i;
-        }
-    }
-    -1
+    core::find_forced_kf(idx, |i| {
+        av1_lookahead_peek(la, i, stg).as_ref().map(|e| e.flags)
+    })
 }
 
 pub extern "C-unwind" fn av1_get_refresh_ref_frame_map(refresh_frame_flags: i32) -> i32 {
@@ -2989,114 +3393,62 @@ pub extern "C-unwind" fn av1_get_refresh_ref_frame_map(refresh_frame_flags: i32)
 // point to `REF_FRAMES` (8) initialized `RefFrameMapPair` entries, and
 // `gf_index` must be in bounds of `gf_group`.
 pub unsafe extern "C-unwind" fn av1_calc_refresh_idx_for_intnl_arf(
-    cpi: *mut AV1_COMP,
-    ref_frame_map_pairs: *mut RefFrameMapPair,
-    gf_index: i32,
+    c: *mut AV1_COMP,
+    p: *mut RefFrameMapPair,
+    gi: i32,
 ) -> i32 {
-    let skip = is_one_pass_rt_params(cpi) == 0;
-    let g = &raw const (*(*cpi).ppi).gf_group;
-    let idx = gf_index as usize;
-    let skip_ref = (*g).skip_frame_refresh[idx];
-    let disp_idx = (*g).display_idx[idx];
-    core::calc_refresh_idx_for_intnl_arf(
-        &*(ref_frame_map_pairs as *const [RefFrameMapPair; 8]),
-        &skip_ref,
-        skip,
-        disp_idx,
-    )
+    SE::new(sp_cpi(c)).calc_intnl_arf(&*(p as *const [RefFrameMapPair; 8]), gi)
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, and `frame_params` must be valid and
 // initialized; `ref_frame_map_pairs` must point to 8 initialized
 // `RefFrameMapPair` entries; `gf_index` must be in bounds of `gf_group`.
 pub unsafe extern "C-unwind" fn av1_get_refresh_frame_flags(
-    cpi: *const AV1_COMP,
-    frame_params: *const EncodeFrameParams,
-    frame_update_type: FRAME_UPDATE_TYPE,
-    gf_index: i32,
-    cur_disp_order: i32,
-    ref_frame_map_pairs: *mut RefFrameMapPair,
+    c: *const AV1_COMP,
+    fp: *const EncodeFrameParams,
+    ut: FRAME_UPDATE_TYPE,
+    gi: i32,
+    cd: i32,
+    p: *mut RefFrameMapPair,
 ) -> i32 {
-    let (rtc, skip, p) = (
-        use_rtc_reference_structure_one_layer(cpi) != 0,
-        is_one_pass_rt_params(cpi) == 0,
-        (*cpi).ppi,
-    );
-    let g = &raw const (*p).gf_group;
-    let idx = gf_index as usize;
-    let skip_ref = (*g).skip_frame_refresh[idx];
-    core::get_refresh_frame_flags_from_raw(
-        &*cpi,
-        (*g).refbuf_state[idx],
-        &(*p).rtc_ref,
-        (*g).update_ref_idx[idx],
-        &skip_ref,
-        &*frame_params,
-        frame_update_type,
-        cur_disp_order,
-        &*(ref_frame_map_pairs as *const [RefFrameMapPair; 8]),
-        rtc,
-        skip,
-    )
+    let q = &*(p as *const [RefFrameMapPair; 8]);
+    SE::new(sp_cpi(c.cast_mut())).refresh_frame_flags(&*fp, ut, gi, cd, q)
 }
 
 // SAFETY: `ref_frame_map_pairs` must point to 8 initialized `RefFrameMapPair`
 // entries, `cpi` and `(*cpi).ppi` must be valid with `gf_index` in bounds of
 // `gf_group`, and `remapped_ref_idx` must point to 8 writable `i32` slots.
 pub unsafe extern "C-unwind" fn av1_get_ref_frames(
-    ref_frame_map_pairs: *mut RefFrameMapPair,
-    cur_frame_disp: i32,
-    cpi: *const AV1_COMP,
-    gf_index: i32,
-    is_parallel_encode: i32,
-    remapped_ref_idx: *mut i32,
+    p: *mut RefFrameMapPair,
+    cd: i32,
+    c: *const AV1_COMP,
+    gi: i32,
+    par: i32,
+    out: *mut i32,
 ) {
-    let rt = is_one_pass_rt_params(cpi) != 0;
-    let g = &raw const (*(*cpi).ppi).gf_group;
-    let idx = gf_index as usize;
-    let pidx = idx.saturating_sub(1);
-    let m = core::get_ref_frames_from(
-        &*(ref_frame_map_pairs as *const [RefFrameMapPair; 8]),
-        cur_frame_disp,
-        &*cpi,
-        gf_index,
-        (*g).frame_parallel_level[idx],
-        (*g).frame_parallel_level[pidx],
-        (*g).update_type[pidx],
-        (*g).skip_frame_as_ref[idx],
-        (*g).use_ext_ref_frame_map[idx],
-        (*g).ref_frame_list[idx],
-        (*g).update_type[idx],
-        is_parallel_encode != 0,
-        rt,
-    );
-    ptr::copy_nonoverlapping(m.as_ptr(), remapped_ref_idx, 8);
+    let q = &*(p as *const [RefFrameMapPair; 8]);
+    let m = SE::new(sp_cpi(c.cast_mut())).ref_frames(q, cd, gi, par != 0);
+    ptr::copy_nonoverlapping(m.as_ptr(), out, 8);
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, `size`, `dest` (writable for `dest_size` bytes),
 // `frame_flags`, `time_stamp`, `time_end`, `timestamp_ratio`, and
 // `pop_lookahead` must be valid for the call.
 pub unsafe extern "C-unwind" fn av1_encode_strategy(
-    cpi: *mut AV1_COMP,
-    size: *mut usize,
-    dest: *mut u8,
-    dest_size: usize,
-    frame_flags: *mut u32,
-    time_stamp: *mut i64,
-    time_end: *mut i64,
-    timestamp_ratio: *const aom_rational64_t,
-    pop_lookahead: *mut i32,
+    c: *mut AV1_COMP,
+    sz: *mut usize,
+    d: *mut u8,
+    ds: usize,
+    fl: *mut u32,
+    ts: *mut i64,
+    te: *mut i64,
+    tr: *const aom_rational64_t,
+    pl: *mut i32,
     flush: i32,
 ) -> i32 {
-    let mut env = env::StrategyEnv::new(cpi, dest, dest_size, timestamp_ratio);
+    let mut e = SE::new(sp_all(c, d, ds, tr));
     core::encode_strategy(
-        &mut env,
-        &mut *size,
-        &mut *frame_flags,
-        &mut *time_stamp,
-        &mut *time_end,
-        &mut *pop_lookahead,
-        flush,
+        &mut e, &mut *sz, &mut *fl, &mut *ts, &mut *te, &mut *pl, flush,
     )
 }
 
@@ -3310,8 +3662,7 @@ mod tests {
             let c0 = cpi0;
             // SAFETY: `c0.0` is exclusively owned by this thread; `(*c0.0).ppi` is live
             // until after both threads join and is accessed only via disjoint leaf fields.
-            let mut env =
-                unsafe { StrategyEnv::new(c0.0, core::ptr::null_mut(), 0, core::ptr::null()) };
+            let mut env = unsafe { StrategyEnv::new(super::sp_cpi(c0.0)) };
             // SAFETY: Zero-initialized `EncodeFrameParams` is valid for test queries.
             let mut fp: EncodeFrameParams = unsafe { core::mem::zeroed() };
             barrier.wait();
@@ -3333,8 +3684,7 @@ mod tests {
             let c1 = cpi1;
             // SAFETY: `c1.0` is exclusively owned by this thread; `ClearGfSrcOffset`
             // writes only `(*ppi).gf_group.src_offset[1]`, disjoint from thread 0's reads.
-            let mut env =
-                unsafe { StrategyEnv::new(c1.0, core::ptr::null_mut(), 0, core::ptr::null()) };
+            let mut env = unsafe { StrategyEnv::new(super::sp_cpi(c1.0)) };
             // SAFETY: Zero-initialized `EncodeFrameParams` is valid for `ClearGfSrcOffset`.
             let mut fp: EncodeFrameParams = unsafe { core::mem::zeroed() };
             b1.wait();

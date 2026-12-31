@@ -20,7 +20,7 @@ use crate::aom::aom_image::{aom_img_plane_height, aom_img_plane_width};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::av1_iface_common::{image2yuvconfig, yuvconfig2image};
 use crate::av1::common::alloccommon::av1_free_ref_frame_buffers;
-use crate::av1::common::av1_common_int::{frame_is_intra_only, get_ref_frame};
+use crate::av1::common::av1_common_int::get_ref_frame;
 use crate::av1::encoder::av1_quantize::av1_qindex_to_quantizer;
 use crate::av1::encoder::bitstream::{av1_write_obu_header, av1_write_uleb_obu_size};
 use crate::av1::encoder::encoder::{
@@ -4128,71 +4128,6 @@ mod core {
         AOM_CODEC_OK
     }
 
-    pub(super) fn run_set_option(
-        nb: &[u8],
-        opt_buf: &[u8],
-        extra: &mut av1_extracfg,
-        cfg: &mut aom_codec_enc_cfg_t,
-        mut write_detail: impl FnMut(&[c_char; 200]),
-        mut detail_empty: impl FnMut() -> bool,
-        mut prep_str: impl FnMut(
-            *const c_char,
-            *const c_char,
-        ) -> Result<Option<*const c_char>, aom_codec_err_t>,
-        mut free_ptr: impl FnMut(*const c_char),
-        mut link_err: impl FnMut(bool),
-        mut do_update: impl FnMut(&av1_extracfg) -> (aom_codec_err_t, av1_extracfg),
-    ) -> aom_codec_err_t {
-        let (mut detail, mut err_buf) = ([0 as c_char; 200], [0u8; ARG_ERR_MSG_MAX_LEN as usize]);
-        let action = apply_option(nb, opt_buf, extra, cfg, &mut detail, &mut err_buf);
-        write_detail(&detail);
-        let (mut err, mut pend) = (AOM_CODEC_OK, None);
-        match action {
-            OptionAction::InvalidParam => err = AOM_CODEC_INVALID_PARAM,
-            OptionAction::SetString(f) => {
-                let (def, get_s, set_s) = string_option_slot(f);
-                let old = get_s(extra);
-                match prep_str(def, old) {
-                    Ok(Some(np)) => {
-                        set_s(extra, np);
-                        pend = Some((def, old, np, get_s));
-                    }
-                    Ok(None) => {}
-                    Err(c) => err = c,
-                }
-            }
-            OptionAction::Matched | OptionAction::NotFound => {}
-        }
-        if detail_empty() && err_buf[0] != 0 {
-            let b = make_err_buf(&err_buf);
-            write_detail(&b);
-        }
-        if err != AOM_CODEC_OK || !detail_empty() {
-            if let Some((def, _, np, _)) = pend {
-                if np != def && !np.is_null() {
-                    free_ptr(np);
-                }
-            }
-            link_err(true);
-            return if err != AOM_CODEC_OK {
-                err
-            } else {
-                AOM_CODEC_INVALID_PARAM
-            };
-        }
-        link_err(false);
-        if matches!(action, OptionAction::NotFound) {
-            return AOM_CODEC_INVALID_PARAM;
-        }
-        let (res, committed) = do_update(extra);
-        if let Some((def, old, np, get_s)) = pend {
-            if let Some(p) = string_ptr_to_free(def, old, np, get_s(&committed)) {
-                free_ptr(p);
-            }
-        }
-        res
-    }
-
     fn validate_img_via_env(env: &mut super::env::CxEnv<'_>) -> aom_codec_err_t {
         let super::env::CxOut::ImgMeta(img_fmt, hbd_check, bit_depth, mono) =
             env.op(super::env::CxOp::ValidateImgMeta)
@@ -4644,6 +4579,317 @@ mod core {
     }
 }
 
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn cx_brw<'a, 'b>(e: &'a mut env::CxEnv<'_>, req: env::B<'b>) -> env::BO<'a> {
+    use ::core::ptr::{copy, copy_nonoverlapping as cpy, null_mut as nm};
+    use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+    use env::{B, BO as O};
+    let (c, z) = (e.p.ctx, nm::<u8>());
+    // SAFETY: `CxEnv::new` guarantees exclusive valid `ctx` for `'a` (and valid `img`/`pending_cfg`
+    // when non-null); `(*p).error` is NEVER Rust-borrowed so `err_detail` provenance stays valid;
+    // caller validated all nullness/bounds.
+    unsafe {
+        let p = if c.is_null() { nm() } else { (*c).ppi };
+        match req {
+            B::Ctx => O::Ctx(&mut *c),
+            B::Cpi => O::Cpi(&mut *c, &mut *(*p).cpi),
+            B::Cur => O::Comp(&mut *e.s.cur_cpi),
+            B::Lap => O::Comp(&mut *(*p).cpi_lap),
+            B::Par(i) => O::Comp(&mut *(*p).parallel_cpi[i]),
+            B::ParD(i) => O::ParD(&mut (*p).parallel_frames_data[i]),
+            B::Img => O::Img(&*e.p.img),
+            B::Cfg => O::Cfg(&*e.p.pending_cfg),
+            B::Ppi => O::Ppi((&mut *c, &(*p).seq_params, &(*p).gf_group, &mut (*p).rtc_ref)),
+            B::Pr0 => O::I2((*p).num_fp_contexts, (*p).use_svc),
+            B::Pr0b => O::I2((*p).lap_enabled, (*p).frames_left),
+            B::Pr1 => O::I2((*p).seq_params_locked, (*p).b_calculate_psnr),
+            B::Pr1b => O::I1((*p).b_freeze_internal_state),
+            B::Pr2 => O::U2((*p).number_spatial_layers, (*p).number_temporal_layers),
+            B::Pr3 => O::B2((*p).lookahead.is_null(), !(*p).cpi.is_null()),
+            B::Pw0(a, b) => O::S(((*p).num_fp_contexts, (*p).use_svc) = (a, b)),
+            B::Pw1(a) => O::S((*p).number_spatial_layers = a),
+            B::Pw2(a) => O::S((*p).number_temporal_layers = a),
+            B::Pw3(a, b) => O::S(((*p).seq_params_locked, (*p).b_calculate_psnr) = (a, b)),
+            B::Pw4(a, b) => O::S(((*p).b_freeze_internal_state, (*p).frames_left) = (a, b)),
+            B::SCpi => O::CpiP(&mut (*p).cpi),
+            B::SLap => O::CpiP(&mut (*p).cpi_lap),
+            B::SPar => O::ParP(&mut (*p).parallel_cpi),
+            B::STp => O::Tp(&mut (*p).twopass),
+            B::SMt => O::Mt(&mut (*p).p_mt_info),
+            B::SSeq => O::SeqM(&mut (*p).seq_params),
+            B::SGf => O::Gf(&(*p).gf_group),
+            B::HasP => O::B(!p.is_null()),
+            B::HasC => O::B2(!(*p).cpi.is_null(), !(*p).cpi_lap.is_null()),
+            B::ErrD => O::Ptr((&raw mut (*p).error.detail).cast()),
+            B::PpiErrP => O::ErrP(&raw mut (*p).error),
+            B::MainErrP => O::ErrP((*(*p).cpi).common.error),
+            B::LapErrP => O::ErrP((*(*p).cpi_lap).common.error),
+            B::CurErrP => O::ErrP((*e.s.cur_cpi).common.error),
+            B::ParErrP(i) => O::ErrP((*(*p).parallel_cpi[i]).common.error),
+            B::CeC => O::ErrC((*(*(*p).cpi).common.error).error_code),
+            B::CeH => O::B((*(*(*p).cpi).common.error).has_detail != 0),
+            B::CeD => O::CPtr((&raw const (*(*(*p).cpi).common.error).detail).cast()),
+            B::ZeroSj => O::S((*(*(*p).cpi).common.error).setjmp = 0),
+            B::Err0 => O::B((*(&raw const (*p).error.detail))[0] == 0),
+            B::ClrErr0 => O::S((*(&raw mut (*p).error.detail))[0] = 0),
+            B::Copy(d, s, n) => O::S(copy(s, d, n)),
+            B::Cpy(d, s, n) => O::S(cpy(s, d, n)),
+            B::Eos(q, i) => O::F64((*q.add(i)).count),
+            B::HbdRow(l, o, n) => O::Sl(sl((*e.p.img).planes[l].offset(o), n)),
+            B::PtrAdd(q, n) => O::Ptr(q.add(n)),
+            B::StatAdd(q, i) => O::Sp(q.add(i)),
+            B::MoB(s, i) => O::S(s.c2rust_unnamed_4.buffers[i] = z),
+            B::MoS(s) => O::S(s.c2rust_unnamed_3.strides[1] = 0),
+            B::Lc(n) => O::Lc(slm((*(*p).cpi).svc.layer_context, n)),
+            B::CStr(s) => O::Sl(CStr::from_ptr(s).to_bytes()),
+            B::SlM(q, n) => O::SlM(slm(q, n)),
+        }
+    }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn cx_ffi<'b>(e: &mut env::CxEnv<'_>, call: env::F<'b>) -> env::FO {
+    use ::core::ptr::null_mut as nm;
+    use aom_calloc as cal;
+    use aom_codec_pkt_list_add as pka;
+    use aom_free as af;
+    use aom_img_plane_height as ph;
+    use aom_img_plane_width as pw;
+    use aom_internal_error_copy as iec;
+    use aom_internal_error_static as ies;
+    use aom_malloc as am;
+    use av1_alloc_layer_context as alc;
+    use av1_apply_encoding_flags as aef;
+    use av1_change_config as ccg;
+    use av1_change_config_seq as ccs;
+    use av1_check_fpmt_config as cfp;
+    use av1_check_initial_width as ciw;
+    use av1_compress_parallel_frames as cpf;
+    use av1_compute_num_fp_contexts as cnf;
+    use av1_compute_num_workers_for_mt as cnw;
+    use av1_convert_sect5obus_to_annexb as anxb;
+    use av1_copy_new_frame_enc as cnf2;
+    use av1_copy_reference_enc as cre;
+    use av1_create_context_and_bufferpool as ccb;
+    use av1_create_primary_compressor as cpc;
+    use av1_create_workers as cw;
+    use av1_destroy_context_and_bufferpool as dcb;
+    use av1_fp_compute_num_enc_workers as fpw;
+    use av1_free_svc_cyclic_refresh as fsc;
+    use av1_get_compressed_data as gcd;
+    use av1_get_last_show_frame as gls;
+    use av1_get_max_num_workers as gmw;
+    use av1_get_num_mod_workers_for_alloc as gnw;
+    use av1_get_parallel_frame_enc_data as gpf;
+    use av1_get_preview_raw_frame as gpr;
+    use av1_init_frame_mt as ifm;
+    use av1_init_layer_context as ilc;
+    use av1_init_mt_sync as ims;
+    use av1_init_sc_decisions as isd;
+    use av1_init_tile_thread_data as itd;
+    use av1_initialize_enc as ine;
+    use av1_lookahead_init as li;
+    use av1_new_framerate as nfr;
+    use av1_post_encode_updates as peu;
+    use av1_receive_raw_frame as rrf;
+    use av1_remove_primary_compressor as rpc;
+    use av1_save_all_coding_context as sac;
+    use av1_select_sb_size as ssb;
+    use av1_set_internal_size as sis;
+    use av1_set_reference_enc as sre;
+    use av1_set_roi_map as srm;
+    use av1_set_svc_fixed_mode as sfm;
+    use av1_set_svc_seq_params as ssp;
+    use av1_terminate_workers as tw;
+    use av1_twopass_zero_stats as tzs;
+    use av1_update_layer_context_change_config as ulc;
+    use av1_use_as_reference as uar;
+    use av1_write_obu_header as woh;
+    use av1_write_uleb_obu_size as wuo;
+    use check_reset_rc_flag as crr;
+    use env::{CpiTarget as T, F, FO};
+    use free_thread_data as ftd;
+    use get_ref_frame as grf;
+    use image2yuvconfig as i2y;
+    use is_one_pass_rt_lag_params as orl;
+    use is_one_pass_rt_params as orp;
+    use is_stat_consumption_stage as scs;
+    use is_stat_generation_stage as sgs;
+    use restore_all_coding_context as rac;
+    use set_primary_rc_buffer_sizes as spr;
+    use yuvconfig2image as y2i;
+    const LS: COMPRESSOR_STAGE = LAP_STAGE as _;
+    const ES: COMPRESSOR_STAGE = ENCODE_STAGE as _;
+    const TD: OBU_TYPE = OBU_TEMPORAL_DELIMITER;
+    const F0: bool = false;
+    let (c, cur) = (e.p.ctx, e.s.cur_cpi);
+    let (mut i, mut b, mut r, mut bs, mut q) = (0i32, false, AOM_CODEC_OK, BLOCK_128X128, nm());
+    // SAFETY: `CxEnv::new` guarantees valid exclusive `ctx` (and `img` when non-null); caller
+    // validated all pointers, targets, and bounds before `cx_ffi`.
+    unsafe {
+        let (p, ox) = ((*c).ppi, &raw mut (*c).oxcf);
+        let mc = if p.is_null() { nm() } else { (*p).cpi };
+        let cox = if mc.is_null() {
+            nm()
+        } else {
+            &raw mut (*mc).oxcf
+        };
+        let (pl, cd) = ((&raw mut (*c).pkt_list).cast(), &raw mut e.s.cpi_data);
+        let (bl, bp) = (&raw mut (*c).buffer_pool_lap, &raw mut (*c).buffer_pool);
+        let cp = move |t| match t {
+            T::Main => mc,
+            T::Parallel(j) => (*p).parallel_cpi[j],
+            T::Lap => (*p).cpi_lap,
+            T::Cur => cur,
+        };
+        match call {
+            F::ChgSeq(ch) => ccs(p, ox, ch),
+            F::ChgCfg(t, ch) => ccg(cp(t), ox, ch),
+            F::ChkFpmt(u) => _ = cfp(p, if u { cox } else { ox }),
+            F::InitEnc(u, rc) => ine(u, rc),
+            F::CrPrim(nl) => (*c).ppi = cpc(pl, nl, ox),
+            F::Calloc(n, s) => q = cal(n, s).cast(),
+            F::ZeroStat(s) => tzs(s),
+            F::CrLap(g) => r = ccb(p, &raw mut (*p).cpi_lap, bl, ox, LS, g),
+            F::CrPar(j, g) => r = ccb(p, &raw mut (*p).parallel_cpi[j], bp, ox, ES, g),
+            F::Cnfp0 => i = cnf(p, &raw mut (*(*p).parallel_cpi[0]).oxcf),
+            F::CnfpM => i = cnf(p, cox),
+            F::Oprp => b = orp(mc) != 0,
+            F::Sprbs => spr(cox, p),
+            F::Nfps(f) => nfr(mc, f),
+            F::Crrf => crr(mc),
+            F::SisC(h, v) => b = sis(cox, &raw mut (*mc).resize_pending_params, h, v) == 0,
+            F::SisO(h, v) => b = sis(ox, &raw mut (*mc).resize_pending_params, h, v) == 0,
+            F::Sssp => ssp(p),
+            F::Fscr => fsc(mc),
+            F::Alc(nl) => b = alc(mc, nl),
+            F::Ulcc(bw) => ulc(mc, bw),
+            F::Ilc => ilc(mc),
+            F::Ph(k) => i = ph(e.p.img, k),
+            F::Pw(k) => i = pw(e.p.img, k),
+            F::Free(pt) => free(pt),
+            F::Malloc(sz) => q = malloc(sz).cast(),
+            F::AomMalloc(sz) => q = am(sz).cast(),
+            F::AomFree(pt) => af(pt),
+            F::Ssfm => sfm(mc),
+            F::Aef(t, fl) => aef(cp(t), fl),
+            F::Sgs => b = sgs(mc) != 0,
+            F::Scs => b = scs(mc) != 0,
+            F::Oprlp => b = orl(mc) != 0,
+            F::PpiErr(co, m) => ies(&raw mut (*p).error, co, m),
+            F::Ierrc(t) => iec(&raw mut (*p).error, (*cp(t)).common.error),
+            F::Img2Yuv(im, sd) => r = i2y(im, sd),
+            F::Yuv2Img(im, sd) => y2i(im, sd, nm()),
+            F::SelSb(w, h, n) => bs = ssb(cox, w, h, n),
+            F::La(a) => (*p).lookahead = li(a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7, a.8, a.9, a.10),
+            F::Ciw(t, h, x, y) => r = ciw(cp(t), h, x, y),
+            F::Rrf(fl, sd, ts, te) => i = rrf(mc, fl, sd, ts, te),
+            F::Fpcnw => i = fpw(mc),
+            F::Cnwm => cnw(mc),
+            F::Gmnw => i = gmw(mc),
+            F::Tw => tw(p),
+            F::Ftd => ftd(p),
+            F::Cw(nw) => cw(p, nw),
+            F::Ittd(fp) => itd(p, fp),
+            F::Gnma => i = gnw(&raw mut (*p).p_mt_info, MOD_ENC),
+            F::Ifmt(t) => ifm(p, cp(t)),
+            F::Imts(t, fp) => ims(cp(t), fp),
+            F::Sacc(t) => sac(cp(t)),
+            F::Racc(t) => rac(cp(t)),
+            F::Gcd(t, d) => i = gcd(cp(t), d),
+            F::Cpf => cpf(p, cd),
+            F::Gpfed => e.s.cur_cpi = gpf(p, cd),
+            F::Iscd => isd(p),
+            F::Peu(t, d) => peu(cp(t), d),
+            F::Woh(n, fc, cx) => i = woh(&raw mut (*p).level_params, fc, TD, n, F0, 0, cx) as i32,
+            F::Anxb => b = anxb((*cd).cx_data, (*cd).cx_data_sz, &raw mut (*cd).frame_size) == 0,
+            F::Wuos(sz, dst, l) => b = wuo(sz, dst, l) == 0,
+            F::AddPkt(pk) => _ = pka(pl, pk),
+            F::Dcbp(T::Lap) => dcb((*p).cpi_lap, bl),
+            F::Dcbp(t) => dcb(cp(t), bp),
+            F::Rpc => rpc(p),
+            F::GetRef(idx) => q = grf(&raw mut (*mc).common, idx).cast(),
+            F::LastShow(nf) => i = gls(mc, nf),
+            F::CopyNf(nf, sd) => r = cnf2(&raw mut (*mc).common, nf, sd),
+            F::PrevRaw(sd) => i = gpr(mc, sd),
+            F::RefEnc(true, idx, sd) => _ = cre(mc, idx, sd),
+            F::RefEnc(false, idx, sd) => _ = sre(mc, idx, sd),
+            F::UseRef(v) => _ = uar(&raw mut (*mc).ext_flags.ref_frame_flags, v),
+            F::Roi(m, a, b, d, e) => r = srm(mc, m.roi_map, m.rows, m.cols, a, b, d, e) as _,
+        }
+    }
+    FO { i, b, r, bs, q }
+}
+
+#[inline]
+fn cx_trap(
+    e: &mut env::CxEnv<'_>,
+    tgt: Option<env::CpiTarget>,
+    f: impl FnOnce(&mut env::CxEnv<'_>) -> aom_codec_err_t,
+) -> aom_codec_err_t {
+    use env::CpiTarget as T;
+    if e.p.ctx.is_null() {
+        env::fail_cx("trap: null ctx");
+    }
+    if let Some(T::Parallel(i)) = tgt {
+        if i >= MAX_PARALLEL_FRAMES as usize {
+            env::fail_cx("trap: parallel idx OOB");
+        }
+    }
+    let err = match tgt {
+        None => {
+            if !e.ppi_info().0 {
+                env::fail_cx("trap: null ppi");
+            }
+            let env::BO::ErrP(ep) = cx_brw(e, env::B::PpiErrP) else {
+                unreachable!()
+            };
+            ep
+        }
+        Some(t) => {
+            e.ensure_target(t);
+            let req = match t {
+                T::Main => env::B::MainErrP,
+                T::Lap => env::B::LapErrP,
+                T::Cur => env::B::CurErrP,
+                T::Parallel(i) => env::B::ParErrP(i),
+            };
+            let env::BO::ErrP(ep) = cx_brw(e, req) else {
+                unreachable!()
+            };
+            if ep.is_null() {
+                env::fail_cx("trap: null err");
+            }
+            ep
+        }
+    };
+    let (mut co, mut hd, mut dp) = (AOM_CODEC_OK, false, np::<c_char>());
+    // SAFETY: `err` is verified non-null above; `f` holds only `Copy` locals across longjmp;
+    // `(*err)` is never Rust-borrowed so `err_detail` provenance stays valid.
+    let r = unsafe {
+        let r = crate::jump::scope((&raw mut (*err).jmp).cast(), || {
+            (*err).setjmp = 1;
+            f(e)
+        });
+        (*err).setjmp = 0;
+        (co, hd, dp) = (
+            (*err).error_code,
+            (*err).has_detail != 0,
+            (&raw const (*err).detail).cast(),
+        );
+        r
+    };
+    match r {
+        Some(v) => v,
+        None => {
+            if co != AOM_CODEC_OK {
+                e.with_ctx(|c| c.base.err_detail = if hd { dp } else { np() });
+            }
+            co
+        }
+    }
+}
+
 mod env {
     use ::core::marker::PhantomData;
 
@@ -4655,6 +4901,7 @@ mod env {
         Main,
         Parallel(usize),
         Lap,
+        Cur,
     }
 
     pub(super) enum CxOp<'b> {
@@ -4756,122 +5003,384 @@ mod env {
         pub cur_cpi_droppable: i32,
     }
 
-    pub(super) struct CxEnv<'a> {
-        ctx: *mut aom_codec_alg_priv,
-        img: *const aom_image_t,
-        pending_cfg: *const aom_codec_enc_cfg_t,
-        cur_cpi: *mut AV1_COMP,
-        cpi_data: AV1_COMP_DATA,
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fail_cx(msg: &str) -> ! {
+        panic!("av1_cx_iface: {msg}")
+    }
+
+    pub(super) enum B<'b> {
+        Ctx,
+        Cpi,
+        Cur,
+        Lap,
+        Par(usize),
+        ParD(usize),
+        Img,
+        Cfg,
+        Ppi,
+        Pr0,
+        Pr0b,
+        Pr1,
+        Pr1b,
+        Pr2,
+        Pr3,
+        Pw0(i32, i32),
+        Pw1(u32),
+        Pw2(u32),
+        Pw3(i32, i32),
+        Pw4(i32, i32),
+        SCpi,
+        SLap,
+        SPar,
+        STp,
+        SMt,
+        SSeq,
+        SGf,
+        HasP,
+        HasC,
+        ErrD,
+        PpiErrP,
+        MainErrP,
+        LapErrP,
+        CurErrP,
+        ParErrP(usize),
+        CeC,
+        CeH,
+        CeD,
+        ZeroSj,
+        Err0,
+        ClrErr0,
+        Copy(*mut u8, *const u8, usize),
+        Cpy(*mut u8, *const u8, usize),
+        Eos(*const FIRSTPASS_STATS, usize),
+        HbdRow(usize, isize, usize),
+        PtrAdd(*mut u8, usize),
+        StatAdd(*mut FIRSTPASS_STATS, usize),
+        MoB(&'b mut YV12_BUFFER_CONFIG, usize),
+        MoS(&'b mut YV12_BUFFER_CONFIG),
+        Lc(usize),
+        CStr(*const c_char),
+        SlM(*mut u8, usize),
+    }
+
+    pub(super) enum BO<'a> {
+        S(()),
+        B(bool),
+        B2(bool, bool),
+        I1(i32),
+        I2(i32, i32),
+        U2(u32, u32),
+        ErrC(aom_codec_err_t),
+        ErrP(*mut aom_internal_error_info),
+        Ctx(&'a mut aom_codec_alg_priv),
+        Cpi(&'a mut aom_codec_alg_priv, &'a mut AV1_COMP),
+        Comp(&'a mut AV1_COMP),
+        ParD(&'a mut AV1_COMP_DATA),
+        Img(&'a aom_image_t),
+        Cfg(&'a aom_codec_enc_cfg_t),
+        Ppi(
+            (
+                &'a mut aom_codec_alg_priv,
+                &'a SequenceHeader,
+                &'a GF_GROUP,
+                &'a mut RTC_REF,
+            ),
+        ),
+        CpiP(&'a mut *mut AV1_COMP),
+        ParP(&'a mut [*mut AV1_COMP; 4]),
+        Tp(&'a mut TWO_PASS),
+        Mt(&'a mut PrimaryMultiThreadInfo),
+        SeqM(&'a mut SequenceHeader),
+        Gf(&'a GF_GROUP),
+        CPtr(*const c_char),
+        F64(f64),
+        Sl(&'a [u8]),
+        SlM(&'a mut [u8]),
+        Ptr(*mut u8),
+        Sp(*mut FIRSTPASS_STATS),
+        Lc(&'a mut [LAYER_CONTEXT]),
+    }
+
+    pub(super) enum F<'b> {
+        ChgSeq(&'b mut bool),
+        ChgCfg(CpiTarget, bool),
+        ChkFpmt(bool),
+        InitEnc(u32, aom_rc_mode),
+        CrPrim(i32),
+        Calloc(usize, usize),
+        ZeroStat(*mut FIRSTPASS_STATS),
+        CrLap(i32),
+        CrPar(usize, i32),
+        Cnfp0,
+        CnfpM,
+        Oprp,
+        Sprbs,
+        Nfps(f64),
+        Crrf,
+        SisC(AOM_SCALING_MODE, AOM_SCALING_MODE),
+        SisO(AOM_SCALING_MODE, AOM_SCALING_MODE),
+        Sssp,
+        Fscr,
+        Alc(i32),
+        Ulcc(i64),
+        Ilc,
+        Ph(i32),
+        Pw(i32),
+        Free(*mut c_void),
+        Malloc(usize),
+        AomMalloc(usize),
+        AomFree(*mut c_void),
+        Ssfm,
+        Aef(CpiTarget, aom_enc_frame_flags_t),
+        Sgs,
+        Scs,
+        Oprlp,
+        PpiErr(aom_codec_err_t, Option<&'static [u8]>),
+        Ierrc(CpiTarget),
+        Img2Yuv(*const aom_image_t, &'b mut YV12_BUFFER_CONFIG),
+        Yuv2Img(*mut aom_image_t, *const YV12_BUFFER_CONFIG),
+        SelSb(i32, i32, i32),
+        La((i32, i32, i32, i32, i32, i32, i32, i32, i32, bool, bool)),
+        Ciw(CpiTarget, i32, i32, i32),
+        Rrf(aom_enc_frame_flags_t, &'b mut YV12_BUFFER_CONFIG, i64, i64),
+        Fpcnw,
+        Cnwm,
+        Gmnw,
+        Tw,
+        Ftd,
+        Cw(i32),
+        Ittd(i32),
+        Gnma,
+        Ifmt(CpiTarget),
+        Imts(CpiTarget, i32),
+        Sacc(CpiTarget),
+        Racc(CpiTarget),
+        Gcd(CpiTarget, *mut AV1_COMP_DATA),
+        Cpf,
+        Gpfed,
+        Iscd,
+        Peu(CpiTarget, *mut AV1_COMP_DATA),
+        Woh(bool, *mut i32, *mut u8),
+        Anxb,
+        Wuos(usize, *mut u8, usize),
+        AddPkt(&'b mut aom_codec_cx_pkt_t),
+        Dcbp(CpiTarget),
+        Rpc,
+        GetRef(i32),
+        LastShow(&'b mut YV12_BUFFER_CONFIG),
+        CopyNf(&'b mut YV12_BUFFER_CONFIG, &'b mut YV12_BUFFER_CONFIG),
+        PrevRaw(&'b mut YV12_BUFFER_CONFIG),
+        RefEnc(bool, i32, &'b mut YV12_BUFFER_CONFIG),
+        UseRef(i32),
+        Roi(
+            &'b mut aom_roi_map_t,
+            *mut i32,
+            *mut i32,
+            *mut i32,
+            *mut i32,
+        ),
+    }
+
+    pub(super) struct FO {
+        pub(super) i: i32,
+        pub(super) b: bool,
+        pub(super) r: aom_codec_err_t,
+        pub(super) bs: BLOCK_SIZE,
+        pub(super) q: *mut u8,
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct CxPtrs<'a> {
+        pub(super) ctx: *mut aom_codec_alg_priv,
+        pub(super) img: *const aom_image_t,
+        pub(super) pending_cfg: *const aom_codec_enc_cfg_t,
         _m: PhantomData<&'a ()>,
     }
 
-    impl<'a> CxEnv<'a> {
-        // SAFETY: `ctx` must point to a valid, exclusively owned `aom_codec_alg_priv` for `'a`,
-        // `img` must be null or a valid readable `aom_image_t`, and `pending_cfg` must be null
-        // or a valid readable `aom_codec_enc_cfg_t` for `'a`.
-        #[inline]
-        pub(super) unsafe fn new(
+    impl<'a> CxPtrs<'a> {
+        #[inline(always)]
+        fn new(
             ctx: *mut aom_codec_alg_priv,
             img: *const aom_image_t,
             pending_cfg: *const aom_codec_enc_cfg_t,
         ) -> Self {
-            let ppi = (*ctx).ppi;
-            let cur_cpi = if ppi.is_null() {
-                ::core::ptr::null_mut()
-            } else {
-                (*ppi).cpi
-            };
             Self {
                 ctx,
                 img,
                 pending_cfg,
-                cur_cpi,
-                cpi_data: core::zeroed_comp_data(&raw const (*ctx).timestamp_ratio, img.is_null()),
                 _m: PhantomData,
             }
+        }
+    }
+
+    pub(super) struct CxScratch {
+        pub(super) cur_cpi: *mut AV1_COMP,
+        pub(super) cpi_data: AV1_COMP_DATA,
+    }
+
+    impl CxScratch {
+        #[inline(always)]
+        fn zero(flush: bool) -> Self {
+            Self {
+                cur_cpi: np::<AV1_COMP>().cast_mut(),
+                cpi_data: core::zeroed_comp_data(np(), flush),
+            }
+        }
+    }
+
+    pub(super) struct CxEnv<'a> {
+        pub(super) p: CxPtrs<'a>,
+        pub(super) s: CxScratch,
+    }
+
+    impl<'a> CxEnv<'a> {
+        // SAFETY: `c` must point to a valid, exclusively owned `aom_codec_alg_priv` for `'a`,
+        // `i` must be null or a valid readable `aom_image_t`, and `g` must be null
+        // or a valid readable `aom_codec_enc_cfg_t` for `'a`.
+        #[inline]
+        pub(super) unsafe fn new(
+            c: *mut aom_codec_alg_priv,
+            i: *const aom_image_t,
+            g: *const aom_codec_enc_cfg_t,
+        ) -> Self {
+            let (p, s) = (CxPtrs::new(c, i, g), CxScratch::zero(i.is_null()));
+            let mut e = Self { p, s };
+            e.init_cur();
+            e
+        }
+
+        #[inline(always)]
+        fn init_cur(&mut self) {
+            if !self.p.ctx.is_null() {
+                let tr = self.with_ctx(|c| &raw const c.timestamp_ratio);
+                self.s.cpi_data = core::zeroed_comp_data(tr, self.p.img.is_null());
+                let BO::B(hp) = cx_brw(self, B::HasP) else {
+                    unreachable!()
+                };
+                if hp {
+                    let BO::CpiP(mc) = cx_brw(self, B::SCpi) else {
+                        unreachable!()
+                    };
+                    self.s.cur_cpi = *mc;
+                }
+            }
+        }
+
+        pub(super) fn ppi_info(&mut self) -> (bool, bool, bool) {
+            let BO::B(hp) = cx_brw(self, B::HasP) else {
+                unreachable!()
+            };
+            if !hp {
+                return (false, false, false);
+            }
+            let BO::B2(hc, hl) = cx_brw(self, B::HasC) else {
+                unreachable!()
+            };
+            (true, hc, hl)
         }
 
         #[inline(always)]
         pub(super) fn has_img(&self) -> bool {
-            !self.img.is_null()
+            !self.p.img.is_null()
         }
 
         #[inline]
-        pub(super) fn destroy(self) {
-            // SAFETY: `self` is consumed by value so no subsequent `CxEnv` method can
-            // observe freed or dangling pointers; `CxEnv::new` guaranteed `self.ctx` is
-            // valid and exclusively owned.
-            unsafe {
-                let ctx = self.ctx;
-                if ctx.is_null() {
-                    return;
-                }
-                free((*ctx).cx_data.cast());
-                (*ctx).cx_data = ::core::ptr::null_mut();
-                (*ctx).cx_data_sz = 0;
-                for (def, p) in core::extra_cfg_string_slots(&(*ctx).extra_cfg) {
-                    if p != def {
-                        aom_free(p as *mut c_void);
-                    }
-                }
-                core::clear_extra_cfg_strings(&mut (*ctx).extra_cfg);
-                let ppi = (*ctx).ppi;
-                if !ppi.is_null() {
-                    for i in 0..(MAX_PARALLEL_FRAMES - 1) as usize {
-                        let sl = &raw mut (*ppi).parallel_frames_data[i];
-                        if !(*sl).cx_data.is_null() {
-                            free((*sl).cx_data.cast());
-                            (*sl).cx_data = ::core::ptr::null_mut();
-                            (*sl).cx_data_sz = 0;
-                        }
-                    }
-                    for i in 0..MAX_PARALLEL_FRAMES as usize {
-                        av1_destroy_context_and_bufferpool(
-                            (*ppi).parallel_cpi[i],
-                            &raw mut (*ctx).buffer_pool,
-                        );
-                        (*ppi).parallel_cpi[i] = ::core::ptr::null_mut();
-                    }
-                    (*ppi).cpi = ::core::ptr::null_mut();
-                    if !(*ppi).cpi_lap.is_null() {
-                        av1_destroy_context_and_bufferpool(
-                            (*ppi).cpi_lap,
-                            &raw mut (*ctx).buffer_pool_lap,
-                        );
-                        (*ppi).cpi_lap = ::core::ptr::null_mut();
-                    }
-                    av1_remove_primary_compressor(ppi);
-                    (*ctx).ppi = ::core::ptr::null_mut();
-                }
-                let sbc = &raw mut (*ctx).stats_buf_context;
-                aom_free((*sbc).total_left_stats.cast());
-                (*sbc).total_left_stats = ::core::ptr::null_mut();
-                aom_free((*sbc).total_stats.cast());
-                (*sbc).total_stats = ::core::ptr::null_mut();
-                aom_free((*ctx).frame_stats_buffer.cast());
-                (*ctx).frame_stats_buffer = ::core::ptr::null_mut();
-                aom_free(ctx.cast());
+        pub(super) fn destroy(mut self) {
+            if self.p.ctx.is_null() {
+                return;
             }
+            let (old_cx, slots) = self.with_ctx(|c| {
+                let o = c.cx_data;
+                (c.cx_data, c.cx_data_sz) = (::core::ptr::null_mut(), 0);
+                let s = core::extra_cfg_string_slots(&c.extra_cfg);
+                core::clear_extra_cfg_strings(&mut c.extra_cfg);
+                (o, s)
+            });
+            cx_ffi(&mut self, F::Free(old_cx.cast()));
+            for (def, p) in slots {
+                if p != def {
+                    cx_ffi(&mut self, F::AomFree(p as *mut c_void));
+                }
+            }
+            let (has_ppi, _, has_lap) = self.ppi_info();
+            if has_ppi {
+                for i in 0..(MAX_PARALLEL_FRAMES - 1) as usize {
+                    let BO::ParD(pd) = cx_brw(&mut self, B::ParD(i)) else {
+                        unreachable!()
+                    };
+                    let p = pd.cx_data;
+                    (pd.cx_data, pd.cx_data_sz) = (::core::ptr::null_mut(), 0);
+                    if !p.is_null() {
+                        cx_ffi(&mut self, F::Free(p.cast()));
+                    }
+                }
+                for i in 0..MAX_PARALLEL_FRAMES as usize {
+                    cx_ffi(&mut self, F::Dcbp(CpiTarget::Parallel(i)));
+                    let BO::ParP(pc) = cx_brw(&mut self, B::SPar) else {
+                        unreachable!()
+                    };
+                    pc[i] = ::core::ptr::null_mut();
+                }
+                let BO::CpiP(mc) = cx_brw(&mut self, B::SCpi) else {
+                    unreachable!()
+                };
+                *mc = ::core::ptr::null_mut();
+                if has_lap {
+                    cx_ffi(&mut self, F::Dcbp(CpiTarget::Lap));
+                    let BO::CpiP(lp) = cx_brw(&mut self, B::SLap) else {
+                        unreachable!()
+                    };
+                    *lp = ::core::ptr::null_mut();
+                }
+                cx_ffi(&mut self, F::Rpc);
+                self.with_ctx(|c| c.ppi = ::core::ptr::null_mut());
+            }
+            let (tl, ts, fsb) = self.with_ctx(|c| {
+                let r = (
+                    c.stats_buf_context.total_left_stats,
+                    c.stats_buf_context.total_stats,
+                    c.frame_stats_buffer,
+                );
+                (
+                    c.stats_buf_context.total_left_stats,
+                    c.stats_buf_context.total_stats,
+                    c.frame_stats_buffer,
+                ) = (
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                    ::core::ptr::null_mut(),
+                );
+                r
+            });
+            cx_ffi(&mut self, F::AomFree(tl.cast()));
+            cx_ffi(&mut self, F::AomFree(ts.cast()));
+            cx_ffi(&mut self, F::AomFree(fsb.cast()));
+            let raw_ctx = self.p.ctx;
+            cx_ffi(&mut self, F::AomFree(raw_ctx.cast()));
         }
 
         #[inline(always)]
-        pub(super) fn img_fmt(&self) -> aom_img_fmt_t {
-            // SAFETY: `self.img` is null or a valid readable `aom_image_t` per `CxEnv::new`.
-            unsafe {
-                if self.img.is_null() {
-                    0 as aom_img_fmt_t
-                } else {
-                    (*self.img).fmt
-                }
+        pub(super) fn img_fmt(&mut self) -> aom_img_fmt_t {
+            if self.p.img.is_null() {
+                0 as aom_img_fmt_t
+            } else {
+                let BO::Img(im) = cx_brw(self, B::Img) else {
+                    unreachable!()
+                };
+                im.fmt
             }
         }
 
         #[inline(always)]
         pub(super) fn with_ctx<R>(&mut self, f: impl FnOnce(&mut aom_codec_alg_priv) -> R) -> R {
-            assert!(!self.ctx.is_null());
-            // SAFETY: `ctx` is non-null, exclusively owned by the caller thread for `'a`, and
-            // does not overlap `(*ctx).ppi`; the borrow ends before any raw-pointer call.
-            unsafe { f(&mut *self.ctx) }
+            if self.p.ctx.is_null() {
+                fail_cx("with_ctx: null ctx");
+            }
+            let BO::Ctx(c) = cx_brw(self, B::Ctx) else {
+                unreachable!()
+            };
+            f(c)
         }
 
         #[inline(always)]
@@ -4879,17 +5388,17 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut aom_codec_alg_priv, &mut AV1_COMP) -> R,
         ) -> R {
-            assert!(!self.ctx.is_null());
-            // SAFETY: `ctx` and `(*(*ctx).ppi).cpi` are asserted non-null, distinct exclusively
-            // owned heap structs, both disjoint from `(*(*ctx).ppi).error.detail`; borrows end
-            // on return.
-            unsafe {
-                let ppi = (*self.ctx).ppi;
-                assert!(!ppi.is_null());
-                let cpi = (*ppi).cpi;
-                assert!(!cpi.is_null());
-                f(&mut *self.ctx, &mut *cpi)
+            if self.p.ctx.is_null() {
+                fail_cx("with_cpi: null ctx");
             }
+            let (hp, hc, _) = self.ppi_info();
+            if !hp || !hc {
+                fail_cx("with_cpi: null ppi/cpi");
+            }
+            let BO::Cpi(ctx, cpi) = cx_brw(self, B::Cpi) else {
+                unreachable!()
+            };
+            f(ctx, cpi)
         }
 
         #[inline(always)]
@@ -4897,57 +5406,92 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut aom_codec_alg_priv, PpiFields<'_>) -> R,
         ) -> R {
-            assert!(!self.ctx.is_null());
-            // SAFETY: `ctx` and disjoint non-`error` fields of `(*ctx).ppi` are exclusively
-            // accessed on the encoder API thread; `(*ppi).error` is never borrowed here so
-            // `(*ctx).base.err_detail` provenance remains valid, and `gf_group` is projected
-            // only to disjoint leaf arrays (`display_idx`, `layer_depth`) via raw pointers.
-            unsafe {
-                let p = (*self.ctx).ppi;
-                assert!(!p.is_null());
-                let lap = (*p).cpi_lap;
-                let g = &raw const (*p).gf_group;
-                let fields = PpiFields {
-                    seq_params: &(*p).seq_params,
-                    gf_size: (*g).size,
-                    gf_display_idx: &*(&raw const (*g).display_idx),
-                    gf_layer_depth: &*(&raw const (*g).layer_depth),
-                    rtc_ref: &mut (*p).rtc_ref,
-                    num_fp_contexts: &mut (*p).num_fp_contexts,
-                    number_spatial_layers: &mut (*p).number_spatial_layers,
-                    number_temporal_layers: &mut (*p).number_temporal_layers,
-                    use_svc: &mut (*p).use_svc,
-                    seq_params_locked: &mut (*p).seq_params_locked,
-                    b_calculate_psnr: &mut (*p).b_calculate_psnr,
-                    b_freeze_internal_state: &mut (*p).b_freeze_internal_state,
-                    frames_left: &mut (*p).frames_left,
-                    frame_size: self.cpi_data.frame_size,
-                    ts_frame_start: self.cpi_data.ts_frame_start,
-                    ts_frame_end: self.cpi_data.ts_frame_end,
-                    lib_flags: self.cpi_data.lib_flags,
-                    lap_enabled: (*p).lap_enabled,
-                    has_lap: !lap.is_null(),
-                    lap_lag: if lap.is_null() {
-                        0
-                    } else {
-                        (*lap).oxcf.gf_cfg.lag_in_frames
-                    },
-                    lookahead_null: (*p).lookahead.is_null(),
-                    has_cpi: !(*p).cpi.is_null(),
-                    cur_cpi_droppable: if self.cur_cpi.is_null() {
-                        0
-                    } else {
-                        (*self.cur_cpi).droppable
-                    },
-                };
-                f(&mut *self.ctx, fields)
+            if self.p.ctx.is_null() {
+                fail_cx("with_ppi: null ctx");
             }
-        }
-
-        #[inline(always)]
-        pub(super) fn op(&mut self, op: CxOp<'_>) -> CxOut {
-            // SAFETY: `CxEnv::new` guarantees pointer validity for `'a`.
-            unsafe { dispatch_cx(self, op) }
+            let (hp, _, has_lap) = self.ppi_info();
+            if !hp {
+                fail_cx("with_ppi: null ppi");
+            }
+            let (fs, ts, te, lf) = (
+                self.s.cpi_data.frame_size,
+                self.s.cpi_data.ts_frame_start,
+                self.s.cpi_data.ts_frame_end,
+                self.s.cpi_data.lib_flags,
+            );
+            let lap_lag = if has_lap {
+                let BO::Comp(l) = cx_brw(self, B::Lap) else {
+                    unreachable!()
+                };
+                l.oxcf.gf_cfg.lag_in_frames
+            } else {
+                0
+            };
+            let cur_cpi_droppable = if !self.s.cur_cpi.is_null() {
+                let BO::Comp(cc) = cx_brw(self, B::Cur) else {
+                    unreachable!()
+                };
+                cc.droppable
+            } else {
+                0
+            };
+            let BO::I2(mut nfp, mut usvc) = cx_brw(self, B::Pr0) else {
+                unreachable!()
+            };
+            let BO::I2(lap_enabled, mut fl) = cx_brw(self, B::Pr0b) else {
+                unreachable!()
+            };
+            let BO::I2(mut spl, mut psnr) = cx_brw(self, B::Pr1) else {
+                unreachable!()
+            };
+            let BO::I1(mut frz) = cx_brw(self, B::Pr1b) else {
+                unreachable!()
+            };
+            let BO::U2(mut nsl, mut ntl) = cx_brw(self, B::Pr2) else {
+                unreachable!()
+            };
+            let BO::B2(lookahead_null, has_cpi) = cx_brw(self, B::Pr3) else {
+                unreachable!()
+            };
+            let r = {
+                let BO::Ppi((ctx, seq_params, gf, rtc_ref)) = cx_brw(self, B::Ppi) else {
+                    unreachable!()
+                };
+                f(
+                    ctx,
+                    PpiFields {
+                        seq_params,
+                        gf_size: gf.size,
+                        gf_display_idx: &gf.display_idx,
+                        gf_layer_depth: &gf.layer_depth,
+                        rtc_ref,
+                        num_fp_contexts: &mut nfp,
+                        number_spatial_layers: &mut nsl,
+                        number_temporal_layers: &mut ntl,
+                        use_svc: &mut usvc,
+                        seq_params_locked: &mut spl,
+                        b_calculate_psnr: &mut psnr,
+                        b_freeze_internal_state: &mut frz,
+                        frames_left: &mut fl,
+                        frame_size: fs,
+                        ts_frame_start: ts,
+                        ts_frame_end: te,
+                        lib_flags: lf,
+                        lap_enabled,
+                        has_lap,
+                        lap_lag,
+                        lookahead_null,
+                        has_cpi,
+                        cur_cpi_droppable,
+                    },
+                )
+            };
+            cx_brw(self, B::Pw0(nfp, usvc));
+            cx_brw(self, B::Pw1(nsl));
+            cx_brw(self, B::Pw2(ntl));
+            cx_brw(self, B::Pw3(spl, psnr));
+            cx_brw(self, B::Pw4(frz, fl));
+            r
         }
 
         #[inline]
@@ -4955,15 +5499,7 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
         ) -> aom_codec_err_t {
-            assert!(!self.ctx.is_null());
-            // SAFETY: `(*self.ctx).ppi` is asserted non-null and initialized; `f` uses only
-            // `Copy` locals across longjmp.
-            unsafe {
-                let ppi = (*self.ctx).ppi;
-                assert!(!ppi.is_null());
-                let err = &raw mut (*ppi).error;
-                trap_err(self, err, f)
-            }
+            cx_trap(self, None, f)
         }
 
         #[inline]
@@ -4972,817 +5508,1311 @@ mod env {
             t: CpiTarget,
             f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
         ) -> aom_codec_err_t {
-            assert!(!self.ctx.is_null());
-            // SAFETY: target compressor and its `common.error` are asserted non-null and live;
-            // `f` uses only `Copy` locals.
-            unsafe {
-                let ppi = (*self.ctx).ppi;
-                assert!(!ppi.is_null());
-                let c = match t {
-                    CpiTarget::Main => (*ppi).cpi,
-                    CpiTarget::Parallel(i) => {
-                        assert!(i < MAX_PARALLEL_FRAMES as usize);
-                        (*ppi).parallel_cpi[i]
-                    }
-                    CpiTarget::Lap => (*ppi).cpi_lap,
-                };
-                assert!(!c.is_null() && !(*c).common.error.is_null());
-                trap_err(self, (*c).common.error, f)
+            cx_trap(self, Some(t), f)
+        }
+
+        fn ensure_ppi(&mut self) -> (bool, bool, i32) {
+            let (hp, hc, hl) = self.ppi_info();
+            if !hp {
+                fail_cx("null ppi");
             }
-        }
-    }
-
-    // SAFETY: `e.ctx` and `err` must be valid initialized pointers; `f` holds only `Copy` locals.
-    #[inline]
-    unsafe fn trap_err(
-        e: &mut CxEnv<'_>,
-        err: *mut aom_internal_error_info,
-        f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
-    ) -> aom_codec_err_t {
-        let r = crate::jump::scope((&raw mut (*err).jmp).cast(), || {
-            (*err).setjmp = 1;
-            f(e)
-        });
-        (*err).setjmp = 0;
-        match r {
-            Some(v) => v,
-            None => copy_err_to_ctx(e.ctx, err),
-        }
-    }
-
-    // SAFETY: `ctx` and `error` must be valid initialized pointers.
-    #[inline]
-    unsafe fn copy_err_to_ctx(
-        ctx: *mut aom_codec_alg_priv,
-        error: *const aom_internal_error_info,
-    ) -> aom_codec_err_t {
-        let res = (*error).error_code;
-        if res != AOM_CODEC_OK {
-            (*ctx).base.err_detail = if (*error).has_detail != 0 {
-                (&raw const (*error).detail).cast::<c_char>()
-            } else {
-                ::core::ptr::null()
+            let BO::I2(nfp, _) = cx_brw(self, B::Pr0) else {
+                unreachable!()
             };
+            (hc, hl, nfp)
         }
-        res
-    }
 
-    // SAFETY: Caller holds a valid `CxEnv` constructed by `CxEnv::new`.
-    #[inline]
-    unsafe fn dispatch_cx(env: &mut CxEnv<'_>, op: CxOp<'_>) -> CxOut {
-        assert!(!env.ctx.is_null());
-        let (ctx, ppi) = (env.ctx, (*env.ctx).ppi);
-        let cpi_of = |t: CpiTarget| {
-            assert!(!ppi.is_null());
-            let c = match t {
-                CpiTarget::Main => (*ppi).cpi,
+        pub(super) fn ensure_target(&mut self, t: CpiTarget) {
+            let (hc, hl, _) = self.ensure_ppi();
+            let ok = match t {
+                CpiTarget::Main => hc,
+                CpiTarget::Lap => hl,
+                CpiTarget::Cur => !self.s.cur_cpi.is_null(),
                 CpiTarget::Parallel(i) => {
-                    assert!(i < MAX_PARALLEL_FRAMES as usize);
-                    (*ppi).parallel_cpi[i]
+                    if i >= MAX_PARALLEL_FRAMES as usize {
+                        fail_cx("parallel target OOB");
+                    }
+                    let BO::ParP(pc) = cx_brw(self, B::SPar) else {
+                        unreachable!()
+                    };
+                    !pc[i].is_null()
                 }
-                CpiTarget::Lap => (*ppi).cpi_lap,
             };
-            assert!(!c.is_null());
-            c
-        };
-        let mut out = CxOut::Unit;
-        match op {
-            CxOp::ReadTwoPassEosCount(up, n) => {
-                let c = if up && !env.pending_cfg.is_null() {
-                    env.pending_cfg
-                } else {
-                    &raw const (*ctx).cfg
+            if !ok {
+                fail_cx("null target cpi");
+            }
+        }
+
+        fn write_err_detail(&mut self, b: &[c_char; 200]) {
+            let BO::Ptr(d) = cx_brw(self, B::ErrD) else {
+                unreachable!()
+            };
+            cx_brw(self, B::Cpy(d, b.as_ptr().cast(), b.len()));
+            self.with_ctx(|c| c.base.err_detail = d.cast());
+        }
+
+        fn prep_str_bytes(
+            &mut self,
+            src: Option<&[u8]>,
+            default_src: *const c_char,
+            default_bytes: Option<&[u8]>,
+            old_ptr: *const c_char,
+        ) -> Result<Option<*const c_char>, aom_codec_err_t> {
+            let old_b = if old_ptr.is_null() {
+                None
+            } else {
+                let BO::Sl(s) = cx_brw(self, B::CStr(old_ptr)) else {
+                    unreachable!()
                 };
-                let s = (*c).rc_twopass_stats_in;
-                assert!(
-                    n >= 1
-                        && (n as usize) <= s.sz / ::core::mem::size_of::<FIRSTPASS_STATS>()
-                        && !s.buf.is_null()
-                );
-                out = CxOut::F64((*s.buf.cast::<FIRSTPASS_STATS>().add((n - 1) as usize)).count);
-            }
-            CxOp::ChangeConfigSeq => {
-                assert!(!ppi.is_null());
-                let mut chg = false;
-                av1_change_config_seq(ppi, &raw mut (*ctx).oxcf, &raw mut chg);
-                out = CxOut::SeqCfg(chg, (*ppi).num_fp_contexts, !(*ppi).cpi_lap.is_null());
-            }
-            CxOp::ChangeConfig(t, chg) => av1_change_config(cpi_of(t), &raw mut (*ctx).oxcf, chg),
-            CxOp::CheckFpmt(uc) => {
-                assert!(!ppi.is_null() && (!uc || !(*ppi).cpi.is_null()));
-                av1_check_fpmt_config(
-                    ppi,
-                    if uc {
-                        &raw mut (*(*ppi).cpi).oxcf
-                    } else {
-                        &raw mut (*ctx).oxcf
-                    },
-                );
-            }
-            CxOp::InitEnc(u, rc) => av1_initialize_enc(u, rc),
-            CxOp::InitPrimaryAndStats(nl, sz) => {
-                (*ctx).ppi = av1_create_primary_compressor(
-                    (&raw mut (*ctx).pkt_list).cast(),
-                    nl,
-                    &raw mut (*ctx).oxcf,
-                );
-                let p = (*ctx).ppi;
-                let fsb = if p.is_null() {
-                    ::core::ptr::null_mut()
-                } else {
-                    aom_calloc(sz as usize, ::core::mem::size_of::<FIRSTPASS_STATS>())
-                        .cast::<FIRSTPASS_STATS>()
-                };
-                (*ctx).frame_stats_buffer = fsb;
-                let sbc = &raw mut (*ctx).stats_buf_context;
-                if p.is_null() || fsb.is_null() {
-                    return CxOut::ErrAndI32(AOM_CODEC_MEM_ERROR, 0);
+                Some(s.to_vec())
+            };
+            let plan = core::classify_string_update(src, old_b.as_deref(), default_bytes);
+            let BO::Ptr(ed) = cx_brw(self, B::ErrD) else {
+                unreachable!()
+            };
+            match plan {
+                core::StringUpdatePlan::NullInput => {
+                    let b = core::make_err_buf(b"Null pointer given to a string parameter.");
+                    cx_brw(self, B::Cpy(ed, b.as_ptr().cast(), b.len()));
+                    Err(AOM_CODEC_INVALID_PARAM)
                 }
-                (
-                    (*sbc).stats_in_start,
-                    (*sbc).stats_in_end,
-                    (*sbc).stats_in_buf_end,
-                ) = (fsb, fsb, fsb.offset(sz as isize));
-                for sl in [
-                    &raw mut (*sbc).total_left_stats,
-                    &raw mut (*sbc).total_stats,
-                ] {
-                    *sl = aom_calloc(1, ::core::mem::size_of::<FIRSTPASS_STATS>()).cast();
-                    if (*sl).is_null() {
+                core::StringUpdatePlan::Unchanged => Ok(None),
+                core::StringUpdatePlan::UseDefault => Ok(Some(default_src)),
+                core::StringUpdatePlan::AllocCopy(len) => {
+                    let t = cx_ffi(self, F::AomMalloc(len)).q;
+                    if t.is_null() {
+                        let b = core::make_err_buf(
+                            b"Failed to allocate memory for copying parameters.",
+                        );
+                        cx_brw(self, B::Cpy(ed, b.as_ptr().cast(), b.len()));
+                        return Err(AOM_CODEC_MEM_ERROR);
+                    }
+                    if let Some(sb) = src {
+                        let n = sb.len().min(len);
+                        cx_brw(self, B::Cpy(t, sb.as_ptr(), n));
+                        if n < len {
+                            let BO::SlM(sl) = cx_brw(self, B::SlM(t, len)) else {
+                                unreachable!()
+                            };
+                            sl[n] = 0;
+                        }
+                    }
+                    Ok(Some(t.cast()))
+                }
+                core::StringUpdatePlan::Overflow => {
+                    let b =
+                        core::make_err_buf(b"Failed to allocate memory for copying parameters.");
+                    cx_brw(self, B::Cpy(ed, b.as_ptr().cast(), b.len()));
+                    Err(AOM_CODEC_MEM_ERROR)
+                }
+            }
+        }
+
+        pub(super) fn set_string_extra_cfg(
+            &mut self,
+            src: Option<&[u8]>,
+            default_src: *const c_char,
+            default_bytes: Option<&[u8]>,
+            allow_null: bool,
+            get: fn(&av1_extracfg) -> *const c_char,
+            set: fn(&mut av1_extracfg, *const c_char),
+            mut upd: impl FnMut(&av1_extracfg) -> aom_codec_err_t,
+        ) -> aom_codec_err_t {
+            self.ensure_ppi();
+            let (old, mut ex) = self.with_ctx(|c| (get(&c.extra_cfg), c.extra_cfg));
+            let new_opt = if allow_null && src.is_none() {
+                (!old.is_null()).then_some(::core::ptr::null())
+            } else {
+                match self.prep_str_bytes(src, default_src, default_bytes, old) {
+                    Ok(o) => o,
+                    Err(e) => return e,
+                }
+            };
+            if let Some(np) = new_opt {
+                set(&mut ex, np);
+            }
+            let res = upd(&ex);
+            let cur = self.with_ctx(|c| get(&c.extra_cfg));
+            if let Some(p) =
+                new_opt.and_then(|np| core::string_ptr_to_free(default_src, old, np, cur))
+            {
+                cx_ffi(self, F::AomFree(p as *mut c_void));
+            }
+            res
+        }
+
+        pub(super) fn set_option_bytes(
+            &mut self,
+            nb: &[u8],
+            vb: &[u8],
+            mut upd: impl FnMut(&av1_extracfg) -> aom_codec_err_t,
+        ) -> aom_codec_err_t {
+            self.ensure_ppi();
+            let Some((ol, al)) = core::option_arg_lens(nb.len(), vb.len()) else {
+                return AOM_CODEC_MEM_ERROR;
+            };
+            let op = cx_ffi(self, F::AomMalloc(al)).q;
+            if op.is_null() {
+                return AOM_CODEC_MEM_ERROR;
+            }
+            let mut opt_copy = vec![0u8; ol];
+            {
+                let BO::SlM(os) = cx_brw(self, B::SlM(op, al)) else {
+                    unreachable!()
+                };
+                core::write_option_arg(os, nb, vb);
+                opt_copy.copy_from_slice(&os[..ol]);
+            }
+            let (mut ex, mut cfg) = self.with_ctx(|c| (c.extra_cfg, c.cfg));
+            cx_brw(self, B::ClrErr0);
+            let BO::Ptr(pd) = cx_brw(self, B::ErrD) else {
+                unreachable!()
+            };
+            let (mut detail, mut err_buf) =
+                ([0 as c_char; 200], [0u8; ARG_ERR_MSG_MAX_LEN as usize]);
+            let action =
+                core::apply_option(nb, &opt_copy, &mut ex, &mut cfg, &mut detail, &mut err_buf);
+            self.with_ctx(|c| c.cfg = cfg);
+            cx_brw(self, B::Cpy(pd, detail.as_ptr().cast(), detail.len()));
+            let (mut err, mut pend) = (AOM_CODEC_OK, None);
+            match action {
+                core::OptionAction::InvalidParam => err = AOM_CODEC_INVALID_PARAM,
+                core::OptionAction::SetString(f) => {
+                    let (def, get_s, set_s) = core::string_option_slot(f);
+                    let old = get_s(&ex);
+                    let db = if def.is_null() {
+                        None
+                    } else {
+                        let BO::Sl(s) = cx_brw(self, B::CStr(def)) else {
+                            unreachable!()
+                        };
+                        Some(s.to_vec())
+                    };
+                    match self.prep_str_bytes(Some(vb), def, db.as_deref(), old) {
+                        Ok(Some(np)) => {
+                            set_s(&mut ex, np);
+                            pend = Some((def, old, np, get_s));
+                        }
+                        Ok(None) => {}
+                        Err(c) => err = c,
+                    }
+                }
+                core::OptionAction::Matched | core::OptionAction::NotFound => {}
+            }
+            let is_empty = |e: &mut Self| {
+                let BO::B(v) = cx_brw(e, B::Err0) else {
+                    unreachable!()
+                };
+                v
+            };
+            if is_empty(self) && err_buf[0] != 0 {
+                let b = core::make_err_buf(&err_buf);
+                cx_brw(self, B::Cpy(pd, b.as_ptr().cast(), b.len()));
+            }
+            let r = if err != AOM_CODEC_OK || !is_empty(self) {
+                if let Some((def, _, np, _)) = pend {
+                    if np != def && !np.is_null() {
+                        cx_ffi(self, F::AomFree(np as *mut c_void));
+                    }
+                }
+                self.with_ctx(|c| c.base.err_detail = pd.cast());
+                if err != AOM_CODEC_OK {
+                    err
+                } else {
+                    AOM_CODEC_INVALID_PARAM
+                }
+            } else {
+                self.with_ctx(|c| c.base.err_detail = ::core::ptr::null());
+                if matches!(action, core::OptionAction::NotFound) {
+                    AOM_CODEC_INVALID_PARAM
+                } else {
+                    let res = upd(&ex);
+                    let committed = self.with_ctx(|c| c.extra_cfg);
+                    if let Some((def, old, np, get_s)) = pend {
+                        if let Some(p) = core::string_ptr_to_free(def, old, np, get_s(&committed)) {
+                            cx_ffi(self, F::AomFree(p as *mut c_void));
+                        }
+                    }
+                    res
+                }
+            };
+            cx_ffi(self, F::AomFree(op.cast()));
+            r
+        }
+
+        pub(super) fn ctrl_get_reference(&mut self, f: &mut av1_ref_frame_t) -> aom_codec_err_t {
+            if self.with_cpi(|_, cpi| cpi.oxcf.algo_cfg.skip_postproc_filtering) {
+                return AOM_CODEC_INCAPABLE;
+            }
+            let fb = cx_ffi(self, F::GetRef(f.idx))
+                .q
+                .cast::<YV12_BUFFER_CONFIG>();
+            if fb.is_null() {
+                return AOM_CODEC_ERROR;
+            }
+            cx_ffi(self, F::Yuv2Img(&raw mut f.img, fb));
+            AOM_CODEC_OK
+        }
+
+        pub(super) fn ctrl_new_frame(
+            &mut self,
+            img: &mut aom_image_t,
+            copy_mode: bool,
+        ) -> aom_codec_err_t {
+            self.ensure_ppi();
+            let mut nf = core::zeroed_yv12_buffer_config();
+            if cx_ffi(self, F::LastShow(&mut nf)).i != 0 {
+                return AOM_CODEC_ERROR;
+            }
+            if copy_mode {
+                let mut sd = core::zeroed_yv12_buffer_config();
+                cx_ffi(self, F::Img2Yuv(img as *const aom_image_t, &mut sd));
+                cx_ffi(self, F::CopyNf(&mut nf, &mut sd)).r
+            } else {
+                cx_ffi(self, F::Yuv2Img(img as *mut aom_image_t, &raw const nf));
+                AOM_CODEC_OK
+            }
+        }
+
+        pub(super) fn get_preview(&mut self) -> *mut aom_image_t {
+            self.ensure_ppi();
+            let mut sd = core::zeroed_yv12_buffer_config();
+            if cx_ffi(self, F::PrevRaw(&mut sd)).i == 0 {
+                let dst = self.with_ctx(|c| &raw mut c.preview_img);
+                cx_ffi(self, F::Yuv2Img(dst, &raw const sd));
+                dst
+            } else {
+                ::core::ptr::null_mut()
+            }
+        }
+
+        pub(super) fn ctrl_ref_frame(
+            &mut self,
+            check_skip: bool,
+            f: &av1_ref_frame_t,
+        ) -> aom_codec_err_t {
+            if check_skip && self.with_cpi(|_, cpi| cpi.oxcf.algo_cfg.skip_postproc_filtering) {
+                return AOM_CODEC_INCAPABLE;
+            }
+            let mut sd = core::zeroed_yv12_buffer_config();
+            cx_ffi(self, F::Img2Yuv(&raw const f.img, &mut sd));
+            cx_ffi(self, F::RefEnc(check_skip, f.idx, &mut sd));
+            AOM_CODEC_OK
+        }
+
+        pub(super) fn ctrl_use_reference(&mut self, v: i32) -> aom_codec_err_t {
+            if !self.ensure_ppi().0 {
+                fail_cx("ctrl_use_reference: null cpi");
+            }
+            cx_ffi(self, F::UseRef(v));
+            AOM_CODEC_OK
+        }
+
+        pub(super) fn ctrl_set_roi_map(&mut self, m: &mut aom_roi_map_t) -> aom_codec_err_t {
+            if !self.ensure_ppi().0 {
+                fail_cx("ctrl_set_roi_map: null cpi");
+            }
+            let (dq, dl, sk, rf) = (
+                m.delta_q.as_mut_ptr(),
+                m.delta_lf.as_mut_ptr(),
+                m.skip.as_mut_ptr(),
+                m.ref_frame.as_mut_ptr(),
+            );
+            cx_ffi(self, F::Roi(m, dq, dl, sk, rf)).r
+        }
+
+        pub(super) fn op(&mut self, op: CxOp<'_>) -> CxOut {
+            if self.p.ctx.is_null() {
+                fail_cx("op: null ctx");
+            }
+            match op {
+                CxOp::ReadTwoPassEosCount(up, n) => {
+                    let s = if up && !self.p.pending_cfg.is_null() {
+                        let BO::Cfg(cfg) = cx_brw(self, B::Cfg) else {
+                            unreachable!()
+                        };
+                        cfg.rc_twopass_stats_in
+                    } else {
+                        self.with_ctx(|c| c.cfg.rc_twopass_stats_in)
+                    };
+                    let nu = usize::try_from(n).unwrap_or(0);
+                    if s.buf.is_null()
+                        || nu < 1
+                        || nu > s.sz / ::core::mem::size_of::<FIRSTPASS_STATS>()
+                    {
+                        fail_cx("ReadTwoPassEosCount: OOB");
+                    }
+                    let BO::F64(v) = cx_brw(self, B::Eos(s.buf.cast(), nu - 1)) else {
+                        unreachable!()
+                    };
+                    CxOut::F64(v)
+                }
+                CxOp::ChangeConfigSeq => {
+                    self.ensure_ppi();
+                    let mut chg = false;
+                    cx_ffi(self, F::ChgSeq(&mut chg));
+                    let (_, hl, nfp) = self.ensure_ppi();
+                    CxOut::SeqCfg(chg, nfp, hl)
+                }
+                CxOp::ChangeConfig(t, chg) => {
+                    self.ensure_target(t);
+                    cx_ffi(self, F::ChgCfg(t, chg));
+                    CxOut::Unit
+                }
+                CxOp::CheckFpmt(uc) => {
+                    let (hc, ..) = self.ensure_ppi();
+                    if uc && !hc {
+                        fail_cx("CheckFpmt: null cpi");
+                    }
+                    cx_ffi(self, F::ChkFpmt(uc));
+                    CxOut::Unit
+                }
+                CxOp::InitEnc(u, rc) => {
+                    cx_ffi(self, F::InitEnc(u, rc));
+                    CxOut::Unit
+                }
+                CxOp::InitPrimaryAndStats(nl, sz) => {
+                    const FSZ: usize = ::core::mem::size_of::<FIRSTPASS_STATS>();
+                    let szu = usize::try_from(sz).unwrap_or(usize::MAX);
+                    if szu > 49 {
+                        fail_cx("InitPrimaryAndStats: sz OOB");
+                    }
+                    cx_ffi(self, F::CrPrim(nl));
+                    let (pok, ..) = self.ppi_info();
+                    if !pok {
                         return CxOut::ErrAndI32(AOM_CODEC_MEM_ERROR, 0);
                     }
-                    av1_twopass_zero_stats(*sl);
+                    let fsb = cx_ffi(self, F::Calloc(szu, FSZ))
+                        .q
+                        .cast::<FIRSTPASS_STATS>();
+                    if fsb.is_null() {
+                        return CxOut::ErrAndI32(AOM_CODEC_MEM_ERROR, 0);
+                    }
+                    let tl = cx_ffi(self, F::Calloc(1, FSZ)).q.cast::<FIRSTPASS_STATS>();
+                    let ts = if tl.is_null() {
+                        ::core::ptr::null_mut()
+                    } else {
+                        cx_ffi(self, F::Calloc(1, FSZ)).q.cast::<FIRSTPASS_STATS>()
+                    };
+                    if tl.is_null() || ts.is_null() {
+                        self.with_ctx(|c| {
+                            c.frame_stats_buffer = fsb;
+                            c.stats_buf_context.total_left_stats = tl;
+                            c.stats_buf_context.total_stats = ts;
+                        });
+                        return CxOut::ErrAndI32(AOM_CODEC_MEM_ERROR, 0);
+                    }
+                    cx_ffi(self, F::ZeroStat(tl));
+                    cx_ffi(self, F::ZeroStat(ts));
+                    let BO::Sp(end) = cx_brw(self, B::StatAdd(fsb, szu)) else {
+                        unreachable!()
+                    };
+                    let sptr = self.with_ctx(|c| {
+                        c.frame_stats_buffer = fsb;
+                        c.stats_buf_context.stats_in_start = fsb;
+                        c.stats_buf_context.stats_in_end = fsb;
+                        c.stats_buf_context.stats_in_buf_end = end;
+                        c.stats_buf_context.total_left_stats = tl;
+                        c.stats_buf_context.total_stats = ts;
+                        &raw mut c.stats_buf_context
+                    });
+                    for i in 0..szu {
+                        let BO::Sp(sp) = cx_brw(self, B::StatAdd(fsb, i)) else {
+                            unreachable!()
+                        };
+                        let BO::Tp(tp) = cx_brw(self, B::STp) else {
+                            unreachable!()
+                        };
+                        tp.frame_stats_arr[i] = sp;
+                    }
+                    let BO::Tp(tp) = cx_brw(self, B::STp) else {
+                        unreachable!()
+                    };
+                    tp.stats_buf_ctx = sptr;
+                    let BO::I2(nfp, _) = cx_brw(self, B::Pr0) else {
+                        unreachable!()
+                    };
+                    CxOut::ErrAndI32(AOM_CODEC_OK, nfp)
                 }
-                for i in 0..sz {
-                    (*p).twopass.frame_stats_arr[i as usize] = fsb.offset(i as isize);
+                CxOp::CreateComp(idx, lap, lag) => {
+                    self.ensure_ppi();
+                    if idx >= MAX_PARALLEL_FRAMES as usize {
+                        fail_cx("CreateComp: idx OOB");
+                    }
+                    let r = if lap {
+                        cx_ffi(self, F::CrLap(lag)).r
+                    } else {
+                        cx_ffi(self, F::CrPar(idx, lag)).r
+                    };
+                    if r == AOM_CODEC_OK && !lap {
+                        let start = self.with_ctx(|c| c.stats_buf_context.stats_in_start);
+                        let BO::Comp(pc) = cx_brw(self, B::Par(idx)) else {
+                            unreachable!()
+                        };
+                        pc.twopass_frame.stats_in = start;
+                        if idx == 0 {
+                            let p0 = {
+                                let BO::ParP(par) = cx_brw(self, B::SPar) else {
+                                    unreachable!()
+                                };
+                                par[0]
+                            };
+                            let BO::CpiP(mc) = cx_brw(self, B::SCpi) else {
+                                unreachable!()
+                            };
+                            *mc = p0;
+                            self.s.cur_cpi = p0;
+                        }
+                    }
+                    CxOut::Err(r)
                 }
-                (*p).twopass.stats_buf_ctx = sbc;
-                out = CxOut::ErrAndI32(AOM_CODEC_OK, (*p).num_fp_contexts);
-            }
-            CxOp::CreateComp(idx, lap, lag) => {
-                assert!(!ppi.is_null() && idx < MAX_PARALLEL_FRAMES as usize);
-                let (dst, bp, stg) = if lap {
-                    (
-                        &raw mut (*ppi).cpi_lap,
-                        &raw mut (*ctx).buffer_pool_lap,
-                        LAP_STAGE,
-                    )
-                } else {
-                    (
-                        &raw mut (*ppi).parallel_cpi[idx],
-                        &raw mut (*ctx).buffer_pool,
-                        ENCODE_STAGE,
-                    )
-                };
-                let r = av1_create_context_and_bufferpool(
-                    ppi,
-                    dst,
-                    bp,
-                    &raw const (*ctx).oxcf,
-                    stg as COMPRESSOR_STAGE,
-                    lag,
-                );
-                if r == AOM_CODEC_OK && !lap {
-                    (*(*ppi).parallel_cpi[idx]).twopass_frame.stats_in =
-                        (*(*ppi).twopass.stats_buf_ctx).stats_in_start;
-                    if idx == 0 {
-                        (*ppi).cpi = (*ppi).parallel_cpi[0];
-                        env.cur_cpi = (*ppi).cpi;
+                CxOp::ComputeNumFp(p0) => {
+                    let ok = if p0 {
+                        self.ensure_ppi();
+                        let BO::ParP(par) = cx_brw(self, B::SPar) else {
+                            unreachable!()
+                        };
+                        !par[0].is_null()
+                    } else {
+                        self.ensure_ppi().0
+                    };
+                    if !ok {
+                        fail_cx("ComputeNumFp: null cpi");
+                    }
+                    CxOut::I32(if p0 {
+                        cx_ffi(self, F::Cnfp0).i
+                    } else {
+                        cx_ffi(self, F::CnfpM).i
+                    })
+                }
+                CxOp::WritePpiDetailAndLink(b) => {
+                    self.ensure_ppi();
+                    self.write_err_detail(b);
+                    CxOut::Unit
+                }
+                CxOp::CheckCbrUpdateAllowed => {
+                    let (hc, hl, nfp) = self.ensure_ppi();
+                    if !hc {
+                        fail_cx("CheckCbrUpdateAllowed: null cpi");
+                    }
+                    let rt = cx_ffi(self, F::Oprp).b;
+                    let cbr = self.with_cpi(|_, c| c.oxcf.rc_cfg.mode == AOM_CBR);
+                    let BO::I2(_, usvc) = cx_brw(self, B::Pr0) else {
+                        unreachable!()
+                    };
+                    CxOut::Bool(rt && cbr && usvc == 0 && nfp == 1 && !hl)
+                }
+                CxOp::FinishCbrBitrateUpdate => {
+                    if !self.ensure_ppi().0 {
+                        fail_cx("FinishCbrBitrateUpdate: null cpi");
+                    }
+                    let fps = self.with_cpi(|_, c| c.framerate);
+                    cx_ffi(self, F::Sprbs);
+                    cx_ffi(self, F::Nfps(fps));
+                    cx_ffi(self, F::Crrf);
+                    CxOut::Unit
+                }
+                CxOp::SetInternalSize(locked, h, v) => {
+                    if !self.ensure_ppi().0 {
+                        fail_cx("SetInternalSize: null cpi");
+                    }
+                    CxOut::Bool(if locked {
+                        cx_ffi(self, F::SisC(h, v)).b
+                    } else {
+                        cx_ffi(self, F::SisO(h, v)).b
+                    })
+                }
+                CxOp::ApplyPpiSvcCounts(nsl, ntl, chg) => {
+                    let (hc, ..) = self.ensure_ppi();
+                    if chg && !hc {
+                        fail_cx("ApplyPpiSvcCounts: null cpi");
+                    }
+                    let locked = self.with_ppi(|_, p| {
+                        *p.number_spatial_layers = nsl;
+                        *p.number_temporal_layers = ntl;
+                        *p.seq_params_locked != 0
+                    });
+                    if chg {
+                        let BO::SeqM(sp) = cx_brw(self, B::SSeq) else {
+                            unreachable!()
+                        };
+                        sp.operating_points_cnt_minus_1 = (nsl * ntl - 1) as i32;
+                        cx_ffi(self, F::Sssp);
+                        cx_ffi(self, F::Fscr);
+                    }
+                    CxOut::Bool(locked)
+                }
+                CxOp::AllocAndPopulateSvc(params, nsl, ntl, nl) => {
+                    if !self.ensure_ppi().0 || nl < 0 {
+                        fail_cx("AllocAndPopulateSvc: invalid");
+                    }
+                    if !cx_ffi(self, F::Alc(nl)).b {
+                        return CxOut::OptI64(None);
+                    }
+                    let BO::I2(nfp, _) = cx_brw(self, B::Pr0) else {
+                        unreachable!()
+                    };
+                    cx_brw(self, B::Pw0(nfp, 1));
+                    let BO::Lc(sl) = cx_brw(self, B::Lc(nl as usize)) else {
+                        unreachable!()
+                    };
+                    CxOut::OptI64(Some(core::populate_svc_layer_contexts(
+                        params, nsl, ntl, sl,
+                    )))
+                }
+                CxOp::UpdateSvcLocked(bw) => {
+                    if !self.ensure_ppi().0 {
+                        fail_cx("UpdateSvcLocked: null cpi");
+                    }
+                    cx_ffi(self, F::Sprbs);
+                    cx_ffi(self, F::Ulcc(bw));
+                    cx_ffi(self, F::Crrf);
+                    cx_brw(self, B::ZeroSj);
+                    CxOut::Unit
+                }
+                CxOp::InitSvcUnlocked(cnt) => {
+                    if !self.ensure_ppi().0 {
+                        fail_cx("InitSvcUnlocked: null cpi");
+                    }
+                    let BO::SeqM(sp) = cx_brw(self, B::SSeq) else {
+                        unreachable!()
+                    };
+                    sp.operating_points_cnt_minus_1 = cnt;
+                    cx_brw(self, B::ZeroSj);
+                    cx_ffi(self, F::Ilc);
+                    cx_brw(self, B::ZeroSj);
+                    CxOut::Unit
+                }
+                CxOp::ValidateImgMeta => {
+                    if self.p.img.is_null() {
+                        fail_cx("ValidateImgMeta: null img");
+                    }
+                    let (cfg, extra) = self.with_ctx(|c| (c.cfg, c.extra_cfg));
+                    let res = {
+                        let BO::Img(img) = cx_brw(self, B::Img) else {
+                            unreachable!()
+                        };
+                        core::validate_img_metadata(&cfg, &extra, img).map(|()| {
+                            (
+                                img.fmt,
+                                extra.validate_hbd_input != 0,
+                                cfg.g_bit_depth,
+                                cfg.monochrome != 0,
+                            )
+                        })
+                    };
+                    match res {
+                        Err(msg) => {
+                            self.with_ctx(|c| c.base.err_detail = msg.as_ptr());
+                            CxOut::ImgMeta(0 as aom_img_fmt_t, false, 0, false)
+                        }
+                        Ok((fmt, vh, bd, mono)) => CxOut::ImgMeta(fmt, vh, bd, mono),
                     }
                 }
-                out = CxOut::Err(r);
-            }
-            CxOp::ComputeNumFp(p0) => {
-                assert!(
-                    !ppi.is_null()
-                        && if p0 {
-                            !(*ppi).parallel_cpi[0].is_null()
-                        } else {
-                            !(*ppi).cpi.is_null()
-                        }
-                );
-                out = CxOut::I32(av1_compute_num_fp_contexts(
-                    ppi,
-                    if p0 {
-                        &raw mut (*(*ppi).parallel_cpi[0]).oxcf
-                    } else {
-                        &raw mut (*(*ppi).cpi).oxcf
-                    },
-                ))
-            }
-            CxOp::WritePpiDetailAndLink(b) => {
-                assert!(!ppi.is_null());
-                ::core::ptr::copy_nonoverlapping(
-                    b.as_ptr(),
-                    (&raw mut (*ppi).error.detail).cast(),
-                    b.len(),
-                );
-                (*ctx).base.err_detail = (&raw const (*ppi).error.detail).cast();
-            }
-            CxOp::CheckCbrUpdateAllowed => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                out = CxOut::Bool(
-                    is_one_pass_rt_params(c) != 0
-                        && (*c).oxcf.rc_cfg.mode == AOM_CBR
-                        && (*(*c).ppi).use_svc == 0
-                        && (*ppi).num_fp_contexts == 1
-                        && (*ppi).cpi_lap.is_null(),
-                );
-            }
-            CxOp::FinishCbrBitrateUpdate => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                set_primary_rc_buffer_sizes(&raw mut (*c).oxcf, ppi);
-                av1_new_framerate(c, (*c).framerate);
-                check_reset_rc_flag(c);
-            }
-            CxOp::SetInternalSize(locked, h, v) => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                let ox = if locked {
-                    &raw mut (*c).oxcf
-                } else {
-                    &raw mut (*ctx).oxcf
-                };
-                out = CxOut::Bool(
-                    av1_set_internal_size(ox, &raw mut (*c).resize_pending_params, h, v) == 0,
-                );
-            }
-            CxOp::ApplyPpiSvcCounts(nsl, ntl, chg) => {
-                assert!(!ppi.is_null() && (!chg || !(*ppi).cpi.is_null()));
-                ((*ppi).number_spatial_layers, (*ppi).number_temporal_layers) = (nsl, ntl);
-                if chg {
-                    (*ppi).seq_params.operating_points_cnt_minus_1 = (nsl * ntl - 1) as i32;
-                    av1_set_svc_seq_params(ppi);
-                    av1_free_svc_cyclic_refresh((*ppi).cpi);
-                }
-                out = CxOut::Bool((*ppi).seq_params_locked != 0);
-            }
-            CxOp::AllocAndPopulateSvc(params, nsl, ntl, nl) => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                out = CxOut::OptI64(av1_alloc_layer_context(c, nl).then(|| {
-                    (*ppi).use_svc = 1;
-                    core::populate_svc_layer_contexts(
-                        params,
-                        nsl,
-                        ntl,
-                        ::core::slice::from_raw_parts_mut((*c).svc.layer_context, nl as usize),
-                    )
-                }));
-            }
-            CxOp::UpdateSvcLocked(bw) => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                assert!(!(*c).common.error.is_null());
-                set_primary_rc_buffer_sizes(&raw mut (*c).oxcf, ppi);
-                av1_update_layer_context_change_config(c, bw);
-                (*(*c).common.error).setjmp = 0;
-                check_reset_rc_flag(c);
-            }
-            CxOp::InitSvcUnlocked(cnt) => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                assert!(!(*c).common.error.is_null());
-                (*ppi).seq_params.operating_points_cnt_minus_1 = cnt;
-                av1_init_layer_context(c);
-                (*(*c).common.error).setjmp = 0;
-            }
-            CxOp::ValidateImgMeta => {
-                assert!(!env.img.is_null());
-                if let Err(msg) =
-                    core::validate_img_metadata(&(*ctx).cfg, &(*ctx).extra_cfg, &*env.img)
-                {
-                    (*ctx).base.err_detail = msg.as_ptr();
-                    return CxOut::ImgMeta(0 as aom_img_fmt_t, false, 0, false);
-                }
-                out = CxOut::ImgMeta(
-                    (*env.img).fmt,
-                    (*ctx).extra_cfg.validate_hbd_input != 0,
-                    (*ctx).cfg.g_bit_depth,
-                    (*ctx).cfg.monochrome != 0,
-                );
-            }
-            CxOp::ValidateHbdPlane(pl, mv) => {
-                assert!(!env.img.is_null() && (0..3).contains(&pl));
-                let base = (*env.img).planes[pl as usize];
-                if base.is_null() {
-                    return CxOut::Err(AOM_CODEC_INVALID_PARAM);
-                }
-                let (st, ph, len) = (
-                    ((*env.img).stride[pl as usize] / 2) as isize * 2,
-                    aom_img_plane_height(env.img, pl) as u32,
-                    aom_img_plane_width(env.img, pl) as usize * 2,
-                );
-                for i in 0..ph {
-                    let row = if len == 0 {
-                        &[]
-                    } else {
-                        ::core::slice::from_raw_parts(base.offset(i as isize * st), len)
+                CxOp::ValidateHbdPlane(pl, mv) => {
+                    if self.p.img.is_null() || !(0..3).contains(&pl) {
+                        fail_cx("ValidateHbdPlane: invalid");
+                    }
+                    let (ok, stride) = {
+                        let BO::Img(im) = cx_brw(self, B::Img) else {
+                            unreachable!()
+                        };
+                        (!im.planes[pl as usize].is_null(), im.stride[pl as usize])
                     };
-                    if !core::validate_hbd_row(row, mv) {
-                        (*ctx).base.err_detail =
-                            c"Input pixel value out of range for encoder bit depth".as_ptr();
+                    if !ok {
                         return CxOut::Err(AOM_CODEC_INVALID_PARAM);
                     }
-                }
-                out = CxOut::Err(AOM_CODEC_OK);
-            }
-            CxOp::EnsureOneCxBuf(slot, sz) => {
-                assert!(slot < MAX_PARALLEL_FRAMES as usize && (slot == 0 || !ppi.is_null()));
-                let (p, s) = if slot == 0 {
-                    (&raw mut (*ctx).cx_data, &raw mut (*ctx).cx_data_sz)
-                } else {
-                    let sl = &raw mut (*ppi).parallel_frames_data[slot - 1];
-                    if (*sl).cx_data.is_null() || (*sl).cx_data_sz < sz {
-                        (*sl).frame_size = 0;
+                    let (h, w) = (cx_ffi(self, F::Ph(pl)).i, cx_ffi(self, F::Pw(pl)).i);
+                    let st = ((stride / 2) as isize)
+                        .checked_mul(2)
+                        .unwrap_or_else(|| fail_cx("HbdPlane: stride overflow"));
+                    let ph = u32::try_from(h).unwrap_or(0);
+                    let len = usize::try_from(w)
+                        .ok()
+                        .and_then(|v| v.checked_mul(2))
+                        .unwrap_or_else(|| fail_cx("HbdPlane: width overflow"));
+                    for i in 0..ph {
+                        if len > 0 {
+                            let off = isize::try_from(i)
+                                .ok()
+                                .and_then(|v| v.checked_mul(st))
+                                .unwrap_or_else(|| fail_cx("HbdPlane: off overflow"));
+                            let BO::Sl(row) = cx_brw(self, B::HbdRow(pl as usize, off, len)) else {
+                                unreachable!()
+                            };
+                            if !core::validate_hbd_row(row, mv) {
+                                self.with_ctx(|c| {
+                                    c.base.err_detail =
+                                        c"Input pixel value out of range for encoder bit depth"
+                                            .as_ptr();
+                                });
+                                return CxOut::Err(AOM_CODEC_INVALID_PARAM);
+                            }
+                        }
                     }
-                    (&raw mut (*sl).cx_data, &raw mut (*sl).cx_data_sz)
-                };
-                if (*p).is_null() || *s < sz {
-                    free((*p).cast());
-                    *p = ::core::ptr::null_mut();
-                    *s = 0;
-                    let np = malloc(sz).cast::<u8>();
+                    CxOut::Err(AOM_CODEC_OK)
+                }
+                CxOp::EnsureOneCxBuf(slot, sz) => {
+                    if slot >= MAX_PARALLEL_FRAMES as usize {
+                        fail_cx("EnsureOneCxBuf: slot OOB");
+                    }
+                    let (ok, cur_sz, old) = if slot == 0 {
+                        self.with_ctx(|c| (!c.cx_data.is_null(), c.cx_data_sz, c.cx_data))
+                    } else {
+                        self.ensure_ppi();
+                        let BO::ParD(s) = cx_brw(self, B::ParD(slot - 1)) else {
+                            unreachable!()
+                        };
+                        (!s.cx_data.is_null(), s.cx_data_sz, s.cx_data)
+                    };
+                    if ok && cur_sz >= sz {
+                        return CxOut::Bool(true);
+                    }
+                    cx_ffi(self, F::Free(old.cast()));
+                    let set_slot = |e: &mut Self, p: *mut u8, s: usize| {
+                        if slot == 0 {
+                            e.with_ctx(|c| (c.cx_data, c.cx_data_sz) = (p, s));
+                        } else {
+                            let BO::ParD(d) = cx_brw(e, B::ParD(slot - 1)) else {
+                                unreachable!()
+                            };
+                            (d.cx_data, d.cx_data_sz, d.frame_size) = (p, s, 0);
+                        }
+                    };
+                    set_slot(self, ::core::ptr::null_mut(), 0);
+                    let np = cx_ffi(self, F::Malloc(sz)).q;
                     if !np.is_null() {
-                        (*p, *s) = (np, sz);
+                        set_slot(self, np, sz);
                     }
+                    CxOut::Bool(!np.is_null())
                 }
-                out = CxOut::Bool(!(*p).is_null());
-            }
-            CxOp::ApplyFlagsAndCheckKf(fl) => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let (c, lap) = ((*ppi).cpi, (*ppi).cpi_lap);
-                if (*ppi).use_svc != 0 && (*c).svc.use_flexible_mode == 0 && fl == 0 {
-                    av1_set_svc_fixed_mode(c);
-                }
-                av1_apply_encoding_flags(c, fl);
-                if !lap.is_null() {
-                    av1_apply_encoding_flags(lap, fl);
-                }
-                out = CxOut::Bool(
-                    (is_stat_generation_stage(c) != 0 || is_one_pass_rt_params(c) != 0)
-                        && (*c).common.spatial_layer_id == 0,
-                );
-            }
-            CxOp::PpiError(code, msg) => {
-                assert!(!ppi.is_null());
-                aom_internal_error_static(&raw mut (*ppi).error, code, msg)
-            }
-            CxOp::ImageToYuv(sd) => {
-                assert!(!env.img.is_null());
-                let r = image2yuvconfig(env.img, sd);
-                if (*ctx).cfg.monochrome != 0 {
-                    sd.c2rust_unnamed_4.c2rust_unnamed.v_buffer = ::core::ptr::null_mut();
-                    sd.c2rust_unnamed_4.c2rust_unnamed.u_buffer = ::core::ptr::null_mut();
-                    sd.c2rust_unnamed_3.c2rust_unnamed.uv_stride = 0;
-                    sd.monochrome = 1;
-                }
-                out = CxOut::Err(r);
-            }
-            CxOp::SelectSbAndResize(w, h, nsl) => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let ox = &raw mut (*(*ppi).cpi).oxcf;
-                out = CxOut::SbAndRsz(
-                    av1_select_sb_size(ox, w, h, nsl),
-                    core::is_resize_needed_oxcf(&*ox),
-                );
-            }
-            CxOp::InitLookahead {
-                bdr,
-                w,
-                h,
-                sx,
-                sy,
-                hbd,
-                lag,
-                sbdr,
-                byte_align,
-                num_lap,
-                kf_zero,
-                alloc_pyr,
-            } => {
-                assert!(
-                    !ppi.is_null()
-                        && !(*ppi).cpi.is_null()
-                        && (0..=MAX_PARALLEL_FRAMES).contains(&(*ppi).num_fp_contexts)
-                );
-                (*(*ppi).cpi).oxcf.border_in_pixels = bdr;
-                for i in 0..(*ppi).num_fp_contexts as usize {
-                    let pc = (*ppi).parallel_cpi[i];
-                    assert!(!pc.is_null());
-                    (*pc).oxcf.border_in_pixels = bdr;
-                }
-                (*ppi).lookahead = av1_lookahead_init(
-                    w, h, sx, sy, hbd, lag, sbdr, byte_align, num_lap, kf_zero, alloc_pyr,
-                );
-                out = CxOut::Bool(!(*ppi).lookahead.is_null());
-            }
-            CxOp::CheckInitWidth(t, hbd, sx, sy) => {
-                out = CxOut::Err(av1_check_initial_width(cpi_of(t), hbd, sx, sy))
-            }
-            CxOp::ReceiveRaw(fl, sd, ts, te) => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                out = CxOut::Err(if av1_receive_raw_frame(c, fl, sd, ts, te) != 0 {
-                    copy_err_to_ctx(ctx, (*c).common.error)
-                } else {
-                    AOM_CODEC_OK
-                });
-            }
-            CxOp::WorkerPrepQuery(pend) => {
-                assert!(
-                    !ppi.is_null()
-                        && !(*ppi).cpi.is_null()
-                        && pend <= (*ctx).cx_data_sz
-                        && (pend == 0 || !(*ctx).cx_data.is_null())
-                );
-                let (c, lap) = ((*ppi).cpi, (*ppi).cpi_lap);
-                (env.cur_cpi, env.cpi_data.cx_data, env.cpi_data.cx_data_sz) = (
-                    c,
-                    (*ctx).cx_data.add(pend),
-                    (*ctx).cx_data_sz.wrapping_sub(pend),
-                );
-                let fp_f = i32::from((*c).oxcf.pass == AOM_RC_FIRST_PASS);
-                let nw = if fp_f != 0 {
-                    (*ppi).p_mt_info.num_mod_workers[MOD_FP as usize] =
-                        av1_fp_compute_num_enc_workers(c);
-                    (*ppi).p_mt_info.num_mod_workers[MOD_FP as usize]
-                } else {
-                    av1_compute_num_workers_for_mt(c);
-                    av1_get_max_num_workers(c)
-                };
-                out = CxOut::WorkerPrep(
-                    fp_f,
-                    nw,
-                    (*ppi).p_mt_info.num_workers,
-                    (*ppi).num_fp_contexts,
-                    is_stat_consumption_stage(c) != 0,
-                    !lap.is_null(),
-                    is_one_pass_rt_lag_params(c) != 0,
-                );
-            }
-            CxOp::TeardownWorkers(nfp) => {
-                assert!(!ppi.is_null() && (0..=MAX_PARALLEL_FRAMES).contains(&nfp));
-                av1_terminate_workers(ppi);
-                free_thread_data(ppi);
-                let mt = &raw mut (*ppi).p_mt_info;
-                aom_free((*mt).tile_thr_data.cast());
-                aom_free((*mt).workers.cast());
-                ((*mt).tile_thr_data, (*mt).workers, (*mt).num_workers) =
-                    (::core::ptr::null_mut(), ::core::ptr::null_mut(), 0);
-                for j in 0..nfp as usize {
-                    let pc = (*ppi).parallel_cpi[j];
-                    if !pc.is_null() {
-                        aom_free((*pc).td.tctx.cast());
-                        (*pc).td.tctx = ::core::ptr::null_mut();
+                CxOp::ApplyFlagsAndCheckKf(fl) => {
+                    let (hc, hl, _) = self.ensure_ppi();
+                    if !hc {
+                        fail_cx("ApplyFlags: null cpi");
                     }
-                }
-            }
-            CxOp::CreateAndInitWorkers(nw, fp_f) => {
-                assert!(!ppi.is_null());
-                av1_create_workers(ppi, nw);
-                av1_init_tile_thread_data(ppi, fp_f);
-            }
-            CxOp::CheckEncWorkers => {
-                assert!(!ppi.is_null());
-                out = CxOut::EncWorkerCheck(
-                    (*ppi).p_mt_info.prev_num_enc_workers,
-                    av1_get_num_mod_workers_for_alloc(&raw mut (*ppi).p_mt_info, MOD_ENC),
-                );
-            }
-            CxOp::ReinitTileThreadData(nfp, fp_f) => {
-                assert!(!ppi.is_null() && (0..=MAX_PARALLEL_FRAMES).contains(&nfp));
-                free_thread_data(ppi);
-                for j in 0..nfp as usize {
-                    let pc = (*ppi).parallel_cpi[j];
-                    if !pc.is_null() {
-                        aom_free((*pc).td.tctx.cast());
-                        (*pc).td.tctx = ::core::ptr::null_mut();
+                    let BO::I2(_, usvc) = cx_brw(self, B::Pr0) else {
+                        unreachable!()
+                    };
+                    let do_sfm =
+                        usvc != 0 && self.with_cpi(|_, c| c.svc.use_flexible_mode == 0) && fl == 0;
+                    if do_sfm {
+                        cx_ffi(self, F::Ssfm);
                     }
+                    cx_ffi(self, F::Aef(CpiTarget::Main, fl));
+                    if hl {
+                        cx_ffi(self, F::Aef(CpiTarget::Lap, fl));
+                    }
+                    let slid = self.with_cpi(|_, c| c.common.spatial_layer_id);
+                    CxOut::Bool((cx_ffi(self, F::Sgs).b || cx_ffi(self, F::Oprp).b) && slid == 0)
                 }
-                av1_init_tile_thread_data(ppi, fp_f);
-            }
-            CxOp::InitFrameMt(t, sync) => {
-                let c = cpi_of(t);
-                av1_init_frame_mt(ppi, c);
-                if sync {
-                    av1_init_mt_sync(
-                        c,
-                        if matches!(t, CpiTarget::Lap) {
+                CxOp::PpiError(code, msg) => {
+                    self.ensure_ppi();
+                    cx_ffi(self, F::PpiErr(code, msg));
+                    CxOut::Unit
+                }
+                CxOp::ImageToYuv(sd) => {
+                    if self.p.img.is_null() {
+                        fail_cx("ImageToYuv: null img");
+                    }
+                    let im = self.p.img;
+                    let r = cx_ffi(self, F::Img2Yuv(im, sd)).r;
+                    if self.with_ctx(|c| c.cfg.monochrome != 0) {
+                        cx_brw(self, B::MoB(sd, 1));
+                        cx_brw(self, B::MoB(sd, 2));
+                        cx_brw(self, B::MoS(sd));
+                        sd.monochrome = 1;
+                    }
+                    CxOut::Err(r)
+                }
+                CxOp::SelectSbAndResize(w, h, nsl) => {
+                    if !self.ensure_ppi().0 {
+                        fail_cx("SelectSb: null cpi");
+                    }
+                    let sb = cx_ffi(self, F::SelSb(w, h, nsl)).bs;
+                    let rsz = self.with_cpi(|_, c| core::is_resize_needed_oxcf(&c.oxcf));
+                    CxOut::SbAndRsz(sb, rsz)
+                }
+                CxOp::InitLookahead {
+                    bdr,
+                    w,
+                    h,
+                    sx,
+                    sy,
+                    hbd,
+                    lag,
+                    sbdr,
+                    byte_align,
+                    num_lap,
+                    kf_zero,
+                    alloc_pyr,
+                } => {
+                    let (hc, _, nfp) = self.ensure_ppi();
+                    if !hc || !(0..=MAX_PARALLEL_FRAMES).contains(&nfp) {
+                        fail_cx("InitLookahead: invalid");
+                    }
+                    self.with_cpi(|_, c| c.oxcf.border_in_pixels = bdr);
+                    for i in 0..nfp as usize {
+                        self.ensure_target(CpiTarget::Parallel(i));
+                        let BO::Comp(pc) = cx_brw(self, B::Par(i)) else {
+                            unreachable!()
+                        };
+                        pc.oxcf.border_in_pixels = bdr;
+                    }
+                    cx_ffi(
+                        self,
+                        F::La((
+                            w, h, sx, sy, hbd, lag, sbdr, byte_align, num_lap, kf_zero, alloc_pyr,
+                        )),
+                    );
+                    let ok = self.with_ppi(|_, p| !p.lookahead_null);
+                    CxOut::Bool(ok)
+                }
+                CxOp::CheckInitWidth(t, hbd, sx, sy) => {
+                    self.ensure_target(t);
+                    CxOut::Err(cx_ffi(self, F::Ciw(t, hbd, sx, sy)).r)
+                }
+                CxOp::ReceiveRaw(fl, sd, ts, te) => {
+                    if !self.ensure_ppi().0 {
+                        fail_cx("ReceiveRaw: null cpi");
+                    }
+                    let res = if cx_ffi(self, F::Rrf(fl, sd, ts, te)).i != 0 {
+                        let BO::ErrC(code) = cx_brw(self, B::CeC) else {
+                            unreachable!()
+                        };
+                        let BO::B(has_d) = cx_brw(self, B::CeH) else {
+                            unreachable!()
+                        };
+                        let BO::CPtr(dptr) = cx_brw(self, B::CeD) else {
+                            unreachable!()
+                        };
+                        if code != AOM_CODEC_OK {
+                            self.with_ctx(|c| {
+                                c.base.err_detail = if has_d { dptr } else { ::core::ptr::null() };
+                            });
+                        }
+                        code
+                    } else {
+                        AOM_CODEC_OK
+                    };
+                    CxOut::Err(res)
+                }
+                CxOp::WorkerPrepQuery(pend) => {
+                    let (hc, hl, nfp) = self.ensure_ppi();
+                    if !hc {
+                        fail_cx("WorkerPrepQuery: null cpi");
+                    }
+                    let (cx_p, cx_sz) = self.with_ctx(|c| (c.cx_data, c.cx_data_sz));
+                    if pend > cx_sz || (pend > 0 && cx_p.is_null()) {
+                        fail_cx("WorkerPrepQuery: pend OOB");
+                    }
+                    let BO::Ptr(adv) = cx_brw(self, B::PtrAdd(cx_p, pend)) else {
+                        unreachable!()
+                    };
+                    let mc = {
+                        let BO::CpiP(m) = cx_brw(self, B::SCpi) else {
+                            unreachable!()
+                        };
+                        *m
+                    };
+                    let cur_w = {
+                        let BO::Mt(mt) = cx_brw(self, B::SMt) else {
+                            unreachable!()
+                        };
+                        mt.num_workers
+                    };
+                    (
+                        self.s.cur_cpi,
+                        self.s.cpi_data.cx_data,
+                        self.s.cpi_data.cx_data_sz,
+                    ) = (mc, adv, cx_sz - pend);
+                    let fp_f = i32::from(self.with_cpi(|_, c| c.oxcf.pass == AOM_RC_FIRST_PASS));
+                    let nw = if fp_f != 0 {
+                        let v = cx_ffi(self, F::Fpcnw).i;
+                        let BO::Mt(mt) = cx_brw(self, B::SMt) else {
+                            unreachable!()
+                        };
+                        mt.num_mod_workers[MOD_FP as usize] = v;
+                        v
+                    } else {
+                        cx_ffi(self, F::Cnwm);
+                        cx_ffi(self, F::Gmnw).i
+                    };
+                    CxOut::WorkerPrep(
+                        fp_f,
+                        nw,
+                        cur_w,
+                        nfp,
+                        cx_ffi(self, F::Scs).b,
+                        hl,
+                        cx_ffi(self, F::Oprlp).b,
+                    )
+                }
+                CxOp::TeardownWorkers(nfp) => {
+                    self.ensure_ppi();
+                    if !(0..=MAX_PARALLEL_FRAMES).contains(&nfp) {
+                        fail_cx("TeardownWorkers: nfp OOB");
+                    }
+                    cx_ffi(self, F::Tw);
+                    cx_ffi(self, F::Ftd);
+                    let (ttd, wrk) = {
+                        let BO::Mt(mt) = cx_brw(self, B::SMt) else {
+                            unreachable!()
+                        };
+                        let r = (mt.tile_thr_data, mt.workers);
+                        (mt.tile_thr_data, mt.workers, mt.num_workers) =
+                            (::core::ptr::null_mut(), ::core::ptr::null_mut(), 0);
+                        r
+                    };
+                    cx_ffi(self, F::AomFree(ttd.cast()));
+                    cx_ffi(self, F::AomFree(wrk.cast()));
+                    for j in 0..nfp as usize {
+                        let ok = {
+                            let BO::ParP(par) = cx_brw(self, B::SPar) else {
+                                unreachable!()
+                            };
+                            !par[j].is_null()
+                        };
+                        if ok {
+                            let BO::Comp(pc) = cx_brw(self, B::Par(j)) else {
+                                unreachable!()
+                            };
+                            let tc = pc.td.tctx;
+                            pc.td.tctx = ::core::ptr::null_mut();
+                            cx_ffi(self, F::AomFree(tc.cast()));
+                        }
+                    }
+                    CxOut::Unit
+                }
+                CxOp::CreateAndInitWorkers(nw, fp_f) => {
+                    self.ensure_ppi();
+                    cx_ffi(self, F::Cw(nw));
+                    cx_ffi(self, F::Ittd(fp_f));
+                    CxOut::Unit
+                }
+                CxOp::CheckEncWorkers => {
+                    self.ensure_ppi();
+                    let prev = {
+                        let BO::Mt(mt) = cx_brw(self, B::SMt) else {
+                            unreachable!()
+                        };
+                        mt.prev_num_enc_workers
+                    };
+                    CxOut::EncWorkerCheck(prev, cx_ffi(self, F::Gnma).i)
+                }
+                CxOp::ReinitTileThreadData(nfp, fp_f) => {
+                    self.ensure_ppi();
+                    if !(0..=MAX_PARALLEL_FRAMES).contains(&nfp) {
+                        fail_cx("ReinitTileThreadData: nfp OOB");
+                    }
+                    cx_ffi(self, F::Ftd);
+                    for j in 0..nfp as usize {
+                        let ok = {
+                            let BO::ParP(par) = cx_brw(self, B::SPar) else {
+                                unreachable!()
+                            };
+                            !par[j].is_null()
+                        };
+                        if ok {
+                            let BO::Comp(pc) = cx_brw(self, B::Par(j)) else {
+                                unreachable!()
+                            };
+                            let tc = pc.td.tctx;
+                            pc.td.tctx = ::core::ptr::null_mut();
+                            cx_ffi(self, F::AomFree(tc.cast()));
+                        }
+                    }
+                    cx_ffi(self, F::Ittd(fp_f));
+                    CxOut::Unit
+                }
+                CxOp::InitFrameMt(t, sync) => {
+                    self.ensure_target(t);
+                    cx_ffi(self, F::Ifmt(t));
+                    if sync {
+                        let fp = if matches!(t, CpiTarget::Lap) {
                             1
                         } else {
-                            i32::from((*c).oxcf.pass == AOM_RC_FIRST_PASS)
+                            let BO::Comp(cp) = cx_brw(
+                                self,
+                                match t {
+                                    CpiTarget::Parallel(j) => B::Par(j),
+                                    CpiTarget::Cur => B::Cur,
+                                    _ => {
+                                        let BO::Cpi(_, c) = cx_brw(self, B::Cpi) else {
+                                            unreachable!()
+                                        };
+                                        let v = i32::from(c.oxcf.pass == AOM_RC_FIRST_PASS);
+                                        cx_ffi(self, F::Imts(t, v));
+                                        return CxOut::Unit;
+                                    }
+                                },
+                            ) else {
+                                unreachable!()
+                            };
+                            i32::from(cp.oxcf.pass == AOM_RC_FIRST_PASS)
+                        };
+                        cx_ffi(self, F::Imts(t, fp));
+                    }
+                    CxOut::Unit
+                }
+                CxOp::RunLapFrame => {
+                    if !self.ensure_ppi().1 {
+                        fail_cx("RunLapFrame: null lap");
+                    }
+                    let BO::I1(frz_i) = cx_brw(self, B::Pr1b) else {
+                        unreachable!()
+                    };
+                    let frz = frz_i != 0;
+                    if frz {
+                        cx_ffi(self, F::Sacc(CpiTarget::Lap));
+                    }
+                    let tr = self.with_ctx(|c| &raw const c.timestamp_ratio);
+                    let mut ld = core::zeroed_comp_data(tr, self.p.img.is_null());
+                    if cx_ffi(self, F::Gcd(CpiTarget::Lap, &raw mut ld)).i > AOM_CODEC_OK as i32 {
+                        cx_ffi(self, F::Ierrc(CpiTarget::Lap));
+                    }
+                    cx_ffi(self, F::Peu(CpiTarget::Lap, &raw mut ld));
+                    if frz {
+                        cx_ffi(self, F::Racc(CpiTarget::Lap));
+                    }
+                    CxOut::Unit
+                }
+                CxOp::MaybeRecomputeNumFpEndGop => {
+                    if !self.ensure_ppi().0 {
+                        fail_cx("MaybeRecomputeNumFpEndGop: null cpi");
+                    }
+                    let gfi = self.with_cpi(|_, c| c.gf_frame_index as i32);
+                    let at_end = {
+                        let BO::Gf(gg) = cx_brw(self, B::SGf) else {
+                            unreachable!()
+                        };
+                        gg.size > 0 && gfi == gg.size
+                    };
+                    if at_end && cx_ffi(self, F::Scs).b {
+                        let v = cx_ffi(self, F::CnfpM).i;
+                        let BO::I2(_, usvc) = cx_brw(self, B::Pr0) else {
+                            unreachable!()
+                        };
+                        cx_brw(self, B::Pw0(v, usvc));
+                    }
+                    CxOut::Unit
+                }
+                CxOp::EncodeOneStep => {
+                    self.ensure_ppi();
+                    if self.s.cur_cpi.is_null() {
+                        fail_cx("EncodeOneStep: null cur_cpi");
+                    }
+                    let gi = {
+                        let BO::Comp(c) = cx_brw(self, B::Cur) else {
+                            unreachable!()
+                        };
+                        (
+                            c.do_frame_data_update,
+                            c.ref_idx_to_skip,
+                            c.ref_refresh_index,
+                            c.refresh_idx_available,
+                        ) = (true, INVALID_IDX, INVALID_IDX, false);
+                        c.gf_frame_index as i32
+                    };
+                    let BO::I1(frz_i) = cx_brw(self, B::Pr1b) else {
+                        unreachable!()
+                    };
+                    let frz = frz_i != 0;
+                    let fpl = {
+                        let BO::Gf(gg) = cx_brw(self, B::SGf) else {
+                            unreachable!()
+                        };
+                        if (0..MAX_STATIC_GF_GROUP_LENGTH).contains(&gi) {
+                            gg.frame_parallel_level[gi as usize]
+                        } else {
+                            -1
+                        }
+                    };
+                    if !(0..MAX_STATIC_GF_GROUP_LENGTH).contains(&gi) {
+                        cx_ffi(
+                            self,
+                            F::PpiErr(
+                                AOM_CODEC_ERROR,
+                                Some(b"cpi->gf_frame_index is out of range"),
+                            ),
+                        );
+                    }
+                    if frz {
+                        cx_ffi(self, F::Sacc(CpiTarget::Cur));
+                    }
+                    let dptr = &raw mut self.s.cpi_data;
+                    let st = match fpl {
+                        0 => cx_ffi(self, F::Gcd(CpiTarget::Cur, dptr)).i,
+                        1 => {
+                            cx_ffi(self, F::Cpf);
+                            AOM_CODEC_OK as i32
+                        }
+                        _ => {
+                            cx_ffi(self, F::Gpfed);
+                            AOM_CODEC_OK as i32
+                        }
+                    };
+                    if st != -1 && st != AOM_CODEC_OK as i32 {
+                        cx_ffi(self, F::Ierrc(CpiTarget::Cur));
+                    }
+                    if st == -1 {
+                        return CxOut::StepOut(0, 0, 0, 0, false, 0);
+                    }
+                    let (nfp, frz2) = self.with_ppi(|_, p| {
+                        *p.seq_params_locked = 1;
+                        (*p.num_fp_contexts, *p.b_freeze_internal_state != 0)
+                    });
+                    let (ft, slid, show) = {
+                        let BO::Comp(c) = cx_brw(self, B::Cur) else {
+                            unreachable!()
+                        };
+                        (
+                            c.common.current_frame.frame_type,
+                            c.common.spatial_layer_id,
+                            c.common.show_frame,
+                        )
+                    };
+                    let sc = nfp > 0 && matches!(u32::from(ft), KEY_FRAME | INTRA_ONLY_FRAME);
+                    if sc {
+                        cx_ffi(self, F::Iscd);
+                    }
+                    let dptr2 = &raw mut self.s.cpi_data;
+                    cx_ffi(self, F::Peu(CpiTarget::Cur, dptr2));
+                    if frz2 {
+                        cx_ffi(self, F::Racc(CpiTarget::Cur));
+                    }
+                    if self.s.cpi_data.frame_size == 0 {
+                        return CxOut::StepOut(2, 0, 0, 0, false, 0);
+                    }
+                    CxOut::StepOut(
+                        1,
+                        self.s.cpi_data.frame_size,
+                        slid,
+                        show,
+                        ft as i32 == KEY_FRAME as i32,
+                        if self.s.cpi_data.cx_data.is_null() {
+                            0
+                        } else {
+                            self.s.cpi_data.cx_data_sz
                         },
-                    );
+                    )
                 }
-            }
-            CxOp::RunLapFrame => {
-                assert!(!ppi.is_null() && !(*ppi).cpi_lap.is_null());
-                let lap = (*ppi).cpi_lap;
-                if (*(*lap).ppi).b_freeze_internal_state != 0 {
-                    av1_save_all_coding_context(lap);
-                }
-                let mut ld =
-                    core::zeroed_comp_data(&raw const (*ctx).timestamp_ratio, env.img.is_null());
-                if av1_get_compressed_data(lap, &raw mut ld) > AOM_CODEC_OK as i32 {
-                    aom_internal_error_copy(&raw mut (*ppi).error, (*lap).common.error);
-                }
-                av1_post_encode_updates(lap, &raw mut ld);
-                if (*(*lap).ppi).b_freeze_internal_state != 0 {
-                    restore_all_coding_context(lap);
-                }
-            }
-            CxOp::MaybeRecomputeNumFpEndGop => {
-                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
-                let c = (*ppi).cpi;
-                if is_stat_consumption_stage(c) != 0
-                    && (*ppi).gf_group.size > 0
-                    && (*c).gf_frame_index as i32 == (*ppi).gf_group.size
-                {
-                    (*ppi).num_fp_contexts = av1_compute_num_fp_contexts(ppi, &raw mut (*c).oxcf);
-                }
-            }
-            CxOp::EncodeOneStep => {
-                assert!(!ppi.is_null() && !env.cur_cpi.is_null());
-                let mut c = env.cur_cpi;
-                (
-                    (*c).do_frame_data_update,
-                    (*c).ref_idx_to_skip,
-                    (*c).ref_refresh_index,
-                    (*c).refresh_idx_available,
-                ) = (true, INVALID_IDX, INVALID_IDX, false);
-                if (*(*c).ppi).b_freeze_internal_state != 0 {
-                    av1_save_all_coding_context(c);
-                }
-                if (*c).gf_frame_index as i32 >= MAX_STATIC_GF_GROUP_LENGTH {
-                    aom_internal_error_static(
-                        &raw mut (*ppi).error,
-                        AOM_CODEC_ERROR,
-                        Some(b"cpi->gf_frame_index is out of range"),
-                    );
-                }
-                let st = match (*ppi).gf_group.frame_parallel_level[(*c).gf_frame_index as usize] {
-                    0 => av1_get_compressed_data(c, &raw mut env.cpi_data),
-                    1 => {
-                        av1_compress_parallel_frames(ppi, &raw mut env.cpi_data);
-                        AOM_CODEC_OK as i32
-                    }
-                    _ => {
-                        c = av1_get_parallel_frame_enc_data(ppi, &raw mut env.cpi_data);
-                        env.cur_cpi = c;
-                        AOM_CODEC_OK as i32
-                    }
-                };
-                if st == -1 {
-                    return CxOut::StepOut(0, 0, 0, 0, false, 0);
-                }
-                if st != AOM_CODEC_OK as i32 {
-                    aom_internal_error_copy(&raw mut (*ppi).error, (*c).common.error);
-                }
-                if (*ppi).num_fp_contexts > 0 && frame_is_intra_only(&raw mut (*c).common) != 0 {
-                    av1_init_sc_decisions(ppi);
-                }
-                (*ppi).seq_params_locked = 1;
-                av1_post_encode_updates(c, &raw mut env.cpi_data);
-                if (*(*c).ppi).b_freeze_internal_state != 0 {
-                    restore_all_coding_context(c);
-                }
-                if env.cpi_data.frame_size == 0 {
-                    return CxOut::StepOut(2, 0, 0, 0, false, 0);
-                }
-                out = CxOut::StepOut(
-                    1,
-                    env.cpi_data.frame_size,
-                    (*c).common.spatial_layer_id,
-                    (*c).common.show_frame,
-                    (*c).common.current_frame.frame_type as i32 == KEY_FRAME as i32,
-                    if env.cpi_data.cx_data.is_null() {
-                        0
-                    } else {
-                        env.cpi_data.cx_data_sz
-                    },
-                );
-            }
-            CxOp::WriteTemporalDelimiter(mv_off, len_sz) => {
-                let cap = (*ctx).cx_data_sz;
-                assert!(
-                    !ppi.is_null()
-                        && !env.cur_cpi.is_null()
-                        && !(*ctx).cx_data.is_null()
-                        && env
+                CxOp::WriteTemporalDelimiter(mv_off, len_sz) => {
+                    self.ensure_ppi();
+                    let (cx_p, cap) = self.with_ctx(|c| (c.cx_data, c.cx_data_sz));
+                    if self.s.cur_cpi.is_null()
+                        || cx_p.is_null()
+                        || !self
+                            .s
                             .cpi_data
                             .frame_size
                             .checked_add(mv_off)
                             .is_some_and(|n| n <= cap)
-                        && 1usize.checked_add(len_sz).is_some_and(|n| n <= cap)
-                );
-                ::core::ptr::copy(
-                    (*ctx).cx_data,
-                    (*ctx).cx_data.add(mv_off),
-                    env.cpi_data.frame_size,
-                );
-                let h = av1_write_obu_header(
-                    &raw mut (*ppi).level_params,
-                    &raw mut (*env.cur_cpi).frame_header_count,
-                    OBU_TEMPORAL_DELIMITER,
-                    (*ppi).seq_params.has_nonzero_operating_point_idc,
-                    false,
-                    0,
-                    (*ctx).cx_data,
-                );
-                if h != 1
-                    || av1_write_uleb_obu_size(0, (*ctx).cx_data.add(h as usize), len_sz)
-                        != AOM_CODEC_OK as i32
-                {
-                    aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
+                        || !1usize.checked_add(len_sz).is_some_and(|n| n <= cap)
+                    {
+                        fail_cx("WriteTemporalDelimiter: OOB");
+                    }
+                    let BO::Ptr(dst) = cx_brw(self, B::PtrAdd(cx_p, mv_off)) else {
+                        unreachable!()
+                    };
+                    let fsz = self.s.cpi_data.frame_size;
+                    cx_brw(self, B::Copy(dst, cx_p, fsz));
+                    let np = {
+                        let BO::SeqM(sp) = cx_brw(self, B::SSeq) else {
+                            unreachable!()
+                        };
+                        sp.has_nonzero_operating_point_idc
+                    };
+                    let fc = {
+                        let BO::Comp(cur) = cx_brw(self, B::Cur) else {
+                            unreachable!()
+                        };
+                        &raw mut cur.frame_header_count
+                    };
+                    let h = cx_ffi(self, F::Woh(np, fc, cx_p)).i;
+                    let ok = if h == 1 {
+                        let BO::Ptr(u_dst) = cx_brw(self, B::PtrAdd(cx_p, 1)) else {
+                            unreachable!()
+                        };
+                        cx_ffi(self, F::Wuos(0, u_dst, len_sz)).b
+                    } else {
+                        false
+                    };
+                    if !ok {
+                        cx_ffi(self, F::PpiErr(AOM_CODEC_ERROR, None));
+                    }
+                    self.s.cpi_data.frame_size = self.s.cpi_data.frame_size.wrapping_add(mv_off);
+                    CxOut::Unit
                 }
-                env.cpi_data.frame_size = env.cpi_data.frame_size.wrapping_add(mv_off);
-            }
-            CxOp::ConvertToAnnexb => {
-                assert!(!ppi.is_null());
-                if av1_convert_sect5obus_to_annexb(
-                    env.cpi_data.cx_data,
-                    env.cpi_data.cx_data_sz,
-                    &raw mut env.cpi_data.frame_size,
-                ) != AOM_CODEC_OK as i32
-                {
-                    aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
+                CxOp::ConvertToAnnexb => {
+                    self.ensure_ppi();
+                    if !cx_ffi(self, F::Anxb).b {
+                        cx_ffi(self, F::PpiErr(AOM_CODEC_ERROR, None));
+                    }
+                    CxOut::Usize(self.s.cpi_data.frame_size)
                 }
-                out = CxOut::Usize(env.cpi_data.frame_size);
-            }
-            CxOp::PrependAnnexbSize(sz, len_sz, is_tu) => {
-                let (dst, cap) = if is_tu {
-                    ((*ctx).cx_data, (*ctx).cx_data_sz)
-                } else {
-                    (env.cpi_data.cx_data, env.cpi_data.cx_data_sz)
-                };
-                assert!(
-                    !ppi.is_null()
-                        && !dst.is_null()
-                        && sz.checked_add(len_sz).is_some_and(|n| n <= cap)
-                );
-                ::core::ptr::copy(dst, dst.add(len_sz), sz);
-                if av1_write_uleb_obu_size(sz, dst, len_sz) != AOM_CODEC_OK as i32 {
-                    aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
+                CxOp::PrependAnnexbSize(sz, len_sz, is_tu) => {
+                    self.ensure_ppi();
+                    let (d, cap) = if is_tu {
+                        self.with_ctx(|c| (c.cx_data, c.cx_data_sz))
+                    } else {
+                        (self.s.cpi_data.cx_data, self.s.cpi_data.cx_data_sz)
+                    };
+                    if d.is_null() || !sz.checked_add(len_sz).is_some_and(|n| n <= cap) {
+                        fail_cx("PrependAnnexbSize: OOB");
+                    }
+                    let BO::Ptr(dst) = cx_brw(self, B::PtrAdd(d, len_sz)) else {
+                        unreachable!()
+                    };
+                    cx_brw(self, B::Copy(dst, d, sz));
+                    if !cx_ffi(self, F::Wuos(sz, d, len_sz)).b {
+                        cx_ffi(self, F::PpiErr(AOM_CODEC_ERROR, None));
+                    }
+                    if !is_tu {
+                        self.s.cpi_data.frame_size = sz.wrapping_add(len_sz);
+                    }
+                    CxOut::Unit
                 }
-                if !is_tu {
-                    env.cpi_data.frame_size = sz.wrapping_add(len_sz);
+                CxOp::AdvanceCxPtr(fsz) => {
+                    if fsz > self.s.cpi_data.cx_data_sz
+                        || (fsz > 0 && self.s.cpi_data.cx_data.is_null())
+                    {
+                        fail_cx("AdvanceCxPtr: OOB");
+                    }
+                    let BO::Ptr(p) = cx_brw(self, B::PtrAdd(self.s.cpi_data.cx_data, fsz)) else {
+                        unreachable!()
+                    };
+                    self.s.cpi_data.cx_data = p;
+                    self.s.cpi_data.cx_data_sz -= fsz;
+                    CxOut::Unit
                 }
-            }
-            CxOp::AdvanceCxPtr(fsz) => {
-                assert!(
-                    fsz <= env.cpi_data.cx_data_sz && (fsz == 0 || !env.cpi_data.cx_data.is_null())
-                );
-                env.cpi_data.cx_data = env.cpi_data.cx_data.add(fsz);
-                env.cpi_data.cx_data_sz -= fsz;
-            }
-            CxOp::AddFramePacket(pkt) => {
-                pkt.data.frame.buf = (*ctx).cx_data.cast();
-                aom_codec_pkt_list_add((&raw mut (*ctx).pkt_list).cast(), pkt);
+                CxOp::AddFramePacket(pkt) => {
+                    pkt.data.frame.buf = self.with_ctx(|c| c.cx_data.cast());
+                    cx_ffi(self, F::AddPkt(pkt));
+                    CxOut::Unit
+                }
             }
         }
-        out
     }
 }
 
-/// Allocates a replacement C string (or reuses `default_src` / unchanged `old_ptr`)
-/// without freeing `old_ptr` prematurely, so OOM or subsequent config validation
-/// failures never leave `ctx.extra_cfg` holding a dangling pointer.
-// SAFETY: caller guarantees `old_ptr` and `default_src` are null or valid
-// NUL-terminated C strings, `src` is null or a valid NUL-terminated C string,
-// and `err_detail` points to a writable `ARG_ERR_MSG_MAX_LEN`-byte buffer.
-unsafe fn prepare_string_update(
-    src: *const c_char,
-    default_src: *const c_char,
-    old_ptr: *const c_char,
-    err_detail: *mut [c_char; 200],
-) -> Result<Option<*const c_char>, aom_codec_err_t> {
-    let s = (!src.is_null()).then(|| CStr::from_ptr(src).to_bytes());
-    let o = (!old_ptr.is_null()).then(|| CStr::from_ptr(old_ptr).to_bytes());
-    let d = (!default_src.is_null()).then(|| CStr::from_ptr(default_src).to_bytes());
-    let err = |msg: &[u8], code| {
-        let b = core::make_err_buf(msg);
-        ::core::ptr::copy_nonoverlapping(b.as_ptr(), err_detail.cast(), b.len());
-        Err(code)
-    };
-    match core::classify_string_update(s, o, d) {
-        core::StringUpdatePlan::NullInput => err(
-            b"Null pointer given to a string parameter.",
-            AOM_CODEC_INVALID_PARAM,
-        ),
-        core::StringUpdatePlan::Unchanged => Ok(None),
-        core::StringUpdatePlan::UseDefault => Ok(Some(default_src)),
-        core::StringUpdatePlan::AllocCopy(len) => {
-            let tmp = aom_malloc(len).cast::<c_char>();
-            if tmp.is_null() {
-                err(
-                    b"Failed to allocate memory for copying parameters.",
-                    AOM_CODEC_MEM_ERROR,
-                )
-            } else {
-                ::core::ptr::copy_nonoverlapping(src, tmp, len);
-                Ok(Some(tmp))
-            }
-        }
-        core::StringUpdatePlan::Overflow => err(
-            b"Failed to allocate memory for copying parameters.",
-            AOM_CODEC_MEM_ERROR,
-        ),
+use ::core::ptr::null as np;
+use env::CxEnv as E;
+
+fn h_get_ref(e: &mut E<'_>, f: &mut av1_ref_frame_t) -> aom_codec_err_t {
+    e.ctrl_get_reference(f)
+}
+fn h_get_nf(e: &mut E<'_>, im: &mut aom_image_t) -> aom_codec_err_t {
+    e.ctrl_new_frame(im, false)
+}
+fn h_copy_nf(e: &mut E<'_>, im: &mut aom_image_t) -> aom_codec_err_t {
+    e.ctrl_new_frame(im, true)
+}
+fn h_use_ref(e: &mut E<'_>, v: i32) -> aom_codec_err_t {
+    e.ctrl_use_reference(v)
+}
+fn h_set_roi(e: &mut E<'_>, m: &mut aom_roi_map_t) -> aom_codec_err_t {
+    e.ctrl_set_roi_map(m)
+}
+
+#[derive(Copy, Clone)]
+struct StrCtrl {
+    def: *const c_char,
+    an: bool,
+    get: fn(&av1_extracfg) -> *const c_char,
+    set: fn(&mut av1_extracfg, *const c_char),
+}
+
+fn str_ctrl_slot(id: u8) -> StrCtrl {
+    let d = &core::DEFAULT_EXTRA_CFG;
+    match id {
+        0 => StrCtrl {
+            def: d.vmaf_model_path,
+            an: false,
+            get: |x| x.vmaf_model_path,
+            set: |x, p| x.vmaf_model_path = p,
+        },
+        1 => StrCtrl {
+            def: d.partition_info_path,
+            an: false,
+            get: |x| x.partition_info_path,
+            set: |x, p| x.partition_info_path = p,
+        },
+        2 => StrCtrl {
+            def: d.rate_distribution_info,
+            an: false,
+            get: |x| x.rate_distribution_info,
+            set: |x, p| x.rate_distribution_info = p,
+        },
+        _ => StrCtrl {
+            def: d.film_grain_table_filename,
+            an: true,
+            get: |x| x.film_grain_table_filename,
+            set: |x, p| x.film_grain_table_filename = p,
+        },
     }
 }
 
-/// Applies a prepared string field update through `update_fn`, retiring the
-/// old heap string whenever `update_fn` committed `new_ptr` into
-/// `(*ctx).extra_cfg` (even if `update_encoder_cfg` subsequently failed), or
-/// rolling back `new_ptr` if validation rejected the update before commit.
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv`,
-// `default_src` is the static default for the selected field, `src` is null
-// or a valid NUL-terminated C string, and `update_fn` upholds the
+// `k.def` is the static default for the selected field, `s` is null
+// or a valid NUL-terminated C string, and `u` upholds the
 // `update_extra_cfg` contract.
 unsafe fn set_string_extra_cfg(
-    ctx: *mut aom_codec_alg_priv,
-    src: *const c_char,
-    default_src: *const c_char,
-    allow_null: bool,
-    get_field: fn(&av1_extracfg) -> *const c_char,
-    set_field: fn(&mut av1_extracfg, *const c_char),
-    update_fn: unsafe extern "C-unwind" fn(
-        *mut aom_codec_alg_priv,
-        *const av1_extracfg,
-    ) -> aom_codec_err_t,
+    c: *mut aom_codec_alg_priv,
+    s: *const c_char,
+    k: StrCtrl,
+    u: unsafe extern "C-unwind" fn(*mut aom_codec_alg_priv, *const av1_extracfg) -> aom_codec_err_t,
 ) -> aom_codec_err_t {
-    let old = get_field(&(*ctx).extra_cfg);
-    let new_opt = if allow_null && src.is_null() {
-        (!old.is_null()).then_some(::core::ptr::null())
-    } else {
-        match prepare_string_update(src, default_src, old, &raw mut (*(*ctx).ppi).error.detail) {
-            Ok(opt) => opt,
-            Err(e) => return e,
-        }
-    };
-    let mut extra = (*ctx).extra_cfg;
-    if let Some(np) = new_opt {
-        set_field(&mut extra, np);
-    }
-    let res = update_fn(ctx, &raw const extra);
-    if let Some(np) = new_opt {
-        if let Some(p) =
-            core::string_ptr_to_free(default_src, old, np, get_field(&(*ctx).extra_cfg))
-        {
-            aom_free(p as *mut c_void);
-        }
-    }
-    res
+    let b = |p: *const c_char| (!p.is_null()).then(|| CStr::from_ptr(p).to_bytes());
+    E::new(c, np(), np())
+        .set_string_extra_cfg(b(s), k.def, b(k.def), k.an, k.get, k.set, |e| u(c, e))
+}
+
+fn build_enc_cfg(
+    c: &aom_codec_enc_cfg_t,
+    mut bdr: impl FnMut(bool, bool) -> i32,
+) -> AV1EncoderConfig {
+    let (mut o, mut e) = (core::zeroed_encoder_config(), core::DEFAULT_EXTRA_CFG);
+    core::set_encoder_config_fields(&mut o, c, &mut e);
+    o.border_in_pixels = bdr(core::is_resize_needed_oxcf(&o), o.kf_cfg.key_freq_max == 0);
+    o
 }
 
 // SAFETY: caller guarantees `cfg` points to a readable `aom_codec_enc_cfg_t`.
 pub unsafe extern "C-unwind" fn av1_get_encoder_config(
-    cfg: *const aom_codec_enc_cfg_t,
+    c: *const aom_codec_enc_cfg_t,
 ) -> AV1EncoderConfig {
-    let (mut oxcf, mut extra) = (core::zeroed_encoder_config(), core::DEFAULT_EXTRA_CFG);
-    core::set_encoder_config_fields(&mut oxcf, &*cfg, &mut extra);
-    oxcf.border_in_pixels = av1_get_enc_border_size(
-        core::is_resize_needed_oxcf(&oxcf),
-        oxcf.kf_cfg.key_freq_max == 0,
-        BLOCK_128X128,
-    );
-    oxcf
+    build_enc_cfg(&*c, |r, k| av1_get_enc_border_size(r, k, BLOCK_128X128))
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv`
 // pointer and `cfg` points to a readable `aom_codec_enc_cfg_t`.
 unsafe extern "C-unwind" fn encoder_set_config(
-    ctx: *mut aom_codec_alg_priv_t,
-    cfg: *const aom_codec_enc_cfg_t,
+    c: *mut aom_codec_alg_priv_t,
+    g: *const aom_codec_enc_cfg_t,
 ) -> aom_codec_err_t {
-    core::encoder_set_config(
-        &mut env::CxEnv::new(ctx.cast(), ::core::ptr::null(), cfg),
-        &*cfg,
-    )
+    core::encoder_set_config(&mut E::new(c.cast(), np(), g), &*g)
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv`.
 unsafe extern "C-unwind" fn encoder_get_global_headers(
-    ctx: *mut aom_codec_alg_priv_t,
+    c: *mut aom_codec_alg_priv_t,
 ) -> *mut aom_fixed_buf_t {
-    av1_get_global_headers((*ctx.cast::<aom_codec_alg_priv>()).ppi)
+    av1_get_global_headers((*c.cast::<aom_codec_alg_priv>()).ppi)
 }
 
 macro_rules! ctrl_get_i32 {
     ($fn_name:ident, |$ctx:ident| $val:expr) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut i32` (null or writable).
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            let arg = args.next_arg::<*mut i32>();
-            if arg.is_null() {
+            let Some(o) = a.next_arg::<*mut i32>().as_mut() else {
                 return AOM_CODEC_INVALID_PARAM;
-            }
-            let $ctx: *mut aom_codec_alg_priv = ctx.cast();
-            arg.write($val);
+            };
+            let $ctx: *mut aom_codec_alg_priv = c.cast();
+            *o = $val;
             AOM_CODEC_OK
         }
     };
@@ -5809,43 +6839,30 @@ ctrl_get_i32!(ctrl_get_high_motion_content_screen_rtc, |c| (*(*(*c).ppi)
     .high_motion_content_screen_rtc);
 
 macro_rules! ctrl_set_str {
-    ($fn_name:ident, $field:ident, $allow_null:expr) => {
+    ($fn_name:ident, $id:expr) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*const c_char` (null or valid C string).
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            set_string_extra_cfg(
-                ctx.cast(),
-                args.next_arg::<*const c_char>(),
-                core::DEFAULT_EXTRA_CFG.$field,
-                $allow_null,
-                |c| c.$field,
-                |c, p| c.$field = p,
-                update_extra_cfg,
-            )
+            set_string_extra_cfg(c.cast(), a.next_arg(), str_ctrl_slot($id), update_extra_cfg)
         }
     };
 }
 
-ctrl_set_str!(ctrl_set_vmaf_model_path, vmaf_model_path, false);
-ctrl_set_str!(ctrl_set_partition_info_path, partition_info_path, false);
-ctrl_set_str!(
-    ctrl_set_rate_distribution_info,
-    rate_distribution_info,
-    false
-);
-ctrl_set_str!(ctrl_set_film_grain_table, film_grain_table_filename, true);
+ctrl_set_str!(ctrl_set_vmaf_model_path, 0);
+ctrl_set_str!(ctrl_set_partition_info_path, 1);
+ctrl_set_str!(ctrl_set_rate_distribution_info, 2);
+ctrl_set_str!(ctrl_set_film_grain_table, 3);
 
 macro_rules! ctrl_va {
     ($fn_name:ident, $ty:ty, $handler:path) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `$ty`.
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            let mut env = env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null());
-            $handler(&mut env, args.next_arg::<$ty>())
+            $handler(&mut E::new(c.cast(), np(), np()), a.next_arg::<$ty>())
         }
     };
 }
@@ -5854,15 +6871,14 @@ macro_rules! ctrl_va_ref {
     ($fn_name:ident, $ty:ty, $check_null:expr, $handler:path) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut $ty` (null or readable).
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            let p = args.next_arg::<*mut $ty>();
+            let p = a.next_arg::<*mut $ty>();
             if $check_null && p.is_null() {
                 return AOM_CODEC_INVALID_PARAM;
             }
-            let mut env = env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null());
-            $handler(&mut env, &*p)
+            $handler(&mut E::new(c.cast(), np(), np()), &*p)
         }
     };
 }
@@ -5871,24 +6887,14 @@ macro_rules! ctrl_active_map {
     ($fn_name:ident, $callee:ident) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut aom_active_map_t` (null or valid).
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            let m = args.next_arg::<*mut aom_active_map_t>();
-            if m.is_null() {
+            let Some(m) = a.next_arg::<*mut aom_active_map_t>().as_ref() else {
                 return AOM_CODEC_INVALID_PARAM;
-            }
-            if $callee(
-                (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi,
-                (*m).active_map,
-                (*m).rows as i32,
-                (*m).cols as i32,
-            ) == 0
-            {
-                AOM_CODEC_OK
-            } else {
-                AOM_CODEC_INVALID_PARAM
-            }
+            };
+            let cp = (*(*c.cast::<aom_codec_alg_priv>()).ppi).cpi;
+            err_from_zero($callee(cp, m.active_map, m.rows as i32, m.cols as i32))
         }
     };
 }
@@ -5897,19 +6903,14 @@ macro_rules! ctrl_seq_level_idx {
     ($fn_name:ident, $callee:ident) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut i32` (null or writable buffer of `MAX_NUM_OPERATING_POINTS`).
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            let arg = args.next_arg::<*mut i32>();
-            if arg.is_null() {
+            let Some(o) = a.next_arg::<*mut i32>().as_mut() else {
                 return AOM_CODEC_INVALID_PARAM;
-            }
-            let ppi = (*ctx.cast::<aom_codec_alg_priv>()).ppi;
-            $callee(
-                &raw mut (*ppi).seq_params,
-                &raw mut (*ppi).level_params,
-                arg,
-            )
+            };
+            let p = (*c.cast::<aom_codec_alg_priv>()).ppi;
+            $callee(&raw mut (*p).seq_params, &raw mut (*p).level_params, o)
         }
     };
 }
@@ -5918,15 +6919,13 @@ macro_rules! ctrl_va_mut_ref {
     ($fn_name:ident, $arg_ty:ty, $cast_ty:ty, $handler:path) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut $arg_ty` (null or valid writable `$cast_ty`).
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            let p = args.next_arg::<*mut $arg_ty>();
-            if p.is_null() {
+            let Some(p) = a.next_arg::<*mut $arg_ty>().cast::<$cast_ty>().as_mut() else {
                 return AOM_CODEC_INVALID_PARAM;
-            }
-            let mut env = env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null());
-            $handler(&mut env, &mut *(p.cast::<$cast_ty>()))
+            };
+            $handler(&mut E::new(c.cast(), np(), np()), p)
         }
     };
 }
@@ -5935,35 +6934,42 @@ macro_rules! ctrl_ref_frame {
     ($fn_name:ident, $check_skip:expr, $callee:ident) => {
         // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a `*mut av1_ref_frame_t` (null or valid).
         unsafe extern "C-unwind" fn $fn_name(
-            ctx: *mut aom_codec_alg_priv_t,
-            mut args: ::core::ffi::VaList<'_>,
+            c: *mut aom_codec_alg_priv_t,
+            mut a: ::core::ffi::VaList<'_>,
         ) -> aom_codec_err_t {
-            let cpi = (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi;
-            if $check_skip && (*cpi).oxcf.algo_cfg.skip_postproc_filtering {
-                return AOM_CODEC_INCAPABLE;
-            }
-            let f = args.next_arg::<*mut av1_ref_frame_t>();
-            if f.is_null() {
+            let Some(f) = a.next_arg::<*mut av1_ref_frame_t>().as_ref() else {
                 return AOM_CODEC_INVALID_PARAM;
-            }
-            let mut sd = core::zeroed_yv12_buffer_config();
-            image2yuvconfig(&raw const (*f).img, &raw mut sd);
-            $callee(cpi, (*f).idx, &raw mut sd);
-            AOM_CODEC_OK
+            };
+            E::new(c.cast(), np(), np()).ctrl_ref_frame($check_skip, f)
         }
     };
+}
+
+#[inline(always)]
+fn err_from_zero(r: i32) -> aom_codec_err_t {
+    if r == 0 {
+        AOM_CODEC_OK
+    } else {
+        AOM_CODEC_INVALID_PARAM
+    }
+}
+
+#[inline(always)]
+fn err_from_ok(ok: bool) -> aom_codec_err_t {
+    if ok {
+        AOM_CODEC_OK
+    } else {
+        AOM_CODEC_MEM_ERROR
+    }
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
 // `extra_cfg` points to a readable `av1_extracfg`.
 unsafe extern "C-unwind" fn update_extra_cfg(
-    ctx: *mut aom_codec_alg_priv,
-    extra_cfg: *const av1_extracfg,
+    c: *mut aom_codec_alg_priv,
+    e: *const av1_extracfg,
 ) -> aom_codec_err_t {
-    core::update_extra_cfg(
-        &mut env::CxEnv::new(ctx, ::core::ptr::null(), ::core::ptr::null()),
-        &*extra_cfg,
-    )
+    core::update_extra_cfg(&mut E::new(c, np(), np()), &*e)
 }
 
 ctrl_va_mut_ref!(
@@ -6350,323 +7356,150 @@ extern "C-unwind" fn ctrl_enable_fpmt_unit_test(
 // valid pointers; `*p_buffer_pool` is either null (allocated and initialized
 // here with reverse rollback on failure) or an already-initialized pool.
 pub unsafe extern "C-unwind" fn av1_create_context_and_bufferpool(
-    ppi: *mut AV1_PRIMARY,
-    p_cpi: *mut *mut AV1_COMP,
-    p_buffer_pool: *mut *mut BufferPool,
-    oxcf: *const AV1EncoderConfig,
-    stage: COMPRESSOR_STAGE,
-    lap_lag_in_frames: i32,
+    p: *mut AV1_PRIMARY,
+    pc: *mut *mut AV1_COMP,
+    pb: *mut *mut BufferPool,
+    ox: *const AV1EncoderConfig,
+    st: COMPRESSOR_STAGE,
+    ll: i32,
 ) -> aom_codec_err_t {
-    let mut bp = *p_buffer_pool;
+    use crate::platform::{sync_op as sop, SyncOp::MutexInit as MI};
+    let mut bp = *pb;
     if bp.is_null() {
-        bp = aom_calloc(1, ::core::mem::size_of::<BufferPool>()).cast();
+        bp = aom_calloc(1, size_of::<BufferPool>()).cast();
         if bp.is_null() {
             return AOM_CODEC_MEM_ERROR;
         }
-        let n = core::num_frame_bufs_for_mode((*oxcf).mode);
-        ((*bp).num_frame_bufs, (*bp).frame_bufs) = (
-            n,
-            aom_calloc(usize::from(n), ::core::mem::size_of::<RefCntBuffer>()).cast(),
-        );
-        if (*bp).frame_bufs.is_null()
-            || crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-                &raw mut (*bp).pool_mutex,
-                ::core::ptr::null(),
-            )) != 0
-        {
-            aom_free((*bp).frame_bufs.cast());
-            aom_free(bp.cast());
+        let n = core::num_frame_bufs_for_mode((*ox).mode);
+        let fb = aom_calloc(usize::from(n), size_of::<RefCntBuffer>()).cast();
+        ((*bp).num_frame_bufs, (*bp).frame_bufs) = (n, fb);
+        if fb.is_null() || sop(MI(&raw mut (*bp).pool_mutex, np())) != 0 {
+            (aom_free(fb.cast()), aom_free(bp.cast()));
             return AOM_CODEC_MEM_ERROR;
         }
-        *p_buffer_pool = bp;
+        *pb = bp;
     }
-    *p_cpi = av1_create_compressor(ppi, oxcf, bp, stage, lap_lag_in_frames);
-    if (*p_cpi).is_null() {
-        AOM_CODEC_MEM_ERROR
-    } else {
-        AOM_CODEC_OK
-    }
+    *pc = av1_create_compressor(p, ox, bp, st, ll);
+    err_from_ok(!(*pc).is_null())
 }
 
-// SAFETY: caller guarantees `ctx` points to a valid `aom_codec_ctx_t` with a
-// non-null `config.enc`; on failure, `aom_codec_destroy` cleans up `ctx->priv_0`.
-unsafe extern "C-unwind" fn encoder_init(ctx: *mut aom_codec_ctx_t) -> aom_codec_err_t {
-    if !(*ctx).priv_0.is_null() {
-        return AOM_CODEC_OK;
-    }
-    let p =
-        aom_calloc(1, ::core::mem::size_of::<aom_codec_alg_priv>()).cast::<aom_codec_alg_priv>();
-    if p.is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    (*ctx).priv_0 = p.cast();
-    (*(*ctx).priv_0).init_flags = (*ctx).init_flags;
+fn assert_enc_cfg(non_null: bool) {
     c_assert!(
-        !(*ctx).config.enc.is_null(),
+        non_null,
         c"ctx->config.enc",
         c"upstream/aom/av1/av1_cx_iface.c",
         3085,
         c"encoder_init"
     );
-    (*p).cfg = *(*ctx).config.enc;
-    (*ctx).config.enc = &raw const (*p).cfg;
-    core::encoder_init(
-        &mut env::CxEnv::new(p, ::core::ptr::null(), ::core::ptr::null()),
-        (*ctx).init_flags,
-    )
+}
+
+// SAFETY: caller guarantees `ctx` points to a valid `aom_codec_ctx_t` with a
+// non-null `config.enc`; on failure, `aom_codec_destroy` cleans up `ctx->priv_0`.
+unsafe extern "C-unwind" fn encoder_init(c: *mut aom_codec_ctx_t) -> aom_codec_err_t {
+    if !(*c).priv_0.is_null() {
+        return AOM_CODEC_OK;
+    }
+    let p: *mut aom_codec_alg_priv = aom_calloc(1, size_of::<aom_codec_alg_priv>()).cast();
+    if p.is_null() {
+        return AOM_CODEC_MEM_ERROR;
+    }
+    ((*c).priv_0, (*p).base.init_flags) = (p.cast(), (*c).init_flags);
+    assert_enc_cfg(!(*c).config.enc.is_null());
+    ((*p).cfg, (*c).config.enc) = (*(*c).config.enc, &raw const (*p).cfg);
+    core::encoder_init(&mut E::new(p, np(), np()), (*c).init_flags)
 }
 
 // SAFETY: caller guarantees `cpi` is null or exclusively owned and
 // `*p_buffer_pool` is null or an initialized `BufferPool` exclusively owned for
 // teardown.
 pub unsafe extern "C-unwind" fn av1_destroy_context_and_bufferpool(
-    cpi: *mut AV1_COMP,
-    p_buffer_pool: *mut *mut BufferPool,
+    c: *mut AV1_COMP,
+    pb: *mut *mut BufferPool,
 ) {
-    av1_remove_compressor(cpi);
-    if !(*p_buffer_pool).is_null() {
-        av1_free_ref_frame_buffers(*p_buffer_pool);
-        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
-            &raw mut (**p_buffer_pool).pool_mutex,
-        ));
-        aom_free((*p_buffer_pool).cast());
-        *p_buffer_pool = ::core::ptr::null_mut();
-    }
-}
-
-// SAFETY: caller guarantees `*ptr` is null, equal to `default_str`, or a
-// buffer allocated by `aom_malloc` and exclusively owned by `extra_cfg`.
-#[cfg(test)]
-unsafe extern "C-unwind" fn check_and_free_string(
-    default_str: *const c_char,
-    ptr: *mut *const c_char,
-) {
-    if *ptr != default_str {
-        aom_free((*ptr) as *mut c_void);
-        *ptr = ::core::ptr::null();
+    use crate::platform::{sync_op as sop, SyncOp::MutexDestroy as MD};
+    av1_remove_compressor(c);
+    if !(*pb).is_null() {
+        av1_free_ref_frame_buffers(*pb);
+        sop(MD(&raw mut (**pb).pool_mutex));
+        (aom_free((*pb).cast()), *pb = ::core::ptr::null_mut());
     }
 }
 
 // SAFETY: caller guarantees `ctx` is an exclusively owned `aom_codec_alg_priv`
 // allocated by `encoder_init`.
-unsafe extern "C-unwind" fn encoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> aom_codec_err_t {
-    core::encoder_destroy(env::CxEnv::new(
-        ctx.cast(),
-        ::core::ptr::null(),
-        ::core::ptr::null(),
-    ))
+unsafe extern "C-unwind" fn encoder_destroy(c: *mut aom_codec_alg_priv_t) -> aom_codec_err_t {
+    core::encoder_destroy(E::new(c.cast(), np(), np()))
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
 // `img` is either null (flush) or a valid readable `aom_image_t` whose active
 // plane rows are initialized for the duration of the call.
 unsafe extern "C-unwind" fn encoder_encode(
-    ctx: *mut aom_codec_alg_priv_t,
-    img: *const aom_image_t,
-    pts: aom_codec_pts_t,
-    duration: c_ulong,
-    enc_flags: aom_enc_frame_flags_t,
+    c: *mut aom_codec_alg_priv_t,
+    im: *const aom_image_t,
+    pt: aom_codec_pts_t,
+    du: c_ulong,
+    fl: aom_enc_frame_flags_t,
 ) -> aom_codec_err_t {
-    core::encoder_encode(
-        &mut env::CxEnv::new(ctx.cast(), img, ::core::ptr::null()),
-        pts,
-        duration,
-        enc_flags,
-    )
+    core::encoder_encode(&mut E::new(c.cast(), im, np()), pt, du, fl)
 }
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv` and
 // `iter` is a valid packet-list cursor.
 unsafe extern "C-unwind" fn encoder_get_cxdata(
-    ctx: *mut aom_codec_alg_priv_t,
-    iter: *mut aom_codec_iter_t,
+    c: *mut aom_codec_alg_priv_t,
+    it: *mut aom_codec_iter_t,
 ) -> *const aom_codec_cx_pkt_t {
-    aom_codec_pkt_list_get(
-        (&raw mut (*ctx.cast::<aom_codec_alg_priv>()).pkt_list).cast(),
-        iter,
-    )
+    let pl = &raw mut (*c.cast::<aom_codec_alg_priv>()).pkt_list;
+    aom_codec_pkt_list_get(pl.cast(), it)
 }
 
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut av1_ref_frame_t` (null or writable).
-unsafe extern "C-unwind" fn ctrl_get_reference(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let cpi = (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi;
-    if (*cpi).oxcf.algo_cfg.skip_postproc_filtering {
-        return AOM_CODEC_INCAPABLE;
-    }
-    let f = args.next_arg::<*mut av1_ref_frame_t>();
-    if f.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let fb = get_ref_frame(&raw mut (*cpi).common, (*f).idx);
-    if fb.is_null() {
-        return AOM_CODEC_ERROR;
-    }
-    yuvconfig2image(&raw mut (*f).img, fb, ::core::ptr::null_mut());
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut aom_image_t` (null or initialized writable).
-unsafe extern "C-unwind" fn ctrl_get_new_frame_image(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let img = args.next_arg::<*mut aom_image_t>();
-    if img.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let mut nf = core::zeroed_yv12_buffer_config();
-    if av1_get_last_show_frame((*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi, &raw mut nf) == 0 {
-        yuvconfig2image(img, &raw const nf, ::core::ptr::null_mut());
-        AOM_CODEC_OK
-    } else {
-        AOM_CODEC_ERROR
-    }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut aom_image_t` (null or writable).
-unsafe extern "C-unwind" fn ctrl_copy_new_frame_image(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let img = args.next_arg::<*mut aom_image_t>();
-    if img.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let cpi = (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi;
-    let mut nf = core::zeroed_yv12_buffer_config();
-    if av1_get_last_show_frame(cpi, &raw mut nf) == 0 {
-        let mut sd = core::zeroed_yv12_buffer_config();
-        image2yuvconfig(img, &raw mut sd);
-        av1_copy_new_frame_enc(&raw mut (*cpi).common, &raw mut nf, &raw mut sd)
-    } else {
-        AOM_CODEC_ERROR
-    }
-}
+ctrl_va_mut_ref!(
+    ctrl_get_reference,
+    av1_ref_frame_t,
+    av1_ref_frame_t,
+    h_get_ref
+);
+ctrl_va_mut_ref!(ctrl_get_new_frame_image, aom_image_t, aom_image_t, h_get_nf);
+ctrl_va_mut_ref!(
+    ctrl_copy_new_frame_image,
+    aom_image_t,
+    aom_image_t,
+    h_copy_nf
+);
+ctrl_va!(ctrl_use_reference, i32, h_use_ref);
+ctrl_va_mut_ref!(ctrl_set_roi_map, aom_roi_map_t, aom_roi_map_t, h_set_roi);
 
 // SAFETY: caller guarantees `ctx` is an initialized `aom_codec_alg_priv`.
-unsafe extern "C-unwind" fn encoder_get_preview(
-    ctx: *mut aom_codec_alg_priv_t,
-) -> *mut aom_image_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    let mut sd = core::zeroed_yv12_buffer_config();
-    if av1_get_preview_raw_frame((*(*ctx).ppi).cpi, &raw mut sd) == 0 {
-        yuvconfig2image(
-            &raw mut (*ctx).preview_img,
-            &raw const sd,
-            ::core::ptr::null_mut(),
-        );
-        &raw mut (*ctx).preview_img
-    } else {
-        ::core::ptr::null_mut()
-    }
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies an `i32`.
-unsafe extern "C-unwind" fn ctrl_use_reference(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    av1_use_as_reference(
-        &raw mut (*(*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi)
-            .ext_flags
-            .ref_frame_flags,
-        args.next_arg::<i32>(),
-    );
-    AOM_CODEC_OK
-}
-
-// SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
-// `*mut aom_roi_map_t` (null or readable).
-unsafe extern "C-unwind" fn ctrl_set_roi_map(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
-) -> aom_codec_err_t {
-    let r = args.next_arg::<*mut aom_roi_map_t>();
-    if r.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    av1_set_roi_map(
-        (*(*ctx.cast::<aom_codec_alg_priv>()).ppi).cpi,
-        (*r).roi_map,
-        (*r).rows,
-        (*r).cols,
-        (*r).delta_q.as_mut_ptr(),
-        (*r).delta_lf.as_mut_ptr(),
-        (*r).skip.as_mut_ptr(),
-        (*r).ref_frame.as_mut_ptr(),
-    ) as aom_codec_err_t
+unsafe extern "C-unwind" fn encoder_get_preview(c: *mut aom_codec_alg_priv_t) -> *mut aom_image_t {
+    E::new(c.cast(), np(), np()).get_preview()
 }
 
 // SAFETY: `ctx` is an initialized `aom_codec_alg_priv` and `args` supplies a
 // `*mut i32` pointing to 2 readable `i32` values (`[width, height]`).
 unsafe extern "C-unwind" fn ctrl_set_render_size(
-    ctx: *mut aom_codec_alg_priv_t,
-    mut args: ::core::ffi::VaList<'_>,
+    c: *mut aom_codec_alg_priv_t,
+    mut a: ::core::ffi::VaList<'_>,
 ) -> aom_codec_err_t {
-    let rs = args.next_arg::<*mut i32>();
-    core::ctrl_set_render_size(
-        &mut env::CxEnv::new(ctx.cast(), ::core::ptr::null(), ::core::ptr::null()),
-        &*(rs as *const [i32; 2]),
-    )
+    let p = a.next_arg::<*mut i32>() as *const [i32; 2];
+    core::ctrl_set_render_size(&mut E::new(c.cast(), np(), np()), &*p)
 }
 
 // SAFETY: caller guarantees `ctx` is null or an initialized `aom_codec_alg_priv`,
-// `name`/`value` are null or valid NUL-terminated C strings, and `update_fn`
+// `name`/`value` are null or valid NUL-terminated C strings, and `upd`
 // upholds the `update_extra_cfg` contract.
 unsafe fn encoder_set_option_with_update(
     ctx: *mut aom_codec_alg_priv_t,
-    name: *const c_char,
-    value: *const c_char,
-    update_fn: unsafe extern "C-unwind" fn(
-        *mut aom_codec_alg_priv,
-        *const av1_extracfg,
-    ) -> aom_codec_err_t,
+    nm: *const c_char,
+    vl: *const c_char,
+    u: unsafe extern "C-unwind" fn(*mut aom_codec_alg_priv, *const av1_extracfg) -> aom_codec_err_t,
 ) -> aom_codec_err_t {
-    let ctx: *mut aom_codec_alg_priv = ctx.cast();
-    if ctx.is_null() || name.is_null() || value.is_null() {
+    let c = ctx.cast::<aom_codec_alg_priv>();
+    if c.is_null() || nm.is_null() || vl.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    let (nb, vb) = (
-        CStr::from_ptr(name).to_bytes(),
-        CStr::from_ptr(value).to_bytes(),
-    );
-    let Some((opt_len, alloc_len)) = core::option_arg_lens(nb.len(), vb.len()) else {
-        return AOM_CODEC_MEM_ERROR;
-    };
-    let opt_ptr = aom_malloc(alloc_len).cast::<u8>();
-    if opt_ptr.is_null() {
-        return AOM_CODEC_MEM_ERROR;
-    }
-    let opt_slice = ::core::slice::from_raw_parts_mut(opt_ptr, alloc_len);
-    core::write_option_arg(opt_slice, nb, vb);
-    let (mut extra, ppi_det) = ((*ctx).extra_cfg, &raw mut (*(*ctx).ppi).error.detail);
-    (*ppi_det)[0] = 0;
-    let res = core::run_set_option(
-        nb,
-        &opt_slice[..opt_len],
-        &mut extra,
-        &mut (*ctx).cfg,
-        |b| ::core::ptr::copy_nonoverlapping(b.as_ptr(), ppi_det.cast(), b.len()),
-        || (*ppi_det)[0] == 0,
-        |def, old| prepare_string_update(value, def, old, ppi_det),
-        |p| aom_free(p as *mut c_void),
-        |set| {
-            (*ctx).base.err_detail = if set {
-                ppi_det.cast()
-            } else {
-                ::core::ptr::null()
-            }
-        },
-        |ex| (update_fn(ctx, ex as *const av1_extracfg), (*ctx).extra_cfg),
-    );
-    aom_free(opt_ptr.cast());
-    res
+    let (nb, vb) = (CStr::from_ptr(nm).to_bytes(), CStr::from_ptr(vl).to_bytes());
+    E::new(c, np(), np()).set_option_bytes(nb, vb, |e| u(c, e))
 }
 
 // SAFETY: caller guarantees `ctx` is null or an initialized `aom_codec_alg_priv`
@@ -7399,6 +8232,73 @@ pub extern "C-unwind" fn aom_codec_av1_cx() -> *const aom_codec_iface_t {
 mod tests {
     use super::*;
 
+    fn finish_string_update(
+        plan: core::StringUpdatePlan,
+        default_src: *const c_char,
+        mut write_err: impl FnMut(&[u8]),
+        mut alloc_copy: impl FnMut(usize) -> *const c_char,
+    ) -> Result<Option<*const c_char>, aom_codec_err_t> {
+        match plan {
+            core::StringUpdatePlan::NullInput => {
+                write_err(b"Null pointer given to a string parameter.");
+                Err(AOM_CODEC_INVALID_PARAM)
+            }
+            core::StringUpdatePlan::Unchanged => Ok(None),
+            core::StringUpdatePlan::UseDefault => Ok(Some(default_src)),
+            core::StringUpdatePlan::AllocCopy(len) => {
+                let p = alloc_copy(len);
+                if p.is_null() {
+                    write_err(b"Failed to allocate memory for copying parameters.");
+                    Err(AOM_CODEC_MEM_ERROR)
+                } else {
+                    Ok(Some(p))
+                }
+            }
+            core::StringUpdatePlan::Overflow => {
+                write_err(b"Failed to allocate memory for copying parameters.");
+                Err(AOM_CODEC_MEM_ERROR)
+            }
+        }
+    }
+
+    // SAFETY: caller guarantees `old_ptr` and `default_src` are null or valid
+    // NUL-terminated C strings, `src` is null or a valid NUL-terminated C string,
+    // and `err_detail` points to a writable `ARG_ERR_MSG_MAX_LEN`-byte buffer.
+    unsafe fn prepare_string_update(
+        src: *const c_char,
+        default_src: *const c_char,
+        old_ptr: *const c_char,
+        err_detail: *mut [c_char; 200],
+    ) -> Result<Option<*const c_char>, aom_codec_err_t> {
+        let sb = |p: *const c_char| (!p.is_null()).then(|| CStr::from_ptr(p).to_bytes());
+        finish_string_update(
+            core::classify_string_update(sb(src), sb(old_ptr), sb(default_src)),
+            default_src,
+            |m| {
+                ::core::ptr::copy_nonoverlapping(
+                    core::make_err_buf(m).as_ptr(),
+                    err_detail.cast(),
+                    200,
+                )
+            },
+            |n| {
+                let t = aom_malloc(n).cast::<c_char>();
+                if !t.is_null() {
+                    ::core::ptr::copy_nonoverlapping(src, t, n);
+                }
+                t
+            },
+        )
+    }
+
+    // SAFETY: caller guarantees `*ptr` is null, equal to `default_str`, or a
+    // buffer allocated by `aom_malloc` and exclusively owned by `extra_cfg`.
+    unsafe extern "C-unwind" fn check_and_free_string(def: *const c_char, ptr: *mut *const c_char) {
+        if *ptr != def {
+            (aom_free((*ptr) as *mut c_void), *ptr = np());
+        }
+    }
+
     fn default_cfg(usage: u32) -> aom_codec_enc_cfg_t {
         core::ENCODER_USAGE_CFG
             .iter()
@@ -7804,10 +8704,12 @@ mod tests {
             let err5 = set_string_extra_cfg(
                 priv_ctx,
                 ::core::ptr::null(),
-                core::DEFAULT_EXTRA_CFG.vmaf_model_path,
-                false,
-                |c| c.vmaf_model_path,
-                |c, p| c.vmaf_model_path = p,
+                StrCtrl {
+                    def: core::DEFAULT_EXTRA_CFG.vmaf_model_path,
+                    an: false,
+                    get: |c| c.vmaf_model_path,
+                    set: |c, p| c.vmaf_model_path = p,
+                },
                 update_extra_cfg,
             );
             assert_eq!(err5, AOM_CODEC_INVALID_PARAM);
@@ -7859,13 +8761,16 @@ mod tests {
 
             // 1) `set_string_extra_cfg` path: two consecutive post-commit failures
             //    must keep the committed pointer live and free the previous one.
+            let fg_ctrl = StrCtrl {
+                def: core::DEFAULT_EXTRA_CFG.film_grain_table_filename,
+                an: true,
+                get: |c| c.film_grain_table_filename,
+                set: |c, p| c.film_grain_table_filename = p,
+            };
             let err1 = set_string_extra_cfg(
                 priv_ctx,
                 c"/tmp/b1-ctrl-first.tbl".as_ptr(),
-                core::DEFAULT_EXTRA_CFG.film_grain_table_filename,
-                true,
-                |c| c.film_grain_table_filename,
-                |c, p| c.film_grain_table_filename = p,
+                fg_ctrl,
                 commit_and_fail,
             );
             assert_eq!(err1, AOM_CODEC_MEM_ERROR);
@@ -7879,10 +8784,7 @@ mod tests {
             let err2 = set_string_extra_cfg(
                 priv_ctx,
                 c"/tmp/b1-ctrl-second.tbl".as_ptr(),
-                core::DEFAULT_EXTRA_CFG.film_grain_table_filename,
-                true,
-                |c| c.film_grain_table_filename,
-                |c, p| c.film_grain_table_filename = p,
+                fg_ctrl,
                 commit_and_fail,
             );
             assert_eq!(err2, AOM_CODEC_MEM_ERROR);
@@ -7897,10 +8799,7 @@ mod tests {
             let err3 = set_string_extra_cfg(
                 priv_ctx,
                 c"/tmp/b1-ctrl-rejected.tbl".as_ptr(),
-                core::DEFAULT_EXTRA_CFG.film_grain_table_filename,
-                true,
-                |c| c.film_grain_table_filename,
-                |c, p| c.film_grain_table_filename = p,
+                fg_ctrl,
                 reject_before_commit,
             );
             assert_eq!(err3, AOM_CODEC_INVALID_PARAM);
@@ -8035,6 +8934,56 @@ mod tests {
                 ::core::ptr::null(),
             );
             env.op(super::env::CxOp::CheckCbrUpdateAllowed);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cx_op_advance_cx_ptr_rejects_oob() {
+        // SAFETY: Box struct is zero-initialized and dropped on unwind.
+        unsafe {
+            let mut priv_ctx: Box<aom_codec_alg_priv> = Box::new(::core::mem::zeroed());
+            let mut env = super::env::CxEnv::new(
+                &raw mut *priv_ctx,
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::CxOp::AdvanceCxPtr(1));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cx_op_prepend_annexb_rejects_overflow() {
+        // SAFETY: Box structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            let mut byte = 0u8;
+            let mut priv_ctx: Box<aom_codec_alg_priv> = Box::new(::core::mem::zeroed());
+            priv_ctx.ppi = &raw mut *ppi;
+            priv_ctx.cx_data = &raw mut byte;
+            priv_ctx.cx_data_sz = 1;
+            let mut env = super::env::CxEnv::new(
+                &raw mut *priv_ctx,
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::CxOp::PrependAnnexbSize(usize::MAX, 1, true));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cx_op_init_primary_rejects_oob_stats_sz() {
+        // SAFETY: Box struct is zero-initialized and dropped on unwind.
+        unsafe {
+            let mut priv_ctx: Box<aom_codec_alg_priv> = Box::new(::core::mem::zeroed());
+            let mut env = super::env::CxEnv::new(
+                &raw mut *priv_ctx,
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::CxOp::InitPrimaryAndStats(0, 50));
         }
     }
 }

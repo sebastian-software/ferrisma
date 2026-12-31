@@ -11,7 +11,7 @@
 
 // Ported from upstream/aom/av1/encoder/encodeframe.c.
 
-use ::core::ffi::CStr;
+use ::core::ffi::{c_char, CStr};
 use ::core::marker::PhantomData;
 use ::core::ptr;
 
@@ -19,12 +19,11 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{
-    av1_init_above_context, av1_num_planes, av1_zero_above_context, av1_zero_left_context,
-    frame_is_intra_only, get_alloc_mi_idx, get_mi_grid_idx, get_ref_frame_buf, is_coded_lossless,
-    set_mi_offsets,
+    av1_init_above_context, av1_num_planes, av1_zero_above_context, get_ref_frame_buf,
+    is_coded_lossless, num_planes_from_seq, set_mi_offsets,
 };
 use crate::av1::common::blockd::{
-    av1_reset_loop_filter_delta, av1_setup_block_planes, get_plane_block_size, is_cur_buf_hbd,
+    get_plane_block_size, is_cur_buf_hbd, reset_loop_filter_delta_fields, setup_block_planes_arr,
 };
 use crate::av1::common::cfl::cfl_init;
 use crate::av1::common::mv::{gm_get_motion_vector, kZeroMv};
@@ -35,11 +34,8 @@ use crate::av1::common::mvref_common::{
 };
 use crate::av1::common::pred_common::get_segment_id;
 use crate::av1::common::reconinter::setup_pred_plane;
-use crate::av1::common::resize::av1_superres_scaled;
-use crate::av1::common::seg_common::segfeature_active;
-use crate::av1::common::tile_common::{
-    av1_get_sb_cols_in_tile, av1_get_sb_rows_in_tile, av1_tile_init,
-};
+use crate::av1::common::seg_common::is_segfeature_active;
+use crate::av1::common::tile_common::{av1_tile_init, sb_cols_in_tile, sb_rows_in_tile};
 use crate::av1::encoder::allintra_vis::{
     av1_get_sbq_perceptual_ai, av1_get_sbq_user_rating_based, av1_get_sbq_variance_boost,
 };
@@ -51,6 +47,7 @@ use crate::av1::encoder::aq_variance::{
 };
 use crate::av1::encoder::av1_quantize::{av1_frame_init_quantizer, av1_init_plane_quantizers};
 use crate::av1::encoder::context_tree::{av1_alloc_pc_tree_node, av1_free_pc_tree_recursive};
+use crate::av1::encoder::encodeframe_utils::{alloc_mi_idx, mi_grid_idx};
 use crate::av1::encoder::encodeframe_utils::{
     av1_alloc_mb_data, av1_avg_cdf_symbols, av1_backup_sb_state, av1_dealloc_mb_data,
     av1_get_q_for_deltaq_objective, av1_get_q_for_hdr, av1_get_tpl_stats_sb, av1_reset_mbmi,
@@ -90,7 +87,7 @@ use crate::av1::encoder::rd::{
 };
 use crate::av1::encoder::rdopt::{av1_inter_mode_data_fit, av1_inter_mode_data_init};
 use crate::av1::encoder::rdopt_utils::select_tx_mode;
-use crate::av1::encoder::tokenize::{free_token_info, is_token_info_allocated};
+use crate::av1::encoder::tokenize::free_token_info;
 use crate::av1::encoder::tpl_model::{av1_tpl_rdmult_setup_sb, av1_tpl_stats_ready};
 use crate::av1::encoder::types::*;
 use crate::av1::encoder::var_based_part::av1_choose_var_based_partitioning;
@@ -1010,62 +1007,31 @@ mod core {
     }
 
     #[inline]
-    pub(super) fn compute_gradient_info_fallback_u8(
-        src_row_fn: impl Fn(i32, i32) -> u8,
+    pub(super) fn compute_gradient_info_fallback<C: ?Sized, T: Into<i32>>(
+        ctx: &mut C,
+        src_row_fn: impl Fn(&mut C, i32, i32) -> T,
         sb_width: i32,
         sb_height: i32,
-        mut write_grad: impl FnMut(usize, bool, u16, i8),
+        write_grad: impl Fn(&mut C, usize, bool, u16, i8),
         hist_bin_fn: impl Fn(i32, i32) -> i32,
     ) {
         for r in 1..sb_height - 1 {
             for c in 1..sb_width - 1 {
-                let dx = i32::from(src_row_fn(r - 1, c + 1))
-                    + 2 * i32::from(src_row_fn(r, c + 1))
-                    + i32::from(src_row_fn(r + 1, c + 1))
-                    - (i32::from(src_row_fn(r - 1, c - 1))
-                        + 2 * i32::from(src_row_fn(r, c - 1))
-                        + i32::from(src_row_fn(r + 1, c - 1)));
-                let dy = i32::from(src_row_fn(r + 1, c - 1))
-                    + 2 * i32::from(src_row_fn(r + 1, c))
-                    + i32::from(src_row_fn(r + 1, c + 1))
-                    - (i32::from(src_row_fn(r - 1, c - 1))
-                        + 2 * i32::from(src_row_fn(r - 1, c))
-                        + i32::from(src_row_fn(r - 1, c + 1)));
+                let dx = src_row_fn(ctx, r - 1, c + 1).into()
+                    + 2 * src_row_fn(ctx, r, c + 1).into()
+                    + src_row_fn(ctx, r + 1, c + 1).into()
+                    - (src_row_fn(ctx, r - 1, c - 1).into()
+                        + 2 * src_row_fn(ctx, r, c - 1).into()
+                        + src_row_fn(ctx, r + 1, c - 1).into());
+                let dy = src_row_fn(ctx, r + 1, c - 1).into()
+                    + 2 * src_row_fn(ctx, r + 1, c).into()
+                    + src_row_fn(ctx, r + 1, c + 1).into()
+                    - (src_row_fn(ctx, r - 1, c - 1).into()
+                        + 2 * src_row_fn(ctx, r - 1, c).into()
+                        + src_row_fn(ctx, r - 1, c + 1).into());
                 let bin = if dx != 0 { hist_bin_fn(dx, dy) } else { -1 } as i8;
                 write_grad(
-                    (r * sb_width + c) as usize,
-                    dx == 0,
-                    (dx.wrapping_abs() + dy.wrapping_abs()) as u16,
-                    bin,
-                );
-            }
-        }
-    }
-
-    #[inline]
-    pub(super) fn compute_gradient_info_fallback_u16(
-        src_row_fn: impl Fn(i32, i32) -> u16,
-        sb_width: i32,
-        sb_height: i32,
-        mut write_grad: impl FnMut(usize, bool, u16, i8),
-        hist_bin_fn: impl Fn(i32, i32) -> i32,
-    ) {
-        for r in 1..sb_height - 1 {
-            for c in 1..sb_width - 1 {
-                let dx = i32::from(src_row_fn(r - 1, c + 1))
-                    + 2 * i32::from(src_row_fn(r, c + 1))
-                    + i32::from(src_row_fn(r + 1, c + 1))
-                    - (i32::from(src_row_fn(r - 1, c - 1))
-                        + 2 * i32::from(src_row_fn(r, c - 1))
-                        + i32::from(src_row_fn(r + 1, c - 1)));
-                let dy = i32::from(src_row_fn(r + 1, c - 1))
-                    + 2 * i32::from(src_row_fn(r + 1, c))
-                    + i32::from(src_row_fn(r + 1, c + 1))
-                    - (i32::from(src_row_fn(r - 1, c - 1))
-                        + 2 * i32::from(src_row_fn(r - 1, c))
-                        + i32::from(src_row_fn(r - 1, c + 1)));
-                let bin = if dx != 0 { hist_bin_fn(dx, dy) } else { -1 } as i8;
-                write_grad(
+                    ctx,
                     (r * sb_width + c) as usize,
                     dx == 0,
                     (dx.wrapping_abs() + dy.wrapping_abs()) as u16,
@@ -1133,12 +1099,13 @@ mod core {
                 grad,
             );
         } else {
-            compute_gradient_info_fallback_u8(
-                |r, c| src[(r * st + c) as usize],
+            compute_gradient_info_fallback(
+                &mut *grad,
+                |_, r, c| src[(r * st + c) as usize],
                 sw,
                 sh,
-                |i, z, a, b| {
-                    grad[i].write(PixelLevelGradientInfo {
+                |g, i, z, a, b| {
+                    g[i].write(PixelLevelGradientInfo {
                         is_dx_zero: z,
                         abs_dx_abs_dy_sum: a,
                         hist_bin_idx: b,
@@ -1166,12 +1133,13 @@ mod core {
                 grad,
             );
         } else {
-            compute_gradient_info_fallback_u16(
-                |r, c| src[(r * st + c) as usize],
+            compute_gradient_info_fallback(
+                &mut *grad,
+                |_, r, c| src[(r * st + c) as usize],
                 sw,
                 sh,
-                |i, z, a, b| {
-                    grad[i].write(PixelLevelGradientInfo {
+                |g, i, z, a, b| {
+                    g[i].write(PixelLevelGradientInfo {
                         is_dx_zero: z,
                         abs_dx_abs_dy_sum: a,
                         hist_bin_idx: b,
@@ -2869,6 +2837,365 @@ mod core {
     }
 }
 
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn row_brw<'a>(e: &'a mut env::RowEnv<'_>, req: env::RB) -> env::RBO<'a> {
+    use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+    use env::{RB as R, RBO as O};
+    use CONVERT_TO_SHORTPTR as c2s;
+    const K: usize = 16384;
+    let (c, td, t, tr, tc) = (e.p.cpi, e.p.td, e.p.tile, e.p.tr as usize, e.p.tc as usize);
+    // SAFETY: `RowEnv::new` guarantees valid `cpi`, thread-local `td`, and tile `t` for `'a`;
+    // shared parents (`cpi`, `common`, `tile`, `ppi`, `gf_group`) are never whole-struct borrowed;
+    // caller validated all bounds, indices, and null pointers before calling `row_brw`.
+    unsafe {
+        let (cm, x) = (&raw mut (*c).common, &raw mut (*td).mb);
+        let (ti, mi) = (&raw const (*t).tile_info, &raw const (*cm).mi_params);
+        let (xd, sp, p) = (&raw mut (*x).e_mbd, (*cm).seq_params, (*c).ppi);
+        let (pl, g0) = (&(*x).plane, (*x).pixel_gradient_info);
+        let dq = (*c).ducky_encode_info.frame_info.superblock_encode_qindex;
+        match req {
+            R::Td => O::Td(&mut *td),
+            R::RA0 => O::RA0(
+                (&mut *td, &(*c).oxcf, &(*c).sf, &*sp, &*ti),
+                (&(*cm).quant_params, &(*cm).delta_q_info, &(*cm).mi_params),
+                (&(*cm).current_frame, &(*cm).features, &(*cm).tiles),
+                (&(*c).rc, &(*c).svc),
+            ),
+            R::RA1 => O::RA1(&(*cm).mi_params),
+            R::RB0 => O::RB0(&(*cm).features, &(*c).token_info),
+            R::Dfi => O::Dfi(&(*c).ducky_encode_info.frame_info),
+            R::RB1 => O::B2((*c).mt_info.row_mt_enabled, (*t).allow_update_cdf != 0),
+            R::RB1b => O::B(!p.is_null()),
+            R::RB2 => O::B((*c).cb_delta_rdmult_enabled != 0),
+            R::RB2b => O::B((*c).use_ducky_encode != 0),
+            R::RB3 => O::B(!(*c).src_sad_blk_64x64.is_null()),
+            R::RB3b => O::B(!(*c).svc.layer_context.is_null()),
+            R::RB4 => O::I2((*c).use_screen_content_tools, (*c).gf_frame_index as i32),
+            R::RB5 => O::I3((*cm).width, (*cm).height, (*c).svc.temporal_layer_id),
+            R::Pr0(g) => O::Pr0((*p).gf_group.size, (*p).gf_group.update_type[g]),
+            R::Pr1 => O::Pr1((*p).rtc_ref.non_reference_frame, (*p).use_svc != 0),
+            R::SvcK(tl) => O::B((*(*c).svc.layer_context.offset(tl)).is_key_frame != 0),
+            R::TileAbs(v) => O::S((*t).abs_sum_level = v),
+            R::PtrOff(a, b) => O::Isz(a.offset_from(b)),
+            R::TokAdd(b, o) => O::Tok1(b.offset(o)),
+            R::TpSlot(s) => O::Tp(&mut *(*c).token_info.tplist[tr][tc].offset(s)),
+            R::RowCtx(n) => O::RCtx(&mut *(*xd).tile_ctx, slm((*x).row_ctx, n)),
+            R::Seg => O::Seg(&(*cm).seg, (*c).enc_seg.map, (*cm).last_frame_seg_map),
+            R::GradU8(i, n, g) => O::GU8((sl(pl[i].src.buf, n), slm(g0.add(i * K).cast(), g))),
+            R::GradU16(i, n, g) => {
+                O::GU16((sl(c2s(pl[i].src.buf), n), slm(g0.add(i * K).cast(), g)))
+            }
+            R::PxU8(i, o) => O::U8(*pl[i].src.buf.offset(o)),
+            R::PxU16(i, o) => O::U16(*c2s(pl[i].src.buf).offset(o)),
+            R::GSlot(i) => O::GSlot(&mut *g0.add(i)),
+            R::SrcVar(n) => O::SV(slm((*x).src_var_info_of_4x4_sub_blocks.cast(), n)),
+            R::MiAlloc(i) => O::MiA(&mut *(*mi).mi_alloc.add(i)),
+            R::Dq(i) => O::I32(*dq.add(i)),
+            R::TplD => O::TplD(&(*p).tpl_data, (*c).gf_frame_index as i32),
+            R::SrW => O::I32((*cm).superres_upscaled_width),
+            R::SrD => O::U8((*cm).superres_scale_denominator),
+            R::TplF(f) => O::TplF(&*(*p).tpl_data.tpl_frame.add(f)),
+            R::TplSl(f, n) => O::TplS(sl((*(*p).tpl_data.tpl_frame.add(f)).tpl_stats_ptr, n)),
+            R::Cdef(i) => O::Cdef((*(*mi).mi_grid_base.add(i)).as_mut()),
+            R::XdSj => O::B((*((*xd).error_info as *mut aom_internal_error_info)).setjmp != 0),
+            R::Sad64(n) => O::Sad(sl((*c).src_sad_blk_64x64, n)),
+            R::SadLen => O::I32((*c).src_sad_blk_alloc_size),
+            R::CurMi => O::MiA(&mut **(*xd).mi),
+            R::RowMtExit => O::B((*c).mt_info.enc_row_mt.row_mt_exit),
+            R::Hbd => O::B(is_cur_buf_hbd(xd) != 0),
+        }
+    }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn row_ffi(e: &mut env::RowEnv<'_>, call: env::RF<'_>) -> env::RFO {
+    use crate::platform::{sync_op as sop, SyncOp};
+    use aom_internal_error as ierr;
+    use av1_adjust_q_from_delta_q_res as adjq;
+    use av1_alloc_pc_tree_node as apc;
+    use av1_avg_cdf_symbols as acdf;
+    use av1_backup_sb_state as bsb;
+    use av1_block_wavelet_energy_level as bwel;
+    use av1_choose_var_based_partitioning as vbp;
+    use av1_compute_q_from_energy_level_deltaq_mode as cqel;
+    use av1_crc32c_calculator_init as crc;
+    use av1_free_pc_tree_recursive as fpc;
+    use av1_get_cb_coeff_buffer as gcb;
+    use av1_get_max_min_partition_features as gpf;
+    use av1_get_q_for_deltaq_objective as qobj;
+    use av1_get_q_for_hdr as qhdr;
+    use av1_get_sbq_perceptual_ai as qai;
+    use av1_get_sbq_user_rating_based as qusr;
+    use av1_get_sbq_variance_boost as qvb;
+    use av1_get_tpl_stats_sb as gtpl;
+    use av1_init_above_context as iac;
+    use av1_init_plane_quantizers as ipq;
+    use av1_init_simple_motion_search_mvs_for_sb as isms;
+    use av1_inter_mode_data_fit as imf;
+    use av1_inter_mode_data_init as imi;
+    use av1_invalid_rd_stats as irds;
+    use av1_log_block_var as lbv;
+    use av1_nonrd_use_partition as nrup;
+    use av1_predict_max_partition as pmp;
+    use av1_rd_pick_partition as rpp;
+    use av1_rd_use_partition as rup;
+    use av1_reset_mbmi as rmi;
+    use av1_reset_simple_motion_tree_partition as rsms;
+    use av1_restore_sb_state as rsb;
+    use av1_set_cost_upd_freq as scuf;
+    use av1_set_fixed_partitioning as sfp;
+    use av1_set_offsets as so;
+    use av1_setup_src_planes as ssp;
+    use av1_source_content_sb as scs;
+    use av1_tpl_rdmult_setup_sb as trsb;
+    use av1_tpl_stats_ready as tsr;
+    use av1_zero_above_context as zac;
+    use env::{RF as F, RFO};
+    use is_frame_tpl_eligible as tple;
+    use is_gradient_caching_for_hog_enabled as ghog;
+    use is_src_var_for_4x4_sub_blocks_caching_enabled as sv4;
+    use ptr::null_mut as nm;
+    use reset_mb_rd_record as rmrr;
+    const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
+    const WL: i32 = AVG_CDF_WEIGHT_LEFT;
+    const WR: i32 = AVG_CDF_WEIGHT_TOP_RIGHT;
+    let (c, td, t, tr, z) = (e.p.cpi, e.p.td, e.p.tile, e.p.tr, ptr::null_mut::<i64>());
+    let (mut dr, mut dd, mut f) = (0i32, 0i64, [0.0f32; 13]);
+    let (pdr, pdd, pf, tok) = (&raw mut dr, &raw mut dd, f.as_mut_ptr(), &raw mut e.tok);
+    let (mut b, mut i, mut bs, mut u) = (false, 0i32, BLOCK_4X4, 0u8);
+    // SAFETY: `RowEnv::new` guarantees valid pointers for this tile row; caller validated bounds.
+    unsafe {
+        let (cm, x) = (&raw mut (*c).common, &raw mut (*td).mb);
+        let (ti, sr) = (&raw const (*t).tile_info, &raw mut (*t).row_mt_sync);
+        let (xd, sb, p) = (&raw mut (*x).e_mbd, (*(*cm).seq_params).sb_size, (*c).ppi);
+        let (mp, rmt) = (&raw mut (*cm).mi_params, &raw const (*c).mt_info.enc_row_mt);
+        let (pc, sms, mg) = ((*td).pc_root, (*td).sms_root, (*mp).mi_grid_base);
+        let mrd = (*x).txfm_search_info.mb_rd_record;
+        let pst = (*c).sf.part_sf.partition_search_type;
+        match call {
+            F::NoStats => b = has_no_stats_stage(c) != 0,
+            F::Imi => imi(t),
+            F::Zac(cs, ce) => zac(cm, xd, cs, ce, tr),
+            F::Iac(np) => iac(&raw mut (*cm).above_contexts, np, tr, xd),
+            F::Cfl => cfl_init(&raw mut (*xd).cfl, (*cm).seq_params),
+            F::Crc => crc(&raw mut (*mrd).crc_calculator),
+            F::SyncRd(r, cw) => (*rmt).sync_read_ptr.expect("nn")(sr, r, cw),
+            F::Lk => _ = sop(SyncOp::MutexLock((*rmt).mutex_)),
+            F::Ulk => _ = sop(SyncOp::MutexUnlock((*rmt).mutex_)),
+            F::Acdf(col) => acdf((*xd).tile_ctx, (*x).row_ctx.add(col), WL, WR),
+            F::SyncWr(r, col, cols) => (*rmt).sync_write_ptr.expect("nn")(sr, r, col, cols),
+            F::Scuf(r, col) => scuf(c, td, ti, r, col),
+            F::Gcb(r, col) => (*x).cb_coef_buff = gcb(c, r, col),
+            F::Gseg(m, r, col) => u = get_segment_id(mp, m, sb, r, col),
+            F::Ghog => b = ghog(c),
+            F::Sv4 => b = sv4(c),
+            F::Ssp(bs2, r, col) => ssp(x, (*c).source, r, col, av1_num_planes(cm), bs2),
+            F::Bwel => i = bwel(c, x, sb),
+            F::Lbv => i = lbv(c, x, sb),
+            F::Cqel(en) => i = cqel(c, en),
+            F::Qobj(r, col) => i = qobj(c, td, z, sb, r, col),
+            F::Qai(r, col) => i = qai(c, sb, r, col),
+            F::Qusr(r, col) => i = qusr(c, r, col),
+            F::Qhdr(r, col) => i = qhdr(c, x, sb, r, col),
+            F::Qvb => i = qvb(c, x),
+            F::Adjq(res, cbq, q) => i = adjq(res, cbq, q),
+            F::So(r, col) => so(c, ti, x, r, col, sb),
+            F::Ipq(sid) => ipq(c, x, sid, 0),
+            F::Isms(r, col) => isms(c, ti, x, sms, r, col),
+            F::Tsr(fi) => b = tsr(&raw mut (*p).tpl_data, fi) != 0,
+            F::Tple(fi) => b = tple(&raw const (*p).gf_group, fi as u8) != 0,
+            F::Trsb(r, col) => trsb(c, x, sb, r, col),
+            F::Rmrr => rmrr(mrd),
+            F::Irds(rc) => irds(rc),
+            F::Sfp(g, r, k, b2) => sfp(c, ti, (*mp).mi_grid_base.offset(g), r, k, b2),
+            F::Vbp(r, col) => _ = vbp(c, ti, td, x, r, col),
+            F::CbOff => set_cb_offsets((&raw mut (*x).cb_offset).cast(), 0, 0),
+            F::Nrup(g, r, k) => nrup(c, td, t, (*mp).mi_grid_base.offset(g), tok, r, k, sb, pc),
+            F::Apc => (*td).pc_root = apc(sb),
+            F::XdErr(m) => ierr((*xd).error_info as *mut _, ME, m),
+            F::XdErrD(m, fl, ln) => ierr((*xd).error_info as *mut _, ME, m, fl, ln),
+            F::Rup(g, r, k) => rup(c, td, t, mg.offset(g), tok, r, k, sb, pdr, pdd, 1, pc),
+            F::Fpc => fpc(pc, av1_num_planes(cm), 0, 0, pst),
+            F::Gtpl(r, col) => gtpl(c, sb, r, col, &raw mut (*x).sb_enc),
+            F::Rsms => rsms(sms, sb),
+            F::Gpf(r, col) => _ = (gpf(c, x, r, col, pf), bs = pmp(c, x, pf)),
+            F::BsbC(r, col) => bsb((*x).sb_stats_cache, c, td, t, r, col),
+            F::BsbF(r, col) => bsb((*x).sb_fp_stats, c, td, t, r, col),
+            F::Rmi(r, col) => rmi(mp, sb, r, col),
+            F::RsbC(r, col) => rsb((*x).sb_stats_cache, c, td, t, r, col),
+            F::RsbF(r, col) => rsb((*x).sb_fp_stats, c, td, t, r, col),
+            F::Free(pt) => aom_free(pt),
+            F::Rpp(r, k, d, m) => _ = rpp(c, td, t, tok, r, k, sb, d, *d, pc, sms, nm(), m, nm()),
+            F::Imf => imf(t, (*x).rdmult),
+            F::Scs(r, col) => scs(c, x, t, r, col),
+        }
+    }
+    RFO { b, i, bs, u }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn frm_brw<'a>(e: &'a mut env::FrameEnv<'_>, req: env::FB) -> env::FBO<'a> {
+    use ::core::slice::from_raw_parts_mut as slm;
+    use env::{FB as B, FBO as O};
+    use ptr::write_bytes as wb;
+    let c = e.cpi;
+    // SAFETY: `FrameEnv::new` guarantees exclusive valid `cpi` for `'a` outside tile-MT workers;
+    // shared `ppi` is never whole-struct borrowed (disjoint leaf access only); caller validated bounds.
+    unsafe {
+        let (cm, p, td) = (&raw mut (*c).common, (*c).ppi, &raw mut (*c).td);
+        match req {
+            B::Cpi => O::Cpi(&mut *c),
+            B::Seq => O::Seq(&*(*cm).seq_params),
+            B::Tile(i) => O::Tile(&mut *(*c).tile_data.add(i)),
+            B::TileFc(i) => O::TileFc(&mut *(*c).tile_data.add(i), &*(*cm).fc),
+            B::CurPrev => O::CurPrev(&mut *(*cm).cur_frame, (*cm).prev_frame.as_ref()),
+            B::SrcW => O::I((*(*c).source).c2rust_unnamed_1.crop_widths[0]),
+            B::SrcH => O::I((*(*c).source).c2rust_unnamed_2.crop_heights[0]),
+            B::Cyc => O::Cyc(&mut *(*c).cyclic_refresh),
+            B::Cnt => O::Cnt(&mut *(*td).counts),
+            B::CmSj => O::B((*(*cm).error).setjmp != 0),
+            B::PpiU(i) => O::I(get_frame_update_type(&raw const (*p).gf_group, i as i32) as i32),
+            B::PpiG(i) => O::U8((*p).gf_group.update_type[i]),
+            B::PpiP(i) => O::B((*p).gf_group.frame_parallel_level[i] > 0),
+            B::WpVal(ut) => O::I((*p).frame_probs.warped_probs[ut]),
+            B::TplD => O::TplD(&(*p).tpl_data),
+            B::TplF(f) => O::TplF(&*(*p).tpl_data.tpl_frame.add(f)),
+            B::TplS(f, i) => O::TplS(&*(*(*p).tpl_data.tpl_frame.add(f)).tpl_stats_ptr.add(i)),
+            B::Mv(v) => O::Mv(v.as_mv),
+            B::RmI(i) => O::U32((*(*cm).tpl_mvs.add(i)).mfmv0.as_int),
+            B::RmM(i) => O::Mv((*(*cm).tpl_mvs.add(i)).mfmv0.as_mv),
+            B::RmO(i) => O::I(i32::from((*(*cm).tpl_mvs.add(i)).ref_frame_offset)),
+            B::PTx(u) => O::PTx(&mut (*p).frame_probs.tx_type_probs[u]),
+            B::POb(u) => O::POb(&mut (*p).frame_probs.obmc_probs[u]),
+            B::PWp(u) => O::PWp(&mut (*p).frame_probs.warped_probs[u]),
+            B::PIn(u) => O::PIn(&mut (*p).frame_probs.switchable_interp_probs[u]),
+            B::SegMap(n) => O::Seg(slm((*c).enc_seg.map, n)),
+            B::TokOff(a, b) => O::Isz(a.offset_from(b)),
+            B::TpOff(a, b) => O::Isz(a.offset_from(b)),
+            B::TokAdv(q, o) => O::TokP(q.offset(o)),
+            B::TpAdv(q, o) => O::TpP(q.offset(o)),
+            B::RefBuf(r) => O::RefB(r.as_ref()),
+            B::ZeroSync(i) => O::S(wb(&raw mut (*(*c).tile_data.add(i)).row_mt_sync, 0, 1)),
+            B::ZeroCnt => O::S(wb((*td).counts, 0, 1)),
+            #[cfg(debug_assertions)]
+            B::SrcPyr => O::B(!(*(*c).source).y_pyramid.is_null()),
+        }
+    }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn frm_ffi(e: &mut env::FrameEnv<'_>, call: env::FF<'_>) -> env::FFO {
+    use aom_internal_error as ierr;
+    use av1_add_to_hash_map_by_row_with_precal_data as addh;
+    use av1_alloc_mb_data as amb;
+    use av1_alloc_pc_tree_node as apc;
+    use av1_calculate_ref_frame_side as crfs;
+    use av1_compute_global_motion_facade as cgmf;
+    use av1_dealloc_mb_data as dmb;
+    use av1_encode_tiles_mt as etmt;
+    use av1_encode_tiles_row_mt as etrmt;
+    use av1_frame_init_quantizer as fiq;
+    use av1_free_pc_tree_recursive as fpc;
+    use av1_generate_block_2x2_hash_value as gh2;
+    use av1_generate_block_hash_value as ghv;
+    use av1_get_mv_projection as mvp;
+    use av1_get_q_for_deltaq_objective as qobj;
+    use av1_hash_table_create as htc;
+    use av1_hash_table_destroy as htd;
+    use av1_hash_table_init as hti;
+    use av1_initialize_rd_consts as irc;
+    use av1_row_mt_mem_dealloc as rmd;
+    use av1_set_ref_frame as srf;
+    use av1_set_sad_per_bit as spb;
+    use av1_setup_frame_buf_refs as sfbr;
+    use av1_setup_frame_sign_bias as sfsb;
+    use av1_setup_motion_field as smf;
+    use av1_setup_skip_mode_allowed as ssma;
+    use av1_setup_src_planes as ssp;
+    use av1_tile_init as ti;
+    use av1_tpl_stats_ready as tsr;
+    use enforce_max_ref_frames as emrf;
+    use env::{FF as F, FFO};
+    use get_ref_frame_buf as grfb;
+    use get_relative_dist as grd;
+    use gm_get_motion_vector as gmmv;
+    use is_coded_lossless as icl;
+    use is_stat_consumption_stage_twopass as sc2p;
+    use is_stat_generation_stage as sgs;
+    use lower_mv_precision as lmp;
+    const ME: aom_codec_err_t = AOM_CODEC_MEM_ERROR;
+    let c = e.cpi;
+    let (mut b, mut i, mut d, mut mv, mut rf, mut q) = (
+        false,
+        0i32,
+        0i64,
+        MV { row: 0, col: 0 },
+        [0 as MV_REFERENCE_FRAME; 2],
+        ptr::null_mut::<u8>(),
+    );
+    // SAFETY: `FrameEnv::new` guarantees valid exclusive `cpi`; caller validated all bounds.
+    unsafe {
+        let (cm, p, td) = (&raw mut (*c).common, (*c).ppi, &raw mut (*c).td);
+        let (x, xd) = (&raw mut (*td).mb, &raw mut (*td).mb.e_mbd);
+        let sb = (*(*cm).seq_params).sb_size;
+        let pst = (*c).sf.part_sf.partition_search_type;
+        let hi = &raw mut (*x).intrabc_hash_info;
+        let gm = &raw const (*cm).global_motion;
+        let ht = &raw mut (*hi).intrabc_hash_table;
+        match call {
+            F::Sgs => b = sgs(c) != 0,
+            F::Sc2p => b = sc2p(c) != 0,
+            F::CmErr(m) => ierr((*cm).error, ME, m),
+            F::CmErrD(m, f, l) => ierr((*cm).error, ME, m, f, l),
+            F::XdErr(m) => ierr((*xd).error_info as *mut _, ME, m),
+            F::Rmd => rmd(c),
+            F::Free(pt) => aom_free(pt),
+            F::Malloc(sz) => q = aom_malloc(sz).cast(),
+            F::FreeTok => free_token_info(&raw mut (*c).token_info),
+            F::Ti(ix, r, cl) => ti(&raw mut (*(*c).tile_data.add(ix)).tile_info, cm, r, cl),
+            F::Amb => amb(c, x.cast()),
+            F::InitRtc => av1_init_rtc_counters(x),
+            F::EncTile(r, col) => av1_encode_tile(c, td, r, col),
+            F::AccRtc => av1_accumulate_rtc_counters(c, x),
+            F::Dmb => dmb(x.cast(), av1_num_planes(cm)),
+            F::Ssma => ssma(cm),
+            F::Grfb(r) => q = grfb(cm, r as _).cast(),
+            F::Grd(a, b2) => i = grd(&raw const (*(*cm).seq_params).order_hint_info, a, b2),
+            F::Tsr(fi) => b = tsr(&raw mut (*p).tpl_data, fi) != 0,
+            F::Lmp(m, hp, int) => _ = (mv = m, lmp(&raw mut mv, hp, int)),
+            F::Gm(s, a) => mv = gmmv(&raw const (*gm)[s], a.0, a.1, a.2, a.3, a.4).as_mv,
+            F::Mvp(src, dist, off) => mvp(&raw mut mv, src, dist, off),
+            F::SetupMi => (*cm).mi_params.setup_mi.expect("nn")(&raw mut (*cm).mi_params),
+            F::SetMiOff => set_mi_offsets(&raw const (*cm).mi_params, xd, 0, 0),
+            F::Hti => hti(hi),
+            F::Htc => b = htc(ht),
+            F::Gh2(b0) => gh2((*c).source, b0),
+            F::Ghv(sz, b0, b1) => ghv(hi, (*c).source, sz, b0, b1),
+            F::Addh(b1, w, h, sz) => b = addh(ht, b1, w, h, sz),
+            F::Htd => htd(ht),
+            F::Icl => b = icl(cm, xd) != 0,
+            F::Qobj(r, col) => _ = qobj(c, td, &raw mut d, sb, r, col),
+            F::Fiq => fiq(c),
+            F::Ssp => ssp(x, (*c).source, 0, 0, av1_num_planes(cm), sb),
+            F::Srf(ri) => srf(rf.as_mut_ptr(), ri as _),
+            F::Cgmf => cgmf(c),
+            F::Crfs => crfs(cm),
+            F::Smf => smf(cm),
+            F::Irc => irc(c),
+            F::Spb(q0) => spb(c, &raw mut (*x).sadperbit, q0),
+            F::Etrmt => etrmt(c),
+            F::Etmt => etmt(c),
+            F::Apc => (*td).pc_root = apc(sb),
+            F::Fpc => fpc((*td).pc_root, av1_num_planes(cm), 0, 0, pst),
+            F::SelTx(ts) => (*cm).features.tx_mode = select_tx_mode(cm, ts),
+            F::Sfbr => sfbr(cm),
+            F::Emrf(h, doh) => emrf(c, &raw mut (*c).ref_frame_flags, h.as_ptr(), doh),
+            F::Sfsb => sfsb(cm),
+        }
+    }
+    FFO { b, i, d, mv, rf, q }
+}
+
 mod env {
     use super::core::{self, ProbDest};
     use super::*;
@@ -3061,1090 +3388,1947 @@ mod env {
         FrameRefsOut(bool, [u32; 7]),
     }
 
-    // SAFETY: `err` must point to a valid `aom_internal_error_info` with active setjmp.
-    #[inline]
-    unsafe fn report_mem_err(err: *mut aom_internal_error_info, sp: &AllocSpec) {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                err,
-                AOM_CODEC_MEM_ERROR,
-                sp.dbg.as_ptr().cast(),
-                sp.file.as_ptr(),
-                sp.line as i32,
-            );
-        } else {
-            aom_internal_error(err, AOM_CODEC_MEM_ERROR, sp.rel.as_ptr().cast());
-        }
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fail_ef(msg: &str) -> ! {
+        panic!("encodeframe: {msg}")
     }
 
-    // SAFETY: Caller holds a valid `RowEnv` constructed by `RowEnv::new`.
-    #[inline]
-    unsafe fn dispatch_row(e: &mut RowEnv<'_>, op: RowOp<'_>) -> RowOut {
-        let (cpi, td, tile) = (e.cpi, e.td, e.tile);
-        let (cm, x, ti) = (
-            &raw mut (*cpi).common,
-            &raw mut (*td).mb,
-            &raw const (*tile).tile_info,
-        );
-        let (xd, sb) = (&raw mut (*x).e_mbd, (*(*cm).seq_params).sb_size);
-        let mi_at = |r, c| {
-            (*cm)
-                .mi_params
-                .mi_grid_base
-                .offset(get_mi_grid_idx(&raw const (*cm).mi_params, r, c) as isize)
-        };
-        let mut out = RowOut::Unit;
+    pub(super) enum RB {
+        Td,
+        RA0,
+        RA1,
+        RB0,
+        Dfi,
+        RB1,
+        RB1b,
+        RB2,
+        RB2b,
+        RB3,
+        RB3b,
+        RB4,
+        RB5,
+        Pr0(usize),
+        Pr1,
+        SvcK(isize),
+        TileAbs(u64),
+        PtrOff(*const TokenExtra, *const TokenExtra),
+        TokAdd(*mut TokenExtra, isize),
+        TpSlot(isize),
+        RowCtx(usize),
+        Seg,
+        GradU8(usize, usize, usize),
+        GradU16(usize, usize, usize),
+        PxU8(usize, isize),
+        PxU16(usize, isize),
+        GSlot(usize),
+        SrcVar(usize),
+        MiAlloc(usize),
+        Dq(usize),
+        TplD,
+        SrW,
+        SrD,
+        TplF(usize),
+        TplSl(usize, usize),
+        Cdef(usize),
+        XdSj,
+        Sad64(usize),
+        SadLen,
+        CurMi,
+        RowMtExit,
+        Hbd,
+    }
+
+    pub(super) enum RBO<'a> {
+        S(()),
+        B(bool),
+        B2(bool, bool),
+        I32(i32),
+        I2(i32, i32),
+        I3(i32, i32, i32),
+        Isz(isize),
+        U8(u8),
+        U16(u16),
+        Td(&'a mut ThreadData),
+        RA0(
+            (
+                &'a mut ThreadData,
+                &'a AV1EncoderConfig,
+                &'a SPEED_FEATURES,
+                &'a SequenceHeader,
+                &'a TileInfo,
+            ),
+            (
+                &'a CommonQuantParams,
+                &'a DeltaQInfo,
+                &'a CommonModeInfoParams,
+            ),
+            (&'a CurrentFrame, &'a FeatureFlags, &'a CommonTileParams),
+            (&'a RATE_CONTROL, &'a SVC),
+        ),
+        RA1(&'a CommonModeInfoParams),
+        RB0(&'a FeatureFlags, &'a TokenInfo),
+        Dfi(&'a DuckyEncodeFrameInfo),
+        Pr0(i32, FRAME_UPDATE_TYPE),
+        Pr1(i32, bool),
+        Tok1(*mut TokenExtra),
+        Tp(&'a mut TokenList),
+        RCtx(&'a mut FRAME_CONTEXT, &'a mut [FRAME_CONTEXT]),
+        Seg(&'a segmentation, *mut u8, *mut u8),
+        GU8(
+            (
+                &'a [u8],
+                &'a mut [::core::mem::MaybeUninit<PixelLevelGradientInfo>],
+            ),
+        ),
+        GU16(
+            (
+                &'a [u16],
+                &'a mut [::core::mem::MaybeUninit<PixelLevelGradientInfo>],
+            ),
+        ),
+        GSlot(&'a mut PixelLevelGradientInfo),
+        SV(&'a mut [::core::mem::MaybeUninit<Block4x4VarInfo>]),
+        MiA(&'a mut MB_MODE_INFO),
+        Cdef(Option<&'a mut MB_MODE_INFO>),
+        TplD(&'a TplParams, i32),
+        TplF(&'a TplDepFrame),
+        TplS(&'a [TplDepStats]),
+        Sad(&'a [u64]),
+    }
+
+    pub(super) enum RF<'b> {
+        NoStats,
+        Imi,
+        Zac(i32, i32),
+        Iac(i32),
+        Cfl,
+        Crc,
+        SyncRd(i32, i32),
+        Lk,
+        Ulk,
+        Acdf(usize),
+        SyncWr(i32, i32, i32),
+        Scuf(i32, i32),
+        Gcb(i32, i32),
+        Gseg(*const u8, i32, i32),
+        Ghog,
+        Sv4,
+        Ssp(BLOCK_SIZE, i32, i32),
+        Bwel,
+        Lbv,
+        Cqel(i32),
+        Qobj(i32, i32),
+        Qai(i32, i32),
+        Qusr(i32, i32),
+        Qhdr(i32, i32),
+        Qvb,
+        Adjq(i32, i32, i32),
+        So(i32, i32),
+        Ipq(i32),
+        Isms(i32, i32),
+        Tsr(i32),
+        Tple(i32),
+        Trsb(i32, i32),
+        Rmrr,
+        Irds(&'b mut RD_STATS),
+        Sfp(isize, i32, i32, BLOCK_SIZE),
+        Vbp(i32, i32),
+        CbOff,
+        Nrup(isize, i32, i32),
+        Apc,
+        XdErr(*const c_char),
+        XdErrD(*const c_char, *const c_char, i32),
+        Rup(isize, i32, i32),
+        Fpc,
+        Gtpl(i32, i32),
+        Rsms,
+        Gpf(i32, i32),
+        BsbC(i32, i32),
+        BsbF(i32, i32),
+        Rmi(i32, i32),
+        RsbC(i32, i32),
+        RsbF(i32, i32),
+        Free(*mut ::core::ffi::c_void),
+        Rpp(i32, i32, &'b mut RD_STATS, SB_MULTI_PASS_MODE),
+        Imf,
+        Scs(i32, i32),
+    }
+
+    pub(super) struct RFO {
+        pub(super) b: bool,
+        pub(super) i: i32,
+        pub(super) bs: BLOCK_SIZE,
+        pub(super) u: u8,
+    }
+
+    pub(super) enum FB {
+        Cpi,
+        Seq,
+        Tile(usize),
+        TileFc(usize),
+        CurPrev,
+        SrcW,
+        SrcH,
+        Cyc,
+        Cnt,
+        CmSj,
+        PpiU(usize),
+        PpiG(usize),
+        PpiP(usize),
+        WpVal(usize),
+        TplD,
+        TplF(usize),
+        TplS(usize, usize),
+        Mv(int_mv),
+        RmI(usize),
+        RmM(usize),
+        RmO(usize),
+        PTx(usize),
+        POb(usize),
+        PWp(usize),
+        PIn(usize),
+        SegMap(usize),
+        TokOff(*const TokenExtra, *const TokenExtra),
+        TpOff(*const TokenList, *const TokenList),
+        TokAdv(*mut TokenExtra, isize),
+        TpAdv(*mut TokenList, isize),
+        RefBuf(*const RefCntBuffer),
+        ZeroSync(usize),
+        ZeroCnt,
+        #[cfg(debug_assertions)]
+        SrcPyr,
+    }
+
+    pub(super) enum FBO<'a> {
+        S(()),
+        B(bool),
+        I(i32),
+        U8(u8),
+        U32(u32),
+        Isz(isize),
+        Mv(MV),
+        Cpi(&'a mut AV1_COMP),
+        Seq(&'a SequenceHeader),
+        Tile(&'a mut TileDataEnc),
+        TileFc(&'a mut TileDataEnc, &'a FRAME_CONTEXT),
+        CurPrev(&'a mut RefCntBuffer, Option<&'a RefCntBuffer>),
+        Cyc(&'a mut CYCLIC_REFRESH),
+        Cnt(&'a mut FRAME_COUNTS),
+        TplD(&'a TplParams),
+        TplF(&'a TplDepFrame),
+        TplS(&'a TplDepStats),
+        PTx(&'a mut [[i32; 16]; 19]),
+        POb(&'a mut [i32; 22]),
+        PWp(&'a mut i32),
+        PIn(&'a mut [[i32; 3]; 16]),
+        Seg(&'a mut [u8]),
+        TokP(*mut TokenExtra),
+        TpP(*mut TokenList),
+        RefB(Option<&'a RefCntBuffer>),
+    }
+
+    pub(super) enum FF<'b> {
+        Sgs,
+        Sc2p,
+        CmErr(*const c_char),
+        CmErrD(*const c_char, *const c_char, i32),
+        XdErr(*const c_char),
+        Rmd,
+        Free(*mut ::core::ffi::c_void),
+        Malloc(usize),
+        FreeTok,
+        Ti(usize, i32, i32),
+        Amb,
+        InitRtc,
+        EncTile(i32, i32),
+        AccRtc,
+        Dmb,
+        Ssma,
+        Grfb(usize),
+        Grd(i32, i32),
+        Tsr(i32),
+        Lmp(MV, i32, i32),
+        Gm(usize, (i32, BLOCK_SIZE, i32, i32, i32)),
+        Mvp(MV, i32, i32),
+        SetupMi,
+        SetMiOff,
+        Hti,
+        Htc,
+        Gh2(*mut u32),
+        Ghv(i32, *mut u32, *mut u32),
+        Addh(*mut u32, i32, i32, i32),
+        Htd,
+        Icl,
+        Qobj(i32, i32),
+        Fiq,
+        Ssp,
+        Srf(i32),
+        Cgmf,
+        Crfs,
+        Smf,
+        Irc,
+        Spb(i32),
+        Etrmt,
+        Etmt,
+        Apc,
+        Fpc,
+        SelTx(TX_SIZE_SEARCH_METHOD),
+        Sfbr,
+        Emrf(&'b [u32; 7], u32),
+        Sfsb,
+    }
+
+    pub(super) struct FFO {
+        pub(super) b: bool,
+        pub(super) i: i32,
+        pub(super) d: i64,
+        pub(super) mv: MV,
+        pub(super) rf: [MV_REFERENCE_FRAME; 2],
+        pub(super) q: *mut u8,
+    }
+
+    fn dispatch_row(e: &mut RowEnv<'_>, op: RowOp<'_>) -> RowOut {
+        const PC_ERR: *const c_char = c"Failed to allocate PC_TREE".as_ptr();
         match op {
             RowOp::TileInit(rd, cfl, rec, cs, ce) => {
+                let np = e.with_row(|_, ro| ro.num_planes);
                 if rd {
-                    av1_inter_mode_data_init(tile);
+                    row_ffi(e, RF::Imi);
                 }
-                av1_zero_above_context(cm, xd, cs, ce, e.tile_row);
-                av1_init_above_context(
-                    &raw mut (*cm).above_contexts,
-                    av1_num_planes(cm),
-                    e.tile_row,
-                    xd,
-                );
+                row_ffi(e, RF::Zac(cs, ce));
+                row_ffi(e, RF::Iac(np));
                 if cfl {
-                    cfl_init(&raw mut (*xd).cfl, (*cm).seq_params);
+                    row_ffi(e, RF::Cfl);
                 }
                 if rec {
-                    av1_crc32c_calculator_init(
-                        &raw mut (*(*x).txfm_search_info.mb_rd_record).crc_calculator,
-                    );
+                    row_ffi(e, RF::Crc);
                 }
+                RowOut::Unit
             }
-            RowOp::TileFinish => (*tile).abs_sum_level = (*td).abs_sum_level,
+            RowOp::TileFinish => {
+                let v = {
+                    let RBO::Td(td) = row_brw(e, RB::Td) else {
+                        unreachable!()
+                    };
+                    td.abs_sum_level
+                };
+                row_brw(e, RB::TileAbs(v));
+                RowOut::Unit
+            }
             RowOp::SetTokStart(sbr, off) => {
-                assert!(
-                    (0..MAX_TILE_ROWS as i32).contains(&e.tile_row)
-                        && (0..MAX_TILE_COLS as i32).contains(&e.tile_col)
-                );
-                let tk = &raw const (*cpi).token_info;
-                let root = (*tk).tile_tok[0][0];
-                let base = (*tk).tile_tok[e.tile_row as usize][e.tile_col as usize];
-                assert!(!root.is_null() && !base.is_null() && off >= 0);
-                if (*cm).features.allow_screen_content_tools {
-                    let base_off = base.offset_from(root);
-                    assert!(
-                        base_off >= 0
-                            && base_off
-                                .checked_add(off)
-                                .is_some_and(|n| n <= (*tk).tokens_allocated as isize)
-                    );
-                    e.tok = base.offset(off);
+                if !(0..MAX_TILE_ROWS as i32).contains(&e.p.tr)
+                    || !(0..MAX_TILE_COLS as i32).contains(&e.p.tc)
+                    || off < 0
+                {
+                    fail_ef("SetTokStart: bad tile/off");
+                }
+                let (tr, tc) = (e.p.tr as usize, e.p.tc as usize);
+                let sb_rows = {
+                    let RBO::RA0((_, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
+                    };
+                    sb_rows_in_tile(sp.mib_size_log2, ti)
+                };
+                let (sc, rt, bs, tp, cap) = {
+                    let RBO::RB0(feat, tk) = row_brw(e, RB::RB0) else {
+                        unreachable!()
+                    };
+                    (
+                        feat.allow_screen_content_tools,
+                        tk.tile_tok[0][0],
+                        tk.tile_tok[tr][tc],
+                        tk.tplist[tr][tc],
+                        tk.tokens_allocated as isize,
+                    )
+                };
+                if rt.is_null() || bs.is_null() {
+                    fail_ef("SetTokStart: null tok");
+                }
+                if sc {
+                    let RBO::Isz(bo) = row_brw(e, RB::PtrOff(bs, rt)) else {
+                        unreachable!()
+                    };
+                    if bo < 0 || !bo.checked_add(off).is_some_and(|n| n <= cap) {
+                        fail_ef("SetTokStart: tok OOB");
+                    }
+                }
+                let tp_ok = !tp.is_null();
+                if tp_ok && (sbr < 0 || sbr >= sb_rows) {
+                    fail_ef("SetTokStart: sbr OOB");
+                }
+                e.tok = if sc {
+                    let RBO::Tok1(p) = row_brw(e, RB::TokAdd(bs, off)) else {
+                        unreachable!()
+                    };
+                    p
                 } else {
-                    // Palette tokens are unused when screen-content tools are off; keep `e.tok`
-                    // anchored at the live allocation base so `SetTokEnd` and bitstream setup
-                    // never form or offset an out-of-bounds pointer even if `token_info` was
-                    // sized for a smaller earlier screen-content frame.
-                    e.tok = root;
+                    rt
+                };
+                if tp_ok {
+                    let tok = e.tok;
+                    let RBO::Tp(slot) = row_brw(e, RB::TpSlot(sbr as isize)) else {
+                        unreachable!()
+                    };
+                    slot.start = tok;
                 }
-                let tp = (*tk).tplist[e.tile_row as usize][e.tile_col as usize];
-                if !tp.is_null() {
-                    let sb_rows = av1_get_sb_rows_in_tile(cm, ti);
-                    assert!(sbr >= 0 && sbr < sb_rows);
-                    (*tp.offset(sbr as isize)).start = e.tok;
-                }
-                out = RowOut::Bool(!tp.is_null());
+                RowOut::Bool(tp_ok)
             }
             RowOp::SetTokEnd(sbr) => {
-                assert!(
-                    (0..MAX_TILE_ROWS as i32).contains(&e.tile_row)
-                        && (0..MAX_TILE_COLS as i32).contains(&e.tile_col)
-                );
-                let tp = (*cpi).token_info.tplist[e.tile_row as usize][e.tile_col as usize];
-                let sb_rows = av1_get_sb_rows_in_tile(cm, ti);
-                assert!(!tp.is_null() && sbr >= 0 && sbr < sb_rows);
-                let ent = tp.offset(sbr as isize);
-                assert!(!e.tok.is_null() && !(*ent).start.is_null());
-                let diff = if (*cm).features.allow_screen_content_tools {
-                    let d = e.tok.offset_from((*ent).start);
-                    assert!(d >= 0 && d <= (*cpi).token_info.tokens_allocated as isize);
-                    d
-                } else if e.tok == (*ent).start {
+                if !(0..MAX_TILE_ROWS as i32).contains(&e.p.tr)
+                    || !(0..MAX_TILE_COLS as i32).contains(&e.p.tc)
+                {
+                    fail_ef("SetTokEnd: bad tile");
+                }
+                let (tr, tc) = (e.p.tr as usize, e.p.tc as usize);
+                let sb_rows = {
+                    let RBO::RA0((_, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
+                    };
+                    sb_rows_in_tile(sp.mib_size_log2, ti)
+                };
+                let (sc, tp_ok, cap) = {
+                    let RBO::RB0(feat, tk) = row_brw(e, RB::RB0) else {
+                        unreachable!()
+                    };
+                    (
+                        feat.allow_screen_content_tools,
+                        !tk.tplist[tr][tc].is_null(),
+                        tk.tokens_allocated as isize,
+                    )
+                };
+                if !tp_ok || sbr < 0 || sbr >= sb_rows {
+                    fail_ef("SetTokEnd: sbr OOB");
+                }
+                let st = {
+                    let RBO::Tp(slot) = row_brw(e, RB::TpSlot(sbr as isize)) else {
+                        unreachable!()
+                    };
+                    slot.start
+                };
+                if e.tok.is_null() || st.is_null() {
+                    fail_ef("SetTokEnd: null tok");
+                }
+                let RBO::Isz(diff) = row_brw(e, RB::PtrOff(e.tok, st)) else {
+                    unreachable!()
+                };
+                let d = if sc {
+                    if diff < 0 || diff > cap {
+                        fail_ef("SetTokEnd: diff OOB");
+                    }
+                    diff
+                } else if e.tok == st {
                     0
                 } else {
-                    let d = e.tok.offset_from((*ent).start);
-                    assert!(d >= 0);
-                    d
+                    if diff < 0 {
+                        fail_ef("SetTokEnd: neg diff");
+                    }
+                    diff
                 };
-                (*ent).count = diff as u32;
-                out = RowOut::U32((*ent).count);
+                let RBO::Tp(slot) = row_brw(e, RB::TpSlot(sbr as isize)) else {
+                    unreachable!()
+                };
+                slot.count = d as u32;
+                RowOut::U32(d as u32)
             }
             RowOp::ZeroLeftCtx => {
-                if !is_token_info_allocated(&raw const (*cpi).token_info) {
+                let clear = {
+                    let RBO::RB0(_, tk) = row_brw(e, RB::RB0) else {
+                        unreachable!()
+                    };
+                    tk.tile_tok[0][0].is_null() || tk.tplist[0][0].is_null()
+                };
+                if clear {
                     e.tok = ptr::null_mut();
                 }
-                av1_zero_left_context(xd);
+                let RBO::Td(td) = row_brw(e, RB::Td) else {
+                    unreachable!()
+                };
+                let xd = &mut td.mb.e_mbd;
+                xd.left_entropy_context = [[0; 32]; 3];
+                xd.left_partition_context = [0; 32];
+                xd.left_txfm_context_buffer.fill(
+                    crate::av1::common::common_data::tx_size_high[TX_SIZES_LARGEST as usize]
+                        as TXFM_CONTEXT,
+                );
+                RowOut::Unit
             }
-            RowOp::ResetLfDelta => av1_reset_loop_filter_delta(xd, av1_num_planes(cm)),
+            RowOp::ResetLfDelta => {
+                let np = e.with_row(|_, ro| ro.num_planes);
+                let RBO::Td(td) = row_brw(e, RB::Td) else {
+                    unreachable!()
+                };
+                let xd = &mut td.mb.e_mbd;
+                reset_loop_filter_delta_fields(&mut xd.delta_lf_from_base, &mut xd.delta_lf, np);
+                RowOut::Unit
+            }
             RowOp::SyncRead(r, cw) => {
-                let emt = &raw mut (*cpi).mt_info.enc_row_mt;
-                (*emt).sync_read_ptr.expect("non-null")(&raw mut (*tile).row_mt_sync, r, cw);
-                let mut ex = false;
-                if (*cpi).mt_info.row_mt_enabled {
-                    crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*emt).mutex_));
-                    ex = (*emt).row_mt_exit;
-                    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*emt).mutex_));
-                }
-                out = RowOut::Bool(ex);
+                row_ffi(e, RF::SyncRd(r, cw));
+                let RBO::B2(rmt, _) = row_brw(e, RB::RB1) else {
+                    unreachable!()
+                };
+                let ex = if rmt {
+                    row_ffi(e, RF::Lk);
+                    let RBO::B(v) = row_brw(e, RB::RowMtExit) else {
+                        unreachable!()
+                    };
+                    row_ffi(e, RF::Ulk);
+                    v
+                } else {
+                    false
+                };
+                RowOut::Bool(ex)
             }
             RowOp::CopyRowCtx0 => {
-                let sb_cols = av1_get_sb_cols_in_tile(cm, ti);
-                assert!(!(*xd).tile_ctx.is_null() && !(*x).row_ctx.is_null() && sb_cols > 0);
-                *(*xd).tile_ctx = *(*x).row_ctx;
+                let (sc, tc_ok, rc_ok) = {
+                    let RBO::RA0((td, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
+                    };
+                    (
+                        sb_cols_in_tile(sp.mib_size_log2, ti),
+                        !td.mb.e_mbd.tile_ctx.is_null(),
+                        !td.mb.row_ctx.is_null(),
+                    )
+                };
+                if !tc_ok || !rc_ok || sc <= 0 {
+                    fail_ef("CopyRowCtx0: invalid");
+                }
+                let RBO::RCtx(tc, rc) = row_brw(e, RB::RowCtx(sc as usize)) else {
+                    unreachable!()
+                };
+                ::core::slice::from_mut(tc).copy_from_slice(::core::slice::from_ref(&rc[0]));
+                RowOut::Unit
             }
             RowOp::AvgRowCtx(tr) => {
-                let sb_cols = av1_get_sb_cols_in_tile(cm, ti);
-                assert!(
-                    !(*xd).tile_ctx.is_null() && !(*x).row_ctx.is_null() && tr >= 0 && tr < sb_cols
-                );
-                av1_avg_cdf_symbols(
-                    (*xd).tile_ctx,
-                    (*x).row_ctx.offset(tr as isize),
-                    AVG_CDF_WEIGHT_LEFT,
-                    AVG_CDF_WEIGHT_TOP_RIGHT,
-                );
+                let (sc, tc_ok, rc_ok) = {
+                    let RBO::RA0((td, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
+                    };
+                    (
+                        sb_cols_in_tile(sp.mib_size_log2, ti),
+                        !td.mb.e_mbd.tile_ctx.is_null(),
+                        !td.mb.row_ctx.is_null(),
+                    )
+                };
+                if !tc_ok || !rc_ok || tr < 0 || tr >= sc {
+                    fail_ef("AvgRowCtx: OOB");
+                }
+                row_ffi(e, RF::Acdf(tr as usize));
+                RowOut::Unit
             }
             RowOp::SaveRowCtx(c) => {
-                let sb_cols = av1_get_sb_cols_in_tile(cm, ti);
-                assert!(
-                    !(*xd).tile_ctx.is_null() && !(*x).row_ctx.is_null() && c >= 0 && c < sb_cols
-                );
-                *(*x).row_ctx.offset(c as isize) = *(*xd).tile_ctx;
-            }
-            RowOp::SyncWrite(r, c, cols) => (*cpi)
-                .mt_info
-                .enc_row_mt
-                .sync_write_ptr
-                .expect("non-null")(
-                &raw mut (*tile).row_mt_sync, r, c, cols
-            ),
-            RowOp::SbPrep(r, c) => {
-                let mp = &raw const (*cm).mi_params;
-                assert!(r >= 0 && c >= 0 && r < (*mp).mi_rows && c < (*mp).mi_cols);
-                av1_set_cost_upd_freq(cpi, td, ti, r, c);
-                (*x).cb_coef_buff = av1_get_cb_coeff_buffer(cpi, r, c);
-                let seg = &raw const (*cm).seg;
-                let sk = if (*seg).enabled != 0 {
-                    let m = if (*seg).update_map != 0 {
-                        (*cpi).enc_seg.map
-                    } else {
-                        (*cm).last_frame_seg_map
+                let (sc, tc_ok, rc_ok) = {
+                    let RBO::RA0((td, _, _, sp, ti), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
                     };
-                    segfeature_active(
-                        seg,
-                        if !m.is_null() {
-                            get_segment_id(mp, m, sb, r, c)
-                        } else {
-                            0
-                        },
-                        SEG_LVL_SKIP as SEG_LVL_FEATURES,
+                    (
+                        sb_cols_in_tile(sp.mib_size_log2, ti),
+                        !td.mb.e_mbd.tile_ctx.is_null(),
+                        !td.mb.row_ctx.is_null(),
                     )
+                };
+                if !tc_ok || !rc_ok || c < 0 || c >= sc {
+                    fail_ef("SaveRowCtx: OOB");
+                }
+                let RBO::RCtx(tc, rc) = row_brw(e, RB::RowCtx(sc as usize)) else {
+                    unreachable!()
+                };
+                ::core::slice::from_mut(&mut rc[c as usize])
+                    .copy_from_slice(::core::slice::from_ref(tc));
+                RowOut::Unit
+            }
+            RowOp::SyncWrite(r, c, cols) => {
+                row_ffi(e, RF::SyncWr(r, c, cols));
+                RowOut::Unit
+            }
+            RowOp::SbPrep(r, c) => {
+                let (mr, mc) = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    (mp.mi_rows, mp.mi_cols)
+                };
+                if r < 0 || c < 0 || r >= mr || c >= mc {
+                    fail_ef("SbPrep: OOB");
+                }
+                row_ffi(e, RF::Scuf(r, c));
+                row_ffi(e, RF::Gcb(r, c));
+                let (seg_en, map) = {
+                    let RBO::Seg(s, em, lm) = row_brw(e, RB::Seg) else {
+                        unreachable!()
+                    };
+                    (s.enabled != 0, if s.update_map != 0 { em } else { lm })
+                };
+                let sid = if seg_en && !map.is_null() {
+                    row_ffi(e, RF::Gseg(map, r, c)).u
                 } else {
                     0
                 };
-                let hog = is_gradient_caching_for_hog_enabled(cpi);
-                out =
-                    RowOut::SbPrepOut(sk, hog, is_src_var_for_4x4_sub_blocks_caching_enabled(cpi));
+                let sk = if seg_en {
+                    let RBO::Seg(s, ..) = row_brw(e, RB::Seg) else {
+                        unreachable!()
+                    };
+                    i32::from(is_segfeature_active(
+                        s,
+                        sid,
+                        SEG_LVL_SKIP as SEG_LVL_FEATURES,
+                    ))
+                } else {
+                    0
+                };
+                RowOut::SbPrepOut(sk, row_ffi(e, RF::Ghog).b, row_ffi(e, RF::Sv4).b)
             }
             RowOp::ComputeGrad(pl) => {
                 let pi = pl as usize;
-                assert!(pi < 2 && !(*x).pixel_gradient_info.is_null());
-                let (g, st, hbd) = (
-                    (*x).pixel_gradient_info
-                        .offset((pl as i32 * MAX_SB_SQUARE) as isize),
-                    (*x).plane[pi].src.stride,
-                    is_cur_buf_hbd(xd) != 0,
-                );
+                if pi >= 2 {
+                    fail_ef("ComputeGrad: plane OOB");
+                }
+                let RBO::B(hbd) = row_brw(e, RB::Hbd) else {
+                    unreachable!()
+                };
+                let (ok, sb, ssx, ssy, st) = {
+                    let RBO::RA0((td, _, _, sp, _), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
+                    };
+                    let xd = &td.mb.e_mbd;
+                    (
+                        !td.mb.pixel_gradient_info.is_null(),
+                        sp.sb_size,
+                        xd.plane[pi].subsampling_x,
+                        xd.plane[pi].subsampling_y,
+                        td.mb.plane[pi].src.stride,
+                    )
+                };
+                if !ok {
+                    fail_ef("ComputeGrad: null pixel_gradient_info");
+                }
                 let (sw, sh) = (
-                    i32::from(block_size_wide[sb as usize]) >> (*xd).plane[pi].subsampling_x,
-                    i32::from(block_size_high[sb as usize]) >> (*xd).plane[pi].subsampling_y,
+                    i32::from(block_size_wide[sb as usize]) >> ssx,
+                    i32::from(block_size_high[sb as usize]) >> ssy,
                 );
-                assert!(sw >= 0 && sh >= 0 && (sw * sh) <= MAX_SB_SQUARE);
+                let area = sw.checked_mul(sh).unwrap_or(-1);
+                if sw < 0 || sh < 0 || area < 0 || area > MAX_SB_SQUARE {
+                    fail_ef("ComputeGrad: bad dims");
+                }
                 if sw >= 3 && sh >= 3 && st >= sw {
-                    let sl = (sh - 1) as usize * st as usize + sw as usize;
-                    let gd = ::core::slice::from_raw_parts_mut(g.cast(), (sh * sw) as usize);
+                    let slen = usize::try_from(sh - 1)
+                        .ok()
+                        .and_then(|r| usize::try_from(st).ok().and_then(|s| r.checked_mul(s)))
+                        .and_then(|v| v.checked_add(sw as usize))
+                        .unwrap_or_else(|| fail_ef("ComputeGrad: len overflow"));
+                    let glen = area as usize;
                     if hbd {
-                        let s = ::core::slice::from_raw_parts(
-                            CONVERT_TO_SHORTPTR((*x).plane[pi].src.buf),
-                            sl,
-                        );
+                        let RBO::GU16((s, gd)) = row_brw(e, RB::GradU16(pi, slen, glen)) else {
+                            unreachable!()
+                        };
                         #[cfg(target_arch = "x86_64")]
                         if crate::fast_paths::avx2_enabled() {
-                            crate::fast_paths::compute_gradient_info_sb_u16_avx2(
-                                s,
-                                st as usize,
-                                sw as usize,
-                                sh as usize,
-                                gd,
-                            );
+                            use crate::fast_paths::compute_gradient_info_sb_u16_avx2 as g16;
+                            // SAFETY: `avx2_enabled()` verified AVX2 support; `s`/`gd` bounds validated above.
+                            unsafe { g16(s, st as usize, sw as usize, sh as usize, gd) };
                             return RowOut::Unit;
                         }
                         core::run_grad_u16(s, st, sw, sh, gd);
                     } else {
-                        let s = ::core::slice::from_raw_parts((*x).plane[pi].src.buf, sl);
+                        let RBO::GU8((s, gd)) = row_brw(e, RB::GradU8(pi, slen, glen)) else {
+                            unreachable!()
+                        };
                         #[cfg(target_arch = "x86_64")]
                         if crate::fast_paths::avx2_enabled() {
-                            crate::fast_paths::compute_gradient_info_sb_u8_avx2(
-                                s,
-                                st as usize,
-                                sw as usize,
-                                sh as usize,
-                                gd,
-                            );
+                            use crate::fast_paths::compute_gradient_info_sb_u8_avx2 as g8;
+                            // SAFETY: `avx2_enabled()` verified AVX2 support; `s`/`gd` bounds validated above.
+                            unsafe { g8(s, st as usize, sw as usize, sh as usize, gd) };
                             return RowOut::Unit;
                         }
                         core::run_grad_u8(s, st, sw, sh, gd);
                     }
-                } else if hbd {
-                    let s = CONVERT_TO_SHORTPTR((*x).plane[pi].src.buf);
-                    core::compute_gradient_info_fallback_u16(
-                        |r, c| *s.offset((r * st + c) as isize),
-                        sw,
-                        sh,
-                        |idx, z, a, b| {
-                            let slot = g.add(idx);
-                            (
-                                (*slot).is_dx_zero,
-                                (*slot).abs_dx_abs_dy_sum,
-                                (*slot).hist_bin_idx,
-                            ) = (z, a, b);
-                        },
-                        |dx, dy| get_hist_bin_idx(dx, dy),
-                    );
                 } else {
-                    let s = (*x).plane[pi].src.buf;
-                    core::compute_gradient_info_fallback_u8(
-                        |r, c| *s.offset((r * st + c) as isize),
-                        sw,
-                        sh,
-                        |idx, z, a, b| {
-                            let slot = g.add(idx);
-                            (
-                                (*slot).is_dx_zero,
-                                (*slot).abs_dx_abs_dy_sum,
-                                (*slot).hist_bin_idx,
-                            ) = (z, a, b);
-                        },
-                        |dx, dy| get_hist_bin_idx(dx, dy),
-                    );
+                    let set = |e: &mut RowEnv<'_>, idx: usize, z, a, b| {
+                        let RBO::GSlot(slot) =
+                            row_brw(e, RB::GSlot(pi * MAX_SB_SQUARE as usize + idx))
+                        else {
+                            unreachable!()
+                        };
+                        (slot.is_dx_zero, slot.abs_dx_abs_dy_sum, slot.hist_bin_idx) = (z, a, b);
+                    };
+                    if hbd {
+                        core::compute_gradient_info_fallback(
+                            e,
+                            |e, r, c| {
+                                let off =
+                                    isize::try_from(i64::from(r) * i64::from(st) + i64::from(c))
+                                        .unwrap_or_else(|_| fail_ef("grad off"));
+                                let RBO::U16(v) = row_brw(e, RB::PxU16(pi, off)) else {
+                                    unreachable!()
+                                };
+                                v
+                            },
+                            sw,
+                            sh,
+                            set,
+                            get_hist_bin_idx,
+                        );
+                    } else {
+                        core::compute_gradient_info_fallback(
+                            e,
+                            |e, r, c| {
+                                let off =
+                                    isize::try_from(i64::from(r) * i64::from(st) + i64::from(c))
+                                        .unwrap_or_else(|_| fail_ef("grad off"));
+                                let RBO::U8(v) = row_brw(e, RB::PxU8(pi, off)) else {
+                                    unreachable!()
+                                };
+                                v
+                            },
+                            sw,
+                            sh,
+                            set,
+                            get_hist_bin_idx,
+                        );
+                    }
                 }
+                RowOut::Unit
             }
             RowOp::InitSrcVar4x4 => {
+                let (sb, ok) = {
+                    let RBO::RA0((td, _, _, sp, _), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
+                    };
+                    (sp.sb_size, !td.mb.src_var_info_of_4x4_sub_blocks.is_null())
+                };
                 let n =
                     usize::from(mi_size_wide[sb as usize]) * usize::from(mi_size_high[sb as usize]);
-                assert!(!(*x).src_var_info_of_4x4_sub_blocks.is_null() && n <= 1024);
-                core::init_src_var_info_4x4(
-                    ::core::slice::from_raw_parts_mut(
-                        (*x).src_var_info_of_4x4_sub_blocks.cast(),
-                        n,
-                    ),
-                    sb,
-                );
+                if !ok || n > 1024 {
+                    fail_ef("InitSrcVar4x4: invalid");
+                }
+                let RBO::SV(buf) = row_brw(e, RB::SrcVar(n)) else {
+                    unreachable!()
+                };
+                core::init_src_var_info_4x4(buf, sb);
+                RowOut::Unit
             }
             RowOp::SetCellDeltaLf(r, c, dlf, lfc) => {
-                let mp = &raw const (*cm).mi_params;
-                assert!(
-                    !(*mp).mi_alloc.is_null()
-                        && r >= 0
-                        && c >= 0
-                        && r < (*mp).mi_rows
-                        && c < (*mp).mi_cols
-                        && lfc <= FRAME_LF_COUNT as usize
-                );
-                let idx = get_mi_grid_idx(mp, r, c);
-                assert!(idx >= 0 && idx < (*mp).mi_alloc_size);
-                let cell = (*mp).mi_alloc.offset(idx as isize);
-                (*cell).delta_lf_from_base = dlf;
-                (&mut (*cell).delta_lf)[..lfc].fill(dlf);
+                let idx = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    if mp.mi_alloc.is_null()
+                        || r < 0
+                        || c < 0
+                        || r >= mp.mi_rows
+                        || c >= mp.mi_cols
+                        || lfc > FRAME_LF_COUNT as usize
+                    {
+                        fail_ef("SetCellDeltaLf: OOB");
+                    }
+                    let idx = mi_grid_idx(mp, r, c);
+                    if idx < 0 || idx >= mp.mi_alloc_size {
+                        fail_ef("SetCellDeltaLf: idx OOB");
+                    }
+                    idx as usize
+                };
+                let RBO::MiA(cell) = row_brw(e, RB::MiAlloc(idx)) else {
+                    unreachable!()
+                };
+                cell.delta_lf_from_base = dlf;
+                cell.delta_lf[..lfc].fill(dlf);
+                RowOut::Unit
             }
             RowOp::SetupSrcPlanes(bs, r, c) => {
-                av1_setup_src_planes(x, (*cpi).source, r, c, av1_num_planes(cm), bs)
+                row_ffi(e, RF::Ssp(bs, r, c));
+                RowOut::Unit
             }
             RowOp::QueryDeltaQ(k, r, c) => {
-                out = RowOut::I32(match k {
+                let v = match k {
                     DeltaQKind::Ducky(i) => {
-                        let q_ptr = (*cpi).ducky_encode_info.frame_info.superblock_encode_qindex;
-                        let sp = (*cm).seq_params;
-                        let sb_rows =
-                            ((*cm).mi_params.mi_rows + (*sp).mib_size - 1) >> (*sp).mib_size_log2;
-                        let sb_cols =
-                            ((*cm).mi_params.mi_cols + (*sp).mib_size - 1) >> (*sp).mib_size_log2;
-                        assert!(!q_ptr.is_null() && i >= 0 && i < (sb_rows * sb_cols) as isize);
-                        *q_ptr.offset(i)
+                        let (ms, l2) = {
+                            let RBO::RA0((_, _, _, sp, _), ..) = row_brw(e, RB::RA0) else {
+                                unreachable!()
+                            };
+                            (sp.mib_size, sp.mib_size_log2)
+                        };
+                        let (mr, mc) = {
+                            let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                                unreachable!()
+                            };
+                            (mp.mi_rows, mp.mi_cols)
+                        };
+                        let ok = {
+                            let RBO::Dfi(dfi) = row_brw(e, RB::Dfi) else {
+                                unreachable!()
+                            };
+                            !dfi.superblock_encode_qindex.is_null()
+                        };
+                        if !ok || i < 0 || !(0..=30).contains(&l2) {
+                            fail_ef("Ducky: invalid");
+                        }
+                        let sbr = (i64::from(mr) + i64::from(ms) - 1) >> l2;
+                        let sbc = (i64::from(mc) + i64::from(ms) - 1) >> l2;
+                        let cap = usize::try_from(sbr)
+                            .ok()
+                            .and_then(|a| usize::try_from(sbc).ok().and_then(|b| a.checked_mul(b)))
+                            .unwrap_or(0);
+                        if (i as usize) >= cap {
+                            fail_ef("Ducky: idx OOB");
+                        }
+                        let RBO::I32(v) = row_brw(e, RB::Dq(i as usize)) else {
+                            unreachable!()
+                        };
+                        v
                     }
                     DeltaQKind::Perceptual => {
                         let en = if DELTA_Q_PERCEPTUAL_MODULATION == 1 {
-                            av1_block_wavelet_energy_level(cpi, x, sb)
+                            row_ffi(e, RF::Bwel).i
                         } else {
-                            av1_log_block_var(cpi, x, sb)
+                            row_ffi(e, RF::Lbv).i
                         };
-                        (*x).sb_energy_level = en;
-                        av1_compute_q_from_energy_level_deltaq_mode(cpi, en)
+                        let RBO::Td(td) = row_brw(e, RB::Td) else {
+                            unreachable!()
+                        };
+                        td.mb.sb_energy_level = en;
+                        row_ffi(e, RF::Cqel(en)).i
                     }
-                    DeltaQKind::Objective => {
-                        av1_get_q_for_deltaq_objective(cpi, td, ptr::null_mut(), sb, r, c)
-                    }
-                    DeltaQKind::PerceptualAi => av1_get_sbq_perceptual_ai(cpi, sb, r, c),
-                    DeltaQKind::UserRating => av1_get_sbq_user_rating_based(cpi, r, c),
-                    DeltaQKind::Hdr => av1_get_q_for_hdr(cpi, x, sb, r, c),
-                    DeltaQKind::VarBoost => av1_get_sbq_variance_boost(cpi, x),
-                });
+                    DeltaQKind::Objective => row_ffi(e, RF::Qobj(r, c)).i,
+                    DeltaQKind::PerceptualAi => row_ffi(e, RF::Qai(r, c)).i,
+                    DeltaQKind::UserRating => row_ffi(e, RF::Qusr(r, c)).i,
+                    DeltaQKind::Hdr => row_ffi(e, RF::Qhdr(r, c)).i,
+                    DeltaQKind::VarBoost => row_ffi(e, RF::Qvb).i,
+                };
+                RowOut::I32(v)
             }
-            RowOp::AdjustQ(res, cbq, q) => {
-                out = RowOut::I32(av1_adjust_q_from_delta_q_res(res, cbq, q))
-            }
+            RowOp::AdjustQ(res, cbq, q) => RowOut::I32(row_ffi(e, RF::Adjq(res, cbq, q)).i),
             RowOp::SetOffsetsAndQuant(r, c, q) => {
-                av1_set_offsets(cpi, ti, x, r, c, sb);
-                (**(*xd).mi).current_qindex = q;
-                av1_init_plane_quantizers(cpi, x, i32::from((**(*xd).mi).segment_id()), 0);
+                row_ffi(e, RF::So(r, c));
+                let sid = {
+                    let RBO::MiA(mi) = row_brw(e, RB::CurMi) else {
+                        unreachable!()
+                    };
+                    mi.current_qindex = q;
+                    i32::from(mi.segment_id())
+                };
+                row_ffi(e, RF::Ipq(sid));
+                RowOut::Unit
             }
             RowOp::InitSms(r, c) => {
-                av1_init_simple_motion_search_mvs_for_sb(cpi, ti, x, (*td).sms_root, r, c)
+                row_ffi(e, RF::Isms(r, c));
+                RowOut::Unit
             }
             RowOp::InitRefFrameSpace(r, c, ov) => {
-                let ppi = (*cpi).ppi;
-                assert!(!ppi.is_null());
-                let (tpl, fi) = (&raw mut (*ppi).tpl_data, (*cpi).gf_frame_index as i32);
-                let ready = if (*tpl).ready != 0 && (0..MAX_TPL_FRAME_IDX).contains(&fi) {
-                    assert!(!(*tpl).tpl_frame.is_null());
-                    av1_tpl_stats_ready(tpl, fi) != 0
+                let RBO::B(has_p) = row_brw(e, RB::RB1b) else {
+                    unreachable!()
+                };
+                let sb = {
+                    let RBO::RA0((_, _, _, sp, _), ..) = row_brw(e, RB::RA0) else {
+                        unreachable!()
+                    };
+                    sp.sb_size
+                };
+                let mr = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    mp.mi_rows
+                };
+                if !has_p {
+                    fail_ef("InitRefFrameSpace: null ppi");
+                }
+                let RBO::I32(suw) = row_brw(e, RB::SrW) else {
+                    unreachable!()
+                };
+                let RBO::U8(ssd) = row_brw(e, RB::SrD) else {
+                    unreachable!()
+                };
+                let (rdy, tf_ok, fi, l2) = {
+                    let RBO::TplD(tpl, fi) = row_brw(e, RB::TplD) else {
+                        unreachable!()
+                    };
+                    (
+                        tpl.ready != 0,
+                        !tpl.tpl_frame.is_null(),
+                        fi,
+                        tpl.tpl_stats_block_mis_log2,
+                    )
+                };
+                let elig = if rdy && (0..MAX_TPL_FRAME_IDX).contains(&fi) {
+                    if !tf_ok {
+                        fail_ef("InitRefFrameSpace: null tpl_frame");
+                    }
+                    row_ffi(e, RF::Tsr(fi)).b && row_ffi(e, RF::Tple(fi)).b
                 } else {
                     false
                 };
-                if ready && is_frame_tpl_eligible(&raw const (*ppi).gf_group, fi as u8) != 0 {
-                    (*x).tpl_keep_ref_frame = if ov {
+                if elig {
+                    let keep = if ov {
                         [1; 8]
                     } else {
-                        let tf = (*tpl).tpl_frame.offset(fi as isize);
-                        let ts = (*tf).tpl_stats_ptr;
-                        core::compute_tpl_keep_ref_frame(
-                            sb,
-                            r,
-                            c,
-                            (*cm).mi_params.mi_rows,
-                            (*cm).superres_upscaled_width,
-                            (*cm).superres_scale_denominator,
-                            (*tf).stride,
-                            (*tpl).tpl_stats_block_mis_log2,
-                            |p| (*ts.offset(p as isize)).pred_error,
-                        )
+                        let (w, h, st, ptr_ok) = {
+                            let RBO::TplF(tf) = row_brw(e, RB::TplF(fi as usize)) else {
+                                unreachable!()
+                            };
+                            (tf.width, tf.height, tf.stride, !tf.tpl_stats_ptr.is_null())
+                        };
+                        if !ptr_ok {
+                            fail_ef("InitRefFrameSpace: null tpl_stats_ptr");
+                        }
+                        let cap = usize::try_from(w)
+                            .ok()
+                            .and_then(|a| usize::try_from(h).ok().and_then(|b| a.checked_mul(b)))
+                            .unwrap_or(0);
+                        let RBO::TplS(ts) = row_brw(e, RB::TplSl(fi as usize, cap)) else {
+                            unreachable!()
+                        };
+                        core::compute_tpl_keep_ref_frame(sb, r, c, mr, suw, ssd, st, l2, |p| {
+                            ts[usize::try_from(p).unwrap_or_else(|_| fail_ef("tpl pos OOB"))]
+                                .pred_error
+                        })
                     };
+                    let RBO::Td(td) = row_brw(e, RB::Td) else {
+                        unreachable!()
+                    };
+                    td.mb.tpl_keep_ref_frame = keep;
                 }
+                RowOut::Unit
             }
-            RowOp::TplRdmultSetupSb(r, c) => av1_tpl_rdmult_setup_sb(cpi, x, sb, r, c),
+            RowOp::TplRdmultSetupSb(r, c) => {
+                row_ffi(e, RF::Trsb(r, c));
+                RowOut::Unit
+            }
             RowOp::ResetRdRecAndStats(rc) => {
-                reset_mb_rd_record((*x).txfm_search_info.mb_rd_record);
-                av1_invalid_rd_stats(rc);
+                row_ffi(e, RF::Rmrr);
+                row_ffi(e, RF::Irds(rc));
+                RowOut::Unit
             }
-            RowOp::InvalidRdStats(rc) => av1_invalid_rd_stats(rc),
+            RowOp::InvalidRdStats(rc) => {
+                row_ffi(e, RF::Irds(rc));
+                RowOut::Unit
+            }
             RowOp::SetFixedPart(r, c, bs) => {
-                av1_set_offsets(cpi, ti, x, r, c, sb);
-                av1_set_fixed_partitioning(cpi, ti, mi_at(r, c), r, c, bs);
+                row_ffi(e, RF::So(r, c));
+                let g = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    mi_grid_idx(mp, r, c) as isize
+                };
+                row_ffi(e, RF::Sfp(g, r, c, bs));
+                RowOut::Unit
             }
             RowOp::VarBasedPart(r, c) => {
-                av1_set_offsets(cpi, ti, x, r, c, sb);
-                av1_choose_var_based_partitioning(cpi, ti, td, x, r, c);
+                row_ffi(e, RF::So(r, c));
+                row_ffi(e, RF::Vbp(r, c));
+                RowOut::Unit
             }
             RowOp::SetCdefStrength(mr, mc, r, c) => {
-                let mp = &raw const (*cm).mi_params;
-                assert!(!(*mp).mi_grid_base.is_null() && mr >= 0 && mc >= 0 && r >= 0 && c >= 0);
-                let gidx = get_mi_grid_idx(mp, mr, mc)
-                    + r * MI_SIZE_64X64 * (*mp).mi_stride
-                    + c * MI_SIZE_64X64;
-                assert!(gidx >= 0 && gidx < (*mp).mi_grid_size);
-                let cell = *(*mp).mi_grid_base.offset(gidx as isize);
-                if !cell.is_null() {
-                    (*cell).set_cdef_strength(1);
+                let gidx = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    if mp.mi_grid_base.is_null() || mr < 0 || mc < 0 || r < 0 || c < 0 {
+                        fail_ef("SetCdefStrength: invalid");
+                    }
+                    let g = i64::from(mi_grid_idx(mp, mr, mc))
+                        .checked_add(
+                            i64::from(r)
+                                .checked_mul(i64::from(MI_SIZE_64X64))
+                                .and_then(|v| v.checked_mul(i64::from(mp.mi_stride)))
+                                .unwrap_or(-1),
+                        )
+                        .and_then(|v| {
+                            v.checked_add(
+                                i64::from(c)
+                                    .checked_mul(i64::from(MI_SIZE_64X64))
+                                    .unwrap_or(-1),
+                            )
+                        })
+                        .unwrap_or(-1);
+                    if g < 0 || g >= i64::from(mp.mi_grid_size) {
+                        fail_ef("SetCdefStrength: gidx OOB");
+                    }
+                    g as usize
+                };
+                if let RBO::Cdef(Some(m)) = row_brw(e, RB::Cdef(gidx)) {
+                    m.set_cdef_strength(1);
                 }
+                RowOut::Unit
             }
             RowOp::NonRdUsePart(r, c) => {
-                set_cb_offsets((&raw mut (*x).cb_offset).cast(), 0, 0);
-                av1_nonrd_use_partition(
-                    cpi,
-                    td,
-                    tile,
-                    mi_at(r, c),
-                    &raw mut e.tok,
-                    r,
-                    c,
-                    sb,
-                    (*td).pc_root,
-                );
+                row_ffi(e, RF::CbOff);
+                let g = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    mi_grid_idx(mp, r, c) as isize
+                };
+                row_ffi(e, RF::Nrup(g, r, c));
+                RowOut::Unit
             }
             RowOp::AllocPcRoot => {
-                (*td).pc_root = av1_alloc_pc_tree_node(sb);
-                if (*td).pc_root.is_null() {
-                    aom_internal_error(
-                        (*xd).error_info as *mut aom_internal_error_info,
-                        AOM_CODEC_MEM_ERROR,
-                        b"Failed to allocate PC_TREE\0".as_ptr().cast(),
-                    );
+                row_ffi(e, RF::Apc);
+                let null = {
+                    let RBO::Td(td) = row_brw(e, RB::Td) else {
+                        unreachable!()
+                    };
+                    td.pc_root.is_null()
+                };
+                if null {
+                    row_ffi(e, RF::XdErr(PC_ERR));
                 }
+                RowOut::Unit
             }
             RowOp::RdUsePart(r, c) => {
-                let (mut dr, mut dd) = (0, 0_i64);
-                av1_rd_use_partition(
-                    cpi,
-                    td,
-                    tile,
-                    mi_at(r, c),
-                    &raw mut e.tok,
-                    r,
-                    c,
-                    sb,
-                    &raw mut dr,
-                    &raw mut dd,
-                    1,
-                    (*td).pc_root,
-                );
-                av1_free_pc_tree_recursive(
-                    (*td).pc_root,
-                    av1_num_planes(cm),
-                    0,
-                    0,
-                    (*cpi).sf.part_sf.partition_search_type,
-                );
-                (*td).pc_root = ptr::null_mut();
+                let g = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    mi_grid_idx(mp, r, c) as isize
+                };
+                row_ffi(e, RF::Rup(g, r, c));
+                row_ffi(e, RF::Fpc);
+                let RBO::Td(td) = row_brw(e, RB::Td) else {
+                    unreachable!()
+                };
+                td.pc_root = ptr::null_mut();
+                RowOut::Unit
             }
             RowOp::GetTplAndResetSms(r, c) => {
-                av1_get_tpl_stats_sb(cpi, sb, r, c, &raw mut (*x).sb_enc);
-                av1_reset_simple_motion_tree_partition((*td).sms_root, sb);
+                row_ffi(e, RF::Gtpl(r, c));
+                row_ffi(e, RF::Rsms);
+                RowOut::Unit
             }
-            RowOp::PredictMaxPart(r, c) => {
-                let mut f = [0.0_f32; 13];
-                av1_get_max_min_partition_features(cpi, x, r, c, f.as_mut_ptr());
-                out = RowOut::BlockSize(av1_predict_max_partition(cpi, x, f.as_ptr()));
-            }
+            RowOp::PredictMaxPart(r, c) => RowOut::BlockSize(row_ffi(e, RF::Gpf(r, c)).bs),
             RowOp::XdErrorSetjmp => {
-                out =
-                    RowOut::Bool((*((*xd).error_info as *mut aom_internal_error_info)).setjmp != 0)
+                let RBO::B(v) = row_brw(e, RB::XdSj) else {
+                    unreachable!()
+                };
+                RowOut::Bool(v)
             }
             RowOp::XdMemError(sp) => {
-                report_mem_err((*xd).error_info as *mut aom_internal_error_info, sp)
+                if cfg!(debug_assertions) {
+                    row_ffi(
+                        e,
+                        RF::XdErrD(sp.dbg.as_ptr().cast(), sp.file.as_ptr(), sp.line as i32),
+                    );
+                } else {
+                    row_ffi(e, RF::XdErr(sp.rel.as_ptr().cast()));
+                }
+                RowOut::Unit
             }
-            RowOp::BackupSb(k, r, c) => av1_backup_sb_state(
-                match k {
-                    SbBufKind::Cache => (*x).sb_stats_cache,
-                    SbBufKind::FpStats => (*x).sb_fp_stats,
-                },
-                cpi,
-                td,
-                tile,
-                r,
-                c,
-            ),
-            RowOp::RestoreSbKeepQ(k, r, c) => {
-                let (p, idx) = (
+            RowOp::BackupSb(k, r, c) => {
+                row_ffi(
+                    e,
                     match k {
-                        SbBufKind::Cache => (*x).sb_stats_cache,
-                        SbBufKind::FpStats => (*x).sb_fp_stats,
+                        SbBufKind::Cache => RF::BsbC(r, c),
+                        SbBufKind::FpStats => RF::BsbF(r, c),
                     },
-                    get_alloc_mi_idx(&raw const (*cm).mi_params, r, c) as isize,
                 );
-                let bq = (*(*cm).mi_params.mi_alloc.offset(idx)).current_qindex;
-                av1_reset_mbmi(&raw mut (*cm).mi_params, sb, r, c);
-                av1_restore_sb_state(p, cpi, td, tile, r, c);
-                (*(*cm).mi_params.mi_alloc.offset(idx)).current_qindex = bq;
+                RowOut::Unit
+            }
+            RowOp::RestoreSbKeepQ(k, r, c) => {
+                let idx = {
+                    let RBO::RA1(mp) = row_brw(e, RB::RA1) else {
+                        unreachable!()
+                    };
+                    let idx = alloc_mi_idx(mp, r, c);
+                    if mp.mi_alloc.is_null() || idx < 0 || idx >= mp.mi_alloc_size {
+                        fail_ef("RestoreSbKeepQ: idx OOB");
+                    }
+                    idx as usize
+                };
+                let bq = {
+                    let RBO::MiA(cell) = row_brw(e, RB::MiAlloc(idx)) else {
+                        unreachable!()
+                    };
+                    cell.current_qindex
+                };
+                row_ffi(e, RF::Rmi(r, c));
+                row_ffi(
+                    e,
+                    match k {
+                        SbBufKind::Cache => RF::RsbC(r, c),
+                        SbBufKind::FpStats => RF::RsbF(r, c),
+                    },
+                );
+                let RBO::MiA(cell) = row_brw(e, RB::MiAlloc(idx)) else {
+                    unreachable!()
+                };
+                cell.current_qindex = bq;
+                RowOut::Unit
             }
             RowOp::RestoreSbMultipass(r, c) => {
-                av1_reset_mbmi(&raw mut (*cm).mi_params, sb, r, c);
-                av1_reset_simple_motion_tree_partition((*td).sms_root, sb);
-                av1_restore_sb_state((*x).sb_fp_stats, cpi, td, tile, r, c);
+                row_ffi(e, RF::Rmi(r, c));
+                row_ffi(e, RF::Rsms);
+                row_ffi(e, RF::RsbF(r, c));
+                RowOut::Unit
             }
             RowOp::FreeSbBuf(k) => {
-                let d = match k {
-                    SbBufKind::Cache => &raw mut (*x).sb_stats_cache,
-                    SbBufKind::FpStats => &raw mut (*x).sb_fp_stats,
+                let old = {
+                    let RBO::Td(td) = row_brw(e, RB::Td) else {
+                        unreachable!()
+                    };
+                    let d = match k {
+                        SbBufKind::Cache => &mut td.mb.sb_stats_cache,
+                        SbBufKind::FpStats => &mut td.mb.sb_fp_stats,
+                    };
+                    let p = *d;
+                    *d = ptr::null_mut();
+                    p
                 };
-                aom_free((*d).cast());
-                *d = ptr::null_mut();
+                row_ffi(e, RF::Free(old.cast()));
+                RowOut::Unit
             }
             RowOp::RdPickPart(r, c, rdc, m) => {
-                let v = *rdc;
-                av1_rd_pick_partition(
-                    cpi,
-                    td,
-                    tile,
-                    &raw mut e.tok,
-                    r,
-                    c,
-                    sb,
-                    rdc,
-                    v,
-                    (*td).pc_root,
-                    (*td).sms_root,
-                    ptr::null_mut(),
-                    m,
-                    ptr::null_mut(),
-                );
+                row_ffi(e, RF::Rpp(r, c, rdc, m));
+                RowOut::Unit
             }
-            RowOp::InterModeDataFit => av1_inter_mode_data_fit(tile, (*x).rdmult),
+            RowOp::InterModeDataFit => {
+                row_ffi(e, RF::Imf);
+                RowOut::Unit
+            }
             RowOp::ReadSad64(idx, nc, is_128) => {
-                let len = (*cpi).src_sad_blk_alloc_size as isize;
-                assert!(!(*cpi).src_sad_blk_64x64.is_null() && idx >= 0 && nc >= 0);
-                if is_128 {
-                    assert!(idx
-                        .checked_add(nc)
-                        .and_then(|v| v.checked_add(1))
-                        .is_some_and(|m| m < len));
-                } else {
-                    assert!(idx < len);
+                let RBO::B(has_sad) = row_brw(e, RB::RB3) else {
+                    unreachable!()
+                };
+                let RBO::I32(raw_len) = row_brw(e, RB::SadLen) else {
+                    unreachable!()
+                };
+                if !has_sad || raw_len < 0 {
+                    fail_ef("ReadSad64: null");
                 }
-                let d = (*cpi).src_sad_blk_64x64.offset(idx);
-                out = RowOut::U64(if is_128 {
-                    (*d).wrapping_add(*d.offset(1))
-                        .wrapping_add(*d.offset(nc))
-                        .wrapping_add(*d.offset(nc + 1))
+                let RBO::Sad(s) = row_brw(e, RB::Sad64(raw_len as usize)) else {
+                    unreachable!()
+                };
+                let (i, n) = (
+                    usize::try_from(idx).unwrap_or(usize::MAX),
+                    usize::try_from(nc).unwrap_or(usize::MAX),
+                );
+                let v = if is_128 {
+                    let max_i = i
+                        .checked_add(n)
+                        .and_then(|v| v.checked_add(1))
+                        .unwrap_or(usize::MAX);
+                    if max_i >= s.len() {
+                        fail_ef("ReadSad64: 128 OOB");
+                    }
+                    s[i].wrapping_add(s[i + 1])
+                        .wrapping_add(s[i + n])
+                        .wrapping_add(s[i + n + 1])
                 } else {
-                    *d
-                });
+                    if i >= s.len() {
+                        fail_ef("ReadSad64: OOB");
+                    }
+                    s[i]
+                };
+                RowOut::U64(v)
             }
-            RowOp::SourceContentSb(r, c) => av1_source_content_sb(cpi, x, tile, r, c),
+            RowOp::SourceContentSb(r, c) => {
+                row_ffi(e, RF::Scs(r, c));
+                RowOut::Unit
+            }
         }
-        out
     }
 
-    // SAFETY: Caller holds a valid `FrameEnv` constructed by `FrameEnv::new`.
-    #[inline]
-    unsafe fn dispatch_frame(e: &mut FrameEnv<'_>, op: FrameOp) -> FrameOut {
-        let cpi = e.cpi;
-        let (cm, ppi, td) = (&raw mut (*cpi).common, (*cpi).ppi, &raw mut (*cpi).td);
-        let (x, xd) = (&raw mut (*td).mb, &raw mut (*td).mb.e_mbd);
-        let mut out = FrameOut::Unit;
+    fn dispatch_frame(e: &mut FrameEnv<'_>, op: FrameOp) -> FrameOut {
+        const PC_ERR: *const c_char = c"Failed to allocate PC_TREE".as_ptr();
+        const HA_ERR: *const c_char = c"Error allocating intrabc_hash_table and buffers".as_ptr();
+        const HD_ERR: *const c_char = c"Error adding data to intrabc_hash_table".as_ptr();
         match op {
-            FrameOp::CmErrorSetjmp => out = FrameOut::Bool((*(*cm).error).setjmp != 0),
-            FrameOp::CmMemError(sp) => report_mem_err((*cm).error, sp),
+            FrameOp::CmErrorSetjmp => {
+                let FBO::B(v) = frm_brw(e, FB::CmSj) else {
+                    unreachable!()
+                };
+                FrameOut::Bool(v)
+            }
+            FrameOp::CmMemError(sp) => {
+                if cfg!(debug_assertions) {
+                    frm_ffi(
+                        e,
+                        FF::CmErrD(sp.dbg.as_ptr().cast(), sp.file.as_ptr(), sp.line as i32),
+                    );
+                } else {
+                    frm_ffi(e, FF::CmErr(sp.rel.as_ptr().cast()));
+                }
+                FrameOut::Unit
+            }
             FrameOp::FreeTileData => {
-                av1_row_mt_mem_dealloc(cpi);
-                aom_free((*cpi).tile_data.cast());
-                (*cpi).tile_data = ptr::null_mut();
-                (*cpi).allocated_tiles = 0;
+                frm_ffi(e, FF::Rmd);
+                let old = e.with_cpi(|c| {
+                    let p = c.tile_data;
+                    (c.tile_data, c.allocated_tiles) = (ptr::null_mut(), 0);
+                    p
+                });
+                frm_ffi(e, FF::Free(old.cast()));
+                FrameOut::Unit
             }
             FrameOp::ZeroTileEntry(i) => {
-                assert!(
-                    i >= 0 && (i as i32) < (*cpi).allocated_tiles && !(*cpi).tile_data.is_null()
-                );
-                let t = (*cpi).tile_data.offset(i);
-                ptr::write_bytes(&raw mut (*t).row_mt_sync, 0, 1);
-                (*t).row_ctx = ptr::null_mut();
+                let ok = e.with_cpi(|c| {
+                    let cap = usize::try_from(c.allocated_tiles).unwrap_or(0);
+                    usize::try_from(i).is_ok_and(|u| u < cap) && !c.tile_data.is_null()
+                });
+                if !ok {
+                    fail_ef("ZeroTileEntry: OOB");
+                }
+                frm_brw(e, FB::ZeroSync(i as usize));
+                let FBO::Tile(t) = frm_brw(e, FB::Tile(i as usize)) else {
+                    unreachable!()
+                };
+                t.row_ctx = ptr::null_mut();
+                FrameOut::Unit
             }
-            FrameOp::FreeTokenInfo => free_token_info(&raw mut (*cpi).token_info),
+            FrameOp::FreeTokenInfo => {
+                frm_ffi(e, FF::FreeTok);
+                FrameOut::Unit
+            }
             FrameOp::ResetTileTokCursors => {
-                (e.pre_tok, e.tplist) = (
-                    (*cpi).token_info.tile_tok[0][0],
-                    (*cpi).token_info.tplist[0][0],
-                )
+                (e.st.pre_tok, e.st.tplist) =
+                    e.with_cpi(|c| (c.token_info.tile_tok[0][0], c.token_info.tplist[0][0]));
+                FrameOut::Unit
             }
             FrameOp::InitOneTile(r, c, ttok, tpc, allow_cdf) => {
-                let tc = (*cm).tiles.cols;
-                assert!(
-                    (0..(*cm).tiles.rows).contains(&r)
-                        && (0..tc).contains(&c)
-                        && (0..MAX_TILE_ROWS as i32).contains(&r)
-                        && (0..MAX_TILE_COLS as i32).contains(&c)
-                        && (r * tc + c) < (*cpi).allocated_tiles
-                        && !(*cpi).tile_data.is_null()
-                );
-                let (d, tk) = (
-                    (*cpi).tile_data.offset((r * tc + c) as isize),
-                    &raw mut (*cpi).token_info,
-                );
-                let info = &raw mut (*d).tile_info;
-                av1_tile_init(info, cm, r, c);
-                (
-                    (*d).firstpass_top_mv,
-                    (*d).abs_sum_level,
-                    (*d).allow_update_cdf,
-                    (*d).tctx,
-                ) = (kZeroMv, 0, u8::from(allow_cdf), *(*cm).fc);
-                let sbr = if is_token_info_allocated(tk) {
-                    let tok_root = (*tk).tile_tok[0][0];
-                    let tp_root = (*tk).tplist[0][0];
-                    let mib_l2 = (*(*cm).seq_params).mib_size_log2;
-                    let sb_rows_frame = ((*cm).mi_params.mi_rows + (1 << mib_l2) - 1) >> mib_l2;
-                    let tp_cap = (sb_rows_frame as isize) * 64 * 64;
-                    assert!(
-                        !tok_root.is_null()
-                            && !tp_root.is_null()
-                            && !e.pre_tok.is_null()
-                            && !e.tplist.is_null()
-                            && tpc >= 0
-                    );
-                    if (*cm).features.allow_screen_content_tools {
-                        let tok_off = e.pre_tok.offset_from(tok_root);
-                        assert!(
-                            tok_off >= 0
-                                && tok_off
-                                    .checked_add(ttok as isize)
-                                    .is_some_and(|n| n <= (*tk).tokens_allocated as isize)
-                        );
-                        e.pre_tok = e.pre_tok.offset(ttok as isize);
-                    } else {
-                        // `realloc_tokens` only grows `tokens_allocated` when screen-content
-                        // tools are enabled; keep unused per-tile token pointers in-bounds at
-                        // `tok_root` instead of offsetting past a smaller prior allocation.
-                        e.pre_tok = tok_root;
+                let tidx = e.with_cpi(|st| {
+                    let (tr, tc) = (st.common.tiles.rows, st.common.tiles.cols);
+                    let cap = usize::try_from(st.allocated_tiles).unwrap_or(0);
+                    if st.tile_data.is_null()
+                        || !(0..tr).contains(&r)
+                        || !(0..tc).contains(&c)
+                        || !(0..MAX_TILE_ROWS as i32).contains(&r)
+                        || !(0..MAX_TILE_COLS as i32).contains(&c)
+                    {
+                        fail_ef("InitOneTile: bad tile");
                     }
-                    (*tk).tile_tok[r as usize][c as usize] = e.pre_tok;
-                    let tp_off = e.tplist.offset_from(tp_root);
-                    assert!(
-                        tp_off >= 0
-                            && tp_off
-                                .checked_add(tpc as isize)
-                                .is_some_and(|n| n <= tp_cap)
-                    );
-                    e.tplist = e.tplist.offset(tpc as isize);
-                    (*tk).tplist[r as usize][c as usize] = e.tplist;
-                    av1_get_sb_rows_in_tile(cm, info)
+                    let idx = (r as usize)
+                        .checked_mul(tc as usize)
+                        .and_then(|v| v.checked_add(c as usize))
+                        .unwrap_or(usize::MAX);
+                    if idx >= cap {
+                        fail_ef("InitOneTile: tile idx OOB");
+                    }
+                    idx
+                });
+                frm_ffi(e, FF::Ti(tidx, r, c));
+                let info = {
+                    let FBO::TileFc(d, fc) = frm_brw(e, FB::TileFc(tidx)) else {
+                        unreachable!()
+                    };
+                    (d.firstpass_top_mv, d.abs_sum_level, d.allow_update_cdf) =
+                        (kZeroMv, 0, u8::from(allow_cdf));
+                    ::core::slice::from_mut(&mut d.tctx)
+                        .copy_from_slice(::core::slice::from_ref(fc));
+                    d.tile_info
+                };
+                let (tr, tpr, sc, tcap, mr) = e.with_cpi(|st| {
+                    (
+                        st.token_info.tile_tok[0][0],
+                        st.token_info.tplist[0][0],
+                        st.common.features.allow_screen_content_tools,
+                        st.token_info.tokens_allocated as isize,
+                        st.common.mi_params.mi_rows,
+                    )
+                });
+                let mib_l2 = {
+                    let FBO::Seq(sp) = frm_brw(e, FB::Seq) else {
+                        unreachable!()
+                    };
+                    sp.mib_size_log2
+                };
+                let sbr = if !tr.is_null() && !tpr.is_null() {
+                    if e.st.pre_tok.is_null()
+                        || e.st.tplist.is_null()
+                        || tpc < 0
+                        || !(0..=30).contains(&mib_l2)
+                    {
+                        fail_ef("InitOneTile: bad tok state");
+                    }
+                    let sb_rows_frame = (i64::from(mr) + (1_i64 << mib_l2) - 1) >> mib_l2;
+                    let tp_cap = isize::try_from(sb_rows_frame.checked_mul(64 * 64).unwrap_or(-1))
+                        .unwrap_or(-1);
+                    let ttok_i = isize::try_from(ttok).unwrap_or(-1);
+                    let tpc_i = isize::try_from(tpc).unwrap_or(-1);
+                    if sc {
+                        let FBO::Isz(off) = frm_brw(e, FB::TokOff(e.st.pre_tok, tr)) else {
+                            unreachable!()
+                        };
+                        if off < 0
+                            || ttok_i < 0
+                            || !off.checked_add(ttok_i).is_some_and(|n| n <= tcap)
+                        {
+                            fail_ef("InitOneTile: tok OOB");
+                        }
+                    }
+                    let FBO::Isz(tpo_v) = frm_brw(e, FB::TpOff(e.st.tplist, tpr)) else {
+                        unreachable!()
+                    };
+                    if tpo_v < 0
+                        || tpc_i < 0
+                        || tp_cap < 0
+                        || !tpo_v.checked_add(tpc_i).is_some_and(|n| n <= tp_cap)
+                    {
+                        fail_ef("InitOneTile: tplist OOB");
+                    }
+                    e.st.pre_tok = if sc {
+                        let FBO::TokP(p) = frm_brw(e, FB::TokAdv(e.st.pre_tok, ttok_i)) else {
+                            unreachable!()
+                        };
+                        p
+                    } else {
+                        tr
+                    };
+                    let FBO::TpP(tp_n) = frm_brw(e, FB::TpAdv(e.st.tplist, tpc_i)) else {
+                        unreachable!()
+                    };
+                    e.st.tplist = tp_n;
+                    let (pt, pl) = (e.st.pre_tok, e.st.tplist);
+                    e.with_cpi(|st| {
+                        st.token_info.tile_tok[r as usize][c as usize] = pt;
+                        st.token_info.tplist[r as usize][c as usize] = pl;
+                    });
+                    sb_rows_in_tile(mib_l2, &info)
                 } else {
                     -1
                 };
-                out = FrameOut::TileBounds(
-                    (*info).mi_row_start,
-                    (*info).mi_row_end,
-                    (*info).mi_col_start,
-                    (*info).mi_col_end,
+                FrameOut::TileBounds(
+                    info.mi_row_start,
+                    info.mi_row_end,
+                    info.mi_col_start,
+                    info.mi_col_end,
                     sbr,
-                );
+                )
             }
-            FrameOp::AllocMbData => av1_alloc_mb_data(cpi, x.cast()),
+            FrameOp::AllocMbData => {
+                frm_ffi(e, FF::Amb);
+                FrameOut::Unit
+            }
             FrameOp::EncodeSingleTile(r, c) => {
-                let tc = (*cm).tiles.cols;
-                assert!(
-                    !(*cpi).tile_data.is_null()
-                        && (0..(*cm).tiles.rows).contains(&r)
-                        && (0..tc).contains(&c)
-                        && (r * tc + c) < (*cpi).allocated_tiles
-                );
-                let d = (*cpi).tile_data.offset((r * tc + c) as isize);
-                ((*xd).tile_ctx, (*x).tile_pb_ctx) = (&raw mut (*d).tctx, &raw mut (*d).tctx);
-                av1_init_rtc_counters(x);
-                av1_encode_tile(cpi, td, r, c);
-                if frame_is_intra_only(cm) == 0 {
-                    av1_accumulate_rtc_counters(cpi, x);
+                let tidx = e.with_cpi(|st| {
+                    let (tr, tc) = (st.common.tiles.rows, st.common.tiles.cols);
+                    let cap = usize::try_from(st.allocated_tiles).unwrap_or(0);
+                    if st.tile_data.is_null() || !(0..tr).contains(&r) || !(0..tc).contains(&c) {
+                        fail_ef("EncodeSingleTile: bad tile");
+                    }
+                    let idx = (r as usize)
+                        .checked_mul(tc as usize)
+                        .and_then(|v| v.checked_add(c as usize))
+                        .unwrap_or(usize::MAX);
+                    if idx >= cap {
+                        fail_ef("EncodeSingleTile: idx OOB");
+                    }
+                    idx
+                });
+                let tc = {
+                    let FBO::Tile(t) = frm_brw(e, FB::Tile(tidx)) else {
+                        unreachable!()
+                    };
+                    &raw mut t.tctx
+                };
+                let intra = e.with_cpi(|st| {
+                    st.td.mb.e_mbd.tile_ctx = tc;
+                    st.td.mb.tile_pb_ctx = tc;
+                    matches!(
+                        u32::from(st.common.current_frame.frame_type),
+                        KEY_FRAME | INTRA_ONLY_FRAME
+                    )
+                });
+                frm_ffi(e, FF::InitRtc);
+                frm_ffi(e, FF::EncTile(r, c));
+                if !intra {
+                    frm_ffi(e, FF::AccRtc);
+                }
+                FrameOut::Unit
+            }
+            FrameOp::DeallocMbData => {
+                frm_ffi(e, FF::Dmb);
+                FrameOut::Unit
+            }
+            FrameOp::SetupSkipModeAllowed => {
+                frm_ffi(e, FF::Ssma);
+                FrameOut::Unit
+            }
+            FrameOp::ReadSkipDists(r0, r1) => {
+                let cur = e.with_cpi(|c| c.common.current_frame.order_hint as i32);
+                let b0 = frm_ffi(e, FF::Grfb(r0 as usize)).q.cast::<RefCntBuffer>();
+                let b1 = frm_ffi(e, FF::Grfb(r1 as usize)).q.cast::<RefCntBuffer>();
+                let o0 = {
+                    let FBO::RefB(rb) = frm_brw(e, FB::RefBuf(b0)) else {
+                        unreachable!()
+                    };
+                    rb.map(|b| b.order_hint as i32)
+                };
+                let o1 = {
+                    let FBO::RefB(rb) = frm_brw(e, FB::RefBuf(b1)) else {
+                        unreachable!()
+                    };
+                    rb.map(|b| b.order_hint as i32)
+                };
+                match (o0, o1) {
+                    (Some(h0), Some(h1)) => FrameOut::SkipDists(
+                        true,
+                        frm_ffi(e, FF::Grd(cur, h0)).i,
+                        frm_ffi(e, FF::Grd(cur, h1)).i,
+                    ),
+                    _ => FrameOut::SkipDists(false, 0, 0),
                 }
             }
-            FrameOp::DeallocMbData => av1_dealloc_mb_data(x.cast(), av1_num_planes(cm)),
-            FrameOp::SetupSkipModeAllowed => av1_setup_skip_mode_allowed(cm),
-            FrameOp::ReadSkipDists(r0, r1) => {
-                let (b0, b1, ohi, cur) = (
-                    get_ref_frame_buf(cm, r0 as MV_REFERENCE_FRAME),
-                    get_ref_frame_buf(cm, r1 as MV_REFERENCE_FRAME),
-                    &raw const (*(*cm).seq_params).order_hint_info,
-                    (*cm).current_frame.order_hint as i32,
-                );
-                let ok = !b0.is_null() && !b1.is_null();
-                out = FrameOut::SkipDists(
-                    ok,
-                    if ok {
-                        get_relative_dist(ohi, cur, (*b0).order_hint as i32)
-                    } else {
-                        0
-                    },
-                    if ok {
-                        get_relative_dist(ohi, cur, (*b1).order_hint as i32)
-                    } else {
-                        0
-                    },
-                );
-            }
             FrameOp::ReadTplMeta => {
-                assert!(!ppi.is_null());
-                let (fi, tpl) = ((*cpi).gf_frame_index as i32, &raw mut (*ppi).tpl_data);
-                let ready = if (*tpl).ready != 0 && (0..MAX_TPL_FRAME_IDX).contains(&fi) {
-                    assert!(!(*tpl).tpl_frame.is_null());
-                    av1_tpl_stats_ready(tpl, fi) != 0
+                let (has_p, fi) = e.with_cpi(|c| (!c.ppi.is_null(), c.gf_frame_index as i32));
+                if !has_p {
+                    fail_ef("TplFrameMeta: null ppi");
+                }
+                let (rdy, tf_ok, l2, bs1d) = {
+                    let FBO::TplD(t) = frm_brw(e, FB::TplD) else {
+                        unreachable!()
+                    };
+                    (
+                        t.ready != 0,
+                        !t.tpl_frame.is_null(),
+                        t.tpl_stats_block_mis_log2,
+                        t.tpl_bsize_1d,
+                    )
+                };
+                let ok = if rdy && (0..MAX_TPL_FRAME_IDX).contains(&fi) {
+                    if !tf_ok {
+                        fail_ef("ReadTplMeta: null tpl_frame");
+                    }
+                    frm_ffi(e, FF::Tsr(fi)).b
                 } else {
                     false
                 };
-                out = FrameOut::OptTplMeta(ready.then(|| {
-                    let tf = (*tpl).tpl_frame.offset(fi as isize);
-                    (
-                        (*tpl).tpl_stats_block_mis_log2,
-                        (*tf).mi_rows,
-                        (*tf).mi_cols,
-                        (*tf).stride,
-                        (*tpl).tpl_bsize_1d,
-                    )
-                }));
+                if !ok {
+                    return FrameOut::OptTplMeta(None);
+                }
+                let (mr, mc, st) = {
+                    let FBO::TplF(tf) = frm_brw(e, FB::TplF(fi as usize)) else {
+                        unreachable!()
+                    };
+                    (tf.mi_rows, tf.mi_cols, tf.stride)
+                };
+                FrameOut::OptTplMeta(Some((l2, mr, mc, st, bs1d)))
             }
             FrameOp::ReadTplCur(pos, hp, int) => {
-                let fi = (*cpi).gf_frame_index as usize;
-                assert!(
-                    !ppi.is_null()
-                        && !(*ppi).tpl_data.tpl_frame.is_null()
-                        && fi < MAX_TPL_FRAME_IDX as usize
-                );
-                let tf = (*ppi).tpl_data.tpl_frame.add(fi);
-                assert!(
-                    !(*tf).tpl_stats_ptr.is_null()
-                        && pos >= 0
-                        && (pos as usize) < ((*tf).width * (*tf).height) as usize
-                );
-                let s = (*tf).tpl_stats_ptr.offset(pos as isize);
-                let ri = i32::from((*s).ref_frame_index[0]);
-                let mut mv = if ri != NONE_FRAME as i32 {
-                    (*s).mv[ri as usize]
-                } else {
-                    int_mv { as_int: 0 }
-                };
-                if ri != NONE_FRAME as i32 {
-                    lower_mv_precision(&raw mut mv.as_mv, hp, int);
+                let (has_p, fi) = e.with_cpi(|c| (!c.ppi.is_null(), c.gf_frame_index as i32));
+                if !has_p {
+                    fail_ef("ReadTplCur: null ppi");
                 }
-                out = FrameOut::TplCur(ri, mv.as_mv);
+                let tf_ok = {
+                    let FBO::TplD(t) = frm_brw(e, FB::TplD) else {
+                        unreachable!()
+                    };
+                    !t.tpl_frame.is_null()
+                };
+                if !tf_ok || !(0..MAX_TPL_FRAME_IDX).contains(&fi) {
+                    fail_ef("ReadTplCur: OOB");
+                }
+                let (w, h, ptr_ok) = {
+                    let FBO::TplF(tf) = frm_brw(e, FB::TplF(fi as usize)) else {
+                        unreachable!()
+                    };
+                    (tf.width, tf.height, !tf.tpl_stats_ptr.is_null())
+                };
+                let cap = usize::try_from(w)
+                    .ok()
+                    .and_then(|a| usize::try_from(h).ok().and_then(|b| a.checked_mul(b)))
+                    .unwrap_or(0);
+                let pu = usize::try_from(pos).unwrap_or(usize::MAX);
+                if !ptr_ok || pu >= cap {
+                    fail_ef("ReadTplCur: OOB");
+                }
+                let (ri, mv_raw) = {
+                    let FBO::TplS(s) = frm_brw(e, FB::TplS(fi as usize, pu)) else {
+                        unreachable!()
+                    };
+                    let ri = i32::from(s.ref_frame_index[0]);
+                    (ri, (0..7).contains(&ri).then(|| s.mv[ri as usize]))
+                };
+                let m = if ri != NONE_FRAME as i32 {
+                    let Some(raw) = mv_raw else {
+                        fail_ef("ReadTplCur: ri OOB");
+                    };
+                    let FBO::Mv(mv) = frm_brw(e, FB::Mv(raw)) else {
+                        unreachable!()
+                    };
+                    frm_ffi(e, FF::Lmp(mv, hp, int)).mv
+                } else {
+                    MV { row: 0, col: 0 }
+                };
+                FrameOut::TplCur(ri, m)
             }
             FrameOp::ReadTplNbMv(pos, ri, hp, int) => {
-                let fi = (*cpi).gf_frame_index as usize;
-                assert!(
-                    !ppi.is_null()
-                        && !(*ppi).tpl_data.tpl_frame.is_null()
-                        && fi < MAX_TPL_FRAME_IDX as usize
-                );
-                let tf = (*ppi).tpl_data.tpl_frame.add(fi);
-                assert!(
-                    !(*tf).tpl_stats_ptr.is_null()
-                        && pos >= 0
-                        && (pos as usize) < ((*tf).width * (*tf).height) as usize
-                        && (0..7).contains(&ri)
-                );
-                let mut mv = (*(*tf).tpl_stats_ptr.offset(pos as isize)).mv[ri as usize];
-                lower_mv_precision(&raw mut mv.as_mv, hp, int);
-                out = FrameOut::Mv(mv.as_mv);
+                let (has_p, fi) = e.with_cpi(|c| (!c.ppi.is_null(), c.gf_frame_index as i32));
+                if !has_p {
+                    fail_ef("ReadTplNbMv: null ppi");
+                }
+                let tf_ok = {
+                    let FBO::TplD(t) = frm_brw(e, FB::TplD) else {
+                        unreachable!()
+                    };
+                    !t.tpl_frame.is_null()
+                };
+                if !tf_ok || !(0..MAX_TPL_FRAME_IDX).contains(&fi) || !(0..7).contains(&ri) {
+                    fail_ef("ReadTplNbMv: OOB");
+                }
+                let (w, h, ptr_ok) = {
+                    let FBO::TplF(tf) = frm_brw(e, FB::TplF(fi as usize)) else {
+                        unreachable!()
+                    };
+                    (tf.width, tf.height, !tf.tpl_stats_ptr.is_null())
+                };
+                let cap = usize::try_from(w)
+                    .ok()
+                    .and_then(|a| usize::try_from(h).ok().and_then(|b| a.checked_mul(b)))
+                    .unwrap_or(0);
+                let pu = usize::try_from(pos).unwrap_or(usize::MAX);
+                if !ptr_ok || pu >= cap {
+                    fail_ef("ReadTplNbMv: OOB");
+                }
+                let raw = {
+                    let FBO::TplS(s) = frm_brw(e, FB::TplS(fi as usize, pu)) else {
+                        unreachable!()
+                    };
+                    s.mv[ri as usize]
+                };
+                let FBO::Mv(mv) = frm_brw(e, FB::Mv(raw)) else {
+                    unreachable!()
+                };
+                FrameOut::Mv(frm_ffi(e, FF::Lmp(mv, hp, int)).mv)
             }
             FrameOp::ReadGmMv(slot, hp, bs, mc, mr, int) => {
-                let gm = &raw const (*cm).global_motion[slot];
-                out = FrameOut::Mv(
-                    if (*gm).wmtype as i32 > TRANSLATION as i32 {
-                        gm_get_motion_vector(gm, hp, bs, mc, mr, int)
-                    } else {
-                        int_mv { as_int: 0 }
-                    }
-                    .as_mv,
-                );
+                if slot >= 8 {
+                    fail_ef("ReadGmMv: slot OOB");
+                }
+                let ok =
+                    e.with_cpi(|c| c.common.global_motion[slot].wmtype as i32 > TRANSLATION as i32);
+                FrameOut::Mv(if ok {
+                    frm_ffi(e, FF::Gm(slot, (hp, bs, mc, mr, int))).mv
+                } else {
+                    MV { row: 0, col: 0 }
+                })
             }
             FrameOp::ReadRefDist(slot) => {
-                let rb = get_ref_frame_buf(cm, slot as MV_REFERENCE_FRAME);
-                out = FrameOut::OptI32((!rb.is_null()).then(|| {
-                    get_relative_dist(
-                        &raw const (*(*cm).seq_params).order_hint_info,
-                        (*(*cm).cur_frame).order_hint as i32,
-                        (*rb).order_hint as i32,
-                    )
-                }));
+                let rb = frm_ffi(e, FF::Grfb(slot)).q.cast::<RefCntBuffer>();
+                let oh = {
+                    let FBO::RefB(r) = frm_brw(e, FB::RefBuf(rb)) else {
+                        unreachable!()
+                    };
+                    r.map(|b| b.order_hint as i32)
+                };
+                FrameOut::OptI32(oh.map(|h| {
+                    let cur = {
+                        let FBO::CurPrev(cf, _) = frm_brw(e, FB::CurPrev) else {
+                            unreachable!()
+                        };
+                        cf.order_hint as i32
+                    };
+                    frm_ffi(e, FF::Grd(cur, h)).i
+                }))
             }
             FrameOp::ReadTemporalMv(rh, ch, dist, hp, int) => {
-                let idx = rh * ((*cm).mi_params.mi_stride >> 1) + ch;
-                assert!(
-                    !(*cm).tpl_mvs.is_null()
-                        && rh >= 0
-                        && ch >= 0
-                        && idx >= 0
-                        && idx < (*cm).tpl_mvs_mem_size
-                );
-                let rm = (*cm).tpl_mvs.offset(idx as isize);
-                out = FrameOut::OptMv(((*rm).mfmv0.as_int != INVALID_MV as u32).then(|| {
-                    let mut mv = int_mv { as_int: 0 };
-                    av1_get_mv_projection(
-                        &raw mut mv.as_mv,
-                        (*rm).mfmv0.as_mv,
-                        dist,
-                        i32::from((*rm).ref_frame_offset),
-                    );
-                    lower_mv_precision(&raw mut mv.as_mv, hp, int);
-                    mv.as_mv
-                }));
+                let idx = e.with_cpi(|c| {
+                    let cm = &c.common;
+                    if cm.tpl_mvs.is_null() || rh < 0 || ch < 0 {
+                        fail_ef("ReadTemporalMv: invalid");
+                    }
+                    let idx = i64::from(rh)
+                        .checked_mul(i64::from(cm.mi_params.mi_stride >> 1))
+                        .and_then(|v| v.checked_add(i64::from(ch)))
+                        .unwrap_or(-1);
+                    if idx < 0 || idx >= i64::from(cm.tpl_mvs_mem_size) {
+                        fail_ef("ReadTemporalMv: OOB");
+                    }
+                    idx as usize
+                });
+                let FBO::U32(raw_mv) = frm_brw(e, FB::RmI(idx)) else {
+                    unreachable!()
+                };
+                FrameOut::OptMv((raw_mv != INVALID_MV as u32).then(|| {
+                    let FBO::Mv(m) = frm_brw(e, FB::RmM(idx)) else {
+                        unreachable!()
+                    };
+                    let FBO::I(off) = frm_brw(e, FB::RmO(idx)) else {
+                        unreachable!()
+                    };
+                    let pm = frm_ffi(e, FF::Mvp(m, dist, off)).mv;
+                    frm_ffi(e, FF::Lmp(pm, hp, int)).mv
+                }))
             }
             FrameOp::FrameInternalSetup => {
-                if (*cpi).sf.rt_sf.use_nonrd_pick_mode == 0 {
-                    (*cm).mi_params.setup_mi.expect("non-null")(&raw mut (*cm).mi_params);
+                if e.with_cpi(|c| c.sf.rt_sf.use_nonrd_pick_mode == 0) {
+                    frm_ffi(e, FF::SetupMi);
                 }
-                set_mi_offsets(&raw const (*cm).mi_params, xd, 0, 0);
-                ptr::write_bytes((*td).counts, 0, 1);
+                frm_ffi(e, FF::SetMiOff);
+                frm_brw(e, FB::ZeroCnt);
+                FrameOut::Unit
             }
             FrameOp::HashAllocAndInit => {
-                let (pw, ph) = (
-                    (*(*cpi).source)
-                        .c2rust_unnamed_1
-                        .c2rust_unnamed
-                        .y_crop_width,
-                    (*(*cpi).source)
-                        .c2rust_unnamed_2
-                        .c2rust_unnamed
-                        .y_crop_height,
-                );
-                let sz = ::core::mem::size_of::<u32>()
-                    .wrapping_mul(pw as usize)
-                    .wrapping_mul(ph as usize);
-                let b0: *mut u32 = aom_malloc(sz).cast();
+                if e.with_cpi(|c| c.source.is_null()) {
+                    fail_ef("SrcDims: null source");
+                }
+                let FBO::I(pw) = frm_brw(e, FB::SrcW) else {
+                    unreachable!()
+                };
+                let FBO::I(ph) = frm_brw(e, FB::SrcH) else {
+                    unreachable!()
+                };
+                let sz = usize::try_from(pw)
+                    .ok()
+                    .and_then(|w| usize::try_from(ph).ok().and_then(|h| w.checked_mul(h)))
+                    .and_then(|n| n.checked_mul(::core::mem::size_of::<u32>()))
+                    .unwrap_or_else(|| fail_ef("HashAlloc: overflow"));
+                let b0 = frm_ffi(e, FF::Malloc(sz)).q.cast::<u32>();
                 let b1 = if b0.is_null() {
                     ptr::null_mut()
                 } else {
-                    aom_malloc(sz).cast()
+                    frm_ffi(e, FF::Malloc(sz)).q.cast::<u32>()
                 };
-                e.hash_bufs = [b0, b1];
-                let hi = &raw mut (*x).intrabc_hash_info;
-                av1_hash_table_init(hi);
-                if b0.is_null()
-                    || b1.is_null()
-                    || !av1_hash_table_create(&raw mut (*hi).intrabc_hash_table)
-                {
-                    for b in e.hash_bufs {
-                        aom_free(b.cast());
+                e.st.hash_bufs = [b0, b1];
+                frm_ffi(e, FF::Hti);
+                if b0.is_null() || b1.is_null() || !frm_ffi(e, FF::Htc).b {
+                    for b in e.st.hash_bufs {
+                        frm_ffi(e, FF::Free(b.cast()));
                     }
-                    e.hash_bufs = [ptr::null_mut(); 2];
-                    aom_internal_error(
-                        (*cm).error,
-                        AOM_CODEC_MEM_ERROR,
-                        b"Error allocating intrabc_hash_table and buffers\0"
-                            .as_ptr()
-                            .cast(),
-                    );
+                    e.st.hash_bufs = [ptr::null_mut(); 2];
+                    frm_ffi(e, FF::CmErr(HA_ERR));
                 }
-                av1_generate_block_2x2_hash_value((*cpi).source, b0);
-                e.hash_dims = (pw, ph);
-                out = FrameOut::I32Pair(pw, ph);
+                frm_ffi(e, FF::Gh2(b0));
+                e.st.hash_dims = (pw, ph);
+                FrameOut::I32Pair(pw, ph)
             }
             FrameOp::HashStep(sz, add, si, pw, ph) => {
-                assert!(
-                    si < 2
-                        && !e.hash_bufs[0].is_null()
-                        && !e.hash_bufs[1].is_null()
-                        && !(*cpi).source.is_null()
-                        && pw == e.hash_dims.0
-                        && ph == e.hash_dims.1
-                        && pw > 0
-                        && ph > 0
-                        && sz >= 4
-                        && sz <= 128
-                        && (sz as u32).is_power_of_two()
-                );
-                let hi = &raw mut (*x).intrabc_hash_info;
-                av1_generate_block_hash_value(
-                    hi,
-                    (*cpi).source,
-                    sz,
-                    e.hash_bufs[si],
-                    e.hash_bufs[1 - si],
-                );
-                out = FrameOut::Bool(
-                    !add || av1_add_to_hash_map_by_row_with_precal_data(
-                        &raw mut (*hi).intrabc_hash_table,
-                        e.hash_bufs[1 - si],
-                        pw,
-                        ph,
-                        sz,
-                    ),
-                );
+                let has_src = e.with_cpi(|c| !c.source.is_null());
+                if si >= 2
+                    || e.st.hash_bufs[0].is_null()
+                    || e.st.hash_bufs[1].is_null()
+                    || !has_src
+                    || pw != e.st.hash_dims.0
+                    || ph != e.st.hash_dims.1
+                    || pw <= 0
+                    || ph <= 0
+                    || !(4..=128).contains(&sz)
+                    || !(sz as u32).is_power_of_two()
+                {
+                    fail_ef("HashStep: invalid");
+                }
+                let (b0, b1) = (e.st.hash_bufs[si], e.st.hash_bufs[1 - si]);
+                frm_ffi(e, FF::Ghv(sz, b0, b1));
+                FrameOut::Bool(!add || frm_ffi(e, FF::Addh(b1, pw, ph, sz)).b)
             }
             FrameOp::HashFree(err) => {
-                for b in e.hash_bufs {
-                    aom_free(b.cast());
+                e.st.hash_dims = (0, 0);
+                let bs = e.st.hash_bufs;
+                e.st.hash_bufs = [ptr::null_mut(); 2];
+                for b in bs {
+                    frm_ffi(e, FF::Free(b.cast()));
                 }
-                e.hash_bufs = [ptr::null_mut(); 2];
-                e.hash_dims = (0, 0);
                 if err {
-                    aom_internal_error(
-                        (*cm).error,
-                        AOM_CODEC_MEM_ERROR,
-                        b"Error adding data to intrabc_hash_table\0".as_ptr().cast(),
-                    );
+                    frm_ffi(e, FF::CmErr(HD_ERR));
                 }
+                FrameOut::Unit
             }
             FrameOp::DestroyHashTable => {
-                av1_hash_table_destroy(&raw mut (*x).intrabc_hash_info.intrabc_hash_table)
+                frm_ffi(e, FF::Htd);
+                FrameOut::Unit
             }
-            FrameOp::CheckCodedLossless => out = FrameOut::Bool(is_coded_lossless(cm, xd) != 0),
-            FrameOp::DeltaQObjSb(r, c) => {
-                let mut d = 0_i64;
-                av1_get_q_for_deltaq_objective(
-                    cpi,
-                    td,
-                    &raw mut d,
-                    (*(*cm).seq_params).sb_size,
-                    r,
-                    c,
-                );
-                out = FrameOut::I64(d);
-            }
+            FrameOp::CheckCodedLossless => FrameOut::Bool(frm_ffi(e, FF::Icl).b),
+            FrameOp::DeltaQObjSb(r, c) => FrameOut::I64(frm_ffi(e, FF::Qobj(r, c)).d),
             FrameOp::ZeroCyclicRefresh => {
-                let cr = (*cpi).cyclic_refresh;
-                if (*cr).apply_cyclic_refresh != 0 || (*cpi).svc.number_temporal_layers == 1 {
-                    ((*cr).actual_num_seg1_blocks, (*cr).actual_num_seg2_blocks) = (0, 0);
+                let tl1 = e.with_cpi(|c| c.svc.number_temporal_layers == 1);
+                let FBO::Cyc(cr) = frm_brw(e, FB::Cyc) else {
+                    unreachable!()
+                };
+                if cr.apply_cyclic_refresh != 0 || tl1 {
+                    (cr.actual_num_seg1_blocks, cr.actual_num_seg2_blocks) = (0, 0);
                 }
+                FrameOut::Unit
             }
             FrameOp::InitQuantPlanesAndLf(def_lf) => {
-                av1_frame_init_quantizer(cpi);
-                let (np, sp) = (av1_num_planes(cm), (*cm).seq_params);
-                av1_setup_src_planes(x, (*cpi).source, 0, 0, np, (*sp).sb_size);
-                av1_setup_block_planes(xd, (*sp).subsampling_x, (*sp).subsampling_y, np);
-                let pf = (*cm).prev_frame;
-                (*cm).last_frame_seg_map = if !pf.is_null()
-                    && (*pf).seg.enabled != 0
-                    && (*cpi).svc.number_spatial_layers == 1
-                {
-                    (*pf).seg_map
-                } else {
-                    ptr::null_mut()
+                frm_ffi(e, FF::Fiq);
+                frm_ffi(e, FF::Ssp);
+                let (ssx, ssy, np) = {
+                    let FBO::Seq(sp) = frm_brw(e, FB::Seq) else {
+                        unreachable!()
+                    };
+                    (sp.subsampling_x, sp.subsampling_y, num_planes_from_seq(sp))
                 };
-                if !def_lf && !pf.is_null() {
-                    ((*cm).lf.ref_deltas, (*cm).lf.mode_deltas) =
-                        ((*pf).ref_deltas, (*pf).mode_deltas);
-                }
-                (
-                    (*(*cm).cur_frame).ref_deltas,
-                    (*(*cm).cur_frame).mode_deltas,
-                ) = ((*cm).lf.ref_deltas, (*cm).lf.mode_deltas);
+                let (nsl, lf_rd, lf_md) = e.with_cpi(|c| {
+                    setup_block_planes_arr(&mut c.td.mb.e_mbd.plane, ssx, ssy, np);
+                    (
+                        c.svc.number_spatial_layers,
+                        c.common.lf.ref_deltas,
+                        c.common.lf.mode_deltas,
+                    )
+                });
+                let (seg_m, new_lf) = {
+                    let FBO::CurPrev(cf, pf) = frm_brw(e, FB::CurPrev) else {
+                        unreachable!()
+                    };
+                    let sm = pf
+                        .filter(|p| p.seg.enabled != 0 && nsl == 1)
+                        .map_or(ptr::null_mut(), |p| p.seg_map);
+                    let lf_pair = if !def_lf {
+                        pf.map_or((lf_rd, lf_md), |p| (p.ref_deltas, p.mode_deltas))
+                    } else {
+                        (lf_rd, lf_md)
+                    };
+                    (cf.ref_deltas, cf.mode_deltas) = lf_pair;
+                    (sm, lf_pair)
+                };
+                e.with_cpi(|c| {
+                    c.common.last_frame_seg_map = seg_m;
+                    (c.common.lf.ref_deltas, c.common.lf.mode_deltas) = new_lf;
+                });
+                FrameOut::Unit
             }
             FrameOp::ReadRefBufInfo(rf, want_q) => {
-                let b = get_ref_frame_buf(cm, rf as MV_REFERENCE_FRAME);
-                out = FrameOut::RefBufInfo(
-                    (!b.is_null()).then(|| (*b).display_order_hint),
-                    if want_q { (*b).base_qindex } else { 0 },
-                );
+                let b = frm_ffi(e, FF::Grfb(rf)).q.cast::<RefCntBuffer>();
+                let (h, q) = {
+                    let FBO::RefB(rb) = frm_brw(e, FB::RefBuf(b)) else {
+                        unreachable!()
+                    };
+                    (
+                        rb.map(|x| x.display_order_hint),
+                        if want_q {
+                            rb.map_or(0, |x| x.base_qindex)
+                        } else {
+                            0
+                        },
+                    )
+                };
+                if want_q && h.is_none() {
+                    fail_ef("ReadRefBufInfo: null ref");
+                }
+                FrameOut::RefBufInfo(h, q)
             }
             FrameOp::SetupPruneGmAndMfmv => {
-                (*cpi).prune_ref_frame_mask = core::compute_prune_ref_frame_mask(
-                    (*cpi).oxcf.ref_frm_cfg.enable_onesided_comp,
-                    (*cpi).sf.inter_sf.disable_onesided_comp,
-                    (*cpi).all_one_sided_refs,
-                    (*cpi).sf.rt_sf.use_nonrd_pick_mode,
-                    (*cpi).sf.inter_sf.selective_ref_frame,
-                    (*cm).current_frame.display_order_hint as i32,
-                    &(*(*cm).cur_frame).ref_display_order_hint,
-                    (*cpi).ref_frame_flags,
-                    |ri| {
-                        let mut rf = [0 as MV_REFERENCE_FRAME; 2];
-                        av1_set_ref_frame(rf.as_mut_ptr(), ri as MV_REFERENCE_FRAME);
-                        rf
-                    },
+                let hints = {
+                    let FBO::CurPrev(cf, _) = frm_brw(e, FB::CurPrev) else {
+                        unreachable!()
+                    };
+                    cf.ref_display_order_hint
+                };
+                let (eoc, doc, aos, nrd, srf, doh, rff) = e.with_cpi(|c| {
+                    (
+                        c.oxcf.ref_frm_cfg.enable_onesided_comp,
+                        c.sf.inter_sf.disable_onesided_comp,
+                        c.all_one_sided_refs,
+                        c.sf.rt_sf.use_nonrd_pick_mode,
+                        c.sf.inter_sf.selective_ref_frame,
+                        c.common.current_frame.display_order_hint as i32,
+                        c.ref_frame_flags,
+                    )
+                });
+                let mask = core::compute_prune_ref_frame_mask(
+                    eoc,
+                    doc,
+                    aos,
+                    nrd,
+                    srf,
+                    doh,
+                    &hints,
+                    rff,
+                    |ri| frm_ffi(e, FF::Srf(ri)).rf,
                 );
-                av1_compute_global_motion_facade(cpi);
-                av1_calculate_ref_frame_side(cm);
-                if (*cm).features.allow_ref_frame_mvs {
-                    av1_setup_motion_field(cm);
+                let allow_mfmv = e.with_cpi(|c| {
+                    c.prune_ref_frame_mask = mask;
+                    c.common.features.allow_ref_frame_mvs
+                });
+                frm_ffi(e, FF::Cgmf);
+                frm_ffi(e, FF::Crfs);
+                if allow_mfmv {
+                    frm_ffi(e, FF::Smf);
                 }
+                FrameOut::Unit
             }
             FrameOp::PrepRdConstsAndRunTiles(mode, use_nonrd) => {
-                av1_initialize_rd_consts(cpi);
-                av1_set_sad_per_bit(cpi, &raw mut (*x).sadperbit, (*cm).quant_params.base_qindex);
-                let emt = &raw mut (*cpi).mt_info.enc_row_mt;
-                (*emt).sync_read_ptr = Some(if mode == 1 {
-                    av1_row_mt_sync_read
-                } else {
-                    av1_row_mt_sync_read_dummy
+                let q0 = e.with_cpi(|c| {
+                    let emt = &mut c.mt_info.enc_row_mt;
+                    emt.sync_read_ptr = Some(if mode == 1 {
+                        av1_row_mt_sync_read
+                    } else {
+                        av1_row_mt_sync_read_dummy
+                    });
+                    emt.sync_write_ptr = Some(if mode == 1 {
+                        av1_row_mt_sync_write
+                    } else {
+                        av1_row_mt_sync_write_dummy
+                    });
+                    c.common.quant_params.base_qindex
                 });
-                (*emt).sync_write_ptr = Some(if mode == 1 {
-                    av1_row_mt_sync_write
-                } else {
-                    av1_row_mt_sync_write_dummy
-                });
+                frm_ffi(e, FF::Irc);
+                frm_ffi(e, FF::Spb(q0));
                 if mode == 1 {
-                    av1_encode_tiles_row_mt(cpi);
+                    frm_ffi(e, FF::Etrmt);
                 } else if mode == 2 {
-                    av1_encode_tiles_mt(cpi);
+                    frm_ffi(e, FF::Etmt);
                 } else if use_nonrd {
-                    (*td).pc_root = av1_alloc_pc_tree_node((*(*cm).seq_params).sb_size);
-                    if (*td).pc_root.is_null() {
-                        aom_internal_error(
-                            (*xd).error_info as *mut aom_internal_error_info,
-                            AOM_CODEC_MEM_ERROR,
-                            b"Failed to allocate PC_TREE\0".as_ptr().cast(),
-                        );
+                    frm_ffi(e, FF::Apc);
+                    if e.with_cpi(|c| c.td.pc_root.is_null()) {
+                        frm_ffi(e, FF::XdErr(PC_ERR));
                     }
                 } else {
-                    (*td).pc_root = ptr::null_mut();
+                    e.with_cpi(|c| c.td.pc_root = ptr::null_mut());
                 }
+                FrameOut::Unit
             }
             FrameOp::FreeFramePcRoot => {
-                av1_free_pc_tree_recursive(
-                    (*td).pc_root,
-                    av1_num_planes(cm),
-                    0,
-                    0,
-                    (*cpi).sf.part_sf.partition_search_type,
-                );
-                (*td).pc_root = ptr::null_mut();
+                frm_ffi(e, FF::Fpc);
+                e.with_cpi(|c| c.td.pc_root = ptr::null_mut());
+                FrameOut::Unit
             }
-            FrameOp::SelectTxMode(ts) => (*cm).features.tx_mode = select_tx_mode(cm, ts),
+            FrameOp::SelectTxMode(ts) => {
+                frm_ffi(e, FF::SelTx(ts));
+                FrameOut::Unit
+            }
             FrameOp::ApplyPpiOrInterpProbs(par, rc, ut, tx, ob, wp, ip) => {
-                let rdc = &raw const (*td).rd_counts;
+                if ut >= 7 || (par && rc >= 10) {
+                    fail_ef("ApplyProbs: OOB");
+                }
+                let (has_p, has_cnt, tx_u, ob_u, wp_u) = e.with_cpi(|c| {
+                    (
+                        !c.ppi.is_null(),
+                        !c.td.counts.is_null(),
+                        c.td.rd_counts.tx_type_used,
+                        c.td.rd_counts.obmc_used,
+                        c.td.rd_counts.warped_used,
+                    )
+                });
+                if (!par || tx || ob || wp) && !has_p {
+                    fail_ef("ApplyProbs: null ppi");
+                }
+                if ip && !has_cnt {
+                    fail_ef("ApplyProbs: null counts");
+                }
+                let ip_u = if ip {
+                    let FBO::Cnt(cnt) = frm_brw(e, FB::Cnt) else {
+                        unreachable!()
+                    };
+                    cnt.switchable_interp
+                } else {
+                    [[0; 3]; 16]
+                };
                 if tx {
-                    core::apply_tx_type_frame_probs(
-                        &(*rdc).tx_type_used,
-                        ProbDest::Direct(&mut (*ppi).frame_probs.tx_type_probs[ut]),
-                    );
+                    let FBO::PTx(dt) = frm_brw(e, FB::PTx(ut)) else {
+                        unreachable!()
+                    };
+                    core::apply_tx_type_frame_probs(&tx_u, ProbDest::Direct(dt));
                 }
                 if ob {
-                    core::apply_obmc_frame_probs(
-                        &(*rdc).obmc_used,
-                        ProbDest::Direct(&mut (*ppi).frame_probs.obmc_probs[ut]),
-                    );
+                    let FBO::POb(dob) = frm_brw(e, FB::POb(ut)) else {
+                        unreachable!()
+                    };
+                    core::apply_obmc_frame_probs(&ob_u, ProbDest::Direct(dob));
                 }
                 if wp {
-                    core::apply_warped_frame_probs(
-                        &(*rdc).warped_used,
-                        ProbDest::Direct(&mut (*ppi).frame_probs.warped_probs[ut]),
-                    );
+                    let FBO::PWp(dw) = frm_brw(e, FB::PWp(ut)) else {
+                        unreachable!()
+                    };
+                    core::apply_warped_frame_probs(&wp_u, ProbDest::Direct(dw));
                 }
-                if ip {
-                    core::apply_switchable_interp_frame_probs(
-                        &(*(*td).counts).switchable_interp,
-                        if par {
+                if ip && !par {
+                    let FBO::PIn(dip) = frm_brw(e, FB::PIn(ut)) else {
+                        unreachable!()
+                    };
+                    core::apply_switchable_interp_frame_probs(&ip_u, ProbDest::Direct(dip));
+                }
+                if ip && par {
+                    e.with_cpi(|c| {
+                        core::apply_switchable_interp_frame_probs(
+                            &ip_u,
                             ProbDest::Parallel(
-                                &mut (*cpi).frame_new_probs[rc].switchable_interp_probs[ut],
-                            )
-                        } else {
-                            ProbDest::Direct(&mut (*ppi).frame_probs.switchable_interp_probs[ut])
-                        },
-                    );
+                                &mut c.frame_new_probs[rc].switchable_interp_probs[ut],
+                            ),
+                        );
+                    });
                 }
+                FrameOut::Unit
             }
             FrameOp::ClampSegMap(last) => {
-                let n = ((*cm).mi_params.mi_rows * (*cm).mi_params.mi_cols) as usize;
-                assert!(!(*cpi).enc_seg.map.is_null());
-                core::clamp_seg_map(
-                    ::core::slice::from_raw_parts_mut((*cpi).enc_seg.map, n),
-                    last,
-                );
+                let n = e.with_cpi(|c| {
+                    if c.enc_seg.map.is_null() {
+                        fail_ef("ClampSegMap: null map");
+                    }
+                    let mp = &c.common.mi_params;
+                    if mp.mi_rows < 0 || mp.mi_cols < 0 {
+                        fail_ef("ClampSegMap: negative dims");
+                    }
+                    mp.mi_rows
+                        .checked_mul(mp.mi_cols)
+                        .and_then(|v| usize::try_from(v).ok())
+                        .unwrap_or_else(|| fail_ef("ClampSegMap: overflow"))
+                });
+                let FBO::Seg(m) = frm_brw(e, FB::SegMap(n)) else {
+                    unreachable!()
+                };
+                core::clamp_seg_map(m, last);
+                FrameOut::Unit
             }
             FrameOp::SetupFrameRefs => {
-                av1_setup_frame_buf_refs(cm);
-                enforce_max_ref_frames(
-                    cpi,
-                    &raw mut (*cpi).ref_frame_flags,
-                    (&raw const (*(*cm).cur_frame).ref_display_order_hint).cast(),
-                    (*cm).current_frame.display_order_hint,
-                );
-                av1_setup_frame_sign_bias(cm);
-                out = FrameOut::FrameRefsOut(
-                    frame_is_intra_only(cm) != 0,
-                    (*(*cm).cur_frame).ref_display_order_hint,
-                );
+                frm_ffi(e, FF::Sfbr);
+                let hints = {
+                    let FBO::CurPrev(cf, _) = frm_brw(e, FB::CurPrev) else {
+                        unreachable!()
+                    };
+                    cf.ref_display_order_hint
+                };
+                let (doh, intra) = e.with_cpi(|c| {
+                    (
+                        c.common.current_frame.display_order_hint,
+                        matches!(
+                            u32::from(c.common.current_frame.frame_type),
+                            KEY_FRAME | INTRA_ONLY_FRAME
+                        ),
+                    )
+                });
+                frm_ffi(e, FF::Emrf(&hints, doh));
+                frm_ffi(e, FF::Sfsb);
+                FrameOut::FrameRefsOut(intra, hints)
             }
             #[cfg(debug_assertions)]
             FrameOp::CheckPyramid(rf) => {
-                out = FrameOut::Bool(if rf == 0 {
-                    !(*(*cpi).source).y_pyramid.is_null()
+                let ok = if rf == 0 {
+                    let FBO::B(v) = frm_brw(e, FB::SrcPyr) else {
+                        unreachable!()
+                    };
+                    v
                 } else {
-                    let b = get_ref_frame_buf(cm, rf as MV_REFERENCE_FRAME);
-                    b.is_null() || !(*b).buf.y_pyramid.is_null()
-                })
+                    let b = frm_ffi(e, FF::Grfb(rf as usize)).q.cast::<RefCntBuffer>();
+                    let FBO::RefB(rb) = frm_brw(e, FB::RefBuf(b)) else {
+                        unreachable!()
+                    };
+                    rb.is_none_or(|x| !x.buf.y_pyramid.is_null())
+                };
+                FrameOut::Bool(ok)
             }
         }
-        out
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) struct RowPtrs {
+        pub(super) cpi: *mut AV1_COMP,
+        pub(super) td: *mut ThreadData,
+        pub(super) tile: *mut TileDataEnc,
+        pub(super) tr: i32,
+        pub(super) tc: i32,
+    }
+
+    impl RowPtrs {
+        #[inline(always)]
+        fn new(
+            cpi: *mut AV1_COMP,
+            td: *mut ThreadData,
+            tile: *mut TileDataEnc,
+            tr: i32,
+            tc: i32,
+        ) -> Self {
+            Self {
+                cpi,
+                td,
+                tile,
+                tr,
+                tc,
+            }
+        }
     }
 
     pub(super) struct RowEnv<'a> {
-        cpi: *mut AV1_COMP,
-        td: *mut ThreadData,
-        tile: *mut TileDataEnc,
-        tile_row: i32,
-        tile_col: i32,
-        tok: *mut TokenExtra,
+        pub(super) p: RowPtrs,
+        pub(super) tok: *mut TokenExtra,
         _m: PhantomData<&'a ()>,
     }
 
@@ -4153,103 +5337,146 @@ mod env {
         // valid for `'a`. `td` is thread-local; all `RowRo` leaf fields are read-only during
         // tile/row encoding; shared parents (`cpi`, `common`, `tile`, `ppi`) are never whole-struct borrowed.
         #[inline]
-        pub(super) unsafe fn new(
-            cpi: *mut AV1_COMP,
-            td: *mut ThreadData,
-            tile_row: i32,
-            tile_col: i32,
-        ) -> Self {
-            let tile = (*cpi)
+        pub(super) unsafe fn new(c: *mut AV1_COMP, td: *mut ThreadData, r: i32, col: i32) -> Self {
+            let t = (*c)
                 .tile_data
-                .offset((tile_row * (*cpi).common.tiles.cols + tile_col) as isize);
-            Self {
-                cpi,
-                td,
-                tile,
-                tile_row,
-                tile_col,
-                tok: ptr::null_mut(),
-                _m: PhantomData,
-            }
+                .offset((r * (*c).common.tiles.cols + col) as isize);
+            let (p, tok, _m) = (RowPtrs::new(c, td, t, r, col), ptr::null_mut(), PhantomData);
+            Self { p, tok, _m }
         }
 
-        #[inline(always)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         pub(super) fn with_row<R>(
             &mut self,
             f: impl FnOnce(&mut ThreadData, &RowRo<'_>) -> R,
         ) -> R {
-            // SAFETY: `td` is thread-local; all projected `RowRo` fields are read-only during
-            // tile/row encoding and disjoint from `td`, `row_mt_sync`, and mutable `ppi` fields.
-            // `gf_group` leaf scalars (`size`, `update_type[gf_idx]`) are copied through raw
-            // pointers without forming whole-struct `&(*ppi).gf_group` (avoiding FPMT races on
-            // `gf_group.src_offset`).
-            unsafe {
-                let (c, cm, p, t) = (
-                    self.cpi,
-                    &raw const (*self.cpi).common,
-                    (*self.cpi).ppi,
-                    self.tile,
-                );
-                let svc_key = (*p).use_svc != 0
-                    && (*(*c)
-                        .svc
-                        .layer_context
-                        .offset((*c).svc.temporal_layer_id as isize))
-                    .is_key_frame
-                        != 0;
-                let gf_idx = (*c).gf_frame_index as usize;
-                let ro = RowRo {
-                    oxcf: &(*c).oxcf,
-                    sf: &(*c).sf,
-                    sp: &*(*cm).seq_params,
-                    ti: &(*t).tile_info,
-                    qp: &(*cm).quant_params,
-                    dq: &(*cm).delta_q_info,
-                    mp: &(*cm).mi_params,
-                    cf: &(*cm).current_frame,
-                    feat: &(*cm).features,
-                    tiles: &(*cm).tiles,
-                    rc: &(*c).rc,
-                    svc: &(*c).svc,
-                    gf_size: (*p).gf_group.size,
-                    gf_update_type: (*p).gf_group.update_type[gf_idx],
-                    row_mt: (*c).mt_info.row_mt_enabled,
-                    allow_update_cdf: (*t).allow_update_cdf != 0,
-                    cb_delta_rdmult: (*c).cb_delta_rdmult_enabled != 0,
-                    use_ducky: (*c).use_ducky_encode != 0,
-                    use_ducky_q: (*c).use_ducky_encode != 0
-                        && (*c).ducky_encode_info.frame_info.qp_mode as i32
-                            == DUCKY_ENCODE_FRAME_MODE_QINDEX as i32,
-                    use_sc_tools: (*c).use_screen_content_tools,
-                    has_sad64: !(*c).src_sad_blk_64x64.is_null(),
-                    gf_idx: (*c).gf_frame_index as i32,
-                    rtc_non_ref: (*p).rtc_ref.non_reference_frame,
-                    num_planes: av1_num_planes(cm),
-                    intra_only: frame_is_intra_only(cm) != 0,
-                    no_stats: has_no_stats_stage(c) != 0,
-                    tok_alloc: is_token_info_allocated(&raw const (*c).token_info),
-                    sb_cols: av1_get_sb_cols_in_tile(cm, &raw const (*t).tile_info),
-                    svc_key,
-                    width: (*cm).width,
-                    height: (*cm).height,
+            let no_stats = row_ffi(self, RF::NoStats).b;
+            let RBO::B2(row_mt, allow_update_cdf) = row_brw(self, RB::RB1) else {
+                unreachable!()
+            };
+            let RBO::B(has_p) = row_brw(self, RB::RB1b) else {
+                unreachable!()
+            };
+            let RBO::B(cb_delta_rdmult) = row_brw(self, RB::RB2) else {
+                unreachable!()
+            };
+            let RBO::B(use_ducky) = row_brw(self, RB::RB2b) else {
+                unreachable!()
+            };
+            let RBO::B(has_sad64) = row_brw(self, RB::RB3) else {
+                unreachable!()
+            };
+            let RBO::B(has_svc_lc) = row_brw(self, RB::RB3b) else {
+                unreachable!()
+            };
+            let RBO::I2(use_sc_tools, gf_idx) = row_brw(self, RB::RB4) else {
+                unreachable!()
+            };
+            let RBO::I3(width, height, svc_tl) = row_brw(self, RB::RB5) else {
+                unreachable!()
+            };
+            let tok_alloc = {
+                let RBO::RB0(_, tk) = row_brw(self, RB::RB0) else {
+                    unreachable!()
                 };
-                f(&mut *self.td, &ro)
+                !tk.tile_tok[0][0].is_null() && !tk.tplist[0][0].is_null()
+            };
+            let use_ducky_q = use_ducky && {
+                let RBO::Dfi(dfi) = row_brw(self, RB::Dfi) else {
+                    unreachable!()
+                };
+                dfi.qp_mode as i32 == DUCKY_ENCODE_FRAME_MODE_QINDEX as i32
+            };
+            let giu = usize::try_from(gf_idx).unwrap_or(usize::MAX);
+            if !has_p || giu >= MAX_STATIC_GF_GROUP_LENGTH as usize {
+                fail_ef("WithRow: invalid ppi/gf_idx");
             }
+            let RBO::Pr0(gf_size, gf_update_type) = row_brw(self, RB::Pr0(giu)) else {
+                unreachable!()
+            };
+            let RBO::Pr1(rtc_non_ref, use_svc) = row_brw(self, RB::Pr1) else {
+                unreachable!()
+            };
+            let svc_key = if use_svc {
+                if !has_svc_lc || svc_tl < 0 {
+                    fail_ef("WithRow: invalid svc");
+                }
+                let RBO::B(v) = row_brw(self, RB::SvcK(svc_tl as isize)) else {
+                    unreachable!()
+                };
+                v
+            } else {
+                false
+            };
+            let RBO::RA0((td, oxcf, sf, sp, ti), (qp, dq, mp), (cf, feat, tiles), (rc, svc)) =
+                row_brw(self, RB::RA0)
+            else {
+                unreachable!()
+            };
+            let ro = RowRo {
+                oxcf,
+                sf,
+                sp,
+                ti,
+                qp,
+                dq,
+                mp,
+                cf,
+                feat,
+                tiles,
+                rc,
+                svc,
+                gf_size,
+                gf_update_type,
+                row_mt,
+                allow_update_cdf,
+                cb_delta_rdmult,
+                use_ducky,
+                use_ducky_q,
+                use_sc_tools,
+                has_sad64,
+                gf_idx,
+                rtc_non_ref,
+                num_planes: num_planes_from_seq(sp),
+                intra_only: matches!(u32::from(cf.frame_type), KEY_FRAME | INTRA_ONLY_FRAME),
+                no_stats,
+                tok_alloc,
+                sb_cols: sb_cols_in_tile(sp.mib_size_log2, ti),
+                svc_key,
+                width,
+                height,
+            };
+            f(td, &ro)
         }
 
-        #[inline(always)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         pub(super) fn op(&mut self, op: RowOp<'_>) -> RowOut {
-            // SAFETY: `RowEnv::new` guarantees pointer validity for `'a`.
-            unsafe { dispatch_row(self, op) }
+            dispatch_row(self, op)
         }
     }
 
-    pub(super) struct FrameEnv<'a> {
-        cpi: *mut AV1_COMP,
+    struct FrameScratch {
         pre_tok: *mut TokenExtra,
         tplist: *mut TokenList,
         hash_bufs: [*mut u32; 2],
         hash_dims: (i32, i32),
+    }
+
+    impl FrameScratch {
+        #[inline(always)]
+        fn zero() -> Self {
+            Self {
+                pre_tok: ptr::null_mut(),
+                tplist: ptr::null_mut(),
+                hash_bufs: [ptr::null_mut(); 2],
+                hash_dims: (0, 0),
+            }
+        }
+    }
+
+    pub(super) struct FrameEnv<'a> {
+        pub(super) cpi: *mut AV1_COMP,
+        st: FrameScratch,
         _m: PhantomData<&'a ()>,
     }
 
@@ -4259,21 +5486,16 @@ mod env {
         // whole-struct borrowed and `&mut (*ppi).frame_probs` is skipped when `frame_parallel_level > 0`).
         #[inline]
         pub(super) unsafe fn new(cpi: *mut AV1_COMP) -> Self {
-            Self {
-                cpi,
-                pre_tok: ptr::null_mut(),
-                tplist: ptr::null_mut(),
-                hash_bufs: [ptr::null_mut(); 2],
-                hash_dims: (0, 0),
-                _m: PhantomData,
-            }
+            let (st, _m) = (FrameScratch::zero(), PhantomData);
+            Self { cpi, st, _m }
         }
 
         #[inline(always)]
         pub(super) fn with_cpi<R>(&mut self, f: impl FnOnce(&mut AV1_COMP) -> R) -> R {
-            // SAFETY: `cpi` is exclusively owned by this thread outside `av1_encode_tiles_*`,
-            // `f` is safe code (cannot dereference `cpi.ppi`), and `&mut AV1_COMP` ends on return.
-            unsafe { f(&mut *self.cpi) }
+            let FBO::Cpi(c) = frm_brw(self, FB::Cpi) else {
+                unreachable!()
+            };
+            f(c)
         }
 
         #[inline(always)]
@@ -4281,34 +5503,58 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut AV1_COMP, &FrameRo<'_>) -> R,
         ) -> R {
-            // SAFETY: `cpi` is exclusively owned by this thread; `(*cm).seq_params` is a
-            // read-only struct in `ppi`; `gf_group` leaf scalars (`update_type[gi]`,
-            // `frame_parallel_level[gi]`) are copied through raw pointers without forming
-            // whole-struct `&(*ppi).gf_group` (avoiding FPMT data races on `gf_group.src_offset`).
-            unsafe {
-                let (c, cm, p) = (self.cpi, &raw const (*self.cpi).common, (*self.cpi).ppi);
-                let gi = (*c).gf_frame_index as usize;
-                let ut_idx = get_frame_update_type(&raw const (*p).gf_group, gi as i32) as usize;
-                let ro = FrameRo {
-                    sp: &*(*cm).seq_params,
-                    gf_update_type: (*p).gf_group.update_type[gi],
-                    gf_parallel: (*p).gf_group.frame_parallel_level[gi] > 0,
-                    superres: av1_superres_scaled(cm) != 0,
-                    stat_gen: is_stat_generation_stage(c) != 0,
-                    stat_2p: is_stat_consumption_stage_twopass(c) != 0,
-                    intra_only: frame_is_intra_only(cm) != 0,
-                    num_planes: av1_num_planes(cm),
-                    warped_prob: (*p).frame_probs.warped_probs[ut_idx],
-                    ut_idx,
-                };
-                f(&mut *self.cpi, &ro)
+            let (stat_gen, stat_2p) = (frm_ffi(self, FF::Sgs).b, frm_ffi(self, FF::Sc2p).b);
+            let (has_p, gi) = self.with_cpi(|c| (!c.ppi.is_null(), c.gf_frame_index as usize));
+            if !has_p || gi >= MAX_STATIC_GF_GROUP_LENGTH as usize {
+                fail_ef("WithFrame: invalid ppi/gf_idx");
             }
+            let FBO::I(ut_i) = frm_brw(self, FB::PpiU(gi)) else {
+                unreachable!()
+            };
+            let FBO::U8(gf_update_type) = frm_brw(self, FB::PpiG(gi)) else {
+                unreachable!()
+            };
+            let FBO::B(gf_parallel) = frm_brw(self, FB::PpiP(gi)) else {
+                unreachable!()
+            };
+            let ut_idx = ut_i as usize;
+            if ut_idx >= 7 {
+                fail_ef("WithFrame: ut OOB");
+            }
+            let FBO::I(warped_prob) = frm_brw(self, FB::WpVal(ut_idx)) else {
+                unreachable!()
+            };
+            let sp_val = {
+                let FBO::Seq(sp) = frm_brw(self, FB::Seq) else {
+                    unreachable!()
+                };
+                *sp
+            };
+            let num_planes = num_planes_from_seq(&sp_val);
+            let FBO::Cpi(c) = frm_brw(self, FB::Cpi) else {
+                unreachable!()
+            };
+            let ro = FrameRo {
+                sp: &sp_val,
+                gf_update_type,
+                gf_parallel,
+                superres: c.common.width != c.common.superres_upscaled_width,
+                stat_gen,
+                stat_2p,
+                intra_only: matches!(
+                    u32::from(c.common.current_frame.frame_type),
+                    KEY_FRAME | INTRA_ONLY_FRAME
+                ),
+                num_planes,
+                warped_prob,
+                ut_idx,
+            };
+            f(c, &ro)
         }
 
         #[inline(always)]
         pub(super) fn op(&mut self, op: FrameOp) -> FrameOut {
-            // SAFETY: `FrameEnv::new` guarantees pointer validity for `'a`.
-            unsafe { dispatch_frame(self, op) }
+            dispatch_frame(self, op)
         }
     }
 }
@@ -4343,89 +5589,116 @@ fn get_var_offs(use_hbd: i32, bd: i32) -> *const u8 {
 // SAFETY: `x` must point to a valid, initialized `MACROBLOCK`.
 pub unsafe extern "C-unwind" fn av1_init_rtc_counters(x: *mut MACROBLOCK) {
     av1_init_cyclic_refresh_counters(x);
-    (*x).cnt_zeromv = 0;
-    (*x).sb_col_scroll = 0;
-    (*x).sb_row_scroll = 0;
+    ((*x).cnt_zeromv, (*x).sb_col_scroll, (*x).sb_row_scroll) = (0, 0, 0);
+}
+
+fn acc_rtc_safe(r: &mut RATE_CONTROL, m: &MACROBLOCK) {
+    r.cnt_zeromv += m.cnt_zeromv;
+    r.num_col_blscroll_last_tl0 += m.sb_col_scroll;
+    r.num_row_blscroll_last_tl0 += m.sb_row_scroll;
 }
 
 // SAFETY: `cpi` and `x` must point to valid, initialized structs.
 pub unsafe extern "C-unwind" fn av1_accumulate_rtc_counters(
-    cpi: *mut AV1_COMP,
+    c: *mut AV1_COMP,
     x: *const MACROBLOCK,
 ) {
-    if (*cpi).oxcf.q_cfg.aq_mode as i32 == CYCLIC_REFRESH_AQ as i32 {
-        av1_accumulate_cyclic_refresh_counters((*cpi).cyclic_refresh, x);
+    if (*c).oxcf.q_cfg.aq_mode as i32 == CYCLIC_REFRESH_AQ as i32 {
+        av1_accumulate_cyclic_refresh_counters((*c).cyclic_refresh, x);
     }
-    (*cpi).rc.cnt_zeromv += (*x).cnt_zeromv;
-    (*cpi).rc.num_col_blscroll_last_tl0 += (*x).sb_col_scroll;
-    (*cpi).rc.num_row_blscroll_last_tl0 += (*x).sb_row_scroll;
+    acc_rtc_safe(&mut (*c).rc, &*x);
 }
 
 // SAFETY: `cpi`, `(*cpi).ppi`, `xd`, and `ref_0` must be valid, with `(*ref_0).buf`
 // readable for the `plane_bsize` block at `(*ref_0).stride` (and properly
 // `CONVERT_TO_BYTEPTR`-encoded when `use_hbd != 0`).
 pub unsafe extern "C-unwind" fn av1_get_perpixel_variance(
-    cpi: *const AV1_COMP,
+    c: *const AV1_COMP,
     xd: *const MACROBLOCKD,
-    ref_0: *const buf_2d,
-    bsize: BLOCK_SIZE,
-    plane: i32,
-    use_hbd: i32,
+    r: *const buf_2d,
+    bs: BLOCK_SIZE,
+    pl: i32,
+    hbd: i32,
 ) -> u32 {
-    let p = &raw const (*xd).plane[plane as usize];
-    let pbs = get_plane_block_size(bsize, (*p).subsampling_x, (*p).subsampling_y);
-    let mut sse = 0_u32;
-    let var = (*(*cpi).ppi).fn_ptr[pbs as usize]
-        .vf
-        .expect("non-null function pointer")(
-        (*ref_0).buf,
-        (*ref_0).stride,
-        get_var_offs(use_hbd, (*xd).bd),
-        0,
-        &raw mut sse,
-    );
-    core::perpixel_variance_from_total(var, pbs)
+    let (p, mut sse) = (&(*xd).plane[pl as usize], 0u32);
+    let pbs = get_plane_block_size(bs, p.subsampling_x, p.subsampling_y);
+    let f = (*(*c).ppi).fn_ptr[pbs as usize].vf.expect("v");
+    let o = get_var_offs(hbd, (*xd).bd);
+    core::perpixel_variance_from_total(f((*r).buf, (*r).stride, o, 0, &mut sse), pbs)
 }
 
 // SAFETY: `cpi`, `xd`, and `ref_0` must satisfy `av1_get_perpixel_variance`.
 pub unsafe extern "C-unwind" fn av1_get_perpixel_variance_facade(
-    cpi: *const AV1_COMP,
+    c: *const AV1_COMP,
     xd: *const MACROBLOCKD,
-    ref_0: *const buf_2d,
-    bsize: BLOCK_SIZE,
-    plane: i32,
+    r: *const buf_2d,
+    bs: BLOCK_SIZE,
+    pl: i32,
 ) -> u32 {
-    av1_get_perpixel_variance(cpi, xd, ref_0, bsize, plane, is_cur_buf_hbd(xd))
+    av1_get_perpixel_variance(c, xd, r, bs, pl, is_cur_buf_hbd(xd))
+}
+
+type PlaneStep<'a> = (
+    &'a mut buf_2d,
+    BLOCK_SIZE,
+    *mut u8,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+);
+
+#[inline]
+fn setup_src_planes_safe(
+    x: &mut MACROBLOCK,
+    s: *const YV12_BUFFER_CONFIG,
+    p: ([*mut u8; 3], [i32; 2], [i32; 2], [i32; 2]),
+    rcnb: (i32, i32, i32, BLOCK_SIZE),
+    mut step: impl FnMut(PlaneStep<'_>),
+) {
+    x.e_mbd.cur_buf = s;
+    for i in 0..rcnb.2.min(3) as usize {
+        let u = usize::from(i > 0);
+        let (sx, sy) = (
+            x.e_mbd.plane[i].subsampling_x,
+            x.e_mbd.plane[i].subsampling_y,
+        );
+        step((
+            &mut x.plane[i].src,
+            rcnb.3,
+            p.0[i],
+            p.1[u],
+            p.2[u],
+            p.3[u],
+            rcnb.0,
+            rcnb.1,
+            sx,
+            sy,
+        ));
+    }
 }
 
 // SAFETY: `x` and `src` must point to valid initialized structs with plane
 // buffers covering `(mi_row, mi_col)` for `bsize` and `num_planes`.
 pub unsafe extern "C-unwind" fn av1_setup_src_planes(
     x: *mut MACROBLOCK,
-    src: *const YV12_BUFFER_CONFIG,
-    mi_row: i32,
-    mi_col: i32,
-    num_planes: i32,
-    bsize: BLOCK_SIZE,
+    s: *const YV12_BUFFER_CONFIG,
+    r: i32,
+    c: i32,
+    np: i32,
+    bs: BLOCK_SIZE,
 ) {
-    (*x).e_mbd.cur_buf = src;
-    for i in 0..num_planes.min(3) as usize {
-        let uv = usize::from(i > 0);
-        let p = &raw const (*x).e_mbd.plane[i];
-        setup_pred_plane(
-            &raw mut (*x).plane[i].src,
-            bsize,
-            (*src).c2rust_unnamed_4.buffers[i],
-            (*src).c2rust_unnamed_1.crop_widths[uv],
-            (*src).c2rust_unnamed_2.crop_heights[uv],
-            (*src).c2rust_unnamed_3.strides[uv],
-            mi_row,
-            mi_col,
-            ptr::null(),
-            (*p).subsampling_x,
-            (*p).subsampling_y,
-        );
-    }
+    let b = (*s).c2rust_unnamed_4.buffers;
+    let w = (*s).c2rust_unnamed_1.crop_widths;
+    let h = (*s).c2rust_unnamed_2.crop_heights;
+    let t = (*s).c2rust_unnamed_3.strides;
+    let (f, z) = (setup_pred_plane, ptr::null());
+    setup_src_planes_safe(&mut *x, s, (b, w, h, t), (r, c, np, bs), |a| {
+        f(a.0, a.1, a.2, a.3, a.4, a.5, a.6, a.7, z, a.8, a.9);
+    });
 }
 
 // SAFETY: `cpi` (`(*cpi).common.error` with active setjmp) must be valid.
@@ -4443,21 +5716,21 @@ pub unsafe extern "C-unwind" fn av1_init_tile_data(cpi: *mut AV1_COMP) {
 pub unsafe extern "C-unwind" fn av1_encode_sb_row(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
-    tile_row: i32,
-    tile_col: i32,
-    mi_row: i32,
+    tr: i32,
+    tc: i32,
+    mr: i32,
 ) {
-    core::encode_sb_row_entry(&mut env::RowEnv::new(cpi, td, tile_row, tile_col), mi_row);
+    core::encode_sb_row_entry(&mut env::RowEnv::new(cpi, td, tr, tc), mr);
 }
 
 // SAFETY: `cpi`, `td`, and tile `(tile_row, tile_col)` must be valid.
 pub unsafe extern "C-unwind" fn av1_encode_tile(
     cpi: *mut AV1_COMP,
     td: *mut ThreadData,
-    tile_row: i32,
-    tile_col: i32,
+    tr: i32,
+    tc: i32,
 ) {
-    core::encode_tile(&mut env::RowEnv::new(cpi, td, tile_row, tile_col));
+    core::encode_tile(&mut env::RowEnv::new(cpi, td, tr, tc));
 }
 
 // SAFETY: `cpi` and all initialized frame/reference/tile buffers must be valid.
@@ -4621,14 +5894,14 @@ mod tests {
             tile.tile_info.mi_col_start = 0;
             tile.tile_info.mi_col_end = 16; // 1 SB column
 
-            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            let mut cpi = box_zeroed::<AV1_COMP>();
             cpi.common.seq_params = &raw mut seq;
             cpi.common.tiles.cols = 1;
             cpi.common.tiles.rows = 1;
             cpi.tile_data = &raw mut tile;
             cpi.allocated_tiles = 1;
 
-            let mut td: Box<ThreadData> = Box::new(::core::mem::zeroed());
+            let mut td = box_zeroed::<ThreadData>();
             td.mb.row_ctx = row_ctx.as_mut_ptr();
             td.mb.e_mbd.tile_ctx = &raw mut tile_ctx;
 
@@ -4644,8 +5917,8 @@ mod tests {
         // `ppi.tpl_data.tpl_frame` is null instead of offsetting a null pointer.
         // SAFETY: All structs are zero-initialized and dropped on unwind.
         unsafe {
-            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
-            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            let mut ppi = box_zeroed::<AV1_PRIMARY>();
+            let mut cpi = box_zeroed::<AV1_COMP>();
             cpi.ppi = &raw mut *ppi;
             let mut env = super::env::FrameEnv::new(&raw mut *cpi);
             env.op(super::env::FrameOp::ReadTplCur(0, 0, 0));
@@ -4659,9 +5932,9 @@ mod tests {
         // `tpl_data.ready != 0` and `tpl_frame` is null.
         // SAFETY: All structs are zero-initialized and dropped on unwind.
         unsafe {
-            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            let mut ppi = box_zeroed::<AV1_PRIMARY>();
             ppi.tpl_data.ready = 1;
-            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            let mut cpi = box_zeroed::<AV1_COMP>();
             cpi.ppi = &raw mut *ppi;
             let mut env = super::env::FrameEnv::new(&raw mut *cpi);
             env.op(super::env::FrameOp::ReadTplMeta);
@@ -4678,17 +5951,103 @@ mod tests {
             let mut seq: SequenceHeader = ::core::mem::zeroed();
             seq.sb_size = BLOCK_64X64;
             let mut tile: TileDataEnc = ::core::mem::zeroed();
-            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            let mut cpi = box_zeroed::<AV1_COMP>();
             cpi.common.seq_params = &raw mut seq;
             cpi.common.tiles.cols = 1;
             cpi.common.tiles.rows = 1;
             cpi.tile_data = &raw mut tile;
             cpi.allocated_tiles = 1;
-            let mut td: Box<ThreadData> = Box::new(::core::mem::zeroed());
+            let mut td = box_zeroed::<ThreadData>();
 
             let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
             env.op(super::env::RowOp::InitRefFrameSpace(0, 0, false));
         }
+    }
+
+    fn box_zeroed<T>() -> Box<T> {
+        let layout = std::alloc::Layout::new::<T>();
+        // SAFETY: `T` is plain C data valid when zeroed; layout matches `Box<T>`.
+        unsafe {
+            let p = std::alloc::alloc_zeroed(layout).cast::<T>();
+            assert!(!p.is_null());
+            Box::from_raw(p)
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn set_cdef_strength_rejects_overflow_coords() {
+        let mut seq: SequenceHeader = unsafe { ::core::mem::zeroed() };
+        seq.sb_size = BLOCK_64X64;
+        let mut tile: TileDataEnc = unsafe { ::core::mem::zeroed() };
+        let mut grid_slot = ::core::ptr::null_mut();
+        let mut cpi = box_zeroed::<AV1_COMP>();
+        cpi.common.seq_params = &raw mut seq;
+        cpi.common.mi_params.mi_grid_base = &raw mut grid_slot;
+        cpi.common.mi_params.mi_grid_size = 1;
+        cpi.common.mi_params.mi_stride = i32::MAX;
+        cpi.common.tiles.cols = 1;
+        cpi.common.tiles.rows = 1;
+        cpi.tile_data = &raw mut tile;
+        cpi.allocated_tiles = 1;
+        let mut td = box_zeroed::<ThreadData>();
+        // SAFETY: pointers are valid for the call.
+        let mut env = unsafe { super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0) };
+        env.op(super::env::RowOp::SetCdefStrength(0, 0, i32::MAX, 0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn read_temporal_mv_rejects_overflow_coords() {
+        let mut mv_slot: TPL_MV_REF = unsafe { ::core::mem::zeroed() };
+        let mut cpi = box_zeroed::<AV1_COMP>();
+        cpi.common.tpl_mvs = &raw mut mv_slot;
+        cpi.common.tpl_mvs_mem_size = 1;
+        cpi.common.mi_params.mi_stride = i32::MAX;
+        // SAFETY: `cpi` is valid and exclusively owned for the call.
+        let mut env = unsafe { super::env::FrameEnv::new(&raw mut *cpi) };
+        env.op(super::env::FrameOp::ReadTemporalMv(i32::MAX, 0, 1, 0, 0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn clamp_seg_map_rejects_overflow_dims() {
+        let mut byte = 0u8;
+        let mut cpi = box_zeroed::<AV1_COMP>();
+        cpi.enc_seg.map = &raw mut byte;
+        cpi.common.mi_params.mi_rows = i32::MAX;
+        cpi.common.mi_params.mi_cols = i32::MAX;
+        // SAFETY: `cpi` is valid and exclusively owned for the call.
+        let mut env = unsafe { super::env::FrameEnv::new(&raw mut *cpi) };
+        env.op(super::env::FrameOp::ClampSegMap(1));
+    }
+
+    #[test]
+    #[should_panic]
+    fn ducky_deltaq_rejects_oob_index() {
+        let mut seq: SequenceHeader = unsafe { ::core::mem::zeroed() };
+        seq.sb_size = BLOCK_64X64;
+        seq.mib_size = 16;
+        seq.mib_size_log2 = 4;
+        let mut tile: TileDataEnc = unsafe { ::core::mem::zeroed() };
+        let mut q = 10i32;
+        let mut cpi = box_zeroed::<AV1_COMP>();
+        cpi.common.seq_params = &raw mut seq;
+        cpi.common.mi_params.mi_rows = 16;
+        cpi.common.mi_params.mi_cols = 16;
+        cpi.common.tiles.cols = 1;
+        cpi.common.tiles.rows = 1;
+        cpi.tile_data = &raw mut tile;
+        cpi.allocated_tiles = 1;
+        cpi.ducky_encode_info.frame_info.superblock_encode_qindex = &raw mut q;
+        let mut td = box_zeroed::<ThreadData>();
+        // SAFETY: pointers are valid for the call.
+        let mut env = unsafe { super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0) };
+        env.op(super::env::RowOp::QueryDeltaQ(
+            super::env::DeltaQKind::Ducky(1),
+            0,
+            0,
+        ));
     }
 
     #[cfg(not(miri))]
