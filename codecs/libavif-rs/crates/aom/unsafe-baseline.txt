@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 162699 102939
+lines 169407 99260
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -71,7 +71,7 @@ module libaom/aom_scale/generic/yv12config.rs 5 0
 module libaom/aom_scale/generic/yv12extend.rs 16 0
 module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
-module libaom/av1/av1_cx_iface.rs 80 0
+module libaom/av1/av1_cx_iface.rs 44 0
 module libaom/av1/av1_dx_iface.rs 68 68
 module libaom/av1/av1_iface_common.rs 2 0
 module libaom/av1/common/alloccommon.rs 19 0
@@ -131,13 +131,13 @@ module libaom/av1/encoder/av1_quantize.rs 23 0
 module libaom/av1/encoder/bitstream.rs 26 0
 module libaom/av1/encoder/block.rs 2 0
 module libaom/av1/encoder/cnn.rs 21 0
-module libaom/av1/encoder/compound_type.rs 17 0
+module libaom/av1/encoder/compound_type.rs 6 0
 module libaom/av1/encoder/context_tree.rs 10 0
 module libaom/av1/encoder/cost.rs 1 0
 module libaom/av1/encoder/dwt.rs 2 0
-module libaom/av1/encoder/encode_strategy.rs 15 0
-module libaom/av1/encoder/encodeframe.rs 31 0
-module libaom/av1/encoder/encodeframe_utils.rs 36 0
+module libaom/av1/encoder/encode_strategy.rs 11 0
+module libaom/av1/encoder/encodeframe.rs 20 0
+module libaom/av1/encoder/encodeframe_utils.rs 35 0
 module libaom/av1/encoder/encodemb.rs 23 0
 module libaom/av1/encoder/encodemv.rs 8 0
 module libaom/av1/encoder/encoder.rs 135 0
