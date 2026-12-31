@@ -132,33 +132,31 @@ fn load_highbd_pixel_ref_body(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn highbd_filter_mask_dual_core(
-    p: &[__m128i; 4],
-    q: &[__m128i; 4],
-    l: __m128i,
-    bl: __m128i,
-    mask: &mut __m128i,
+fn highbd_filter_mask_dual_body(
+    (l, bl, mask): (&__m128i, &__m128i, &mut __m128i),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
 ) {
-    let mut abs_p0q0: __m128i = abs_diff16(p[0], q[0]);
-    let mut abs_p1q1: __m128i = abs_diff16(p[1], q[1]);
+    let mut abs_p0q0: __m128i = abs_diff16(_op0(0_isize), _op1(0_isize));
+    let mut abs_p1q1: __m128i = abs_diff16(_op0(1_isize), _op1(1_isize));
     abs_p0q0 = _mm_adds_epu16(abs_p0q0, abs_p0q0);
     abs_p1q1 = _mm_srli_epi16::<{ 1 }>(abs_p1q1);
     let zero: __m128i = _mm_setzero_si128();
     let one: __m128i = _mm_set1_epi16(1);
     let ffff: __m128i = _mm_set1_epi16(0xFFFF_i32 as i16);
-    let mut max: __m128i = _mm_subs_epu16(_mm_adds_epu16(abs_p0q0, abs_p1q1), bl);
+    let mut max: __m128i = _mm_subs_epu16(_mm_adds_epu16(abs_p0q0, abs_p1q1), *bl);
     max = _mm_xor_si128(_mm_cmpeq_epi16(max, zero), ffff);
-    max = _mm_and_si128(max, _mm_adds_epu16(l, one));
+    max = _mm_and_si128(max, _mm_adds_epu16(*l, one));
     let mut i: i32 = 0;
     {
         i = 1;
         while i < 4 {
-            max = _mm_max_epi16(max, abs_diff16(p[i as usize], p[(i - 1) as usize]));
-            max = _mm_max_epi16(max, abs_diff16(q[i as usize], q[(i - 1) as usize]));
+            max = _mm_max_epi16(max, abs_diff16(_op0(i as isize), _op0((i - 1) as isize)));
+            max = _mm_max_epi16(max, abs_diff16(_op1(i as isize), _op1((i - 1) as isize)));
             i += 1;
         }
     }
-    max = _mm_subs_epu16(max, l);
+    max = _mm_subs_epu16(max, *l);
     *mask = _mm_cmpeq_epi16(max, zero);
 }
 
@@ -366,35 +364,31 @@ fn highbd_filter4_sse2_core(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn highbd_filter4_dual_sse2_core(
-    p: &[__m128i; 2],
-    q: &[__m128i; 2],
-    ps: &mut [__m128i; 2],
-    qs: &mut [__m128i; 2],
-    mask: __m128i,
-    th: __m128i,
-    bd: i32,
-    t80: __m128i,
+fn highbd_filter4_dual_sse2_body(
+    (mask, th, bd, t80): (&__m128i, &__m128i, i32, &__m128i),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
-    let mut ps0: __m128i = _mm_subs_epi16(p[0], t80);
-    let mut ps1: __m128i = _mm_subs_epi16(p[1], t80);
-    let mut qs0: __m128i = _mm_subs_epi16(q[0], t80);
-    let mut qs1: __m128i = _mm_subs_epi16(q[1], t80);
+    let mut ps0: __m128i = _mm_subs_epi16(_op0(0_isize), *t80);
+    let mut ps1: __m128i = _mm_subs_epi16(_op0(1_isize), *t80);
+    let mut qs0: __m128i = _mm_subs_epi16(_op1(0_isize), *t80);
+    let mut qs1: __m128i = _mm_subs_epi16(_op1(1_isize), *t80);
     let one: __m128i = _mm_set1_epi16(1);
     let pmax: __m128i = _mm_subs_epi16(
         _mm_subs_epi16(_mm_sll_epi16(one, _mm_cvtsi32_si128(bd)), one),
-        t80,
+        *t80,
     );
     let zero: __m128i = _mm_setzero_si128();
-    let pmin: __m128i = _mm_subs_epi16(zero, t80);
+    let pmin: __m128i = _mm_subs_epi16(zero, *t80);
     let mut filter: __m128i = _mm_subs_epi16(ps1, qs1);
     pixel_clamp_core(pmin, pmax, &mut filter);
-    // hev_filter
     let mut hev: __m128i;
-    let abs_p1p0: __m128i = abs_diff16(p[1], p[0]);
-    let abs_q1q0: __m128i = abs_diff16(q[1], q[0]);
+    let abs_p1p0: __m128i = abs_diff16(_op0(1_isize), _op0(0_isize));
+    let abs_q1q0: __m128i = abs_diff16(_op1(1_isize), _op1(0_isize));
     let mut h: __m128i = _mm_max_epi16(abs_p1p0, abs_q1q0);
-    h = _mm_subs_epu16(h, th);
+    h = _mm_subs_epu16(h, *th);
     let ffff: __m128i = _mm_cmpeq_epi16(h, h);
     hev = _mm_xor_si128(_mm_cmpeq_epi16(h, zero), ffff);
     filter = _mm_and_si128(filter, hev);
@@ -403,7 +397,7 @@ fn highbd_filter4_dual_sse2_core(
     filter = _mm_adds_epi16(filter, x);
     filter = _mm_adds_epi16(filter, x);
     pixel_clamp_core(pmin, pmax, &mut filter);
-    filter = _mm_and_si128(filter, mask);
+    filter = _mm_and_si128(filter, *mask);
     let t3: __m128i = _mm_set1_epi16(3);
     let t4: __m128i = _mm_set1_epi16(4);
     let mut filter1: __m128i = _mm_adds_epi16(filter, t4);
@@ -416,8 +410,8 @@ fn highbd_filter4_dual_sse2_core(
     pixel_clamp_core(pmin, pmax, &mut qs0);
     ps0 = _mm_adds_epi16(ps0, filter2);
     pixel_clamp_core(pmin, pmax, &mut ps0);
-    qs[0] = _mm_adds_epi16(qs0, t80);
-    ps[0] = _mm_adds_epi16(ps0, t80);
+    _op2(0_isize, _mm_adds_epi16(qs0, *t80));
+    _op3(0_isize, _mm_adds_epi16(ps0, *t80));
     filter = _mm_adds_epi16(filter1, one);
     filter = _mm_srai_epi16::<{ 1 }>(filter);
     filter = _mm_andnot_si128(hev, filter);
@@ -425,8 +419,8 @@ fn highbd_filter4_dual_sse2_core(
     pixel_clamp_core(pmin, pmax, &mut qs1);
     ps1 = _mm_adds_epi16(ps1, filter);
     pixel_clamp_core(pmin, pmax, &mut ps1);
-    qs[1] = _mm_adds_epi16(qs1, t80);
-    ps[1] = _mm_adds_epi16(ps1, t80);
+    _op2(1_isize, _mm_adds_epi16(qs1, *t80));
+    _op3(1_isize, _mm_adds_epi16(ps1, *t80));
 }
 
 #[inline]
@@ -643,21 +637,16 @@ fn aom_highbd_lpf_horizontal_14_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1:
     }
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_sse2(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_14_sse2`.
-    aom_highbd_lpf_horizontal_14_sse2_body(
-        (_rda_n([blimit, limit, thresh]), _wru_b(s), pitch, bd),
-        _rdu_b(s.cast_const()),
-    );
+macro_rules! _e_highbd_loopfilter_sse2_0 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[target_feature(enable = "sse2")]
+        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_14_sse2(s: *mut u16, pitch: i32, blimit: *const u8, limit: *const u8, thresh: *const u8, bd: i32), aom_highbd_lpf_horizontal_14_sse2_body((_rda_n([blimit, limit, thresh]), _wru_b(s), pitch, bd), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -685,12 +674,10 @@ fn highbd_lpf_internal_14_dual_sse2_ref_body(
         &_op5,
     );
     let mut mask: __m128i = _mm_setzero_si128();
-    highbd_filter_mask_dual_core(
-        (&p[..4]).try_into().unwrap(),
-        (&q[..4]).try_into().unwrap(),
-        limit,
-        blimit,
-        &mut mask,
+    highbd_filter_mask_dual_body(
+        (&limit, &blimit, &mut mask),
+        |o: isize| p[o as usize],
+        |o: isize| q[o as usize],
     );
     let mut flat: __m128i = _mm_setzero_si128();
     let mut flat2: __m128i = _mm_setzero_si128();
@@ -699,15 +686,12 @@ fn highbd_lpf_internal_14_dual_sse2_ref_body(
     flat2 = _mm_and_si128(flat2, flat);
     let mut ps: [__m128i; 2] = [_mm_setzero_si128(); 2];
     let mut qs: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    highbd_filter4_dual_sse2_core(
-        (&p[..2]).try_into().unwrap(),
-        (&q[..2]).try_into().unwrap(),
-        &mut ps,
-        &mut qs,
-        mask,
-        thresh,
-        bd,
-        t80,
+    highbd_filter4_dual_sse2_body(
+        (&mask, &thresh, bd, &t80),
+        |o: isize| p[o as usize],
+        |o: isize| q[o as usize],
+        |o: isize, v| qs[o as usize] = v,
+        |o: isize, v| ps[o as usize] = v,
     );
     // flat and wide flat calculations
     // if flat ==0 then flat2 is zero as well and we don't need any calc below
@@ -904,24 +888,7 @@ fn aom_highbd_lpf_horizontal_14_dual_sse2_body<
     }
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_sse2(
-    s: *mut u16,
-    pitch: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_14_dual_sse2`.
-    aom_highbd_lpf_horizontal_14_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), pitch, bd),
-        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_14_dual_sse2(s: *mut u16, pitch: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8, bd: i32), aom_highbd_lpf_horizontal_14_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), pitch, bd), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1108,7 +1075,13 @@ fn highbd_lpf_internal_6_dual_sse2_ref_body(
         q[0] = *q0;
         q[1] = *q1;
         // filter_mask and hev_mask
-        highbd_filter4_dual_sse2_core(&p, &q, &mut ps, &mut qs, mask, thresh0, bd, t80);
+        highbd_filter4_dual_sse2_body(
+            (&mask, &thresh0, bd, &t80),
+            |o: isize| p[o as usize],
+            |o: isize| q[o as usize],
+            |o: isize, v| qs[o as usize] = v,
+            |o: isize, v| ps[o as usize] = v,
+        );
     }
     // flat_mask
     flat = _mm_max_epi16(abs_diff16(q2, *q0), abs_diff16(p2, *p0));
@@ -1201,21 +1174,7 @@ fn aom_highbd_lpf_horizontal_6_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: 
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_sse2(
-    s: *mut u16,
-    p: i32,
-    _blimit: *const u8,
-    _limit: *const u8,
-    _thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_6_sse2`.
-    aom_highbd_lpf_horizontal_6_sse2_body(
-        (_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p),
-        _rdu_b(s.cast_const()),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_6_sse2(s: *mut u16, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8, bd: i32), aom_highbd_lpf_horizontal_6_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1253,24 +1212,7 @@ fn aom_highbd_lpf_horizontal_6_dual_sse2_body<
     _op7(((1 * p) as isize) * 2_isize, q1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_sse2(
-    s: *mut u16,
-    p: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_6_dual_sse2`.
-    aom_highbd_lpf_horizontal_6_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
-        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_6_dual_sse2(s: *mut u16, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8, bd: i32), aom_highbd_lpf_horizontal_6_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), bd, p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1472,7 +1414,13 @@ fn highbd_lpf_internal_8_dual_sse2_ref_body(
         q[0] = *q0;
         q[1] = *q1;
         // filter_mask and hev_mask
-        highbd_filter4_dual_sse2_core(&p, &q, &mut ps, &mut qs, mask, thresh0, bd, t80);
+        highbd_filter4_dual_sse2_body(
+            (&mask, &thresh0, bd, &t80),
+            |o: isize| p[o as usize],
+            |o: isize| q[o as usize],
+            |o: isize, v| qs[o as usize] = v,
+            |o: isize, v| ps[o as usize] = v,
+        );
     }
     flat = _mm_max_epi16(abs_diff16(*p2, *p0), abs_diff16(*q2, *q0));
     flat = _mm_max_epi16(work1, flat);
@@ -1582,21 +1530,7 @@ fn aom_highbd_lpf_horizontal_8_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: 
     _op4(((2 * p) as isize) * 2_isize, _mm_cvtsi128_si64(q2));
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_sse2(
-    s: *mut u16,
-    p: i32,
-    _blimit: *const u8,
-    _limit: *const u8,
-    _thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_8_sse2`.
-    aom_highbd_lpf_horizontal_8_sse2_body(
-        (_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p),
-        _rdu_b(s.cast_const()),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_8_sse2(s: *mut u16, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8, bd: i32), aom_highbd_lpf_horizontal_8_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1642,24 +1576,7 @@ fn aom_highbd_lpf_horizontal_8_dual_sse2_body<
     _op7(((2 * p) as isize) * 2_isize, q2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_sse2(
-    s: *mut u16,
-    p: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_8_dual_sse2`.
-    aom_highbd_lpf_horizontal_8_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
-        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_8_dual_sse2(s: *mut u16, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8, bd: i32), aom_highbd_lpf_horizontal_8_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), bd, p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1769,7 +1686,13 @@ fn highbd_lpf_internal_4_dual_sse2_ref_body(
     p[1] = p1;
     q[0] = q0;
     q[1] = q1;
-    highbd_filter4_dual_sse2_core(&p, &q, ps, qs, mask, thresh0, bd, t80);
+    highbd_filter4_dual_sse2_body(
+        (&mask, &thresh0, bd, &t80),
+        |o: isize| p[o as usize],
+        |o: isize| q[o as usize],
+        |o: isize, v| qs[o as usize] = v,
+        |o: isize, v| ps[o as usize] = v,
+    );
 }
 
 #[inline]
@@ -1802,21 +1725,7 @@ fn aom_highbd_lpf_horizontal_4_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: 
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_sse2(
-    s: *mut u16,
-    p: i32,
-    _blimit: *const u8,
-    _limit: *const u8,
-    _thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_4_sse2`.
-    aom_highbd_lpf_horizontal_4_sse2_body(
-        (_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p),
-        _rdu_b(s.cast_const()),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_4_sse2(s: *mut u16, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8, bd: i32), aom_highbd_lpf_horizontal_4_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru_b(s), bd, p), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1848,24 +1757,7 @@ fn aom_highbd_lpf_horizontal_4_dual_sse2_body<
     _op7(((1 * p) as isize) * 2_isize, qs[1]);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_sse2(
-    s: *mut u16,
-    p: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_4_dual_sse2`.
-    aom_highbd_lpf_horizontal_4_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
-        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_horizontal_4_dual_sse2(s: *mut u16, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8, bd: i32), aom_highbd_lpf_horizontal_4_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), bd, p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1918,21 +1810,7 @@ fn aom_highbd_lpf_vertical_4_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_sse2(
-    s: *mut u16,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_sse2`.
-    aom_highbd_lpf_vertical_4_sse2_body(
-        (_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p),
-        _rdu_b(s.cast_const()),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_4_sse2(s: *mut u16, p: i32, blimit: *const u8, limit: *const u8, thresh: *const u8, bd: i32), aom_highbd_lpf_vertical_4_sse2_body((_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2012,24 +1890,7 @@ fn aom_highbd_lpf_vertical_4_dual_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_sse2(
-    s: *mut u16,
-    p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_dual_sse2`.
-    aom_highbd_lpf_vertical_4_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
-        _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_4_dual_sse2(s: *mut u16, p: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8, blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32), aom_highbd_lpf_vertical_4_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), bd, p), _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2085,21 +1946,7 @@ fn aom_highbd_lpf_vertical_6_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_sse2(
-    s: *mut u16,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_6_sse2`.
-    aom_highbd_lpf_vertical_6_sse2_body(
-        (_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p),
-        _rdu_b(s.cast_const()),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_6_sse2(s: *mut u16, p: i32, blimit: *const u8, limit: *const u8, thresh: *const u8, bd: i32), aom_highbd_lpf_vertical_6_sse2_body((_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2183,24 +2030,7 @@ fn aom_highbd_lpf_vertical_6_dual_sse2_body<_F0: Fn(isize) -> __m128i, _F1: Fn(i
     );
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_sse2(
-    s: *mut u16,
-    p: i32,
-    _blimit0: *const u8,
-    _limit0: *const u8,
-    _thresh0: *const u8,
-    _blimit1: *const u8,
-    _limit1: *const u8,
-    _thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_6_dual_sse2`.
-    aom_highbd_lpf_vertical_6_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
-        _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_6_dual_sse2(s: *mut u16, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8, bd: i32), aom_highbd_lpf_vertical_6_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), bd, p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2249,21 +2079,7 @@ fn aom_highbd_lpf_vertical_8_sse2_body<
     _op4((-4_isize + ((3 * p) as isize)) * 2_isize, d3);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_sse2(
-    s: *mut u16,
-    p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_sse2`.
-    aom_highbd_lpf_vertical_8_sse2_body(
-        (_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p),
-        _rdu_b(s.cast_const()),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_8_sse2(s: *mut u16, p: i32, blimit: *const u8, limit: *const u8, thresh: *const u8, bd: i32), aom_highbd_lpf_vertical_8_sse2_body((_rda_n([blimit, limit, thresh]), _wru_b(s), bd, p), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2320,24 +2136,7 @@ fn aom_highbd_lpf_vertical_8_dual_sse2_body<_F0: Fn(isize) -> __m128i, _F1: Fn(i
     _op7((-4_isize + ((7 * p) as isize)) * 2_isize, x7);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_sse2(
-    s: *mut u16,
-    p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_dual_sse2`.
-    aom_highbd_lpf_vertical_8_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), bd, p),
-        _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_8_dual_sse2(s: *mut u16, p: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8, blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32), aom_highbd_lpf_vertical_8_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), bd, p), _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2406,21 +2205,7 @@ fn aom_highbd_lpf_vertical_14_sse2_body<
     _op4(((3 * pitch) as isize) * 2_isize, d3_2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_sse2(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit`, `limit`, `thresh`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_sse2`.
-    aom_highbd_lpf_vertical_14_sse2_body(
-        (_rda_n([blimit, limit, thresh]), _wru_b(s), pitch, bd),
-        _rdu_b(s.cast_const()),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_14_sse2(s: *mut u16, pitch: i32, blimit: *const u8, limit: *const u8, thresh: *const u8, bd: i32), aom_highbd_lpf_vertical_14_sse2_body((_rda_n([blimit, limit, thresh]), _wru_b(s), pitch, bd), _rdu_b(s.cast_const())));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2509,21 +2294,4 @@ fn aom_highbd_lpf_vertical_14_dual_sse2_body<_F0: Fn(isize) -> __m128i, _F1: Fn(
     _op7(((7 * pitch) as isize) * 2_isize, d7_out);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_sse2(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_dual_sse2`.
-    aom_highbd_lpf_vertical_14_dual_sse2_body(
-        (_rdu_b(s.cast_const()), _wru_b(s), pitch, bd),
-        _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1]),
-    );
-}
+_e_highbd_loopfilter_sse2_0!(pub fn aom_highbd_lpf_vertical_14_dual_sse2(s: *mut u16, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8, blimit1: *const u8, limit1: *const u8, thresh1: *const u8, bd: i32), aom_highbd_lpf_vertical_14_dual_sse2_body((_rdu_b(s.cast_const()), _wru_b(s), pitch, bd), _rda_n([blimit0, blimit1, limit0, limit1, thresh0, thresh1])));

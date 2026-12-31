@@ -229,7 +229,7 @@ static Mask: Aligned16<[[[u8; 16]; 33]; 2]> = Aligned16([
 fn dr_prediction_z1_HxW_internal_sse4_1_body(
     (H, W, upsample_above, dx): (i32, i32, i32, i32),
     _op0: impl Fn(isize) -> u8,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
     _op2: impl Fn(isize) -> __m128i,
 ) {
     let frac_bits: i32 = 6 - upsample_above;
@@ -351,34 +351,21 @@ fn dr_prediction_z1_HxW_internal_sse4_1_body(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn dr_prediction_z1_HxW_internal_sse4_1(
-    H: i32,
-    W: i32,
-    dst: *mut __m128i,
-    above: *const u8,
-    upsample_above: i32,
-    dx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_HxW_internal_sse4_1`.
-    dr_prediction_z1_HxW_internal_sse4_1_body(
-        (H, W, upsample_above, dx),
-        _rd(above),
-        _wr(dst),
-        _rdu(above),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
 fn dr_prediction_z1_4xN_sse4_1_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(4, N, &mut dstvec[..], 0_isize, upsample_above, dx);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (4, N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 0..N {
-        _op1(stride * i as isize, _mm_cvtsi128_si32(dstvec[i as usize]));
+        _op2(stride * i as isize, _mm_cvtsi128_si32(dstvec[i as usize]));
     }
 }
 
@@ -386,13 +373,19 @@ fn dr_prediction_z1_4xN_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z1_8xN_sse4_1_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    _op0(8, N, &mut dstvec[..], 0_isize, upsample_above, dx);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (8, N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 0..N {
-        _op1(stride * i as isize, _mm_cvtsi128_si64(dstvec[i as usize]));
+        _op2(stride * i as isize, _mm_cvtsi128_si64(dstvec[i as usize]));
     }
 }
 
@@ -400,13 +393,19 @@ fn dr_prediction_z1_8xN_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z1_16xN_sse4_1_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 64] = [_mm_setzero_si128(); 64];
-    _op0(16, N, &mut dstvec[..], 0_isize, upsample_above, dx);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (16, N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 0..N {
-        _op1(stride * i as isize, dstvec[i as usize]);
+        _op2(stride * i as isize, dstvec[i as usize]);
     }
 }
 
@@ -415,8 +414,8 @@ fn dr_prediction_z1_16xN_sse4_1_body(
 fn dr_prediction_z1_32xN_internal_sse4_1_body(
     (N, upsample_above, dx): (i32, i32, i32),
     _op0: impl Fn(isize) -> u8,
-    _op1: impl Fn(isize, __m128i),
-    _op2: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
+    mut _op2: impl FnMut(isize, __m128i),
     _op3: impl Fn(isize) -> __m128i,
 ) {
     // here upsample_above is 0 by design of av1_use_intra_edge_upsample
@@ -549,81 +548,46 @@ fn dr_prediction_z1_32xN_internal_sse4_1_body(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn dr_prediction_z1_32xN_internal_sse4_1(
-    N: i32,
-    dstvec: *mut __m128i,
-    dstvec_h: *mut __m128i,
-    above: *const u8,
-    upsample_above: i32,
-    dx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dstvec`, `dstvec_h`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_32xN_internal_sse4_1`.
-    dr_prediction_z1_32xN_internal_sse4_1_body(
-        (N, upsample_above, dx),
-        _rd(above),
-        _wr(dstvec),
-        _wr(dstvec_h),
-        _rdu(above),
-    );
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
 fn dr_prediction_z1_32xN_sse4_1_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m128i], isize, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 64] = [_mm_setzero_si128(); 64];
     let mut dstvec_h: [__m128i; 64] = [_mm_setzero_si128(); 64];
-    _op0(
-        N,
-        &mut dstvec[..],
-        0_isize,
-        &mut dstvec_h[..],
-        0_isize,
-        upsample_above,
-        dx,
+    dr_prediction_z1_32xN_internal_sse4_1_body(
+        (N, upsample_above, dx),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        |o: isize, v| dstvec_h[o as usize] = v,
+        &_op1,
     );
     for i in 0..N {
-        _op1(stride * i as isize, dstvec[i as usize]);
-        _op1((stride * i as isize) + 16_isize, dstvec_h[i as usize]);
+        _op2(stride * i as isize, dstvec[i as usize]);
+        _op2((stride * i as isize) + 16_isize, dstvec_h[i as usize]);
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn dr_prediction_z1_32xN_sse4_1(
-    N: i32,
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    upsample_above: i32,
-    dx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_32xN_sse4_1`.
-    dr_prediction_z1_32xN_sse4_1_body(
-        (N, stride, upsample_above, dx),
-        |a0, a1, o1, a2, o2, a4, a5| unsafe {
-            dr_prediction_z1_32xN_internal_sse4_1(
-                a0,
-                a1.as_mut_ptr().offset(o1),
-                a2.as_mut_ptr().offset(o2),
-                above,
-                a4,
-                a5,
-            )
-        },
-        _wru(dst),
-    );
+macro_rules! _e_intrapred_sse4_0 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($ab:ident, $ap:ident, $al:ident, $at:ty, $az:expr, $an:expr)),*], $call:expr) => {
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $(let mut $ab: $at = $al([$az; $an]); let $ap = $ab.0.as_mut_ptr();)*
+            $call
+        }
+    };
 }
+_e_intrapred_sse4_0!(fn dr_prediction_z1_32xN_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, upsample_above: i32, dx: i32), [], dr_prediction_z1_32xN_sse4_1_body((N, stride, upsample_above, dx), _rd(above), _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z1_64xN_sse4_1_body(
     (N, stride, upsample_above, dx): (i32, isize, i32, i32),
     _op0: impl Fn(isize) -> u8,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
     _op2: impl Fn(isize) -> __m128i,
 ) {
     let mut dst: isize = 0;
@@ -730,24 +694,7 @@ fn dr_prediction_z1_64xN_sse4_1_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn dr_prediction_z1_64xN_sse4_1(
-    N: i32,
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    upsample_above: i32,
-    dx: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_64xN_sse4_1`.
-    dr_prediction_z1_64xN_sse4_1_body(
-        (N, stride, upsample_above, dx),
-        _rd(above),
-        _wru(dst),
-        _rdu(above),
-    );
-}
+_e_intrapred_sse4_0!(fn dr_prediction_z1_64xN_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, upsample_above: i32, dx: i32), [], dr_prediction_z1_64xN_sse4_1_body((N, stride, upsample_above, dx), _rd(above), _wru(dst), _rdu(above)));
 
 // Directional prediction, zone 1: 0 < angle < 90
 #[inline]
@@ -759,48 +706,40 @@ fn av1_dr_prediction_z1_sse4_1_body<
     _F3: Fn(isize, i64),
     _F4: Fn(isize, __m128i),
 >(
-    (upsample_above, _op6, _op5, _op1, bw): (i32, _F0, _F1, _F2, i32),
-    (_op2, _op3, stride, bh, dx, dy): (_F3, _F4, isize, i32, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, isize, i32, i32),
-    _op4: impl Fn(i32, &mut [__m128i], isize, &mut [__m128i], isize, isize, i32, i32),
+    (upsample_above, _op1, _op0, _op2, bw): (i32, _F0, _F1, _F2, i32),
+    (_op3, _op4, stride, bh, dx, dy): (_F3, _F4, isize, i32, i32, i32),
 ) {
     let _ = 0_isize;
     let _ = dy;
     match bw {
         4 => {
-            dr_prediction_z1_4xN_sse4_1_body(
-                (bh, stride, upsample_above, dx),
-                |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                &_op1,
-            );
+            dr_prediction_z1_4xN_sse4_1_body((bh, stride, upsample_above, dx), &_op0, &_op1, &_op2);
         }
         8 => {
-            dr_prediction_z1_8xN_sse4_1_body(
-                (bh, stride, upsample_above, dx),
-                |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                &_op2,
-            );
+            dr_prediction_z1_8xN_sse4_1_body((bh, stride, upsample_above, dx), &_op0, &_op1, &_op3);
         }
         16 => {
             dr_prediction_z1_16xN_sse4_1_body(
                 (bh, stride, upsample_above, dx),
-                |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                &_op3,
+                &_op0,
+                &_op1,
+                &_op4,
             );
         }
         32 => {
             dr_prediction_z1_32xN_sse4_1_body(
                 (bh, stride, upsample_above, dx),
-                |a0, a1, o1, a2, o2, a4, a5| _op4(a0, a1, o1, a2, o2, 0_isize, a4, a5),
-                &_op3,
+                &_op0,
+                &_op1,
+                &_op4,
             );
         }
         64 => {
             dr_prediction_z1_64xN_sse4_1_body(
                 (bh, stride, upsample_above, dx),
-                &_op5,
-                &_op3,
-                &_op6,
+                &_op0,
+                &_op4,
+                &_op1,
             );
         }
         _ => {
@@ -810,44 +749,16 @@ fn av1_dr_prediction_z1_sse4_1_body<
     return;
 }
 
-#[target_feature(enable = "sse4.1")]
-pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_sse4_1(
-    dst: *mut u8,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z1_sse4_1`.
-    av1_dr_prediction_z1_sse4_1_body(
-        (upsample_above, _rdu(above), _rd(above), _wru(dst), bw),
-        (_wru(dst), _wru(dst), stride, bh, dx, dy),
-        |a0, a1, a2, o2, o3, a4, a5| unsafe {
-            dr_prediction_z1_HxW_internal_sse4_1(
-                a0,
-                a1,
-                a2.as_mut_ptr().offset(o2),
-                above.offset(o3),
-                a4,
-                a5,
-            )
-        },
-        |a0, a1, o1, a2, o2, o3, a4, a5| unsafe {
-            dr_prediction_z1_32xN_internal_sse4_1(
-                a0,
-                a1.as_mut_ptr().offset(o1),
-                a2.as_mut_ptr().offset(o2),
-                above.offset(o3),
-                a4,
-                a5,
-            )
-        },
-    );
+macro_rules! _e_intrapred_sse4_1 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[target_feature(enable = "sse4.1")]
+        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_intrapred_sse4_1!(pub fn av1_dr_prediction_z1_sse4_1(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8, left: *const u8, upsample_above: i32, dx: i32, dy: i32), av1_dr_prediction_z1_sse4_1_body((upsample_above, _rdu(above), _rd(above), _wru(dst), bw), (_wru(dst), _wru(dst), stride, bh, dx, dy)));
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1055,28 +966,7 @@ fn dr_prediction_z2_Nx4_sse4_1_body<
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn dr_prediction_z2_Nx4_sse4_1(
-    N: i32,
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_Nx4_sse4_1`.
-    let mut base_y_c: Aligned32<[i16; 8]> = Aligned32([0; 8]);
-    let _p_base_y_c = base_y_c.0.as_mut_ptr();
-    dr_prediction_z2_Nx4_sse4_1_body(
-        (_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx),
-        (upsample_above, upsample_left, _rdu(above), _rd(left)),
-        (_wru(dst), stride, dy, N),
-    );
-}
+_e_intrapred_sse4_0!(fn dr_prediction_z2_Nx4_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), [(base_y_c, _p_base_y_c, Aligned32, Aligned32<[i16; 8]>, 0, 8)], dr_prediction_z2_Nx4_sse4_1_body((_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx), (upsample_above, upsample_left, _rdu(above), _rd(left)), (_wru(dst), stride, dy, N)));
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1305,28 +1195,7 @@ fn dr_prediction_z2_Nx8_sse4_1_body<
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn dr_prediction_z2_Nx8_sse4_1(
-    N: i32,
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_Nx8_sse4_1`.
-    let mut base_y_c: Aligned32<[i16; 16]> = Aligned32([0; 16]);
-    let _p_base_y_c = base_y_c.0.as_mut_ptr();
-    dr_prediction_z2_Nx8_sse4_1_body(
-        (_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx),
-        (upsample_above, upsample_left, _rdu(above), _rd(left)),
-        (_wru(dst), stride, dy, N),
-    );
-}
+_e_intrapred_sse4_0!(fn dr_prediction_z2_Nx8_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), [(base_y_c, _p_base_y_c, Aligned32, Aligned32<[i16; 16]>, 0, 16)], dr_prediction_z2_Nx8_sse4_1_body((_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx), (upsample_above, upsample_left, _rdu(above), _rd(left)), (_wru(dst), stride, dy, N)));
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1619,29 +1488,7 @@ fn dr_prediction_z2_HxW_sse4_1_body<
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn dr_prediction_z2_HxW_sse4_1(
-    H: i32,
-    W: i32,
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_HxW_sse4_1`.
-    let mut base_y_c: Aligned32<[i16; 16]> = Aligned32([0; 16]);
-    let _p_base_y_c = base_y_c.0.as_mut_ptr();
-    dr_prediction_z2_HxW_sse4_1_body(
-        (_rd(_p_base_y_c.cast_const()), _rdu_n([above, left])),
-        (_wra_b(_p_base_y_c), upsample_above, upsample_left, dx),
-        (_rd(left), _wru(dst), stride, dy, H, W),
-    );
-}
+_e_intrapred_sse4_0!(fn dr_prediction_z2_HxW_sse4_1(H: i32, W: i32, dst: *mut u8, stride: isize, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), [(base_y_c, _p_base_y_c, Aligned32, Aligned32<[i16; 16]>, 0, 16)], dr_prediction_z2_HxW_sse4_1_body((_rd(_p_base_y_c.cast_const()), _rdu_n([above, left])), (_wra_b(_p_base_y_c), upsample_above, upsample_left, dx), (_rd(left), _wru(dst), stride, dy, H, W)));
 
 // Directional prediction, zone 2: 90 < angle < 180
 #[inline]
@@ -1668,45 +1515,25 @@ fn av1_dr_prediction_z2_sse4_1_body(
     return;
 }
 
-#[target_feature(enable = "sse4.1")]
-pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_sse4_1(
-    dst: *mut u8,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    above: *const u8,
-    left: *const u8,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z2_sse4_1`.
-    av1_dr_prediction_z2_sse4_1_body(
-        (upsample_above, upsample_left, stride, bw, bh, dx, dy),
-        |a0, a2, a5, a6, a7, a8| unsafe {
-            dr_prediction_z2_Nx4_sse4_1(a0, dst, a2, above, left, a5, a6, a7, a8)
-        },
-        |a0, a2, a5, a6, a7, a8| unsafe {
-            dr_prediction_z2_Nx8_sse4_1(a0, dst, a2, above, left, a5, a6, a7, a8)
-        },
-        |a0, a1, a3, a6, a7, a8, a9| unsafe {
-            dr_prediction_z2_HxW_sse4_1(a0, a1, dst, a3, above, left, a6, a7, a8, a9)
-        },
-    );
-}
+_e_intrapred_sse4_1!(pub fn av1_dr_prediction_z2_sse4_1(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), av1_dr_prediction_z2_sse4_1_body((upsample_above, upsample_left, stride, bw, bh, dx, dy), _c_drz2a(dst, above, left, dr_prediction_z2_Nx4_sse4_1), _c_drz2a(dst, above, left, dr_prediction_z2_Nx8_sse4_1), _c_drz2b(dst, above, left, dr_prediction_z2_HxW_sse4_1)));
 
 // z3 functions
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_4x4_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 4] = [_mm_setzero_si128(); 4];
     let mut d: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    _op0(4, 4, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (4, 4, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_4 = d[0];
         let mut _rw_5 = _mm_setzero_si128();
@@ -1721,10 +1548,10 @@ fn dr_prediction_z3_4x4_sse4_1_body(
         d[2] = _rw_6;
         d[3] = _rw_7;
     }
-    _op1(stride * 0, _mm_cvtsi128_si32(d[0]));
-    _op1(stride * 1, _mm_cvtsi128_si32(d[1]));
-    _op1(stride * 2, _mm_cvtsi128_si32(d[2]));
-    _op1(stride * 3, _mm_cvtsi128_si32(d[3]));
+    _op2(stride * 0, _mm_cvtsi128_si32(d[0]));
+    _op2(stride * 1, _mm_cvtsi128_si32(d[1]));
+    _op2(stride * 2, _mm_cvtsi128_si32(d[2]));
+    _op2(stride * 3, _mm_cvtsi128_si32(d[3]));
     return;
 }
 
@@ -1732,12 +1559,18 @@ fn dr_prediction_z3_4x4_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_8x8_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(8, 8, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (8, 8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_8 = _mm_setzero_si128();
         let mut _rw_9 = _mm_setzero_si128();
@@ -1762,26 +1595,32 @@ fn dr_prediction_z3_8x8_sse4_1_body(
         d[2] = _rw_10;
         d[3] = _rw_11;
     }
-    _op1(0 * stride, _mm_cvtsi128_si64(d[0]));
-    _op1(1 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[0])));
-    _op1(2 * stride, _mm_cvtsi128_si64(d[1]));
-    _op1(3 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[1])));
-    _op1(4 * stride, _mm_cvtsi128_si64(d[2]));
-    _op1(5 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[2])));
-    _op1(6 * stride, _mm_cvtsi128_si64(d[3]));
-    _op1(7 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[3])));
+    _op2(0 * stride, _mm_cvtsi128_si64(d[0]));
+    _op2(1 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[0])));
+    _op2(2 * stride, _mm_cvtsi128_si64(d[1]));
+    _op2(3 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[1])));
+    _op2(4 * stride, _mm_cvtsi128_si64(d[2]));
+    _op2(5 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[2])));
+    _op2(6 * stride, _mm_cvtsi128_si64(d[3]));
+    _op2(7 * stride, _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[3])));
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_4x8_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 4] = [_mm_setzero_si128(); 4];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(8, 4, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (8, 4, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_4 = _mm_setzero_si128();
         let mut _rw_5 = _mm_setzero_si128();
@@ -1815,7 +1654,7 @@ fn dr_prediction_z3_4x8_sse4_1_body(
         d[7] = _rw_11;
     }
     for i in 0..8 {
-        _op1(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
+        _op2(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
     }
 }
 
@@ -1823,12 +1662,18 @@ fn dr_prediction_z3_4x8_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_8x4_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let mut d: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    _op0(4, 8, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (4, 8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_8 = d[0];
         let mut _rw_9 = _mm_setzero_si128();
@@ -1853,22 +1698,28 @@ fn dr_prediction_z3_8x4_sse4_1_body(
         d[2] = _rw_10;
         d[3] = _rw_11;
     }
-    _op1(0 * stride, _mm_cvtsi128_si64(d[0]));
-    _op1(1 * stride, _mm_cvtsi128_si64(d[1]));
-    _op1(2 * stride, _mm_cvtsi128_si64(d[2]));
-    _op1(3 * stride, _mm_cvtsi128_si64(d[3]));
+    _op2(0 * stride, _mm_cvtsi128_si64(d[0]));
+    _op2(1 * stride, _mm_cvtsi128_si64(d[1]));
+    _op2(2 * stride, _mm_cvtsi128_si64(d[2]));
+    _op2(3 * stride, _mm_cvtsi128_si64(d[3]));
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_8x16_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 8] = [_mm_setzero_si128(); 8];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(16, 8, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (16, 8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_8 = _mm_setzero_si128();
         let mut _rw_9 = _mm_setzero_si128();
@@ -1906,8 +1757,8 @@ fn dr_prediction_z3_8x16_sse4_1_body(
         d[7] = _rw_15;
     }
     for i in 0..8 {
-        _op1(i as isize * stride, _mm_cvtsi128_si64(d[i as usize]));
-        _op1(
+        _op2(i as isize * stride, _mm_cvtsi128_si64(d[i as usize]));
+        _op2(
             (i + 8) as isize * stride,
             _mm_cvtsi128_si64(_mm_srli_si128::<8>(d[i as usize])),
         );
@@ -1918,12 +1769,18 @@ fn dr_prediction_z3_8x16_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_16x8_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(8, 16, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (8, 16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_16 = _mm_setzero_si128();
         let mut _rw_17 = _mm_setzero_si128();
@@ -1969,7 +1826,7 @@ fn dr_prediction_z3_16x8_sse4_1_body(
         d[7] = _rw_23;
     }
     for i in 0..8 {
-        _op1(i as isize * stride, d[i as usize]);
+        _op2(i as isize * stride, d[i as usize]);
     }
 }
 
@@ -1977,16 +1834,22 @@ fn dr_prediction_z3_16x8_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_4x16_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, i32),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, i32),
 ) {
     let mut dstvec: [__m128i; 4] = [_mm_setzero_si128(); 4];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 4, &mut dstvec[..], 0_isize, upsample_left, dy);
-    _op1(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (16, 4, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
+    _op2(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
     for i in 0..16 {
-        _op2(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
+        _op3(stride * i as isize, _mm_cvtsi128_si32(d[i as usize]));
     }
 }
 
@@ -1994,12 +1857,18 @@ fn dr_prediction_z3_4x16_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_16x4_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    _op0(4, 16, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (4, 16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in 4..8 {
         d[i as usize] = _mm_setzero_si128();
     }
@@ -2048,7 +1917,7 @@ fn dr_prediction_z3_16x4_sse4_1_body(
         d[7] = _rw_23;
     }
     for i in 0..4 {
-        _op1(i as isize * stride, d[i as usize]);
+        _op2(i as isize * stride, d[i as usize]);
     }
 }
 
@@ -2056,34 +1925,33 @@ fn dr_prediction_z3_16x4_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_8x32_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m128i], isize, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, i64),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, i64),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut dstvec_h: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d_h: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(
-        8,
-        &mut dstvec[..],
-        0_isize,
-        &mut dstvec_h[..],
-        0_isize,
-        upsample_left,
-        dy,
+    dr_prediction_z1_32xN_internal_sse4_1_body(
+        (8, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        |o: isize, v| dstvec_h[o as usize] = v,
+        &_op1,
     );
     for i in 8..16 {
         dstvec[i as usize] = _mm_setzero_si128();
         dstvec_h[i as usize] = _mm_setzero_si128();
     }
-    _op1(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
-    _op1(&mut dstvec_h[..], 0_isize, &mut d_h[..], 0_isize);
+    _op2(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
+    _op2(&mut dstvec_h[..], 0_isize, &mut d_h[..], 0_isize);
     for i in 0..16 {
-        _op2(i as isize * stride, _mm_cvtsi128_si64(d[i as usize]));
+        _op3(i as isize * stride, _mm_cvtsi128_si64(d[i as usize]));
     }
     for i in 0..16 {
-        _op2(
+        _op3(
             (i + 16) as isize * stride,
             _mm_cvtsi128_si64(d_h[i as usize]),
         );
@@ -2094,12 +1962,18 @@ fn dr_prediction_z3_8x32_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_32x8_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(8, 32, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (8, 32, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     {
         let mut _rw_16 = _mm_setzero_si128();
         let mut _rw_17 = _mm_setzero_si128();
@@ -2189,8 +2063,8 @@ fn dr_prediction_z3_32x8_sse4_1_body(
         d[(7 + 8) as usize] = _rw_23;
     }
     for i in 0..8 {
-        _op1(i as isize * stride, d[i as usize]);
-        _op1((i as isize * stride) + 16_isize, d[(i + 8) as usize]);
+        _op2(i as isize * stride, d[i as usize]);
+        _op2((i as isize * stride) + 16_isize, d[(i + 8) as usize]);
     }
 }
 
@@ -2199,16 +2073,22 @@ fn dr_prediction_z3_32x8_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_16x16_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 16, &mut dstvec[..], 0_isize, upsample_left, dy);
-    _op1(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (16, 16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
+    _op2(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
     for i in 0..16 {
-        _op2(i as isize * stride, d[i as usize]);
+        _op3(i as isize * stride, d[i as usize]);
     }
 }
 
@@ -2216,34 +2096,33 @@ fn dr_prediction_z3_16x16_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_32x32_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m128i], isize, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut d: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut dstvec_h: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut d_h: [__m128i; 32] = [_mm_setzero_si128(); 32];
-    _op0(
-        32,
-        &mut dstvec[..],
-        0_isize,
-        &mut dstvec_h[..],
-        0_isize,
-        upsample_left,
-        dy,
+    dr_prediction_z1_32xN_internal_sse4_1_body(
+        (32, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        |o: isize, v| dstvec_h[o as usize] = v,
+        &_op1,
     );
-    _op1(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
-    _op1(&mut dstvec_h[..], 0_isize, &mut d_h[..], 0_isize);
-    _op1(&mut dstvec[..], 16 as isize, &mut d[..], 16 as isize);
-    _op1(&mut dstvec_h[..], 16 as isize, &mut d_h[..], 16 as isize);
+    _op2(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
+    _op2(&mut dstvec_h[..], 0_isize, &mut d_h[..], 0_isize);
+    _op2(&mut dstvec[..], 16 as isize, &mut d[..], 16 as isize);
+    _op2(&mut dstvec_h[..], 16 as isize, &mut d_h[..], 16 as isize);
     for j in 0..16 {
-        _op2(j as isize * stride, d[j as usize]);
-        _op2((j as isize * stride) + 16_isize, d[(j + 16) as usize]);
+        _op3(j as isize * stride, d[j as usize]);
+        _op3((j as isize * stride) + 16_isize, d[(j + 16) as usize]);
     }
     for j in 0..16 {
-        _op2((j + 16) as isize * stride, d_h[j as usize]);
-        _op2(
+        _op3((j + 16) as isize * stride, d_h[j as usize]);
+        _op3(
             ((j + 16) as isize * stride) + 16_isize,
             d_h[(j + 16) as usize],
         );
@@ -2266,29 +2145,28 @@ fn dr_prediction_z3_64x64_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_16x32_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, &mut [__m128i], isize, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut dstvec_h: [__m128i; 16] = [_mm_setzero_si128(); 16];
     let mut d_h: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(
-        16,
-        &mut dstvec[..],
-        0_isize,
-        &mut dstvec_h[..],
-        0_isize,
-        upsample_left,
-        dy,
+    dr_prediction_z1_32xN_internal_sse4_1_body(
+        (16, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        |o: isize, v| dstvec_h[o as usize] = v,
+        &_op1,
     );
-    _op1(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
-    _op1(&mut dstvec_h[..], 0_isize, &mut d_h[..], 0_isize);
+    _op2(&mut dstvec[..], 0_isize, &mut d[..], 0_isize);
+    _op2(&mut dstvec_h[..], 0_isize, &mut d_h[..], 0_isize);
     // store
     for j in 0..16 {
-        _op2(j as isize * stride, d[j as usize]);
-        _op2((j + 16) as isize * stride, d_h[j as usize]);
+        _op3(j as isize * stride, d[j as usize]);
+        _op3((j + 16) as isize * stride, d_h[j as usize]);
     }
 }
 
@@ -2296,17 +2174,23 @@ fn dr_prediction_z3_16x32_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_32x16_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 32] = [_mm_setzero_si128(); 32];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 32, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (16, 32, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in (0..32).step_by(16) {
-        _op1(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
+        _op2(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
         for j in 0..16 {
-            _op2((j as isize * stride) + (i as isize), d[j as usize]);
+            _op3((j as isize * stride) + (i as isize), d[j as usize]);
         }
     }
 }
@@ -2352,17 +2236,23 @@ fn dr_prediction_z3_16x64_sse4_1_body(
 #[target_feature(enable = "sse4.1")]
 fn dr_prediction_z3_64x16_sse4_1_body(
     (stride, upsample_left, dy): (isize, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, i32, i32),
-    _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op2: impl Fn(isize, __m128i),
+    _op0: impl Fn(isize) -> u8,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let mut dstvec: [__m128i; 64] = [_mm_setzero_si128(); 64];
     let mut d: [__m128i; 16] = [_mm_setzero_si128(); 16];
-    _op0(16, 64, &mut dstvec[..], 0_isize, upsample_left, dy);
+    dr_prediction_z1_HxW_internal_sse4_1_body(
+        (16, 64, upsample_left, dy),
+        &_op0,
+        |o: isize, v| dstvec[o as usize] = v,
+        &_op1,
+    );
     for i in (0..64).step_by(16) {
-        _op1(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
+        _op2(&mut dstvec[..], i as isize, &mut d[..], 0_isize);
         for j in 0..16 {
-            _op2((j as isize * stride) + (i as isize), d[j as usize]);
+            _op3((j as isize * stride) + (i as isize), d[j as usize]);
         }
     }
 }
@@ -2371,19 +2261,22 @@ fn dr_prediction_z3_64x16_sse4_1_body(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn av1_dr_prediction_z3_sse4_1_body<
-    _F0: Fn(isize, i32),
-    _F1: Fn(isize, i64),
-    _F2: Fn(isize, __m128i),
+    _F0: Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
+    _F1: Fn(isize) -> u8,
+    _F2: Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
+    _F3: Fn(isize, i32),
+    _F4: Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    _F5: Fn(&mut [__m128i], isize, &mut [__m128i], isize),
+    _F6: Fn(&[u8], isize, isize, isize, isize, i32, i32),
+    _F7: Fn(isize) -> __m128i,
+    _F8: Fn(isize, i64),
+    _F9: Fn(isize, __m128i),
 >(
-    (upsample_left, _op1, _op2, _op4, stride): (i32, _F0, _F1, _F2, isize),
-    (bw, bh, dx, dy): (i32, i32, i32, i32),
-    _op0: impl Fn(i32, i32, &mut [__m128i], isize, isize, i32, i32),
-    _op3: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op5: impl Fn(i32, &mut [__m128i], isize, &mut [__m128i], isize, isize, i32, i32),
-    _op6: impl Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
-    _op7: impl Fn(&[u8], isize, isize, isize, isize, i32, i32),
-    _op8: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
-    _op9: impl Fn(i32, &mut [u8], isize, isize, isize, i32, i32),
+    (_op6, _op0): (_F0, _F1),
+    (_op9, _op2): (_F2, _F3),
+    (_op4, _op8): (_F4, _F5),
+    (_op7, upsample_left, _op1, bw): (_F6, i32, _F7, i32),
+    (_op3, _op5, stride, bh, dx, dy): (_F8, _F9, isize, i32, i32, i32),
 ) {
     let _ = 0_isize;
     let _ = dx;
@@ -2392,33 +2285,27 @@ fn av1_dr_prediction_z3_sse4_1_body<
     if bw == bh {
         match bw {
             4 => {
-                dr_prediction_z3_4x4_sse4_1_body(
-                    (stride, upsample_left, dy),
-                    |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                    &_op1,
-                );
+                dr_prediction_z3_4x4_sse4_1_body((stride, upsample_left, dy), &_op0, &_op1, &_op2);
             }
             8 => {
-                dr_prediction_z3_8x8_sse4_1_body(
-                    (stride, upsample_left, dy),
-                    |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                    &_op2,
-                );
+                dr_prediction_z3_8x8_sse4_1_body((stride, upsample_left, dy), &_op0, &_op1, &_op3);
             }
             16 => {
                 dr_prediction_z3_16x16_sse4_1_body(
                     (stride, upsample_left, dy),
-                    |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                    &_op3,
+                    &_op0,
+                    &_op1,
                     &_op4,
+                    &_op5,
                 );
             }
             32 => {
                 dr_prediction_z3_32x32_sse4_1_body(
                     (stride, upsample_left, dy),
-                    |a0, a1, o1, a2, o2, a4, a5| _op5(a0, a1, o1, a2, o2, 0_isize, a4, a5),
-                    &_op3,
+                    &_op0,
+                    &_op1,
                     &_op4,
+                    &_op5,
                 );
             }
             64 => {
@@ -2439,23 +2326,26 @@ fn av1_dr_prediction_z3_sse4_1_body<
                     4 => {
                         dr_prediction_z3_4x8_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
+                            &_op0,
                             &_op1,
+                            &_op2,
                         );
                     }
                     8 => {
                         dr_prediction_z3_8x16_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op2,
+                            &_op0,
+                            &_op1,
+                            &_op3,
                         );
                     }
                     16 => {
                         dr_prediction_z3_16x32_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, o1, a2, o2, a4, a5| _op5(a0, a1, o1, a2, o2, 0_isize, a4, a5),
-                            &_op3,
+                            &_op0,
+                            &_op1,
                             &_op4,
+                            &_op5,
                         );
                     }
                     32 => {
@@ -2474,17 +2364,19 @@ fn av1_dr_prediction_z3_sse4_1_body<
                     4 => {
                         dr_prediction_z3_4x16_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op8,
+                            &_op0,
                             &_op1,
+                            &_op8,
+                            &_op2,
                         );
                     }
                     8 => {
                         dr_prediction_z3_8x32_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, o1, a2, o2, a4, a5| _op5(a0, a1, o1, a2, o2, 0_isize, a4, a5),
+                            &_op0,
+                            &_op1,
+                            &_op4,
                             &_op3,
-                            &_op2,
                         );
                     }
                     16 => {
@@ -2506,23 +2398,26 @@ fn av1_dr_prediction_z3_sse4_1_body<
                     4 => {
                         dr_prediction_z3_8x4_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op2,
+                            &_op0,
+                            &_op1,
+                            &_op3,
                         );
                     }
                     8 => {
                         dr_prediction_z3_16x8_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op4,
+                            &_op0,
+                            &_op1,
+                            &_op5,
                         );
                     }
                     16 => {
                         dr_prediction_z3_32x16_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op3,
+                            &_op0,
+                            &_op1,
                             &_op4,
+                            &_op5,
                         );
                     }
                     32 => {
@@ -2541,23 +2436,26 @@ fn av1_dr_prediction_z3_sse4_1_body<
                     4 => {
                         dr_prediction_z3_16x4_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op4,
+                            &_op0,
+                            &_op1,
+                            &_op5,
                         );
                     }
                     8 => {
                         dr_prediction_z3_32x8_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op4,
+                            &_op0,
+                            &_op1,
+                            &_op5,
                         );
                     }
                     16 => {
                         dr_prediction_z3_64x16_sse4_1_body(
                             (stride, upsample_left, dy),
-                            |a0, a1, a2, o2, a4, a5| _op0(a0, a1, a2, o2, 0_isize, a4, a5),
-                            &_op3,
+                            &_op0,
+                            &_op1,
                             &_op4,
+                            &_op5,
                         );
                     }
                     _ => {
@@ -2569,72 +2467,6 @@ fn av1_dr_prediction_z3_sse4_1_body<
     }
 }
 
-#[target_feature(enable = "sse4.1")]
-pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_sse4_1(
-    dst: *mut u8,
-    stride: isize,
-    bw: i32,
-    bh: i32,
-    above: *const u8,
-    left: *const u8,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z3_sse4_1`.
-    av1_dr_prediction_z3_sse4_1_body(
-        (upsample_left, _wru(dst), _wru(dst), _wru(dst), stride),
-        (bw, bh, dx, dy),
-        |a0, a1, a2, o2, o3, a4, a5| unsafe {
-            dr_prediction_z1_HxW_internal_sse4_1(
-                a0,
-                a1,
-                a2.as_mut_ptr().offset(o2),
-                left.offset(o3),
-                a4,
-                a5,
-            )
-        },
-        |a0, o0, a1, o1| unsafe {
-            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
-        |a0, a1, o1, a2, o2, o3, a4, a5| unsafe {
-            dr_prediction_z1_32xN_internal_sse4_1(
-                a0,
-                a1.as_mut_ptr().offset(o1),
-                a2.as_mut_ptr().offset(o2),
-                left.offset(o3),
-                a4,
-                a5,
-            )
-        },
-        |a0, a1, o1, a2, o3, a4, a5| unsafe {
-            dr_prediction_z1_64xN_sse4_1(
-                a0,
-                a1.as_mut_ptr().offset(o1),
-                a2,
-                left.offset(o3),
-                a4,
-                a5,
-            )
-        },
-        |a0, o0, a1, o2, a3, a4, a5| unsafe {
-            transpose(a0.as_ptr().offset(o0), a1, dst.offset(o2), a3, a4, a5)
-        },
-        |a0, o0, a1, o1| unsafe {
-            transpose4x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
-        |a0, a1, o1, a2, o3, a4, a5| unsafe {
-            dr_prediction_z1_32xN_sse4_1(
-                a0,
-                a1.as_mut_ptr().offset(o1),
-                a2,
-                left.offset(o3),
-                a4,
-                a5,
-            )
-        },
-    );
-}
+_e_intrapred_sse4_1!(pub fn av1_dr_prediction_z3_sse4_1(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8, left: *const u8, upsample_left: i32, dx: i32, dy: i32), av1_dr_prediction_z3_sse4_1_body((_c_drz1(left, dr_prediction_z1_64xN_sse4_1), _rd(left)), (_c_drz1(left, dr_prediction_z1_32xN_sse4_1), _wru(dst)), (_c_ss(transpose16x16_sse2), _c_ss(transpose4x16_sse2)), (_c_tr(dst, transpose), upsample_left, _rdu(left), bw), (_wru(dst), _wru(dst), stride, bh, dx, dy)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER

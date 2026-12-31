@@ -139,7 +139,10 @@ pub unsafe fn transpose4x16_sse2(x: *mut __m128i, d: *mut __m128i) {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn transpose16x16_sse2_body(_op0: impl Fn(isize) -> __m128i, _op1: impl Fn(isize, __m128i)) {
+pub(crate) fn transpose16x16_sse2_body(
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m128i),
+) {
     let mut w0: __m128i;
     let mut w1: __m128i;
     let mut w2: __m128i;
@@ -227,16 +230,21 @@ fn transpose16x16_sse2_body(_op0: impl Fn(isize) -> __m128i, _op1: impl Fn(isize
     _op1(15_isize, _mm_unpackhi_epi64(w7, w15));
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn transpose16x16_sse2(x: *mut __m128i, d: *mut __m128i) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`x`, `d`) are valid for the region and alignment accessed by `transpose16x16_sse2`.
-    transpose16x16_sse2_body(_rd(x.cast_const()), _wr(d));
+macro_rules! _e_intrapred_utils_h_0 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_intrapred_utils_h_0!(pub fn transpose16x16_sse2(x: *mut __m128i, d: *mut __m128i), transpose16x16_sse2_body(_rd(x.cast_const()), _wr(d)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn transpose_TX_16X16_body(
+pub(crate) fn transpose_TX_16X16_body(
     (pitchSrc, pitchDst): (isize, isize),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
@@ -253,23 +261,11 @@ fn transpose_TX_16X16_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn transpose_TX_16X16(src: *const u8, pitchSrc: isize, dst: *mut u8, pitchDst: isize) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose_TX_16X16`.
-    transpose_TX_16X16_body(
-        (pitchSrc, pitchDst),
-        _rdu(src),
-        |a0, o0, a1, o1| unsafe {
-            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
-        _wru(dst),
-    );
-}
+_e_intrapred_utils_h_0!(pub fn transpose_TX_16X16(src: *const u8, pitchSrc: isize, dst: *mut u8, pitchDst: isize), transpose_TX_16X16_body((pitchSrc, pitchDst), _rdu(src), _c_ss(transpose16x16_sse2), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn transpose_body(
+pub(crate) fn transpose_body(
     (pitchSrc, pitchDst, width, height): (isize, isize, i32, i32),
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(&mut [__m128i], isize, &mut [__m128i], isize),
@@ -287,25 +283,6 @@ fn transpose_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn transpose(
-    src: *const u8,
-    pitchSrc: isize,
-    dst: *mut u8,
-    pitchDst: isize,
-    width: i32,
-    height: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose`.
-    transpose_body(
-        (pitchSrc, pitchDst, width, height),
-        _rdu(src),
-        |a0, o0, a1, o1| unsafe {
-            transpose16x16_sse2(a0.as_mut_ptr().offset(o0), a1.as_mut_ptr().offset(o1))
-        },
-        _wru(dst),
-    );
-}
+_e_intrapred_utils_h_0!(pub fn transpose(src: *const u8, pitchSrc: isize, dst: *mut u8, pitchDst: isize, width: i32, height: i32), transpose_body((pitchSrc, pitchDst, width, height), _rdu(src), _c_ss(transpose16x16_sse2), _wru(dst)));
 
 // AOM_AOM_DSP_X86_INTRAPRED_UTILS_H_

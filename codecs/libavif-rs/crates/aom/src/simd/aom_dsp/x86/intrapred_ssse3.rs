@@ -133,16 +133,17 @@ fn aom_paeth_predictor_4x4_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_4x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_4x4_ssse3`.
-    aom_paeth_predictor_4x4_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst));
+macro_rules! _e_intrapred_ssse3_0 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($b:ident, $p:ident, $z:expr, $n:expr)),*], $call:expr) => {
+        #[target_feature(enable = "ssse3")]
+        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $(let mut $b = [$z; $n]; let $p = $b.as_mut_ptr();)*
+            $call
+        }
+    };
 }
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_4x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_4x4_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -174,16 +175,7 @@ fn aom_paeth_predictor_4x8_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_4x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_4x8_ssse3`.
-    aom_paeth_predictor_4x8_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_4x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_4x8_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -211,16 +203,7 @@ fn aom_paeth_predictor_4x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_4x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_4x16_ssse3`.
-    aom_paeth_predictor_4x16_ssse3_body(stride, _rda(left), _rdu(above), _rd(above), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_4x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_4x16_ssse3_body(stride, _rda(left), _rdu(above), _rd(above), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -253,16 +236,7 @@ fn aom_paeth_predictor_8x4_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_8x4_ssse3`.
-    aom_paeth_predictor_8x4_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x4_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -294,16 +268,7 @@ fn aom_paeth_predictor_8x8_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_8x8_ssse3`.
-    aom_paeth_predictor_8x8_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x8_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -336,16 +301,7 @@ fn aom_paeth_predictor_8x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_8x16_ssse3`.
-    aom_paeth_predictor_8x16_ssse3_body(stride, _rda(left), _rdu(above), _rd(above), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x16_ssse3_body(stride, _rda(left), _rdu(above), _rd(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -375,16 +331,7 @@ fn aom_paeth_predictor_8x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_8x32_ssse3`.
-    aom_paeth_predictor_8x32_ssse3_body(stride, _rdu(above), _rd(above), _rda(left), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x32_ssse3_body(stride, _rdu(above), _rd(above), _rda(left), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // Return 16 8-bit pixels in one row
@@ -423,16 +370,7 @@ fn aom_paeth_predictor_16x4_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x4_ssse3`.
-    aom_paeth_predictor_16x4_ssse3_body(stride, _rdu(left), _rda(above), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x4_ssse3_body(stride, _rdu(left), _rda(above), _rd(above), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -467,16 +405,7 @@ fn aom_paeth_predictor_16x8_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x8_ssse3`.
-    aom_paeth_predictor_16x8_ssse3_body(stride, _rdu(left), _rda(above), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x8_ssse3_body(stride, _rdu(left), _rda(above), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -509,16 +438,7 @@ fn aom_paeth_predictor_16x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x16_ssse3`.
-    aom_paeth_predictor_16x16_ssse3_body(stride, _rda_n([left, above]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x16_ssse3_body(stride, _rda_n([left, above]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -565,16 +485,7 @@ fn aom_paeth_predictor_16x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x32_ssse3`.
-    aom_paeth_predictor_16x32_ssse3_body(stride, _rda_n([left, above]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x32_ssse3_body(stride, _rda_n([left, above]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -604,16 +515,7 @@ fn aom_paeth_predictor_16x64_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x64_ssse3`.
-    aom_paeth_predictor_16x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x64_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -648,16 +550,7 @@ fn aom_paeth_predictor_32x8_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_32x8_ssse3`.
-    aom_paeth_predictor_32x8_ssse3_body(stride, _rda(above), _rd(above), _rdu(left), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x8_ssse3_body(stride, _rda(above), _rd(above), _rdu(left), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -697,16 +590,7 @@ fn aom_paeth_predictor_32x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_32x16_ssse3`.
-    aom_paeth_predictor_32x16_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x16_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -760,16 +644,7 @@ fn aom_paeth_predictor_32x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_32x32_ssse3`.
-    aom_paeth_predictor_32x32_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x32_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -815,16 +690,7 @@ fn aom_paeth_predictor_32x64_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_32x64_ssse3`.
-    aom_paeth_predictor_32x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x64_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -880,16 +746,7 @@ fn aom_paeth_predictor_64x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_64x32_ssse3`.
-    aom_paeth_predictor_64x32_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_64x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_64x32_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -945,16 +802,7 @@ fn aom_paeth_predictor_64x64_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_64x64_ssse3`.
-    aom_paeth_predictor_64x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_64x64_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_64x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1003,16 +851,7 @@ fn aom_paeth_predictor_64x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_64x16_ssse3`.
-    aom_paeth_predictor_64x16_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_64x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_64x16_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -1056,7 +895,7 @@ fn load_pixel_w4_ref_body(
 fn load_weight_w4_ref_body(
     (height, weight_w): (i32, &mut [__m128i; 1]),
     _op0: impl Fn(isize) -> i32,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
     _op2: impl Fn(isize) -> __m128i,
     _op3: impl Fn(isize) -> i64,
 ) {
@@ -1103,7 +942,7 @@ fn smooth_pred_4xh_body(
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(isize) -> __m128i,
     _op2: impl Fn(isize) -> __m128i,
-    _op3: impl Fn(isize, i32),
+    mut _op3: impl FnMut(isize, i32),
 ) {
     let mut dst: isize = 0;
     let round: __m128i = _mm_set1_epi32(1 << SMOOTH_WEIGHT_LOG2_SCALE);
@@ -1180,23 +1019,7 @@ fn aom_smooth_predictor_4x4_ssse3_body<
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_4x4_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_4x4_ssse3`.
-    let mut wh = [_mm_setzero_si128(); 4];
-    let _p_wh = wh.as_mut_ptr();
-    aom_smooth_predictor_4x4_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])),
-        (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])),
-        (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)),
-        (_wr(_p_wh), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_predictor_4x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [(wh, _p_wh, _mm_setzero_si128(), 4)], aom_smooth_predictor_4x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])), (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])), (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)), (_wr(_p_wh), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1243,23 +1066,7 @@ fn aom_smooth_predictor_4x8_ssse3_body<
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_4x8_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_4x8_ssse3`.
-    let mut wh = [_mm_setzero_si128(); 4];
-    let _p_wh = wh.as_mut_ptr();
-    aom_smooth_predictor_4x8_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])),
-        (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])),
-        (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)),
-        (_wr(_p_wh), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_predictor_4x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [(wh, _p_wh, _mm_setzero_si128(), 4)], aom_smooth_predictor_4x8_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])), (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])), (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)), (_wr(_p_wh), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1315,23 +1122,7 @@ fn aom_smooth_predictor_4x16_ssse3_body<
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_4x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_4x16_ssse3`.
-    let mut wh = [_mm_setzero_si128(); 4];
-    let _p_wh = wh.as_mut_ptr();
-    aom_smooth_predictor_4x16_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])),
-        (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])),
-        (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)),
-        (_wr(_p_wh), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_predictor_4x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [(wh, _p_wh, _mm_setzero_si128(), 4)], aom_smooth_predictor_4x16_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])), (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])), (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)), (_wr(_p_wh), _wru(dst), stride)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // pixels[0]: above and below_pred interleave vector, first half
@@ -1348,7 +1139,7 @@ fn load_pixel_w8_body(
     height: i32,
     _op0: impl Fn(isize) -> u8,
     _op1: impl Fn(isize) -> i64,
-    _op2: impl Fn(isize, __m128i),
+    mut _op2: impl FnMut(isize, __m128i),
     _op3: impl Fn(isize) -> u8,
     _op4: impl Fn(isize) -> i32,
     _op5: impl Fn(isize) -> i64,
@@ -1377,22 +1168,17 @@ fn load_pixel_w8_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn load_pixel_w8(above: *const u8, left: *const u8, height: i32, pixels: *mut __m128i) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`above`, `left`, `pixels`) are valid for the region and alignment accessed by `load_pixel_w8`.
-    load_pixel_w8_body(
-        height,
-        _rd(left),
-        _rdu(above),
-        _wr(pixels),
-        _rd(above),
-        _rdu(left),
-        _rdu(left),
-        _rda(left),
-        _rd(pixels.cast_const()),
-    );
+macro_rules! _e_intrapred_ssse3_1 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[inline]
+        #[target_feature(enable = "ssse3")]
+        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_intrapred_ssse3_1!(fn load_pixel_w8(above: *const u8, left: *const u8, height: i32, pixels: *mut __m128i), load_pixel_w8_body(height, _rd(left), _rdu(above), _wr(pixels), _rd(above), _rdu(left), _rdu(left), _rda(left), _rd(pixels.cast_const())));
 
 // weight_h[0]: weight_h vector
 // weight_h[1]: scale - weight_h vector
@@ -1409,9 +1195,9 @@ unsafe fn load_pixel_w8(above: *const u8, left: *const u8, height: i32, pixels: 
 fn load_weight_w8_body(
     height: i32,
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
     _op2: impl Fn(isize) -> __m128i,
-    _op3: impl Fn(isize, __m128i),
+    mut _op3: impl FnMut(isize, __m128i),
 ) {
     let zero: __m128i = _mm_setzero_si128();
     let we_offset: i32 = if height < 8 { 0 } else { 4 };
@@ -1483,18 +1269,7 @@ fn load_weight_w8_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn load_weight_w8(height: i32, weight_h: *mut __m128i, weight_w: *mut __m128i) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`weight_h`, `weight_w`) are valid for the region and alignment accessed by `load_weight_w8`.
-    load_weight_w8_body(
-        height,
-        _rdu(smooth_weights.0.as_ptr()),
-        _wr(weight_h),
-        _rd(weight_h.cast_const()),
-        _wr(weight_w),
-    );
-}
+_e_intrapred_ssse3_1!(fn load_weight_w8(height: i32, weight_h: *mut __m128i, weight_w: *mut __m128i), load_weight_w8_body(height, _rdu(smooth_weights.0.as_ptr()), _wr(weight_h), _rd(weight_h.cast_const()), _wr(weight_w)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1503,7 +1278,7 @@ fn smooth_pred_8xh_body(
     _op0: impl Fn(isize) -> __m128i,
     _op1: impl Fn(isize) -> __m128i,
     _op2: impl Fn(isize) -> __m128i,
-    _op3: impl Fn(isize, i64),
+    mut _op3: impl FnMut(isize, i64),
 ) {
     let mut dst: isize = 0;
     let round: __m128i = _mm_set1_epi32(1 << SMOOTH_WEIGHT_LOG2_SCALE);
@@ -1567,22 +1342,30 @@ fn aom_smooth_predictor_8x4_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x4_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_8x4_ssse3`.
-    aom_smooth_predictor_8x4_ssse3_body(
-        (_wru(dst), stride),
-        |a2, a3, o3| unsafe { load_pixel_w8(above, left, a2, a3.as_mut_ptr().offset(o3)) },
-        |a0, a1, o1, a2, o2| unsafe {
-            load_weight_w8(a0, a1.as_mut_ptr().offset(o1), a2.as_mut_ptr().offset(o2))
-        },
-    );
+macro_rules! _w_intrapred_ssse3_0 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_wru(dst), stride),
+                |a2, a3, o3| unsafe { load_pixel_w8(above, left, a2, a3.as_mut_ptr().offset(o3)) },
+                |a0, a1, o1, a2, o2| unsafe {
+                    load_weight_w8(a0, a1.as_mut_ptr().offset(o1), a2.as_mut_ptr().offset(o2))
+                },
+            );
+        }
+    };
 }
+_w_intrapred_ssse3_0!(
+    aom_smooth_predictor_8x4_ssse3,
+    aom_smooth_predictor_8x4_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1605,22 +1388,10 @@ fn aom_smooth_predictor_8x8_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x8_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_8x8_ssse3`.
-    aom_smooth_predictor_8x8_ssse3_body(
-        (_wru(dst), stride),
-        |a2, a3, o3| unsafe { load_pixel_w8(above, left, a2, a3.as_mut_ptr().offset(o3)) },
-        |a0, a1, o1, a2, o2| unsafe {
-            load_weight_w8(a0, a1.as_mut_ptr().offset(o1), a2.as_mut_ptr().offset(o2))
-        },
-    );
-}
+_w_intrapred_ssse3_0!(
+    aom_smooth_predictor_8x8_ssse3,
+    aom_smooth_predictor_8x8_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1652,22 +1423,10 @@ fn aom_smooth_predictor_8x16_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_8x16_ssse3`.
-    aom_smooth_predictor_8x16_ssse3_body(
-        (_wru(dst), stride),
-        |a2, a3, o3| unsafe { load_pixel_w8(above, left, a2, a3.as_mut_ptr().offset(o3)) },
-        |a0, a1, o1, a2, o2| unsafe {
-            load_weight_w8(a0, a1.as_mut_ptr().offset(o1), a2.as_mut_ptr().offset(o2))
-        },
-    );
-}
+_w_intrapred_ssse3_0!(
+    aom_smooth_predictor_8x16_ssse3,
+    aom_smooth_predictor_8x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1715,22 +1474,10 @@ fn aom_smooth_predictor_8x32_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_8x32_ssse3`.
-    aom_smooth_predictor_8x32_ssse3_body(
-        (_wru(dst), stride),
-        |a2, a3, o3| unsafe { load_pixel_w8(above, left, a2, a3.as_mut_ptr().offset(o3)) },
-        |a0, a1, o1, a2, o2| unsafe {
-            load_weight_w8(a0, a1.as_mut_ptr().offset(o1), a2.as_mut_ptr().offset(o2))
-        },
-    );
-}
+_w_intrapred_ssse3_0!(
+    aom_smooth_predictor_8x32_ssse3,
+    aom_smooth_predictor_8x32_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // TODO(slavarnway): Visual Studio only supports restrict when /std:c11
@@ -1740,44 +1487,20 @@ pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x32_ssse3(
 // when defining LIBAOM_RESTRICT to restrict or __restrict.
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn Load4(src: *const core::ffi::c_void) -> __m128i {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `Load4`.
-    // With new compilers such as clang 8.0.0 we can use the new _mm_loadu_si32
-    // intrinsic. Both _mm_loadu_si32(src) and the code here are compiled into a
-    // movss instruction.
-    //
-    // Until compiler support of _mm_loadu_si32 is widespread, use of
-    // _mm_loadu_si32 is banned.
-    let mut val: i32 = 0;
-    core::ptr::copy_nonoverlapping(
-        src as *const u8,
-        &raw mut val as *mut u8,
-        core::mem::size_of::<i32>(),
-    );
-    return _mm_cvtsi32_si128(val);
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn Store4(dst: *mut core::ffi::c_void, x: __m128i) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`) are valid for the region and alignment accessed by `Store4`.
+fn Store4_body(x: __m128i, mut _op0: impl FnMut(isize, i32)) {
     let val: i32 = _mm_cvtsi128_si32(x);
-    core::ptr::copy_nonoverlapping(
-        &raw const val as *const u8,
-        dst as *mut u8,
-        core::mem::size_of::<i32>(),
-    );
+    _op0(0_isize, val);
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn StoreLo8_body(v: __m128i, _op0: impl Fn(isize, i64)) {
+fn StoreLo8_body(v: __m128i, mut _op0: impl FnMut(isize, i64)) {
     _op0(0_isize, _mm_cvtsi128_si64(v));
 }
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn StoreUnaligned16_body(v: __m128i, _op0: impl Fn(isize, __m128i)) {
+fn StoreUnaligned16_body(v: __m128i, mut _op0: impl FnMut(isize, __m128i)) {
     _op0(0_isize, v);
 }
 
@@ -1860,162 +1583,48 @@ fn smooth_predictor_wxh_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn smooth_predictor_wxh(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-    width: i32,
-    height: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `smooth_predictor_wxh`.
-    smooth_predictor_wxh_body(
-        (stride, width, height),
-        _rd(left_column),
-        _rd(top_row),
-        _rd(smooth_weights.0.as_ptr()),
-        _rdu(top_row),
-        _rdu(smooth_weights.0.as_ptr()),
-        _wru(dst),
-    );
-}
+_e_intrapred_ssse3_1!(fn smooth_predictor_wxh(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8, width: i32, height: i32), smooth_predictor_wxh_body((stride, width, height), _rd(left_column), _rd(top_row), _rd(smooth_weights.0.as_ptr()), _rdu(top_row), _rdu(smooth_weights.0.as_ptr()), _wru(dst)));
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x4_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_16x4_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 16, 4);
+macro_rules! _w_intrapred_ssse3_1 {
+    ($name:ident, $a0:literal, $a1:literal) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            smooth_predictor_wxh(dst, stride, above, left, $a0, $a1);
+        }
+    };
 }
+_w_intrapred_ssse3_1!(aom_smooth_predictor_16x4_ssse3, 16, 4);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x8_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_16x8_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 16, 8);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_16x8_ssse3, 16, 8);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x16_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_16x16_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 16, 16);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_16x16_ssse3, 16, 16);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x32_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_16x32_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 16, 32);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_16x32_ssse3, 16, 32);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x64_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_16x64_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 16, 64);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_16x64_ssse3, 16, 64);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x8_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_32x8_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 32, 8);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_32x8_ssse3, 32, 8);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x16_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_32x16_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 32, 16);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_32x16_ssse3, 32, 16);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x32_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_32x32_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 32, 32);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_32x32_ssse3, 32, 32);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x64_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_32x64_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 32, 64);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_32x64_ssse3, 32, 64);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_64x16_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_64x16_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 64, 16);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_64x16_ssse3, 64, 16);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_64x32_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_64x32_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 64, 32);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_64x32_ssse3, 64, 32);
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_predictor_64x64_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_smooth_predictor_64x64_ssse3`.
-    smooth_predictor_wxh(dst, stride, above, left, 64, 64);
-}
+_w_intrapred_ssse3_1!(aom_smooth_predictor_64x64_ssse3, 64, 64);
 
 // -----------------------------------------------------------------------------
 // Smooth horizontal/vertical helper functions.
@@ -2073,24 +1682,12 @@ fn load_smooth_vertical_pixels4_body(
     height: i32,
     _op0: impl Fn(isize) -> i32,
     _op1: impl Fn(isize) -> u8,
-    _op2: impl Fn(isize, __m128i),
+    mut _op2: impl FnMut(isize, __m128i),
 ) {
     let mut top: __m128i = _mm_cvtsi32_si128(_op0(0_isize));
     let bottom_left: __m128i = _mm_set1_epi16(_op1((height - 1) as isize) as i16);
     top = cvtepu8_epi16(top);
     _op2(0_isize, _mm_unpacklo_epi16(top, bottom_left));
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn load_smooth_vertical_pixels4(
-    above: *const u8,
-    left: *const u8,
-    height: i32,
-    pixels: *mut __m128i,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`above`, `left`, `pixels`) are valid for the region and alignment accessed by `load_smooth_vertical_pixels4`.
-    load_smooth_vertical_pixels4_body(height, _rdu(above), _rd(left), _wr(pixels));
 }
 
 // |weight_array| alternates weight vectors from the table with their inverted
@@ -2102,7 +1699,7 @@ unsafe fn load_smooth_vertical_pixels4(
 fn load_smooth_vertical_weights4_body(
     height: i32,
     _op0: impl Fn(isize) -> i32,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
     _op2: impl Fn(isize) -> __m128i,
     _op3: impl Fn(isize) -> i64,
     _op4: impl Fn(isize) -> __m128i,
@@ -2126,23 +1723,7 @@ fn load_smooth_vertical_weights4_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn load_smooth_vertical_weights4(
-    weight_array: *const u8,
-    height: i32,
-    weights: *mut __m128i,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`weight_array`, `weights`) are valid for the region and alignment accessed by `load_smooth_vertical_weights4`.
-    load_smooth_vertical_weights4_body(
-        height,
-        _rdu(weight_array),
-        _wr(weights),
-        _rd(weights.cast_const()),
-        _rdu(weight_array),
-        _rdu(weight_array),
-    );
-}
+_e_intrapred_ssse3_1!(fn load_smooth_vertical_weights4(weight_array: *const u8, height: i32, weights: *mut __m128i), load_smooth_vertical_weights4_body(height, _rdu(weight_array), _wr(weights), _rd(weights.cast_const()), _rdu(weight_array), _rdu(weight_array)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2168,7 +1749,7 @@ fn write_smooth_vertical4xh_body(
         sum = _mm_add_epi32(sum, pred_round);
         sum = _mm_srai_epi32::<{ 8 }>(sum);
         sum = _mm_shuffle_epi8(sum, cvtepu8_epi32);
-        _op2(dst, _mm_cvtsi128_si32(sum));
+        Store4_body(sum, |o, v| _op2((dst) + o, v));
         dst = dst + (stride);
         y_select = _mm_add_epi16(y_select, mask_increment);
     }
@@ -2176,71 +1757,77 @@ fn write_smooth_vertical4xh_body(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-unsafe fn write_smooth_vertical4xh(
-    pixel: *const __m128i,
-    weight: *const __m128i,
-    height: i32,
-    mut dst: *mut u8,
-    stride: isize,
+fn aom_smooth_v_predictor_4x4_ssse3_body<
+    _F0: Fn(isize) -> u8,
+    _F1: Fn(isize) -> i32,
+    _F2: Fn(isize, i32),
+>(
+    (_op1, _op0, _op3, stride): (_F0, _F1, _F2, isize),
+    _op2: impl Fn(isize, i32, &mut [__m128i], isize),
 ) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pixel`, `weight`, `dst`) are valid for the region and alignment accessed by `write_smooth_vertical4xh`.
-    write_smooth_vertical4xh_body((height, stride), _rd(weight), _rd(pixel), _wru(dst));
-}
-
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_4x4_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_4x4_ssse3`.
     let mut pixels: __m128i = _mm_setzero_si128();
-    load_smooth_vertical_pixels4(top_row, left_column, 4, &raw mut pixels);
+    load_smooth_vertical_pixels4_body(4, &_op0, &_op1, |o: isize, v| {
+        debug_assert_eq!(o, 0);
+        pixels = v;
+    });
     let mut weights: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    load_smooth_vertical_weights4(smooth_weights.0.as_ptr(), 4, weights.as_mut_ptr());
-    write_smooth_vertical4xh(
-        &raw mut pixels as *const __m128i,
-        weights.as_mut_ptr() as *const __m128i,
-        4,
-        dst,
-        stride,
+    _op2(0_isize, 4, &mut weights[..], 0_isize);
+    write_smooth_vertical4xh_body(
+        (4, stride),
+        |o: isize| weights[o as usize],
+        |o: isize| {
+            debug_assert_eq!(o, 0);
+            pixels
+        },
+        &_op3,
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_4x8_ssse3(
-    dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_4x8_ssse3`.
-    let mut pixels: __m128i = _mm_setzero_si128();
-    load_smooth_vertical_pixels4(top_row, left_column, 8, &raw mut pixels);
-    let mut weights: [__m128i; 2] = [_mm_setzero_si128(); 2];
-    load_smooth_vertical_weights4(smooth_weights.0.as_ptr(), 8, weights.as_mut_ptr());
-    write_smooth_vertical4xh(
-        &raw mut pixels as *const __m128i,
-        weights.as_mut_ptr() as *const __m128i,
-        8,
-        dst,
-        stride,
-    );
+macro_rules! _w_intrapred_ssse3_2 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            top_row: *const u8,
+            left_column: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_rd(left_column), _rdu(top_row), _wru(dst), stride),
+                |o0, a1, a2, o2| unsafe {
+                    load_smooth_vertical_weights4(
+                        smooth_weights.0.as_ptr().offset(o0),
+                        a1,
+                        a2.as_mut_ptr().offset(o2),
+                    )
+                },
+            );
+        }
+    };
 }
+_w_intrapred_ssse3_2!(
+    aom_smooth_v_predictor_4x4_ssse3,
+    aom_smooth_v_predictor_4x4_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn aom_smooth_v_predictor_4x16_ssse3_body<_F0: Fn(isize, i32)>(
-    (_op2, stride): (_F0, isize),
-    _op0: impl Fn(i32, &mut __m128i),
-    _op1: impl Fn(isize, i32, &mut [__m128i], isize),
+fn aom_smooth_v_predictor_4x8_ssse3_body<
+    _F0: Fn(isize) -> u8,
+    _F1: Fn(isize) -> i32,
+    _F2: Fn(isize, i32),
+>(
+    (_op1, _op0, _op3, stride): (_F0, _F1, _F2, isize),
+    _op2: impl Fn(isize, i32, &mut [__m128i], isize),
 ) {
-    let mut dst: isize = 0;
     let mut pixels: __m128i = _mm_setzero_si128();
-    _op0(16, &mut pixels);
-    let mut weights: [__m128i; 4] = [_mm_setzero_si128(); 4];
-    _op1(0_isize, 16, &mut weights[..], 0_isize);
+    load_smooth_vertical_pixels4_body(8, &_op0, &_op1, |o: isize, v| {
+        debug_assert_eq!(o, 0);
+        pixels = v;
+    });
+    let mut weights: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    _op2(0_isize, 8, &mut weights[..], 0_isize);
     write_smooth_vertical4xh_body(
         (8, stride),
         |o: isize| weights[o as usize],
@@ -2248,7 +1835,41 @@ fn aom_smooth_v_predictor_4x16_ssse3_body<_F0: Fn(isize, i32)>(
             debug_assert_eq!(o, 0);
             pixels
         },
-        |o, v| _op2((dst) + o, v),
+        &_op3,
+    );
+}
+
+_w_intrapred_ssse3_2!(
+    aom_smooth_v_predictor_4x8_ssse3,
+    aom_smooth_v_predictor_4x8_ssse3_body
+);
+
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn aom_smooth_v_predictor_4x16_ssse3_body<
+    _F0: Fn(isize) -> u8,
+    _F1: Fn(isize) -> i32,
+    _F2: Fn(isize, i32),
+>(
+    (_op1, _op0, _op3, stride): (_F0, _F1, _F2, isize),
+    _op2: impl Fn(isize, i32, &mut [__m128i], isize),
+) {
+    let mut dst: isize = 0;
+    let mut pixels: __m128i = _mm_setzero_si128();
+    load_smooth_vertical_pixels4_body(16, &_op0, &_op1, |o: isize, v| {
+        debug_assert_eq!(o, 0);
+        pixels = v;
+    });
+    let mut weights: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    _op2(0_isize, 16, &mut weights[..], 0_isize);
+    write_smooth_vertical4xh_body(
+        (8, stride),
+        |o: isize| weights[o as usize],
+        |o: isize| {
+            debug_assert_eq!(o, 0);
+            pixels
+        },
+        |o, v| _op3((dst) + o, v),
     );
     dst = dst + (stride << 3);
     write_smooth_vertical4xh_body(
@@ -2258,30 +1879,14 @@ fn aom_smooth_v_predictor_4x16_ssse3_body<_F0: Fn(isize, i32)>(
             debug_assert_eq!(o, 0);
             pixels
         },
-        |o, v| _op2((dst) + o, v),
+        |o, v| _op3((dst) + o, v),
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_4x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_4x16_ssse3`.
-    aom_smooth_v_predictor_4x16_ssse3_body(
-        (_wru(dst), stride),
-        |a2, a3| unsafe { load_smooth_vertical_pixels4(top_row, left_column, a2, a3 as *mut _) },
-        |o0, a1, a2, o2| unsafe {
-            load_smooth_vertical_weights4(
-                smooth_weights.0.as_ptr().offset(o0),
-                a1,
-                a2.as_mut_ptr().offset(o2),
-            )
-        },
-    );
-}
+_w_intrapred_ssse3_2!(
+    aom_smooth_v_predictor_4x16_ssse3,
+    aom_smooth_v_predictor_4x16_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2336,19 +1941,7 @@ fn aom_smooth_v_predictor_8x4_ssse3_body<
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_8x4_ssse3`.
-    aom_smooth_v_predictor_8x4_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rd(left_column)),
-        (_rdu(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2380,19 +1973,7 @@ fn aom_smooth_v_predictor_8x8_ssse3_body<
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_8x8_ssse3`.
-    aom_smooth_v_predictor_8x8_ssse3_body(
-        (_rdu_n([smooth_weights.0.as_ptr(), top_row]), stride),
-        (_rd(left_column), _wru(dst)),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x8_ssse3_body((_rdu_n([smooth_weights.0.as_ptr(), top_row]), stride), (_rd(left_column), _wru(dst))));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2453,16 +2034,7 @@ fn aom_smooth_v_predictor_8x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_8x16_ssse3`.
-    aom_smooth_v_predictor_8x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2568,16 +2140,7 @@ fn aom_smooth_v_predictor_8x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_8x32_ssse3`.
-    aom_smooth_v_predictor_8x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2665,19 +2228,7 @@ fn aom_smooth_v_predictor_16x4_ssse3_body<
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_16x4_ssse3`.
-    aom_smooth_v_predictor_16x4_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rd(left_column)),
-        (_rdu(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2721,19 +2272,7 @@ fn aom_smooth_v_predictor_16x8_ssse3_body<
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_16x8_ssse3`.
-    aom_smooth_v_predictor_16x8_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rd(left_column)),
-        (_rdu(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x8_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2813,16 +2352,7 @@ fn aom_smooth_v_predictor_16x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_16x16_ssse3`.
-    aom_smooth_v_predictor_16x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2962,16 +2492,7 @@ fn aom_smooth_v_predictor_16x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_16x32_ssse3`.
-    aom_smooth_v_predictor_16x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3039,19 +2560,7 @@ fn aom_smooth_v_predictor_16x64_ssse3_body<
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_16x64_ssse3`.
-    aom_smooth_v_predictor_16x64_ssse3_body(
-        (_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride),
-        (_rd(left_column), _wru(dst)),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x64_ssse3_body((_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride), (_rd(left_column), _wru(dst))));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3110,19 +2619,7 @@ fn aom_smooth_v_predictor_32x8_ssse3_body<
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_32x8_ssse3`.
-    aom_smooth_v_predictor_32x8_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rd(left_column)),
-        (_rdu(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x8_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -3230,16 +2727,7 @@ fn aom_smooth_v_predictor_32x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_32x16_ssse3`.
-    aom_smooth_v_predictor_32x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3430,16 +2918,7 @@ fn aom_smooth_v_predictor_32x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_32x32_ssse3`.
-    aom_smooth_v_predictor_32x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3534,19 +3013,7 @@ fn aom_smooth_v_predictor_32x64_ssse3_body<
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_32x64_ssse3`.
-    aom_smooth_v_predictor_32x64_ssse3_body(
-        (_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride),
-        (_rd(left_column), _wru(dst)),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x64_ssse3_body((_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride), (_rd(left_column), _wru(dst))));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3707,16 +3174,7 @@ fn aom_smooth_v_predictor_64x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_64x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_64x16_ssse3`.
-    aom_smooth_v_predictor_64x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_64x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_64x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -4010,16 +3468,7 @@ fn aom_smooth_v_predictor_64x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_64x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_64x32_ssse3`.
-    aom_smooth_v_predictor_64x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_64x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_64x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4168,19 +3617,7 @@ fn aom_smooth_v_predictor_64x64_ssse3_body<
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_64x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_64x64_ssse3`.
-    aom_smooth_v_predictor_64x64_ssse3_body(
-        (_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride),
-        (_rd(left_column), _wru(dst)),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_64x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_64x64_ssse3_body((_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride), (_rd(left_column), _wru(dst))));
 
 // -----------------------------------------------------------------------------
 // SMOOTH_H_PRED
@@ -4195,10 +3632,7 @@ fn write_smooth_horizontal_sum4_ref_body(
     // Equivalent to RightShiftWithRounding(pred[x][y], 8).
     let pred: __m128i = _mm_srli_epi32::<{ 8 }>(_mm_add_epi32(pred_sum, round));
     let cvtepi32_epi8: __m128i = _mm_set1_epi32(0x0C080400);
-    _op0(
-        0_isize,
-        _mm_cvtsi128_si32(_mm_shuffle_epi8(pred, cvtepi32_epi8)),
-    );
+    Store4_body(_mm_shuffle_epi8(pred, cvtepi32_epi8), &_op0);
 }
 
 #[inline]
@@ -4236,19 +3670,7 @@ fn aom_smooth_h_predictor_4x4_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i3
     });
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_4x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_4x4_ssse3`.
-    aom_smooth_h_predictor_4x4_ssse3_body(
-        _rdu_n([left_column, smooth_weights.0.as_ptr()]),
-        (_rd(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_4x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_4x4_ssse3_body(_rdu_n([left_column, smooth_weights.0.as_ptr()]), (_rd(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4306,19 +3728,7 @@ fn aom_smooth_h_predictor_4x8_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i3
     });
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_4x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_4x8_ssse3`.
-    aom_smooth_h_predictor_4x8_ssse3_body(
-        _rdu_n([smooth_weights.0.as_ptr(), left_column]),
-        (_rd(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_4x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_4x8_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4418,19 +3828,7 @@ fn aom_smooth_h_predictor_4x16_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i
     });
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_4x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_4x16_ssse3`.
-    aom_smooth_h_predictor_4x16_ssse3_body(
-        _rdu_n([smooth_weights.0.as_ptr(), left_column]),
-        (_rd(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_4x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_4x16_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // For SMOOTH_H, |pixels| is the repeated left value for the row. For SMOOTH_V,
@@ -4480,19 +3878,7 @@ fn aom_smooth_h_predictor_8x4_ssse3_body<
     });
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_8x4_ssse3`.
-    aom_smooth_h_predictor_8x4_ssse3_body(
-        (_rdu(smooth_weights.0.as_ptr()), _rdu(left_column)),
-        (_rd(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu(left_column)), (_rd(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4519,19 +3905,7 @@ fn aom_smooth_h_predictor_8x8_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i6
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_8x8_ssse3`.
-    aom_smooth_h_predictor_8x8_ssse3_body(
-        _rdu_n([left_column, smooth_weights.0.as_ptr()]),
-        (_rd(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x8_ssse3_body(_rdu_n([left_column, smooth_weights.0.as_ptr()]), (_rd(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4568,19 +3942,7 @@ fn aom_smooth_h_predictor_8x16_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_8x16_ssse3`.
-    aom_smooth_h_predictor_8x16_ssse3_body(
-        _rdu_n([smooth_weights.0.as_ptr(), left_column]),
-        (_rd(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x16_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4637,19 +3999,7 @@ fn aom_smooth_h_predictor_8x32_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_8x32_ssse3`.
-    aom_smooth_h_predictor_8x32_ssse3_body(
-        _rdu_n([smooth_weights.0.as_ptr(), left_column]),
-        (_rd(top_row), _wru(dst), stride),
-    );
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x32_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4749,16 +4099,7 @@ fn aom_smooth_h_predictor_16x4_ssse3_body(
     );
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x4_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_16x4_ssse3`.
-    aom_smooth_h_predictor_16x4_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x4_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -4817,16 +4158,7 @@ fn aom_smooth_h_predictor_16x8_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_16x8_ssse3`.
-    aom_smooth_h_predictor_16x8_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x8_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4902,16 +4234,7 @@ fn aom_smooth_h_predictor_16x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_16x16_ssse3`.
-    aom_smooth_h_predictor_16x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5023,16 +4346,7 @@ fn aom_smooth_h_predictor_16x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_16x32_ssse3`.
-    aom_smooth_h_predictor_16x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5092,16 +4406,7 @@ fn aom_smooth_h_predictor_16x64_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_16x64_ssse3`.
-    aom_smooth_h_predictor_16x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5195,16 +4500,7 @@ fn aom_smooth_h_predictor_32x8_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x8_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_32x8_ssse3`.
-    aom_smooth_h_predictor_32x8_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x8_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -5329,16 +4625,7 @@ fn aom_smooth_h_predictor_32x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_32x16_ssse3`.
-    aom_smooth_h_predictor_32x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5522,16 +4809,7 @@ fn aom_smooth_h_predictor_32x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_32x32_ssse3`.
-    aom_smooth_h_predictor_32x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5627,16 +4905,7 @@ fn aom_smooth_h_predictor_32x64_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_32x64_ssse3`.
-    aom_smooth_h_predictor_32x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5856,16 +5125,7 @@ fn aom_smooth_h_predictor_64x16_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_64x16_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_64x16_ssse3`.
-    aom_smooth_h_predictor_64x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_64x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_64x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -6194,16 +5454,7 @@ fn aom_smooth_h_predictor_64x32_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_64x32_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_64x32_ssse3`.
-    aom_smooth_h_predictor_64x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_64x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_64x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -6371,13 +5622,4 @@ fn aom_smooth_h_predictor_64x64_ssse3_body(
     }
 }
 
-#[target_feature(enable = "ssse3")]
-pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_64x64_ssse3(
-    mut dst: *mut u8,
-    stride: isize,
-    top_row: *const u8,
-    left_column: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_h_predictor_64x64_ssse3`.
-    aom_smooth_h_predictor_64x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst));
-}
+_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_64x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_64x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));

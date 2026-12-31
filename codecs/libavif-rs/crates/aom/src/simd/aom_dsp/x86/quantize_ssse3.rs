@@ -67,7 +67,7 @@ fn calculate_qcoeff_64x64_core(
 #[target_feature(enable = "ssse3")]
 fn calculate_dqcoeff_and_store_64x64_body(
     (qcoeff, dequant, zero): (__m128i, __m128i, __m128i),
-    _op0: impl Fn(isize, __m128i),
+    mut _op0: impl FnMut(isize, __m128i),
 ) {
     // Un-sign to bias rounding like C.
     let coeff: __m128i = _mm_abs_epi16(qcoeff);
@@ -88,13 +88,14 @@ fn calculate_dqcoeff_and_store_64x64_body(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn aom_quantize_b_64x64_ssse3_body<_F0: Fn(usize, isize, __m128i), _F1: Fn(isize, u16)>(
-    (_op6, _op10): (_F0, _F1),
-    n_coeffs: isize,
+fn aom_quantize_b_64x64_ssse3_body<
+    _F0: Fn(usize, isize, __m128i),
+    _F1: Fn(isize) -> __m128i,
+    _F2: Fn(isize, u16),
+>(
+    (_op6, _op5): (_F0, _F1),
+    (_op9, n_coeffs): (_F2, isize),
     _op0: impl Fn(usize, isize) -> __m128i,
-    _op5: impl Fn(isize) -> __m128i,
-    _op8: impl Fn(__m128i, isize),
-    _op9: impl Fn(&mut __m128i, &mut __m128i, __m128i, __m128i, i32, __m128i) -> __m128i,
 ) {
     let zero: __m128i = _mm_setzero_si128();
     let one: __m128i = _mm_set1_epi16(1);
@@ -129,8 +130,10 @@ fn aom_quantize_b_64x64_ssse3_body<_F0: Fn(usize, isize, __m128i), _F1: Fn(isize
     round = _mm_srli_epi16::<{ 2 }>(round);
     zbin = _mm_sub_epi16(zbin, one);
     // Do DC and first 15 AC.
-    coeff0 = _op5(0_isize);
-    coeff1 = _op5(8_isize);
+    coeff0 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(&_op5);
+    coeff1 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(|o| {
+        _op5(((8_isize) * 4_isize) + o)
+    });
     qcoeff0 = _mm_abs_epi16(coeff0);
     qcoeff1 = _mm_abs_epi16(coeff1);
     cmp_mask0 = _mm_cmpgt_epi16(qcoeff0, zbin);
@@ -162,8 +165,12 @@ fn aom_quantize_b_64x64_ssse3_body<_F0: Fn(usize, isize, __m128i), _F1: Fn(isize
         // Mask out zbin threshold coeffs.
         qcoeff0 = _mm_and_si128(qcoeff0, cmp_mask0);
         qcoeff1 = _mm_and_si128(qcoeff1, cmp_mask1);
-        _op8(qcoeff0, 0_isize);
-        _op8(qcoeff1, 8_isize);
+        crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff0, |_r0, _r1| {
+            _op6(0, _r0, _r1)
+        });
+        crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff1, |o, v| {
+            _op6(0, ((8_isize) * 4_isize) + o, v)
+        });
         calculate_dqcoeff_and_store_64x64_body((qcoeff0, dequant, zero), |_r0, _r1| {
             _op6(1, _r0, _r1)
         });
@@ -171,14 +178,21 @@ fn aom_quantize_b_64x64_ssse3_body<_F0: Fn(usize, isize, __m128i), _F1: Fn(isize
         calculate_dqcoeff_and_store_64x64_body((qcoeff1, dequant, zero), |o, v| {
             _op6(1, ((8_isize) * 4_isize) + o, v)
         });
-        eob = _op9(&mut qcoeff0, &mut qcoeff1, cmp_mask0, cmp_mask1, 0, zero);
+        eob = crate::simd::aom_dsp__x86__quantize_x86::scan_for_eob_body(
+            (&qcoeff0, &qcoeff1, cmp_mask0, cmp_mask1, 0, zero),
+            |_r0| _op0(5, _r0),
+        );
     }
     // AC only loop.
     {
         index = 16;
         while index < 1024 {
-            coeff0 = _op5(index as isize);
-            coeff1 = _op5((index as isize) + 8_isize);
+            coeff0 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(|o| {
+                _op5(((index as isize) * 4_isize) + o)
+            });
+            coeff1 = crate::simd::aom_dsp__x86__quantize_x86::load_coefficients_body(|o| {
+                _op5((((index as isize) + 8_isize) * 4_isize) + o)
+            });
             qcoeff0 = _mm_abs_epi16(coeff0);
             qcoeff1 = _mm_abs_epi16(coeff1);
             cmp_mask0 = _mm_cmpgt_epi16(qcoeff0, zbin);
@@ -202,27 +216,27 @@ fn aom_quantize_b_64x64_ssse3_body<_F0: Fn(usize, isize, __m128i), _F1: Fn(isize
             qcoeff1 = _mm_sign_epi16(qcoeff1, coeff1);
             qcoeff0 = _mm_and_si128(qcoeff0, cmp_mask0);
             qcoeff1 = _mm_and_si128(qcoeff1, cmp_mask1);
-            _op8(qcoeff0, index as isize);
-            _op8(qcoeff1, (index as isize) + 8_isize);
+            crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff0, |o, v| {
+                _op6(0, ((index as isize) * 4_isize) + o, v)
+            });
+            crate::simd::aom_dsp__x86__quantize_x86::store_coefficients_body(qcoeff1, |o, v| {
+                _op6(0, (((index as isize) + 8_isize) * 4_isize) + o, v)
+            });
             calculate_dqcoeff_and_store_64x64_body((qcoeff0, dequant, zero), |o, v| {
                 _op6(1, ((index as isize) * 4_isize) + o, v)
             });
             calculate_dqcoeff_and_store_64x64_body((qcoeff1, dequant, zero), |o, v| {
                 _op6(1, ((8_isize + (index as isize)) * 4_isize) + o, v)
             });
-            eob0 = _op9(
-                &mut qcoeff0,
-                &mut qcoeff1,
-                cmp_mask0,
-                cmp_mask1,
-                index,
-                zero,
+            eob0 = crate::simd::aom_dsp__x86__quantize_x86::scan_for_eob_body(
+                (&qcoeff0, &qcoeff1, cmp_mask0, cmp_mask1, index, zero),
+                |_r0| _op0(5, _r0),
             );
             eob = _mm_max_epi16(eob, eob0);
             index += 16;
         }
     }
-    _op10(0_isize, accumulate_eob(eob) as u16);
+    _op9(0_isize, accumulate_eob(eob) as u16);
 }
 
 #[target_feature(enable = "ssse3")]
@@ -242,13 +256,15 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_ssse3(
 ) {
     // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `aom_quantize_b_64x64_ssse3`.
     aom_quantize_b_64x64_ssse3_body(
-        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _wr(eob_ptr)),
-        n_coeffs,
-        _rda_bn([zbin_ptr, round_ptr, quant_ptr, dequant_ptr, quant_shift_ptr]),
-        |o0| unsafe { load_coefficients(coeff_ptr.offset(o0)) },
-        |a0, o1| unsafe { store_coefficients(a0, qcoeff_ptr.offset(o1)) },
-        |a0, a1, a2, a3, a5, a6| unsafe {
-            scan_for_eob(a0 as *mut _, a1 as *mut _, a2, a3, iscan, a5, a6)
-        },
+        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)),
+        (_wr(eob_ptr), n_coeffs),
+        _rda_bn([
+            zbin_ptr,
+            round_ptr,
+            quant_ptr,
+            dequant_ptr,
+            quant_shift_ptr,
+            iscan,
+        ]),
     );
 }

@@ -85,7 +85,7 @@ fn variance_kernel_avx2_core(src: __m256i, ref_: __m256i, sse: &mut __m256i, sum
 #[target_feature(enable = "avx2")]
 fn variance_final_from_32bit_sum_avx2_body(
     (vsse, vsum): (__m256i, __m128i),
-    _op0: impl Fn(isize, i32),
+    mut _op0: impl FnMut(isize, i32),
 ) -> i32 {
     // extract the low lane and add it to the high lane
     let sse_reg_128: __m128i = mm256_add_hi_lo_epi32(vsse);
@@ -113,12 +113,17 @@ fn variance_final_512_avx2_body(
     return variance_final_from_32bit_sum_avx2_body((vsse, sum_int32), &_op0);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn variance_final_512_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -> i32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`sse`) are valid for the region and alignment accessed by `variance_final_512_avx2`.
-    return variance_final_512_avx2_body((vsse, vsum), _wru(sse));
+macro_rules! _e_variance_avx2_mse_0 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[inline]
+        #[target_feature(enable = "avx2")]
+        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_variance_avx2_mse_0!(fn variance_final_512_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -> i32, variance_final_512_avx2_body((vsse, vsum), _wru(sse)));
 
 // handle 1024 pixels (32x32, 16x64, 64x16)
 #[inline]
@@ -136,12 +141,7 @@ fn variance_final_1024_avx2_body(
     return variance_final_from_32bit_sum_avx2_body((vsse, vsum_64), &_op0);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn variance_final_1024_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -> i32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`sse`) are valid for the region and alignment accessed by `variance_final_1024_avx2`.
-    return variance_final_1024_avx2_body((vsse, vsum), _wru(sse));
-}
+_e_variance_avx2_mse_0!(fn variance_final_1024_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -> i32, variance_final_1024_avx2_body((vsse, vsum), _wru(sse)));
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -163,12 +163,7 @@ fn variance_final_2048_avx2_body(
     return variance_final_from_32bit_sum_avx2_body((vsse, vsum_128), &_op0);
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn variance_final_2048_avx2(vsse: __m256i, mut vsum: __m256i, sse: *mut u32) -> i32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`sse`) are valid for the region and alignment accessed by `variance_final_2048_avx2`.
-    return variance_final_2048_avx2_body((vsse, vsum), _wru(sse));
-}
+_e_variance_avx2_mse_0!(fn variance_final_2048_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -> i32, variance_final_2048_avx2_body((vsse, vsum), _wru(sse)));
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -219,24 +214,7 @@ fn variance16_avx2_ref_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn variance16_avx2_ref(
-    mut src: *const u8,
-    src_stride: i32,
-    mut ref_: *const u8,
-    ref_stride: i32,
-    h: i32,
-    vsse: &mut __m256i,
-    vsum: &mut __m256i,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance16_avx2_ref`.
-    variance16_avx2_ref_body(
-        (src_stride, ref_stride, h, vsse, vsum),
-        _rdu(src),
-        _rdu(ref_),
-    );
-}
+_e_variance_avx2_mse_0!(fn variance16_avx2_ref(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, h: i32, vsse: &mut __m256i, vsum: &mut __m256i), variance16_avx2_ref_body((src_stride, ref_stride, h, vsse, vsum), _rdu(src), _rdu(ref_)));
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -255,24 +233,7 @@ fn variance32_avx2_ref_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn variance32_avx2_ref(
-    mut src: *const u8,
-    src_stride: i32,
-    mut ref_: *const u8,
-    ref_stride: i32,
-    h: i32,
-    vsse: &mut __m256i,
-    vsum: &mut __m256i,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance32_avx2_ref`.
-    variance32_avx2_ref_body(
-        (src_stride, ref_stride, h, vsse, vsum),
-        _rdu(src),
-        _rdu(ref_),
-    );
-}
+_e_variance_avx2_mse_0!(fn variance32_avx2_ref(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, h: i32, vsse: &mut __m256i, vsum: &mut __m256i), variance32_avx2_ref_body((src_stride, ref_stride, h, vsse, vsum), _rdu(src), _rdu(ref_)));
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -296,24 +257,7 @@ fn variance64_avx2_ref_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn variance64_avx2_ref(
-    mut src: *const u8,
-    src_stride: i32,
-    mut ref_: *const u8,
-    ref_stride: i32,
-    h: i32,
-    vsse: &mut __m256i,
-    vsum: &mut __m256i,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance64_avx2_ref`.
-    variance64_avx2_ref_body(
-        (src_stride, ref_stride, h, vsse, vsum),
-        _rdu(src),
-        _rdu(ref_),
-    );
-}
+_e_variance_avx2_mse_0!(fn variance64_avx2_ref(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, h: i32, vsse: &mut __m256i, vsum: &mut __m256i), variance64_avx2_ref_body((src_stride, ref_stride, h, vsse, vsum), _rdu(src), _rdu(ref_)));
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -347,181 +291,112 @@ fn variance128_avx2_ref_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance16x8_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x8_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 8, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 7) as u32;
+macro_rules! _w_variance_avx2_mse_0 {
+    ($name:ident, $a0:ident, $a1:literal, $a2:ident, $a3:literal) => {
+        #[target_feature(enable = "avx2")]
+        pub unsafe extern "C-unwind" fn $name(
+            src: *const u8,
+            src_stride: i32,
+            ref_: *const u8,
+            ref_stride: i32,
+            sse: *mut u32,
+        ) -> u32 {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let mut vsse: __m256i = _mm256_setzero_si256();
+            let mut vsum: __m256i = _mm256_setzero_si256();
+            $a0(src, src_stride, ref_, ref_stride, $a1, &mut vsse, &mut vsum);
+            let sum: i32 = $a2(vsse, vsum, sse);
+            return *sse - ((sum as i64 * sum as i64) >> $a3) as u32;
+        }
+    };
 }
+_w_variance_avx2_mse_0!(
+    aom_variance16x8_avx2,
+    variance16_avx2_ref,
+    8,
+    variance_final_512_avx2,
+    7
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance16x16_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x16_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 16, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 8) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance16x16_avx2,
+    variance16_avx2_ref,
+    16,
+    variance_final_512_avx2,
+    8
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance16x32_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x32_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 32, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 9) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance16x32_avx2,
+    variance16_avx2_ref,
+    32,
+    variance_final_512_avx2,
+    9
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance32x16_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x16_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 16, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 9) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance32x16_avx2,
+    variance32_avx2_ref,
+    16,
+    variance_final_512_avx2,
+    9
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance32x32_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x32_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 32, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_1024_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance32x32_avx2,
+    variance32_avx2_ref,
+    32,
+    variance_final_1024_avx2,
+    10
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance32x64_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x64_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 64, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_2048_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 11) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance32x64_avx2,
+    variance32_avx2_ref,
+    64,
+    variance_final_2048_avx2,
+    11
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance64x32_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x32_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance64_avx2_ref(src, src_stride, ref_, ref_stride, 32, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_2048_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 11) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance64x32_avx2,
+    variance64_avx2_ref,
+    32,
+    variance_final_2048_avx2,
+    11
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance64x16_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x16_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance64_avx2_ref(src, src_stride, ref_, ref_stride, 16, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_1024_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance64x16_avx2,
+    variance64_avx2_ref,
+    16,
+    variance_final_1024_avx2,
+    10
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance32x8_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x8_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 8, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 8) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance32x8_avx2,
+    variance32_avx2_ref,
+    8,
+    variance_final_512_avx2,
+    8
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance16x64_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x64_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 64, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_1024_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance16x64_avx2,
+    variance16_avx2_ref,
+    64,
+    variance_final_1024_avx2,
+    10
+);
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance16x4_avx2(
-    src: *const u8,
-    src_stride: i32,
-    ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x4_avx2`.
-    let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = _mm256_setzero_si256();
-    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 4, &mut vsse, &mut vsum);
-    let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
-    return *sse - ((sum as i64 * sum as i64) >> 6) as u32;
-}
+_w_variance_avx2_mse_0!(
+    aom_variance16x4_avx2,
+    variance16_avx2_ref,
+    4,
+    variance_final_512_avx2,
+    6
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -553,20 +428,16 @@ fn aom_variance64x64_avx2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 12) as u32;
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance64x64_avx2(
-    mut src: *const u8,
-    src_stride: i32,
-    mut ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x64_avx2`.
-    return aom_variance64x64_avx2_body(
-        (_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride),
-        (ref_stride, _wru(sse)),
-    );
+macro_rules! _e_variance_avx2_mse_1 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[target_feature(enable = "avx2")]
+        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_variance_avx2_mse_1!(pub fn aom_variance64x64_avx2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance64x64_avx2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wru(sse))));
 
 // 64x32 * ( 64/32)
 #[inline]
@@ -599,20 +470,7 @@ fn aom_variance64x128_avx2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 13) as u32;
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance64x128_avx2(
-    mut src: *const u8,
-    src_stride: i32,
-    mut ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x128_avx2`.
-    return aom_variance64x128_avx2_body(
-        (_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride),
-        (ref_stride, _wru(sse)),
-    );
-}
+_e_variance_avx2_mse_1!(pub fn aom_variance64x128_avx2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance64x128_avx2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wru(sse))));
 
 // 64x32 * (128/32)
 #[inline]
@@ -645,20 +503,7 @@ fn aom_variance128x64_avx2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 13) as u32;
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance128x64_avx2(
-    mut src: *const u8,
-    src_stride: i32,
-    mut ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance128x64_avx2`.
-    return aom_variance128x64_avx2_body(
-        (_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride),
-        (ref_stride, _wru(sse)),
-    );
-}
+_e_variance_avx2_mse_1!(pub fn aom_variance128x64_avx2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance128x64_avx2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wru(sse))));
 
 // 128x16 * ( 64/16)
 #[inline]
@@ -691,20 +536,7 @@ fn aom_variance128x128_avx2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 14) as u32;
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_variance128x128_avx2(
-    mut src: *const u8,
-    src_stride: i32,
-    mut ref_: *const u8,
-    ref_stride: i32,
-    sse: *mut u32,
-) -> u32 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance128x128_avx2`.
-    return aom_variance128x128_avx2_body(
-        (_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride),
-        (ref_stride, _wru(sse)),
-    );
-}
+_e_variance_avx2_mse_1!(pub fn aom_variance128x128_avx2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance128x128_avx2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wru(sse))));
 
 // 128x16 * (128/16)
 #[target_feature(enable = "avx2")]
@@ -1035,22 +867,7 @@ fn aom_mse_wxh_16bit_avx2_body<
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_avx2(
-    dst: *mut u8,
-    dstride: i32,
-    src: *mut u16,
-    sstride: i32,
-    w: i32,
-    h: i32,
-) -> u64 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_avx2`.
-    return aom_mse_wxh_16bit_avx2_body(
-        (_rdu_b(src.cast_const()), _rdu_b(src.cast_const()), w),
-        (_rdu(dst.cast_const()), _rdu(dst.cast_const()), h),
-        (dstride, sstride),
-    );
-}
+_e_variance_avx2_mse_1!(pub fn aom_mse_wxh_16bit_avx2(dst: *mut u8, dstride: i32, src: *mut u16, sstride: i32, w: i32, h: i32) -> u64, aom_mse_wxh_16bit_avx2_body((_rdu_b(src.cast_const()), _rdu_b(src.cast_const()), w), (_rdu(dst.cast_const()), _rdu(dst.cast_const()), h), (dstride, sstride)));
 
 // Computes mse of two 8x8 or four 4x4 consecutive blocks. Luma plane uses 8x8
 // block and Chroma uses 4x4 block. In src buffer, each block in a filter block
@@ -1081,21 +898,7 @@ fn aom_mse_16xh_16bit_avx2_body(
     }
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_avx2(
-    dst: *mut u8,
-    dstride: i32,
-    src: *mut u16,
-    w: i32,
-    h: i32,
-) -> u64 {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_16xh_16bit_avx2`.
-    return aom_mse_16xh_16bit_avx2_body(
-        (dstride, w, h),
-        _rdu(dst.cast_const()),
-        _rdu_b(src.cast_const()),
-    );
-}
+_e_variance_avx2_mse_1!(pub fn aom_mse_16xh_16bit_avx2(dst: *mut u8, dstride: i32, src: *mut u16, w: i32, h: i32) -> u64, aom_mse_16xh_16bit_avx2_body((dstride, w, h), _rdu(dst.cast_const()), _rdu_b(src.cast_const())));
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -1120,7 +923,7 @@ fn calc_sum_sse_wd32_avx2_ref_body(
 #[target_feature(enable = "avx2")]
 fn calc_sum_sse_order_ref_body(
     (sse_hx16, sum_hx16, tot_sse): (&[__m256i; 2], &[__m256i; 2], &mut u32),
-    _op0: impl Fn(isize, i32),
+    mut _op0: impl FnMut(isize, i32),
 ) -> __m256i {
     // s00 s01 s10 s11 s20 s21 s30 s31
     let sse_results: __m256i = _mm256_hadd_epi32(sse_hx16[0], sse_hx16[1]);
@@ -1261,13 +1064,14 @@ fn aom_get_var_sse_sum_8x8_quad_avx2_body<
     _F0: Fn(usize, isize) -> __m256i,
     _F1: Fn(isize) -> u32,
     _F2: Fn(usize, isize, __m128i),
-    _F3: Fn(isize, __m128i),
-    _F4: Fn(isize, u32),
+    _F3: Fn(isize, i32),
+    _F4: Fn(isize, __m128i),
+    _F5: Fn(isize, u32),
 >(
     (_op2, _op0): (_F0, _F1),
-    (_op5, _op6, ref_stride): (_F2, _F3, i32),
-    (source_stride, _op1): (i32, _F4),
-    _op4: impl Fn(isize, i32),
+    (_op5, _op4): (_F2, _F3),
+    (_op6, source_stride, _op1): (_F4, i32, _F5),
+    ref_stride: i32,
 ) {
     {
         let mut _prw_7 = _op0(0_isize);
@@ -1284,39 +1088,20 @@ fn aom_get_var_sse_sum_8x8_quad_avx2_body<
     };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_avx2(
-    src_ptr: *const u8,
-    source_stride: i32,
-    ref_ptr: *const u8,
-    ref_stride: i32,
-    sse8x8: *mut u32,
-    sum8x8: *mut i32,
-    tot_sse: *mut u32,
-    tot_sum: *mut i32,
-    var8x8: *mut u32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse8x8`, `sum8x8`, `tot_sse`, `tot_sum`, `var8x8`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_8x8_quad_avx2`.
-    aom_get_var_sse_sum_8x8_quad_avx2_body(
-        (_rdu_n([src_ptr, ref_ptr]), _rd(tot_sse.cast_const())),
-        (_wru_bn([sse8x8, var8x8]), _wru_b(sum8x8), ref_stride),
-        (source_stride, _wr(tot_sse)),
-        |o, v| unsafe { *tot_sum.offset(o) += v },
-    );
-}
+_e_variance_avx2_mse_1!(pub fn aom_get_var_sse_sum_8x8_quad_avx2(src_ptr: *const u8, source_stride: i32, ref_ptr: *const u8, ref_stride: i32, sse8x8: *mut u32, sum8x8: *mut i32, tot_sse: *mut u32, tot_sum: *mut i32, var8x8: *mut u32), aom_get_var_sse_sum_8x8_quad_avx2_body((_rdu_n([src_ptr, ref_ptr]), _rd(tot_sse.cast_const())), (_wru_bn([sse8x8, var8x8]), _wr_add(tot_sum)), (_wru_b(sum8x8), source_stride, _wr(tot_sse)), ref_stride));
 
 #[inline]
 #[target_feature(enable = "avx2")]
 fn aom_get_var_sse_sum_16x16_dual_avx2_body<
     _F0: Fn(usize, isize, i64),
-    _F1: Fn(usize, isize) -> __m256i,
-    _F2: Fn(isize) -> u32,
-    _F3: Fn(isize, u32),
+    _F1: Fn(isize, i32),
+    _F2: Fn(usize, isize) -> __m256i,
+    _F3: Fn(isize) -> u32,
+    _F4: Fn(isize, u32),
 >(
-    (_op5, source_stride): (_F0, i32),
-    (_op2, _op0): (_F1, _F2),
-    (_op1, ref_stride): (_F3, i32),
-    _op4: impl Fn(isize, i32),
+    (_op5, _op4): (_F0, _F1),
+    (_op2, _op0): (_F2, _F3),
+    (source_stride, _op1, ref_stride): (i32, _F4, i32),
 ) {
     {
         let mut _prw_6 = _op0(0_isize);
@@ -1332,22 +1117,4 @@ fn aom_get_var_sse_sum_16x16_dual_avx2_body<
     };
 }
 
-#[target_feature(enable = "avx2")]
-pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_avx2(
-    src_ptr: *const u8,
-    source_stride: i32,
-    ref_ptr: *const u8,
-    ref_stride: i32,
-    sse16x16: *mut u32,
-    tot_sse: *mut u32,
-    tot_sum: *mut i32,
-    var16x16: *mut u32,
-) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse16x16`, `tot_sse`, `tot_sum`, `var16x16`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_16x16_dual_avx2`.
-    aom_get_var_sse_sum_16x16_dual_avx2_body(
-        (_wru_bn([sse16x16, var16x16]), source_stride),
-        (_rdu_n([src_ptr, ref_ptr]), _rd(tot_sse.cast_const())),
-        (_wr(tot_sse), ref_stride),
-        |o, v| unsafe { *tot_sum.offset(o) += v },
-    );
-}
+_e_variance_avx2_mse_1!(pub fn aom_get_var_sse_sum_16x16_dual_avx2(src_ptr: *const u8, source_stride: i32, ref_ptr: *const u8, ref_stride: i32, sse16x16: *mut u32, tot_sse: *mut u32, tot_sum: *mut i32, var16x16: *mut u32), aom_get_var_sse_sum_16x16_dual_avx2_body((_wru_bn([sse16x16, var16x16]), _wr_add(tot_sum)), (_rdu_n([src_ptr, ref_ptr]), _rd(tot_sse.cast_const())), (source_stride, _wr(tot_sse), ref_stride)));

@@ -36,33 +36,38 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn loadu_int32(src: *const core::ffi::c_void) -> i32 {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `loadu_int32`.
+fn loadu_int32_body(_op0: impl Fn(isize) -> i32) -> i32 {
     let mut v: i32 = 0;
-    core::ptr::copy_nonoverlapping(
-        src as *const u8,
-        &raw mut v as *mut u8,
-        core::mem::size_of::<i32>(),
-    );
+    v = _op0(0_isize);
     return v;
 }
 
+macro_rules! _e_mem_sse2_h_0 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
+}
+_e_mem_sse2_h_0!(pub fn loadu_int32(src: *const core::ffi::c_void) -> i32, loadu_int32_body(_rdu(src)));
+
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn loadu_int64(src: *const core::ffi::c_void) -> i64 {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `loadu_int64`.
+fn loadu_int64_body(_op0: impl Fn(isize) -> i64) -> i64 {
     let mut v: i64 = 0;
-    core::ptr::copy_nonoverlapping(
-        src as *const u8,
-        &raw mut v as *mut u8,
-        core::mem::size_of::<i64>(),
-    );
+    v = _op0(0_isize);
     return v;
 }
+
+_e_mem_sse2_h_0!(pub fn loadu_int64(src: *const core::ffi::c_void) -> i64, loadu_int64_body(_rdu(src)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -78,24 +83,14 @@ pub unsafe fn loadh_epi64(src: *const core::ffi::c_void, s: __m128i) -> __m128i 
 #[target_feature(enable = "sse2")]
 fn load_8bit_4x4_to_1_reg_sse2_body(byte_stride: i32, _op0: impl Fn(isize) -> i32) -> __m128i {
     return _mm_setr_epi32(
-        _op0((0 * byte_stride) as isize),
-        _op0((1 * byte_stride) as isize),
-        _op0((2 * byte_stride) as isize),
-        _op0((3 * byte_stride) as isize),
+        loadu_int32_body(|o| _op0(((0 * byte_stride) as isize) + o)),
+        loadu_int32_body(|o| _op0(((1 * byte_stride) as isize) + o)),
+        loadu_int32_body(|o| _op0(((2 * byte_stride) as isize) + o)),
+        loadu_int32_body(|o| _op0(((3 * byte_stride) as isize) + o)),
     );
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-pub unsafe fn load_8bit_4x4_to_1_reg_sse2(
-    src: *const core::ffi::c_void,
-    byte_stride: i32,
-) -> __m128i {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `load_8bit_4x4_to_1_reg_sse2`.
-    return load_8bit_4x4_to_1_reg_sse2_body(byte_stride, |o0| unsafe {
-        loadu_int32(src.offset(o0))
-    });
-}
+_e_mem_sse2_h_0!(pub fn load_8bit_4x4_to_1_reg_sse2(src: *const core::ffi::c_void, byte_stride: i32) -> __m128i, load_8bit_4x4_to_1_reg_sse2_body(byte_stride, _rdu(src)));
 
 #[inline]
 #[target_feature(enable = "sse2")]

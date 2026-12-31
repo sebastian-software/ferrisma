@@ -51,7 +51,7 @@ const DC_SHIFT2: i32 = 16;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn dc_store_4xh_body((dc, height, stride): (u32, i32, isize), _op0: impl Fn(isize, u32)) {
+fn dc_store_4xh_body((dc, height, stride): (u32, i32, isize), mut _op0: impl FnMut(isize, u32)) {
     let mut dst: isize = 0;
     for i in (0..height).step_by(2) {
         _op0(dst, dc);
@@ -61,16 +61,24 @@ fn dc_store_4xh_body((dc, height, stride): (u32, i32, isize), _op0: impl Fn(isiz
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_4xh(dc: u32, height: i32, mut dst: *mut u8, stride: isize) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`) are valid for the region and alignment accessed by `dc_store_4xh`.
-    dc_store_4xh_body((dc, height, stride), _wru(dst));
+macro_rules! _e_intrapred_sse2_0 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_intrapred_sse2_0!(fn dc_store_4xh(dc: u32, height: i32, dst: *mut u8, stride: isize), dc_store_4xh_body((dc, height, stride), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn dc_store_8xh_ref_body((row, height, stride): (__m128i, i32, isize), _op0: impl Fn(isize, i64)) {
+fn dc_store_8xh_ref_body(
+    (row, height, stride): (__m128i, i32, isize),
+    mut _op0: impl FnMut(isize, i64),
+) {
     let mut dst: isize = 0;
     let mut i: i32 = 0;
     {
@@ -83,18 +91,13 @@ fn dc_store_8xh_ref_body((row, height, stride): (__m128i, i32, isize), _op0: imp
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_8xh_ref(row: __m128i, height: i32, mut dst: *mut u8, stride: isize) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`) are valid for the region and alignment accessed by `dc_store_8xh_ref`.
-    dc_store_8xh_ref_body((row, height, stride), _wru(dst));
-}
+_e_intrapred_sse2_0!(fn dc_store_8xh_ref(row: __m128i, height: i32, dst: *mut u8, stride: isize), dc_store_8xh_ref_body((row, height, stride), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn dc_store_16xh_ref_body(
     (row, height, stride): (__m128i, i32, isize),
-    _op0: impl Fn(isize, __m128i),
+    mut _op0: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let mut i: i32 = 0;
@@ -108,18 +111,13 @@ fn dc_store_16xh_ref_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn dc_store_16xh_ref(row: __m128i, height: i32, mut dst: *mut u8, stride: isize) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`) are valid for the region and alignment accessed by `dc_store_16xh_ref`.
-    dc_store_16xh_ref_body((row, height, stride), _wra(dst));
-}
+_e_intrapred_sse2_0!(fn dc_store_16xh_ref(row: __m128i, height: i32, dst: *mut u8, stride: isize), dc_store_16xh_ref_body((row, height, stride), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn dc_store_32xh_ref_body(
     (row, height, stride): (__m128i, i32, isize),
-    _op0: impl Fn(isize, __m128i),
+    mut _op0: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let mut i: i32 = 0;
@@ -138,7 +136,7 @@ fn dc_store_32xh_ref_body(
 #[target_feature(enable = "sse2")]
 fn dc_store_64xh_ref_body(
     (row, height, stride): (__m128i, i32, isize),
-    _op0: impl Fn(isize, __m128i),
+    mut _op0: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     for i in 0..height {
@@ -213,16 +211,16 @@ fn aom_dc_predictor_4x8_sse2_body(
     dc_store_4xh_body((pred, 8, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_4x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_4x8_sse2`.
-    aom_dc_predictor_4x8_sse2_body(stride, _rdu_n([left, above]), _wru(dst));
+macro_rules! _e_intrapred_sse2_1 {
+    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+        #[target_feature(enable = "sse2")]
+        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $call
+        }
+    };
 }
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_4x8_sse2_body(stride, _rdu_n([left, above]), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -243,16 +241,7 @@ fn aom_dc_predictor_4x16_sse2_body(
     dc_store_4xh_body((pred, 16, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_4x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_4x16_sse2`.
-    aom_dc_predictor_4x16_sse2_body(stride, _rda(left), _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_4x16_sse2_body(stride, _rda(left), _rdu(above), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -272,16 +261,7 @@ fn aom_dc_predictor_8x4_sse2_body(
     dc_store_8xh_ref_body((row, 4, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_8x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_8x4_sse2`.
-    aom_dc_predictor_8x4_sse2_body(stride, _rdu_n([left, above]), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_8x4_sse2_body(stride, _rdu_n([left, above]), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -301,16 +281,7 @@ fn aom_dc_predictor_8x16_sse2_body(
     dc_store_8xh_ref_body((row, 16, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_8x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_8x16_sse2`.
-    aom_dc_predictor_8x16_sse2_body(stride, _rda(left), _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_8x16_sse2_body(stride, _rda(left), _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -330,16 +301,7 @@ fn aom_dc_predictor_8x32_sse2_body(
     dc_store_8xh_ref_body((row, 32, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_8x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_8x32_sse2`.
-    aom_dc_predictor_8x32_sse2_body(stride, _rda(left), _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_8x32_sse2_body(stride, _rda(left), _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -360,16 +322,7 @@ fn aom_dc_predictor_16x4_sse2_body(
     dc_store_16xh_ref_body((row, 4, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_16x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_16x4_sse2`.
-    aom_dc_predictor_16x4_sse2_body(stride, _rdu(left), _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x4_sse2_body(stride, _rdu(left), _rda(above), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -391,16 +344,7 @@ fn aom_dc_predictor_16x8_sse2_body(
     dc_store_16xh_ref_body((row, 8, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_16x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_16x8_sse2`.
-    aom_dc_predictor_16x8_sse2_body(stride, _rdu(left), _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x8_sse2_body(stride, _rdu(left), _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -421,16 +365,7 @@ fn aom_dc_predictor_16x32_sse2_body(
     dc_store_16xh_ref_body((row, 32, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_16x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_16x32_sse2`.
-    aom_dc_predictor_16x32_sse2_body(stride, _rda_n([left, above]), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x32_sse2_body(stride, _rda_n([left, above]), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -450,16 +385,7 @@ fn aom_dc_predictor_16x64_sse2_body(
     dc_store_16xh_ref_body((row, 64, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_16x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_16x64_sse2`.
-    aom_dc_predictor_16x64_sse2_body(stride, _rda_n([left, above]), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x64_sse2_body(stride, _rda_n([left, above]), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -480,16 +406,7 @@ fn aom_dc_predictor_32x8_sse2_body(
     dc_store_32xh_ref_body((row, 8, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_32x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x8_sse2`.
-    aom_dc_predictor_32x8_sse2_body(stride, _rda(above), _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_32x8_sse2_body(stride, _rda(above), _rdu(left), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -511,16 +428,7 @@ fn aom_dc_predictor_32x16_sse2_body(
     dc_store_32xh_ref_body((row, 16, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_32x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x16_sse2`.
-    aom_dc_predictor_32x16_sse2_body(stride, _rda_n([above, left]), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_32x16_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -540,16 +448,7 @@ fn aom_dc_predictor_32x64_sse2_body(
     dc_store_32xh_ref_body((row, 64, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_32x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x64_sse2`.
-    aom_dc_predictor_32x64_sse2_body(stride, _rda_n([above, left]), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_32x64_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -568,16 +467,7 @@ fn aom_dc_predictor_64x64_sse2_body(
     dc_store_64xh_ref_body((row, 64, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_64x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_64x64_sse2`.
-    aom_dc_predictor_64x64_sse2_body(stride, _rda_n([above, left]), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_64x64_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -597,16 +487,7 @@ fn aom_dc_predictor_64x32_sse2_body(
     dc_store_64xh_ref_body((row, 32, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_64x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_64x32_sse2`.
-    aom_dc_predictor_64x32_sse2_body(stride, _rda_n([above, left]), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_64x32_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -626,16 +507,7 @@ fn aom_dc_predictor_64x16_sse2_body(
     dc_store_64xh_ref_body((row, 16, stride), &_op2);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_predictor_64x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_64x16_sse2`.
-    aom_dc_predictor_64x16_sse2_body(stride, _rda_n([above, left]), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_64x16_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -658,16 +530,7 @@ fn aom_dc_top_predictor_4x8_sse2_body(
     dc_store_4xh_body((pred, 8, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_4x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_4x8_sse2`.
-    aom_dc_top_predictor_4x8_sse2_body(stride, _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_4x8_sse2_body(stride, _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -687,16 +550,7 @@ fn aom_dc_top_predictor_4x16_sse2_body(
     dc_store_4xh_body((pred, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_4x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_4x16_sse2`.
-    aom_dc_top_predictor_4x16_sse2_body(stride, _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_4x16_sse2_body(stride, _rdu(above), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -716,16 +570,7 @@ fn aom_dc_top_predictor_8x4_sse2_body(
     dc_store_8xh_ref_body((row, 4, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_8x4_sse2`.
-    aom_dc_top_predictor_8x4_sse2_body(stride, _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_8x4_sse2_body(stride, _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -744,16 +589,7 @@ fn aom_dc_top_predictor_8x16_sse2_body(
     dc_store_8xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_8x16_sse2`.
-    aom_dc_top_predictor_8x16_sse2_body(stride, _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_8x16_sse2_body(stride, _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -772,16 +608,7 @@ fn aom_dc_top_predictor_8x32_sse2_body(
     dc_store_8xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_8x32_sse2`.
-    aom_dc_top_predictor_8x32_sse2_body(stride, _rdu(above), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_8x32_sse2_body(stride, _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -802,16 +629,7 @@ fn aom_dc_top_predictor_16x4_sse2_body(
     dc_store_16xh_ref_body((row, 4, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_16x4_sse2`.
-    aom_dc_top_predictor_16x4_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x4_sse2_body(stride, _rda(above), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -833,16 +651,7 @@ fn aom_dc_top_predictor_16x8_sse2_body(
     dc_store_16xh_ref_body((row, 8, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_16x8_sse2`.
-    aom_dc_top_predictor_16x8_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x8_sse2_body(stride, _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -863,16 +672,7 @@ fn aom_dc_top_predictor_16x32_sse2_body(
     dc_store_16xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_16x32_sse2`.
-    aom_dc_top_predictor_16x32_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x32_sse2_body(stride, _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -893,16 +693,7 @@ fn aom_dc_top_predictor_16x64_sse2_body(
     dc_store_16xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_16x64_sse2`.
-    aom_dc_top_predictor_16x64_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x64_sse2_body(stride, _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -923,16 +714,7 @@ fn aom_dc_top_predictor_32x8_sse2_body(
     dc_store_32xh_ref_body((row, 8, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_32x8_sse2`.
-    aom_dc_top_predictor_32x8_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_32x8_sse2_body(stride, _rda(above), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -954,16 +736,7 @@ fn aom_dc_top_predictor_32x16_sse2_body(
     dc_store_32xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_32x16_sse2`.
-    aom_dc_top_predictor_32x16_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_32x16_sse2_body(stride, _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -984,16 +757,7 @@ fn aom_dc_top_predictor_32x64_sse2_body(
     dc_store_32xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_32x64_sse2`.
-    aom_dc_top_predictor_32x64_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_32x64_sse2_body(stride, _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1013,16 +777,7 @@ fn aom_dc_top_predictor_64x64_sse2_body(
     dc_store_64xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_64x64_sse2`.
-    aom_dc_top_predictor_64x64_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_64x64_sse2_body(stride, _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1042,16 +797,7 @@ fn aom_dc_top_predictor_64x32_sse2_body(
     dc_store_64xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_64x32_sse2`.
-    aom_dc_top_predictor_64x32_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_64x32_sse2_body(stride, _rda(above), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1071,16 +817,7 @@ fn aom_dc_top_predictor_64x16_sse2_body(
     dc_store_64xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_top_predictor_64x16_sse2`.
-    aom_dc_top_predictor_64x16_sse2_body(stride, _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_64x16_sse2_body(stride, _rda(above), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -1103,16 +840,7 @@ fn aom_dc_left_predictor_4x8_sse2_body(
     dc_store_4xh_body((pred, 8, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_4x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_4x8_sse2`.
-    aom_dc_left_predictor_4x8_sse2_body(stride, _rdu(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_4x8_sse2_body(stride, _rdu(left), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1133,16 +861,7 @@ fn aom_dc_left_predictor_4x16_sse2_body(
     dc_store_4xh_body((pred, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_4x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_4x16_sse2`.
-    aom_dc_left_predictor_4x16_sse2_body(stride, _rda(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_4x16_sse2_body(stride, _rda(left), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1162,16 +881,7 @@ fn aom_dc_left_predictor_8x4_sse2_body(
     dc_store_8xh_ref_body((row, 4, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_8x4_sse2`.
-    aom_dc_left_predictor_8x4_sse2_body(stride, _rdu(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_8x4_sse2_body(stride, _rdu(left), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1191,16 +901,7 @@ fn aom_dc_left_predictor_8x16_sse2_body(
     dc_store_8xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_8x16_sse2`.
-    aom_dc_left_predictor_8x16_sse2_body(stride, _rda(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_8x16_sse2_body(stride, _rda(left), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1220,16 +921,7 @@ fn aom_dc_left_predictor_8x32_sse2_body(
     dc_store_8xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_8x32_sse2`.
-    aom_dc_left_predictor_8x32_sse2_body(stride, _rda(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_8x32_sse2_body(stride, _rda(left), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1249,16 +941,7 @@ fn aom_dc_left_predictor_16x4_sse2_body(
     dc_store_16xh_ref_body((row, 4, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_16x4_sse2`.
-    aom_dc_left_predictor_16x4_sse2_body(stride, _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x4_sse2_body(stride, _rdu(left), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1279,16 +962,7 @@ fn aom_dc_left_predictor_16x8_sse2_body(
     dc_store_16xh_ref_body((row, 8, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_16x8_sse2`.
-    aom_dc_left_predictor_16x8_sse2_body(stride, _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x8_sse2_body(stride, _rdu(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1309,16 +983,7 @@ fn aom_dc_left_predictor_16x32_sse2_body(
     dc_store_16xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_16x32_sse2`.
-    aom_dc_left_predictor_16x32_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x32_sse2_body(stride, _rda(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1338,16 +1003,7 @@ fn aom_dc_left_predictor_16x64_sse2_body(
     dc_store_16xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_16x64_sse2`.
-    aom_dc_left_predictor_16x64_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x64_sse2_body(stride, _rda(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1367,16 +1023,7 @@ fn aom_dc_left_predictor_32x8_sse2_body(
     dc_store_32xh_ref_body((row, 8, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_32x8_sse2`.
-    aom_dc_left_predictor_32x8_sse2_body(stride, _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_32x8_sse2_body(stride, _rdu(left), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1398,16 +1045,7 @@ fn aom_dc_left_predictor_32x16_sse2_body(
     dc_store_32xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_32x16_sse2`.
-    aom_dc_left_predictor_32x16_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_32x16_sse2_body(stride, _rda(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1427,16 +1065,7 @@ fn aom_dc_left_predictor_32x64_sse2_body(
     dc_store_32xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_32x64_sse2`.
-    aom_dc_left_predictor_32x64_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_32x64_sse2_body(stride, _rda(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1456,16 +1085,7 @@ fn aom_dc_left_predictor_64x64_sse2_body(
     dc_store_64xh_ref_body((row, 64, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_64x64_sse2`.
-    aom_dc_left_predictor_64x64_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_64x64_sse2_body(stride, _rda(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1486,16 +1106,7 @@ fn aom_dc_left_predictor_64x32_sse2_body(
     dc_store_64xh_ref_body((row, 32, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_64x32_sse2`.
-    aom_dc_left_predictor_64x32_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_64x32_sse2_body(stride, _rda(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1516,16 +1127,7 @@ fn aom_dc_left_predictor_64x16_sse2_body(
     dc_store_64xh_ref_body((row, 16, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_left_predictor_64x16_sse2`.
-    aom_dc_left_predictor_64x16_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_64x16_sse2_body(stride, _rda(left), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -1539,16 +1141,7 @@ fn aom_dc_128_predictor_4x8_sse2_body(stride: isize, _op0: impl Fn(isize, u32)) 
     dc_store_4xh_body((pred, 8, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_4x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_4x8_sse2`.
-    aom_dc_128_predictor_4x8_sse2_body(stride, _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_4x8_sse2_body(stride, _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1559,16 +1152,7 @@ fn aom_dc_128_predictor_4x16_sse2_body(stride: isize, _op0: impl Fn(isize, u32))
     dc_store_4xh_body((pred, 16, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_4x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_4x16_sse2`.
-    aom_dc_128_predictor_4x16_sse2_body(stride, _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_4x16_sse2_body(stride, _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1580,16 +1164,7 @@ fn aom_dc_128_predictor_8x4_sse2_body(stride: isize, _op0: impl Fn(isize, i64)) 
     dc_store_8xh_ref_body((row, 4, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_8x4_sse2`.
-    aom_dc_128_predictor_8x4_sse2_body(stride, _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_8x4_sse2_body(stride, _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1600,16 +1175,7 @@ fn aom_dc_128_predictor_8x16_sse2_body(stride: isize, _op0: impl Fn(isize, i64))
     dc_store_8xh_ref_body((row, 16, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_8x16_sse2`.
-    aom_dc_128_predictor_8x16_sse2_body(stride, _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_8x16_sse2_body(stride, _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1620,16 +1186,7 @@ fn aom_dc_128_predictor_8x32_sse2_body(stride: isize, _op0: impl Fn(isize, i64))
     dc_store_8xh_ref_body((row, 32, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_8x32_sse2`.
-    aom_dc_128_predictor_8x32_sse2_body(stride, _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_8x32_sse2_body(stride, _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1640,16 +1197,7 @@ fn aom_dc_128_predictor_16x4_sse2_body(stride: isize, _op0: impl Fn(isize, __m12
     dc_store_16xh_ref_body((row, 4, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_16x4_sse2`.
-    aom_dc_128_predictor_16x4_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x4_sse2_body(stride, _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1661,16 +1209,7 @@ fn aom_dc_128_predictor_16x8_sse2_body(stride: isize, _op0: impl Fn(isize, __m12
     dc_store_16xh_ref_body((row, 8, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_16x8_sse2`.
-    aom_dc_128_predictor_16x8_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x8_sse2_body(stride, _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1681,16 +1220,7 @@ fn aom_dc_128_predictor_16x32_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_16xh_ref_body((row, 32, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_16x32_sse2`.
-    aom_dc_128_predictor_16x32_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x32_sse2_body(stride, _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1701,16 +1231,7 @@ fn aom_dc_128_predictor_16x64_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_16xh_ref_body((row, 64, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_16x64_sse2`.
-    aom_dc_128_predictor_16x64_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x64_sse2_body(stride, _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1721,16 +1242,7 @@ fn aom_dc_128_predictor_32x8_sse2_body(stride: isize, _op0: impl Fn(isize, __m12
     dc_store_32xh_ref_body((row, 8, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_32x8_sse2`.
-    aom_dc_128_predictor_32x8_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_32x8_sse2_body(stride, _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1742,16 +1254,7 @@ fn aom_dc_128_predictor_32x16_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_32xh_ref_body((row, 16, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_32x16_sse2`.
-    aom_dc_128_predictor_32x16_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_32x16_sse2_body(stride, _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1762,16 +1265,7 @@ fn aom_dc_128_predictor_32x64_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_32xh_ref_body((row, 64, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_32x64_sse2`.
-    aom_dc_128_predictor_32x64_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_32x64_sse2_body(stride, _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1782,16 +1276,7 @@ fn aom_dc_128_predictor_64x64_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_64xh_ref_body((row, 64, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_64x64_sse2`.
-    aom_dc_128_predictor_64x64_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_64x64_sse2_body(stride, _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1802,16 +1287,7 @@ fn aom_dc_128_predictor_64x32_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_64xh_ref_body((row, 32, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_64x32_sse2`.
-    aom_dc_128_predictor_64x32_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_64x32_sse2_body(stride, _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1822,138 +1298,97 @@ fn aom_dc_128_predictor_64x16_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_64xh_ref_body((row, 16, stride), &_op0);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_128_predictor_64x16_sse2`.
-    aom_dc_128_predictor_64x16_sse2_body(stride, _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_64x16_sse2_body(stride, _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
 // V_PRED
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_4x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_4x8_sse2`.
-    let pred: u32 = core::ptr::read_unaligned(above as *mut u32);
-    let _ = left;
-    dc_store_4xh(pred, 8, dst, stride);
+macro_rules! _w_intrapred_sse2_0 {
+    ($name:ident, $a0:literal) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let pred: u32 = core::ptr::read_unaligned(above as *mut u32);
+            let _ = left;
+            dc_store_4xh(pred, $a0, dst, stride);
+        }
+    };
 }
+_w_intrapred_sse2_0!(aom_v_predictor_4x8_sse2, 8);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_4x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_4x16_sse2`.
-    let pred: u32 = core::ptr::read_unaligned(above as *mut u32);
-    let _ = left;
-    dc_store_4xh(pred, 16, dst, stride);
-}
+_w_intrapred_sse2_0!(aom_v_predictor_4x16_sse2, 16);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_8x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_8x4_sse2`.
-    let row: __m128i = _mm_loadl_epi64(above as *const __m128i);
-    let _ = left;
-    dc_store_8xh_ref(row, 4, dst, stride);
+macro_rules! _w_intrapred_sse2_1 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:literal) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let row: __m128i = $a0(above as *const __m128i);
+            let _ = left;
+            $a1(row, $a2, dst, stride);
+        }
+    };
 }
+_w_intrapred_sse2_1!(
+    aom_v_predictor_8x4_sse2,
+    _mm_loadl_epi64,
+    dc_store_8xh_ref,
+    4
+);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_8x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_8x16_sse2`.
-    let row: __m128i = _mm_loadl_epi64(above as *const __m128i);
-    let _ = left;
-    dc_store_8xh_ref(row, 16, dst, stride);
-}
+_w_intrapred_sse2_1!(
+    aom_v_predictor_8x16_sse2,
+    _mm_loadl_epi64,
+    dc_store_8xh_ref,
+    16
+);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_8x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_8x32_sse2`.
-    let row: __m128i = _mm_loadl_epi64(above as *const __m128i);
-    let _ = left;
-    dc_store_8xh_ref(row, 32, dst, stride);
-}
+_w_intrapred_sse2_1!(
+    aom_v_predictor_8x32_sse2,
+    _mm_loadl_epi64,
+    dc_store_8xh_ref,
+    32
+);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_16x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_16x4_sse2`.
-    let row: __m128i = _mm_load_si128(above as *const __m128i);
-    let _ = left;
-    dc_store_16xh_ref(row, 4, dst, stride);
-}
+_w_intrapred_sse2_1!(
+    aom_v_predictor_16x4_sse2,
+    _mm_load_si128,
+    dc_store_16xh_ref,
+    4
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_16x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_16x8_sse2`.
-    let row: __m128i = _mm_load_si128(above as *const __m128i);
-    let _ = left;
-    dc_store_16xh_ref(row, 8, dst, stride);
-}
+_w_intrapred_sse2_1!(
+    aom_v_predictor_16x8_sse2,
+    _mm_load_si128,
+    dc_store_16xh_ref,
+    8
+);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_16x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_16x32_sse2`.
-    let row: __m128i = _mm_load_si128(above as *const __m128i);
-    let _ = left;
-    dc_store_16xh_ref(row, 32, dst, stride);
-}
+_w_intrapred_sse2_1!(
+    aom_v_predictor_16x32_sse2,
+    _mm_load_si128,
+    dc_store_16xh_ref,
+    32
+);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_16x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_16x64_sse2`.
-    let row: __m128i = _mm_load_si128(above as *const __m128i);
-    let _ = left;
-    dc_store_16xh_ref(row, 64, dst, stride);
-}
+_w_intrapred_sse2_1!(
+    aom_v_predictor_16x64_sse2,
+    _mm_load_si128,
+    dc_store_16xh_ref,
+    64
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1961,7 +1396,7 @@ pub unsafe extern "C-unwind" fn aom_v_predictor_16x64_sse2(
 fn v_predictor_32xh_body(
     (stride, height): (isize, i32),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let row0: __m128i = _op0(0_isize);
@@ -1973,56 +1408,36 @@ fn v_predictor_32xh_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn v_predictor_32xh(mut dst: *mut u8, stride: isize, above: *const u8, height: i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `v_predictor_32xh`.
-    v_predictor_32xh_body((stride, height), _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_0!(fn v_predictor_32xh(dst: *mut u8, stride: isize, above: *const u8, height: i32), v_predictor_32xh_body((stride, height), _rda(above), _wra(dst)));
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_32x8_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_32x8_sse2`.
-    let _ = left;
-    v_predictor_32xh(dst, stride, above, 8);
+macro_rules! _w_intrapred_sse2_2 {
+    ($name:ident, $a0:ident, $a1:literal) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let _ = left;
+            $a0(dst, stride, above, $a1);
+        }
+    };
 }
+_w_intrapred_sse2_2!(aom_v_predictor_32x8_sse2, v_predictor_32xh, 8);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_32x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_32x16_sse2`.
-    let _ = left;
-    v_predictor_32xh(dst, stride, above, 16);
-}
+_w_intrapred_sse2_2!(aom_v_predictor_32x16_sse2, v_predictor_32xh, 16);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_32x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_32x64_sse2`.
-    let _ = left;
-    v_predictor_32xh(dst, stride, above, 64);
-}
+_w_intrapred_sse2_2!(aom_v_predictor_32x64_sse2, v_predictor_32xh, 64);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn v_predictor_64xh_body(
     (stride, height): (isize, i32),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let row0: __m128i = _op0(0_isize);
@@ -2038,48 +1453,13 @@ fn v_predictor_64xh_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn v_predictor_64xh(mut dst: *mut u8, stride: isize, above: *const u8, height: i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `v_predictor_64xh`.
-    v_predictor_64xh_body((stride, height), _rda(above), _wra(dst));
-}
+_e_intrapred_sse2_0!(fn v_predictor_64xh(dst: *mut u8, stride: isize, above: *const u8, height: i32), v_predictor_64xh_body((stride, height), _rda(above), _wra(dst)));
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_64x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_64x64_sse2`.
-    let _ = left;
-    v_predictor_64xh(dst, stride, above, 64);
-}
+_w_intrapred_sse2_2!(aom_v_predictor_64x64_sse2, v_predictor_64xh, 64);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_64x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_64x32_sse2`.
-    let _ = left;
-    v_predictor_64xh(dst, stride, above, 32);
-}
+_w_intrapred_sse2_2!(aom_v_predictor_64x32_sse2, v_predictor_64xh, 32);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_v_predictor_64x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_v_predictor_64x16_sse2`.
-    let _ = left;
-    v_predictor_64xh(dst, stride, above, 16);
-}
+_w_intrapred_sse2_2!(aom_v_predictor_64x16_sse2, v_predictor_64xh, 16);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -2121,16 +1501,7 @@ fn aom_h_predictor_4x8_sse2_body(
     _op1(dst, _mm_cvtsi128_si32(row3));
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_4x8_sse2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_4x8_sse2`.
-    aom_h_predictor_4x8_sse2_body(stride, _rdu(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_h_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_4x8_sse2_body(stride, _rdu(left), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2195,16 +1566,7 @@ fn aom_h_predictor_4x16_sse2_body(
     _op1(dst, _mm_cvtsi128_si32(row3));
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_4x16_sse2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_4x16_sse2`.
-    aom_h_predictor_4x16_sse2_body(stride, _rda(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_h_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_4x16_sse2_body(stride, _rda(left), _wru(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2231,23 +1593,14 @@ fn aom_h_predictor_8x4_sse2_body(
     _op1(dst, _mm_cvtsi128_si64(row3));
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_8x4_sse2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_8x4_sse2`.
-    aom_h_predictor_8x4_sse2_body(stride, _rdu(left), _wru(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_h_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_8x4_sse2_body(stride, _rdu(left), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn h_predictor_8x16xc_body(
     (stride, count): (isize, i32),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, i64),
+    mut _op1: impl FnMut(isize, i64),
 ) {
     let mut dst: isize = 0;
     let mut left: isize = 0;
@@ -2310,40 +1663,25 @@ fn h_predictor_8x16xc_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_predictor_8x16xc(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    mut left: *const u8,
-    count: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `h_predictor_8x16xc`.
-    h_predictor_8x16xc_body((stride, count), _rda(left), _wru(dst));
-}
+_e_intrapred_sse2_0!(fn h_predictor_8x16xc(dst: *mut u8, stride: isize, above: *const u8, left: *const u8, count: i32), h_predictor_8x16xc_body((stride, count), _rda(left), _wru(dst)));
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_8x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_8x16_sse2`.
-    h_predictor_8x16xc(dst, stride, above, left, 1);
+macro_rules! _w_intrapred_sse2_3 {
+    ($name:ident, $a0:literal) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            h_predictor_8x16xc(dst, stride, above, left, $a0);
+        }
+    };
 }
+_w_intrapred_sse2_3!(aom_h_predictor_8x16_sse2, 1);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_8x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_8x32_sse2`.
-    h_predictor_8x16xc(dst, stride, above, left, 2);
-}
+_w_intrapred_sse2_3!(aom_h_predictor_8x32_sse2, 2);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2351,7 +1689,7 @@ pub unsafe extern "C-unwind" fn aom_h_predictor_8x32_sse2(
 fn h_pred_store_16xh_body(
     (h, stride): (i32, isize),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let mut i: i32 = 0;
@@ -2424,16 +1762,7 @@ fn aom_h_predictor_16x4_sse2_body(
     h_prediction_16x8_1_ref_body((left_col_8p, stride), &_op1);
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_16x4_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_16x4_sse2`.
-    aom_h_predictor_16x4_sse2_body(stride, _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_h_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_16x4_sse2_body(stride, _rdu(left), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2452,16 +1781,7 @@ fn aom_h_predictor_16x8_sse2_body(
     h_prediction_16x8_2_ref_body((left_col_8p, stride), |o, v| _op1((dst) + o, v));
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_16x8_sse2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_16x8_sse2`.
-    aom_h_predictor_16x8_sse2_body(stride, _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_h_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_16x8_sse2_body(stride, _rdu(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2493,36 +1813,26 @@ fn h_predictor_16xh_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_predictor_16xh(mut dst: *mut u8, stride: isize, mut left: *const u8, count: i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `left`) are valid for the region and alignment accessed by `h_predictor_16xh`.
-    h_predictor_16xh_body((stride, count), _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_0!(fn h_predictor_16xh(dst: *mut u8, stride: isize, left: *const u8, count: i32), h_predictor_16xh_body((stride, count), _rda(left), _wra(dst)));
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_16x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_16x32_sse2`.
-    let _ = above;
-    h_predictor_16xh(dst, stride, left, 2);
+macro_rules! _w_intrapred_sse2_4 {
+    ($name:ident, $a0:ident, $a1:literal) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let _ = above;
+            $a0(dst, stride, left, $a1);
+        }
+    };
 }
+_w_intrapred_sse2_4!(aom_h_predictor_16x32_sse2, h_predictor_16xh, 2);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_16x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_16x64_sse2`.
-    let _ = above;
-    h_predictor_16xh(dst, stride, left, 4);
-}
+_w_intrapred_sse2_4!(aom_h_predictor_16x64_sse2, h_predictor_16xh, 4);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2530,7 +1840,7 @@ pub unsafe extern "C-unwind" fn aom_h_predictor_16x64_sse2(
 fn h_pred_store_32xh_body(
     (h, stride): (i32, isize),
     _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let mut i: i32 = 0;
@@ -2583,16 +1893,7 @@ fn aom_h_predictor_32x8_sse2_body(
     h_prediction_32x8_2_ref_body((left_col_8p, stride), |o, v| _op1((dst) + o, v));
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_32x8_sse2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_32x8_sse2`.
-    aom_h_predictor_32x8_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_h_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_32x8_sse2_body(stride, _rda(left), _wra(dst)));
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2618,23 +1919,14 @@ fn aom_h_predictor_32x16_sse2_body(
     h_prediction_32x8_2_ref_body((left_col_8p, stride), |o, v| _op1((dst) + o, v));
 }
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_32x16_sse2(
-    mut dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_32x16_sse2`.
-    aom_h_predictor_32x16_sse2_body(stride, _rda(left), _wra(dst));
-}
+_e_intrapred_sse2_1!(pub fn aom_h_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_32x16_sse2_body(stride, _rda(left), _wra(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn h_predictor_32xh_body(
     (stride, height): (isize, i32),
     _op0: impl Fn(isize) -> i32,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let mut left: isize = 0;
@@ -2664,31 +1956,16 @@ fn h_predictor_32xh_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_predictor_32xh(mut dst: *mut u8, stride: isize, mut left: *const u8, height: i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `left`) are valid for the region and alignment accessed by `h_predictor_32xh`.
-    h_predictor_32xh_body((stride, height), _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_0!(fn h_predictor_32xh(dst: *mut u8, stride: isize, left: *const u8, height: i32), h_predictor_32xh_body((stride, height), _rdu(left), _wra(dst)));
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_32x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_32x64_sse2`.
-    let _ = above;
-    h_predictor_32xh(dst, stride, left, 64);
-}
+_w_intrapred_sse2_4!(aom_h_predictor_32x64_sse2, h_predictor_32xh, 64);
 
 #[inline]
 #[target_feature(enable = "sse2")]
 fn h_predictor_64xh_body(
     (stride, height): (isize, i32),
     _op0: impl Fn(isize) -> i32,
-    _op1: impl Fn(isize, __m128i),
+    mut _op1: impl FnMut(isize, __m128i),
 ) {
     let mut dst: isize = 0;
     let mut left: isize = 0;
@@ -2726,47 +2003,12 @@ fn h_predictor_64xh_body(
     }
 }
 
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn h_predictor_64xh(mut dst: *mut u8, stride: isize, mut left: *const u8, height: i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `left`) are valid for the region and alignment accessed by `h_predictor_64xh`.
-    h_predictor_64xh_body((stride, height), _rdu(left), _wra(dst));
-}
+_e_intrapred_sse2_0!(fn h_predictor_64xh(dst: *mut u8, stride: isize, left: *const u8, height: i32), h_predictor_64xh_body((stride, height), _rdu(left), _wra(dst)));
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_64x64_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_64x64_sse2`.
-    let _ = above;
-    h_predictor_64xh(dst, stride, left, 64);
-}
+_w_intrapred_sse2_4!(aom_h_predictor_64x64_sse2, h_predictor_64xh, 64);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_64x32_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_64x32_sse2`.
-    let _ = above;
-    h_predictor_64xh(dst, stride, left, 32);
-}
+_w_intrapred_sse2_4!(aom_h_predictor_64x32_sse2, h_predictor_64xh, 32);
 
-#[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn aom_h_predictor_64x16_sse2(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_h_predictor_64x16_sse2`.
-    let _ = above;
-    h_predictor_64xh(dst, stride, left, 16);
-}
+_w_intrapred_sse2_4!(aom_h_predictor_64x16_sse2, h_predictor_64xh, 16);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
