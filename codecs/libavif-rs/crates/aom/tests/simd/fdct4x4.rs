@@ -205,11 +205,8 @@ fn fdct4x4_simd_enabled_in_env() -> bool {
 }
 
 fn assert_current_process_dispatch(expect_simd: bool) {
-    // SAFETY: `aom_dsp_rtcd` initializes the global RTCD table once.
-    let ptr = unsafe {
-        aom_dsp_rtcd();
-        aom::aom_dsp::aom_dsp_rtcd::aom_fdct4x4.expect("aom_fdct4x4 must be initialized")
-    };
+    aom_dsp_rtcd();
+    let ptr = aom::aom_dsp::aom_dsp_rtcd::aom_fdct4x4.expect("aom_fdct4x4 must be initialized");
     if expect_simd {
         #[cfg(target_arch = "aarch64")]
         assert_eq!(ptr as usize, aom_fdct4x4_neon as *const () as usize);

@@ -46,6 +46,7 @@ use core::ptr;
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_loadl_32(a: *const c_void) -> __m128i {
+    // SAFETY: caller guarantees `a` points to 4 readable, initialized bytes.
     let val: i32 = ptr::read_unaligned(a as *const i32);
     _mm_cvtsi32_si128(val)
 }
@@ -53,18 +54,21 @@ pub unsafe fn xx_loadl_32(a: *const c_void) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_loadl_64(a: *const c_void) -> __m128i {
+    // SAFETY: caller guarantees `a` points to 8 readable, initialized bytes.
     _mm_loadl_epi64(a as *const __m128i)
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_load_128(a: *const c_void) -> __m128i {
+    // SAFETY: caller guarantees `a` is 16-byte aligned and points to 16 readable, initialized bytes.
     _mm_load_si128(a as *const __m128i)
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_loadu_128(a: *const c_void) -> __m128i {
+    // SAFETY: caller guarantees `a` points to 16 readable, initialized bytes.
     _mm_loadu_si128(a as *const __m128i)
 }
 
@@ -74,6 +78,7 @@ pub unsafe fn xx_loadu_128(a: *const c_void) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_loadu_2x64(hi: *const c_void, lo: *const c_void) -> __m128i {
+    // SAFETY: caller guarantees `hi` and `lo` each point to 8 readable, initialized bytes.
     _mm_unpacklo_epi64(_mm_loadl_epi64(lo as *const __m128i),
                        _mm_loadl_epi64(hi as *const __m128i))
 }
@@ -81,6 +86,7 @@ pub unsafe fn xx_loadu_2x64(hi: *const c_void, lo: *const c_void) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_storel_16(a: *mut c_void, v: __m128i) {
+    // SAFETY: caller guarantees `a` is valid for a 2-byte write.
     let val: u16 = _mm_cvtsi128_si32(v) as u16;
     ptr::write_unaligned(a as *mut u16, val);
 }
@@ -88,6 +94,7 @@ pub unsafe fn xx_storel_16(a: *mut c_void, v: __m128i) {
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_storel_32(a: *mut c_void, v: __m128i) {
+    // SAFETY: caller guarantees `a` is valid for a 4-byte write.
     let val: i32 = _mm_cvtsi128_si32(v);
     ptr::write_unaligned(a as *mut i32, val);
 }
@@ -95,18 +102,21 @@ pub unsafe fn xx_storel_32(a: *mut c_void, v: __m128i) {
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_storel_64(a: *mut c_void, v: __m128i) {
+    // SAFETY: caller guarantees `a` is valid for an 8-byte write.
     _mm_storel_epi64(a as *mut __m128i, v);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_store_128(a: *mut c_void, v: __m128i) {
+    // SAFETY: caller guarantees `a` is 16-byte aligned and valid for a 16-byte write.
     _mm_store_si128(a as *mut __m128i, v);
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn xx_storeu_128(a: *mut c_void, v: __m128i) {
+    // SAFETY: caller guarantees `a` is valid for a 16-byte write.
     _mm_storeu_si128(a as *mut __m128i, v);
 }
 
