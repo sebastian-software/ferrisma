@@ -905,13 +905,9 @@ mod core {
 
     fn release_pending_outputs(env: &mut DxEnv<'_>) {
         let st = env.read_state();
-        let n_out = st.num_output_frames.min(MAX_NUM_SPATIAL_LAYERS as usize);
         let n_grain = st.num_grain_bufs.min(st.max_grain_bufs);
         env.op(DxOp::LockPool(true));
-        for j in 0..n_out {
-            env.op(DxOp::ReleaseOutputFrame(j));
-        }
-        env.op(DxOp::ResetOutputFrames);
+        env.op(DxOp::ReleaseOutputFrames);
         env.op(DxOp::LockPool(false));
         for j in 0..n_grain {
             env.op(DxOp::ReleaseGrainFb(j));
@@ -1150,7 +1146,6 @@ mod env {
         pub has_ext_fb: bool,
         pub num_grain_bufs: usize,
         pub max_grain_bufs: usize,
-        pub num_output_frames: usize,
         pub si_h: u32,
         pub is_annexb: bool,
         pub need_resync: i32,
@@ -1179,7 +1174,6 @@ mod env {
         SetStaticErrDetail(&'static ::core::ffi::CStr),
         SyncInitParamsToPbi,
         SyncDecodeParamsToPbi,
-        ResetOutputFrames,
         SetNumGrainBufs(usize),
         SetFlushed(i32),
         SetNeedResync(i32),
@@ -1191,7 +1185,7 @@ mod env {
         CreateDecoder,
         InitFrameBufferCallbacks(bool),
         LockPool(bool),
-        ReleaseOutputFrame(usize),
+        ReleaseOutputFrames,
         ReleaseGrainFb(usize),
         ExecuteFrameWorker {
             offset: usize,
@@ -1296,7 +1290,6 @@ mod env {
                 let c = &*self.ctx;
                 let pbi = pbi_of_ctx(self.ctx);
                 let (
-                    num_output_frames,
                     pbi_need_resync,
                     ext_tile_debug,
                     large_scale,
@@ -1309,7 +1302,6 @@ mod env {
                     mi_cols,
                 ) = match pbi {
                     Some(p) => (
-                        (*p).num_output_frames,
                         (*p).need_resync,
                         (*p).ext_tile_debug != 0,
                         (*p).common.tiles.large_scale != 0,
@@ -1321,7 +1313,7 @@ mod env {
                         (*p).common.mi_params.mi_rows,
                         (*p).common.mi_params.mi_cols,
                     ),
-                    None => (0, 0, false, false, false, 0, 0, 0, 0, 0, 0),
+                    None => (0, false, false, false, 0, 0, 0, 0, 0, 0),
                 };
                 DxState {
                     img_self_allocd: c.img.self_allocd,
@@ -1334,7 +1326,6 @@ mod env {
                     has_ext_fb: c.get_ext_fb_cb.is_some() && c.release_ext_fb_cb.is_some(),
                     num_grain_bufs: c.num_grain_image_frame_buffers,
                     max_grain_bufs: c.grain_image_frame_buffers.len(),
-                    num_output_frames,
                     si_h: c.si.h,
                     is_annexb: c.is_annexb != 0,
                     need_resync: c.need_resync,
@@ -1529,7 +1520,7 @@ mod env {
                 O::CreateDecoder | O::InitFrameBufferCallbacks(_) | O::SyncWorker => {
                     assert!(self.pool_alive, "pool must be alive");
                 }
-                O::DestroyWorker | O::ResetOutputFrames => {
+                O::DestroyWorker => {
                     self.clear_cached_frame();
                 }
                 O::DestroyPool | O::FreeImgAndCtx => {
@@ -1547,9 +1538,9 @@ mod env {
                     assert!(self.pool_locked, "pool must be locked");
                     self.pool_locked = false;
                 }
-                O::ReleaseOutputFrame(j) => {
+                O::ReleaseOutputFrames => {
                     assert!(self.pool_alive, "pool must be alive");
-                    assert!(*j < MAX_NUM_SPATIAL_LAYERS as usize);
+                    assert!(self.pool_locked, "pool must be locked");
                     self.clear_cached_frame();
                 }
                 O::ReleaseGrainFb(j) => {
@@ -1663,10 +1654,6 @@ mod env {
                         (*p).row_mt = (*c).row_mt;
                         (*p).ext_refs = (*c).ext_refs;
                         (*p).is_annexb = (*c).is_annexb as i32;
-                        R::Unit
-                    }
-                    O::ResetOutputFrames => {
-                        (*pbi_of_ctx(c).expect("pbi")).num_output_frames = 0;
                         R::Unit
                     }
                     O::SetNumGrainBufs(n) => {
@@ -1789,10 +1776,17 @@ mod env {
                         }
                         R::Unit
                     }
-                    O::ReleaseOutputFrame(j) => {
+                    O::ReleaseOutputFrames => {
                         let pbi = pbi_of_ctx(c).expect("pbi");
-                        assert!(!(*c).buffer_pool.is_null() && j < (*pbi).num_output_frames);
-                        decrease_ref_count((*pbi).output_frames[j], (*c).buffer_pool);
+                        assert!(!(*c).buffer_pool.is_null());
+                        let n = (*pbi)
+                            .num_output_frames
+                            .min(MAX_NUM_SPATIAL_LAYERS as usize);
+                        for j in 0..n {
+                            decrease_ref_count((*pbi).output_frames[j], (*c).buffer_pool);
+                            (*pbi).output_frames[j] = ptr::null_mut();
+                        }
+                        (*pbi).num_output_frames = 0;
                         R::Unit
                     }
                     O::ReleaseGrainFb(j) => {
@@ -3330,7 +3324,7 @@ mod tests {
         env.op(env::DxOp::PopulateMainImage);
         let st = env.read_state();
         env.op(env::DxOp::LockPool(true));
-        env.op(env::DxOp::ReleaseOutputFrame(0));
+        env.op(env::DxOp::ReleaseOutputFrames);
         env.op(env::DxOp::LockPool(false));
         let _ = env.op(env::DxOp::SynthesizeFilmGrain {
             grain_idx: 0,
@@ -3356,7 +3350,7 @@ mod tests {
             env::DxOut::Bool(true)
         ));
         env.op(env::DxOp::LockPool(true));
-        env.op(env::DxOp::ReleaseOutputFrame(0));
+        env.op(env::DxOp::ReleaseOutputFrames);
         env.op(env::DxOp::LockPool(false));
         env.op(env::DxOp::PopulateMainImage);
     }
@@ -3377,8 +3371,39 @@ mod tests {
             env::DxOut::Bool(true)
         ));
         env.op(env::DxOp::LockPool(true));
-        env.op(env::DxOp::ReleaseOutputFrame(0));
+        env.op(env::DxOp::ReleaseOutputFrames);
         env.op(env::DxOp::LockPool(false));
         let _ = env.op(env::DxOp::FinalizeMainImageAndCheckGrain);
+    }
+
+    #[test]
+    fn dx_env_fetch_raw_frame_returns_false_after_release_output_frames() {
+        let data = [1u8, 2, 3, 4];
+        let mut ref_box: Box<RefCntBuffer> = boxed_zeroed();
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let pbi_ptr = &raw mut *pbi_box;
+        let ref_ptr = &raw mut *ref_box;
+        let _guard = DxFixtureCleanup(priv_ptr);
+        let mut env = init_dx_fixture(priv_ptr, pbi_ptr, ref_ptr, &data);
+
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(true)
+        ));
+        env.op(env::DxOp::LockPool(true));
+        env.op(env::DxOp::ReleaseOutputFrames);
+        env.op(env::DxOp::LockPool(false));
+        assert!(matches!(
+            env.op(env::DxOp::FetchRawFrame(0)),
+            env::DxOut::Bool(false)
+        ));
+        // SAFETY: `pbi_ptr` and `ref_ptr` are exclusively owned for this test.
+        unsafe {
+            assert_eq!((*pbi_ptr).num_output_frames, 0);
+            assert!((*pbi_ptr).output_frames[0].is_null());
+            assert_eq!((*ref_ptr).ref_count, 1);
+        }
     }
 }
