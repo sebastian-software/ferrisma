@@ -949,6 +949,10 @@ mod raw_inter {
         inter_stride: i32,
         intra_pred: *const u8,
         intra_stride: i32,
+        plane_bw: [i32; 3],
+        plane_bh: [i32; 3],
+        is_hbd: bool,
+        bd: i32,
     }
 
     pub(super) enum InterIntraMask {
@@ -979,7 +983,9 @@ mod raw_inter {
     impl PredEnv {
         // SAFETY: caller guarantees any non-null pointers in `self` satisfy the corresponding
         // OBMC / neighbor-prediction / interintra entrypoint preconditions, with thread-local
-        // access to `xd` and read-only access to `cm`.
+        // access to `xd` and read-only access to `cm`. When `xd` is non-null, its per-plane
+        // `dst` buffers (and `obmc`/`inter_pred`/`intra_pred` when non-null) must cover the
+        // block extents derived from `block_bsize` (or `(*(*xd).mi).bsize`).
         #[inline]
         #[allow(clippy::too_many_arguments)]
         pub(super) unsafe fn new(
@@ -991,7 +997,38 @@ mod raw_inter {
             inter_stride: i32,
             intra_pred: *const u8,
             intra_stride: i32,
+            block_bsize: Option<BLOCK_SIZE>,
         ) -> Self {
+            let mut plane_bw = [0i32; 3];
+            let mut plane_bh = [0i32; 3];
+            let (is_hbd, bd) = if xd.is_null() {
+                (false, 8)
+            } else {
+                let bs = block_bsize.or_else(|| {
+                    let mi_pp = (&raw const (*xd).mi).read();
+                    (!mi_pp.is_null())
+                        .then(|| *mi_pp)
+                        .and_then(|mb| (!mb.is_null()).then(|| (&raw const (*mb).bsize).read()))
+                });
+                if let Some(bs) = bs {
+                    if (bs as usize) < BLOCK_SIZES_ALL as usize {
+                        for p in 0..3 {
+                            let sx = (&raw const (*xd).plane[p].subsampling_x).read();
+                            let sy = (&raw const (*xd).plane[p].subsampling_y).read();
+                            let pbs = get_plane_block_size(bs, sx, sy);
+                            if (pbs as usize) < BLOCK_SIZES_ALL as usize {
+                                plane_bw[p] = i32::from(block_size_wide[pbs as usize]);
+                                plane_bh[p] = i32::from(block_size_high[pbs as usize]);
+                            }
+                        }
+                    }
+                }
+                let cur_buf = (&raw const (*xd).cur_buf).read();
+                (
+                    !cur_buf.is_null() && is_cur_buf_hbd(xd) != 0,
+                    (&raw const (*xd).bd).read(),
+                )
+            };
             Self {
                 xd,
                 obmc,
@@ -1001,6 +1038,10 @@ mod raw_inter {
                 inter_stride,
                 intra_pred,
                 intra_stride,
+                plane_bw,
+                plane_bh,
+                is_hbd,
+                bd,
             }
         }
 
@@ -1039,6 +1080,16 @@ mod raw_inter {
                 bd,
             ) = op
             {
+                assert!(
+                    (0..MAX_MB_PLANE as i32).contains(&pl)
+                        && (mode as usize) < INTERINTRA_MODES as usize
+                        && (pbs as usize) < BLOCK_SIZES_ALL as usize
+                        && bw > 0
+                        && bh_v > 0
+                        && bw <= self.plane_bw[pl as usize]
+                        && bh_v <= self.plane_bh[pl as usize]
+                        && (bw as usize) * (bh_v as usize) <= 16384
+                );
                 Self::with_hbd_mask(bw as usize, bh_v as usize, pbs, mode, |m| {
                     self.exec_inner(
                         PredOp::CombineInterIntra(
@@ -1069,13 +1120,95 @@ mod raw_inter {
                 self.intra_pred,
                 self.intra_stride as u32,
             );
+            match &op {
+                PredOp::ReadObmcHead(n) => {
+                    assert!(!xd.is_null() && (0..=MAX_MB_PLANE as i32).contains(n));
+                }
+                PredOp::ReadNbHead(_) => {
+                    assert!(!xd.is_null() && !c.is_null() && !nb.is_null());
+                }
+                PredOp::ReadInterIntraHead(pl) => {
+                    assert!(!xd.is_null() && (0..MAX_MB_PLANE as i32).contains(pl));
+                }
+                PredOp::ObmcBlend(ab, pl, bw, bh_v, off, hbd, bd) => {
+                    assert!(
+                        !xd.is_null()
+                            && !obmc.is_null()
+                            && (0..MAX_MB_PLANE as i32).contains(pl)
+                            && *hbd == self.is_hbd
+                            && *bd == self.bd
+                            && *bw > 0
+                            && *bh_v > 0
+                            && *off >= 0
+                    );
+                    let pu = *pl as usize;
+                    if *ab {
+                        assert!(*off + *bw <= self.plane_bw[pu] && *bh_v <= self.plane_bh[pu]);
+                    } else {
+                        assert!(*bw <= self.plane_bw[pu] && *off + *bh_v <= self.plane_bh[pu]);
+                    }
+                }
+                PredOp::InitNbPred(..) => {
+                    assert!(!xd.is_null() && !nb.is_null());
+                }
+                PredOp::SetupNbPlane(j, ..) => {
+                    assert!(!xd.is_null() && !c.is_null() && *j < MAX_MB_PLANE as usize);
+                }
+                PredOp::SetupNbRef(r, _, _, np_c) => {
+                    assert!(
+                        !xd.is_null()
+                            && !c.is_null()
+                            && !nb.is_null()
+                            && (0..2).contains(r)
+                            && (0..=MAX_MB_PLANE as i32).contains(np_c)
+                    );
+                }
+                PredOp::CombineInterIntra(pl, mk, ms, bw, bh_v, sw, sh, hbd, bd) => {
+                    assert!(
+                        !xd.is_null()
+                            && !ip.is_null()
+                            && !inp.is_null()
+                            && (0..MAX_MB_PLANE as i32).contains(pl)
+                            && *hbd == self.is_hbd
+                            && *bd == self.bd
+                            && *bw > 0
+                            && *bh_v > 0
+                            && *bw <= self.plane_bw[*pl as usize]
+                            && *bh_v <= self.plane_bh[*pl as usize]
+                            && (*bw as usize) * (*bh_v as usize) <= 16384
+                            && (0..=1).contains(sw)
+                            && (0..=1).contains(sh)
+                            && (*ms as i32) >= (*bw << *sw)
+                    );
+                    match *mk {
+                        InterIntraMask::Wedge(idx, sign, bs) => {
+                            assert!(
+                                (bs as usize) < BLOCK_SIZES_ALL as usize
+                                    && (sign == 0 || sign == 1)
+                                    && idx >= 0
+                            );
+                        }
+                        InterIntraMask::SmoothStatic(mode, pbs)
+                        | InterIntraMask::SmoothHbd(mode, pbs) => {
+                            assert!(
+                                (mode as usize) < INTERINTRA_MODES as usize
+                                    && (pbs as usize) < BLOCK_SIZES_ALL as usize
+                            );
+                        }
+                    }
+                }
+            }
             let m = mask_override.unwrap_or_else(|| match &op {
                 PredOp::ObmcBlend(above, _, bw, bh, ..) => {
-                    av1_get_obmc_mask(if *above { *bh } else { *bw })
+                    let ptr = av1_get_obmc_mask(if *above { *bh } else { *bw });
+                    assert!(!ptr.is_null());
+                    ptr
                 }
                 PredOp::CombineInterIntra(_, mk, ..) => match *mk {
                     InterIntraMask::Wedge(idx, sign, bs) => {
-                        av1_get_contiguous_soft_mask(idx, sign, bs)
+                        let ptr = av1_get_contiguous_soft_mask(idx, sign, bs);
+                        assert!(!ptr.is_null());
+                        ptr
                     }
                     InterIntraMask::SmoothStatic(mode, pbs) => {
                         smooth_interintra_mask_buf.0[mode as usize][pbs as usize].as_ptr()
@@ -1108,15 +1241,17 @@ mod raw_inter {
             macro_rules! rf {
                 ($p:expr, $($f:tt)+) => { (&raw const (*$p).$($f)+).read() };
             }
-            // SAFETY: pointers in `self` satisfy `PredEnv::new`; no whole-struct borrows of `cm`/`xd`.
+            // SAFETY: required pointers, plane/ref indices, bit depth, mask pointers, and block
+            // dimensions against stored plane extents were validated above; no whole-struct borrows.
             unsafe {
                 match op {
                     ReadObmcHead(n) => {
-                        let (bs, hb, bd) = (
-                            rf!(*rf!(xd, mi), bsize),
-                            is_cur_buf_hbd(xd) != 0,
-                            rf!(xd, bd),
+                        let mi_pp = rf!(xd, mi);
+                        assert!(
+                            !mi_pp.is_null() && !(*mi_pp).is_null() && !rf!(xd, cur_buf).is_null()
                         );
+                        let (bs, hb, bd) =
+                            (rf!(*mi_pp, bsize), is_cur_buf_hbd(xd) != 0, rf!(xd, bd));
                         let ss = Self::collect_ss(n, |p| {
                             (
                                 rf!(xd, plane[p].subsampling_x),
@@ -1134,7 +1269,11 @@ mod raw_inter {
                         res = R::NbHead(rf!(nb, bsize), p, d, rf!(c, mb_to_far_edge));
                     }
                     ReadInterIntraHead(_) => {
-                        let (pd, mb) = (&raw const (*xd).plane[pl_u], *rf!(xd, mi));
+                        let mi_pp = rf!(xd, mi);
+                        assert!(
+                            !mi_pp.is_null() && !(*mi_pp).is_null() && !rf!(xd, cur_buf).is_null()
+                        );
+                        let (pd, mb) = (&raw const (*xd).plane[pl_u], *mi_pp);
                         let (sx, sy, md, uw, wi) = (
                             (*pd).subsampling_x,
                             (*pd).subsampling_y,
@@ -1154,16 +1293,20 @@ mod raw_inter {
                     }
                     ObmcBlend(_, _, bw, bh_v, _, hbd, bd) => {
                         let pd = &raw const (*xd).plane[pl_u];
-                        let (ds, ts) = ((*pd).dst.stride, *rf!(obmc, adjacent_stride).add(pl_u));
+                        let (adj_arr, str_arr) = (rf!(obmc, adjacent), rf!(obmc, adjacent_stride));
+                        assert!(
+                            !(*pd).dst.buf.is_null() && !adj_arr.is_null() && !str_arr.is_null()
+                        );
+                        let adj_p = *adj_arr.add(pl_u);
+                        assert!(!adj_p.is_null());
+                        let (ds, ts) = ((*pd).dst.stride, *str_arr.add(pl_u));
                         let (doff, toff) = if ab_f {
                             (off_v, off_v)
                         } else {
                             (off_v * ds, off_v * ts)
                         };
                         let d = (*pd).dst.buf.wrapping_offset(doff as isize);
-                        let t = (*rf!(obmc, adjacent).add(pl_u))
-                            .wrapping_offset(toff as isize)
-                            .cast_const();
+                        let t = adj_p.wrapping_offset(toff as isize).cast_const();
                         let (du, tu) = (ds as u32, ts as u32);
                         match (ab_f, hbd) {
                             (true, true) => hbv(d, du, d, du, t, tu, m, bw, bh_v, bd),
@@ -1226,6 +1369,7 @@ mod raw_inter {
                     CombineInterIntra(_, _, ms, bw, bh_v, sw, sh, hbd, bd) => {
                         let pd = &raw const (*xd).plane[pl_u];
                         let (db, ds) = ((*pd).dst.buf, (*pd).dst.stride as u32);
+                        assert!(!db.is_null());
                         if hbd {
                             hbm(db, ds, inp, ins, ip, is_, m, ms, bw, bh_v, sw, sh, bd);
                         } else {
@@ -10864,7 +11008,7 @@ unsafe extern "C-unwind" fn build_obmc_inter_pred_above(
     np_c: i32,
 ) {
     build_obmc_inter_pred_safe(
-        &mut raw_inter::PredEnv::new(xd, fc.cast(), nm(), nm(), np(), 0, np(), 0),
+        &mut raw_inter::PredEnv::new(xd, fc.cast(), nm(), nm(), np(), 0, np(), 0, None),
         true,
         c,
         sz,
@@ -10886,7 +11030,7 @@ unsafe extern "C-unwind" fn build_obmc_inter_pred_left(
     np_c: i32,
 ) {
     build_obmc_inter_pred_safe(
-        &mut raw_inter::PredEnv::new(xd, fc.cast(), nm(), nm(), np(), 0, np(), 0),
+        &mut raw_inter::PredEnv::new(xd, fc.cast(), nm(), nm(), np(), 0, np(), 0, None),
         false,
         r,
         sz,
@@ -10964,7 +11108,7 @@ pub unsafe extern "C-unwind" fn av1_setup_build_prediction_by_above_pred(
     np_c: i32,
 ) {
     setup_build_pred_by_nb_safe(
-        &mut raw_inter::PredEnv::new(xd, np(), cx, mi, np(), 0, np(), 0),
+        &mut raw_inter::PredEnv::new(xd, np(), cx, mi, np(), 0, np(), 0, None),
         true,
         c,
         w,
@@ -10982,7 +11126,7 @@ pub unsafe extern "C-unwind" fn av1_setup_build_prediction_by_left_pred(
     np_c: i32,
 ) {
     setup_build_pred_by_nb_safe(
-        &mut raw_inter::PredEnv::new(xd, np(), cx, mi, np(), 0, np(), 0),
+        &mut raw_inter::PredEnv::new(xd, np(), cx, mi, np(), 0, np(), 0, None),
         false,
         r,
         h,
@@ -11066,7 +11210,7 @@ pub unsafe extern "C-unwind" fn av1_combine_interintra(
     ins: i32,
 ) {
     combine_interintra_safe(
-        &mut raw_inter::PredEnv::new(xd, np(), nm(), nm(), ip, is_, inp, ins),
+        &mut raw_inter::PredEnv::new(xd, np(), nm(), nm(), ip, is_, inp, ins, Some(bs)),
         bs,
         pl,
     );
@@ -11511,5 +11655,53 @@ mod tests {
         let mut calls = 0usize;
         rows.for_each_row(|_, _, _| calls += 1);
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_oversized_block_op() {
+        // SAFETY: zero-initialized POD `MACROBLOCKD` / `MB_MODE_INFO` / `obmc_inter_pred_ctxt`.
+        unsafe {
+            let mut mbmi: MB_MODE_INFO = ::core::mem::zeroed();
+            mbmi.bsize = BLOCK_8X8;
+            let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mbmi;
+            let cur_buf: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            let mut xd: Box<MACROBLOCKD> = Box::new_zeroed().assume_init();
+            xd.mi = &raw mut mi_ptr;
+            xd.cur_buf = &raw const cur_buf;
+            xd.bd = 8;
+            let mut dst = [0u8; 64];
+            let mut adj = [0u8; 64];
+            xd.plane[0].dst.buf = dst.as_mut_ptr();
+            xd.plane[0].dst.stride = 8;
+            let mut adj_ptrs = [adj.as_mut_ptr(), nm(), nm()];
+            let mut adj_strides = [8i32, 0, 0];
+            let obmc = obmc_inter_pred_ctxt {
+                adjacent: adj_ptrs.as_mut_ptr(),
+                adjacent_stride: adj_strides.as_mut_ptr(),
+            };
+            let mut env = raw_inter::PredEnv::new(
+                &raw mut *xd,
+                &raw const obmc,
+                nm(),
+                nm(),
+                np(),
+                0,
+                np(),
+                0,
+                None,
+            );
+            // Attempting a 32x32 OBMC blend on an 8x8 block must panic.
+            env.exec(raw_inter::PredOp::ObmcBlend(true, 0, 32, 32, 0, false, 8));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_oob_plane_and_null_xd() {
+        // SAFETY: null-pointer `PredEnv` must reject invalid plane/null deref before any read.
+        let mut env =
+            unsafe { raw_inter::PredEnv::new(nm(), np(), nm(), nm(), np(), 0, np(), 0, None) };
+        env.exec(raw_inter::PredOp::ReadInterIntraHead(3));
     }
 }

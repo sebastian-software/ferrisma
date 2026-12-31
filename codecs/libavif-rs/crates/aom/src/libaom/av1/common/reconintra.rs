@@ -2613,6 +2613,7 @@ fn predictors() -> &'static IntraPredictors {
 
 mod raw_intra {
     use super::*;
+    use crate::av1::common::common_data::tx_size_high;
 
     pub(super) struct DstRows<T: core::ReconPixel> {
         dst: *mut T,
@@ -2689,13 +2690,26 @@ mod raw_intra {
             left: &[T; core::NEIGHBOR_BUF_LEN],
             bd: i32,
         ) {
+            assert!(
+                !self.dst.is_null()
+                    && tx_size < TX_SIZES_ALL as usize
+                    && tx_size_wide[tx_size] as usize <= self.bw
+                    && tx_size_high[tx_size] as usize <= self.bh
+                    && if is_dc {
+                        has_left < 2 && has_top < 2
+                    } else {
+                        mode < INTRA_MODES as usize
+                    }
+                    && (!T::IS_HIGHBD || (8..=12).contains(&bd))
+            );
             let (ab, lf) = (
                 above[core::EDGE_OFFSET..].as_ptr(),
                 left[core::EDGE_OFFSET..].as_ptr(),
             );
             let (d, st, tables) = (self.dst, self.stride, predictors());
-            // SAFETY: `d` covers `bh x bw` writable elements at `st`; `ab`/`lf` point into
-            // prepared `[T; NEIGHBOR_BUF_LEN]` arrays; RTCD pointers are populated by `predictors()`.
+            // SAFETY: `!d.is_null()`, `tx_size` dimensions fit within `(self.bw, self.bh)` per
+            // `DstRows::new`, table indices and bit depth were checked above, `ab`/`lf` point into
+            // `[T; NEIGHBOR_BUF_LEN]`, and RTCD pointers are populated by `predictors()`.
             unsafe {
                 if T::IS_HIGHBD {
                     let f = if is_dc {
@@ -2723,6 +2737,76 @@ mod raw_intra {
             left: &[T; core::NEIGHBOR_BUF_LEN],
             bd: i32,
         ) {
+            const MAX_NEIGHBOR: usize = core::NEIGHBOR_BUF_LEN - core::EDGE_OFFSET;
+            assert!(
+                !self.dst.is_null()
+                    && self.bw > 0
+                    && self.bh > 0
+                    && (!T::IS_HIGHBD || (8..=12).contains(&bd))
+            );
+            match call {
+                DirCall::Pred { mode, tx_size } => {
+                    assert!(
+                        tx_size < TX_SIZES_ALL as usize
+                            && mode < INTRA_MODES as usize
+                            && tx_size_wide[tx_size] as usize <= self.bw
+                            && tx_size_high[tx_size] as usize <= self.bh
+                    );
+                }
+                DirCall::FilterIntra { tx_size, mode } => {
+                    let ts = tx_size as usize;
+                    assert!(
+                        !T::IS_HIGHBD
+                            && ts < TX_SIZES_ALL as usize
+                            && (mode as usize) < FILTER_INTRA_MODES as usize
+                            && tx_size_wide[ts] as usize <= self.bw
+                            && tx_size_high[ts] as usize <= self.bh
+                    );
+                }
+                DirCall::DrZ1 {
+                    upsample_above: u,
+                    dx,
+                    ..
+                } => {
+                    assert!(
+                        (u == 0 || u == 1)
+                            && dx > 0
+                            && self.bw <= 64
+                            && self.bh <= 64
+                            && ((self.bw + self.bh) << (u as usize)) <= MAX_NEIGHBOR
+                    );
+                }
+                DirCall::DrZ2 {
+                    upsample_above: ua,
+                    upsample_left: ul,
+                    dx,
+                    dy,
+                } => {
+                    assert!(
+                        (ua == 0 || ua == 1)
+                            && (ul == 0 || ul == 1)
+                            && dx > 0
+                            && dy > 0
+                            && self.bw <= 64
+                            && self.bh <= 64
+                            && (self.bw << (ua as usize)) <= MAX_NEIGHBOR
+                            && (self.bh << (ul as usize)) <= MAX_NEIGHBOR
+                    );
+                }
+                DirCall::DrZ3 {
+                    upsample_left: u,
+                    dy,
+                    ..
+                } => {
+                    assert!(
+                        (u == 0 || u == 1)
+                            && dy > 0
+                            && self.bw <= 64
+                            && self.bh <= 64
+                            && ((self.bw + self.bh) << (u as usize)) <= MAX_NEIGHBOR
+                    );
+                }
+            }
             let (bw, bh, st) = (self.bw as i32, self.bh as i32, self.stride);
             let (ab, lf) = (
                 above[core::EDGE_OFFSET..].as_ptr(),
@@ -2731,8 +2815,9 @@ mod raw_intra {
             let d = self.dst;
             let (d16, a16, l16) = (d.cast::<u16>(), ab.cast::<u16>(), lf.cast::<u16>());
             let (d8, a8, l8) = (d.cast::<u8>(), ab.cast::<u8>(), lf.cast::<u8>());
-            // SAFETY: `d` covers `bh x bw` writable elements at `st`; `ab`/`lf` point into
-            // prepared `[T; NEIGHBOR_BUF_LEN]` arrays; RTCD pointers are populated by `predictors()`.
+            // SAFETY: `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)`
+            // per `DstRows::new`, neighbor access bounds, table indices, and bit depth were checked
+            // above, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]`, and RTCD statics are initialized.
             unsafe {
                 if T::IS_HIGHBD {
                     match call {
@@ -4311,5 +4396,46 @@ mod tests {
         // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
         let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
         let _ = dst.row_mut(4);
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_rows_dispatch_non_dir_rejects_oversized_tx_size() {
+        let mut buf = [0u8; 16];
+        let above = [128u8; core::NEIGHBOR_BUF_LEN];
+        let left = [128u8; core::NEIGHBOR_BUF_LEN];
+        // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
+        let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
+        // Dispatching TX_16X16 into a 4x4 `DstRows` must panic before invoking RTCD.
+        dst.dispatch_non_dir(
+            false,
+            1,
+            1,
+            V_PRED as usize,
+            TX_16X16 as usize,
+            &above,
+            &left,
+            8,
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn dst_rows_dispatch_dir_rejects_oversized_tx_size() {
+        let mut buf = [0u8; 16];
+        let above = [128u8; core::NEIGHBOR_BUF_LEN];
+        let left = [128u8; core::NEIGHBOR_BUF_LEN];
+        // SAFETY: `buf` covers 4x4 writable bytes at stride 4.
+        let mut dst = unsafe { raw_intra::DstRows::new(buf.as_mut_ptr(), 4, 4, 4) };
+        // Dispatching TX_16X16 into a 4x4 `DstRows` must panic before invoking RTCD.
+        dst.dispatch_dir(
+            raw_intra::DirCall::Pred {
+                mode: V_PRED as usize,
+                tx_size: TX_16X16 as usize,
+            },
+            &above,
+            &left,
+            8,
+        );
     }
 }

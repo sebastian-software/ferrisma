@@ -922,8 +922,10 @@ mod raw_lpf {
         mi_stride: isize,
         mi_rows: i32,
         mi_cols: i32,
-        mi_row_limit: i32,
-        mi_col_limit: i32,
+        mi_row_start: i32,
+        mi_col_start: i32,
+        y_mi_limit: i32,
+        x_mi_limit: i32,
         u_base: *mut u8,
         v_base: *mut u8,
         dst_stride: i32,
@@ -937,17 +939,22 @@ mod raw_lpf {
 
     impl<'a> LpfPlaneEnv<'a> {
         // SAFETY: `cm` must provide valid, immutable read-only frame metadata (`delta_q_info`,
-        // `lf`, `lf_info`, `seg`, `mi_params`, `seq_params`) for `'a`; `xd`, if non-null, must
-        // provide an immutable `lossless` array for `'a`; `plane_ptr` must point to a valid
-        // `MACROBLOCKD_PLANE` (and `plane_ptr.add(1)` when `joint_filter_chroma` is true) with
-        // exclusive access to the filtered region of `dst.buf`. Only disjoint fields are projected
-        // via raw pointers so no whole-struct `&*cm` or `&*xd` reference is formed on MT paths.
+        // `lf`, `lf_info`, `seg`, `mi_params`, `seq_params`) for `'a` with `mi_grid_base`
+        // readable across `mi_rows x mi_cols` at `mi_stride`; `xd`, if non-null, must provide an
+        // immutable `lossless` array for `'a`; `plane_ptr` must point to a valid
+        // `MACROBLOCKD_PLANE` (and `plane_ptr.add(1)` when `joint_filter_chroma` is true) whose
+        // `dst.buf` covers the remaining plane extent from `(mi_row, mi_col)` with exclusive
+        // access to the filtered region (and already-decoded prefix up to `(mi_row, mi_col)`).
+        // Only disjoint fields are projected via raw pointers so no whole-struct `&*cm` or `&*xd`
+        // reference is formed on MT paths.
         #[inline]
         pub(super) unsafe fn new(
             cm: *const AV1_COMMON,
             xd: *const MACROBLOCKD,
             plane_ptr: *const MACROBLOCKD_PLANE,
             joint_filter_chroma: bool,
+            mi_row: u32,
+            mi_col: u32,
         ) -> Self {
             let ctx = LpfContext {
                 delta_lf_present_flag: *(&raw const (*cm).delta_q_info.delta_lf_present_flag),
@@ -981,7 +988,7 @@ mod raw_lpf {
                 *(&raw const (*seq).use_highbitdepth) != 0,
                 *(&raw const (*seq).bit_depth) as i32,
             );
-            Self::from_parts(ctx, mi, pd, seq_bd)
+            Self::from_parts(ctx, mi, pd, seq_bd, mi_row, mi_col)
         }
 
         #[inline]
@@ -990,18 +997,24 @@ mod raw_lpf {
             mi: (*const *mut MB_MODE_INFO, isize, i32, i32),
             pd: (*mut u8, *mut u8, i32, i32, i32, u32, u32),
             seq_bd: (bool, i32),
+            mi_row: u32,
+            mi_col: u32,
         ) -> Self {
             let (dst_w, dst_h, sh, sv) = (pd.3, pd.4, pd.5, pd.6);
-            let mi_row_limit = (((dst_h << sv) >> MI_SIZE_LOG2) | (sv as i32)) + 1;
-            let mi_col_limit = (((dst_w << sh) >> MI_SIZE_LOG2) | (sh as i32)) + 1;
+            let plane_mi_rows = (mi.2 + ((1 << sv) >> 1)) >> sv;
+            let plane_mi_cols = (mi.3 + ((1 << sh) >> 1)) >> sh;
+            let mi_row_start = (mi_row >> sv) as i32;
+            let mi_col_start = (mi_col >> sh) as i32;
             Self {
                 ctx,
                 mi_grid_base: mi.0,
                 mi_stride: mi.1,
                 mi_rows: mi.2,
                 mi_cols: mi.3,
-                mi_row_limit: mi_row_limit.max(mi.2 + 1),
-                mi_col_limit: mi_col_limit.max(mi.3 + 1),
+                mi_row_start,
+                mi_col_start,
+                y_mi_limit: (plane_mi_rows - mi_row_start).max(0),
+                x_mi_limit: (plane_mi_cols - mi_col_start).max(0),
                 u_base: pd.0,
                 v_base: pd.1,
                 dst_stride: pd.2,
@@ -1057,14 +1070,15 @@ mod raw_lpf {
         #[inline]
         pub(super) fn get_mi(&self, mi_row: i32, mi_col: i32) -> Option<(&'a MB_MODE_INFO, usize)> {
             assert!(
-                mi_row >= 0
+                !self.mi_grid_base.is_null()
+                    && mi_row >= 0
                     && mi_col >= 0
-                    && mi_row < self.mi_row_limit
-                    && mi_col < self.mi_col_limit
+                    && mi_row < self.mi_rows
+                    && mi_col < self.mi_cols
             );
             let off = (mi_row as isize) * self.mi_stride + (mi_col as isize);
-            // SAFETY: `(mi_row, mi_col)` is within the validated MI grid bounds for `mi_grid_base`,
-            // and all `MB_MODE_INFO` entries are immutable during loop filtering.
+            // SAFETY: `!mi_grid_base.is_null()` and `0 <= mi_row < mi_rows`, `0 <= mi_col < mi_cols`
+            // were asserted above; all `MB_MODE_INFO` entries are immutable during loop filtering.
             unsafe {
                 let p: *const MB_MODE_INFO = *self.mi_grid_base.offset(off);
                 (!p.is_null()).then(|| (&*p, p.addr()))
@@ -1086,13 +1100,31 @@ mod raw_lpf {
             if filter_length == 0 {
                 return;
             }
-            assert!(y >= 0 && x >= 0 && level <= MAX_LOOP_FILTER as usize);
-            let base = if use_v {
-                assert!(!self.v_base.is_null());
-                self.v_base
-            } else {
-                self.u_base
+            let span = match use_filter_type as u32 {
+                USE_QUAD => 4,
+                USE_DUAL => 2,
+                USE_SINGLE => 1,
+                _ => panic!("invalid LPF filter type"),
             };
+            let hlen = i32::from(filter_length) / 2;
+            assert!(y >= 0 && x >= 0 && level <= MAX_LOOP_FILTER as usize);
+            if is_vert {
+                assert!(
+                    y + span <= self.y_mi_limit
+                        && x < self.x_mi_limit
+                        && (self.mi_col_start + x) * MI_SIZE >= hlen
+                        && (self.x_mi_limit - x) * MI_SIZE >= hlen
+                );
+            } else {
+                assert!(
+                    x + span <= self.x_mi_limit
+                        && y < self.y_mi_limit
+                        && (self.mi_row_start + y) * MI_SIZE >= hlen
+                        && (self.y_mi_limit - y) * MI_SIZE >= hlen
+                );
+            }
+            let base = if use_v { self.v_base } else { self.u_base };
+            assert!(!base.is_null());
             let Some(kernel) = select_lpf_kernel(
                 is_vert,
                 self.use_highbitdepth,
@@ -1114,8 +1146,9 @@ mod raw_lpf {
             } else {
                 (2 * MI_SIZE) as isize
             };
-            // SAFETY: `base` covers the filtered block footprint at `off` with stride `ds` and
-            // exclusive access, and `m`/`l`/`h` come from the validated `lfthr[level]` entry.
+            // SAFETY: `!base.is_null()`, `(y, x)` plus `span` and `hlen` were bounds-checked above
+            // against the plane extents established by `LpfPlaneEnv::new`, and `m`/`l`/`h` come
+            // from the validated `lfthr[level]` entry.
             unsafe {
                 match kernel {
                     LpfKernel::LbdSingle(f) => f(base.offset(off), ds, m, l, h),
@@ -1757,7 +1790,7 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert(
     mi_row: u32,
     mi_col: u32,
 ) {
-    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false);
+    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false, mi_row, mi_col);
     filter_block_plane_safe(&mut env, true, plane, mi_row, mi_col);
 }
 
@@ -1775,7 +1808,7 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt(
     tx_buf: *mut TX_SIZE,
     num_mis_in_lpf_unit_height_log2: i32,
 ) {
-    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false);
+    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false, mi_row, mi_col);
     let n = compute_plane_mi_range((env.dst_width() + 3) >> 2, mi_col, 1 << 5).max(0) as usize;
     let pb = core::slice::from_raw_parts_mut(params_buf.cast(), n);
     let tb = core::slice::from_raw_parts_mut(tx_buf.cast(), n);
@@ -1807,7 +1840,7 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_vert_opt_chroma(
     joint_filter_chroma: bool,
     num_mis_in_lpf_unit_height_log2: i32,
 ) {
-    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, joint_filter_chroma);
+    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, joint_filter_chroma, mi_row, mi_col);
     let n = chroma_opt_line_len(&env, true, mi_row, mi_col, num_mis_in_lpf_unit_height_log2);
     let pb = core::slice::from_raw_parts_mut(params_buf.cast(), n);
     let tb = core::slice::from_raw_parts_mut(tx_buf.cast(), n);
@@ -1836,7 +1869,7 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz(
     mi_row: u32,
     mi_col: u32,
 ) {
-    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false);
+    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false, mi_row, mi_col);
     filter_block_plane_safe(&mut env, false, plane, mi_row, mi_col);
 }
 
@@ -1854,7 +1887,7 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt(
     tx_buf: *mut TX_SIZE,
     num_mis_in_lpf_unit_height_log2: i32,
 ) {
-    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false);
+    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, false, mi_row, mi_col);
     let n = compute_plane_mi_range(
         (env.dst_height() + 3) >> 2,
         mi_row,
@@ -1891,7 +1924,7 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt_chroma(
     joint_filter_chroma: bool,
     num_mis_in_lpf_unit_height_log2: i32,
 ) {
-    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, joint_filter_chroma);
+    let mut env = raw_lpf::LpfPlaneEnv::new(cm, xd, plane_ptr, joint_filter_chroma, mi_row, mi_col);
     let n = chroma_opt_line_len(&env, false, mi_row, mi_col, num_mis_in_lpf_unit_height_log2);
     let pb = core::slice::from_raw_parts_mut(params_buf.cast(), n);
     let tb = core::slice::from_raw_parts_mut(tx_buf.cast(), n);
@@ -2085,8 +2118,51 @@ mod tests {
         plane.dst.height = 16;
         // SAFETY: `cm` and `plane` point to initialized test structs.
         let env = unsafe {
-            raw_lpf::LpfPlaneEnv::new(&raw const *cm, core::ptr::null(), &raw const plane, false)
+            raw_lpf::LpfPlaneEnv::new(
+                &raw const *cm,
+                core::ptr::null(),
+                &raw const plane,
+                false,
+                0,
+                0,
+            )
         };
-        let _ = env.get_mi(100, 0);
+        // Exact boundary `mi_row == mi_rows` must panic (strict `< mi_rows`).
+        let _ = env.get_mi(4, 0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn lpf_plane_env_rejects_oob_apply_lpf() {
+        aom_dsp_rtcd();
+        // SAFETY: `AV1_COMMON`, `SequenceHeader`, and `MACROBLOCKD_PLANE` are POD.
+        let mut cm: Box<AV1_COMMON> = unsafe { Box::new_zeroed().assume_init() };
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        seq.bit_depth = AOM_BITS_8;
+        cm.seq_params = &raw mut seq;
+        cm.mi_params.mi_rows = 4;
+        cm.mi_params.mi_cols = 4;
+        cm.mi_params.mi_stride = 4;
+        let mut grid = [core::ptr::null_mut::<MB_MODE_INFO>(); 16];
+        cm.mi_params.mi_grid_base = grid.as_mut_ptr();
+        let mut buf = [0u8; 16 * 16];
+        let mut plane: MACROBLOCKD_PLANE = unsafe { core::mem::zeroed() };
+        plane.dst.buf = buf.as_mut_ptr();
+        plane.dst.stride = 16;
+        plane.dst.width = 16;
+        plane.dst.height = 16;
+        // SAFETY: `cm` and `plane` point to initialized test structs.
+        let mut env = unsafe {
+            raw_lpf::LpfPlaneEnv::new(
+                &raw const *cm,
+                core::ptr::null(),
+                &raw const plane,
+                false,
+                0,
+                0,
+            )
+        };
+        // `y = 3` with `USE_DUAL` (`span = 2`) exceeds `y_mi_limit = 4`.
+        env.apply_lpf(true, false, 3, 2, 4, 10, USE_DUAL as USE_FILTER_TYPE);
     }
 }
