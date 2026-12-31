@@ -1577,254 +1577,134 @@ pub(crate) fn iidentity32(input: &[i32], output: &mut [i32], _cos_bit: i8, _stag
     }
 }
 
+#[inline(always)]
+fn run_1d<const N: usize>(
+    inp: &[i32; N],
+    cos_bit: i8,
+    stage_range: &[i8],
+    distinct: Option<(bool, u32, &core::ffi::CStr)>,
+    f: fn(&[i32], &mut [i32], i8, &[i8]),
+) -> [i32; N] {
+    if let Some((ok, line, func)) = distinct {
+        c_assert!(
+            ok,
+            c"output != input",
+            c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+            line,
+            func
+        );
+    }
+    let mut out = [0i32; N];
+    f(inp, &mut out, cos_bit, stage_range);
+    out
+}
+
+#[inline(always)]
+fn d4(inp: &[i32; 4], c: i8, sr: &[i8], eq: bool) -> [i32; 4] {
+    run_1d(inp, c, sr, Some((eq, 18, c"av1_idct4")), idct4)
+}
+#[inline(always)]
+fn d8(inp: &[i32; 8], c: i8, sr: &[i8], eq: bool) -> [i32; 8] {
+    run_1d(inp, c, sr, Some((eq, 59, c"av1_idct8")), idct8)
+}
+#[inline(always)]
+fn d16(inp: &[i32; 16], c: i8, sr: &[i8], eq: bool) -> [i32; 16] {
+    run_1d(inp, c, sr, Some((eq, 140, c"av1_idct16")), idct16)
+}
+#[inline(always)]
+fn d32(inp: &[i32; 32], c: i8, sr: &[i8], eq: bool) -> [i32; 32] {
+    run_1d(inp, c, sr, Some((eq, 305, c"av1_idct32")), idct32)
+}
+#[inline(always)]
+fn d64(inp: &[i32; 64], c: i8, sr: &[i8], eq: bool) -> [i32; 64] {
+    run_1d(inp, c, sr, Some((eq, 1064, c"av1_idct64")), idct64)
+}
+#[inline(always)]
+fn a8(inp: &[i32; 8], c: i8, sr: &[i8], eq: bool) -> [i32; 8] {
+    run_1d(inp, c, sr, Some((eq, 715, c"av1_iadst8")), iadst8)
+}
+#[inline(always)]
+fn a16(inp: &[i32; 16], c: i8, sr: &[i8], eq: bool) -> [i32; 16] {
+    run_1d(inp, c, sr, Some((eq, 823, c"av1_iadst16")), iadst16)
+}
+#[inline(always)]
+fn id4(inp: &[i32; 4], c: i8, sr: &[i8]) -> [i32; 4] {
+    run_1d(inp, c, sr, None, iidentity4)
+}
+#[inline(always)]
+fn id16(inp: &[i32; 16], c: i8, sr: &[i8]) -> [i32; 16] {
+    run_1d(inp, c, sr, None, iidentity16)
+}
+
+use core::ptr::write as pw;
+use core::slice::from_raw_parts as sl;
+
 // SAFETY: caller guarantees `input` points to 4 readable `i32` values,
 // `output` points to 4 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 4 readable `i8` values.
-pub unsafe extern "C-unwind" fn av1_idct4(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    c_assert!(
-        output != input.cast_mut(),
-        c"output != input",
-        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
-        18,
-        c"av1_idct4"
-    );
-    let inp = input.cast::<[i32; 4]>().read();
-    let mut out = [0i32; 4];
-    idct4(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 4),
-    );
-    output.cast::<[i32; 4]>().write(out);
+pub unsafe extern "C-unwind" fn av1_idct4(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), d4(&*i.cast(), c, sl(s, 4), i != o as _));
 }
 
 // SAFETY: caller guarantees `input` points to 8 readable `i32` values,
 // `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 6 readable `i8` values.
-pub unsafe extern "C-unwind" fn av1_idct8(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    c_assert!(
-        output != input.cast_mut(),
-        c"output != input",
-        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
-        59,
-        c"av1_idct8"
-    );
-    let inp = input.cast::<[i32; 8]>().read();
-    let mut out = [0i32; 8];
-    idct8(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 6),
-    );
-    output.cast::<[i32; 8]>().write(out);
+pub unsafe extern "C-unwind" fn av1_idct8(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), d8(&*i.cast(), c, sl(s, 6), i != o as _));
 }
 
 // SAFETY: caller guarantees `input` points to 16 readable `i32` values,
 // `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 8 readable `i8` values.
-pub unsafe extern "C-unwind" fn av1_idct16(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    c_assert!(
-        output != input.cast_mut(),
-        c"output != input",
-        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
-        140,
-        c"av1_idct16"
-    );
-    let inp = input.cast::<[i32; 16]>().read();
-    let mut out = [0i32; 16];
-    idct16(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 8),
-    );
-    output.cast::<[i32; 16]>().write(out);
+pub unsafe extern "C-unwind" fn av1_idct16(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), d16(&*i.cast(), c, sl(s, 8), i != o as _));
 }
 
 // SAFETY: caller guarantees `input` points to 32 readable `i32` values,
 // `output` points to 32 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 10 readable `i8` values.
-pub unsafe extern "C-unwind" fn av1_idct32(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    c_assert!(
-        output != input.cast_mut(),
-        c"output != input",
-        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
-        305,
-        c"av1_idct32"
-    );
-    let inp = input.cast::<[i32; 32]>().read();
-    let mut out = [0i32; 32];
-    idct32(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 10),
-    );
-    output.cast::<[i32; 32]>().write(out);
+pub unsafe extern "C-unwind" fn av1_idct32(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), d32(&*i.cast(), c, sl(s, 10), i != o as _));
 }
 
 // SAFETY: caller guarantees `input` points to 64 readable `i32` values,
 // `output` points to 64 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 12 readable `i8` values.
-pub unsafe extern "C-unwind" fn av1_idct64(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    c_assert!(
-        output != input.cast_mut(),
-        c"output != input",
-        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
-        1064,
-        c"av1_idct64"
-    );
-    let inp = input.cast::<[i32; 64]>().read();
-    let mut out = [0i32; 64];
-    idct64(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 12),
-    );
-    output.cast::<[i32; 64]>().write(out);
+pub unsafe extern "C-unwind" fn av1_idct64(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), d64(&*i.cast(), c, sl(s, 12), i != o as _));
 }
 
 // SAFETY: caller guarantees `input` points to 4 readable `i32` values,
 // `output` points to 4 writable (possibly uninitialized) `i32` values, `stage_range` is unused.
-pub unsafe extern "C-unwind" fn av1_iadst4(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    let inp = input.cast::<[i32; 4]>().read();
-    let mut out = [0i32; 4];
-    iadst4(&inp, &mut out, cos_bit, &[]);
-    output.cast::<[i32; 4]>().write(out);
+pub unsafe extern "C-unwind" fn av1_iadst4(i: *const i32, o: *mut i32, c: i8, _s: *const i8) {
+    pw(o.cast(), run_1d::<4>(&*i.cast(), c, &[], None, iadst4));
 }
 
 // SAFETY: caller guarantees `input` points to 8 readable `i32` values,
 // `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 6 readable `i8` values.
-pub unsafe extern "C-unwind" fn av1_iadst8(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    c_assert!(
-        output != input.cast_mut(),
-        c"output != input",
-        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
-        715,
-        c"av1_iadst8"
-    );
-    let inp = input.cast::<[i32; 8]>().read();
-    let mut out = [0i32; 8];
-    iadst8(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 6),
-    );
-    output.cast::<[i32; 8]>().write(out);
+pub unsafe extern "C-unwind" fn av1_iadst8(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), a8(&*i.cast(), c, sl(s, 6), i != o as _));
 }
 
 // SAFETY: caller guarantees `input` points to 16 readable `i32` values,
 // `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`, and `stage_range` points to at least 8 readable `i8` values.
-pub unsafe extern "C-unwind" fn av1_iadst16(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    c_assert!(
-        output != input.cast_mut(),
-        c"output != input",
-        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
-        823,
-        c"av1_iadst16"
-    );
-    let inp = input.cast::<[i32; 16]>().read();
-    let mut out = [0i32; 16];
-    iadst16(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 8),
-    );
-    output.cast::<[i32; 16]>().write(out);
+pub unsafe extern "C-unwind" fn av1_iadst16(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), a16(&*i.cast(), c, sl(s, 8), i != o as _));
 }
 
 // SAFETY: caller guarantees `input` points to 4 readable `i32` values,
 // `output` points to 4 writable (possibly uninitialized) `i32` values, and
 // `stage_range` points to at least 1 readable `i8` value.
-pub unsafe extern "C-unwind" fn av1_iidentity4_c(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    let inp = input.cast::<[i32; 4]>().read();
-    let mut out = [0i32; 4];
-    iidentity4(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 1),
-    );
-    output.cast::<[i32; 4]>().write(out);
+pub unsafe extern "C-unwind" fn av1_iidentity4_c(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), id4(&*i.cast(), c, sl(s, 1)));
 }
 
 // SAFETY: caller guarantees `input` points to 8 readable `i32` values,
 // `output` points to 8 writable (possibly uninitialized) `i32` values, `stage_range` is unused.
-pub unsafe extern "C-unwind" fn av1_iidentity8_c(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    let inp = input.cast::<[i32; 8]>().read();
-    let mut out = [0i32; 8];
-    iidentity8(&inp, &mut out, cos_bit, &[]);
-    output.cast::<[i32; 8]>().write(out);
+pub unsafe extern "C-unwind" fn av1_iidentity8_c(i: *const i32, o: *mut i32, c: i8, _s: *const i8) {
+    pw(o.cast(), run_1d::<8>(&*i.cast(), c, &[], None, iidentity8));
 }
 
 // SAFETY: caller guarantees `input` points to 16 readable `i32` values,
 // `output` points to 16 writable (possibly uninitialized) `i32` values, and
 // `stage_range` points to at least 1 readable `i8` value.
-pub unsafe extern "C-unwind" fn av1_iidentity16_c(
-    input: *const i32,
-    output: *mut i32,
-    cos_bit: i8,
-    stage_range: *const i8,
-) {
-    let inp = input.cast::<[i32; 16]>().read();
-    let mut out = [0i32; 16];
-    iidentity16(
-        &inp,
-        &mut out,
-        cos_bit,
-        core::slice::from_raw_parts(stage_range, 1),
-    );
-    output.cast::<[i32; 16]>().write(out);
+pub unsafe extern "C-unwind" fn av1_iidentity16_c(i: *const i32, o: *mut i32, c: i8, s: *const i8) {
+    pw(o.cast(), id16(&*i.cast(), c, sl(s, 1)));
 }
 
 #[cfg(test)]

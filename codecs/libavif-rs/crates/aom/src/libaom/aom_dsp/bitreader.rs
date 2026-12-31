@@ -16,11 +16,26 @@ use crate::aom_dsp::entdec::od_ec_decode_cdf_q15;
 use crate::aom_dsp::entdec::{
     od_ec_dec_init, od_ec_dec_tell, od_ec_dec_tell_frac, od_ec_decode_bool_q15,
 };
-#[cfg(feature = "decode")]
-use crate::aom_dsp::prob::update_cdf_slice;
-#[cfg(feature = "decode")]
-use crate::platform::c_assert;
 use crate::types::*;
+
+#[inline]
+fn build_reader(buffer: *const u8, buffer_end: *const u8, size: usize, slice: &[u8]) -> aom_reader {
+    let mut core = OdEcDecCore::default();
+    od_ec_dec_init(&mut core, slice);
+    aom_reader {
+        buffer,
+        buffer_end,
+        buffer_len: size,
+        ec: od_ec_dec {
+            buf: buffer,
+            len: slice.len(),
+            core,
+        },
+        allow_update_cdf: 0,
+    }
+}
+
+use core::slice::from_raw_parts as sl;
 
 // SAFETY: caller guarantees `r` is valid for writes (it may point to
 // uninitialized `aom_reader` storage) and, when `size != 0`, `buffer` points
@@ -28,31 +43,16 @@ use crate::types::*;
 // lifetime.
 pub unsafe extern "C-unwind" fn aom_reader_init(
     r: *mut aom_reader,
-    buffer: *const u8,
-    size: usize,
+    b: *const u8,
+    sz: usize,
 ) -> i32 {
-    if size != 0 && buffer.is_null() {
+    if sz != 0 && b.is_null() {
         return 1;
     }
-    let ec_len = (size as u32) as usize;
-    let slice = if ec_len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(buffer, ec_len)
-    };
-    let mut core = OdEcDecCore::default();
-    od_ec_dec_init(&mut core, slice);
-    r.write(aom_reader {
-        buffer,
-        buffer_end: buffer.offset(size as isize),
-        buffer_len: size,
-        ec: od_ec_dec {
-            buf: buffer,
-            len: ec_len,
-            core,
-        },
-        allow_update_cdf: 0,
-    });
+    let n = (sz as u32) as usize;
+    let s = (n > 0).then(|| sl(b, n)).unwrap_or(&[]);
+    let end = if sz == 0 { b } else { b.add(sz) };
+    r.write(build_reader(b, end, sz, s));
     0
 }
 
@@ -117,68 +117,63 @@ pub(crate) fn read_cdf(ec: &mut OdEcDecCore, buf: &[u8], cdf: &[aom_cdf_prob]) -
 #[inline]
 pub(crate) unsafe fn reader_parts<'a>(r: *mut aom_reader) -> (&'a mut OdEcDecCore, &'a [u8]) {
     let r = &mut *r;
-    let buf = if r.ec.len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(r.ec.buf, r.ec.len)
-    };
-    (&mut r.ec.core, buf)
+    (
+        &mut r.ec.core,
+        (r.ec.len > 0)
+            .then(|| sl(r.ec.buf, r.ec.len))
+            .unwrap_or(&[]),
+    )
 }
 
-// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
-// live backing buffer.
-#[cfg(feature = "decode")]
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn aom_read_bit_(r: *mut aom_reader) -> i32 {
-    let (ec, buf) = reader_parts(r);
-    read_bit(ec, buf)
-}
+#[cfg(test)]
+mod tests {
+    use core::mem::MaybeUninit;
 
-// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
-// live backing buffer and `cdf` points to at least `nsymbs` readable entries.
-#[cfg(feature = "decode")]
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn aom_read_cdf_(
-    r: *mut aom_reader,
-    cdf: *const aom_cdf_prob,
-    nsymbs: i32,
-) -> i32 {
-    c_assert!(
-        !cdf.is_null(),
-        c"cdf != NULL",
-        c"upstream/aom/aom_dsp/bitreader.h",
-        171,
-        c"aom_read_cdf_"
-    );
-    let (ec, buf) = reader_parts(r);
-    let cdf_slice = core::slice::from_raw_parts(cdf, nsymbs as usize);
-    read_cdf(ec, buf, cdf_slice)
-}
+    use super::*;
 
-// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
-// live backing buffer.
-#[cfg(feature = "decode")]
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn aom_read_literal_(r: *mut aom_reader, bits: i32) -> i32 {
-    let (ec, buf) = reader_parts(r);
-    read_literal(ec, buf, bits)
-}
+    #[test]
+    fn reader_init_handles_empty_null_and_non_empty_buffers() {
+        let mut slot = MaybeUninit::<aom_reader>::uninit();
+        // SAFETY: tests valid initialization and error handling on local storage.
+        unsafe {
+            assert_eq!(aom_reader_init(slot.as_mut_ptr(), core::ptr::null(), 4), 1);
+            assert_eq!(aom_reader_init(slot.as_mut_ptr(), core::ptr::null(), 0), 0);
+            let empty = slot.assume_init_read();
+            assert!(aom_reader_find_begin(&empty).is_null());
+            assert!(aom_reader_find_end(&empty).is_null());
 
-// SAFETY: caller guarantees `r` points to an initialized `aom_reader` with a
-// live backing buffer, and `cdf` points to `nsymbs` readable entries (plus a
-// writable count entry at index `nsymbs` when `(*r).allow_update_cdf != 0`).
-#[cfg(feature = "decode")]
-#[inline]
-pub(crate) unsafe extern "C-unwind" fn aom_read_symbol_(
-    r: *mut aom_reader,
-    cdf: *mut aom_cdf_prob,
-    nsymbs: i32,
-) -> i32 {
-    let ret = aom_read_cdf_(r, cdf, nsymbs);
-    if (*r).allow_update_cdf != 0 {
-        let n = nsymbs as usize;
-        let cdf_slice = core::slice::from_raw_parts_mut(cdf, n + 1);
-        update_cdf_slice(cdf_slice, ret as i8, n);
+            let buf = [0xAAu8, 0x55, 0x12, 0x34];
+            assert_eq!(
+                aom_reader_init(slot.as_mut_ptr(), buf.as_ptr(), buf.len()),
+                0
+            );
+            let r = slot.assume_init_mut();
+            assert_eq!(aom_reader_find_begin(r), buf.as_ptr());
+            assert_eq!(aom_reader_find_end(r), buf.as_ptr().add(buf.len()));
+            assert_eq!(aom_reader_has_overflowed(r), 0);
+        }
     }
-    ret
+
+    #[cfg(feature = "decode")]
+    #[test]
+    fn reader_parts_and_safe_decoders_work_under_miri() {
+        let buf = [0x5Au8, 0xC3, 0x0F, 0xF0];
+        let mut slot = MaybeUninit::<aom_reader>::uninit();
+        // SAFETY: exercises `reader_parts` with `read_cdf`, `read_bit`, and `read_literal`.
+        unsafe {
+            assert_eq!(
+                aom_reader_init(slot.as_mut_ptr(), buf.as_ptr(), buf.len()),
+                0
+            );
+            let r = slot.assume_init_mut();
+            let (ec, data) = reader_parts(r);
+            let cdf: [aom_cdf_prob; 2] = [16384, 0];
+            let sym = read_cdf(ec, data, &cdf);
+            assert!((0..2).contains(&sym));
+            let bit = read_bit(ec, data);
+            assert!((0..=1).contains(&bit));
+            let lit = read_literal(ec, data, 3);
+            assert!((0..8).contains(&lit));
+        }
+    }
 }

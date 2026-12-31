@@ -47,6 +47,59 @@ mod core {
         extent.min(mi_step)
     }
 
+    pub(super) struct NeighborWalker {
+        start: i32,
+        end: i32,
+        nb_max: i32,
+        is_above: bool,
+        nb_count: i32,
+        pos: i32,
+        step: u8,
+    }
+
+    impl NeighborWalker {
+        #[inline]
+        pub(super) fn new(start: i32, extent: u8, limit: i32, nb_max: i32, is_above: bool) -> Self {
+            Self {
+                start,
+                end: clamp_end(start, extent, limit),
+                nb_max,
+                is_above,
+                nb_count: 0,
+                pos: start,
+                step: 0,
+            }
+        }
+
+        #[inline]
+        pub(super) fn next_offset(&self) -> Option<isize> {
+            (self.pos < self.end && self.nb_count < self.nb_max)
+                .then_some((self.pos - self.start) as isize)
+        }
+
+        #[inline]
+        pub(super) fn refine_offset(&mut self, bsize: BLOCK_SIZE) -> Option<isize> {
+            let (aligned, sample, step) = resolve_step(self.pos, bsize, self.is_above);
+            self.pos = aligned;
+            self.step = step;
+            (sample != aligned).then_some((sample - self.start) as isize)
+        }
+
+        #[inline]
+        pub(super) fn advance(&mut self, overlappable: bool) -> Option<(i32, u8)> {
+            let rel = self.pos - self.start;
+            let step = self.step;
+            self.pos += i32::from(step);
+            if overlappable {
+                self.nb_count += 1;
+                Some((rel, step))
+            } else {
+                None
+            }
+        }
+    }
+
+    #[cfg(test)]
     #[inline]
     pub(super) fn walk_overlappable_neighbors<N: Copy>(
         start: i32,
@@ -58,20 +111,81 @@ mod core {
         mut is_overlappable: impl FnMut(N) -> bool,
         mut visit: impl FnMut(i32, u8, N),
     ) {
-        let mut nb_count = 0;
-        let mut pos = start;
-        while pos < end && nb_count < nb_max {
-            let mut node = load_node(pos);
-            let (aligned_pos, sample_pos, mi_step) = resolve_step(pos, node_bsize(node), is_above);
-            pos = aligned_pos;
-            if sample_pos != aligned_pos {
-                node = load_node(sample_pos);
+        let mut w = NeighborWalker {
+            start,
+            end,
+            nb_max,
+            is_above,
+            nb_count: 0,
+            pos: start,
+            step: 0,
+        };
+        while let Some(off) = w.next_offset() {
+            let mut node = load_node(start + off as i32);
+            if let Some(sample) = w.refine_offset(node_bsize(node)) {
+                node = load_node(start + sample as i32);
             }
-            if is_overlappable(node) {
-                nb_count += 1;
-                visit(pos - start, mi_step, node);
+            if let Some((rel, step)) = w.advance(is_overlappable(node)) {
+                visit(rel, step, node);
             }
-            pos += i32::from(mi_step);
+        }
+    }
+    pub(super) struct WalkSetup {
+        pub walker: NeighborWalker,
+        pub xd_mi: *mut *mut MB_MODE_INFO,
+        pub stride: isize,
+        pub blk_dim: u8,
+    }
+
+    #[inline]
+    pub(super) fn start_walk(
+        cm: &AV1_COMMON,
+        xd: &MACROBLOCKD,
+        nb_max: i32,
+        is_above: bool,
+    ) -> Option<WalkSetup> {
+        let avail = if is_above {
+            xd.up_available
+        } else {
+            xd.left_available
+        };
+        if !avail {
+            return None;
+        }
+        let (start, dim, limit) = if is_above {
+            (xd.mi_col, xd.width, cm.mi_params.mi_cols)
+        } else {
+            (xd.mi_row, xd.height, cm.mi_params.mi_rows)
+        };
+        Some(WalkSetup {
+            walker: NeighborWalker::new(start, dim, limit, nb_max, is_above),
+            xd_mi: xd.mi,
+            stride: xd.mi_stride as isize,
+            blk_dim: dim,
+        })
+    }
+    #[inline]
+    pub(super) fn run_walk<F, G, H, V>(
+        mut w: NeighborWalker,
+        blk_dim: u8,
+        mut load: F,
+        mut bsize_of: G,
+        mut is_ok: H,
+        mut visit: V,
+    ) where
+        F: FnMut(isize) -> *mut MB_MODE_INFO,
+        G: FnMut(*mut MB_MODE_INFO) -> BLOCK_SIZE,
+        H: FnMut(*mut MB_MODE_INFO) -> bool,
+        V: FnMut(i32, u8, *mut MB_MODE_INFO),
+    {
+        while let Some(off) = w.next_offset() {
+            let mut nb = load(off);
+            if let Some(r) = w.refine_offset(bsize_of(nb)) {
+                nb = load(r);
+            }
+            if let Some((rel, step)) = w.advance(is_ok(nb)) {
+                visit(rel, clamp_op_size(blk_dim, step), nb);
+            }
         }
     }
 }
@@ -87,42 +201,17 @@ pub(crate) unsafe extern "C-unwind" fn foreach_overlappable_nb_above(
     xd: *mut MACROBLOCKD,
     nb_max: i32,
     fun: overlappable_nb_visitor_t,
-    fun_ctxt: *mut ::core::ffi::c_void,
+    ctxt: *mut ::core::ffi::c_void,
 ) {
-    if !*(&raw const (*xd).up_available) {
+    let Some(s) = core::start_walk(&*cm, &*xd, nb_max, true) else {
         return;
-    }
-    let num_planes = av1_num_planes(cm);
-    let mi_col = *(&raw const (*xd).mi_col);
-    let xd_width = *(&raw const (*xd).width);
-    let xd_mi = *(&raw const (*xd).mi);
-    let mi_stride = *(&raw const (*xd).mi_stride) as isize;
-    let mi_cols = *(&raw const (*cm).mi_params.mi_cols);
-    let end_col = core::clamp_end(mi_col, xd_width, mi_cols);
-    let visitor = fun.expect("non-null function pointer");
-
-    core::walk_overlappable_neighbors(
-        mi_col,
-        end_col,
-        nb_max,
-        true,
-        |col| *xd_mi.offset((col - mi_col) as isize - mi_stride),
-        |mi_ptr| *(&raw const (*mi_ptr).bsize),
-        |mi_ptr| is_neighbor_overlappable(mi_ptr) != 0,
-        |rel_col, mi_step, above_mi| {
-            let cur_width = *(&raw const (*xd).width);
-            visitor(
-                xd,
-                0,
-                rel_col,
-                core::clamp_op_size(cur_width, mi_step),
-                0,
-                above_mi,
-                fun_ctxt,
-                num_planes,
-            );
-        },
-    );
+    };
+    let (pl, v) = (av1_num_planes(cm), fun.unwrap());
+    let ld = |o| *s.xd_mi.offset(o - s.stride);
+    let bs = |n: *mut MB_MODE_INFO| *(&raw const (*n).bsize);
+    let ok = |n: *mut MB_MODE_INFO| is_neighbor_overlappable(n) != 0;
+    let vis = |r, sz, n| v(xd, 0, r, sz, 0, n, ctxt, pl);
+    core::run_walk(s.walker, s.blk_dim, ld, bs, ok, vis);
 }
 
 // SAFETY: caller guarantees `cm` and `xd` are valid pointers, `fun` is non-null,
@@ -136,42 +225,17 @@ pub(crate) unsafe extern "C-unwind" fn foreach_overlappable_nb_left(
     xd: *mut MACROBLOCKD,
     nb_max: i32,
     fun: overlappable_nb_visitor_t,
-    fun_ctxt: *mut ::core::ffi::c_void,
+    ctxt: *mut ::core::ffi::c_void,
 ) {
-    if !*(&raw const (*xd).left_available) {
+    let Some(s) = core::start_walk(&*cm, &*xd, nb_max, false) else {
         return;
-    }
-    let num_planes = av1_num_planes(cm);
-    let mi_row = *(&raw const (*xd).mi_row);
-    let xd_height = *(&raw const (*xd).height);
-    let xd_mi = *(&raw const (*xd).mi);
-    let mi_stride = *(&raw const (*xd).mi_stride) as isize;
-    let mi_rows = *(&raw const (*cm).mi_params.mi_rows);
-    let end_row = core::clamp_end(mi_row, xd_height, mi_rows);
-    let visitor = fun.expect("non-null function pointer");
-
-    core::walk_overlappable_neighbors(
-        mi_row,
-        end_row,
-        nb_max,
-        false,
-        |row| *xd_mi.offset((row - mi_row) as isize * mi_stride - 1),
-        |mi_ptr| *(&raw const (*mi_ptr).bsize),
-        |mi_ptr| is_neighbor_overlappable(mi_ptr) != 0,
-        |rel_row, mi_step, left_mi| {
-            let cur_height = *(&raw const (*xd).height);
-            visitor(
-                xd,
-                rel_row,
-                0,
-                core::clamp_op_size(cur_height, mi_step),
-                1,
-                left_mi,
-                fun_ctxt,
-                num_planes,
-            );
-        },
-    );
+    };
+    let (pl, v) = (av1_num_planes(cm), fun.unwrap());
+    let ld = |o| *s.xd_mi.offset(o * s.stride - 1);
+    let bs = |n: *mut MB_MODE_INFO| *(&raw const (*n).bsize);
+    let ok = |n: *mut MB_MODE_INFO| is_neighbor_overlappable(n) != 0;
+    let vis = |r, sz, n| v(xd, r, 0, sz, 1, n, ctxt, pl);
+    core::run_walk(s.walker, s.blk_dim, ld, bs, ok, vis);
 }
 
 #[cfg(test)]

@@ -12,8 +12,10 @@
 // Ported from upstream/aom/aom_dsp/fft.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+#[cfg(test)]
 use ::core::mem::MaybeUninit;
 
+use crate::aom_dsp::variance::Plane2D;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -807,81 +809,97 @@ mod core {
         ]
     }
 
-    /// Computes 1D column FFTs on `input` (N x N) and writes the transposed
-    /// result directly as contiguous rows into `dst` (N x N), fusing the
-    /// column transform and matrix transpose with zero intermediate copies.
+    /// Computes Pass 1+2 (`mid`) and Pass 3+4 (`tmp`) of the 2D real FFT in safe
+    /// Rust so `finish_fft_2d` can write `mid` into `output[..N2]`, `tmp` into
+    /// `temp[..N2]`, and unpack `tmp` into `output[..2*N2]` (bit-identical to C).
     #[inline(always)]
-    pub(super) fn fft_cols_transposed<const N: usize, K: FftKernel<N>>(
+    pub(super) fn fft_2d_compute<const N: usize, const N2: usize, K: FftKernel<N>>(
         input: &[f32],
-        dst: &mut [MaybeUninit<f32>],
-    ) {
+    ) -> ([f32; N2], [f32; N2]) {
+        let mut mid = [0.0f32; N2];
         for x in 0..N {
             let col = ::core::array::from_fn(|k| input[k * N + x]);
-            let out = K::fft1d(col);
-            let dst_row = &mut dst[x * N..x * N + N];
-            for k in 0..N {
-                dst_row[k].write(out[k]);
-            }
+            mid[x * N..x * N + N].copy_from_slice(&K::fft1d(col));
         }
+        let mut tmp = [0.0f32; N2];
+        for x in 0..N {
+            let col = ::core::array::from_fn(|k| mid[k * N + x]);
+            tmp[x * N..x * N + N].copy_from_slice(&K::fft1d(col));
+        }
+        (mid, tmp)
+    }
+
+    #[inline(always)]
+    pub(super) fn finish_fft_2d<const N: usize, const N2: usize>(
+        mid: &[f32; N2],
+        tmp: &[f32; N2],
+        temp: &mut [MaybeUninit<f32>],
+        output: &mut [MaybeUninit<f32>],
+    ) {
+        for (d, &v) in output[..N2].iter_mut().zip(mid) {
+            d.write(v);
+        }
+        for (d, &v) in temp[..N2].iter_mut().zip(tmp) {
+            d.write(v);
+        }
+        unpack_2d_output(tmp, output, N);
     }
 
     /// Stage 1 of 2D inverse real FFT: reads only the initialized half-spectrum
-    /// rows (`x in 0..=N/2`), transforms each column directly into `temp` (N x N).
+    /// rows (`x in 0..=N/2`) from `input` and returns the intermediate `N x N`
+    /// buffer in safe Rust.
     #[inline(always)]
-    pub(super) fn ifft_stage1<const N: usize, K: FftKernel<N>>(
-        input_rows: &[&[f32]; N],
-        temp: &mut [MaybeUninit<f32>],
-    ) {
+    pub(super) fn ifft_2d_stage1<const N: usize, const N2: usize, K: FftKernel<N>>(
+        input: crate::aom_dsp::variance::Plane2D<'_, f32>,
+    ) -> [f32; N2] {
         let half = N / 2;
+        let mut temp = [0.0f32; N2];
 
-        // Column 0 (DC real/imag along y).
         let col0 = ::core::array::from_fn(|y| {
             if y <= half {
-                input_rows[y][0]
+                input.row(y)[0]
             } else {
-                input_rows[y - half][1]
+                input.row(y - half)[1]
             }
         });
         let res0 = K::ifft1d(col0);
         for k in 0..N {
-            temp[k * N].write(res0[k]);
+            temp[k * N] = res0[k];
         }
 
-        // Column 1 (Nyquist real/imag along y).
         let col1 = ::core::array::from_fn(|y| {
             if y <= half {
-                input_rows[y][2 * half]
+                input.row(y)[2 * half]
             } else {
-                input_rows[y - half][2 * half + 1]
+                input.row(y - half)[2 * half + 1]
             }
         });
         let res1 = K::ifft1d(col1);
         for k in 0..N {
-            temp[k * N + 1].write(res1[k]);
+            temp[k * N + 1] = res1[k];
         }
 
-        // Columns 2..N (interior frequency real and imag parts).
         for x in 1..half {
-            let col_re = ::core::array::from_fn(|y| input_rows[y][2 * x]);
+            let col_re = ::core::array::from_fn(|y| input.row(y)[2 * x]);
             let res_re = K::fft1d(col_re);
             let dst_col = x + 1;
             for k in 0..N {
-                temp[k * N + dst_col].write(res_re[k]);
+                temp[k * N + dst_col] = res_re[k];
             }
 
-            let col_im = ::core::array::from_fn(|y| input_rows[y][2 * x + 1]);
+            let col_im = ::core::array::from_fn(|y| input.row(y)[2 * x + 1]);
             let res_im = K::fft1d(col_im);
             let dst_col_im = x + half;
             for k in 0..N {
-                temp[k * N + dst_col_im].write(res_im[k]);
+                temp[k * N + dst_col_im] = res_im[k];
             }
         }
+        temp
     }
 
     /// Fused Stage 2 + Stage 3 of 2D inverse real FFT: combines `temp` in
     /// transposed order into each `N`-element column vector, applies `K::ifft1d`,
-    /// and writes the final transposed rows directly into `output` (N x N) with
-    /// no extra pass or scratch copy.
+    /// and writes the final transposed rows directly into `output` (N x N).
     #[inline(always)]
     pub(super) fn ifft_stage2_and_3<const N: usize, K: FftKernel<N>>(
         temp: &[f32],
@@ -940,33 +958,83 @@ mod core {
         }
     }
 
-    #[inline(always)]
-    pub(super) fn ranges_overlap(
-        a_start: usize,
-        a_len: usize,
-        b_start: usize,
-        b_len: usize,
-    ) -> bool {
-        let a_end = a_start.saturating_add(a_len);
-        let b_end = b_start.saturating_add(b_len);
-        a_start < b_end && b_start < a_end
+    pub(super) fn ifft_gen_pack_dc_nyquist(input: &[f32], output: &mut [f32], n: usize) {
+        let half = n / 2;
+        for y in 0..half + 1 {
+            output[y * n] = input[2 * y * n];
+            output[y * n + 1] = input[2 * (y * n + half)];
+        }
+        for y in half + 1..n {
+            output[y * n] = input[2 * (y - half) * n + 1];
+            output[y * n + 1] = input[2 * ((y - half) * n + half) + 1];
+        }
+    }
+
+    pub(super) fn ifft_gen_pack_interior(input: &[f32], output: &mut [f32], n: usize) {
+        let half = n / 2;
+        for y in 0..n {
+            for x in 1..half {
+                output[y * n + (x + 1)] = input[2 * (y * n + x)];
+            }
+            for x in 1..half {
+                output[y * n + (x + half)] = input[2 * (y * n + x) + 1];
+            }
+        }
+    }
+
+    pub(super) fn ifft_gen_combine_halves(temp: &[f32], output: &mut [f32], n: usize) {
+        let half = n / 2;
+        for x in 0..n {
+            output[x] = temp[x * n];
+            output[half * n + x] = temp[x * n + 1];
+        }
+        for y in 1..half {
+            for x in 0..half + 1 {
+                output[x + y * n] = temp[y + 1 + x * n]
+                    + if x > 0 && x < half {
+                        temp[y + half + (x + half) * n]
+                    } else {
+                        0.0f32
+                    };
+            }
+            for x in half + 1..n {
+                output[x + y * n] = temp[y + 1 + (n - x) * n] - temp[y + half + (n - x + half) * n];
+            }
+            for x in 0..half + 1 {
+                output[x + (y + half) * n] = temp[y + half + x * n]
+                    - if x > 0 && x < half {
+                        temp[y + 1 + (x + half) * n]
+                    } else {
+                        0.0f32
+                    };
+            }
+            for x in half + 1..n {
+                output[x + (y + half) * n] =
+                    temp[y + 1 + (n - x + half) * n] + temp[y + half + (n - x) * n];
+            }
+        }
+    }
+    #[inline]
+    pub(super) fn for_step(start: i32, end: i32, step: i32, mut f: impl FnMut(isize)) {
+        for x in (start..end).step_by(step as usize) {
+            f(x as isize);
+        }
     }
 }
+
+use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
 
 // SAFETY: caller guarantees `input` is readable at `0..N` stepped by `stride`
 // and `output` is writable at `0..N` stepped by `stride`. In-place aliasing
 // (`input == output`) is supported because all inputs are read before writes.
 #[inline(always)]
-unsafe fn run_fft1d<const N: usize, K: core::FftKernel<N>>(
-    input: *const f32,
-    output: *mut f32,
-    stride: i32,
-) {
-    let inp = ::core::array::from_fn(|k| *input.offset((k as i32 * stride) as isize));
-    let out = K::fft1d(inp);
-    for (k, &val) in out.iter().enumerate() {
-        *output.offset((k as i32 * stride) as isize) = val;
-    }
+unsafe fn run_fft1d<const N: usize, K: core::FftKernel<N>>(i: *const f32, o: *mut f32, s: i32) {
+    let out = K::fft1d(::core::array::from_fn(|k| {
+        *i.offset(k as isize * s as isize)
+    }));
+    out.iter()
+        .enumerate()
+        .for_each(|(k, &v)| *o.offset(k as isize * s as isize) = v);
 }
 
 // SAFETY: caller guarantees `input` points to `N * N` readable `f32` values,
@@ -975,45 +1043,12 @@ unsafe fn run_fft1d<const N: usize, K: core::FftKernel<N>>(
 // values, with `temp` and `output` not aliasing each other.
 #[inline(always)]
 unsafe fn run_fft_2d<const N: usize, const N2: usize, K: core::FftKernel<N>>(
-    input: *const f32,
-    temp: *mut f32,
-    output: *mut f32,
+    i: *const f32,
+    t: *mut f32,
+    o: *mut f32,
 ) {
-    let f32_sz = ::core::mem::size_of::<f32>();
-    let in_addr = input.addr();
-    let aliases_scratch =
-        core::ranges_overlap(in_addr, N2 * f32_sz, output.addr(), 2 * N2 * f32_sz)
-            || core::ranges_overlap(in_addr, N2 * f32_sz, temp.addr(), N2 * f32_sz);
-
-    // Pass 1+2 (fused column FFT + transpose): `input` -> `output[..N2]`.
-    // When `input` aliases `output` or `temp`, copy `input` BEFORE forming any
-    // `&mut` slice over `output` or `temp` so Stacked/Tree Borrows stay valid.
-    if aliases_scratch {
-        let mut in_copy = [MaybeUninit::<f32>::uninit(); N2];
-        ::core::ptr::copy_nonoverlapping(input, in_copy.as_mut_ptr().cast::<f32>(), N2);
-        let in_ref = ::core::slice::from_raw_parts(in_copy.as_ptr().cast::<f32>(), N2);
-        let out_first = ::core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<f32>>(), N2);
-        core::fft_cols_transposed::<N, K>(in_ref, out_first);
-    } else {
-        let in_ref = ::core::slice::from_raw_parts(input, N2);
-        let out_first = ::core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<f32>>(), N2);
-        core::fft_cols_transposed::<N, K>(in_ref, out_first);
-    }
-
-    // Pass 3+4 (fused column FFT + transpose): `output[..N2]` (now initialized) -> `temp[..N2]`.
-    {
-        let out_first_half = ::core::slice::from_raw_parts(output as *const f32, N2);
-        let temp_uninit = ::core::slice::from_raw_parts_mut(temp.cast::<MaybeUninit<f32>>(), N2);
-        core::fft_cols_transposed::<N, K>(out_first_half, temp_uninit);
-    }
-
-    // Pass 5: unpack `temp[..N2]` (now initialized) -> `output[..2 * N2]`.
-    {
-        let temp_init = ::core::slice::from_raw_parts(temp as *const f32, N2);
-        let out_uninit =
-            ::core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<f32>>(), 2 * N2);
-        core::unpack_2d_output(temp_init, out_uninit, N);
-    }
+    let (mid, tmp) = core::fft_2d_compute::<N, N2, K>(sl(i, N2));
+    core::finish_fft_2d::<N, N2>(&mid, &tmp, slm(t.cast(), N2), slm(o.cast(), 2 * N2));
 }
 
 // SAFETY: caller guarantees `input` has readable complex entries for
@@ -1021,87 +1056,35 @@ unsafe fn run_fft_2d<const N: usize, const N2: usize, K: core::FftKernel<N>>(
 // (possibly uninitialized) `f32` values, and `output` has `N * N` writable
 // (possibly uninitialized) `f32` values, with `temp` and `output` disjoint.
 #[inline(always)]
-unsafe fn run_ifft_2d<
-    const N: usize,
-    const N2: usize,
-    const HALF_LEN: usize,
-    K: core::FftKernel<N>,
->(
-    input: *const f32,
-    temp: *mut f32,
-    output: *mut f32,
+unsafe fn run_ifft_2d<const N: usize, const N2: usize, K: core::FftKernel<N>>(
+    i: *const f32,
+    _t: *mut f32,
+    o: *mut f32,
 ) {
-    let f32_sz = ::core::mem::size_of::<f32>();
-    let row_elems = 2 * (N / 2 + 1);
-    let in_addr = input.addr();
-    let aliases_scratch =
-        core::ranges_overlap(in_addr, 2 * N2 * f32_sz, output.addr(), N2 * f32_sz)
-            || core::ranges_overlap(in_addr, 2 * N2 * f32_sz, temp.addr(), N2 * f32_sz);
-
-    // Stage 1: transform half-spectrum columns directly into `temp[..N2]`.
-    // When `input` aliases `output` or `temp`, copy the active half-spectrum
-    // BEFORE forming any `&mut` slice over `temp`.
-    if aliases_scratch {
-        let mut half_buf = [MaybeUninit::<f32>::uninit(); HALF_LEN];
-        let half_ptr = half_buf.as_mut_ptr().cast::<f32>();
-        for y in 0..N {
-            ::core::ptr::copy_nonoverlapping(
-                input.add(2 * y * N),
-                half_ptr.add(y * row_elems),
-                row_elems,
-            );
-        }
-        let rows: [&[f32]; N] = ::core::array::from_fn(|y| {
-            ::core::slice::from_raw_parts(half_ptr.add(y * row_elems) as *const f32, row_elems)
-        });
-        let temp_uninit = ::core::slice::from_raw_parts_mut(temp.cast::<MaybeUninit<f32>>(), N2);
-        core::ifft_stage1::<N, K>(&rows, temp_uninit);
-    } else {
-        let rows: [&[f32]; N] = ::core::array::from_fn(|y| {
-            ::core::slice::from_raw_parts(input.add(2 * y * N), row_elems)
-        });
-        let temp_uninit = ::core::slice::from_raw_parts_mut(temp.cast::<MaybeUninit<f32>>(), N2);
-        core::ifft_stage1::<N, K>(&rows, temp_uninit);
-    }
-
-    // Fused Stage 2+3: combine `temp[..N2]` (now initialized), apply 1D IFFT,
-    // and write final transposed rows directly into `output[..N2]`.
-    {
-        let temp_init = ::core::slice::from_raw_parts(temp as *const f32, N2);
-        let out_uninit = ::core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<f32>>(), N2);
-        core::ifft_stage2_and_3::<N, K>(temp_init, out_uninit);
-    }
+    let pl = Plane2D::from_raw(i, (2 * N) as isize, 2 * (N / 2 + 1), N);
+    let t = core::ifft_2d_stage1::<N, N2, K>(pl);
+    core::ifft_stage2_and_3::<N, K>(&t, slm(o.cast(), N2));
 }
 
 // SAFETY: caller guarantees `input`, `temp`, and `output` satisfy the sizes
 // required by `n` and the provided callback pointers `tform`, `transpose`, and
 // `unpack`, and `vec_size > 0` divides `n`.
 pub unsafe extern "C-unwind" fn aom_fft_2d_gen(
-    input: *const f32,
-    temp: *mut f32,
-    output: *mut f32,
+    inp: *const f32,
+    tmp: *mut f32,
+    out: *mut f32,
     n: i32,
     tform: aom_fft_1d_func_t,
     transpose: aom_fft_transpose_func_t,
     unpack: aom_fft_unpack_func_t,
-    vec_size: i32,
+    vs: i32,
 ) {
-    let tform_fn = tform.expect("non-null function pointer");
-    let transpose_fn = transpose.expect("non-null function pointer");
-    let unpack_fn = unpack.expect("non-null function pointer");
-    let mut x = 0i32;
-    while x < n {
-        tform_fn(input.offset(x as isize), output.offset(x as isize), n);
-        x += vec_size;
-    }
-    transpose_fn(output, temp, n);
-    let mut x_0 = 0i32;
-    while x_0 < n {
-        tform_fn(temp.offset(x_0 as isize), output.offset(x_0 as isize), n);
-        x_0 += vec_size;
-    }
-    transpose_fn(output, temp, n);
-    unpack_fn(temp, output, n);
+    let (tf, tr, un) = (tform.unwrap(), transpose.unwrap(), unpack.unwrap());
+    core::for_step(0, n, vs, |x| tf(inp.offset(x), out.offset(x), n));
+    tr(out, tmp, n);
+    core::for_step(0, n, vs, |x| tf(tmp.offset(x), out.offset(x), n));
+    tr(out, tmp, n);
+    un(tmp, out, n);
 }
 
 // SAFETY: caller guarantees `input` and `output` are valid at offsets
@@ -1208,91 +1191,26 @@ pub unsafe extern "C-unwind" fn aom_fft32x32_float_c(
 // required by `n` and the provided callback pointers `fft_single`, `fft_multi`,
 // `ifft_multi`, and `transpose`, with `vec_size > 0`.
 pub unsafe extern "C-unwind" fn aom_ifft_2d_gen(
-    input: *const f32,
-    temp: *mut f32,
-    output: *mut f32,
+    inp: *const f32,
+    tmp: *mut f32,
+    out: *mut f32,
     n: i32,
-    fft_single: aom_fft_1d_func_t,
-    fft_multi: aom_fft_1d_func_t,
-    ifft_multi: aom_fft_1d_func_t,
-    transpose: aom_fft_transpose_func_t,
-    vec_size: i32,
+    fs: aom_fft_1d_func_t,
+    fm: aom_fft_1d_func_t,
+    im: aom_fft_1d_func_t,
+    tr: aom_fft_transpose_func_t,
+    vs: i32,
 ) {
-    let fft_single_fn = fft_single.expect("non-null function pointer");
-    let fft_multi_fn = fft_multi.expect("non-null function pointer");
-    let ifft_multi_fn = ifft_multi.expect("non-null function pointer");
-    let transpose_fn = transpose.expect("non-null function pointer");
-
-    let half = n / 2;
-    for y in 0..half + 1 {
-        *output.offset((y * n) as isize) = *input.offset((2 * y * n) as isize);
-        *output.offset((y * n + 1) as isize) = *input.offset((2 * (y * n + half)) as isize);
-    }
-    for y in half + 1..n {
-        *output.offset((y * n) as isize) = *input.offset((2 * (y - half) * n + 1) as isize);
-        *output.offset((y * n + 1) as isize) =
-            *input.offset((2 * ((y - half) * n + half) + 1) as isize);
-    }
-    let mut i = 0i32;
-    while i < 2 {
-        ifft_multi_fn(output.offset(i as isize), temp.offset(i as isize), n);
-        i += vec_size;
-    }
-    for y in 0..n {
-        for x in 1..half {
-            *output.offset((y * n + (x + 1)) as isize) = *input.offset((2 * (y * n + x)) as isize);
-        }
-        for x in 1..half {
-            *output.offset((y * n + (x + half)) as isize) =
-                *input.offset((2 * (y * n + x) + 1) as isize);
-        }
-    }
-    for y in 2..vec_size {
-        fft_single_fn(output.offset(y as isize), temp.offset(y as isize), n);
-    }
-    let mut y = if 2 > vec_size { 2 } else { vec_size };
-    while y < n {
-        fft_multi_fn(output.offset(y as isize), temp.offset(y as isize), n);
-        y += vec_size;
-    }
-    for x in 0..n {
-        *output.offset(x as isize) = *temp.offset((x * n) as isize);
-        *output.offset((half * n + x) as isize) = *temp.offset((x * n + 1) as isize);
-    }
-    for y in 1..half {
-        for x in 0..half + 1 {
-            *output.offset((x + y * n) as isize) = *temp.offset((y + 1 + x * n) as isize)
-                + if x > 0 && x < half {
-                    *temp.offset((y + half + (x + half) * n) as isize)
-                } else {
-                    0.0f32
-                };
-        }
-        for x in half + 1..n {
-            *output.offset((x + y * n) as isize) = *temp.offset((y + 1 + (n - x) * n) as isize)
-                - *temp.offset((y + half + (n - x + half) * n) as isize);
-        }
-        for x in 0..half + 1 {
-            *output.offset((x + (y + half) * n) as isize) = *temp
-                .offset((y + half + x * n) as isize)
-                - if x > 0 && x < half {
-                    *temp.offset((y + 1 + (x + half) * n) as isize)
-                } else {
-                    0.0f32
-                };
-        }
-        for x in half + 1..n {
-            *output.offset((x + (y + half) * n) as isize) = *temp
-                .offset((y + 1 + (n - x + half) * n) as isize)
-                + *temp.offset((y + half + (n - x) * n) as isize);
-        }
-    }
-    let mut y = 0i32;
-    while y < n {
-        ifft_multi_fn(output.offset(y as isize), temp.offset(y as isize), n);
-        y += vec_size;
-    }
-    transpose_fn(temp, output, n);
+    let (fs, fm, im, tr) = (fs.unwrap(), fm.unwrap(), im.unwrap(), tr.unwrap());
+    let (nu, n2) = (n as usize, (n as usize) * (n as usize));
+    core::ifft_gen_pack_dc_nyquist(sl(inp, 2 * n2), slm(out, n2), nu);
+    core::for_step(0, 2, vs, |i| im(out.offset(i), tmp.offset(i), n));
+    core::ifft_gen_pack_interior(sl(inp, 2 * n2), slm(out, n2), nu);
+    core::for_step(2, vs, 1, |y| fs(out.offset(y), tmp.offset(y), n));
+    core::for_step(vs.max(2), n, vs, |y| fm(out.offset(y), tmp.offset(y), n));
+    core::ifft_gen_combine_halves(sl(tmp, n2), slm(out, n2), nu);
+    core::for_step(0, n, vs, |y| im(out.offset(y), tmp.offset(y), n));
+    tr(tmp, out, n);
 }
 
 // SAFETY: caller guarantees `input` holds the half-spectrum for 2x2 (row stride 4),
@@ -1302,7 +1220,7 @@ pub unsafe extern "C-unwind" fn aom_ifft2x2_float_c(
     temp: *mut f32,
     output: *mut f32,
 ) {
-    run_ifft_2d::<2, 4, 8, core::Fft2>(input, temp, output);
+    run_ifft_2d::<2, 4, core::Fft2>(input, temp, output);
 }
 
 // SAFETY: caller guarantees `input` holds the half-spectrum for 4x4 (row stride 8),
@@ -1312,7 +1230,7 @@ pub unsafe extern "C-unwind" fn aom_ifft4x4_float_c(
     temp: *mut f32,
     output: *mut f32,
 ) {
-    run_ifft_2d::<4, 16, 24, core::Fft4>(input, temp, output);
+    run_ifft_2d::<4, 16, core::Fft4>(input, temp, output);
 }
 
 // SAFETY: caller guarantees `input` holds the half-spectrum for 8x8 (row stride 16),
@@ -1322,7 +1240,7 @@ pub unsafe extern "C-unwind" fn aom_ifft8x8_float_c(
     temp: *mut f32,
     output: *mut f32,
 ) {
-    run_ifft_2d::<8, 64, 80, core::Fft8>(input, temp, output);
+    run_ifft_2d::<8, 64, core::Fft8>(input, temp, output);
 }
 
 // SAFETY: caller guarantees `input` holds the half-spectrum for 16x16 (row stride 32),
@@ -1332,7 +1250,7 @@ pub unsafe extern "C-unwind" fn aom_ifft16x16_float_c(
     temp: *mut f32,
     output: *mut f32,
 ) {
-    run_ifft_2d::<16, 256, 288, core::Fft16>(input, temp, output);
+    run_ifft_2d::<16, 256, core::Fft16>(input, temp, output);
 }
 
 // SAFETY: caller guarantees `input` holds the half-spectrum for 32x32 (row stride 64),
@@ -1342,7 +1260,7 @@ pub unsafe extern "C-unwind" fn aom_ifft32x32_float_c(
     temp: *mut f32,
     output: *mut f32,
 ) {
-    run_ifft_2d::<32, 1024, 1088, core::Fft32>(input, temp, output);
+    run_ifft_2d::<32, 1024, core::Fft32>(input, temp, output);
 }
 
 #[cfg(test)]
