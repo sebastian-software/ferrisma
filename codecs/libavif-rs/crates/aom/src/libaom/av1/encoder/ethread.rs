@@ -3135,10 +3135,10 @@ mod raw_host {
         pack: Option<PackBsCtx>,
         pack_planned: Option<(usize, i32)>,
         sync_states: Vec<SyncAllocState>,
-        workers_cap: i32,
-        tile_thr_data_cap: i32,
+        workers_cap: Option<usize>,
+        tile_thr_data_cap: Option<usize>,
         workers_inited: Vec<bool>,
-        num_tile_cols_done_cap: usize,
+        num_tile_cols_done_cap: Option<usize>,
         fpmt_prepared: [bool; MAX_PARALLEL_FRAMES as usize],
         _borrow: PhantomData<&'a ()>,
     }
@@ -3161,10 +3161,10 @@ mod raw_host {
                 pack: None,
                 pack_planned: None,
                 sync_states: Vec::new(),
-                workers_cap: 0,
-                tile_thr_data_cap: 0,
+                workers_cap: None,
+                tile_thr_data_cap: None,
                 workers_inited: Vec::new(),
-                num_tile_cols_done_cap: 0,
+                num_tile_cols_done_cap: None,
                 fpmt_prepared: [false; MAX_PARALLEL_FRAMES as usize],
                 _borrow: PhantomData,
             };
@@ -4091,13 +4091,17 @@ mod raw_host {
                         match k {
                             0 => {
                                 let p = &raw mut (*ppi_p).p_mt_info;
+                                let (w_cap, td_cap) = (
+                                    self.workers_cap.unwrap_or(0),
+                                    self.tile_thr_data_cap.unwrap_or(0),
+                                );
                                 assert!(
                                     i >= 0
-                                        && i < self.workers_cap
-                                        && i < self.tile_thr_data_cap
+                                        && (i as usize) < w_cap
+                                        && (i as usize) < td_cap
                                         && !self.workers_inited[i as usize]
                                         && (*p).num_workers >= 0
-                                        && (*p).num_workers < self.workers_cap
+                                        && ((*p).num_workers as usize) < w_cap
                                         && !(*p).workers.is_null()
                                         && !(*p).tile_thr_data.is_null(),
                                     "ethread worker cap, duplicate init, or tile_thr_data OOB"
@@ -4123,12 +4127,12 @@ mod raw_host {
                                     !(*ppi_p).p_mt_info.workers.is_null()
                                         && i >= 0
                                         && i < (*ppi_p).p_mt_info.num_workers
-                                        && (self.workers_cap == 0
-                                            || (i < self.workers_cap
-                                                && self.workers_inited[i as usize])),
+                                        && self.workers_cap.is_none_or(|cap| {
+                                            (i as usize) < cap && self.workers_inited[i as usize]
+                                        }),
                                     "ethread worker OOB or not initialized"
                                 );
-                                if self.workers_cap != 0 {
+                                if self.workers_cap.is_some() {
                                     self.workers_inited[i as usize] = false;
                                 }
                                 ((*wi).end.expect("non-null"))(
@@ -5253,10 +5257,21 @@ mod raw_host {
                         | core::AllocSlot::TdSmsTree(_)
                         | core::AllocSlot::TdObmcComp(_) => None,
                     };
-                    if matches!(slot, core::AllocSlot::Workers(_)) {
+                    if matches!(
+                        slot,
+                        core::AllocSlot::Workers(_) | core::AllocSlot::TileThrData(_)
+                    ) {
                         assert!(
-                            !self.workers_inited.iter().any(|&inited| inited),
-                            "AllocInto(Workers) while workers are still initialized"
+                            self.workers_inited.iter().all(|&inited| !inited)
+                                && self.with_ppi_mut(|ppi, _| ppi.p_mt_info.num_workers == 0),
+                            "AllocInto(Workers/TileThrData) while workers are active"
+                        );
+                    } else if matches!(slot, core::AllocSlot::NumTileColsDone(_)) {
+                        assert!(
+                            self.with_cpi_mut(|cpi| {
+                                cpi.mt_info.enc_row_mt.allocated_sb_rows == 0
+                            }),
+                            "AllocInto(NumTileColsDone) while enc_row_mt is already allocated"
                         );
                     }
                     let ptr = match spec {
@@ -5267,19 +5282,19 @@ mod raw_host {
                     };
                     match slot {
                         core::AllocSlot::Workers(n) => {
-                            self.workers_cap = n as i32;
+                            self.workers_cap = Some(n);
                             self.workers_inited = vec![false; n];
                             self.with_ppi_mut(|ppi, _| ppi.p_mt_info.workers = ptr.cast());
                         }
                         core::AllocSlot::TileThrData(n) => {
-                            self.tile_thr_data_cap = n as i32;
+                            self.tile_thr_data_cap = Some(n);
                             self.with_ppi_mut(|ppi, _| ppi.p_mt_info.tile_thr_data = ptr.cast());
                         }
                         core::AllocSlot::RowCtx(idx, _) => {
                             self.with_tile_mut(idx, |_, t| t.row_ctx = ptr.cast())
                         }
                         core::AllocSlot::NumTileColsDone(n) => {
-                            self.num_tile_cols_done_cap = n;
+                            self.num_tile_cols_done_cap = Some(n);
                             self.with_cpi_mut(|cpi| {
                                 cpi.mt_info.enc_row_mt.num_tile_cols_done = ptr.cast()
                             });
@@ -5474,7 +5489,7 @@ mod raw_host {
                     core::EthreadOut::Unit
                 }
                 core::EthreadOp::FinishRowMtDealloc => {
-                    self.num_tile_cols_done_cap = 0;
+                    self.num_tile_cols_done_cap = Some(0);
                     let p = self.with_cpi_mut(|cpi| {
                         let e = &mut cpi.mt_info.enc_row_mt;
                         let old = e.num_tile_cols_done.cast();
@@ -5507,7 +5522,10 @@ mod raw_host {
                 }
                 core::EthreadOp::FinishRowMtAlloc(r, c, sb) => {
                     assert!(
-                        sb >= 0 && (sb as usize) <= self.num_tile_cols_done_cap,
+                        sb >= 0
+                            && self
+                                .num_tile_cols_done_cap
+                                .is_some_and(|cap| (sb as usize) <= cap),
                         "FinishRowMtAlloc sb_rows exceeds num_tile_cols_done_cap"
                     );
                     self.with_cpi_mut(|cpi| {
@@ -5780,10 +5798,13 @@ mod raw_host {
                     })
                 }
                 core::EthreadOp::InitRowMtRun(nt, nw, sbr) => {
+                    let cap = self.num_tile_cols_done_cap;
                     let done_p = self.with_cpi_mut(|cpi| {
                         let e = &mut cpi.mt_info.enc_row_mt;
+                        let alloc_sb = e.allocated_sb_rows.max(0) as usize;
                         assert!(
-                            sbr <= e.allocated_sb_rows.max(0) as usize
+                            sbr <= alloc_sb
+                                && cap.is_none_or(|c| alloc_sb <= c && sbr <= c)
                                 && (sbr == 0 || !e.num_tile_cols_done.is_null()),
                             "InitRowMtRun sb_rows OOB"
                         );
@@ -9596,13 +9617,55 @@ mod tests {
                 ppi_host.op(core::EthreadOp::TerminateWorker(0));
             }))
             .is_err());
+            // Round 5 probes #2 & #3:
+            // - `AllocInto(Workers(_))` and `AllocInto(TileThrData(_))` reject `num_workers != 0`
+            //   even after `TerminateWorker(0)` cleared `workers_inited[0]`.
+            // - `AllocInto(Workers(0))` sets `workers_cap = Some(0)` (known 0, NOT unknown),
+            //   so `TerminateWorker(0)` rejects `i >= 0` even if `num_workers` is non-zero.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::AllocInto(
+                    core::AllocSlot::Workers(0),
+                    c"workers",
+                    1,
+                    c"test",
+                ));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::AllocInto(
+                    core::AllocSlot::TileThrData(0),
+                    c"tile_thr",
+                    1,
+                    c"test",
+                ));
+            }))
+            .is_err());
             (*ppi_raw).p_mt_info.num_workers = 0;
             aom_free((*ppi_raw).p_mt_info.tile_thr_data.cast());
             aom_free((*ppi_raw).p_mt_info.workers.cast());
             (*ppi_raw).p_mt_info.tile_thr_data = ptr::null_mut();
             (*ppi_raw).p_mt_info.workers = ptr::null_mut();
+            ppi_host.op(core::EthreadOp::AllocInto(
+                core::AllocSlot::Workers(0),
+                c"workers",
+                1,
+                c"test",
+            ));
+            let zero_w = (*ppi_raw).p_mt_info.workers;
+            let mut sentinel_w = MaybeUninit::<AVxWorker>::zeroed().assume_init();
+            (*ppi_raw).p_mt_info.workers = &raw mut sentinel_w;
+            (*ppi_raw).p_mt_info.num_workers = 1;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ppi_host.op(core::EthreadOp::TerminateWorker(0));
+            }))
+            .is_err());
+            (*ppi_raw).p_mt_info.num_workers = 0;
+            (*ppi_raw).p_mt_info.workers = ptr::null_mut();
+            aom_free(zero_w.cast());
 
-            // 4c. `FinishRowMtAlloc` rejects `sb_rows > num_tile_cols_done_cap` (closes OOB `InitRowMtRun`),
+            // 4c. `FinishRowMtAlloc` rejects `sb_rows > num_tile_cols_done_cap`,
+            //     Round 5 probe #1: `AllocInto(NumTileColsDone(_))` rejects `allocated_sb_rows != 0`
+            //     and `InitRowMtRun` rejects `allocated_sb_rows > num_tile_cols_done_cap`,
             //     `InitRowMtTile` (`CpiHelpers(9)`) rejects null chroma `entropy[1..3]` when `num_planes > 1`,
             //     and `PreparePackBsPlan { num_workers: 0 }` -> `CompactAndAccumPackBs { num_workers: 1 }` panics.
             let mut cpi_err = MaybeUninit::<aom_internal_error_info>::zeroed().assume_init();
@@ -9616,6 +9679,22 @@ mod tests {
             ));
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 cpi_host.op(core::EthreadOp::FinishRowMtAlloc(0, 0, 64));
+            }))
+            .is_err());
+            // Re-allocating `NumTileColsDone` while `allocated_sb_rows != 0` panics, and
+            // `InitRowMtRun` rejects `allocated_sb_rows > num_tile_cols_done_cap`.
+            (*cpi_raw).mt_info.enc_row_mt.allocated_sb_rows = 64;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpi_host.op(core::EthreadOp::AllocInto(
+                    core::AllocSlot::NumTileColsDone(1),
+                    c"num_tile_cols_done",
+                    1,
+                    c"test",
+                ));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpi_host.op(core::EthreadOp::InitRowMtRun(1, 1, 64));
             }))
             .is_err());
             cpi_host.op(core::EthreadOp::FinishRowMtDealloc);
