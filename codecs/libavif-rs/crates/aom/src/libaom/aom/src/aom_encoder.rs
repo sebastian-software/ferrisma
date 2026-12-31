@@ -20,9 +20,9 @@
 use ::core::slice;
 
 #[cfg(feature = "encode")]
-use crate::aom::aom_codec::{aom_codec_destroy, error_from_ctx, get_alg_priv, CodecContext};
+use crate::aom::aom_codec::{error_from_ctx, CodecContext};
 #[cfg(feature = "encode")]
-use crate::api::{Error, ErrorCode, FrameFlags, FramePacket, Packet};
+use crate::api::{Error, ErrorCode, Packet};
 #[cfg(feature = "encode")]
 use crate::av1::av1_cx_iface::aom_codec_av1_cx;
 use crate::types::*;
@@ -176,6 +176,44 @@ mod core {
     pub(super) fn next_pkt_slot(cnt: u32, max: u32) -> Option<usize> {
         (cnt < max).then_some(cnt as usize)
     }
+
+    pub(super) fn pkt_list_get_flow(
+        base: *const aom_codec_cx_pkt_t,
+        cnt: u32,
+        iter: &mut aom_codec_iter_t,
+        offset_from: impl FnOnce(*const aom_codec_cx_pkt_t, *const aom_codec_cx_pkt_t) -> isize,
+        next_ptr: impl FnOnce(*const aom_codec_cx_pkt_t) -> *const aom_codec_cx_pkt_t,
+    ) -> *const aom_codec_cx_pkt_t {
+        if iter.is_null() {
+            *iter = base.cast();
+        }
+        let pkt = (*iter).cast::<aom_codec_cx_pkt_t>();
+        if (offset_from(pkt, base) as usize) < cnt as usize {
+            *iter = next_ptr(pkt).cast();
+            pkt
+        } else {
+            ::core::ptr::null()
+        }
+    }
+
+    #[cfg(feature = "encode")]
+    pub(super) fn build_frame_packet(
+        data: &[u8],
+        pts: i64,
+        duration: u64,
+        flags: u32,
+        partition_id: i32,
+        vis_frame_size: usize,
+    ) -> crate::api::Packet<'_> {
+        crate::api::Packet::Frame(crate::api::FramePacket {
+            data,
+            pts,
+            duration,
+            flags: crate::api::FrameFlags::from_bits(flags),
+            partition_id,
+            vis_frame_size,
+        })
+    }
 }
 
 /// Send/Sync wrapper for `aom_codec_enc_cfg_t`.
@@ -198,23 +236,81 @@ unsafe impl Send for RawEncCfg {}
 unsafe impl Sync for RawEncCfg {}
 
 #[cfg(feature = "encode")]
-pub(crate) fn enc_config_default(usage: u32) -> Result<RawEncCfg, Error> {
+fn cx_iface_and_cfgs() -> Option<(&'static aom_codec_iface_t, &'static [aom_codec_enc_cfg_t])> {
+    let ptr = aom_codec_av1_cx();
     // SAFETY: `aom_codec_av1_cx()` returns the static AV1 encoder interface
     // table whose `enc.cfgs` slice has `enc.cfg_count` valid entries.
-    let (caps, cfgs) = unsafe {
-        let iface = aom_codec_av1_cx();
-        if iface.is_null() {
-            return Err(Error::new(ErrorCode::InvalidParam, None));
-        }
-        let count = (*iface).enc.cfg_count.max(0) as usize;
-        let cfgs = if count == 0 || (*iface).enc.cfgs.is_null() {
+    unsafe {
+        let iface = ptr.as_ref()?;
+        let n = iface.enc.cfg_count.max(0) as usize;
+        let cfgs = if n == 0 || iface.enc.cfgs.is_null() {
             &[]
         } else {
-            slice::from_raw_parts((*iface).enc.cfgs, count)
+            slice::from_raw_parts(iface.enc.cfgs, n)
         };
-        ((*iface).caps, cfgs)
+        Some((iface, cfgs))
+    }
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn enc_config_default(usage: u32) -> Result<RawEncCfg, Error> {
+    let Some((iface, cfgs)) = cx_iface_and_cfgs() else {
+        return Err(Error::new(ErrorCode::InvalidParam, None));
     };
-    core::find_default_enc_cfg(caps, cfgs, usage).map(RawEncCfg)
+    core::find_default_enc_cfg(iface.caps, cfgs, usage).map(RawEncCfg)
+}
+
+#[cfg(feature = "encode")]
+fn ctx_iface(ctx: &CodecContext) -> &'static aom_codec_iface_t {
+    // SAFETY: `ctx.ctx.iface` points to the immutable static AV1 encoder table.
+    unsafe { &*ctx.ctx.iface }
+}
+
+#[cfg(feature = "encode")]
+enum EncCtxOp<'a> {
+    Init(&'a mut aom_codec_ctx_t, aom_codec_init_fn_t),
+    SetCfg(
+        *mut aom_codec_alg_priv_t,
+        aom_codec_enc_config_set_fn_t,
+        &'a aom_codec_enc_cfg_t,
+    ),
+    SetErr(*mut aom_codec_priv_t, *const ::core::ffi::c_char),
+    Encode(
+        *mut aom_codec_alg_priv_t,
+        aom_codec_encode_fn_t,
+        *const aom_image_t,
+        i64,
+        ::core::ffi::c_ulong,
+        aom_enc_frame_flags_t,
+    ),
+}
+
+#[cfg(feature = "encode")]
+fn call_enc_ctx(op: EncCtxOp<'_>) -> aom_codec_err_t {
+    let mask = FE_DIVBYZERO | FE_UNDERFLOW | FE_OVERFLOW;
+    // SAFETY: callers pass an initialized encoder context/private pointer and
+    // live borrowed config/image pointers from the safe encoder entry points.
+    unsafe {
+        match op {
+            EncCtxOp::Init(c, f) => f.expect("non-null")(c),
+            EncCtxOp::SetCfg(p, f, cfg) => f.expect("non-null")(p, cfg),
+            EncCtxOp::SetErr(p, d) => {
+                if !p.is_null() {
+                    (*p).err_detail = d;
+                }
+                AOM_CODEC_OK
+            }
+            EncCtxOp::Encode(p, f, img, pts, dur, fl) => {
+                let fe = crate::platform::ferrisma_feenableexcept(mask) as i32;
+                let r = f.expect("non-null")(p, img, pts, dur, fl);
+                if fe != -1 {
+                    crate::platform::ferrisma_fedisableexcept(FE_ALL_EXCEPT);
+                    crate::platform::ferrisma_feenableexcept(fe);
+                }
+                r
+            }
+        }
+    }
 }
 
 #[cfg(feature = "encode")]
@@ -222,35 +318,29 @@ pub(crate) fn enc_open(
     cfg: &aom_codec_enc_cfg_t,
     flags: aom_codec_flags_t,
 ) -> Result<CodecContext, Error> {
-    let iface = aom_codec_av1_cx();
-    // SAFETY: `iface` is the static AV1 encoder interface, `cfg` is borrowed
-    // only during `init`, and `aom_codec_destroy` cleans up partial state on
-    // error after `error_from_ctx` copies any detail string.
-    unsafe {
-        let mut ctx = core::zeroed_codec_ctx();
-        if let Err((code, detail)) =
-            core::validate_enc_open((*iface).abi_version, (*iface).caps, cfg, flags)
-        {
-            ctx.err = code;
-            if let Some(msg) = detail {
-                ctx.err_detail = msg.as_ptr();
-            }
-            return Err(error_from_ctx(&ctx, code));
+    let (iface, _) = cx_iface_and_cfgs().expect("non-null static encoder interface");
+    let mut ctx = core::zeroed_codec_ctx();
+    if let Err((code, detail)) = core::validate_enc_open(iface.abi_version, iface.caps, cfg, flags)
+    {
+        ctx.err = code;
+        if let Some(msg) = detail {
+            ctx.err_detail = msg.as_ptr();
         }
-        ctx.iface = iface;
-        ctx.name = (*iface).name;
-        ctx.priv_0 = ::core::ptr::null_mut();
-        ctx.init_flags = flags;
-        ctx.config.enc = ::core::ptr::from_ref(cfg);
-        let res = ((*iface).init).expect("non-null function pointer")(&raw mut ctx);
-        ctx.err = res;
-        if res != AOM_CODEC_OK {
-            let err = error_from_ctx(&ctx, res);
-            aom_codec_destroy(&raw mut ctx);
-            return Err(err);
-        }
-        Ok(CodecContext::from_initialized(ctx))
+        return Err(error_from_ctx(&ctx, code));
     }
+    ctx.iface = ::core::ptr::from_ref(iface);
+    ctx.name = iface.name;
+    ctx.init_flags = flags;
+    ctx.config.enc = ::core::ptr::from_ref(cfg);
+    let res = call_enc_ctx(EncCtxOp::Init(&mut ctx, iface.init));
+    ctx.err = res;
+    let owned = CodecContext::from_initialized(ctx);
+    if res != AOM_CODEC_OK {
+        let err = owned.error(res);
+        drop(owned);
+        return Err(err);
+    }
+    Ok(owned)
 }
 
 #[cfg(feature = "encode")]
@@ -258,21 +348,17 @@ pub(crate) fn enc_set_config(
     ctx: &mut CodecContext,
     cfg: &aom_codec_enc_cfg_t,
 ) -> Result<(), Error> {
-    // SAFETY: `ctx.ctx` is an initialized encoder context and `cfg` is borrowed
-    // only for the duration of `cfg_set`.
-    let res = unsafe {
-        let raw = &raw mut ctx.ctx;
-        let res = if (*(*raw).iface).caps & AOM_CODEC_CAP_ENCODER as aom_codec_caps_t == 0 {
-            AOM_CODEC_INCAPABLE
-        } else {
-            ((*(*raw).iface).enc.cfg_set).expect("non-null function pointer")(
-                get_alg_priv(raw),
-                cfg,
-            )
-        };
-        (*raw).err = res;
-        res
+    let iface = ctx_iface(ctx);
+    let res = if iface.caps & AOM_CODEC_CAP_ENCODER as aom_codec_caps_t == 0 {
+        AOM_CODEC_INCAPABLE
+    } else {
+        call_enc_ctx(EncCtxOp::SetCfg(
+            ctx.ctx.priv_0.cast(),
+            iface.enc.cfg_set,
+            cfg,
+        ))
     };
+    ctx.ctx.err = res;
     if res == AOM_CODEC_OK {
         Ok(())
     } else {
@@ -289,41 +375,24 @@ pub(crate) fn enc_encode(
     flags: u32,
 ) -> Result<(), Error> {
     ctx.iter = ::core::ptr::null();
-    // SAFETY: `ctx.ctx` is an initialized encoder context; when `img` is
-    // `Some`, `Frame` has validated its plane pointers, strides, and extents
-    // for the call, and libaom copies input samples synchronously.
-    let res = unsafe {
-        let raw = &raw mut ctx.ctx;
-        let caps = (*(*raw).iface).caps;
-        let res = match core::validate_enc_encode(caps, (*raw).init_flags, img, duration) {
-            Err((code, detail)) => {
-                if let Some(msg) = detail {
-                    (*(*raw).priv_0).err_detail = msg.as_ptr();
-                }
-                code
+    let iface = ctx_iface(ctx);
+    let res = match core::validate_enc_encode(iface.caps, ctx.ctx.init_flags, img, duration) {
+        Err((code, detail)) => {
+            if let Some(msg) = detail {
+                call_enc_ctx(EncCtxOp::SetErr(ctx.ctx.priv_0, msg.as_ptr()));
             }
-            Ok(()) => {
-                let img_ptr = img.map_or(::core::ptr::null(), ::core::ptr::from_ref);
-                let float_excepts: i32 = crate::platform::ferrisma_feenableexcept(
-                    FE_DIVBYZERO | FE_UNDERFLOW | FE_OVERFLOW,
-                ) as i32;
-                let res = ((*(*raw).iface).enc.encode).expect("non-null function pointer")(
-                    get_alg_priv(raw),
-                    img_ptr,
-                    pts,
-                    duration as ::core::ffi::c_ulong,
-                    flags as aom_enc_frame_flags_t,
-                );
-                if float_excepts != -1 {
-                    crate::platform::ferrisma_fedisableexcept(FE_ALL_EXCEPT);
-                    crate::platform::ferrisma_feenableexcept(float_excepts);
-                }
-                res
-            }
-        };
-        (*raw).err = res;
-        res
+            code
+        }
+        Ok(()) => call_enc_ctx(EncCtxOp::Encode(
+            ctx.ctx.priv_0.cast(),
+            iface.enc.encode,
+            img.map_or(::core::ptr::null(), ::core::ptr::from_ref),
+            pts,
+            duration as ::core::ffi::c_ulong,
+            flags as aom_enc_frame_flags_t,
+        )),
     };
+    ctx.ctx.err = res;
     if res == AOM_CODEC_OK {
         Ok(())
     } else {
@@ -333,40 +402,42 @@ pub(crate) fn enc_encode(
 
 #[cfg(feature = "encode")]
 pub(crate) fn enc_next_packet(ctx: &mut CodecContext) -> Option<Packet<'_>> {
-    // SAFETY: `ctx.ctx` is an initialized encoder context and `ctx.iter` is
-    // owned by `ctx` and reset on every `enc_encode` call. Returned packet
-    // slices borrow `&mut ctx`, preventing any further encoder mutation while
-    // alive.
-    unsafe {
-        let raw = &raw mut ctx.ctx;
-        if (*(*raw).iface).caps & AOM_CODEC_CAP_ENCODER as aom_codec_caps_t == 0 {
-            (*raw).err = AOM_CODEC_INCAPABLE;
-            return None;
-        }
-        let pkt = ((*(*raw).iface).enc.get_cx_data).expect("non-null function pointer")(
-            get_alg_priv(raw),
-            &raw mut ctx.iter,
-        );
-        let pkt = pkt.as_ref()?;
-        if pkt.kind == AOM_CODEC_CX_FRAME_PKT {
-            let frame = pkt.data.frame;
-            let data = if frame.sz == 0 || frame.buf.is_null() {
+    let iface = ctx_iface(ctx);
+    if iface.caps & AOM_CODEC_CAP_ENCODER as aom_codec_caps_t == 0 {
+        ctx.ctx.err = AOM_CODEC_INCAPABLE;
+        return None;
+    }
+    let (get_cx, priv_0, iter) = (
+        iface.enc.get_cx_data.expect("non-null"),
+        ctx.ctx.priv_0.cast(),
+        &raw mut ctx.iter,
+    );
+    // SAFETY: `ctx.ctx` is an initialized encoder context; returned slice borrows `&mut ctx`.
+    let raw = unsafe {
+        let p = get_cx(priv_0, iter).as_ref()?;
+        let frame = (p.kind == AOM_CODEC_CX_FRAME_PKT).then(|| {
+            let f = p.data.frame;
+            let d = if f.sz == 0 || f.buf.is_null() {
                 &[]
             } else {
-                slice::from_raw_parts(frame.buf.cast::<u8>(), frame.sz)
+                slice::from_raw_parts(f.buf.cast(), f.sz)
             };
-            Some(Packet::Frame(FramePacket {
-                data,
-                pts: frame.pts,
-                duration: frame.duration as u64,
-                flags: FrameFlags::from_bits(frame.flags),
-                partition_id: frame.partition_id,
-                vis_frame_size: frame.vis_frame_size,
-            }))
-        } else {
-            Some(Packet::Other { kind: pkt.kind })
-        }
-    }
+            (f, d)
+        });
+        (p.kind, frame)
+    };
+    let (kind, frame) = raw;
+    let Some((f, data)) = frame else {
+        return Some(Packet::Other { kind });
+    };
+    Some(core::build_frame_packet(
+        data,
+        f.pts,
+        f.duration as u64,
+        f.flags,
+        f.partition_id,
+        f.vis_frame_size,
+    ))
 }
 
 // SAFETY: caller guarantees `list` points to the flexible-array `head` of an
@@ -377,16 +448,15 @@ pub unsafe extern "C-unwind" fn aom_codec_pkt_list_add(
     list: *mut aom_codec_pkt_list,
     pkt: *const aom_codec_cx_pkt,
 ) -> i32 {
-    let cnt = (*list).cnt;
-    let max = (*list).max;
-    if let Some(slot) = core::next_pkt_slot(cnt, max) {
-        let pkts_ptr = (&raw mut (*list).pkts).cast::<aom_codec_cx_pkt>();
-        pkts_ptr.add(slot).write(*pkt);
-        (*list).cnt = cnt.wrapping_add(1);
-        0
-    } else {
-        1
-    }
+    let Some(slot) = core::next_pkt_slot((*list).cnt, (*list).max) else {
+        return 1;
+    };
+    (&raw mut (*list).pkts)
+        .cast::<aom_codec_cx_pkt>()
+        .add(slot)
+        .write(*pkt);
+    (*list).cnt = (*list).cnt.wrapping_add(1);
+    0
 }
 
 // SAFETY: caller guarantees `list` points to the flexible-array `head` of an
@@ -398,16 +468,13 @@ pub unsafe extern "C-unwind" fn aom_codec_pkt_list_get(
     iter: *mut aom_codec_iter_t,
 ) -> *const aom_codec_cx_pkt_t {
     let base = (&raw const (*list).pkts).cast::<aom_codec_cx_pkt_t>();
-    if (*iter).is_null() {
-        *iter = base.cast();
-    }
-    let pkt = (*iter).cast::<aom_codec_cx_pkt_t>();
-    if (pkt.offset_from(base) as usize) < (*list).cnt as usize {
-        *iter = pkt.add(1).cast();
-        pkt
-    } else {
-        ::core::ptr::null()
-    }
+    core::pkt_list_get_flow(
+        base,
+        (*list).cnt,
+        &mut *iter,
+        |p, b| p.offset_from(b),
+        |p| p.add(1),
+    )
 }
 
 #[cfg(test)]
