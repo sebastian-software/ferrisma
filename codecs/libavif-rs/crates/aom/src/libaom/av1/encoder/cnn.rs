@@ -11,10 +11,6 @@
 
 // Ported from upstream/aom/av1/encoder/cnn.c.
 
-use core::mem::MaybeUninit;
-
-use crate::aom_util::aom_thread::aom_get_worker_interface;
-use crate::av1::common::av1_rtcd::av1_cnn_convolve_no_maxpool_padding_valid;
 use crate::av1::encoder::types::*;
 
 #[derive(Copy, Clone)]
@@ -1764,15 +1760,6 @@ mod safe {
     }
 
     #[inline]
-    pub(super) fn plane_span(w: i32, h: i32, stride: i32) -> usize {
-        if h > 0 && w > 0 {
-            ((h - 1) * stride + w) as usize
-        } else {
-            0
-        }
-    }
-
-    #[inline]
     pub(super) fn layer_weight_len(lc: &CNN_LAYER_CONFIG) -> usize {
         (lc.filter_height as usize)
             * (lc.filter_width as usize)
@@ -1886,191 +1873,504 @@ mod safe {
     }
 }
 
-// SAFETY: caller guarantees `layer_config` is valid and `out_width`/`out_height`
-// are valid for writes.
-pub unsafe extern "C-unwind" fn av1_find_cnn_layer_output_size(
-    in_width: i32,
-    in_height: i32,
-    layer_config: *const CNN_LAYER_CONFIG,
-    out_width: *mut i32,
-    out_height: *mut i32,
-) {
-    let (w, h) = safe::find_cnn_layer_output_size(in_width, in_height, &*layer_config);
-    out_width.write(w);
-    out_height.write(h);
-}
+mod env {
+    use core::marker::PhantomData;
+    use core::mem::MaybeUninit;
+    use core::ptr;
 
-// SAFETY: caller guarantees `cnn_config` is valid and `out_width`/`out_height`/
-// `out_channels` have space for every `output_num` declared in `cnn_config`.
-pub unsafe extern "C-unwind" fn av1_find_cnn_output_size(
-    in_width: i32,
-    in_height: i32,
-    cnn_config: *const CNN_CONFIG,
-    out_width: *mut i32,
-    out_height: *mut i32,
-    out_channels: *mut i32,
-) {
-    safe::find_cnn_output_size(in_width, in_height, &*cnn_config, |idx, w, h, c| {
-        out_width.add(idx).write(w);
-        out_height.add(idx).write(h);
-        out_channels.add(idx).write(c);
-    });
-}
+    use crate::aom_util::aom_thread::aom_get_worker_interface;
+    use crate::av1::common::av1_rtcd::av1_cnn_convolve_no_maxpool_padding_valid;
+    use crate::av1::encoder::types::*;
+    use crate::types::AVxWorker;
 
-// SAFETY: caller guarantees `output` and `add` each point to `channels` plane
-// pointers covering `height` rows of `width` floats at `stride`, and `output`
-// does not alias `add`.
-pub unsafe extern "C-unwind" fn av1_cnn_add_c(
-    output: *mut *mut f32,
-    channels: i32,
-    width: i32,
-    height: i32,
-    stride: i32,
-    add: *mut *const f32,
-) {
-    let (w, s) = (width as usize, stride as isize);
-    safe::cnn_add_planes(channels, width, height, |c, i, f| {
-        f(
-            core::slice::from_raw_parts_mut((*output.add(c)).offset(i as isize * s), w),
-            core::slice::from_raw_parts((*add.add(c)).offset(i as isize * s), w),
-        );
-    });
-}
+    use super::{convolve_layer, safe, CONVOLVE_OPS};
 
-// SAFETY: caller guarantees `output` points to `channels` plane pointers each
-// covering `height` rows of `width` initialized writable floats at `stride`.
-pub unsafe extern "C-unwind" fn av1_cnn_activate_c(
-    output: *mut *mut f32,
-    channels: i32,
-    width: i32,
-    height: i32,
-    stride: i32,
-    layer_activation: ACTIVATION,
-) {
-    let (w, s) = (width as usize, stride as isize);
-    safe::cnn_activate_planes(channels, width, height, layer_activation, |c, i, f| {
-        f(core::slice::from_raw_parts_mut(
-            (*output.add(c)).offset(i as isize * s),
-            w,
-        ));
-    });
-}
+    #[cold]
+    #[inline(never)]
+    fn fail(msg: &'static str) -> ! {
+        panic!("{msg}");
+    }
 
-// SAFETY: caller guarantees `input`, `cfg`, and `output` point to valid buffers
-// matching the layer dimensions and strides, with output channels touched by
-// `f` exclusively owned by this thread.
-unsafe fn with_layer_slices(
-    input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    cfg: &CNN_LAYER_CONFIG,
-    output: *mut *mut f32,
-    out_stride: i32,
-    f: impl FnOnce(
-        &safe::LayerConvSpec<'_>,
-        &[&[f32]],
-        i32,
-        i32,
-        &mut dyn FnMut(usize, &mut dyn FnMut(&mut [MaybeUninit<f32>])),
-    ),
-) {
-    let (in_ch, out_ch, w_len, out_span, out_w, out_h) =
-        safe::layer_buffer_dims(in_width, in_height, cfg, out_stride);
-    let in_span = safe::plane_span(in_width, in_height, in_stride);
-    let mut storage: [&[f32]; 256] = [&[]; 256];
-    for (k, slot) in storage.iter_mut().take(in_ch).enumerate() {
-        if in_span > 0 {
-            *slot = core::slice::from_raw_parts(*input.add(k), in_span);
+    #[inline(always)]
+    fn check(cond: bool, msg: &'static str) {
+        if !cond {
+            fail(msg);
         }
     }
-    let spec = safe::LayerConvSpec {
-        in_width,
-        in_height,
-        in_stride: in_stride as usize,
-        cfg,
-        weights: if w_len == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(cfg.weights, w_len)
-        },
-        bias: if out_ch == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(cfg.bias, out_ch)
-        },
-        out_stride,
-    };
-    let mut out_ch_cb = |ch: usize, cb: &mut dyn FnMut(&mut [MaybeUninit<f32>])| {
-        cb(if out_span == 0 {
-            &mut []
-        } else {
-            core::slice::from_raw_parts_mut((*output.add(ch)).cast::<MaybeUninit<f32>>(), out_span)
-        });
-    };
-    f(&spec, &storage[..in_ch], out_w, out_h, &mut out_ch_cb);
-}
 
-// SAFETY: caller guarantees `layer_config` is valid with `PADDING_VALID`,
-// `input` points to `in_channels` readable planes, `output` points to
-// `out_channels` writable (possibly uninitialized) planes whose channels
-// `start_idx, start_idx + channel_step, ...` are exclusively owned by this thread.
-pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_c(
-    input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    layer_config: *const CNN_LAYER_CONFIG,
-    output: *mut *mut f32,
-    out_stride: i32,
-    start_idx: i32,
-    cstep: i32,
-    channel_step: i32,
-) {
-    let cfg = &*layer_config;
-    safe::assert_valid_padding_layer(cfg);
-    with_layer_slices(
-        input,
-        in_width,
-        in_height,
-        in_stride,
-        cfg,
-        output,
-        out_stride,
-        |spec, inp, _, _, cb| {
-            safe::convolve_no_maxpool_padding_valid_dispatch(
-                spec,
-                inp,
-                start_idx,
-                cstep as usize,
-                channel_step,
-                cb,
+    #[inline(always)]
+    fn checked_row_offset(row: isize, stride: i32, col: isize, len: usize) -> isize {
+        let row_i64 = i64::try_from(row).unwrap_or_else(|_| fail("cnn row offset overflow"));
+        let off = row_i64
+            .checked_mul(i64::from(stride))
+            .and_then(|v| v.checked_add(i64::try_from(col).ok()?))
+            .unwrap_or_else(|| fail("cnn stride offset overflow"));
+        let _ = off
+            .checked_add(i64::try_from(len).unwrap_or_else(|_| fail("cnn row len overflow")))
+            .unwrap_or_else(|| fail("cnn row end overflow"));
+        isize::try_from(off).unwrap_or_else(|_| fail("cnn isize offset overflow"))
+    }
+
+    #[inline(always)]
+    fn checked_plane_span(w: i32, h: i32, stride: i32) -> usize {
+        if h <= 0 || w <= 0 {
+            return 0;
+        }
+        check(stride >= 0, "cnn negative stride");
+        let rows_m1 = (h as u64) - 1;
+        let span = rows_m1
+            .checked_mul(stride as u64)
+            .and_then(|v| v.checked_add(w as u64))
+            .unwrap_or_else(|| fail("cnn plane span overflow"));
+        usize::try_from(span).unwrap_or_else(|_| fail("cnn plane span usize overflow"))
+    }
+
+    #[inline(always)]
+    fn check_non_overlapping<T>(a: *const T, b: *const T, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let bytes = len
+            .checked_mul(core::mem::size_of::<T>())
+            .unwrap_or_else(|| fail("cnn byte span overflow"));
+        let (aa, ba) = (a.addr(), b.addr());
+        let ae = aa
+            .checked_add(bytes)
+            .unwrap_or_else(|| fail("cnn ptr end overflow"));
+        let be = ba
+            .checked_add(bytes)
+            .unwrap_or_else(|| fail("cnn ptr end overflow"));
+        check(!(aa < be && ba < ae), "cnn overlapping output/add rows");
+    }
+
+    pub(super) enum RawCnn {
+        Add(*mut *mut f32, *mut *const f32, i32, i32, i32, i32),
+        Activate(*mut *mut f32, i32, i32, i32, i32, ACTIVATION),
+        Batchnorm(
+            *mut *mut f32,
+            i32,
+            i32,
+            i32,
+            i32,
+            *const f32,
+            *const f32,
+            *const f32,
+            *const f32,
+        ),
+        LayerValid(
+            *mut *const f32,
+            i32,
+            i32,
+            i32,
+            *const CNN_LAYER_CONFIG,
+            *mut *mut f32,
+            i32,
+            i32,
+            i32,
+            i32,
+        ),
+        LayerConvolve(
+            *mut *const f32,
+            i32,
+            i32,
+            i32,
+            *const CNN_LAYER_CONFIG,
+            *mut *mut f32,
+            i32,
+            i32,
+            i32,
+        ),
+        LayerDeconvolve(
+            *mut *const f32,
+            i32,
+            i32,
+            i32,
+            *const CNN_LAYER_CONFIG,
+            *mut *mut f32,
+            i32,
+        ),
+        Predict(
+            *mut *const f32,
+            i32,
+            i32,
+            i32,
+            *const CNN_CONFIG,
+            *const CNN_THREAD_DATA,
+            *mut CNN_MULTI_OUT,
+        ),
+        PredictImgU8(
+            *mut *mut u8,
+            i32,
+            i32,
+            i32,
+            *const CNN_CONFIG,
+            *const CNN_THREAD_DATA,
+            *mut CNN_MULTI_OUT,
+        ),
+        PredictImgU16(
+            *mut *mut u16,
+            i32,
+            i32,
+            i32,
+            *const CNN_CONFIG,
+            *const CNN_THREAD_DATA,
+            i32,
+            *mut CNN_MULTI_OUT,
+        ),
+    }
+
+    enum LowOp<'b> {
+        PtrConst(*mut *const f32, usize),
+        PtrMut(*mut *mut f32, usize),
+        PtrU8(*mut *mut u8, usize),
+        PtrU16(*mut *mut u16, usize),
+        SliceF32(*const f32, usize),
+        SliceMutF32(*mut f32, usize, &'b mut dyn FnMut(&mut [f32])),
+        SlicePairF32(
+            *mut f32,
+            *const f32,
+            usize,
+            &'b mut dyn FnMut(&mut [f32], &[f32]),
+        ),
+        SliceUninitF32(
+            *mut MaybeUninit<f32>,
+            usize,
+            &'b mut dyn FnMut(&mut [MaybeUninit<f32>]),
+        ),
+        RowU8(*const u8, usize, &'b mut dyn FnMut(&[u8])),
+        RowU16(*const u16, usize, &'b mut dyn FnMut(&[u16])),
+        LayerCfg(*const CNN_LAYER_CONFIG),
+        CnnCfg(*const CNN_CONFIG),
+        ThreadData(*const CNN_THREAD_DATA),
+        MultiOut(*mut CNN_MULTI_OUT),
+        ReadI32(*const i32, usize),
+        WriteF32(*mut f32, usize, f32),
+        CopyF32(*const f32, *mut f32, usize),
+        RtcdValid(
+            *mut *const f32,
+            i32,
+            i32,
+            i32,
+            *const CNN_LAYER_CONFIG,
+            *mut *mut f32,
+            i32,
+            i32,
+            i32,
+            i32,
+        ),
+        WorkerLaunch(*mut AVxWorker, usize, *mut CONVOLVE_OPS, bool),
+        WorkerSync(*mut AVxWorker, usize),
+    }
+
+    enum LowRes<'b> {
+        Unit,
+        PtrConst(*const f32),
+        PtrMut(*mut f32),
+        PtrU8(*mut u8),
+        PtrU16(*mut u16),
+        SliceF32(&'b [f32]),
+        LayerCfg(&'b CNN_LAYER_CONFIG),
+        CnnCfg(&'b CNN_CONFIG),
+        ThreadData(*mut AVxWorker, i32),
+        MultiOut(i32, *mut *mut f32, *const i32, *const i32),
+        I32(i32),
+    }
+
+    impl LowRes<'_> {
+        #[inline(always)]
+        fn u<T>(_: T) -> Self {
+            Self::Unit
+        }
+    }
+
+    pub(super) struct CnnEnv<'a> {
+        raw: RawCnn,
+        _marker: PhantomData<&'a ()>,
+    }
+
+    impl<'a> CnnEnv<'a> {
+        // SAFETY: caller guarantees all raw pointers inside `raw` satisfy the
+        // preconditions of the corresponding `av1_cnn_*` entry point for `'a`,
+        // with disjoint readable input and writable output buffers matching the
+        // configured dimensions, strides, and worker partition.
+        #[inline(always)]
+        pub(super) unsafe fn new(raw: RawCnn) -> Self {
+            Self {
+                raw,
+                _marker: PhantomData,
+            }
+        }
+
+        #[inline(always)]
+        fn exec<'b>(&'b self, op: LowOp<'b>) -> LowRes<'b> {
+            use core::slice::{from_raw_parts as rp, from_raw_parts_mut as rpm};
+            use LowOp as O;
+            use LowRes as R;
+            // SAFETY: every caller inside `mod env` validates non-null pointers,
+            // positive lengths (zero-len ops short-circuit before `exec`),
+            // overflow-checked offsets/spans, channel/output bounds, and
+            // non-overlapping spans before calling `exec`, relying on
+            // `CnnEnv::new`'s contract for backing allocations.
+            unsafe {
+                match op {
+                    O::PtrConst(p, i) => R::PtrConst(*p.add(i)),
+                    O::PtrMut(p, i) => R::PtrMut(*p.add(i)),
+                    O::PtrU8(p, i) => R::PtrU8(*p.add(i)),
+                    O::PtrU16(p, i) => R::PtrU16(*p.add(i)),
+                    O::SliceF32(p, n) => R::SliceF32(rp(p, n)),
+                    O::SliceMutF32(p, n, f) => R::u(f(rpm(p, n))),
+                    O::SlicePairF32(d, s, n, f) => R::u(f(rpm(d, n), rp(s, n))),
+                    O::SliceUninitF32(p, n, f) => R::u(f(rpm(p, n))),
+                    O::RowU8(p, n, f) => R::u(f(rp(p, n))),
+                    O::RowU16(p, n, f) => R::u(f(rp(p, n))),
+                    O::LayerCfg(p) => R::LayerCfg(&*p),
+                    O::CnnCfg(p) => R::CnnCfg(&*p),
+                    O::ThreadData(p) => R::ThreadData((*p).workers, (*p).num_workers),
+                    O::MultiOut(p) => {
+                        let m = &*p;
+                        R::MultiOut(
+                            m.num_outputs,
+                            m.output_buffer,
+                            m.output_channels,
+                            m.output_strides,
+                        )
+                    }
+                    O::ReadI32(p, i) => R::I32(*p.add(i)),
+                    O::WriteF32(p, i, v) => R::u(p.add(i).write(v)),
+                    O::CopyF32(s, d, n) => R::u(ptr::copy_nonoverlapping(s, d, n)),
+                    O::RtcdValid(a, b, c, d, e, f, g, h, i, j) => {
+                        let rv = av1_cnn_convolve_no_maxpool_padding_valid.unwrap();
+                        R::u(rv(a, b, c, d, e, f, g, h, i, j))
+                    }
+                    O::WorkerLaunch(ws, th, op, last) => {
+                        let (wi, w) = (&*aom_get_worker_interface(), ws.add(th));
+                        (wi.reset).unwrap()(w);
+                        (*w).hook = Some(convolve_layer);
+                        ((*w).data1, (*w).data2) = (op.cast(), ptr::null_mut());
+                        R::u(if last {
+                            (wi.execute).unwrap()(w)
+                        } else {
+                            (wi.launch).unwrap()(w)
+                        })
+                    }
+                    O::WorkerSync(ws, th) => {
+                        R::u(((*aom_get_worker_interface()).sync).unwrap()(ws.add(th)))
+                    }
+                }
+            }
+        }
+
+        #[inline(always)]
+        fn slice_f32(&self, p: *const f32, len: usize) -> &[f32] {
+            if len == 0 {
+                return &[];
+            }
+            check(!p.is_null(), "cnn null f32 slice pointer");
+            let LowRes::SliceF32(s) = self.exec(LowOp::SliceF32(p, len)) else {
+                unreachable!()
+            };
+            s
+        }
+
+        #[inline(always)]
+        fn ptr_const(&self, p: *mut *const f32, idx: usize) -> *const f32 {
+            check(!p.is_null(), "cnn null input plane table");
+            let LowRes::PtrConst(q) = self.exec(LowOp::PtrConst(p, idx)) else {
+                unreachable!()
+            };
+            q
+        }
+
+        #[inline(always)]
+        fn ptr_mut(&self, p: *mut *mut f32, idx: usize) -> *mut f32 {
+            check(!p.is_null(), "cnn null output plane table");
+            let LowRes::PtrMut(q) = self.exec(LowOp::PtrMut(p, idx)) else {
+                unreachable!()
+            };
+            q
+        }
+
+        fn with_layer_slices_inner(
+            &self,
+            input: *mut *const f32,
+            in_width: i32,
+            in_height: i32,
+            in_stride: i32,
+            cfg: &CNN_LAYER_CONFIG,
+            output: *mut *mut f32,
+            out_stride: i32,
+            f: impl FnOnce(
+                &safe::LayerConvSpec<'_>,
+                &[&[f32]],
+                i32,
+                i32,
+                &mut dyn FnMut(usize, &mut dyn FnMut(&mut [MaybeUninit<f32>])),
+            ),
+        ) {
+            check(
+                cfg.in_channels >= 0
+                    && cfg.in_channels <= 256
+                    && cfg.out_channels >= 0
+                    && cfg.out_channels <= 256
+                    && cfg.filter_width >= 0
+                    && cfg.filter_height >= 0
+                    && in_stride >= 0
+                    && out_stride >= 0,
+                "cnn invalid layer dims",
             );
-        },
-    );
-}
+            let (in_ch, out_ch, w_len, out_span, out_w, out_h) =
+                safe::layer_buffer_dims(in_width, in_height, cfg, out_stride);
+            let in_span = checked_plane_span(in_width, in_height, in_stride);
+            let _ = checked_plane_span(out_w, out_h, out_stride);
+            let mut storage: [&[f32]; 256] = [&[]; 256];
+            for (k, slot) in storage.iter_mut().take(in_ch).enumerate() {
+                if in_span > 0 {
+                    *slot = self.slice_f32(self.ptr_const(input, k), in_span);
+                }
+            }
+            let spec = safe::LayerConvSpec {
+                in_width,
+                in_height,
+                in_stride: in_stride as usize,
+                cfg,
+                weights: self.slice_f32(cfg.weights, w_len),
+                bias: self.slice_f32(cfg.bias, out_ch),
+                out_stride,
+            };
+            let mut out_ch_cb = |ch: usize, cb: &mut dyn FnMut(&mut [MaybeUninit<f32>])| {
+                check(ch < out_ch, "cnn output channel OOB");
+                if out_span == 0 {
+                    cb(&mut []);
+                } else {
+                    let p = self.ptr_mut(output, ch);
+                    check(!p.is_null(), "cnn null output plane");
+                    self.exec(LowOp::SliceUninitF32(
+                        p.cast::<MaybeUninit<f32>>(),
+                        out_span,
+                        cb,
+                    ));
+                }
+            };
+            f(&spec, &storage[..in_ch], out_w, out_h, &mut out_ch_cb);
+        }
 
-// SAFETY: caller guarantees `layer_config` is valid with `deconvolve == 0`,
-// `input` points to `in_channels` readable planes, and `output` points to
-// `out_channels` writable planes partitioned across threads by `(start_idx, step)`.
-unsafe fn av1_cnn_convolve(
-    input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    layer_config: *const CNN_LAYER_CONFIG,
-    output: *mut *mut f32,
-    out_stride: i32,
-    start_idx: i32,
-    step: i32,
-) {
-    let cfg = &*layer_config;
-    match safe::classify_convolve(cfg, step) {
-        safe::ConvolveMode::NoMaxpoolValidRtcd {
-            cstep,
-            channel_step,
-        } => {
-            av1_cnn_convolve_no_maxpool_padding_valid.unwrap()(
+        fn run_convolve_mt_inner(
+            &self,
+            input: *mut *const f32,
+            in_width: i32,
+            in_height: i32,
+            in_stride: i32,
+            layer_config: *const CNN_LAYER_CONFIG,
+            thread_data: *const CNN_THREAD_DATA,
+            output: *mut *mut f32,
+            out_stride: i32,
+        ) {
+            check(!thread_data.is_null(), "cnn null thread_data");
+            let LowRes::ThreadData(workers, nw) = self.exec(LowOp::ThreadData(thread_data)) else {
+                unreachable!()
+            };
+            safe::assert_workers_non_null(!workers.is_null());
+            let (mut ops, active) = safe::build_convolve_ops(
+                input,
+                in_width,
+                in_height,
+                in_stride,
+                layer_config,
+                output,
+                out_stride,
+                nw,
+            );
+            for th in 0..active {
+                check(!workers.is_null(), "cnn null workers");
+                self.exec(LowOp::WorkerLaunch(
+                    workers,
+                    th,
+                    ops.as_mut_ptr().wrapping_add(th),
+                    th as i32 == nw - 1,
+                ));
+            }
+            for th in 0..active {
+                self.exec(LowOp::WorkerSync(workers, th));
+            }
+        }
+
+        pub(super) fn run_add(&mut self) {
+            let RawCnn::Add(output, add, channels, width, height, stride) = self.raw else {
+                fail("cnn env variant mismatch");
+            };
+            if channels <= 0 || width <= 0 || height <= 0 {
+                return;
+            }
+            check(stride >= 0, "cnn add negative stride");
+            let w = width as usize;
+            let ch_n = channels as usize;
+            safe::cnn_add_planes(channels, width, height, |c, i, f| {
+                check(c < ch_n, "cnn add channel OOB");
+                let off = checked_row_offset(i as isize, stride, 0, w);
+                let dp = self.ptr_mut(output, c);
+                let sp = self.ptr_const(add, c);
+                check(!dp.is_null() && !sp.is_null(), "cnn add null plane");
+                let (dr, sr) = (dp.wrapping_offset(off), sp.wrapping_offset(off));
+                check_non_overlapping(dr.cast_const(), sr, w);
+                let mut cb = f;
+                self.exec(LowOp::SlicePairF32(dr, sr, w, &mut cb));
+            });
+        }
+
+        pub(super) fn run_activate(&mut self) {
+            let RawCnn::Activate(output, channels, width, height, stride, act) = self.raw else {
+                fail("cnn env variant mismatch");
+            };
+            if channels <= 0 || width <= 0 || height <= 0 {
+                safe::cnn_activate_planes(channels, width, height, act, |_, _, _| {});
+                return;
+            }
+            check(stride >= 0, "cnn activate negative stride");
+            let w = width as usize;
+            let ch_n = channels as usize;
+            safe::cnn_activate_planes(channels, width, height, act, |c, i, f| {
+                check(c < ch_n, "cnn activate channel OOB");
+                let off = checked_row_offset(i as isize, stride, 0, w);
+                let dp = self.ptr_mut(output, c);
+                check(!dp.is_null(), "cnn activate null plane");
+                let mut cb = f;
+                self.exec(LowOp::SliceMutF32(dp.wrapping_offset(off), w, &mut cb));
+            });
+        }
+
+        pub(super) fn run_batchnorm(&mut self) {
+            let RawCnn::Batchnorm(image, channels, width, height, stride, gamma, beta, mean, std) =
+                self.raw
+            else {
+                fail("cnn env variant mismatch");
+            };
+            safe::assert_batchnorm_non_null(!gamma.is_null() && !beta.is_null() && !std.is_null());
+            if channels <= 0 || width <= 0 || height <= 0 {
+                return;
+            }
+            check(stride >= 0, "cnn batchnorm negative stride");
+            let (ch, w) = (channels as usize, width as usize);
+            safe::cnn_batchnorm_planes(
+                channels,
+                width,
+                height,
+                self.slice_f32(gamma, ch),
+                self.slice_f32(beta, ch),
+                self.slice_f32(mean, ch),
+                self.slice_f32(std, ch),
+                |c, row, f| {
+                    check(c < ch, "cnn batchnorm channel OOB");
+                    let off = checked_row_offset(row as isize, stride, 0, w);
+                    let dp = self.ptr_mut(image, c);
+                    check(!dp.is_null(), "cnn batchnorm null plane");
+                    let mut cb = f;
+                    self.exec(LowOp::SliceMutF32(dp.wrapping_offset(off), w, &mut cb));
+                },
+            );
+        }
+
+        pub(super) fn run_layer_valid(&mut self) {
+            let RawCnn::LayerValid(
                 input,
                 in_width,
                 in_height,
@@ -2081,35 +2381,501 @@ unsafe fn av1_cnn_convolve(
                 start_idx,
                 cstep,
                 channel_step,
+            ) = self.raw
+            else {
+                fail("cnn env variant mismatch");
+            };
+            check(!layer_config.is_null(), "cnn null layer_config");
+            let LowRes::LayerCfg(cfg) = self.exec(LowOp::LayerCfg(layer_config)) else {
+                unreachable!()
+            };
+            safe::assert_valid_padding_layer(cfg);
+            check(
+                cstep >= 0 && channel_step > 0 && start_idx >= 0,
+                "cnn valid bad step",
+            );
+            self.with_layer_slices_inner(
+                input,
+                in_width,
+                in_height,
+                in_stride,
+                cfg,
+                output,
+                out_stride,
+                |spec, inp, _, _, cb| {
+                    safe::convolve_no_maxpool_padding_valid_dispatch(
+                        spec,
+                        inp,
+                        start_idx,
+                        cstep as usize,
+                        channel_step,
+                        cb,
+                    );
+                },
             );
         }
-        safe::ConvolveMode::InvalidPadding => {}
-        mode => with_layer_slices(
-            input,
-            in_width,
-            in_height,
-            in_stride,
-            cfg,
-            output,
-            out_stride,
-            |spec, inp, _, _, cb| {
-                safe::convolve_sliced_dispatch(
-                    mode,
-                    spec,
-                    inp,
-                    start_idx,
-                    step,
-                    cb,
-                    |ch, idx, v| {
-                        (*output.add(ch)).add(idx).write(v);
+
+        pub(super) fn run_convolve(&mut self) {
+            let RawCnn::LayerConvolve(
+                input,
+                in_width,
+                in_height,
+                in_stride,
+                layer_config,
+                output,
+                out_stride,
+                start_idx,
+                step,
+            ) = self.raw
+            else {
+                fail("cnn env variant mismatch");
+            };
+            check(!layer_config.is_null(), "cnn null layer_config");
+            let LowRes::LayerCfg(cfg) = self.exec(LowOp::LayerCfg(layer_config)) else {
+                unreachable!()
+            };
+            match safe::classify_convolve(cfg, step) {
+                safe::ConvolveMode::NoMaxpoolValidRtcd {
+                    cstep,
+                    channel_step,
+                } => {
+                    self.exec(LowOp::RtcdValid(
+                        input,
+                        in_width,
+                        in_height,
+                        in_stride,
+                        layer_config,
+                        output,
+                        out_stride,
+                        start_idx,
+                        cstep,
+                        channel_step,
+                    ));
+                }
+                safe::ConvolveMode::InvalidPadding => {}
+                mode => {
+                    let out_ch = cfg.out_channels.max(0) as usize;
+                    let (ow, oh) = safe::find_cnn_layer_output_size(in_width, in_height, cfg);
+                    let out_span = checked_plane_span(ow, oh, out_stride);
+                    self.with_layer_slices_inner(
+                        input,
+                        in_width,
+                        in_height,
+                        in_stride,
+                        cfg,
+                        output,
+                        out_stride,
+                        |spec, inp, _, _, cb| {
+                            safe::convolve_sliced_dispatch(
+                                mode,
+                                spec,
+                                inp,
+                                start_idx,
+                                step,
+                                cb,
+                                |ch, idx, v| {
+                                    check(ch < out_ch && idx < out_span, "cnn convolve write OOB");
+                                    let p = self.ptr_mut(output, ch);
+                                    check(!p.is_null(), "cnn convolve null output plane");
+                                    self.exec(LowOp::WriteF32(p, idx, v));
+                                },
+                            );
+                        },
+                    );
+                }
+            }
+        }
+
+        pub(super) fn run_deconvolve(&mut self) {
+            let RawCnn::LayerDeconvolve(
+                input,
+                in_width,
+                in_height,
+                in_stride,
+                layer_config,
+                output,
+                out_stride,
+            ) = self.raw
+            else {
+                fail("cnn env variant mismatch");
+            };
+            check(!layer_config.is_null(), "cnn null layer_config");
+            let LowRes::LayerCfg(cfg) = self.exec(LowOp::LayerCfg(layer_config)) else {
+                unreachable!()
+            };
+            if safe::validate_deconvolve_layer(cfg) {
+                self.with_layer_slices_inner(
+                    input,
+                    in_width,
+                    in_height,
+                    in_stride,
+                    cfg,
+                    output,
+                    out_stride,
+                    |spec, inp, ow, oh, cb| {
+                        safe::deconvolve_dispatch(spec, inp, ow, oh, cb);
                     },
                 );
-            },
-        ),
+            }
+        }
+
+        fn run_predict_inner(
+            &self,
+            input: *mut *const f32,
+            in_width: i32,
+            in_height: i32,
+            in_stride: i32,
+            cnn_config: *const CNN_CONFIG,
+            thread_data: *const CNN_THREAD_DATA,
+            output_struct: *mut CNN_MULTI_OUT,
+        ) -> bool {
+            check(
+                !cnn_config.is_null() && !thread_data.is_null() && !output_struct.is_null(),
+                "cnn predict null arg",
+            );
+            let LowRes::CnnCfg(cfg) = self.exec(LowOp::CnnCfg(cnn_config)) else {
+                unreachable!()
+            };
+            let LowRes::ThreadData(_, num_workers) = self.exec(LowOp::ThreadData(thread_data))
+            else {
+                unreachable!()
+            };
+            let LowRes::MultiOut(num_outputs, out_buf, out_chs, out_strides) =
+                self.exec(LowOp::MultiOut(output_struct))
+            else {
+                unreachable!()
+            };
+            check(
+                (0..=4).contains(&num_outputs)
+                    && cfg.num_layers >= 0
+                    && (cfg.num_layers as usize) <= cfg.layer_config.len(),
+                "cnn predict invalid config",
+            );
+            let in_ch0 = cfg.layer_config[0].in_channels;
+            check(
+                (0..=256).contains(&in_ch0),
+                "cnn predict invalid in_channels",
+            );
+            let in_ch0 = in_ch0 as usize;
+            let in_span = checked_plane_span(in_width, in_height, in_stride);
+            let mut in_planes: [&[f32]; 256] = [&[]; 256];
+            for (c, slot) in in_planes.iter_mut().take(in_ch0).enumerate() {
+                if in_span > 0 {
+                    *slot = self.slice_f32(self.ptr_const(input, c), in_span);
+                }
+            }
+            let mut out_ptrs = [ptr::null_mut::<*mut f32>(); 4];
+            let mut out_ch_counts = [0usize; 4];
+            let mut out_stride_vals = [0i32; 4];
+            if num_outputs > 0 {
+                check(
+                    !out_buf.is_null() && !out_chs.is_null() && !out_strides.is_null(),
+                    "cnn predict null output arrays",
+                );
+                out_ptrs[0] = out_buf;
+                for i in 0..(num_outputs as usize) {
+                    let LowRes::I32(ch) = self.exec(LowOp::ReadI32(out_chs, i)) else {
+                        unreachable!()
+                    };
+                    let LowRes::I32(st) = self.exec(LowOp::ReadI32(out_strides, i)) else {
+                        unreachable!()
+                    };
+                    check(ch >= 0 && st >= 0, "cnn predict negative out ch/stride");
+                    out_ch_counts[i] = ch as usize;
+                    out_stride_vals[i] = st;
+                    if i > 0 {
+                        out_ptrs[i] = out_ptrs[i - 1].wrapping_add(out_ch_counts[i - 1]);
+                    }
+                }
+            }
+            safe::cnn_predict_core(
+                cfg,
+                &in_planes[..in_ch0],
+                in_width,
+                in_height,
+                in_stride,
+                num_workers,
+                |l| {
+                    let lc = &cfg.layer_config[l];
+                    check(
+                        lc.out_channels >= 0 && lc.in_channels >= 0,
+                        "cnn predict negative channels",
+                    );
+                    let (oc, wl, bn) = (
+                        lc.out_channels as usize,
+                        safe::layer_weight_len(lc),
+                        &lc.bn_params,
+                    );
+                    safe::LayerWeights {
+                        weights: self.slice_f32(lc.weights, wl),
+                        bias: self.slice_f32(lc.bias, oc),
+                        bn: (!bn.bn_gamma.is_null()).then(|| {
+                            safe::assert_batchnorm_non_null(
+                                !bn.bn_beta.is_null() && !bn.bn_std.is_null(),
+                            );
+                            (
+                                self.slice_f32(bn.bn_gamma, oc),
+                                self.slice_f32(bn.bn_beta, oc),
+                                self.slice_f32(bn.bn_mean, oc),
+                                self.slice_f32(bn.bn_std, oc),
+                            )
+                        }),
+                    }
+                },
+                |l, ip, op, iw, ih, ow, mt| {
+                    let lc = &cfg.layer_config[l];
+                    if mt {
+                        self.run_convolve_mt_inner(
+                            ip.as_mut_ptr(),
+                            iw,
+                            ih,
+                            iw,
+                            lc,
+                            thread_data,
+                            op.as_mut_ptr(),
+                            ow,
+                        );
+                    } else {
+                        self.exec(LowOp::RtcdValid(
+                            ip.as_mut_ptr(),
+                            iw,
+                            ih,
+                            iw,
+                            lc,
+                            op.as_mut_ptr(),
+                            ow,
+                            0,
+                            lc.in_channels * lc.out_channels,
+                            1,
+                        ));
+                    }
+                },
+                |oi, c, r, row| {
+                    check(
+                        oi < num_outputs as usize && c < out_ch_counts[oi],
+                        "cnn predict output OOB",
+                    );
+                    let dst_base = self.ptr_mut(out_ptrs[oi], c);
+                    check(!dst_base.is_null(), "cnn predict null output plane");
+                    let off = checked_row_offset(r as isize, out_stride_vals[oi], 0, row.len());
+                    self.exec(LowOp::CopyF32(
+                        row.as_ptr(),
+                        dst_base.wrapping_offset(off),
+                        row.len(),
+                    ));
+                },
+            )
+        }
+
+        pub(super) fn run_predict(&mut self) -> bool {
+            let RawCnn::Predict(
+                input,
+                in_width,
+                in_height,
+                in_stride,
+                cnn_config,
+                thread_data,
+                output_struct,
+            ) = self.raw
+            else {
+                fail("cnn env variant mismatch");
+            };
+            self.run_predict_inner(
+                input,
+                in_width,
+                in_height,
+                in_stride,
+                cnn_config,
+                thread_data,
+                output_struct,
+            )
+        }
+
+        pub(super) fn run_predict_img(&mut self) -> bool {
+            match self.raw {
+                RawCnn::PredictImgU8(
+                    dgd,
+                    width,
+                    height,
+                    stride,
+                    cnn_config,
+                    thread_data,
+                    output,
+                ) => {
+                    check(!cnn_config.is_null() && !dgd.is_null(), "cnn img null arg");
+                    let LowRes::CnnCfg(cfg) = self.exec(LowOp::CnnCfg(cnn_config)) else {
+                        unreachable!()
+                    };
+                    let ich = cfg.layer_config[0].in_channels;
+                    check(
+                        (0..=256).contains(&ich) && stride >= 0,
+                        "cnn img invalid dims",
+                    );
+                    safe::predict_img_multi_out_core(
+                        cfg,
+                        width,
+                        height,
+                        255.0f32,
+                        |c, y, xo, len, f| {
+                            if len == 0 {
+                                f(&[]);
+                                return;
+                            }
+                            check(c < ich as usize, "cnn img channel OOB");
+                            let LowRes::PtrU8(base) = self.exec(LowOp::PtrU8(dgd, c)) else {
+                                unreachable!()
+                            };
+                            check(!base.is_null(), "cnn img null plane");
+                            let off = checked_row_offset(y, stride, xo, len);
+                            self.exec(LowOp::RowU8(base.wrapping_offset(off), len, f));
+                        },
+                        |inp, iw, ih| {
+                            self.run_predict_inner(
+                                inp.as_mut_ptr(),
+                                iw,
+                                ih,
+                                iw,
+                                cnn_config,
+                                thread_data,
+                                output,
+                            )
+                        },
+                    )
+                }
+                RawCnn::PredictImgU16(
+                    dgd,
+                    width,
+                    height,
+                    stride,
+                    cnn_config,
+                    thread_data,
+                    bit_depth,
+                    output,
+                ) => {
+                    check(
+                        !cnn_config.is_null() && !dgd.is_null() && (1..=16).contains(&bit_depth),
+                        "cnn img hbd invalid arg",
+                    );
+                    let LowRes::CnnCfg(cfg) = self.exec(LowOp::CnnCfg(cnn_config)) else {
+                        unreachable!()
+                    };
+                    let ich = cfg.layer_config[0].in_channels;
+                    check(
+                        (0..=256).contains(&ich) && stride >= 0,
+                        "cnn img hbd invalid dims",
+                    );
+                    safe::predict_img_multi_out_core(
+                        cfg,
+                        width,
+                        height,
+                        ((1u32 << bit_depth) - 1) as f32,
+                        |c, y, xo, len, f| {
+                            if len == 0 {
+                                f(&[]);
+                                return;
+                            }
+                            check(c < ich as usize, "cnn img hbd channel OOB");
+                            let LowRes::PtrU16(base) = self.exec(LowOp::PtrU16(dgd, c)) else {
+                                unreachable!()
+                            };
+                            check(!base.is_null(), "cnn img hbd null plane");
+                            let off = checked_row_offset(y, stride, xo, len);
+                            self.exec(LowOp::RowU16(base.wrapping_offset(off), len, f));
+                        },
+                        |inp, iw, ih| {
+                            self.run_predict_inner(
+                                inp.as_mut_ptr(),
+                                iw,
+                                ih,
+                                iw,
+                                cnn_config,
+                                thread_data,
+                                output,
+                            )
+                        },
+                    )
+                }
+                _ => fail("cnn env variant mismatch"),
+            }
+        }
     }
 }
 
-// SAFETY: worker callback invoked by `convolve_layer_mt` with `arg1` pointing
+// SAFETY: caller guarantees `layer_config` is valid and `out_width`/`out_height`
+// are valid for writes.
+pub unsafe extern "C-unwind" fn av1_find_cnn_layer_output_size(
+    iw: i32,
+    ih: i32,
+    lc: *const CNN_LAYER_CONFIG,
+    ow: *mut i32,
+    oh: *mut i32,
+) {
+    let (w, h) = safe::find_cnn_layer_output_size(iw, ih, &*lc);
+    (ow.write(w), oh.write(h));
+}
+
+// SAFETY: caller guarantees `cnn_config` is valid and `out_width`/`out_height`/
+// `out_channels` have space for every `output_num` declared in `cnn_config`.
+pub unsafe extern "C-unwind" fn av1_find_cnn_output_size(
+    iw: i32,
+    ih: i32,
+    cfg: *const CNN_CONFIG,
+    ow: *mut i32,
+    oh: *mut i32,
+    oc: *mut i32,
+) {
+    safe::find_cnn_output_size(iw, ih, &*cfg, |i, w, h, c| {
+        (ow.add(i).write(w), oh.add(i).write(h), oc.add(i).write(c));
+    });
+}
+
+// SAFETY: caller guarantees `output` and `add` each point to `channels` plane
+// pointers covering `height` rows of `width` floats at `stride`, and `output`
+// does not alias `add`.
+pub unsafe extern "C-unwind" fn av1_cnn_add_c(
+    o: *mut *mut f32,
+    c: i32,
+    w: i32,
+    h: i32,
+    s: i32,
+    a: *mut *const f32,
+) {
+    env::CnnEnv::new(env::RawCnn::Add(o, a, c, w, h, s)).run_add();
+}
+
+// SAFETY: caller guarantees `output` points to `channels` plane pointers each
+// covering `height` rows of `width` initialized writable floats at `stride`.
+pub unsafe extern "C-unwind" fn av1_cnn_activate_c(
+    o: *mut *mut f32,
+    c: i32,
+    w: i32,
+    h: i32,
+    s: i32,
+    a: ACTIVATION,
+) {
+    env::CnnEnv::new(env::RawCnn::Activate(o, c, w, h, s, a)).run_activate();
+}
+
+// SAFETY: caller guarantees `layer_config` is valid with `PADDING_VALID`,
+// `input` points to `in_channels` readable planes, `output` points to
+// `out_channels` writable (possibly uninitialized) planes whose channels
+// `start_idx, start_idx + channel_step, ...` are exclusively owned by this thread.
+pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_c(
+    i: *mut *const f32,
+    w: i32,
+    h: i32,
+    s: i32,
+    lc: *const CNN_LAYER_CONFIG,
+    o: *mut *mut f32,
+    os: i32,
+    si: i32,
+    cs: i32,
+    chs: i32,
+) {
+    env::CnnEnv::new(env::RawCnn::LayerValid(i, w, h, s, lc, o, os, si, cs, chs)).run_layer_valid();
+}
+
+// SAFETY: worker callback invoked by `run_convolve_mt_inner` with `arg1` pointing
 // to a valid `CONVOLVE_OPS` entry whose slice of `output` does not overlap any
 // sibling worker.
 unsafe extern "C-unwind" fn convolve_layer(
@@ -2117,7 +2883,7 @@ unsafe extern "C-unwind" fn convolve_layer(
     _arg2: *mut core::ffi::c_void,
 ) -> i32 {
     let o = &*(arg1 as *const CONVOLVE_OPS);
-    av1_cnn_convolve(
+    env::CnnEnv::new(env::RawCnn::LayerConvolve(
         o.input,
         o.in_width,
         o.in_height,
@@ -2127,216 +2893,55 @@ unsafe extern "C-unwind" fn convolve_layer(
         o.out_stride,
         o.start_idx,
         o.th_step,
-    );
+    ))
+    .run_convolve();
     1
-}
-
-// SAFETY: caller guarantees `thread_data` has `num_workers` initialized
-// `AVxWorker` instances and `input`/`output` remain live until all workers sync.
-unsafe fn convolve_layer_mt(
-    input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    layer_config: *const CNN_LAYER_CONFIG,
-    thread_data: *const CNN_THREAD_DATA,
-    output: *mut *mut f32,
-    out_stride: i32,
-) {
-    let (wi, nw) = (&*aom_get_worker_interface(), (*thread_data).num_workers);
-    safe::assert_workers_non_null(!(*thread_data).workers.is_null());
-    let (mut ops, active) = safe::build_convolve_ops(
-        input,
-        in_width,
-        in_height,
-        in_stride,
-        layer_config,
-        output,
-        out_stride,
-        nw,
-    );
-    for th in 0..active {
-        let w = (*thread_data).workers.add(th);
-        (wi.reset).unwrap()(w);
-        (*w).hook = Some(convolve_layer);
-        (*w).data1 = ops.as_mut_ptr().add(th).cast();
-        (*w).data2 = core::ptr::null_mut();
-        if th as i32 == nw - 1 {
-            (wi.execute).unwrap()(w);
-        } else {
-            (wi.launch).unwrap()(w);
-        }
-    }
-    for th in 0..active {
-        (wi.sync).unwrap()((*thread_data).workers.add(th));
-    }
 }
 
 // SAFETY: caller guarantees `gamma`, `beta`, `mean`, `std` each point to
 // `channels` readable floats and `image` points to `channels` writable planes
 // covering `height` rows of `width` floats at `stride`.
 pub unsafe extern "C-unwind" fn av1_cnn_batchnorm_c(
-    image: *mut *mut f32,
-    channels: i32,
-    width: i32,
-    height: i32,
-    stride: i32,
-    gamma: *const f32,
-    beta: *const f32,
-    mean: *const f32,
-    std: *const f32,
+    img: *mut *mut f32,
+    c: i32,
+    w: i32,
+    h: i32,
+    s: i32,
+    g: *const f32,
+    b: *const f32,
+    m: *const f32,
+    sd: *const f32,
 ) {
-    safe::assert_batchnorm_non_null(!gamma.is_null() && !beta.is_null() && !std.is_null());
-    if channels <= 0 || width <= 0 || height <= 0 {
-        return;
-    }
-    let (ch, w, s) = (channels as usize, width as usize, stride as isize);
-    safe::cnn_batchnorm_planes(
-        channels,
-        width,
-        height,
-        core::slice::from_raw_parts(gamma, ch),
-        core::slice::from_raw_parts(beta, ch),
-        core::slice::from_raw_parts(mean, ch),
-        core::slice::from_raw_parts(std, ch),
-        |c, row, f| {
-            f(core::slice::from_raw_parts_mut(
-                (*image.add(c)).offset(row as isize * s),
-                w,
-            ))
-        },
-    );
+    env::CnnEnv::new(env::RawCnn::Batchnorm(img, c, w, h, s, g, b, m, sd)).run_batchnorm();
 }
 
 // SAFETY: caller guarantees `layer_config` is valid with `deconvolve != 0`,
 // `input` points to `in_channels` readable planes, and `output` points to
 // `out_channels` writable (possibly uninitialized) planes at `out_stride`.
 pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
-    input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    layer_config: *const CNN_LAYER_CONFIG,
-    output: *mut *mut f32,
-    out_stride: i32,
+    i: *mut *const f32,
+    w: i32,
+    h: i32,
+    s: i32,
+    lc: *const CNN_LAYER_CONFIG,
+    o: *mut *mut f32,
+    os: i32,
 ) {
-    let cfg = &*layer_config;
-    if safe::validate_deconvolve_layer(cfg) {
-        with_layer_slices(
-            input,
-            in_width,
-            in_height,
-            in_stride,
-            cfg,
-            output,
-            out_stride,
-            |spec, inp, ow, oh, cb| {
-                safe::deconvolve_dispatch(spec, inp, ow, oh, cb);
-            },
-        );
-    }
+    env::CnnEnv::new(env::RawCnn::LayerDeconvolve(i, w, h, s, lc, o, os)).run_deconvolve();
 }
 
 // SAFETY: caller guarantees `input`, `cnn_config`, `thread_data`, and
 // `output_struct` are valid and cover the configured layer dimensions.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
-    input: *mut *const f32,
-    in_width: i32,
-    in_height: i32,
-    in_stride: i32,
-    cnn_config: *const CNN_CONFIG,
-    thread_data: *const CNN_THREAD_DATA,
-    output_struct: *mut CNN_MULTI_OUT,
+    i: *mut *const f32,
+    w: i32,
+    h: i32,
+    s: i32,
+    cfg: *const CNN_CONFIG,
+    td: *const CNN_THREAD_DATA,
+    out: *mut CNN_MULTI_OUT,
 ) -> bool {
-    let cfg = &*cnn_config;
-    let (in_ch0, in_span) = (
-        cfg.layer_config[0].in_channels as usize,
-        safe::plane_span(in_width, in_height, in_stride),
-    );
-    let mut in_planes: [&[f32]; 256] = [&[]; 256];
-    for (c, slot) in in_planes.iter_mut().take(in_ch0).enumerate() {
-        if in_span > 0 {
-            *slot = core::slice::from_raw_parts(*input.add(c), in_span);
-        }
-    }
-    let mut output = [core::ptr::null_mut::<*mut f32>(); 4];
-    let (out_chs, out_strides) = (
-        (*output_struct).output_channels,
-        (*output_struct).output_strides,
-    );
-    output[0] = (*output_struct).output_buffer;
-    for i in 1..((*output_struct).num_outputs as usize) {
-        output[i] = output[i - 1].offset(*out_chs.add(i - 1) as isize);
-    }
-    safe::cnn_predict_core(
-        cfg,
-        &in_planes[..in_ch0],
-        in_width,
-        in_height,
-        in_stride,
-        (*thread_data).num_workers,
-        |l| {
-            let lc = &cfg.layer_config[l];
-            let (oc, wl, bn) = (
-                lc.out_channels as usize,
-                safe::layer_weight_len(lc),
-                &lc.bn_params,
-            );
-            safe::LayerWeights {
-                weights: if wl == 0 {
-                    &[]
-                } else {
-                    core::slice::from_raw_parts(lc.weights, wl)
-                },
-                bias: if oc == 0 {
-                    &[]
-                } else {
-                    core::slice::from_raw_parts(lc.bias, oc)
-                },
-                bn: (!bn.bn_gamma.is_null()).then(|| {
-                    safe::assert_batchnorm_non_null(!bn.bn_beta.is_null() && !bn.bn_std.is_null());
-                    (
-                        core::slice::from_raw_parts(bn.bn_gamma, oc),
-                        core::slice::from_raw_parts(bn.bn_beta, oc),
-                        core::slice::from_raw_parts(bn.bn_mean, oc),
-                        core::slice::from_raw_parts(bn.bn_std, oc),
-                    )
-                }),
-            }
-        },
-        |l, ip, op, iw, ih, ow, mt| {
-            let lc = &cfg.layer_config[l];
-            if mt {
-                convolve_layer_mt(
-                    ip.as_mut_ptr(),
-                    iw,
-                    ih,
-                    iw,
-                    lc,
-                    thread_data,
-                    op.as_mut_ptr(),
-                    ow,
-                );
-            } else {
-                av1_cnn_convolve_no_maxpool_padding_valid.unwrap()(
-                    ip.as_mut_ptr(),
-                    iw,
-                    ih,
-                    iw,
-                    lc,
-                    op.as_mut_ptr(),
-                    ow,
-                    0,
-                    lc.in_channels * lc.out_channels,
-                    1,
-                );
-            }
-        },
-        |oi, c, r, row| {
-            let dst = (*output[oi].add(c)).add(r * *out_strides.add(oi) as usize);
-            core::ptr::copy_nonoverlapping(row.as_ptr(), dst, row.len());
-        },
-    )
+    env::CnnEnv::new(env::RawCnn::Predict(i, w, h, s, cfg, td, out)).run_predict()
 }
 
 // SAFETY: caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output`
@@ -2344,36 +2949,14 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
 // borders when `strict_bounds == 0`) at `stride`.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
     dgd: *mut *mut u8,
-    width: i32,
-    height: i32,
-    stride: i32,
-    cnn_config: *const CNN_CONFIG,
-    thread_data: *const CNN_THREAD_DATA,
-    output: *mut CNN_MULTI_OUT,
+    w: i32,
+    h: i32,
+    s: i32,
+    cfg: *const CNN_CONFIG,
+    td: *const CNN_THREAD_DATA,
+    out: *mut CNN_MULTI_OUT,
 ) -> bool {
-    safe::predict_img_multi_out_core(
-        &*cnn_config,
-        width,
-        height,
-        255.0f32,
-        |c, y, xo, len, f| {
-            f(core::slice::from_raw_parts(
-                (*dgd.add(c)).offset(y * stride as isize + xo),
-                len,
-            ))
-        },
-        |inp, iw, ih| {
-            av1_cnn_predict_c(
-                inp.as_mut_ptr(),
-                iw,
-                ih,
-                iw,
-                cnn_config,
-                thread_data,
-                output,
-            )
-        },
-    )
+    env::CnnEnv::new(env::RawCnn::PredictImgU8(dgd, w, h, s, cfg, td, out)).run_predict_img()
 }
 
 // SAFETY: caller guarantees `dgd`, `cnn_config`, `thread_data`, and `output`
@@ -2381,41 +2964,21 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out(
 // borders when `strict_bounds == 0`) at `stride`.
 pub unsafe extern "C-unwind" fn av1_cnn_predict_img_multi_out_highbd(
     dgd: *mut *mut u16,
-    width: i32,
-    height: i32,
-    stride: i32,
-    cnn_config: *const CNN_CONFIG,
-    thread_data: *const CNN_THREAD_DATA,
-    bit_depth: i32,
-    output: *mut CNN_MULTI_OUT,
+    w: i32,
+    h: i32,
+    s: i32,
+    cfg: *const CNN_CONFIG,
+    td: *const CNN_THREAD_DATA,
+    bd: i32,
+    out: *mut CNN_MULTI_OUT,
 ) -> bool {
-    safe::predict_img_multi_out_core(
-        &*cnn_config,
-        width,
-        height,
-        ((1 << bit_depth) - 1) as f32,
-        |c, y, xo, len, f| {
-            f(core::slice::from_raw_parts(
-                (*dgd.add(c)).offset(y * stride as isize + xo),
-                len,
-            ))
-        },
-        |inp, iw, ih| {
-            av1_cnn_predict_c(
-                inp.as_mut_ptr(),
-                iw,
-                ih,
-                iw,
-                cnn_config,
-                thread_data,
-                output,
-            )
-        },
-    )
+    env::CnnEnv::new(env::RawCnn::PredictImgU16(dgd, w, h, s, cfg, td, bd, out)).run_predict_img()
 }
 
 #[cfg(test)]
 mod tests {
+    use core::mem::MaybeUninit;
+
     use super::*;
 
     #[test]
@@ -2539,5 +3102,103 @@ mod tests {
         // Standard 2D full convolution of [[1,2],[3,4]] with [[1,2],[3,4]]:
         // [1, 4, 4,  6, 20, 16,  9, 24, 16]
         assert_eq!(out, [1.0, 4.0, 4.0, 6.0, 20.0, 16.0, 9.0, 24.0, 16.0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "cnn overlapping output/add rows")]
+    fn cnn_env_add_rejects_overlapping_planes() {
+        let mut buf = [1.0f32; 4];
+        let mut out_p = [buf.as_mut_ptr()];
+        let mut add_p = [buf.as_ptr()];
+        // SAFETY: tests Rule A overlap rejection before any mutable/shared slice creation.
+        let mut e = unsafe {
+            env::CnnEnv::new(env::RawCnn::Add(
+                out_p.as_mut_ptr(),
+                add_p.as_mut_ptr(),
+                1,
+                2,
+                2,
+                2,
+            ))
+        };
+        e.run_add();
+    }
+
+    #[test]
+    #[should_panic(expected = "cnn add negative stride")]
+    fn cnn_env_add_rejects_negative_stride() {
+        let mut out_b = [0.0f32; 4];
+        let add_b = [1.0f32; 4];
+        let mut out_p = [out_b.as_mut_ptr()];
+        let mut add_p = [add_b.as_ptr()];
+        // SAFETY: tests Rule A negative-stride rejection before entering `unsafe`.
+        let mut e = unsafe {
+            env::CnnEnv::new(env::RawCnn::Add(
+                out_p.as_mut_ptr(),
+                add_p.as_mut_ptr(),
+                1,
+                2,
+                2,
+                -1,
+            ))
+        };
+        e.run_add();
+    }
+
+    #[test]
+    #[should_panic(expected = "cnn null layer_config")]
+    fn cnn_env_deconvolve_rejects_null_config() {
+        // SAFETY: tests Rule A null-config rejection before dereferencing `layer_config`.
+        let mut e = unsafe {
+            env::CnnEnv::new(env::RawCnn::LayerDeconvolve(
+                core::ptr::null_mut(),
+                2,
+                2,
+                2,
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                2,
+            ))
+        };
+        e.run_deconvolve();
+    }
+
+    #[test]
+    #[should_panic(expected = "cnn env variant mismatch")]
+    fn cnn_env_rejects_variant_mismatch() {
+        // SAFETY: tests Rule A variant-mismatch rejection before entering `unsafe`.
+        let mut e = unsafe {
+            env::CnnEnv::new(env::RawCnn::Activate(
+                core::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                NONE as ACTIVATION,
+            ))
+        };
+        e.run_add();
+    }
+
+    #[test]
+    #[should_panic(expected = "cnn img hbd invalid arg")]
+    fn cnn_env_predict_img_hbd_rejects_bad_bit_depth() {
+        let cfg: CNN_CONFIG = unsafe { MaybeUninit::zeroed().assume_init() };
+        let mut row = [0u16; 4];
+        let mut dgd = [row.as_mut_ptr()];
+        // SAFETY: tests Rule A bit-depth guard before shift or dereference.
+        let mut e = unsafe {
+            env::CnnEnv::new(env::RawCnn::PredictImgU16(
+                dgd.as_mut_ptr(),
+                2,
+                2,
+                2,
+                &raw const cfg,
+                core::ptr::null(),
+                33,
+                core::ptr::null_mut(),
+            ))
+        };
+        let _ = e.run_predict_img();
     }
 }

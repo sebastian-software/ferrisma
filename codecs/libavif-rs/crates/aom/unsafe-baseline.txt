@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 220618 55068
+lines 223773 52931
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -130,7 +130,7 @@ module libaom/av1/encoder/av1_noise_estimate.rs 3 0
 module libaom/av1/encoder/av1_quantize.rs 23 0
 module libaom/av1/encoder/bitstream.rs 26 0
 module libaom/av1/encoder/block.rs 2 0
-module libaom/av1/encoder/cnn.rs 14 0
+module libaom/av1/encoder/cnn.rs 13 0
 module libaom/av1/encoder/compound_type.rs 6 0
 module libaom/av1/encoder/context_tree.rs 10 0
 module libaom/av1/encoder/cost.rs 1 0
@@ -146,7 +146,7 @@ module libaom/av1/encoder/encoder_utils.rs 22 0
 module libaom/av1/encoder/encodetxb.rs 12 0
 module libaom/av1/encoder/ethread.rs 58 0
 module libaom/av1/encoder/extend.rs 2 0
-module libaom/av1/encoder/firstpass.rs 21 0
+module libaom/av1/encoder/firstpass.rs 20 0
 module libaom/av1/encoder/global_motion.rs 5 0
 module libaom/av1/encoder/global_motion_facade.rs 4 0
 module libaom/av1/encoder/gop_structure.rs 3 0
@@ -154,7 +154,7 @@ module libaom/av1/encoder/hash.rs 2 0
 module libaom/av1/encoder/hash_motion.rs 13 0
 module libaom/av1/encoder/hybrid_fwd_txfm.rs 6 0
 module libaom/av1/encoder/interp_search.rs 15 0
-module libaom/av1/encoder/intra_mode_search.rs 15 0
+module libaom/av1/encoder/intra_mode_search.rs 14 0
 module libaom/av1/encoder/intra_mode_search_utils.rs 4 0
 module libaom/av1/encoder/level.rs 6 0
 module libaom/av1/encoder/lookahead.rs 8 0
