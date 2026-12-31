@@ -1914,7 +1914,7 @@ mod core {
                     mi_width,
                     mi_height,
                 );
-                env.fill_mi_tx_size(cfg.mi_stride, rows, cols, intra_tx_size);
+                env.fill_mi_tx_size(rows, cols, intra_tx_size);
                 if intra_tx_size != max_txsize_rect_lookup[bsize as usize] {
                     env.write_mb(MbWrite::TxbSplitCountInc);
                 }
@@ -1967,18 +1967,7 @@ mod core {
             && mbmi_cfl.is_inter
             && i32::from(mbmi_cfl.segment_id) <= CR_SEGMENT_ID_BOOST2
         {
-            let (block_index, row_stride, xmis, ymis) =
-                zeromv_block_bounds(mi_row, mi_col, bsize, cfg.mi_rows, cfg.mi_cols);
-            if xmis != 0 && ymis != 0 {
-                env.update_zeromv_rows(
-                    block_index,
-                    row_stride,
-                    xmis,
-                    ymis,
-                    mbmi_cfl.mv0.row,
-                    mbmi_cfl.mv0.col,
-                );
-            }
+            env.update_zeromv_rows(mi_row, mi_col, bsize, mbmi_cfl.mv0.row, mbmi_cfl.mv0.col);
         }
     }
 
@@ -4866,7 +4855,7 @@ mod search_env {
         //   method is called.
         // - `mib`, `pc`, and optional `sms` must be valid exclusively-owned handles for any
         //   operations invoked on them.
-        #[inline(always)]
+        #[inline]
         #[allow(clippy::too_many_arguments)]
         pub(super) unsafe fn new(
             cpi: *mut AV1_COMP,
@@ -4953,7 +4942,7 @@ mod search_env {
             )
         }
 
-        #[inline(always)]
+        #[inline]
         fn with_mb<const LOAD_NEIGHBORS: bool, const LOAD_MBMI: bool, R>(
             &mut self,
             f: impl FnOnce(&mut MbFields<'_>) -> R,
@@ -5046,21 +5035,21 @@ mod search_env {
             debug_assert_eq!(loc, (r, c, bs));
         }
 
-        #[inline(always)]
+        #[inline]
         fn with_pc<R>(&mut self, n: PcNode, f: impl FnOnce(&mut PC_TREE) -> R) -> R {
             // SAFETY: `n.0` is a valid non-self-referential `PC_TREE` owned by this thread.
             let r = unsafe { &mut *n.0 };
             f(r)
         }
 
-        #[inline(always)]
+        #[inline]
         fn with_pmc<R>(&mut self, p: Pmc, f: impl FnOnce(&mut PICK_MODE_CONTEXT) -> R) -> R {
             // SAFETY: `p.0` is a valid non-self-referential `PICK_MODE_CONTEXT` owned by this thread.
             let r = unsafe { &mut *p.0 };
             f(r)
         }
 
-        #[inline(always)]
+        #[inline]
         fn with_sms<R>(
             &mut self,
             s: SmsNode,
@@ -5071,7 +5060,7 @@ mod search_env {
             f(r)
         }
 
-        #[inline(always)]
+        #[inline]
         fn with_mib_at<R>(
             &mut self,
             m: MibPtr,
@@ -5088,12 +5077,12 @@ mod search_env {
             f(r, mv0, mv0_int, if_int)
         }
 
-        #[inline(always)]
+        #[inline]
         pub(super) fn frame_cfg(&self) -> core::FrameCfg<'a> {
             self.cfg
         }
 
-        #[inline(always)]
+        #[inline]
         pub(super) fn mb_state(&mut self) -> core::MbState {
             self.with_mb::<true, false, _>(|m| core::MbState {
                 rdmult: *m.rdmult,
@@ -5121,7 +5110,7 @@ mod search_env {
             })
         }
 
-        #[inline(always)]
+        #[inline]
         pub(super) fn mbmi_info(&mut self) -> core::MbmiInfo {
             let (m, mv0, lossless) = self.with_mb::<false, true, _>(|f| {
                 let mbmi = f.mbmi.as_deref().expect("xd.mi initialized");
@@ -5176,7 +5165,7 @@ mod search_env {
             }
         }
 
-        #[inline(always)]
+        #[inline]
         pub(super) fn write_mb(&mut self, w: core::MbWrite) {
             match w {
                 core::MbWrite::CopyCbOffsetsToFrame => self.copy_cb_offsets_to_frame(),
@@ -5281,12 +5270,12 @@ mod search_env {
             };
         }
 
-        #[inline(always)]
+        #[inline]
         pub(super) fn mode_part_cost(&mut self, pl: usize, p: usize) -> i32 {
             self.with_mb::<false, false, _>(|m| m.partition_cost[pl][p])
         }
 
-        #[inline(always)]
+        #[inline]
         pub(super) fn read_quad_tree_idx(&mut self) -> i32 {
             self.with_mb::<false, false, _>(|m| m.part_search_info.quad_tree_idx)
         }
@@ -5638,7 +5627,7 @@ mod search_env {
                 )
             };
         }
-        #[inline(always)]
+        #[inline]
         fn raw_tree_op(
             &mut self,
             k: u8,
@@ -5711,7 +5700,7 @@ mod search_env {
             self.raw_tree_op(3, PcNode(::core::ptr::null_mut()), p, p, bs, np as i32, 0);
         }
 
-        #[inline(always)]
+        #[inline]
         fn query_ext(
             &mut self,
             k: u8,
@@ -5853,7 +5842,7 @@ mod search_env {
             self.query_ext(16, 0, 0, bs, None, None) as u32
         }
 
-        #[inline(always)]
+        #[inline]
         fn cmd_ext(
             &mut self,
             k: u8,
@@ -6123,7 +6112,7 @@ mod search_env {
             );
         }
 
-        #[inline(always)]
+        #[inline]
         fn cdf_ext(&mut self, k: u8, idx: usize, a: i32, sym: i8, ns: i32) {
             // SAFETY: `self.cpi`, `self.td`, `(*xd).tile_ctx` are valid per `SearchEnv::new`.
             unsafe {
@@ -6306,7 +6295,7 @@ mod search_env {
             }
         }
 
-        #[inline(always)]
+        #[inline]
         fn txfm_ext(
             &mut self,
             k: u8,
@@ -6317,17 +6306,14 @@ mod search_env {
             pt: TX_SIZE,
             bs: BLOCK_SIZE,
         ) -> (i32, i32, TX_SIZE) {
-            // SAFETY: `self.td` and `(*xd).above_txfm_context`/`left_txfm_context`/`mi` are valid.
+            // SAFETY: `self.td` and `(*xd).above_txfm_context`/`left_txfm_context`/`mi` are valid;
+            // arm 4 verifies `(*xd).mi` + `a` remains within `mi_grid_base[..mi_grid_size]`.
             unsafe {
                 let xd: *mut MACROBLOCKD = &raw mut (*self.td).mb.e_mbd;
-                let m = (*xd).mi.read();
-                let (ab, lf) = (
-                    (*xd).above_txfm_context.offset(b as isize),
-                    (*xd).left_txfm_context.offset(a as isize),
-                );
                 match k {
                     0 => (0, 0, get_vartx_max_txsize(xd, bs, 0) as TX_SIZE),
                     1 => {
+                        let m = (*xd).mi.read();
                         let (mb, i) = (
                             (*m).bsize,
                             av1_get_txb_size_index((*m).bsize, a, b) as usize,
@@ -6339,6 +6325,9 @@ mod search_env {
                         )
                     }
                     2 => {
+                        let m = (*xd).mi.read();
+                        let ab = (*xd).above_txfm_context.offset(b as isize);
+                        let lf = (*xd).left_txfm_context.offset(a as isize);
                         let ctx = txfm_partition_context(ab, lf, (*m).bsize, tx) as usize;
                         update_cdf(
                             (*(*xd).tile_ctx).txfm_partition_cdf[ctx].as_mut_ptr(),
@@ -6348,6 +6337,9 @@ mod search_env {
                         (0, 0, 0)
                     }
                     3 => {
+                        let m = (*xd).mi.read();
+                        let ab = (*xd).above_txfm_context.offset(b as isize);
+                        let lf = (*xd).left_txfm_context.offset(a as isize);
                         if c != 0 {
                             (*m).inter_tx_size[av1_get_txb_size_index((*m).bsize, a, b) as usize] =
                                 tx;
@@ -6357,7 +6349,18 @@ mod search_env {
                         (0, 0, 0)
                     }
                     4 => {
-                        (*(*xd).mi.offset(a as isize).read()).tx_size = tx;
+                        let mp = &*(&raw const (*self.cpi).common.mi_params);
+                        let base = mp.mi_grid_base;
+                        let grid_len = mp.mi_grid_size.max(0) as usize;
+                        let mi = (*xd).mi;
+                        assert!(a >= 0 && !base.is_null() && !mi.is_null());
+                        let cur = mi.offset_from(base);
+                        assert!(cur >= 0);
+                        let idx = (cur as usize)
+                            .checked_add(a as usize)
+                            .expect("mi grid offset overflow");
+                        assert!(idx < grid_len, "fill_mi_tx_size out of MI grid bounds");
+                        (*base.add(idx).read()).tx_size = tx;
                         (0, 0, 0)
                     }
                     5 => {
@@ -6413,7 +6416,8 @@ mod search_env {
             self.txfm_ext(3, br, bc, i32::from(wi), nt, pt, BLOCK_4X4);
         }
         #[inline]
-        pub(super) fn fill_mi_tx_size(&mut self, mis: i32, rows: i32, cols: i32, tx: TX_SIZE) {
+        pub(super) fn fill_mi_tx_size(&mut self, rows: i32, cols: i32, tx: TX_SIZE) {
+            let mis = self.cfg.mi_stride;
             for j in 0..rows {
                 for i in 0..cols {
                     self.txfm_ext(4, mis * j + i, 0, 0, tx, 0, BLOCK_4X4);
@@ -6455,10 +6459,22 @@ mod search_env {
 
         #[inline]
         pub(super) fn mib_offset(&mut self, m: MibPtr, off: i32) -> MibPtr {
-            // SAFETY: `off` stays within the frame's MI grid allocation.
-            unsafe { MibPtr(m.0.offset(off as isize)) }
+            // SAFETY: verifies `m` and `m + off` stay within `mi_grid_base[..mi_grid_size]`.
+            unsafe {
+                let mp = &*(&raw const (*self.cpi).common.mi_params);
+                let base = mp.mi_grid_base;
+                let grid_len = mp.mi_grid_size.max(0) as usize;
+                assert!(off >= 0 && !base.is_null() && !m.0.is_null());
+                let cur = m.0.offset_from(base);
+                assert!(cur >= 0);
+                let next = (cur as usize)
+                    .checked_add(off as usize)
+                    .expect("mib_offset overflow");
+                assert!(next < grid_len, "mib_offset out of MI grid bounds");
+                MibPtr(base.add(next))
+            }
         }
-        #[inline(always)]
+        #[inline]
         fn dm_ext(
             &mut self,
             k: u8,
@@ -6609,7 +6625,7 @@ mod search_env {
             }
         }
 
-        #[inline(always)]
+        #[inline]
         fn var_sad_ext(
             &mut self,
             k: u8,
@@ -6830,7 +6846,7 @@ mod search_env {
             self.var_sad_ext(5, r, c, rf, bs, Some(sms), &mut ym)
         }
 
-        #[inline(always)]
+        #[inline]
         #[allow(clippy::too_many_arguments)]
         fn enc_ext(
             &mut self,
@@ -7006,7 +7022,7 @@ mod search_env {
             self.enc_ext(7, 0, 0, 0, bs, dry, cdf, rate);
         }
 
-        #[inline(always)]
+        #[inline]
         #[allow(clippy::too_many_arguments)]
         fn pick_mode_raw(
             &mut self,
@@ -7154,7 +7170,7 @@ mod search_env {
             st.partition_cost = ::core::ptr::null_mut();
         }
 
-        #[inline(always)]
+        #[inline]
         #[allow(clippy::too_many_arguments)]
         fn prune_ext(
             &mut self,
@@ -7394,20 +7410,40 @@ mod search_env {
         #[inline]
         pub(super) fn update_zeromv_rows(
             &mut self,
-            bi: usize,
-            rs: usize,
-            xmis: usize,
-            ymis: usize,
+            mi_row: i32,
+            mi_col: i32,
+            bsize: BLOCK_SIZE,
             mr: i16,
             mc: i16,
         ) {
+            if mi_row < 0 || mi_col < 0 {
+                return;
+            }
+            let (bi, rs, xmis, ymis) = core::zeromv_block_bounds(
+                mi_row,
+                mi_col,
+                bsize,
+                self.cfg.mi_rows,
+                self.cfg.mi_cols,
+            );
+            if xmis == 0 || ymis == 0 {
+                return;
+            }
             for y in 0..ymis {
-                // SAFETY: `consec_zero_mv` slice for this tile thread's 8x8 row is disjointly writable.
+                // SAFETY: `consec_zero_mv` slice for this tile thread's 8x8 row is disjointly
+                // writable and bounds-checked against `consec_zero_mv_alloc_size`.
                 let row = unsafe {
-                    ::core::slice::from_raw_parts_mut(
-                        (*self.cpi).consec_zero_mv.add(bi + y * rs),
-                        xmis,
-                    )
+                    let base = (*self.cpi).consec_zero_mv;
+                    let cap = (*self.cpi).consec_zero_mv_alloc_size.max(0) as usize;
+                    let start = bi
+                        .checked_add(y.checked_mul(rs).expect("zeromv row overflow"))
+                        .expect("zeromv start overflow");
+                    let end = start.checked_add(xmis).expect("zeromv end overflow");
+                    assert!(
+                        !base.is_null() && end <= cap,
+                        "consec_zero_mv out of bounds"
+                    );
+                    ::core::slice::from_raw_parts_mut(base.add(start), xmis)
                 };
                 core::update_zeromv_row(row, mr, mc);
             }
@@ -7474,7 +7510,7 @@ mod search_env {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     fn build_frame_cfg<'a>(
         mi_params: &CommonModeInfoParams,
@@ -7914,6 +7950,7 @@ mod tests {
             cpi.common.mi_params.mi_rows = 16;
             cpi.common.mi_params.mi_cols = 16;
             cpi.consec_zero_mv = shared.as_mut_ptr();
+            cpi.consec_zero_mv_alloc_size = 64;
             // SAFETY: `cpi`, `td`, and `tile_data` are valid and each thread updates
             // strictly its own 4-column half of the 8x8 `consec_zero_mv` map.
             let (mut env, _, _, _) = unsafe {
@@ -7927,11 +7964,8 @@ mod tests {
                     ::core::ptr::null_mut(),
                 )
             };
-            let cfg = env.frame_cfg();
-            let (bi, rs, xmis, ymis) =
-                core::zeromv_block_bounds(0, tile_col_mi, BLOCK_32X32, cfg.mi_rows, cfg.mi_cols);
             for _ in 0..iters {
-                env.update_zeromv_rows(bi, rs, xmis, ymis, 0, mv_col);
+                env.update_zeromv_rows(0, tile_col_mi, BLOCK_32X32, 0, mv_col);
             }
         };
 

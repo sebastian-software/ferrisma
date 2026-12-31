@@ -7200,11 +7200,7 @@ mod core {
             )
         });
         if is_sframe {
-            env.with_cpi_ppi_mut(|_, ppi| {
-                let gfg = &mut ppi.expect("ppi").gf_group;
-                let sz = gfg.size as usize;
-                gfg.update_type[sz] = GF_UPDATE as i32 as FRAME_UPDATE_TYPE;
-            });
+            env.call_enc(super::EncCall::SetSframeGfUpdate);
         }
         if show_existing {
             env.call_enc(super::EncCall::FinalizeFrame);
@@ -7654,7 +7650,7 @@ mod core {
             c"av1_set_active_map"
         );
         if let Some(in_slice) = new_map_16x16 {
-            let pct = env.with_active_map_buf((mi_rows * mi_cols) as usize, |out| {
+            let pct = env.with_active_map_buf(|out| {
                 fill_active_map_4x4(
                     in_slice,
                     cols as usize,
@@ -7678,13 +7674,12 @@ mod core {
         rows: i32,
         cols: i32,
     ) -> i32 {
-        let (mb_rows, mb_cols, mi_rows, mi_cols, enabled) = env.with_cpi(|p| {
+        let (mb_rows, mb_cols, mi_rows, mi_cols) = env.with_cpi(|p| {
             (
                 p.mi_params.mb_rows,
                 p.mi_params.mb_cols,
                 p.mi_params.mi_rows,
                 p.mi_params.mi_cols,
-                p.active_map.enabled != 0,
             )
         });
         let Some(out) = out_slice else {
@@ -7707,7 +7702,7 @@ mod core {
             278,
             c"av1_get_active_map"
         );
-        env.with_seg_map_buf(enabled, (mi_rows * mi_cols) as usize, |seg| {
+        env.with_seg_map_buf(|seg| {
             extract_active_map_16x16(
                 seg,
                 rows as usize,
@@ -8954,6 +8949,7 @@ mod env_boundary {
         RecordDuckyPsnr(usize),
         HasSource,
         PrepareFrameToDataRate,
+        SetSframeGfUpdate,
         FinishShowExisting(usize),
         PreEncodeSetupAndDrop,
         FinishFrameToDataRate(i32),
@@ -9236,6 +9232,10 @@ mod env_boundary {
                 };
                 if mode == 1 || mode == 4 {
                     aom_free(*dst);
+                    *dst = ::core::ptr::null_mut();
+                    if !mir.is_null() {
+                        *mir = ::core::ptr::null_mut();
+                    }
                 }
                 if mode != 2 || (*dst).is_null() {
                     let p: *mut ::core::ffi::c_void = checked_alloc(err, kind, id);
@@ -9895,10 +9895,12 @@ mod env_boundary {
             //   ducky PSNR, Haar energy, pre-encode drop/var buffers, post-encode seg/tile ctx, frame input ptrs):
             //   `cur_frame`, `source`, `unfiltered_source`, `tile_data[c]`, and `fi` (arm 42) are valid;
             //   `ppi` accesses in arms 38/42 are read-only or single-threaded.
-            // - 43..=60 (TPL prev-GOP ARF copy, firstpass, denoise/film grain, lookahead push/pop, ref map,
-            //   PSNR packet, post-encode RC/level/twopass/SVC updates): invoked only on single-threaded
-            //   lifecycle/receive/post-encode paths where `ppi` (`tpl_data`, `lookahead`, `twopass`,
-            //   `output_pkt_list`, `rtc_ref`) is exclusively accessible; `sd` is valid in arms 45–46.
+            // - 43..=61 (TPL prev-GOP ARF copy, firstpass, denoise/film grain, lookahead push/pop, ref map,
+            //   PSNR packet, post-encode RC/level/twopass/SVC updates, S-frame trailing GF_UPDATE marker):
+            //   arms 43..=60 run on single-threaded lifecycle/receive/post-encode paths where `ppi`
+            //   (`tpl_data`, `lookahead`, `twopass`, `output_pkt_list`, `rtc_ref`) is exclusively accessible
+            //   (`sd` is valid in arms 45–46); arm 61 writes only `ppi.gf_group.update_type[gf_group.size]`
+            //   (past all active GOP entries `0..size`) without forming a broad `&mut AV1_PRIMARY`.
             unsafe {
                 let (cpi, cm, ppi) = (self.cpi, &raw mut (*self.cpi).common, (*self.cpi).ppi);
                 let (xd, mt, seq) = (
@@ -10418,10 +10420,18 @@ mod env_boundary {
                         av1_svc_set_reference_was_previous(cpi);
                     }
                     59 => av1_save_layer_context(cpi),
-                    _ => {
+                    60 => {
                         (*(*cpi).svc.layer_context.offset(a as isize))
                             .rc
                             .avg_frame_low_motion = bi
+                    }
+                    _ => {
+                        let sz = (*ppi).gf_group.size as usize;
+                        assert!(
+                            sz < (*ppi).gf_group.update_type.len(),
+                            "gf_group.size out of bounds"
+                        );
+                        (*ppi).gf_group.update_type[sz] = GF_UPDATE as i32 as FRAME_UPDATE_TYPE;
                     }
                 }
                 0
@@ -10651,6 +10661,7 @@ mod env_boundary {
                     0
                 }
                 EncCall::HasSource => self.raw_enc(37, 0, 0, 0, None, None, 0),
+                EncCall::SetSframeGfUpdate => self.raw_enc(61, 0, 0, 0, None, None, 0),
                 EncCall::PrepareFrameToDataRate => {
                     let (want_haar, nmbs) = self.with_cpi_ppi(|p| {
                         let lap = *p.ppi.as_ref().unwrap().lap_enabled;
@@ -11594,26 +11605,39 @@ mod env_boundary {
         }
 
         #[inline]
-        pub(super) fn with_active_map_buf<R>(
-            &mut self,
-            len: usize,
-            f: impl FnOnce(&mut [u8]) -> R,
-        ) -> R {
-            // SAFETY: `active_map.map` is allocated for `len` initialized bytes.
-            let s = unsafe { ::core::slice::from_raw_parts_mut((*self.cpi).active_map.map, len) };
+        pub(super) fn with_active_map_buf<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+            // SAFETY: `self.cpi` is exclusively owned; `active_map.map` is allocated for
+            // `mi_rows * mi_cols` initialized bytes when non-null.
+            let s = unsafe {
+                let mp = &(*self.cpi).common.mi_params;
+                assert!(mp.mi_rows >= 0 && mp.mi_cols >= 0, "negative MI dimensions");
+                let len = (mp.mi_rows as usize)
+                    .checked_mul(mp.mi_cols as usize)
+                    .expect("MI dimension overflow");
+                let ptr = (*self.cpi).active_map.map;
+                assert!(!ptr.is_null(), "active_map.map is null");
+                ::core::slice::from_raw_parts_mut(ptr, len)
+            };
             f(s)
         }
 
         #[inline]
-        pub(super) fn with_seg_map_buf<R>(
-            &self,
-            enabled: bool,
-            len: usize,
-            f: impl FnOnce(Option<&[u8]>) -> R,
-        ) -> R {
-            // SAFETY: when `enabled`, `enc_seg.map` is allocated for `len` bytes.
+        pub(super) fn with_seg_map_buf<R>(&self, f: impl FnOnce(Option<&[u8]>) -> R) -> R {
+            // SAFETY: `self.cpi` is valid; when `active_map.enabled != 0`, `enc_seg.map` is
+            // allocated for `mi_rows * mi_cols` initialized bytes.
             let s = unsafe {
-                enabled.then(|| ::core::slice::from_raw_parts((*self.cpi).enc_seg.map, len))
+                if (*self.cpi).active_map.enabled != 0 {
+                    let mp = &(*self.cpi).common.mi_params;
+                    assert!(mp.mi_rows >= 0 && mp.mi_cols >= 0, "negative MI dimensions");
+                    let len = (mp.mi_rows as usize)
+                        .checked_mul(mp.mi_cols as usize)
+                        .expect("MI dimension overflow");
+                    let ptr = (*self.cpi).enc_seg.map;
+                    assert!(!ptr.is_null(), "enc_seg.map is null");
+                    Some(::core::slice::from_raw_parts(ptr, len))
+                } else {
+                    None
+                }
             };
             f(s)
         }
