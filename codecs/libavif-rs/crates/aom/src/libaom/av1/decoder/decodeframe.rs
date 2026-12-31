@@ -5794,7 +5794,7 @@ mod env {
     use crate::av1::common::blockd::get_plane_block_size;
     use crate::av1::common::common_data::{
         block_size_high, block_size_wide, mi_size_high, mi_size_wide, tx_size_2d, tx_size_high,
-        tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
+        tx_size_high_log2, tx_size_high_unit, tx_size_wide, tx_size_wide_log2, tx_size_wide_unit,
     };
     use crate::platform::{sync_op, SyncOp};
 
@@ -10295,7 +10295,84 @@ mod env {
                     }
                     self.hot_ffi(H::CflStoreTx(r, c, ts, bs));
                 }
-                C::CflStoreBlock(bs, ts) => self.hot_ffi(H::CflStoreBlock(bs, ts)),
+                C::CflStoreBlock(bs, ts) => {
+                    if !((bs as usize) < BLOCK_SIZES_ALL as usize
+                        && (ts as usize) < TX_SIZES_ALL as usize)
+                    {
+                        oob_panic("CflStoreBlock invalid args");
+                    }
+                    let ok = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[0];
+                        let (db, pw, ph, ssx0, ssy0) = (
+                            pd.dst,
+                            pd.width,
+                            pd.height,
+                            pd.subsampling_x,
+                            pd.subsampling_y,
+                        );
+                        let (cfl_sx, cfl_sy) = (d.xd.cfl.subsampling_x, d.xd.cfl.subsampling_y);
+                        if d.xd.cur_buf.is_null()
+                            || db.buf.is_null()
+                            || db.stride <= 0
+                            || !(0..=1).contains(&ssx0)
+                            || !(0..=1).contains(&ssy0)
+                            || !(0..=1).contains(&cfl_sx)
+                            || !(0..=1).contains(&cfl_sy)
+                        {
+                            return false;
+                        }
+                        let mut max_w_px = i64::from(block_size_wide[bs as usize]);
+                        if d.xd.mb_to_right_edge < 0 {
+                            max_w_px += i64::from(d.xd.mb_to_right_edge >> (3 + ssx0));
+                        }
+                        let mut max_h_px = i64::from(block_size_high[bs as usize]);
+                        if d.xd.mb_to_bottom_edge < 0 {
+                            max_h_px += i64::from(d.xd.mb_to_bottom_edge >> (3 + ssy0));
+                        }
+                        let (max_w_mi, max_h_mi) =
+                            (max_w_px >> MI_SIZE_LOG2, max_h_px >> MI_SIZE_LOG2);
+                        if max_w_mi <= 0 || max_h_mi <= 0 {
+                            return false;
+                        }
+                        let tx_w_mask = (1i64 << tx_size_wide_log2[ts as usize]) - 1;
+                        let tx_h_mask = (1i64 << tx_size_high_log2[ts as usize]) - 1;
+                        let eff_w = ((max_w_mi << MI_SIZE_LOG2) + tx_w_mask) & !tx_w_mask;
+                        let eff_h = ((max_h_mi << MI_SIZE_LOG2) + tx_h_mask) & !tx_h_mask;
+                        let last_row_ok = (eff_h - 1)
+                            .checked_mul(i64::from(db.stride))
+                            .and_then(|off| off.checked_add(eff_w))
+                            .is_some_and(|e| isize::try_from(e).is_ok());
+                        if !(last_row_ok
+                            && eff_w <= i64::from(pw)
+                            && eff_w <= i64::from(db.stride)
+                            && eff_h <= i64::from(ph)
+                            && eff_w <= 32
+                            && eff_h <= 32
+                            && eff_w <= 4 * eff_h
+                            && eff_h <= 4 * eff_w)
+                        {
+                            return false;
+                        }
+                        let (mut adj_r, mut adj_c) = (0i64, 0i64);
+                        if block_size_high[bs as usize] == 4 || block_size_wide[bs as usize] == 4 {
+                            if (d.xd.mi_row & 1) != 0 && cfl_sy != 0 {
+                                adj_r = 1;
+                            }
+                            if (d.xd.mi_col & 1) != 0 && cfl_sx != 0 {
+                                adj_c = 1;
+                            }
+                        }
+                        let store_r = adj_r << (MI_SIZE_LOG2 - cfl_sy);
+                        let store_c = adj_c << (MI_SIZE_LOG2 - cfl_sx);
+                        let store_w = eff_w >> cfl_sx;
+                        let store_h = eff_h >> cfl_sy;
+                        store_r + store_h <= 32 && store_c + store_w <= 32
+                    });
+                    if !ok {
+                        oob_panic("CflStoreBlock dst or cfl buffer bounds invalid");
+                    }
+                    self.hot_ffi(H::CflStoreBlock(bs, ts));
+                }
                 C::ResetTileContexts(tr, tc, np, o) => {
                     self.cold_ffi(F::ResetTileCtx(tr, tc, np, o))
                 }
@@ -12632,6 +12709,96 @@ mod tests {
             TX_4X4 as TX_SIZE,
             BLOCK_8X8 as BLOCK_SIZE,
         ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_oob_block_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_32X32 as BLOCK_SIZE,
+            TX_32X32 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_oob_tx_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_8X8 as BLOCK_SIZE,
+            TX_32X32 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    fn tile_env_accepts_valid_cfl_store_block_miri_clean() {
+        use super::core::{TileCmd, TileOps};
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [42u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_8X8 as BLOCK_SIZE,
+            TX_8X8 as TX_SIZE,
+        ));
+        assert_eq!(td.dcb.xd.cfl.buf_width, 8);
+        assert_eq!(td.dcb.xd.cfl.buf_height, 8);
+        assert_eq!(td.dcb.xd.cfl.recon_buf_q3[0], 42 << 3);
     }
 
     #[test]
