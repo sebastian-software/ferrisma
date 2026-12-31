@@ -214,21 +214,32 @@ pub unsafe fn transpose_16bit_8x8(in_: *const __m128i, out: *mut __m128i) {
     (out as *mut [__m128i; 8]).write(transpose_16bit_8x8_arr(&src));
 }
 
+#[inline]
+#[target_feature(enable = "sse2")]
+fn transpose_16bit_16x16_arr(left: &mut [__m128i; 16], right: &mut [__m128i; 16]) {
+    let (l0, l1) = left.split_at_mut(8);
+    let (r0, r1) = right.split_at_mut(8);
+    let l0: &mut [__m128i; 8] = l0.try_into().unwrap();
+    let l1: &mut [__m128i; 8] = l1.try_into().unwrap();
+    let r0: &mut [__m128i; 8] = r0.try_into().unwrap();
+    let r1: &mut [__m128i; 8] = r1.try_into().unwrap();
+    *l0 = transpose_16bit_8x8_arr(l0);
+    let t_r0 = transpose_16bit_8x8_arr(r0);
+    *r0 = transpose_16bit_8x8_arr(l1);
+    *l1 = t_r0;
+    *r1 = transpose_16bit_8x8_arr(r1);
+}
+
 // Transpose in-place
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn transpose_16bit_16x16(left: *mut __m128i, right: *mut __m128i) {
-    // SAFETY: caller guarantees `left` and `right` each point to 16 initialized, writable
-    // `__m128i` values (non-overlapping).
-    let l0 = (left as *const [__m128i; 8]).read();
-    (left as *mut [__m128i; 8]).write(transpose_16bit_8x8_arr(&l0));
-    let r0 = (right as *const [__m128i; 8]).read();
-    let t_r0 = transpose_16bit_8x8_arr(&r0);
-    let l1 = (left.add(8) as *const [__m128i; 8]).read();
-    (right as *mut [__m128i; 8]).write(transpose_16bit_8x8_arr(&l1));
-    (left.add(8) as *mut [__m128i; 8]).write(t_r0);
-    let r1 = (right.add(8) as *const [__m128i; 8]).read();
-    (right.add(8) as *mut [__m128i; 8]).write(transpose_16bit_8x8_arr(&r1));
+    // SAFETY: caller guarantees `left` and `right` each point to 16 initialized, writable,
+    // 16-byte-aligned `__m128i` values (non-overlapping).
+    transpose_16bit_16x16_arr(
+        &mut *(left as *mut [__m128i; 16]),
+        &mut *(right as *mut [__m128i; 16]),
+    );
 }
 
 #[inline]

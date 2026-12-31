@@ -38,7 +38,6 @@ use crate::av1::encoder::encoder::{
 use crate::av1::encoder::nonrd_opt::{intra_mode_list, mode_idx};
 use crate::av1::encoder::ratectrl::av1_convert_qindex_to_q;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 pub(crate) static real_time_ref_combos: [[MV_REFERENCE_FRAME; 2]; 4] = [
@@ -70,7 +69,12 @@ static ME_LUTS: OnceLock<MeLuts> = OnceLock::new();
 
 #[forbid(unsafe_code)]
 pub(crate) mod core_impl {
+    use core::ffi::CStr;
+
     use super::*;
+    use crate::platform::c_assert;
+
+    pub(crate) const SOURCE_FILE: &CStr = c"upstream/aom/av1/encoder/rd.c";
 
     const INTER_MODE_LIST: [PREDICTION_MODE; 4] = [
         NEARESTMV as PREDICTION_MODE,
@@ -1509,6 +1513,297 @@ pub(crate) mod core_impl {
             best_rd < ((thresh * i64::from(thresh_fact)) >> 5) || thresh == i64::from(i32::MAX),
         )
     }
+
+    #[inline]
+    pub(crate) fn adaptive_rdmult_params(
+        beta: f64,
+        gfu_boost: i32,
+        layer_depth: i32,
+    ) -> (i32, i32) {
+        c_assert!(
+            beta > 0.0f64,
+            c"beta > 0.0",
+            SOURCE_FILE,
+            509,
+            c"av1_get_adaptive_rdmult"
+        );
+        ((gfu_boost / 100).min(15), layer_depth.min(6))
+    }
+
+    #[inline]
+    pub(crate) fn mv_cost_selection(integer_mv: i32, usehp: i32) -> (bool, MvSubpelPrecision) {
+        if integer_mv != 0 {
+            (false, MV_SUBPEL_NONE as MvSubpelPrecision)
+        } else if usehp != 0 {
+            (true, usehp as MvSubpelPrecision)
+        } else {
+            (false, usehp as MvSubpelPrecision)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn entropy_context_lens(plane_bsize: BLOCK_SIZE) -> (usize, usize) {
+        c_assert!(
+            (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"plane_bsize < BLOCK_SIZES_ALL",
+            SOURCE_FILE,
+            1110,
+            c"av1_get_entropy_contexts"
+        );
+        (
+            mi_size_wide[plane_bsize as usize] as usize,
+            mi_size_high[plane_bsize as usize] as usize,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn assert_scaled_ref_frame(ref_frame: i32) -> usize {
+        c_assert!(
+            ref_frame >= LAST_FRAME as i32 && ref_frame <= ALTREF_FRAME as i32,
+            c"ref_frame >= LAST_FRAME && ref_frame <= ALTREF_FRAME",
+            SOURCE_FILE,
+            1231,
+            c"av1_get_scaled_ref_frame"
+        );
+        (ref_frame - 1) as usize
+    }
+
+    #[inline]
+    pub(crate) fn switchable_rate(
+        mode_costs: &ModeCosts,
+        interp_filter: InterpFilter,
+        dual_filter: i32,
+        interp_filters: int_interpfilters,
+        mut pred_ctx: impl FnMut(i32) -> i32,
+    ) -> i32 {
+        if interp_filter as i32 != SWITCHABLE as i32 {
+            return 0;
+        }
+        let mut cost = 0i32;
+        let dirs = if dual_filter != 0 { 2 } else { 1 };
+        for dir in 0..dirs {
+            let ctx = pred_ctx(dir) as usize;
+            let filter = av1_extract_interp_filter(interp_filters, dir) as usize;
+            cost += mode_costs.switchable_interp_costs[ctx][filter];
+        }
+        SWITCHABLE_INTERP_RATE_FACTOR * cost
+    }
+
+    #[inline]
+    pub(crate) fn init_pred_block_bufs(
+        dst: &mut [buf_2d; 3],
+        y_buf: *mut u8,
+        u_buf: *mut u8,
+        v_buf: *mut u8,
+        y_stride: i32,
+        uv_stride: i32,
+    ) {
+        dst[0].buf = y_buf;
+        dst[0].stride = y_stride;
+        dst[1].buf = u_buf;
+        dst[2].buf = v_buf;
+        dst[2].stride = uv_stride;
+        dst[1].stride = uv_stride;
+    }
+
+    #[inline]
+    pub(crate) fn rd_consts_update_flags(
+        cost_upd_freq: CostUpdateFreq,
+        sf: &mut SPEED_FEATURES,
+        is_intra_only: bool,
+        frame_number: u32,
+        frames_since_key: i32,
+        cdf_update_mode: u8,
+        frames_since_last_update: i32,
+        number_spatial_layers: i32,
+        number_temporal_layers: i32,
+        temporal_layer_id: i32,
+        high_source_sad: i32,
+        read_scene_and_resize: impl FnOnce() -> (i32, bool),
+    ) -> (bool, bool, bool) {
+        let (mv_lvl, coeff_lvl, mode_lvl, dv_lvl) = unify_cost_update_levels(
+            cost_upd_freq,
+            sf.inter_sf.mv_cost_upd_level,
+            sf.inter_sf.coeff_cost_upd_level,
+            sf.inter_sf.mode_cost_upd_level,
+            sf.intra_sf.dv_cost_upd_level,
+        );
+        sf.inter_sf.mv_cost_upd_level = mv_lvl;
+        sf.inter_sf.coeff_cost_upd_level = coeff_lvl;
+        sf.inter_sf.mode_cost_upd_level = mode_lvl;
+        sf.intra_sf.dv_cost_upd_level = dv_lvl;
+        let nonrd = sf.rt_sf.use_nonrd_pick_mode;
+        let do_mv = is_frame_level_cost_upd_freq_set(
+            is_intra_only,
+            frame_number,
+            mv_lvl,
+            nonrd,
+            frames_since_key,
+        );
+        let do_coeff = is_frame_level_cost_upd_freq_set(
+            is_intra_only,
+            frame_number,
+            coeff_lvl,
+            nonrd,
+            frames_since_key,
+        );
+        let force_mode = if sf.rt_sf.frame_level_mode_cost_update {
+            let (counter_scene_change, frame_resize_pending) = if cdf_update_mode == 1
+                && number_spatial_layers == 1
+                && number_temporal_layers == 1
+            {
+                read_scene_and_resize()
+            } else {
+                (0, false)
+            };
+            should_force_mode_cost_update(&ForceModeCostUpdateInput {
+                frame_level_mode_cost_update: true,
+                cdf_update_mode,
+                frames_since_last_update,
+                number_spatial_layers,
+                number_temporal_layers,
+                temporal_layer_id,
+                is_intra_only,
+                frame_resize_pending,
+                high_source_sad,
+                frames_since_key,
+                counter_encode_maxq_scene_change: counter_scene_change,
+                frame_number,
+            })
+        } else {
+            false
+        };
+        let do_mode = force_mode
+            || is_frame_level_cost_upd_freq_set(
+                is_intra_only,
+                frame_number,
+                mode_lvl,
+                nonrd,
+                frames_since_key,
+            );
+        (do_mv, do_coeff, do_mode)
+    }
+
+    #[inline]
+    pub(crate) fn check_dv_costs_alloc(
+        setjmp: i32,
+        ok: bool,
+    ) -> Option<(&'static CStr, Option<i32>)> {
+        c_assert!(
+            setjmp != 0,
+            c"((cm)->error)->setjmp",
+            SOURCE_FILE,
+            848,
+            c"av1_initialize_rd_consts"
+        );
+        (!ok).then_some(if cfg!(debug_assertions) {
+            (
+                c"Failed to allocate cpi->td.dv_costs_alloc at %s:%d",
+                Some(848),
+            )
+        } else {
+            (c"Failed to allocate cpi->td.dv_costs_alloc", None)
+        })
+    }
+
+    #[inline]
+    pub(crate) fn init_rd_consts_state(
+        muts: (&mut RD_OPT, &mut SPEED_FEATURES, &mut i32),
+        refs: (
+            &AV1EncoderConfig,
+            &RATE_CONTROL,
+            &SVC,
+            &CommonQuantParams,
+            &CurrentFrame,
+        ),
+        cfg: (aom_bit_depth_t, FRAME_UPDATE_TYPE, i32, i32, i32, bool, i32),
+        mut get_seg_q: impl FnMut(i32, i32) -> i32,
+        mut dc_qtx: impl FnMut(i32, aom_bit_depth_t) -> i32,
+        read_scene_and_resize: impl FnOnce() -> (i32, bool),
+    ) -> (bool, bool, bool) {
+        let ((rd, sf, errorperbit), (oxcf, rc, svc, qp, cf)) = (muts, refs);
+        let (bd, ut, ld, gb, sc, is_intra_only, frames_since_last_update) = cfg;
+        let q0 = qp.base_qindex + qp.y_dc_delta_q;
+        let base_rd = compute_rd_mult_based_on_qindex(
+            bd,
+            ut,
+            q0,
+            oxcf.tune_cfg.tuning,
+            oxcf.mode,
+            dc_qtx(q0, bd),
+        );
+        let rdmult = compute_rd_mult(
+            base_rd,
+            ld,
+            gb,
+            cf.frame_type,
+            oxcf.q_cfg.use_fixed_qp_offsets,
+            sc,
+        );
+        rd.RDMULT = rdmult;
+        *errorperbit = error_per_bit(rdmult);
+        let mut seg_q = [0i32; MAX_SEGMENTS as usize];
+        for (i, slot) in seg_q.iter_mut().enumerate() {
+            *slot = get_seg_q(i as i32, qp.base_qindex) + qp.y_dc_delta_q;
+        }
+        set_block_thresholds(
+            sf.rt_sf.use_nonrd_pick_mode != 0,
+            bd,
+            &seg_q,
+            &rd.thresh_mult,
+            &mut rd.threshes,
+            dc_qtx,
+        );
+        rd_consts_update_flags(
+            oxcf.cost_upd_freq,
+            sf,
+            is_intra_only,
+            cf.frame_number,
+            rc.frames_since_key,
+            oxcf.algo_cfg.cdf_update_mode,
+            frames_since_last_update,
+            svc.number_spatial_layers,
+            svc.number_temporal_layers,
+            svc.temporal_layer_id,
+            rc.high_source_sad,
+            read_scene_and_resize,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn mv_pred_core(
+        dims: (u8, u8, i32, i32, i32, i32),
+        mvs: (MV, u32, MV, u32),
+        clamp: impl FnMut(&mut MV, &SubpelMvLimits),
+        eval_sad: impl FnMut(i32, i32) -> i32,
+    ) -> MvPredSummary {
+        let limits = subpel_mv_limits(
+            i32::from(dims.0),
+            i32::from(dims.1),
+            dims.2,
+            dims.3,
+            dims.4,
+            dims.5,
+        );
+        mv_pred(mvs.0, mvs.1, mvs.2, mvs.3, &limits, clamp, eval_sad)
+    }
+
+    #[inline]
+    pub(crate) fn setup_pred_block_core(
+        ss: [(i32, i32); 3],
+        dst: &mut [buf_2d; 3],
+        bufs: (*mut u8, *mut u8, *mut u8, i32, i32),
+        crops: ((i32, i32), (i32, i32)),
+        num_planes: usize,
+        mut setup_plane: impl FnMut(&mut buf_2d, i32, i32, bool, i32, i32),
+    ) {
+        init_pred_block_bufs(dst, bufs.0, bufs.1, bufs.2, bufs.3, bufs.4);
+        for (i, d) in dst.iter_mut().enumerate().take(num_planes) {
+            let (cw, ch) = if i != 0 { crops.1 } else { crops.0 };
+            let (sx, sy) = ss[i];
+            setup_plane(d, cw, ch, i != 0, sx, sy);
+        }
+    }
 }
 
 #[inline]
@@ -1527,22 +1822,28 @@ pub(crate) unsafe extern "C-unwind" fn av1_set_error_per_bit(errorperbit: *mut i
 // initialized `FRAME_CONTEXT` not aliasing `mode_costs`.
 pub unsafe extern "C-unwind" fn av1_fill_mode_rates(
     cm: *mut AV1_COMMON,
-    mode_costs: *mut ModeCosts,
+    mc: *mut ModeCosts,
     fc: *mut FRAME_CONTEXT,
 ) {
-    let skip_mode_flag = (*cm).current_frame.skip_mode_info.skip_mode_flag != 0;
-    let is_intra_only = frame_is_intra_only(cm) != 0;
+    let (sm, io) = (
+        (*cm).current_frame.skip_mode_info.skip_mode_flag != 0,
+        frame_is_intra_only(cm) != 0,
+    );
+    let tok = |c: &mut [i32], cdf: &[aom_cdf_prob], im: Option<&[i32]>| {
+        av1_cost_tokens_from_cdf(
+            c.as_mut_ptr(),
+            cdf.as_ptr(),
+            im.map_or(core::ptr::null(), <[i32]>::as_ptr),
+        );
+    };
     core_impl::fill_mode_rates(
-        skip_mode_flag,
-        is_intra_only,
-        &mut *mode_costs,
+        sm,
+        io,
+        &mut *mc,
         &*fc,
-        |bsize| av1_filter_intra_allowed_bsize(cm, bsize) != 0,
-        |bsize| av1_is_wedge_used(bsize) != 0,
-        |costs, cdf, inv_map| {
-            let inv_ptr = inv_map.map_or(core::ptr::null(), <[i32]>::as_ptr);
-            av1_cost_tokens_from_cdf(costs.as_mut_ptr(), cdf.as_ptr(), inv_ptr);
-        },
+        |b| av1_filter_intra_allowed_bsize(cm, b) != 0,
+        |b| av1_is_wedge_used(b) != 0,
+        tok,
     );
 }
 
@@ -1628,32 +1929,38 @@ pub unsafe extern "C-unwind" fn av1_adjust_q_from_delta_q_res(
 // SAFETY: caller guarantees `cpi`, `(*cpi).ppi`, and `(*cpi).common.seq_params`
 // are valid initialized pointers and `(*cpi).gf_frame_index` is in range.
 pub unsafe extern "C-unwind" fn av1_get_adaptive_rdmult(cpi: *const AV1_COMP, beta: f64) -> i32 {
-    c_assert!(
-        beta > 0.0f64,
-        c"beta > 0.0",
-        c"upstream/aom/av1/encoder/rd.c",
-        509,
-        c"av1_get_adaptive_rdmult"
+    let (cm, ppi, gf) = (
+        &raw const (*cpi).common,
+        (*cpi).ppi,
+        (*cpi).gf_frame_index as usize,
     );
-    let cm = &raw const (*cpi).common;
-    let ppi = (*cpi).ppi;
-    let gf_group = &raw const (*ppi).gf_group;
-    let boost_index = ((*ppi).p_rc.gfu_boost / 100).min(15);
-    let gf_idx = (*cpi).gf_frame_index as usize;
-    let layer_depth = (*gf_group).layer_depth[gf_idx].min(6);
-    let rdmult = av1_compute_rd_mult(
+    let (bi, ld) = core_impl::adaptive_rdmult_params(
+        beta,
+        (&raw const (*ppi).p_rc.gfu_boost).read(),
+        (&raw const (*ppi).gf_group.layer_depth[gf]).read(),
+    );
+    let (ut, ox) = (
+        (&raw const (*ppi).gf_group.update_type[gf]).read(),
+        &(*cpi).oxcf,
+    );
+    let (q, bd, ft) = (
         (*cm).quant_params.base_qindex,
         (*(*cm).seq_params).bit_depth,
-        (*gf_group).update_type[gf_idx],
-        layer_depth,
-        boost_index,
         (*cm).current_frame.frame_type,
-        (*cpi).oxcf.q_cfg.use_fixed_qp_offsets,
-        is_stat_consumption_stage(cpi),
-        (*cpi).oxcf.tune_cfg.tuning,
-        (*cpi).oxcf.mode,
     );
-    (rdmult as f64 / beta) as i32
+    let r = av1_compute_rd_mult(
+        q,
+        bd,
+        ut,
+        ld,
+        bi,
+        ft,
+        ox.q_cfg.use_fixed_qp_offsets,
+        is_stat_consumption_stage(cpi),
+        ox.tune_cfg.tuning,
+        ox.mode,
+    );
+    (r as f64 / beta) as i32
 }
 
 // SAFETY: caller guarantees `cpi` and `(*cpi).common.seq_params` are valid,
@@ -1691,54 +1998,30 @@ pub unsafe extern "C-unwind" fn av1_fill_coeff_costs(
 // self-referential pointer fields.
 pub unsafe extern "C-unwind" fn av1_fill_mv_costs(
     nmvc: *const nmv_context,
-    integer_mv: i32,
+    int_mv: i32,
     usehp: i32,
-    mv_costs: *mut MvCosts,
+    mc: *mut MvCosts,
 ) {
-    if mv_costs.is_null() {
+    if mc.is_null() {
         return;
     }
-    let alloc = (&raw mut (*mv_costs).nmv_cost_alloc).cast::<[i32; 32767]>();
-    (&raw mut (*mv_costs).nmv_cost)
-        .cast::<*mut i32>()
-        .add(0)
-        .write(alloc.add(0).cast::<i32>().add(MV_MAX as usize));
-    (&raw mut (*mv_costs).nmv_cost)
-        .cast::<*mut i32>()
-        .add(1)
-        .write(alloc.add(1).cast::<i32>().add(MV_MAX as usize));
-    let hp_alloc = (&raw mut (*mv_costs).nmv_cost_hp_alloc).cast::<[i32; 32767]>();
-    (&raw mut (*mv_costs).nmv_cost_hp)
-        .cast::<*mut i32>()
-        .add(0)
-        .write(hp_alloc.add(0).cast::<i32>().add(MV_MAX as usize));
-    (&raw mut (*mv_costs).nmv_cost_hp)
-        .cast::<*mut i32>()
-        .add(1)
-        .write(hp_alloc.add(1).cast::<i32>().add(MV_MAX as usize));
-    let (stack_ptr, precision) = if integer_mv != 0 {
-        (
-            (&raw mut (*mv_costs).nmv_cost).cast::<*mut i32>(),
-            MV_SUBPEL_NONE as MvSubpelPrecision,
-        )
-    } else if usehp != 0 {
-        (
-            (&raw mut (*mv_costs).nmv_cost_hp).cast::<*mut i32>(),
-            usehp as MvSubpelPrecision,
-        )
-    } else {
-        (
-            (&raw mut (*mv_costs).nmv_cost).cast::<*mut i32>(),
-            usehp as MvSubpelPrecision,
-        )
-    };
-    (&raw mut (*mv_costs).mv_cost_stack).write(stack_ptr);
-    av1_build_nmv_cost_table(
-        (&raw mut (*mv_costs).nmv_joint_cost).cast::<i32>(),
-        stack_ptr,
-        nmvc,
-        precision,
+    let (a, np) = (
+        (&raw mut (*mc).nmv_cost_alloc).cast::<[i32; 32767]>(),
+        (&raw mut (*mc).nmv_cost).cast::<*mut i32>(),
     );
+    let (ha, hp) = (
+        (&raw mut (*mc).nmv_cost_hp_alloc).cast::<[i32; 32767]>(),
+        (&raw mut (*mc).nmv_cost_hp).cast::<*mut i32>(),
+    );
+    for i in 0..2 {
+        np.add(i).write(a.add(i).cast::<i32>().add(MV_MAX as usize));
+        hp.add(i)
+            .write(ha.add(i).cast::<i32>().add(MV_MAX as usize));
+    }
+    let (use_hp, prec) = core_impl::mv_cost_selection(int_mv, usehp);
+    let sp = if use_hp { hp } else { np };
+    (&raw mut (*mc).mv_cost_stack).write(sp);
+    av1_build_nmv_cost_table((&raw mut (*mc).nmv_joint_cost).cast(), sp, nmvc, prec);
 }
 
 // SAFETY: caller guarantees `ndvc` is valid and `dv_costs` points to writable
@@ -1747,19 +2030,18 @@ pub unsafe extern "C-unwind" fn av1_fill_mv_costs(
 // self-referential fields.
 pub unsafe extern "C-unwind" fn av1_fill_dv_costs(
     ndvc: *const nmv_context,
-    dv_costs: *mut IntraBCMVCosts,
+    dc: *mut IntraBCMVCosts,
 ) {
-    let alloc = (&raw mut (*dv_costs).dv_costs_alloc).cast::<[i32; 32767]>();
-    let dv_ptrs = (&raw mut (*dv_costs).dv_costs).cast::<*mut i32>();
-    dv_ptrs
-        .add(0)
-        .write(alloc.add(0).cast::<i32>().add(MV_MAX as usize));
-    dv_ptrs
-        .add(1)
-        .write(alloc.add(1).cast::<i32>().add(MV_MAX as usize));
+    let (a, dp) = (
+        (&raw mut (*dc).dv_costs_alloc).cast::<[i32; 32767]>(),
+        (&raw mut (*dc).dv_costs).cast::<*mut i32>(),
+    );
+    for i in 0..2 {
+        dp.add(i).write(a.add(i).cast::<i32>().add(MV_MAX as usize));
+    }
     av1_build_nmv_cost_table(
-        (&raw mut (*dv_costs).joint_mv).cast::<i32>(),
-        dv_ptrs,
+        (&raw mut (*dc).joint_mv).cast(),
+        dp,
         ndvc,
         MV_SUBPEL_NONE as MvSubpelPrecision,
     );
@@ -1769,167 +2051,65 @@ pub unsafe extern "C-unwind" fn av1_fill_dv_costs(
 // single-threaded during frame setup, with valid `ppi`, `common.seq_params`,
 // `common.fc`, `common.error`, and `cyclic_refresh` (when referenced).
 pub unsafe extern "C-unwind" fn av1_initialize_rd_consts(cpi: *mut AV1_COMP) {
-    let cm = &raw mut (*cpi).common;
-    let x = &raw mut (*cpi).td.mb;
-    let sf = &raw mut (*cpi).sf;
-    let rd = &raw mut (*cpi).rd;
-    let use_nonrd_pick_mode = (*sf).rt_sf.use_nonrd_pick_mode;
-    let frames_since_key = (*cpi).rc.frames_since_key;
-    let ppi = (*cpi).ppi;
-    let gf_group = &raw const (*ppi).gf_group;
-    let boost_index = ((*ppi).p_rc.gfu_boost / 100).min(15);
-    let gf_idx = (*cpi).gf_frame_index as usize;
-    let layer_depth = (*gf_group).layer_depth[gf_idx].min(6);
-    let frame_type = (*cm).current_frame.frame_type;
-    let qindex_rdmult = (*cm).quant_params.base_qindex + (*cm).quant_params.y_dc_delta_q;
-    let bit_depth = (*(*cm).seq_params).bit_depth;
-    let rdmult = av1_compute_rd_mult(
-        qindex_rdmult,
-        bit_depth,
-        (*gf_group).update_type[gf_idx],
-        layer_depth,
-        boost_index,
-        frame_type,
-        (*cpi).oxcf.q_cfg.use_fixed_qp_offsets,
+    let (cm, x, ppi) = (&raw mut (*cpi).common, &raw mut (*cpi).td.mb, (*cpi).ppi);
+    let (gf, bd) = (
+        (*cpi).gf_frame_index as usize,
+        (*(*cm).seq_params).bit_depth,
+    );
+    let ut = (&raw const (*ppi).gf_group.update_type[gf]).read();
+    let ld = (&raw const (*ppi).gf_group.layer_depth[gf]).read().min(6);
+    let gb = ((&raw const (*ppi).p_rc.gfu_boost).read() / 100).min(15);
+    let (io, seg) = (frame_is_intra_only(cm) != 0, &raw const (*cm).seg);
+    let (rp, cr) = (is_frame_resize_pending(cpi) != 0, (*cpi).cyclic_refresh);
+    let sc = || ((*cr).counter_encode_maxq_scene_change, rp);
+    let cfg = (
+        bd,
+        ut,
+        ld,
+        gb,
         is_stat_consumption_stage(cpi),
-        (*cpi).oxcf.tune_cfg.tuning,
-        (*cpi).oxcf.mode,
+        io,
+        (*cpi).frames_since_last_update,
     );
-    (*rd).RDMULT = rdmult;
-    av1_set_error_per_bit(&raw mut (*x).errorperbit, rdmult);
-
-    let mut seg_qindices = [0i32; MAX_SEGMENTS as usize];
-    for (seg_id, slot) in seg_qindices.iter_mut().enumerate() {
-        *slot = av1_get_qindex(
-            &raw const (*cm).seg,
-            seg_id as i32,
-            (*cm).quant_params.base_qindex,
-        ) + (*cm).quant_params.y_dc_delta_q;
-    }
-    core_impl::set_block_thresholds(
-        use_nonrd_pick_mode != 0,
-        bit_depth,
-        &seg_qindices,
-        &(*rd).thresh_mult,
-        &mut (*rd).threshes,
-        |q, bd| i32::from(av1_dc_quant_QTX(q, 0, bd)),
+    let refs = (
+        &(*cpi).oxcf,
+        &(*cpi).rc,
+        &(*cpi).svc,
+        &(*cm).quant_params,
+        &(*cm).current_frame,
     );
-
-    let (mv_lvl, coeff_lvl, mode_lvl, dv_lvl) = core_impl::unify_cost_update_levels(
-        (*cpi).oxcf.cost_upd_freq,
-        (*sf).inter_sf.mv_cost_upd_level,
-        (*sf).inter_sf.coeff_cost_upd_level,
-        (*sf).inter_sf.mode_cost_upd_level,
-        (*sf).intra_sf.dv_cost_upd_level,
-    );
-    (*sf).inter_sf.mv_cost_upd_level = mv_lvl;
-    (*sf).inter_sf.coeff_cost_upd_level = coeff_lvl;
-    (*sf).inter_sf.mode_cost_upd_level = mode_lvl;
-    (*sf).intra_sf.dv_cost_upd_level = dv_lvl;
-
-    let is_intra_only = frame_is_intra_only(cm) != 0;
-    let frame_number = (*cm).current_frame.frame_number;
-    if core_impl::is_frame_level_cost_upd_freq_set(
-        is_intra_only,
-        frame_number,
-        mv_lvl,
-        use_nonrd_pick_mode,
-        frames_since_key,
-    ) {
-        av1_fill_mv_costs(
-            &raw const (*(*cm).fc).nmvc,
+    let muts = (&mut (*cpi).rd, &mut (*cpi).sf, &mut (*x).errorperbit);
+    let dc = |q, b| i32::from(av1_dc_quant_QTX(q, 0, b));
+    let (dmv, dco, dmd) =
+        core_impl::init_rd_consts_state(muts, refs, cfg, |s, q| av1_get_qindex(seg, s, q), dc, sc);
+    let fc = (*cm).fc;
+    if dmv {
+        let (imv, hp) = (
             (*cm).features.cur_frame_force_integer_mv as i32,
             (*cm).features.allow_high_precision_mv as i32,
-            (*x).mv_costs,
         );
+        av1_fill_mv_costs(&raw const (*fc).nmvc, imv, hp, (*x).mv_costs);
     }
-    if core_impl::is_frame_level_cost_upd_freq_set(
-        is_intra_only,
-        frame_number,
-        coeff_lvl,
-        use_nonrd_pick_mode,
-        frames_since_key,
-    ) {
-        av1_fill_coeff_costs(&raw mut (*x).coeff_costs, (*cm).fc, av1_num_planes(cm));
+    if dco {
+        av1_fill_coeff_costs(&raw mut (*x).coeff_costs, fc, av1_num_planes(cm));
     }
-    let force_mode_update = if (*sf).rt_sf.frame_level_mode_cost_update {
-        let counter_scene_change = if (*cpi).oxcf.algo_cfg.cdf_update_mode == 1
-            && (*cpi).svc.number_spatial_layers == 1
-            && (*cpi).svc.number_temporal_layers == 1
-        {
-            (*(*cpi).cyclic_refresh).counter_encode_maxq_scene_change
-        } else {
-            0
-        };
-        let resize_pending = if (*cpi).oxcf.algo_cfg.cdf_update_mode == 1
-            && (*cpi).svc.number_spatial_layers == 1
-            && (*cpi).svc.number_temporal_layers == 1
-        {
-            is_frame_resize_pending(cpi) != 0
-        } else {
-            false
-        };
-        core_impl::should_force_mode_cost_update(&core_impl::ForceModeCostUpdateInput {
-            frame_level_mode_cost_update: true,
-            cdf_update_mode: (*cpi).oxcf.algo_cfg.cdf_update_mode,
-            frames_since_last_update: (*cpi).frames_since_last_update,
-            number_spatial_layers: (*cpi).svc.number_spatial_layers,
-            number_temporal_layers: (*cpi).svc.number_temporal_layers,
-            temporal_layer_id: (*cpi).svc.temporal_layer_id,
-            is_intra_only,
-            frame_resize_pending: resize_pending,
-            high_source_sad: (*cpi).rc.high_source_sad,
-            frames_since_key,
-            counter_encode_maxq_scene_change: counter_scene_change,
-            frame_number,
-        })
-    } else {
-        false
-    };
-    if force_mode_update
-        || core_impl::is_frame_level_cost_upd_freq_set(
-            is_intra_only,
-            frame_number,
-            mode_lvl,
-            use_nonrd_pick_mode,
-            frames_since_key,
-        )
-    {
-        av1_fill_mode_rates(cm, &raw mut (*x).mode_costs, (*cm).fc);
+    if dmd {
+        av1_fill_mode_rates(cm, &raw mut (*x).mode_costs, fc);
     }
     if av1_need_dv_costs(cpi) {
         if (*cpi).td.dv_costs_alloc.is_null() {
-            c_assert!(
-                (*(*cm).error).setjmp != 0,
-                c"((cm)->error)->setjmp",
-                c"upstream/aom/av1/encoder/rd.c",
-                848,
-                c"av1_initialize_rd_consts"
-            );
-            (*cpi).td.dv_costs_alloc =
-                aom_malloc(core::mem::size_of::<IntraBCMVCosts>()) as *mut IntraBCMVCosts;
-            if (*cpi).td.dv_costs_alloc.is_null() {
-                if cfg!(debug_assertions) {
-                    aom_internal_error(
-                        (*cm).error,
-                        AOM_CODEC_MEM_ERROR,
-                        b"Failed to allocate cpi->td.dv_costs_alloc at %s:%d\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/rd.c\0" as *const u8 as *const core::ffi::c_char,
-                        848,
-                    );
-                } else {
-                    aom_internal_error(
-                        (*cm).error,
-                        AOM_CODEC_MEM_ERROR,
-                        b"Failed to allocate cpi->td.dv_costs_alloc\0" as *const u8
-                            as *const core::ffi::c_char,
-                    );
+            let (err, p) = ((*cm).error, aom_malloc(size_of::<IntraBCMVCosts>()).cast());
+            (*cpi).td.dv_costs_alloc = p;
+            if let Some((m, l)) = core_impl::check_dv_costs_alloc((*err).setjmp, !p.is_null()) {
+                let sf = core_impl::SOURCE_FILE.as_ptr();
+                match l {
+                    Some(l) => aom_internal_error(err, AOM_CODEC_MEM_ERROR, m.as_ptr(), sf, l),
+                    None => aom_internal_error(err, AOM_CODEC_MEM_ERROR, m.as_ptr()),
                 }
             }
             (*cpi).td.mb.dv_costs = (*cpi).td.dv_costs_alloc;
         }
-        av1_fill_dv_costs(&raw const (*(*cm).fc).ndvc, (*x).dv_costs);
+        av1_fill_dv_costs(&raw const (*fc).ndvc, (*x).dv_costs);
     }
 }
 
@@ -2402,28 +2582,13 @@ pub unsafe extern "C-unwind" fn av1_get_entropy_contexts(
     t_above: *mut ENTROPY_CONTEXT,
     t_left: *mut ENTROPY_CONTEXT,
 ) {
-    c_assert!(
-        (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
-        c"plane_bsize < BLOCK_SIZES_ALL",
-        c"upstream/aom/av1/encoder/rd.c",
-        1110,
-        c"av1_get_entropy_contexts"
+    let (w, h) = core_impl::entropy_context_lens(plane_bsize);
+    core_impl::copy_entropy_contexts(
+        core::slice::from_raw_parts_mut(t_above.cast(), w),
+        core::slice::from_raw_parts((*pd).above_entropy_context.cast(), w),
+        core::slice::from_raw_parts_mut(t_left.cast(), h),
+        core::slice::from_raw_parts((*pd).left_entropy_context.cast(), h),
     );
-    let num_4x4_w = mi_size_wide[plane_bsize as usize] as usize;
-    let num_4x4_h = mi_size_high[plane_bsize as usize] as usize;
-    let src_above = core::slice::from_raw_parts(
-        (*pd).above_entropy_context as *const MaybeUninit<ENTROPY_CONTEXT>,
-        num_4x4_w,
-    );
-    let dst_above =
-        core::slice::from_raw_parts_mut(t_above as *mut MaybeUninit<ENTROPY_CONTEXT>, num_4x4_w);
-    let src_left = core::slice::from_raw_parts(
-        (*pd).left_entropy_context as *const MaybeUninit<ENTROPY_CONTEXT>,
-        num_4x4_h,
-    );
-    let dst_left =
-        core::slice::from_raw_parts_mut(t_left as *mut MaybeUninit<ENTROPY_CONTEXT>, num_4x4_h);
-    core_impl::copy_entropy_contexts(dst_above, src_above, dst_left, src_left);
 }
 
 // SAFETY: caller guarantees `cpi`, `(*cpi).ppi`, and `x` are valid, `ref_frame`
@@ -2433,54 +2598,48 @@ pub unsafe extern "C-unwind" fn av1_get_entropy_contexts(
 pub unsafe extern "C-unwind" fn av1_mv_pred(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    ref_y_buffer: *mut u8,
-    ref_y_stride: i32,
-    ref_frame: i32,
-    block_size: BLOCK_SIZE,
+    ref_y: *mut u8,
+    ref_st: i32,
+    rf: i32,
+    bs: BLOCK_SIZE,
 ) {
-    let ref_frames: [MV_REFERENCE_FRAME; 2] = [
-        ref_frame as MV_REFERENCE_FRAME,
-        NONE_FRAME as MV_REFERENCE_FRAME,
-    ];
-    let mbmi_ext = &raw const (*x).mbmi_ext;
-    let ref_mv = av1_get_ref_mv_from_stack(0, ref_frames.as_ptr(), 0, mbmi_ext);
-    let ref_mv1 = av1_get_ref_mv_from_stack(0, ref_frames.as_ptr(), 1, mbmi_ext);
-    let cm = &raw const (*cpi).common;
-    let xd = &raw const (*x).e_mbd;
-    let mv_limits = core_impl::subpel_mv_limits(
-        i32::from((*xd).width),
-        i32::from((*xd).height),
-        (*xd).mi_col,
-        (*xd).mi_row,
-        (*cm).mi_params.mi_cols,
-        (*cm).mi_params.mi_rows,
+    let rfs = [rf as MV_REFERENCE_FRAME, NONE_FRAME as MV_REFERENCE_FRAME];
+    let ext = &raw const (*x).mbmi_ext;
+    let (mv0, mv1) = (
+        av1_get_ref_mv_from_stack(0, rfs.as_ptr(), 0, ext),
+        av1_get_ref_mv_from_stack(0, rfs.as_ptr(), 1, ext),
     );
-    let src_y_ptr = (*x).plane[0].src.buf;
-    let src_y_stride = (*x).plane[0].src.stride;
-    let sdf_fn =
-        ((*(*cpi).ppi).fn_ptr[block_size as usize].sdf).expect("non-null function pointer");
-    let summary = core_impl::mv_pred(
-        ref_mv.as_mv,
-        ref_mv.as_int,
-        ref_mv1.as_mv,
-        ref_mv1.as_int,
-        &mv_limits,
-        |mv_val, limits| clamp_mv(mv_val as *mut MV, limits as *const SubpelMvLimits),
-        |fp_row, fp_col| {
-            let ref_y_ptr =
-                ref_y_buffer.offset(ref_y_stride as isize * fp_row as isize + fp_col as isize);
-            sdf_fn(src_y_ptr, src_y_stride, ref_y_ptr, ref_y_stride) as i32
+    let (sp, ss) = ((*x).plane[0].src.buf, (*x).plane[0].src.stride);
+    let sdf = ((*(*cpi).ppi).fn_ptr[bs as usize].sdf).unwrap();
+    let dims = (
+        (*x).e_mbd.width,
+        (*x).e_mbd.height,
+        (*x).e_mbd.mi_col,
+        (*x).e_mbd.mi_row,
+        (*cpi).common.mi_params.mi_cols,
+        (*cpi).common.mi_params.mi_rows,
+    );
+    let s = core_impl::mv_pred_core(
+        dims,
+        (mv0.as_mv, mv0.as_int, mv1.as_mv, mv1.as_int),
+        |m, l| clamp_mv(m, l),
+        |r, c| {
+            sdf(
+                sp,
+                ss,
+                ref_y.offset(ref_st as isize * r as isize + c as isize),
+                ref_st,
+            ) as i32
         },
     );
-    let rf = ref_frame as usize;
-    if let Some(s0) = summary.pred_mv0_sad {
-        (*x).pred_mv0_sad[rf] = s0;
+    let u = rf as usize;
+    if let Some(s0) = s.pred_mv0_sad {
+        (*x).pred_mv0_sad[u] = s0;
     }
-    if let Some(s1) = summary.pred_mv1_sad {
-        (*x).pred_mv1_sad[rf] = s1;
+    if let Some(s1) = s.pred_mv1_sad {
+        (*x).pred_mv1_sad[u] = s1;
     }
-    (*x).max_mv_context[rf] = summary.max_mv;
-    (*x).pred_mv_sad[rf] = summary.best_sad;
+    ((*x).max_mv_context[u], (*x).pred_mv_sad[u]) = (s.max_mv, s.best_sad);
 }
 
 // SAFETY: caller guarantees `xd` (with valid `(*xd).mi[0]`), `src`, `scale`,
@@ -2494,45 +2653,47 @@ pub unsafe extern "C-unwind" fn av1_setup_pred_block(
     scale_uv: *const scale_factors,
     num_planes: i32,
 ) {
-    (*dst.add(0)).buf = (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    (*dst.add(0)).stride = (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    (*dst.add(1)).buf = (*src).c2rust_unnamed_4.c2rust_unnamed.u_buffer;
-    (*dst.add(2)).buf = (*src).c2rust_unnamed_4.c2rust_unnamed.v_buffer;
-    let uv_stride = (*src).c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-    (*dst.add(2)).stride = uv_stride;
-    (*dst.add(1)).stride = uv_stride;
-    let mi_row = (*xd).mi_row;
-    let mi_col = (*xd).mi_col;
-    let bsize = (**(*xd).mi).bsize;
-    for i in 0..(num_planes as usize) {
-        let dst_i = dst.add(i);
-        let (crop_w, crop_h, plane_scale) = if i != 0 {
-            (
-                (*src).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
-                (*src).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
-                scale_uv,
+    let (mr, mc, bs) = ((*xd).mi_row, (*xd).mi_col, (**(*xd).mi).bsize);
+    let ss = core::array::from_fn(|i| ((*xd).plane[i].subsampling_x, (*xd).plane[i].subsampling_y));
+    let (u4, u3, u1, u2) = (
+        &(*src).c2rust_unnamed_4.c2rust_unnamed,
+        &(*src).c2rust_unnamed_3.c2rust_unnamed,
+        &(*src).c2rust_unnamed_1.c2rust_unnamed,
+        &(*src).c2rust_unnamed_2.c2rust_unnamed,
+    );
+    let bufs = (
+        u4.y_buffer,
+        u4.u_buffer,
+        u4.v_buffer,
+        u3.y_stride,
+        u3.uv_stride,
+    );
+    let crops = (
+        (u1.y_crop_width, u2.y_crop_height),
+        (u1.uv_crop_width, u2.uv_crop_height),
+    );
+    core_impl::setup_pred_block_core(
+        ss,
+        &mut *(dst as *mut [buf_2d; 3]),
+        bufs,
+        crops,
+        num_planes as usize,
+        |d, cw, ch, uv, sx, sy| {
+            setup_pred_plane(
+                d,
+                bs,
+                d.buf,
+                cw,
+                ch,
+                d.stride,
+                mr,
+                mc,
+                if uv { scale_uv } else { scale },
+                sx,
+                sy,
             )
-        } else {
-            (
-                (*src).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
-                (*src).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
-                scale,
-            )
-        };
-        setup_pred_plane(
-            dst_i,
-            bsize,
-            (*dst_i).buf,
-            crop_w,
-            crop_h,
-            (*dst_i).stride,
-            mi_row,
-            mi_col,
-            plane_scale,
-            (*xd).plane[i].subsampling_x,
-            (*xd).plane[i].subsampling_y,
-        );
-    }
+        },
+    );
 }
 
 // SAFETY: caller guarantees `cpi` is valid and `ref_frame` is in
@@ -2541,14 +2702,8 @@ pub unsafe extern "C-unwind" fn av1_get_scaled_ref_frame(
     cpi: *const AV1_COMP,
     ref_frame: i32,
 ) -> *mut YV12_BUFFER_CONFIG {
-    c_assert!(
-        ref_frame >= LAST_FRAME as i32 && ref_frame <= ALTREF_FRAME as i32,
-        c"ref_frame >= LAST_FRAME && ref_frame <= ALTREF_FRAME",
-        c"upstream/aom/av1/encoder/rd.c",
-        1231,
-        c"av1_get_scaled_ref_frame"
-    );
-    let scaled_buf = (*cpi).scaled_ref_buf[(ref_frame - 1) as usize];
+    let idx = core_impl::assert_scaled_ref_frame(ref_frame);
+    let scaled_buf = (*cpi).scaled_ref_buf[idx];
     let ref_buf = get_ref_frame_buf(&raw const (*cpi).common, ref_frame as MV_REFERENCE_FRAME);
     if scaled_buf != ref_buf as *mut RefCntBuffer && !scaled_buf.is_null() {
         &raw mut (*scaled_buf).buf
@@ -2568,15 +2723,13 @@ pub unsafe extern "C-unwind" fn av1_get_switchable_rate(
     if interp_filter as i32 != SWITCHABLE as i32 {
         return 0;
     }
-    let mbmi = *(*xd).mi;
-    let mut inter_filter_cost = 0i32;
-    let dirs = if dual_filter != 0 { 2 } else { 1 };
-    for dir in 0..dirs {
-        let ctx = av1_get_pred_context_switchable_interp(xd, dir) as usize;
-        let filter = av1_extract_interp_filter((*mbmi).interp_filters, dir) as usize;
-        inter_filter_cost += (*x).mode_costs.switchable_interp_costs[ctx][filter];
-    }
-    SWITCHABLE_INTERP_RATE_FACTOR * inter_filter_cost
+    core_impl::switchable_rate(
+        &(*x).mode_costs,
+        interp_filter,
+        dual_filter,
+        (**(*xd).mi).interp_filters,
+        |dir| av1_get_pred_context_switchable_interp(xd, dir),
+    )
 }
 
 // SAFETY: caller guarantees `cpi` is valid for writes to `(*cpi).rd.thresh_mult`.

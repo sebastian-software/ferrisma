@@ -538,156 +538,153 @@ fn recon_8x8_sse4_1(
     }
 }
 
-// SAFETY: caller guarantees `output` points to `height` readable and writable
-// rows of 4 initialized `u16` pixels spaced by `stride` elements (which may be
-// negative), and `in_.len() >= height`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_write_buffer_4xn_sse4_1(
+fn highbd_write_buffer_4xn_sse4_1(
     in_: &[__m128i],
-    output: *mut u16,
     stride: isize,
     flipud: i32,
     height: usize,
     bd: i32,
+    load_out4: &mut impl FnMut(isize) -> __m128i,
+    store_out4: &mut impl FnMut(isize, __m128i),
 ) {
     let in_ = &in_[..height];
     for i in 0..height {
         let j = if flipud != 0 { height - 1 - i } else { i };
-        let row_ptr = output.offset((i as isize) * stride);
-        let v: __m128i = _mm_loadl_epi64(row_ptr as *const __m128i);
+        let off = (i as isize) * stride;
+        let v: __m128i = load_out4(off);
         let u: __m128i = highbd_get_recon_4xn_sse4_1(v, in_[j], bd);
-        _mm_storel_epi64(row_ptr as *mut __m128i, u);
+        store_out4(off, u);
     }
 }
 
-// SAFETY: caller guarantees `output` points to `height` readable and writable
-// rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be
-// negative), and `in_.len() >= 2 * height`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_write_buffer_8xn_sse4_1(
+#[allow(clippy::too_many_arguments)]
+fn highbd_write_buffer_8xn_sse4_1(
     in_: &[__m128i],
-    output: *mut u16,
+    col_off: isize,
     stride: isize,
     flipud: i32,
     height: usize,
     bd: i32,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
     let in_ = &in_[..height * 2];
     for i in 0..height {
         let j = if flipud != 0 { height - 1 - i } else { i };
-        let row_ptr = output.offset((i as isize) * stride);
-        let v: __m128i = _mm_loadu_si128(row_ptr as *const __m128i);
+        let off = (i as isize) * stride + col_off;
+        let v: __m128i = load_out8(off);
         let u: __m128i = highbd_get_recon_8x8_sse4_1(v, in_[j], in_[j + height], bd);
-        _mm_storeu_si128(row_ptr as *mut __m128i, u);
+        store_out8(off, u);
     }
 }
 
-// SAFETY: caller guarantees `in_` points to `out.len()` readable strips of 4
-// initialized `i32` coefficients spaced by `stride` elements.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn load_buffer_32bit_input(in_: *const i32, stride: isize, out: &mut [__m128i]) {
+fn load_buffer_32bit_input(
+    base: isize,
+    stride: isize,
+    out: &mut [__m128i],
+    load_in: &mut impl FnMut(isize) -> __m128i,
+) {
     for (i, dst) in out.iter_mut().enumerate() {
-        *dst = _mm_loadu_si128(in_.offset((i as isize) * stride) as *const __m128i);
+        *dst = load_in(base + (i as isize) * stride);
     }
 }
 
-// SAFETY: caller guarantees `coeff` points to 16 initialized `i32` coefficients.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn load_buffer_4x4(coeff: *const i32) -> [__m128i; 4] {
-    [
-        _mm_loadu_si128(coeff.add(0) as *const __m128i),
-        _mm_loadu_si128(coeff.add(4) as *const __m128i),
-        _mm_loadu_si128(coeff.add(8) as *const __m128i),
-        _mm_loadu_si128(coeff.add(12) as *const __m128i),
-    ]
+fn load_buffer_4x4(load_in: &mut impl FnMut(isize) -> __m128i) -> [__m128i; 4] {
+    [load_in(0), load_in(4), load_in(8), load_in(12)]
 }
 
-// SAFETY: caller guarantees `coeff` points to 64 initialized `i32` coefficients.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn load_buffer_8x8(coeff: *const i32) -> [__m128i; 16] {
-    [
-        _mm_loadu_si128(coeff.add(0) as *const __m128i),
-        _mm_loadu_si128(coeff.add(4) as *const __m128i),
-        _mm_loadu_si128(coeff.add(8) as *const __m128i),
-        _mm_loadu_si128(coeff.add(12) as *const __m128i),
-        _mm_loadu_si128(coeff.add(16) as *const __m128i),
-        _mm_loadu_si128(coeff.add(20) as *const __m128i),
-        _mm_loadu_si128(coeff.add(24) as *const __m128i),
-        _mm_loadu_si128(coeff.add(28) as *const __m128i),
-        _mm_loadu_si128(coeff.add(32) as *const __m128i),
-        _mm_loadu_si128(coeff.add(36) as *const __m128i),
-        _mm_loadu_si128(coeff.add(40) as *const __m128i),
-        _mm_loadu_si128(coeff.add(44) as *const __m128i),
-        _mm_loadu_si128(coeff.add(48) as *const __m128i),
-        _mm_loadu_si128(coeff.add(52) as *const __m128i),
-        _mm_loadu_si128(coeff.add(56) as *const __m128i),
-        _mm_loadu_si128(coeff.add(60) as *const __m128i),
-    ]
+fn load_buffer_8x8(load_in: &mut impl FnMut(isize) -> __m128i) -> [__m128i; 16] {
+    core::array::from_fn(|i| load_in((i * 4) as isize))
 }
 
-// SAFETY: caller guarantees `output` points to 4 readable and writable rows of
-// 4 initialized `u16` pixels spaced by `stride` elements (which may be negative).
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn write_buffer_4x4(
+#[allow(clippy::too_many_arguments)]
+fn write_buffer_4x4(
     in_: &mut [__m128i; 4],
-    output: *mut u16,
     stride: isize,
     fliplr: i32,
     flipud: i32,
     shift: i32,
     bd: i32,
+    load_out4: &mut impl FnMut(isize) -> __m128i,
+    store_out4: &mut impl FnMut(isize, __m128i),
 ) {
     let pred = [
-        _mm_loadl_epi64(output.offset(0 * stride) as *const __m128i),
-        _mm_loadl_epi64(output.offset(1 * stride) as *const __m128i),
-        _mm_loadl_epi64(output.offset(2 * stride) as *const __m128i),
-        _mm_loadl_epi64(output.offset(3 * stride) as *const __m128i),
+        load_out4(0 * stride),
+        load_out4(1 * stride),
+        load_out4(2 * stride),
+        load_out4(3 * stride),
     ];
     let out = recon_4x4_sse4_1(in_, pred, fliplr, flipud, shift, bd);
-    _mm_storel_epi64(output.offset(0 * stride) as *mut __m128i, out[0]);
-    _mm_storel_epi64(output.offset(1 * stride) as *mut __m128i, out[1]);
-    _mm_storel_epi64(output.offset(2 * stride) as *mut __m128i, out[2]);
-    _mm_storel_epi64(output.offset(3 * stride) as *mut __m128i, out[3]);
+    store_out4(0 * stride, out[0]);
+    store_out4(1 * stride, out[1]);
+    store_out4(2 * stride, out[2]);
+    store_out4(3 * stride, out[3]);
 }
 
-// SAFETY: caller guarantees `output` points to 8 readable and writable rows of
-// 8 initialized `u16` pixels spaced by `stride` elements (which may be negative).
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn write_buffer_8x8(
+#[allow(clippy::too_many_arguments)]
+fn write_buffer_8x8(
     in_: &mut [__m128i; 16],
-    output: *mut u16,
     stride: isize,
     fliplr: i32,
     flipud: i32,
     shift: i32,
     bd: i32,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
-    let pred = [
-        _mm_loadu_si128(output.offset(0 * stride) as *const __m128i),
-        _mm_loadu_si128(output.offset(1 * stride) as *const __m128i),
-        _mm_loadu_si128(output.offset(2 * stride) as *const __m128i),
-        _mm_loadu_si128(output.offset(3 * stride) as *const __m128i),
-        _mm_loadu_si128(output.offset(4 * stride) as *const __m128i),
-        _mm_loadu_si128(output.offset(5 * stride) as *const __m128i),
-        _mm_loadu_si128(output.offset(6 * stride) as *const __m128i),
-        _mm_loadu_si128(output.offset(7 * stride) as *const __m128i),
-    ];
+    let pred = core::array::from_fn(|r| load_out8((r as isize) * stride));
     let out = recon_8x8_sse4_1(in_, pred, fliplr, flipud, shift, bd);
-    _mm_storeu_si128(output.offset(0 * stride) as *mut __m128i, out[0]);
-    _mm_storeu_si128(output.offset(1 * stride) as *mut __m128i, out[1]);
-    _mm_storeu_si128(output.offset(2 * stride) as *mut __m128i, out[2]);
-    _mm_storeu_si128(output.offset(3 * stride) as *mut __m128i, out[3]);
-    _mm_storeu_si128(output.offset(4 * stride) as *mut __m128i, out[4]);
-    _mm_storeu_si128(output.offset(5 * stride) as *mut __m128i, out[5]);
-    _mm_storeu_si128(output.offset(6 * stride) as *mut __m128i, out[6]);
-    _mm_storeu_si128(output.offset(7 * stride) as *mut __m128i, out[7]);
+    for (r, &v) in out.iter().enumerate() {
+        store_out8((r as isize) * stride, v);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn iwht4x4_16_add_entry_sse4_1(
+    stride: isize,
+    bd: i32,
+    mut load_in: impl FnMut(isize) -> __m128i,
+    mut load_out4: impl FnMut(isize) -> __m128i,
+    mut store_out4: impl FnMut(isize, __m128i),
+) {
+    // 4-point reversible, orthonormal inverse Walsh-Hadamard in 3.5 adds,
+    // 0.5 shifts per pixel.
+    let packed = iwht4x4_16_core_sse4_1(load_buffer_4x4(&mut load_in));
+
+    // Load uint16_t.
+    let tmp0 = load_out4(0 * stride);
+    let tmp1 = load_out4(1 * stride);
+    let mut dst0 = _mm_unpacklo_epi64(tmp0, tmp1);
+    let tmp2 = load_out4(2 * stride);
+    let tmp3 = load_out4(3 * stride);
+    let mut dst1 = _mm_unpacklo_epi64(tmp2, tmp3);
+
+    // Add to the previous results and clamp.
+    dst0 = highbd_clamp_epi16(_mm_add_epi16(dst0, packed[0]), bd);
+    dst1 = highbd_clamp_epi16(_mm_add_epi16(dst1, packed[1]), bd);
+
+    // Store.
+    store_out4(0 * stride, dst0);
+    dst0 = _mm_srli_si128::<8>(dst0);
+    store_out4(1 * stride, dst0);
+    store_out4(2 * stride, dst1);
+    dst1 = _mm_srli_si128::<8>(dst1);
+    store_out4(3 * stride, dst1);
 }
 
 // SAFETY: caller guarantees `input` points to 16 initialized `tran_low_t`
@@ -701,31 +698,14 @@ pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_16_add_sse4_1(
     stride: i32,
     bd: i32,
 ) {
-    // 4-point reversible, orthonormal inverse Walsh-Hadamard in 3.5 adds,
-    // 0.5 shifts per pixel.
     let dest: *mut u16 = CONVERT_TO_SHORTPTR(dest8);
-    let stride = stride as isize;
-    let packed = iwht4x4_16_core_sse4_1(load_buffer_4x4(input));
-
-    // Load uint16_t.
-    let tmp0 = _mm_loadl_epi64(dest.offset(0 * stride) as *const __m128i);
-    let tmp1 = _mm_loadl_epi64(dest.offset(1 * stride) as *const __m128i);
-    let mut dst0 = _mm_unpacklo_epi64(tmp0, tmp1);
-    let tmp2 = _mm_loadl_epi64(dest.offset(2 * stride) as *const __m128i);
-    let tmp3 = _mm_loadl_epi64(dest.offset(3 * stride) as *const __m128i);
-    let mut dst1 = _mm_unpacklo_epi64(tmp2, tmp3);
-
-    // Add to the previous results and clamp.
-    dst0 = highbd_clamp_epi16(_mm_add_epi16(dst0, packed[0]), bd);
-    dst1 = highbd_clamp_epi16(_mm_add_epi16(dst1, packed[1]), bd);
-
-    // Store.
-    _mm_storel_epi64(dest.offset(0 * stride) as *mut __m128i, dst0);
-    dst0 = _mm_srli_si128::<8>(dst0);
-    _mm_storel_epi64(dest.offset(1 * stride) as *mut __m128i, dst0);
-    _mm_storel_epi64(dest.offset(2 * stride) as *mut __m128i, dst1);
-    dst1 = _mm_srli_si128::<8>(dst1);
-    _mm_storel_epi64(dest.offset(3 * stride) as *mut __m128i, dst1);
+    iwht4x4_16_add_entry_sse4_1(
+        stride as isize,
+        bd,
+        |off| _mm_loadu_si128(input.offset(off) as *const __m128i),
+        |off| _mm_loadl_epi64(dest.offset(off) as *const __m128i),
+        |off, v| _mm_storel_epi64(dest.offset(off) as *mut __m128i, v),
+    );
 }
 
 #[inline]
@@ -5552,6 +5532,32 @@ fn inv_txfm2d_4x4_core_sse4_1(
     Some((fliplr, flipud))
 }
 
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn inv_txfm2d_add_4x4_entry_sse4_1(
+    stride: isize,
+    tx_type: TX_TYPE,
+    bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out4: &mut impl FnMut(isize) -> __m128i,
+    store_out4: &mut impl FnMut(isize, __m128i),
+) {
+    let mut buf = load_buffer_4x4(load_in);
+    let shift = inv_txfm_shift(TX_4X4 as TX_SIZE);
+    if let Some((fliplr, flipud)) = inv_txfm2d_4x4_core_sse4_1(&mut buf, tx_type, bd) {
+        write_buffer_4x4(
+            &mut buf,
+            stride,
+            fliplr,
+            flipud,
+            -i32::from(shift[1]),
+            bd,
+            load_out4,
+            store_out4,
+        );
+    }
+}
+
 // SAFETY: caller guarantees `input` points to 16 initialized `i32` coefficients
 // and `output` points to 4 initialized readable and writable rows of 4 `u16`
 // pixels spaced by `stride` elements (which may be negative) not overlapping `input`.
@@ -5563,11 +5569,14 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_4x4_sse4_1(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut buf = load_buffer_4x4(input);
-    let shift = inv_txfm_shift(TX_4X4 as TX_SIZE);
-    if let Some((fliplr, flipud)) = inv_txfm2d_4x4_core_sse4_1(&mut buf, tx_type, bd) {
-        write_buffer_4x4(&mut buf, output, stride as isize, fliplr, flipud, -i32::from(shift[1]), bd);
-    }
+    inv_txfm2d_add_4x4_entry_sse4_1(
+        stride as isize,
+        tx_type,
+        bd,
+        &mut |off| _mm_loadu_si128(input.offset(off) as *const __m128i),
+        &mut |off| _mm_loadl_epi64(output.offset(off) as *const __m128i),
+        &mut |off, v| _mm_storel_epi64(output.offset(off) as *mut __m128i, v),
+    );
 }
 
 #[inline]
@@ -5642,6 +5651,34 @@ fn inv_txfm2d_8x8_core_sse4_1(
     Some((out, fliplr, flipud))
 }
 
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn inv_txfm2d_add_8x8_entry_sse4_1(
+    stride: isize,
+    tx_type: TX_TYPE,
+    bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
+) {
+    let mut in_ = load_buffer_8x8(load_in);
+    let shift = inv_txfm_shift(TX_8X8 as TX_SIZE);
+    if let Some((mut out, fliplr, flipud)) =
+        inv_txfm2d_8x8_core_sse4_1(&mut in_, tx_type, -i32::from(shift[0]), bd)
+    {
+        write_buffer_8x8(
+            &mut out,
+            stride,
+            fliplr,
+            flipud,
+            -i32::from(shift[1]),
+            bd,
+            load_out8,
+            store_out8,
+        );
+    }
+}
+
 // SAFETY: caller guarantees `input` points to 64 initialized `i32` coefficients
 // and `output` points to 8 initialized readable and writable rows of 8 `u16`
 // pixels spaced by `stride` elements (which may be negative) not overlapping `input`.
@@ -5653,13 +5690,14 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm2d_add_8x8_sse4_1(
     tx_type: TX_TYPE,
     bd: i32,
 ) {
-    let mut in_ = load_buffer_8x8(input);
-    let shift = inv_txfm_shift(TX_8X8 as TX_SIZE);
-    if let Some((mut out, fliplr, flipud)) =
-        inv_txfm2d_8x8_core_sse4_1(&mut in_, tx_type, -i32::from(shift[0]), bd)
-    {
-        write_buffer_8x8(&mut out, output, stride as isize, fliplr, flipud, -i32::from(shift[1]), bd);
-    }
+    inv_txfm2d_add_8x8_entry_sse4_1(
+        stride as isize,
+        tx_type,
+        bd,
+        &mut |off| _mm_loadu_si128(input.offset(off) as *const __m128i),
+        &mut |off| _mm_loadu_si128(output.offset(off) as *const __m128i),
+        &mut |off, v| _mm_storeu_si128(output.offset(off) as *mut __m128i, v),
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -6052,35 +6090,34 @@ fn stage2_col_txfm_sse4(buf1: &mut [__m128i], plan: &UniversePlanSse4, bd: i32) 
     }
 }
 
-// SAFETY: caller guarantees `input` points to the initialized `min(32, width) x min(32, height)`
-// coefficient grid at stride `plan.input_stride`, `output` points to `plan.txfm_size_row`
-// initialized readable and writable rows of `plan.txfm_size_col` `u16` pixels spaced by
-// `stride` elements (which may be negative) not overlapping `input`, `buf0.len() >=
-// plan.txfm_size_col`, and `buf1.len() >= plan.buf_size_w_div4 * plan.txfm_size_row`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_inv_txfm2d_universe_with_bufs_sse4(
-    input: *const i32,
-    output: *mut u16,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_universe_with_bufs_sse4(
     stride: isize,
     plan: &UniversePlanSse4,
     bd: i32,
     buf0: &mut [__m128i],
     buf1: &mut [__m128i],
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
     for i in 0..plan.num_h_strips {
-        load_buffer_32bit_input(input.add(i * 4), plan.input_stride, &mut buf0[..plan.load_w]);
+        load_buffer_32bit_input((i * 4) as isize, plan.input_stride, &mut buf0[..plan.load_w], load_in);
         stage1_row_txfm_and_transpose_sse4(buf0, buf1, i, plan, bd);
     }
     stage2_col_txfm_sse4(buf1, plan, bd);
     for i in 0..(plan.txfm_size_col >> 3) {
         highbd_write_buffer_8xn_sse4_1(
             &buf1[i * plan.txfm_size_row * 2..],
-            output.add(8 * i),
+            (8 * i) as isize,
             stride,
             plan.ud_flip,
             plan.txfm_size_row,
             bd,
+            load_out8,
+            store_out8,
         );
     }
 }
@@ -6247,95 +6284,160 @@ fn core_16x4_sse4_1(
     ud_flip
 }
 
-// SAFETY: caller guarantees `input` points to 32 initialized `i32` coefficients
-// (4 columns of 8 at stride 8), and `output` points to 8 initialized readable
-// and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be
-// negative) not overlapping `input`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_inv_txfm2d_add_4x8_sse41(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_add_4x8_sse41(
+    stride: isize,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out4: &mut impl FnMut(isize) -> __m128i,
+    store_out4: &mut impl FnMut(isize, __m128i),
 ) {
     let mut buf0 = [_mm_setzero_si128(); 8];
-    load_buffer_32bit_input(input, 8, &mut buf0[0..4]);
-    load_buffer_32bit_input(input.add(4), 8, &mut buf0[4..8]);
+    load_buffer_32bit_input(0, 8, &mut buf0[0..4], load_in);
+    load_buffer_32bit_input(4, 8, &mut buf0[4..8], load_in);
     let (buf1, ud_flip) = core_4x8_sse41(&mut buf0, tx_type, tx_size, bd);
-    highbd_write_buffer_4xn_sse4_1(&buf1, output, stride as isize, ud_flip, 8, bd);
+    highbd_write_buffer_4xn_sse4_1(&buf1, stride, ud_flip, 8, bd, load_out4, store_out4);
 }
 
-// SAFETY: caller guarantees `input` points to 32 initialized `i32` coefficients
-// (8 columns of 4 at stride 4), and `output` points to 4 initialized readable
-// and writable rows of 8 `u16` pixels spaced by `stride` elements (which may be
-// negative) not overlapping `input`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_inv_txfm2d_add_8x4_sse41(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_add_8x4_sse41(
+    stride: isize,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
     let mut buf0 = [_mm_setzero_si128(); 8];
-    load_buffer_32bit_input(input, 4, &mut buf0);
+    load_buffer_32bit_input(0, 4, &mut buf0, load_in);
     let ud_flip = core_8x4_sse41(&mut buf0, tx_type, tx_size, bd);
-    highbd_write_buffer_8xn_sse4_1(&buf0, output, stride as isize, ud_flip, 4, bd);
+    highbd_write_buffer_8xn_sse4_1(&buf0, 0, stride, ud_flip, 4, bd, load_out8, store_out8);
 }
 
-// SAFETY: caller guarantees `input` points to 64 initialized `i32` coefficients
-// (4 columns of 16 at stride 16), and `output` points to 16 initialized
-// readable and writable rows of 4 `u16` pixels spaced by `stride` elements
-// (which may be negative) not overlapping `input`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_inv_txfm2d_add_4x16_sse4_1(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_add_4x16_sse4_1(
+    stride: isize,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out4: &mut impl FnMut(isize) -> __m128i,
+    store_out4: &mut impl FnMut(isize, __m128i),
 ) {
     let mut buf0 = [_mm_setzero_si128(); 16];
     for i in 0..4 {
-        load_buffer_32bit_input(input.add(i * 4), 16, &mut buf0[i * 4..i * 4 + 4]);
+        load_buffer_32bit_input((i * 4) as isize, 16, &mut buf0[i * 4..i * 4 + 4], load_in);
     }
     let (buf1, ud_flip) = core_4x16_sse4_1(&mut buf0, tx_type, tx_size, bd);
-    highbd_write_buffer_4xn_sse4_1(&buf1, output, stride as isize, ud_flip, 16, bd);
+    highbd_write_buffer_4xn_sse4_1(&buf1, stride, ud_flip, 16, bd, load_out4, store_out4);
 }
 
-// SAFETY: caller guarantees `input` points to 64 initialized `i32` coefficients
-// (16 columns of 4 at stride 4), and `output` points to 4 initialized readable
-// and writable rows of 16 `u16` pixels spaced by `stride` elements (which may
-// be negative) not overlapping `input`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_inv_txfm2d_add_16x4_sse4_1(
-    input: *const i32,
-    output: *mut u16,
-    stride: i32,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_add_16x4_sse4_1(
+    stride: isize,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
     let mut buf0 = [_mm_setzero_si128(); 16];
-    load_buffer_32bit_input(input, 4, &mut buf0);
+    load_buffer_32bit_input(0, 4, &mut buf0, load_in);
     let ud_flip = core_16x4_sse4_1(&mut buf0, tx_type, tx_size, bd);
     for i in 0..2 {
         highbd_write_buffer_8xn_sse4_1(
             &buf0[i * 8..],
-            output.add(8 * i),
-            stride as isize,
+            (8 * i) as isize,
+            stride,
             ud_flip,
             4,
             bd,
+            load_out8,
+            store_out8,
         );
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_add_universe_core_sse4_1(
+    stride: isize,
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+    bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m128i,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
+) {
+    let Some(plan) = plan_universe_sse4(tx_type, tx_size, eob) else {
+        return;
+    };
+    let active_buf1 = plan.buf_size_w_div4 * plan.txfm_size_row;
+    let zero = _mm_setzero_si128();
+    match active_buf1 {
+        16 => {
+            let mut buf0 = [zero; 8];
+            let mut buf1 = [zero; 16];
+            highbd_inv_txfm2d_universe_with_bufs_sse4(
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out8, store_out8,
+            );
+        }
+        32 => {
+            let mut buf0 = [zero; 16];
+            let mut buf1 = [zero; 32];
+            highbd_inv_txfm2d_universe_with_bufs_sse4(
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out8, store_out8,
+            );
+        }
+        64 => {
+            let mut buf0 = [zero; 32];
+            let mut buf1 = [zero; 64];
+            highbd_inv_txfm2d_universe_with_bufs_sse4(
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out8, store_out8,
+            );
+        }
+        128 => {
+            let mut buf0 = [zero; 32];
+            let mut buf1 = [zero; 128];
+            highbd_inv_txfm2d_universe_with_bufs_sse4(
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out8, store_out8,
+            );
+        }
+        256 => {
+            let mut buf0 = [zero; 64];
+            let mut buf1 = [zero; 256];
+            highbd_inv_txfm2d_universe_with_bufs_sse4(
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out8, store_out8,
+            );
+        }
+        512 => {
+            let mut buf0 = [zero; 64];
+            let mut buf1 = [zero; 512];
+            highbd_inv_txfm2d_universe_with_bufs_sse4(
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out8, store_out8,
+            );
+        }
+        _ => {
+            let mut buf0 = [zero; 64];
+            let mut buf1 = [zero; 64 * 16];
+            highbd_inv_txfm2d_universe_with_bufs_sse4(
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out8, store_out8,
+            );
+        }
     }
 }
 
@@ -6355,61 +6457,84 @@ pub unsafe fn av1_highbd_inv_txfm2d_add_universe_sse4_1(
     eob: i32,
     bd: i32,
 ) {
-    let Some(plan) = plan_universe_sse4(tx_type, tx_size, eob) else {
-        return;
-    };
-    let output = CONVERT_TO_SHORTPTR(output);
-    let stride = stride as isize;
-    let active_buf1 = plan.buf_size_w_div4 * plan.txfm_size_row;
-    let zero = _mm_setzero_si128();
-    match active_buf1 {
-        16 => {
-            let mut buf0 = [zero; 8];
-            let mut buf1 = [zero; 16];
-            highbd_inv_txfm2d_universe_with_bufs_sse4(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+    let out16 = CONVERT_TO_SHORTPTR(output);
+    highbd_inv_txfm2d_add_universe_core_sse4_1(
+        stride as isize,
+        tx_type,
+        tx_size,
+        eob,
+        bd,
+        &mut |off| _mm_loadu_si128(input.offset(off) as *const __m128i),
+        &mut |off| _mm_loadu_si128(out16.offset(off) as *const __m128i),
+        &mut |off, v| _mm_storeu_si128(out16.offset(off) as *mut __m128i, v),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm_add_core_sse4_1(
+    param: &TxfmParam,
+    stride: isize,
+    mut load_in: impl FnMut(isize) -> __m128i,
+    mut load_out4: impl FnMut(isize) -> __m128i,
+    mut store_out4: impl FnMut(isize, __m128i),
+    mut load_out8: impl FnMut(isize) -> __m128i,
+    mut store_out8: impl FnMut(isize, __m128i),
+    call_iwht: impl FnOnce(),
+) {
+    debug_assert!(av1_ext_tx_used[param.tx_set_type as usize][param.tx_type as usize] != 0);
+    let tx_size: TX_SIZE = param.tx_size;
+    let tx_type: TX_TYPE = param.tx_type;
+    let bd: i32 = param.bd;
+    match tx_size as i32 {
+        TX_8X8 => match tx_type as i32 {
+            IDTX | H_DCT | H_ADST | H_FLIPADST | V_DCT | V_ADST | V_FLIPADST => {
+                highbd_inv_txfm2d_add_universe_core_sse4_1(
+                    stride, tx_type, tx_size, param.eob, bd, &mut load_in, &mut load_out8,
+                    &mut store_out8,
+                );
+            }
+            _ => {
+                inv_txfm2d_add_8x8_entry_sse4_1(
+                    stride, tx_type, bd, &mut load_in, &mut load_out8, &mut store_out8,
+                );
+            }
+        },
+        TX_4X8 => {
+            highbd_inv_txfm2d_add_4x8_sse41(
+                stride, tx_type, tx_size, bd, &mut load_in, &mut load_out4, &mut store_out4,
             );
         }
-        32 => {
-            let mut buf0 = [zero; 16];
-            let mut buf1 = [zero; 32];
-            highbd_inv_txfm2d_universe_with_bufs_sse4(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+        TX_8X4 => {
+            highbd_inv_txfm2d_add_8x4_sse41(
+                stride, tx_type, tx_size, bd, &mut load_in, &mut load_out8, &mut store_out8,
             );
         }
-        64 => {
-            let mut buf0 = [zero; 32];
-            let mut buf1 = [zero; 64];
-            highbd_inv_txfm2d_universe_with_bufs_sse4(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+        TX_4X4 => {
+            if param.lossless != 0 {
+                debug_assert!(tx_type as i32 == DCT_DCT);
+                call_iwht();
+                return;
+            }
+            inv_txfm2d_add_4x4_entry_sse4_1(
+                stride, tx_type, bd, &mut load_in, &mut load_out4, &mut store_out4,
             );
         }
-        128 => {
-            let mut buf0 = [zero; 32];
-            let mut buf1 = [zero; 128];
-            highbd_inv_txfm2d_universe_with_bufs_sse4(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+        TX_16X4 => {
+            highbd_inv_txfm2d_add_16x4_sse4_1(
+                stride, tx_type, tx_size, bd, &mut load_in, &mut load_out8, &mut store_out8,
             );
         }
-        256 => {
-            let mut buf0 = [zero; 64];
-            let mut buf1 = [zero; 256];
-            highbd_inv_txfm2d_universe_with_bufs_sse4(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
-            );
-        }
-        512 => {
-            let mut buf0 = [zero; 64];
-            let mut buf1 = [zero; 512];
-            highbd_inv_txfm2d_universe_with_bufs_sse4(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+        TX_4X16 => {
+            highbd_inv_txfm2d_add_4x16_sse4_1(
+                stride, tx_type, tx_size, bd, &mut load_in, &mut load_out4, &mut store_out4,
             );
         }
         _ => {
-            let mut buf0 = [zero; 64];
-            let mut buf1 = [zero; 64 * 16];
-            highbd_inv_txfm2d_universe_with_bufs_sse4(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+            highbd_inv_txfm2d_add_universe_core_sse4_1(
+                stride, tx_type, tx_size, param.eob, bd, &mut load_in, &mut load_out8,
+                &mut store_out8,
             );
         }
     }
@@ -6429,85 +6554,16 @@ pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_sse4_1(
     txfm_param: *const TxfmParam,
 ) {
     let param = &*txfm_param;
-    debug_assert!(av1_ext_tx_used[param.tx_set_type as usize][param.tx_type as usize] != 0);
-    let tx_size: TX_SIZE = param.tx_size;
-    let tx_type: TX_TYPE = param.tx_type;
-    let bd: i32 = param.bd;
-    match tx_size as i32 {
-        TX_8X8 => match tx_type as i32 {
-            IDTX | H_DCT | H_ADST | H_FLIPADST | V_DCT | V_ADST | V_FLIPADST => {
-                av1_highbd_inv_txfm2d_add_universe_sse4_1(
-                    input, dest, stride, tx_type, tx_size, param.eob, bd,
-                );
-            }
-            _ => {
-                av1_inv_txfm2d_add_8x8_sse4_1(
-                    cast_to_int32(input),
-                    CONVERT_TO_SHORTPTR(dest),
-                    stride,
-                    tx_type,
-                    bd,
-                );
-            }
-        },
-        TX_4X8 => {
-            highbd_inv_txfm2d_add_4x8_sse41(
-                input,
-                CONVERT_TO_SHORTPTR(dest),
-                stride,
-                tx_type,
-                tx_size,
-                bd,
-            );
-        }
-        TX_8X4 => {
-            highbd_inv_txfm2d_add_8x4_sse41(
-                input,
-                CONVERT_TO_SHORTPTR(dest),
-                stride,
-                tx_type,
-                tx_size,
-                bd,
-            );
-        }
-        TX_4X4 => {
-            if param.lossless != 0 {
-                debug_assert!(tx_type as i32 == DCT_DCT);
-                av1_highbd_iwht4x4_add(input, dest, stride, param.eob, bd);
-                return;
-            }
-            av1_inv_txfm2d_add_4x4_sse4_1(
-                cast_to_int32(input),
-                CONVERT_TO_SHORTPTR(dest),
-                stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_16X4 => {
-            highbd_inv_txfm2d_add_16x4_sse4_1(
-                input,
-                CONVERT_TO_SHORTPTR(dest),
-                stride,
-                tx_type,
-                tx_size,
-                bd,
-            );
-        }
-        TX_4X16 => {
-            highbd_inv_txfm2d_add_4x16_sse4_1(
-                input,
-                CONVERT_TO_SHORTPTR(dest),
-                stride,
-                tx_type,
-                tx_size,
-                bd,
-            );
-        }
-        _ => {
-            av1_highbd_inv_txfm2d_add_universe_sse4_1(
-                input, dest, stride, tx_type, tx_size, param.eob, bd,
-            );
-        }
-    }
+    let in32 = cast_to_int32(input);
+    let out16 = CONVERT_TO_SHORTPTR(dest);
+    highbd_inv_txfm_add_core_sse4_1(
+        param,
+        stride as isize,
+        |off| _mm_loadu_si128(in32.offset(off) as *const __m128i),
+        |off| _mm_loadl_epi64(out16.offset(off) as *const __m128i),
+        |off, v| _mm_storel_epi64(out16.offset(off) as *mut __m128i, v),
+        |off| _mm_loadu_si128(out16.offset(off) as *const __m128i),
+        |off, v| _mm_storeu_si128(out16.offset(off) as *mut __m128i, v),
+        || av1_highbd_iwht4x4_add(input, dest, stride, param.eob, param.bd),
+    );
 }
