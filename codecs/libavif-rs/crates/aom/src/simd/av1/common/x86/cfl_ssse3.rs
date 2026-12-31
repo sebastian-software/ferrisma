@@ -136,17 +136,34 @@ fn cfl_luma_subsampling_420_lbd_ssse3_body(
     }
 }
 
-macro_rules! _e_cfl_ssse3_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_cfl_ssse3_0 {
+    ($name:ident, $a0:ident) => {
         #[inline]
         #[target_feature(enable = "ssse3")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        unsafe fn $name(
+            mut input: *const u8,
+            input_stride: i32,
+            pred_buf_q3: *mut u16,
+            width: i32,
+            height: i32,
+        ) {
             // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            $a0(
+                (input_stride, width, height),
+                _rdu(input),
+                _wru_b(pred_buf_q3),
+                _rdu(input),
+                _wru_b(pred_buf_q3),
+                _rdu(input),
+                _wru_b(pred_buf_q3),
+            );
         }
     };
 }
-_e_cfl_ssse3_0!(fn cfl_luma_subsampling_420_lbd_ssse3(input: *const u8, input_stride: i32, pred_buf_q3: *mut u16, width: i32, height: i32), cfl_luma_subsampling_420_lbd_ssse3_body((input_stride, width, height), _rdu(input), _wru_b(pred_buf_q3), _rdu(input), _wru_b(pred_buf_q3), _rdu(input), _wru_b(pred_buf_q3)));
+_w_cfl_ssse3_0!(
+    cfl_luma_subsampling_420_lbd_ssse3,
+    cfl_luma_subsampling_420_lbd_ssse3_body
+);
 
 // Adds 2 pixels (in a 2x1 grid) and multiplies them by 4. Resulting in a more
 // precise version of a box filter 4:2:2 pixel subsampling in Q3.
@@ -198,7 +215,10 @@ fn cfl_luma_subsampling_422_lbd_ssse3_body(
     }
 }
 
-_e_cfl_ssse3_0!(fn cfl_luma_subsampling_422_lbd_ssse3(input: *const u8, input_stride: i32, pred_buf_q3: *mut u16, width: i32, height: i32), cfl_luma_subsampling_422_lbd_ssse3_body((input_stride, width, height), _rdu(input), _wru_b(pred_buf_q3), _rdu(input), _wru_b(pred_buf_q3), _rdu(input), _wru_b(pred_buf_q3)));
+_w_cfl_ssse3_0!(
+    cfl_luma_subsampling_422_lbd_ssse3,
+    cfl_luma_subsampling_422_lbd_ssse3_body
+);
 
 // Multiplies the pixels by 8 (scaling in Q3).
 //
@@ -256,7 +276,25 @@ fn cfl_luma_subsampling_444_lbd_ssse3_body(
     }
 }
 
-_e_cfl_ssse3_0!(fn cfl_luma_subsampling_444_lbd_ssse3(input: *const u8, input_stride: i32, pred_buf_q3: *mut u16, width: i32, height: i32), cfl_luma_subsampling_444_lbd_ssse3_body((input_stride, width, height), _rdu(input), _wru_b(pred_buf_q3), _rdu(input), _wru_b(pred_buf_q3), _rdu(input)));
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn cfl_luma_subsampling_444_lbd_ssse3(
+    mut input: *const u8,
+    input_stride: i32,
+    pred_buf_q3: *mut u16,
+    width: i32,
+    height: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_lbd_ssse3`.
+    cfl_luma_subsampling_444_lbd_ssse3_body(
+        (input_stride, width, height),
+        _rdu(input),
+        _wru_b(pred_buf_q3),
+        _rdu(input),
+        _wru_b(pred_buf_q3),
+        _rdu(input),
+    );
+}
 
 // Adds 4 pixels (in a 2x2 grid) and multiplies them by 2. Resulting in a more
 // precise version of a box filter 4:2:0 pixel subsampling in Q3.
@@ -330,7 +368,33 @@ fn cfl_luma_subsampling_420_hbd_ssse3_body(
     }
 }
 
-_e_cfl_ssse3_0!(fn cfl_luma_subsampling_420_hbd_ssse3(input: *const u16, input_stride: i32, pred_buf_q3: *mut u16, width: i32, height: i32), cfl_luma_subsampling_420_hbd_ssse3_body((input_stride, width, height), _rdu_b(input), _wru_b(pred_buf_q3), _rdu_b(input), _wru_b(pred_buf_q3), _wru_b(pred_buf_q3)));
+macro_rules! _w_cfl_ssse3_1 {
+    ($name:ident, $a0:ident) => {
+        #[inline]
+        #[target_feature(enable = "ssse3")]
+        unsafe fn $name(
+            mut input: *const u16,
+            input_stride: i32,
+            mut pred_buf_q3: *mut u16,
+            width: i32,
+            height: i32,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (input_stride, width, height),
+                _rdu_b(input),
+                _wru_b(pred_buf_q3),
+                _rdu_b(input),
+                _wru_b(pred_buf_q3),
+                _wru_b(pred_buf_q3),
+            );
+        }
+    };
+}
+_w_cfl_ssse3_1!(
+    cfl_luma_subsampling_420_hbd_ssse3,
+    cfl_luma_subsampling_420_hbd_ssse3_body
+);
 
 // Adds 2 pixels (in a 2x1 grid) and multiplies them by 4. Resulting in a more
 // precise version of a box filter 4:2:2 pixel subsampling in Q3.
@@ -383,7 +447,10 @@ fn cfl_luma_subsampling_422_hbd_ssse3_body(
     }
 }
 
-_e_cfl_ssse3_0!(fn cfl_luma_subsampling_422_hbd_ssse3(input: *const u16, input_stride: i32, pred_buf_q3: *mut u16, width: i32, height: i32), cfl_luma_subsampling_422_hbd_ssse3_body((input_stride, width, height), _rdu_b(input), _wru_b(pred_buf_q3), _rdu_b(input), _wru_b(pred_buf_q3), _wru_b(pred_buf_q3)));
+_w_cfl_ssse3_1!(
+    cfl_luma_subsampling_422_hbd_ssse3,
+    cfl_luma_subsampling_422_hbd_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -426,9 +493,26 @@ fn cfl_luma_subsampling_444_hbd_ssse3_body(
     }
 }
 
-_e_cfl_ssse3_0!(fn cfl_luma_subsampling_444_hbd_ssse3(input: *const u16, input_stride: i32, pred_buf_q3: *mut u16, width: i32, height: i32), cfl_luma_subsampling_444_hbd_ssse3_body((input_stride, width, height), _rdu_b(input), _wru_b(pred_buf_q3), _rdu_b(input), _wru_b(pred_buf_q3)));
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn cfl_luma_subsampling_444_hbd_ssse3(
+    mut input: *const u16,
+    input_stride: i32,
+    mut pred_buf_q3: *mut u16,
+    width: i32,
+    height: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_hbd_ssse3`.
+    cfl_luma_subsampling_444_hbd_ssse3_body(
+        (input_stride, width, height),
+        _rdu_b(input),
+        _wru_b(pred_buf_q3),
+        _rdu_b(input),
+        _wru_b(pred_buf_q3),
+    );
+}
 
-macro_rules! _w_cfl_ssse3_0 {
+macro_rules! _w_cfl_ssse3_2 {
     ($name:ident, $t0:ty, $a0:ident, $a1:literal, $a2:literal) => {
         #[target_feature(enable = "ssse3")]
         pub unsafe extern "C-unwind" fn $name(
@@ -441,7 +525,7 @@ macro_rules! _w_cfl_ssse3_0 {
         }
     };
 }
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_4x4_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -449,7 +533,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_8x8_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -457,7 +541,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_16x16_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -465,7 +549,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_32x32_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -473,7 +557,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_4x8_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -481,7 +565,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_8x4_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -489,7 +573,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_8x16_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -497,7 +581,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_16x8_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -505,7 +589,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_16x32_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -513,7 +597,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_32x16_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -521,7 +605,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_4x16_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -529,7 +613,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_16x4_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -537,7 +621,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_8x32_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -545,7 +629,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_420_32x8_ssse3,
     *const u8,
     cfl_luma_subsampling_420_lbd_ssse3,
@@ -580,18 +664,22 @@ fn cfl_get_luma_subsampling_420_lbd_ssse3_body(tx_size: u8) -> cfl_subsample_lbd
     return subfn_420[tx_size as usize];
 }
 
-macro_rules! _e_cfl_ssse3_1 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_cfl_ssse3_3 {
+    ($name:ident, $t0:ty, $a0:ident) => {
         #[target_feature(enable = "ssse3")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe extern "C-unwind" fn $name(tx_size: u8) -> $t0 {
             // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            return $a0(tx_size);
         }
     };
 }
-_e_cfl_ssse3_1!(pub fn cfl_get_luma_subsampling_420_lbd_ssse3(tx_size: u8) -> cfl_subsample_lbd_fn, cfl_get_luma_subsampling_420_lbd_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_luma_subsampling_420_lbd_ssse3,
+    cfl_subsample_lbd_fn,
+    cfl_get_luma_subsampling_420_lbd_ssse3_body
+);
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_4x4_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -599,7 +687,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_8x8_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -607,7 +695,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_16x16_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -615,7 +703,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_32x32_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -623,7 +711,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_4x8_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -631,7 +719,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_8x4_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -639,7 +727,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_8x16_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -647,7 +735,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_16x8_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -655,7 +743,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_16x32_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -663,7 +751,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_32x16_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -671,7 +759,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_4x16_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -679,7 +767,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_16x4_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -687,7 +775,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_8x32_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -695,7 +783,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_422_32x8_ssse3,
     *const u8,
     cfl_luma_subsampling_422_lbd_ssse3,
@@ -730,9 +818,13 @@ fn cfl_get_luma_subsampling_422_lbd_ssse3_body(tx_size: u8) -> cfl_subsample_lbd
     return subfn_422[tx_size as usize];
 }
 
-_e_cfl_ssse3_1!(pub fn cfl_get_luma_subsampling_422_lbd_ssse3(tx_size: u8) -> cfl_subsample_lbd_fn, cfl_get_luma_subsampling_422_lbd_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_luma_subsampling_422_lbd_ssse3,
+    cfl_subsample_lbd_fn,
+    cfl_get_luma_subsampling_422_lbd_ssse3_body
+);
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_4x4_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -740,7 +832,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_8x8_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -748,7 +840,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_16x16_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -756,7 +848,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_32x32_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -764,7 +856,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_4x8_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -772,7 +864,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_8x4_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -780,7 +872,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_8x16_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -788,7 +880,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_16x8_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -796,7 +888,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_16x32_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -804,7 +896,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_32x16_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -812,7 +904,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_4x16_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -820,7 +912,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_16x4_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -828,7 +920,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_8x32_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -836,7 +928,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_lbd_444_32x8_ssse3,
     *const u8,
     cfl_luma_subsampling_444_lbd_ssse3,
@@ -871,9 +963,13 @@ fn cfl_get_luma_subsampling_444_lbd_ssse3_body(tx_size: u8) -> cfl_subsample_lbd
     return subfn_444[tx_size as usize];
 }
 
-_e_cfl_ssse3_1!(pub fn cfl_get_luma_subsampling_444_lbd_ssse3(tx_size: u8) -> cfl_subsample_lbd_fn, cfl_get_luma_subsampling_444_lbd_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_luma_subsampling_444_lbd_ssse3,
+    cfl_subsample_lbd_fn,
+    cfl_get_luma_subsampling_444_lbd_ssse3_body
+);
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_4x4_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -881,7 +977,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_8x8_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -889,7 +985,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_16x16_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -897,7 +993,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_32x32_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -905,7 +1001,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_4x8_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -913,7 +1009,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_8x4_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -921,7 +1017,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_8x16_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -929,7 +1025,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_16x8_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -937,7 +1033,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_16x32_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -945,7 +1041,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_32x16_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -953,7 +1049,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_4x16_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -961,7 +1057,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_16x4_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -969,7 +1065,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_8x32_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -977,7 +1073,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_420_32x8_ssse3,
     *const u16,
     cfl_luma_subsampling_420_hbd_ssse3,
@@ -1012,9 +1108,13 @@ fn cfl_get_luma_subsampling_420_hbd_ssse3_body(tx_size: u8) -> cfl_subsample_hbd
     return subfn_420[tx_size as usize];
 }
 
-_e_cfl_ssse3_1!(pub fn cfl_get_luma_subsampling_420_hbd_ssse3(tx_size: u8) -> cfl_subsample_hbd_fn, cfl_get_luma_subsampling_420_hbd_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_luma_subsampling_420_hbd_ssse3,
+    cfl_subsample_hbd_fn,
+    cfl_get_luma_subsampling_420_hbd_ssse3_body
+);
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_4x4_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1022,7 +1122,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_8x8_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1030,7 +1130,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_16x16_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1038,7 +1138,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_32x32_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1046,7 +1146,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_4x8_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1054,7 +1154,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_8x4_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1062,7 +1162,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_8x16_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1070,7 +1170,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_16x8_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1078,7 +1178,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_16x32_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1086,7 +1186,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_32x16_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1094,7 +1194,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_4x16_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1102,7 +1202,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_16x4_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1110,7 +1210,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_8x32_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1118,7 +1218,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_422_32x8_ssse3,
     *const u16,
     cfl_luma_subsampling_422_hbd_ssse3,
@@ -1153,9 +1253,13 @@ fn cfl_get_luma_subsampling_422_hbd_ssse3_body(tx_size: u8) -> cfl_subsample_hbd
     return subfn_422[tx_size as usize];
 }
 
-_e_cfl_ssse3_1!(pub fn cfl_get_luma_subsampling_422_hbd_ssse3(tx_size: u8) -> cfl_subsample_hbd_fn, cfl_get_luma_subsampling_422_hbd_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_luma_subsampling_422_hbd_ssse3,
+    cfl_subsample_hbd_fn,
+    cfl_get_luma_subsampling_422_hbd_ssse3_body
+);
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_4x4_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1163,7 +1267,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_8x8_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1171,7 +1275,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_16x16_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1179,7 +1283,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_32x32_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1187,7 +1291,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_4x8_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1195,7 +1299,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_8x4_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1203,7 +1307,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_8x16_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1211,7 +1315,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_16x8_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1219,7 +1323,7 @@ _w_cfl_ssse3_0!(
     8
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_16x32_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1227,7 +1331,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_32x16_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1235,7 +1339,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_4x16_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1243,7 +1347,7 @@ _w_cfl_ssse3_0!(
     16
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_16x4_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1251,7 +1355,7 @@ _w_cfl_ssse3_0!(
     4
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_8x32_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1259,7 +1363,7 @@ _w_cfl_ssse3_0!(
     32
 );
 
-_w_cfl_ssse3_0!(
+_w_cfl_ssse3_2!(
     cfl_subsample_hbd_444_32x8_ssse3,
     *const u16,
     cfl_luma_subsampling_444_hbd_ssse3,
@@ -1294,34 +1398,37 @@ fn cfl_get_luma_subsampling_444_hbd_ssse3_body(tx_size: u8) -> cfl_subsample_hbd
     return subfn_444[tx_size as usize];
 }
 
-_e_cfl_ssse3_1!(pub fn cfl_get_luma_subsampling_444_hbd_ssse3(tx_size: u8) -> cfl_subsample_hbd_fn, cfl_get_luma_subsampling_444_hbd_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_luma_subsampling_444_hbd_ssse3,
+    cfl_subsample_hbd_fn,
+    cfl_get_luma_subsampling_444_hbd_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
 fn predict_unclipped_body(
-    (input, alpha_q12, alpha_sign, dc_q0): (&__m128i, __m128i, __m128i, __m128i),
+    (alpha_q12, alpha_sign, dc_q0): (__m128i, __m128i, __m128i),
+    _op0: impl Fn(isize) -> __m128i,
 ) -> __m128i {
-    let mut ac_q3: __m128i = *input;
+    let mut ac_q3: __m128i = _op0(0_isize);
     let mut ac_sign: __m128i = _mm_sign_epi16(alpha_sign, ac_q3);
     let mut scaled_luma_q0: __m128i = _mm_mulhrs_epi16(_mm_abs_epi16(ac_q3), alpha_q12);
     scaled_luma_q0 = _mm_sign_epi16(scaled_luma_q0, ac_sign);
     return _mm_add_epi16(scaled_luma_q0, dc_q0);
 }
 
-_e_cfl_ssse3_0!(fn predict_unclipped(input: *const __m128i, alpha_q12: __m128i, alpha_sign: __m128i, dc_q0: __m128i) -> __m128i, predict_unclipped_body((&*input, alpha_q12, alpha_sign, dc_q0)));
-
 #[inline]
 #[target_feature(enable = "ssse3")]
 fn cfl_predict_lbd_ssse3_body<
-    _F0: Fn(isize, __m128i, __m128i, __m128i) -> __m128i,
-    _F1: Fn(isize) -> u8,
+    _F0: Fn(isize) -> u8,
+    _F1: Fn(isize) -> __m128i,
     _F2: Fn(isize, i32),
     _F3: Fn(isize, i64),
     _F4: Fn(isize, __m128i),
 >(
-    (_op1, dst_stride): (_F0, i32),
-    (_op0, _op2, _op3, _op4): (_F1, _F2, _F3, _F4),
-    (alpha_q3, height, width): (i32, i32, i32),
+    (_op0, _op1, dst_stride): (_F0, _F1, i32),
+    (_op2, _op3, _op4, alpha_q3, height): (_F2, _F3, _F4, i32, i32),
+    width: i32,
 ) {
     let mut dst: isize = 0;
     let alpha_sign: __m128i = _mm_set1_epi16(alpha_q3 as i16);
@@ -1330,7 +1437,9 @@ fn cfl_predict_lbd_ssse3_body<
     let mut row: isize = 0_isize;
     let mut row_end: isize = row + (((height * CFL_BUF_LINE_I128) as isize) * 16_isize);
     loop {
-        let mut res: __m128i = _op1(row, alpha_q12, alpha_sign, dc_q0);
+        let mut res: __m128i = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+            _op1((row) + (o) * 16_isize)
+        });
         if width < 16 {
             res = _mm_packus_epi16(res, res);
             if width == 4 {
@@ -1339,12 +1448,18 @@ fn cfl_predict_lbd_ssse3_body<
                 _op3(dst, _mm_cvtsi128_si64(res));
             }
         } else {
-            let mut next: __m128i = _op1(row + 16_isize, alpha_q12, alpha_sign, dc_q0);
+            let mut next: __m128i = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+                _op1((row + 16_isize) + (o) * 16_isize)
+            });
             res = _mm_packus_epi16(res, next);
             _op4(dst, res);
             if width == 32 {
-                res = _op1(row + 32_isize, alpha_q12, alpha_sign, dc_q0);
-                next = _op1(row + 48_isize, alpha_q12, alpha_sign, dc_q0);
+                res = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+                    _op1((row + 32_isize) + (o) * 16_isize)
+                });
+                next = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+                    _op1((row + 48_isize) + (o) * 16_isize)
+                });
                 res = _mm_packus_epi16(res, next);
                 _op4(dst + 16_isize, res);
             }
@@ -1357,19 +1472,25 @@ fn cfl_predict_lbd_ssse3_body<
     }
 }
 
-macro_rules! _e_cfl_ssse3_2 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[inline]
-        #[target_feature(enable = "ssse3")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[inline]
+#[target_feature(enable = "ssse3")]
+pub unsafe extern "C-unwind" fn cfl_predict_lbd_ssse3(
+    pred_buf_q3: *const i16,
+    mut dst: *mut u8,
+    dst_stride: i32,
+    alpha_q3: i32,
+    width: i32,
+    height: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_ssse3`.
+    cfl_predict_lbd_ssse3_body(
+        (_rd(dst.cast_const()), _rdu_b(pred_buf_q3), dst_stride),
+        (_wru(dst), _wru(dst), _wru(dst), alpha_q3, height),
+        width,
+    );
 }
-_e_cfl_ssse3_2!(pub fn cfl_predict_lbd_ssse3(pred_buf_q3: *const i16, dst: *mut u8, dst_stride: i32, alpha_q3: i32, width: i32, height: i32), cfl_predict_lbd_ssse3_body((_c1b_a3(pred_buf_q3, predict_unclipped), dst_stride), (_rd(dst.cast_const()), _wru(dst), _wru(dst), _wru(dst)), (alpha_q3, height, width)));
 
-macro_rules! _w_cfl_ssse3_1 {
+macro_rules! _w_cfl_ssse3_4 {
     ($name:ident, $a0:literal, $a1:literal) => {
         #[target_feature(enable = "ssse3")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1383,33 +1504,33 @@ macro_rules! _w_cfl_ssse3_1 {
         }
     };
 }
-_w_cfl_ssse3_1!(cfl_predict_lbd_4x4_ssse3, 4, 4);
+_w_cfl_ssse3_4!(cfl_predict_lbd_4x4_ssse3, 4, 4);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_4x8_ssse3, 4, 8);
+_w_cfl_ssse3_4!(cfl_predict_lbd_4x8_ssse3, 4, 8);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_4x16_ssse3, 4, 16);
+_w_cfl_ssse3_4!(cfl_predict_lbd_4x16_ssse3, 4, 16);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_8x4_ssse3, 8, 4);
+_w_cfl_ssse3_4!(cfl_predict_lbd_8x4_ssse3, 8, 4);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_8x8_ssse3, 8, 8);
+_w_cfl_ssse3_4!(cfl_predict_lbd_8x8_ssse3, 8, 8);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_8x16_ssse3, 8, 16);
+_w_cfl_ssse3_4!(cfl_predict_lbd_8x16_ssse3, 8, 16);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_8x32_ssse3, 8, 32);
+_w_cfl_ssse3_4!(cfl_predict_lbd_8x32_ssse3, 8, 32);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_16x4_ssse3, 16, 4);
+_w_cfl_ssse3_4!(cfl_predict_lbd_16x4_ssse3, 16, 4);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_16x8_ssse3, 16, 8);
+_w_cfl_ssse3_4!(cfl_predict_lbd_16x8_ssse3, 16, 8);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_16x16_ssse3, 16, 16);
+_w_cfl_ssse3_4!(cfl_predict_lbd_16x16_ssse3, 16, 16);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_16x32_ssse3, 16, 32);
+_w_cfl_ssse3_4!(cfl_predict_lbd_16x32_ssse3, 16, 32);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_32x8_ssse3, 32, 8);
+_w_cfl_ssse3_4!(cfl_predict_lbd_32x8_ssse3, 32, 8);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_32x16_ssse3, 32, 16);
+_w_cfl_ssse3_4!(cfl_predict_lbd_32x16_ssse3, 32, 16);
 
-_w_cfl_ssse3_1!(cfl_predict_lbd_32x32_ssse3, 32, 32);
+_w_cfl_ssse3_4!(cfl_predict_lbd_32x32_ssse3, 32, 32);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1438,7 +1559,11 @@ fn cfl_get_predict_lbd_fn_ssse3_body(tx_size: u8) -> cfl_predict_lbd_fn {
     return pred[(tx_size as i32 % TX_SIZES_ALL) as usize];
 }
 
-_e_cfl_ssse3_1!(pub fn cfl_get_predict_lbd_fn_ssse3(tx_size: u8) -> cfl_predict_lbd_fn, cfl_get_predict_lbd_fn_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_predict_lbd_fn_ssse3,
+    cfl_predict_lbd_fn,
+    cfl_get_predict_lbd_fn_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1457,14 +1582,13 @@ fn highbd_clamp_epi16(u: __m128i, zero: __m128i, max: __m128i) -> __m128i {
 #[inline]
 #[target_feature(enable = "ssse3")]
 fn cfl_predict_hbd_ssse3_body<
-    _F0: Fn(isize, __m128i, __m128i, __m128i) -> __m128i,
-    _F1: Fn(isize, i64),
-    _F2: Fn(isize) -> u16,
+    _F0: Fn(isize) -> u16,
+    _F1: Fn(isize) -> __m128i,
+    _F2: Fn(isize, i64),
     _F3: Fn(isize, __m128i),
 >(
-    (_op1, _op2): (_F0, _F1),
-    (_op0, _op3, dst_stride, height): (_F2, _F3, i32, i32),
-    (alpha_q3, width, bd): (i32, i32, i32),
+    (_op0, _op1, dst_stride): (_F0, _F1, i32),
+    (_op2, _op3, alpha_q3, height, width, bd): (_F2, _F3, i32, i32, i32, i32),
 ) {
     let mut dst: isize = 0;
     let alpha_sign: __m128i = _mm_set1_epi16(alpha_q3 as i16);
@@ -1475,7 +1599,9 @@ fn cfl_predict_hbd_ssse3_body<
     let mut row: isize = 0_isize;
     let mut row_end: isize = row + (((height * CFL_BUF_LINE_I128) as isize) * 16_isize);
     loop {
-        let mut res: __m128i = _op1(row, alpha_q12, alpha_sign, dc_q0);
+        let mut res: __m128i = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+            _op1((row) + (o) * 16_isize)
+        });
         res = highbd_clamp_epi16(res, zeros, max);
         if width == 4 {
             _op2(dst * 2_isize, _mm_cvtsi128_si64(res));
@@ -1483,19 +1609,25 @@ fn cfl_predict_hbd_ssse3_body<
             _op3(dst * 2_isize, res);
         }
         if width >= 16 {
-            let res_1: __m128i = _op1(row + 16_isize, alpha_q12, alpha_sign, dc_q0);
+            let res_1: __m128i = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+                _op1((row + 16_isize) + (o) * 16_isize)
+            });
             _op3(
                 dst * 2_isize + 16_isize,
                 highbd_clamp_epi16(res_1, zeros, max),
             );
         }
         if width == 32 {
-            let res_2: __m128i = _op1(row + 32_isize, alpha_q12, alpha_sign, dc_q0);
+            let res_2: __m128i = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+                _op1((row + 32_isize) + (o) * 16_isize)
+            });
             _op3(
                 (dst + 16_isize) * 2_isize,
                 highbd_clamp_epi16(res_2, zeros, max),
             );
-            let res_3: __m128i = _op1(row + 48_isize, alpha_q12, alpha_sign, dc_q0);
+            let res_3: __m128i = predict_unclipped_body((alpha_q12, alpha_sign, dc_q0), |o| {
+                _op1((row + 48_isize) + (o) * 16_isize)
+            });
             _op3(
                 (dst + 24_isize) * 2_isize,
                 highbd_clamp_epi16(res_3, zeros, max),
@@ -1509,9 +1641,25 @@ fn cfl_predict_hbd_ssse3_body<
     }
 }
 
-_e_cfl_ssse3_2!(pub fn cfl_predict_hbd_ssse3(pred_buf_q3: *const i16, dst: *mut u16, dst_stride: i32, alpha_q3: i32, bd: i32, width: i32, height: i32), cfl_predict_hbd_ssse3_body((_c1b_a3(pred_buf_q3, predict_unclipped), _wru_b(dst)), (_rd(dst.cast_const()), _wru_b(dst), dst_stride, height), (alpha_q3, width, bd)));
+#[inline]
+#[target_feature(enable = "ssse3")]
+pub unsafe extern "C-unwind" fn cfl_predict_hbd_ssse3(
+    pred_buf_q3: *const i16,
+    mut dst: *mut u16,
+    dst_stride: i32,
+    alpha_q3: i32,
+    bd: i32,
+    width: i32,
+    height: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_ssse3`.
+    cfl_predict_hbd_ssse3_body(
+        (_rd(dst.cast_const()), _rdu_b(pred_buf_q3), dst_stride),
+        (_wru_b(dst), _wru_b(dst), alpha_q3, height, width, bd),
+    );
+}
 
-macro_rules! _w_cfl_ssse3_2 {
+macro_rules! _w_cfl_ssse3_5 {
     ($name:ident, $a0:literal, $a1:literal) => {
         #[target_feature(enable = "ssse3")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1526,33 +1674,33 @@ macro_rules! _w_cfl_ssse3_2 {
         }
     };
 }
-_w_cfl_ssse3_2!(cfl_predict_hbd_4x4_ssse3, 4, 4);
+_w_cfl_ssse3_5!(cfl_predict_hbd_4x4_ssse3, 4, 4);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_4x8_ssse3, 4, 8);
+_w_cfl_ssse3_5!(cfl_predict_hbd_4x8_ssse3, 4, 8);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_4x16_ssse3, 4, 16);
+_w_cfl_ssse3_5!(cfl_predict_hbd_4x16_ssse3, 4, 16);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_8x4_ssse3, 8, 4);
+_w_cfl_ssse3_5!(cfl_predict_hbd_8x4_ssse3, 8, 4);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_8x8_ssse3, 8, 8);
+_w_cfl_ssse3_5!(cfl_predict_hbd_8x8_ssse3, 8, 8);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_8x16_ssse3, 8, 16);
+_w_cfl_ssse3_5!(cfl_predict_hbd_8x16_ssse3, 8, 16);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_8x32_ssse3, 8, 32);
+_w_cfl_ssse3_5!(cfl_predict_hbd_8x32_ssse3, 8, 32);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_16x4_ssse3, 16, 4);
+_w_cfl_ssse3_5!(cfl_predict_hbd_16x4_ssse3, 16, 4);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_16x8_ssse3, 16, 8);
+_w_cfl_ssse3_5!(cfl_predict_hbd_16x8_ssse3, 16, 8);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_16x16_ssse3, 16, 16);
+_w_cfl_ssse3_5!(cfl_predict_hbd_16x16_ssse3, 16, 16);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_16x32_ssse3, 16, 32);
+_w_cfl_ssse3_5!(cfl_predict_hbd_16x32_ssse3, 16, 32);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_32x8_ssse3, 32, 8);
+_w_cfl_ssse3_5!(cfl_predict_hbd_32x8_ssse3, 32, 8);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_32x16_ssse3, 32, 16);
+_w_cfl_ssse3_5!(cfl_predict_hbd_32x16_ssse3, 32, 16);
 
-_w_cfl_ssse3_2!(cfl_predict_hbd_32x32_ssse3, 32, 32);
+_w_cfl_ssse3_5!(cfl_predict_hbd_32x32_ssse3, 32, 32);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1581,4 +1729,8 @@ fn cfl_get_predict_hbd_fn_ssse3_body(tx_size: u8) -> cfl_predict_hbd_fn {
     return pred[(tx_size as i32 % TX_SIZES_ALL) as usize];
 }
 
-_e_cfl_ssse3_1!(pub fn cfl_get_predict_hbd_fn_ssse3(tx_size: u8) -> cfl_predict_hbd_fn, cfl_get_predict_hbd_fn_ssse3_body(tx_size));
+_w_cfl_ssse3_3!(
+    cfl_get_predict_hbd_fn_ssse3,
+    cfl_predict_hbd_fn,
+    cfl_get_predict_hbd_fn_ssse3_body
+);

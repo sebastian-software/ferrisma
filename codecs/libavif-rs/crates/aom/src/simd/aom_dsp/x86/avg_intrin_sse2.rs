@@ -119,17 +119,15 @@ fn aom_hadamard_4x4_sse2_body(
     _op1(_mm_unpacklo_epi64(src[2], src[3]), coeff);
 }
 
-macro_rules! _e_avg_intrin_sse2_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($ab:ident, $ap:ident, $al:ident, $at:ty, $az:expr, $an:expr)),*], $call:expr) => {
-        #[target_feature(enable = "sse2")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $(let mut $ab: $at = $al([$az; $an]); let $ap = $ab.0.as_mut_ptr();)*
-            $call
-        }
-    };
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_hadamard_4x4_sse2(
+    mut src_diff: *const i16,
+    src_stride: isize,
+    mut coeff: *mut i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_4x4_sse2`.
+    aom_hadamard_4x4_sse2_body(src_stride, _rdu_b(src_diff), _c1v(coeff, store_tran_low));
 }
-_e_avg_intrin_sse2_0!(pub fn aom_hadamard_4x4_sse2(src_diff: *const i16, src_stride: isize, coeff: *mut i32), [], aom_hadamard_4x4_sse2_body(src_stride, _rdu_b(src_diff), _c1v(coeff, store_tran_low)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -290,17 +288,22 @@ fn hadamard_8x8_sse2_body(
     }
 }
 
-macro_rules! _e_avg_intrin_sse2_1 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[inline]
-        #[target_feature(enable = "sse2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn hadamard_8x8_sse2(
+    mut src_diff: *const i16,
+    src_stride: isize,
+    mut coeff: *mut i32,
+    is_final: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `hadamard_8x8_sse2`.
+    hadamard_8x8_sse2_body(
+        (src_stride, is_final),
+        _rda_b(src_diff),
+        _c1v(coeff, store_tran_low),
+        _wra_b(coeff),
+    );
 }
-_e_avg_intrin_sse2_1!(fn hadamard_8x8_sse2(src_diff: *const i16, src_stride: isize, coeff: *mut i32, is_final: i32), hadamard_8x8_sse2_body((src_stride, is_final), _rda_b(src_diff), _c1v(coeff, store_tran_low), _wra_b(coeff)));
 
 macro_rules! _w_avg_intrin_sse2_0 {
     ($name:ident, $a0:ident) => {
@@ -384,7 +387,12 @@ fn hadamard_lp_8x8_sse2_body(
     _op1(coeff * 2_isize, src[7]);
 }
 
-_e_avg_intrin_sse2_1!(fn hadamard_lp_8x8_sse2(src_diff: *const i16, src_stride: isize, coeff: *mut i16), hadamard_lp_8x8_sse2_body(src_stride, _rda_b(src_diff), _wra_b(coeff)));
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn hadamard_lp_8x8_sse2(mut src_diff: *const i16, src_stride: isize, mut coeff: *mut i16) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `hadamard_lp_8x8_sse2`.
+    hadamard_lp_8x8_sse2_body(src_stride, _rda_b(src_diff), _wra_b(coeff));
+}
 
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_sse2(
@@ -412,7 +420,15 @@ fn aom_hadamard_lp_8x8_dual_sse2_body(
     }
 }
 
-_e_avg_intrin_sse2_0!(pub fn aom_hadamard_lp_8x8_dual_sse2(src_diff: *const i16, src_stride: isize, coeff: *mut i16), [], aom_hadamard_lp_8x8_dual_sse2_body(src_stride, _rda_b(src_diff), _wra_b(coeff)));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_sse2(
+    src_diff: *const i16,
+    src_stride: isize,
+    coeff: *mut i16,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_8x8_dual_sse2`.
+    aom_hadamard_lp_8x8_dual_sse2_body(src_stride, _rda_b(src_diff), _wra_b(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -455,7 +471,18 @@ fn aom_hadamard_lp_16x16_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isi
     }
 }
 
-_e_avg_intrin_sse2_0!(pub fn aom_hadamard_lp_16x16_sse2(src_diff: *const i16, src_stride: isize, coeff: *mut i16), [], aom_hadamard_lp_16x16_sse2_body((_rda_bn([src_diff, coeff.cast_const()]), _wra_b(coeff)), src_stride));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_sse2(
+    src_diff: *const i16,
+    src_stride: isize,
+    coeff: *mut i16,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_16x16_sse2`.
+    aom_hadamard_lp_16x16_sse2_body(
+        (_rda_bn([src_diff, coeff.cast_const()]), _wra_b(coeff)),
+        src_stride,
+    );
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -658,6 +685,20 @@ fn aom_hadamard_32x32_sse2_body<_F0: Fn(__m128i, isize)>(
     }
 }
 
-_e_avg_intrin_sse2_0!(pub fn aom_hadamard_32x32_sse2(src_diff: *const i16, src_stride: isize, coeff: *mut i32), [(temp_coeff, _p_temp_coeff, Aligned32, Aligned32<[i16; (32 * 32) as usize]>, 0, (32 * 32) as usize)], aom_hadamard_32x32_sse2_body((_c1v(coeff, store_tran_low_offset_4), src_stride), _rda_b(_p_temp_coeff.cast_const()), _c1a1p1b_a1(src_diff, _p_temp_coeff, hadamard_16x16_sse2)));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_hadamard_32x32_sse2(
+    src_diff: *const i16,
+    src_stride: isize,
+    mut coeff: *mut i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_32x32_sse2`.
+    let mut temp_coeff: Aligned32<[i16; (32 * 32) as usize]> = Aligned32([0; (32 * 32) as usize]);
+    let _p_temp_coeff = temp_coeff.0.as_mut_ptr();
+    aom_hadamard_32x32_sse2_body(
+        (_c1v(coeff, store_tran_low_offset_4), src_stride),
+        _rda_b(_p_temp_coeff.cast_const()),
+        _c1a1p1b_a1(src_diff, _p_temp_coeff, hadamard_16x16_sse2),
+    );
+}
 
 // SIMD implementation assumes width to be multiple of 16.

@@ -4746,17 +4746,23 @@ fn av1_lowbd_inv_txfm2d_add_idtx_ssse3_body<
     }
 }
 
-macro_rules! _e_av1_inv_txfm_ssse3_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($b:ident, $p:ident, $z:expr, $n:expr)),*], $call:expr) => {
-        #[target_feature(enable = "ssse3")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $(let mut $b = [$z; $n]; let $p = $b.as_mut_ptr();)*
-            $call
-        }
-    };
+#[target_feature(enable = "ssse3")]
+pub unsafe fn av1_lowbd_inv_txfm2d_add_idtx_ssse3(
+    input: *const i32,
+    output: *mut u8,
+    stride: i32,
+    tx_size: u8,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_idtx_ssse3`.
+    let mut buf = [_mm_setzero_si128(); 8];
+    let _p_buf = buf.as_mut_ptr();
+    av1_lowbd_inv_txfm2d_add_idtx_ssse3_body(
+        _c2(_p_buf.cast_const(), _p_buf, transpose_16bit_8x8),
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+        (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+        (_rda_b(input), _wru(output), tx_size, stride),
+    );
 }
-_e_av1_inv_txfm_ssse3_0!(pub fn av1_lowbd_inv_txfm2d_add_idtx_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_size: u8), [(buf, _p_buf, _mm_setzero_si128(), 8)], av1_lowbd_inv_txfm2d_add_idtx_ssse3_body(_c2(_p_buf.cast_const(), _p_buf, transpose_16bit_8x8), (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)), (_rdu(output.cast_const()), _rd(_p_buf.cast_const())), (_rda_b(input), _wru(output), tx_size, stride)));
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4825,18 +4831,38 @@ fn lowbd_inv_txfm2d_add_4x4_ssse3_body<
     lowbd_write_buffer_4xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op3, &_op9);
 }
 
-macro_rules! _e_av1_inv_txfm_ssse3_1 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($b:ident, $p:ident, $z:expr, $n:expr)),*], $call:expr) => {
+macro_rules! _w_av1_inv_txfm_ssse3_2 {
+    ($name:ident, $a0:literal, $a1:ident, $a2:ident) => {
         #[inline]
         #[target_feature(enable = "ssse3")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        unsafe fn $name(
+            input: *const i32,
+            output: *mut u8,
+            stride: i32,
+            tx_type: u8,
+            tx_size_: u8,
+            eob: i32,
+        ) {
             // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $(let mut $b = [$z; $n]; let $p = $b.as_mut_ptr();)*
-            $call
+            let mut buf = [_mm_setzero_si128(); $a0];
+            let _p_buf = buf.as_mut_ptr();
+            $a1(
+                _c2(_p_buf.cast_const(), _p_buf, $a2),
+                (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)),
+                (_c1a2(_p_buf, round_shift_16bit_ssse3), _rda_b(input)),
+                (_cs1p(_p_buf, $a2), _fn_tx2(_p_buf)),
+                (_rdu(output.cast_const()), _rd(_p_buf.cast_const())),
+                (_wru(output), tx_size_, tx_type, stride, eob),
+            );
         }
     };
 }
-_e_av1_inv_txfm_ssse3_1!(fn lowbd_inv_txfm2d_add_4x4_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size_: u8, eob: i32), [(buf, _p_buf, _mm_setzero_si128(), 4)], lowbd_inv_txfm2d_add_4x4_ssse3_body(_c2(_p_buf.cast_const(), _p_buf, transpose_16bit_4x4), (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)), (_c1a2(_p_buf, round_shift_16bit_ssse3), _rda_b(input)), (_cs1p(_p_buf, transpose_16bit_4x4), _fn_tx2(_p_buf)), (_rdu(output.cast_const()), _rd(_p_buf.cast_const())), (_wru(output), tx_size_, tx_type, stride, eob)));
+_w_av1_inv_txfm_ssse3_2!(
+    lowbd_inv_txfm2d_add_4x4_ssse3,
+    4,
+    lowbd_inv_txfm2d_add_4x4_ssse3_body,
+    transpose_16bit_4x4
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5010,7 +5036,31 @@ fn lowbd_inv_txfm2d_add_no_identity_ssse3_body<
     }
 }
 
-_e_av1_inv_txfm_ssse3_1!(fn lowbd_inv_txfm2d_add_no_identity_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size: u8, eob: i32), [(buf1, _p_buf1, _mm_setzero_si128(), (64 * 8) as usize), (buf0, _p_buf0, _mm_setzero_si128(), 64)], lowbd_inv_txfm2d_add_no_identity_ssse3_body(_cn_o1a2([_p_buf0, _p_buf1], round_shift_16bit_ssse3), (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type), (_cs1p(_p_buf1, transpose_16bit_8x8), _rda_b(input)), (_fn_tx2_n([_p_buf0, _p_buf1]), _wr(_p_buf0), tx_size), (_rdm_n([_p_buf0, _p_buf1]), _rdu(output.cast_const())), (_rdu(output.cast_const()), _wru(output), _wru(output)), (stride, eob), _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8)));
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn lowbd_inv_txfm2d_add_no_identity_ssse3(
+    input: *const i32,
+    output: *mut u8,
+    stride: i32,
+    tx_type: u8,
+    tx_size: u8,
+    eob: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_no_identity_ssse3`.
+    let mut buf1 = [_mm_setzero_si128(); (64 * 8) as usize];
+    let mut buf0 = [_mm_setzero_si128(); 64];
+    let (_p_buf1, _p_buf0) = (buf1.as_mut_ptr(), buf0.as_mut_ptr());
+    lowbd_inv_txfm2d_add_no_identity_ssse3_body(
+        _cn_o1a2([_p_buf0, _p_buf1], round_shift_16bit_ssse3),
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
+        (_cs1p(_p_buf1, transpose_16bit_8x8), _rda_b(input)),
+        (_fn_tx2_n([_p_buf0, _p_buf1]), _wr(_p_buf0), tx_size),
+        (_rdm_n([_p_buf0, _p_buf1]), _rdu(output.cast_const())),
+        (_rdu(output.cast_const()), _wru(output), _wru(output)),
+        (stride, eob),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5099,7 +5149,26 @@ fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3_body<
     }
 }
 
-_e_av1_inv_txfm_ssse3_0!(pub fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size: u8, eob: i32), [(buf0, _p_buf0, _mm_setzero_si128(), 64)], av1_lowbd_inv_txfm2d_add_h_identity_ssse3_body((_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type), (_rdu(output.cast_const()), _rd(_p_buf0.cast_const())), (_fn_tx2(_p_buf0), _rda_b(input), _wr(_p_buf0), tx_size), (_wru(output), stride, eob), _c2(_p_buf0.cast_const(), _p_buf0, transpose_16bit_8x8)));
+#[target_feature(enable = "ssse3")]
+pub unsafe fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3(
+    input: *const i32,
+    output: *mut u8,
+    stride: i32,
+    tx_type: u8,
+    tx_size: u8,
+    eob: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_h_identity_ssse3`.
+    let mut buf0 = [_mm_setzero_si128(); 64];
+    let _p_buf0 = buf0.as_mut_ptr();
+    av1_lowbd_inv_txfm2d_add_h_identity_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
+        (_rdu(output.cast_const()), _rd(_p_buf0.cast_const())),
+        (_fn_tx2(_p_buf0), _rda_b(input), _wr(_p_buf0), tx_size),
+        (_wru(output), stride, eob),
+        _c2(_p_buf0.cast_const(), _p_buf0, transpose_16bit_8x8),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5196,7 +5265,27 @@ fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3_body<
     }
 }
 
-_e_av1_inv_txfm_ssse3_0!(pub fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size: u8, eob: i32), [(buf1, _p_buf1, _mm_setzero_si128(), 64), (buf0, _p_buf0, _mm_setzero_si128(), 64)], av1_lowbd_inv_txfm2d_add_v_identity_ssse3_body((_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type), (_c1a2(_p_buf0, round_shift_16bit_ssse3), _rda_b(input)), (_cs1p(_p_buf1, transpose_16bit_8x8), _fn_tx2(_p_buf0)), (_rdm_n([_p_buf0, _p_buf1]), _rdu(output.cast_const())), (_wr(_p_buf0), _wru(output), tx_size, stride, eob), _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8)));
+#[target_feature(enable = "ssse3")]
+pub unsafe fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3(
+    input: *const i32,
+    output: *mut u8,
+    stride: i32,
+    tx_type: u8,
+    tx_size: u8,
+    eob: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_v_identity_ssse3`.
+    let (mut buf1, mut buf0) = ([_mm_setzero_si128(); 64], [_mm_setzero_si128(); 64]);
+    let (_p_buf1, _p_buf0) = (buf1.as_mut_ptr(), buf0.as_mut_ptr());
+    av1_lowbd_inv_txfm2d_add_v_identity_ssse3_body(
+        (_rd_tab(&raw const av1_inv_txfm_shift_ls), tx_type),
+        (_c1a2(_p_buf0, round_shift_16bit_ssse3), _rda_b(input)),
+        (_cs1p(_p_buf1, transpose_16bit_8x8), _fn_tx2(_p_buf0)),
+        (_rdm_n([_p_buf0, _p_buf1]), _rdu(output.cast_const())),
+        (_wr(_p_buf0), _wru(output), tx_size, stride, eob),
+        _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
+    );
+}
 
 // for 32x32,32x64,64x32,64x64,32x8,8x32,16x32,32x16,64x16,16x64
 #[inline]
@@ -5316,7 +5405,12 @@ fn lowbd_inv_txfm2d_add_4x8_ssse3_body<
     lowbd_write_buffer_4xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op2, &_op9);
 }
 
-_e_av1_inv_txfm_ssse3_1!(fn lowbd_inv_txfm2d_add_4x8_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size_: u8, eob: i32), [(buf, _p_buf, _mm_setzero_si128(), 8)], lowbd_inv_txfm2d_add_4x8_ssse3_body(_c2(_p_buf.cast_const(), _p_buf, transpose_16bit_8x4), (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)), (_c1a2(_p_buf, round_shift_16bit_ssse3), _rda_b(input)), (_cs1p(_p_buf, transpose_16bit_8x4), _fn_tx2(_p_buf)), (_rdu(output.cast_const()), _rd(_p_buf.cast_const())), (_wru(output), tx_size_, tx_type, stride, eob)));
+_w_av1_inv_txfm_ssse3_2!(
+    lowbd_inv_txfm2d_add_4x8_ssse3,
+    8,
+    lowbd_inv_txfm2d_add_4x8_ssse3_body,
+    transpose_16bit_8x4
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5387,7 +5481,12 @@ fn lowbd_inv_txfm2d_add_8x4_ssse3_body<
     lowbd_write_buffer_8xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op2, &_op9);
 }
 
-_e_av1_inv_txfm_ssse3_1!(fn lowbd_inv_txfm2d_add_8x4_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size_: u8, eob: i32), [(buf, _p_buf, _mm_setzero_si128(), 8)], lowbd_inv_txfm2d_add_8x4_ssse3_body(_c2(_p_buf.cast_const(), _p_buf, transpose_16bit_4x8), (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)), (_c1a2(_p_buf, round_shift_16bit_ssse3), _rda_b(input)), (_cs1p(_p_buf, transpose_16bit_4x8), _fn_tx2(_p_buf)), (_rdu(output.cast_const()), _rd(_p_buf.cast_const())), (_wru(output), tx_size_, tx_type, stride, eob)));
+_w_av1_inv_txfm_ssse3_2!(
+    lowbd_inv_txfm2d_add_8x4_ssse3,
+    8,
+    lowbd_inv_txfm2d_add_8x4_ssse3_body,
+    transpose_16bit_4x8
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5479,7 +5578,12 @@ fn lowbd_inv_txfm2d_add_4x16_ssse3_body<
     lowbd_write_buffer_4xn_sse2_body((stride, ud_flip, txfm_size_row), &_op8, &_op2, &_op9);
 }
 
-_e_av1_inv_txfm_ssse3_1!(fn lowbd_inv_txfm2d_add_4x16_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size_: u8, eob: i32), [(buf, _p_buf, _mm_setzero_si128(), 16)], lowbd_inv_txfm2d_add_4x16_ssse3_body(_c2(_p_buf.cast_const(), _p_buf, transpose_16bit_8x4), (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)), (_c1a2(_p_buf, round_shift_16bit_ssse3), _rda_b(input)), (_cs1p(_p_buf, transpose_16bit_8x4), _fn_tx2(_p_buf)), (_rdu(output.cast_const()), _rd(_p_buf.cast_const())), (_wru(output), tx_size_, tx_type, stride, eob)));
+_w_av1_inv_txfm_ssse3_2!(
+    lowbd_inv_txfm2d_add_4x16_ssse3,
+    16,
+    lowbd_inv_txfm2d_add_4x16_ssse3_body,
+    transpose_16bit_8x4
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5579,7 +5683,12 @@ fn lowbd_inv_txfm2d_add_16x4_ssse3_body<
     );
 }
 
-_e_av1_inv_txfm_ssse3_1!(fn lowbd_inv_txfm2d_add_16x4_ssse3(input: *const i32, output: *mut u8, stride: i32, tx_type: u8, tx_size_: u8, eob: i32), [(buf, _p_buf, _mm_setzero_si128(), 16)], lowbd_inv_txfm2d_add_16x4_ssse3_body(_c2(_p_buf.cast_const(), _p_buf, transpose_16bit_4x8), (_rd_tab(&raw const av1_inv_txfm_shift_ls), _wr(_p_buf)), (_c1a2(_p_buf, round_shift_16bit_ssse3), _rda_b(input)), (_cs1p(_p_buf, transpose_16bit_4x8), _fn_tx2(_p_buf)), (_rdu(output.cast_const()), _rd(_p_buf.cast_const())), (_wru(output), tx_size_, tx_type, stride, eob)));
+_w_av1_inv_txfm_ssse3_2!(
+    lowbd_inv_txfm2d_add_16x4_ssse3,
+    16,
+    lowbd_inv_txfm2d_add_16x4_ssse3_body,
+    transpose_16bit_4x8
+);
 
 #[target_feature(enable = "ssse3")]
 pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_ssse3(

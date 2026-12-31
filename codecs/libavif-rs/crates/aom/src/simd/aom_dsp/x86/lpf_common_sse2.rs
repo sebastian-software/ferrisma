@@ -198,18 +198,6 @@ fn highbd_transpose6x6_sse2_body(
     _op3(0_isize, _mm_unpackhi_epi64(ww0, _mm_slli_si128::<4>(w5)));
 }
 
-macro_rules! _e_lpf_common_sse2_h_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[inline]
-        #[target_feature(enable = "sse2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
-}
-_e_lpf_common_sse2_h_0!(pub fn highbd_transpose6x6_sse2(x0: *mut __m128i, x1: *mut __m128i, x2: *mut __m128i, x3: *mut __m128i, x4: *mut __m128i, x5: *mut __m128i, d0: *mut __m128i, d1: *mut __m128i, d2: *mut __m128i, d3: *mut __m128i, d4: *mut __m128i, d5: *mut __m128i), highbd_transpose6x6_sse2_body((&*x0, &*x1, &*x2, &*x3, &*x4, &*x5, &mut *d0, &mut *d1), _wr(d2), _wr(d3), _wr(d4), _wr(d5)));
-
 // here in and out pointers (x and d arrays) should be different! we don't store
 // their values inside
 // Low bit depth functions
@@ -618,7 +606,17 @@ fn transpose_16x8_body(
     _op2((7 * out_p) as isize, _mm_unpackhi_epi64(x7, x15));
 }
 
-_e_lpf_common_sse2_h_0!(pub fn transpose_16x8(in0: *mut u8, in1: *mut u8, in_p: i32, out: *mut u8, out_p: i32), transpose_16x8_body((in_p, out_p), _rdu(in0.cast_const()), _rdu(in1.cast_const()), _wru(out)));
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn transpose_16x8(in0: *mut u8, in1: *mut u8, in_p: i32, out: *mut u8, out_p: i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`in0`, `in1`, `out`) are valid for the region and alignment accessed by `transpose_16x8`.
+    transpose_16x8_body(
+        (in_p, out_p),
+        _rdu(in0.cast_const()),
+        _rdu(in1.cast_const()),
+        _wru(out),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -733,7 +731,12 @@ fn transpose_16x8_to_8x16_body(
     );
 }
 
-_e_lpf_common_sse2_h_0!(pub fn transpose_16x8_to_8x16(src: *mut u8, in_p: i32, dst: *mut u8, out_p: i32), transpose_16x8_to_8x16_body((in_p, out_p), _rdu(src.cast_const()), _wru(dst)));
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn transpose_16x8_to_8x16(src: *mut u8, in_p: i32, dst: *mut u8, out_p: i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose_16x8_to_8x16`.
+    transpose_16x8_to_8x16_body((in_p, out_p), _rdu(src.cast_const()), _wru(dst));
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]

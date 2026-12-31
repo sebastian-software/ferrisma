@@ -425,16 +425,29 @@ fn aom_lpf_horizontal_4_sse2_body<_F0: Fn(usize, isize) -> i64, _F1: Fn(isize, i
     );
 }
 
-macro_rules! _e_loopfilter_sse2_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_loopfilter_sse2_0 {
+    ($name:ident, $a0:ident, $a1:ident) => {
         #[target_feature(enable = "sse2")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe extern "C-unwind" fn $name(
+            s: *mut u8,
+            p: i32,
+            _blimit: *const u8,
+            _limit: *const u8,
+            _thresh: *const u8,
+        ) {
             // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            $a0(
+                ($a1([_blimit, _limit, _thresh]), _wru(s), p),
+                _rdu(s.cast_const()),
+            );
         }
     };
 }
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_4_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_horizontal_4_sse2_body((_rdu_n([_blimit, _limit, _thresh]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_0!(
+    aom_lpf_horizontal_4_sse2,
+    aom_lpf_horizontal_4_sse2_body,
+    _rdu_n
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -480,7 +493,21 @@ fn aom_lpf_vertical_4_sse2_body(
     _op4(((3 * p) as isize) - 2_isize, _mm_cvtsi128_si32(d3));
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_4_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_vertical_4_sse2_body(p, _rdu_n([_blimit, _limit, _thresh, s.cast_const()]), _wru(s)));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_sse2(
+    s: *mut u8,
+    p: i32,
+    _blimit: *const u8,
+    _limit: *const u8,
+    _thresh: *const u8,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_lpf_vertical_4_sse2`.
+    aom_lpf_vertical_4_sse2_body(
+        p,
+        _rdu_n([_blimit, _limit, _thresh, s.cast_const()]),
+        _wru(s),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1093,7 +1120,11 @@ fn aom_lpf_horizontal_14_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isi
     store_buffer_horz_8_body((q5p5, p, 5), &_op4);
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_14_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_horizontal_14_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_0!(
+    aom_lpf_horizontal_14_sse2,
+    aom_lpf_horizontal_14_sse2_body,
+    _rda_n
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1397,7 +1428,11 @@ fn aom_lpf_horizontal_6_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isiz
     );
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_6_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_horizontal_6_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_0!(
+    aom_lpf_horizontal_6_sse2,
+    aom_lpf_horizontal_6_sse2_body,
+    _rda_n
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1437,7 +1472,31 @@ fn aom_lpf_horizontal_6_dual_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize, i64
     );
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_6_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_horizontal_6_dual_sse2_body((_rdu(s.cast_const()), _wru(s), p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
+macro_rules! _w_loopfilter_sse2_1 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            s: *mut u8,
+            p: i32,
+            _blimit0: *const u8,
+            _limit0: *const u8,
+            _thresh0: *const u8,
+            _blimit1: *const u8,
+            _limit1: *const u8,
+            _thresh1: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_rdu(s.cast_const()), _wru(s), p),
+                _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1]),
+            );
+        }
+    };
+}
+_w_loopfilter_sse2_1!(
+    aom_lpf_horizontal_6_dual_sse2,
+    aom_lpf_horizontal_6_dual_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1803,7 +1862,11 @@ fn aom_lpf_horizontal_8_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isiz
     _op4((2 * p) as isize, _mm_cvtsi128_si32(q2));
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_8_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_horizontal_8_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_0!(
+    aom_lpf_horizontal_8_sse2,
+    aom_lpf_horizontal_8_sse2_body,
+    _rda_n
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1885,7 +1948,10 @@ fn aom_lpf_horizontal_14_dual_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize, i6
     );
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_14_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_horizontal_14_dual_sse2_body((_rdu(s.cast_const()), _wru(s), p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
+_w_loopfilter_sse2_1!(
+    aom_lpf_horizontal_14_dual_sse2,
+    aom_lpf_horizontal_14_dual_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1931,7 +1997,10 @@ fn aom_lpf_horizontal_8_dual_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize, i64
     _op7((2 * p) as isize, _mm_cvtsi128_si64(q2));
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_8_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_horizontal_8_dual_sse2_body((_rdu(s.cast_const()), _wru(s), p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
+_w_loopfilter_sse2_1!(
+    aom_lpf_horizontal_8_dual_sse2,
+    aom_lpf_horizontal_8_dual_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1973,7 +2042,23 @@ fn aom_lpf_horizontal_4_dual_sse2_body<
     );
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_4_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_horizontal_4_dual_sse2_body((_rda_n([_blimit0, _blimit1, _limit0, _limit1]), p), (_rdu_n([s.cast_const(), _thresh0, _thresh1]), _wru(s))));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_sse2(
+    s: *mut u8,
+    p: i32,
+    _blimit0: *const u8,
+    _limit0: *const u8,
+    _thresh0: *const u8,
+    _blimit1: *const u8,
+    _limit1: *const u8,
+    _thresh1: *const u8,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_lpf_horizontal_4_dual_sse2`.
+    aom_lpf_horizontal_4_dual_sse2_body(
+        (_rda_n([_blimit0, _blimit1, _limit0, _limit1]), p),
+        (_rdu_n([s.cast_const(), _thresh0, _thresh1]), _wru(s)),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2042,7 +2127,23 @@ fn aom_lpf_vertical_4_dual_sse2_body<
     _op7(-2_isize + ((7 * p) as isize), _mm_cvtsi128_si32(d7));
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_4_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_vertical_4_dual_sse2_body((_rda_n([_blimit0, _blimit1, _limit0, _limit1]), p), (_rdu_n([_thresh0, _thresh1, s.cast_const()]), _wru(s))));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_sse2(
+    s: *mut u8,
+    p: i32,
+    _blimit0: *const u8,
+    _limit0: *const u8,
+    _thresh0: *const u8,
+    _blimit1: *const u8,
+    _limit1: *const u8,
+    _thresh1: *const u8,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_lpf_vertical_4_dual_sse2`.
+    aom_lpf_vertical_4_dual_sse2_body(
+        (_rda_n([_blimit0, _blimit1, _limit0, _limit1]), p),
+        (_rdu_n([_thresh0, _thresh1, s.cast_const()]), _wru(s)),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2088,7 +2189,11 @@ fn aom_lpf_vertical_6_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize,
     _op4(((3 * p) as isize) - 2_isize, _mm_cvtsi128_si32(d3));
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_6_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_vertical_6_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_0!(
+    aom_lpf_vertical_6_sse2,
+    aom_lpf_vertical_6_sse2_body,
+    _rda_n
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2156,7 +2261,10 @@ fn aom_lpf_vertical_6_dual_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize, i32)>
     _op7(-2_isize + ((7 * p) as isize), _mm_cvtsi128_si32(d7));
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_6_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_vertical_6_dual_sse2_body((_rdu(s.cast_const()), _wru(s), p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
+_w_loopfilter_sse2_1!(
+    aom_lpf_vertical_6_dual_sse2,
+    aom_lpf_vertical_6_dual_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2205,7 +2313,11 @@ fn aom_lpf_vertical_8_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize,
     _op4(-4_isize + ((3 * p) as isize), _mm_cvtsi128_si64(d3));
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_8_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_vertical_8_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_0!(
+    aom_lpf_vertical_8_sse2,
+    aom_lpf_vertical_8_sse2_body,
+    _rda_n
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2282,7 +2394,10 @@ fn aom_lpf_vertical_8_dual_sse2_body<_F0: Fn(isize) -> i64, _F1: Fn(isize, i64)>
     );
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_8_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_vertical_8_dual_sse2_body((_rdu(s.cast_const()), _wru(s), p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
+_w_loopfilter_sse2_1!(
+    aom_lpf_vertical_8_dual_sse2,
+    aom_lpf_vertical_8_dual_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2330,7 +2445,11 @@ fn aom_lpf_vertical_14_sse2_body<_F0: Fn(usize, isize) -> __m128i, _F1: Fn(isize
     _op4(-8_isize + ((3 * p) as isize), pq3);
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_14_sse2(s: *mut u8, p: i32, _blimit: *const u8, _limit: *const u8, _thresh: *const u8), aom_lpf_vertical_14_sse2_body((_rda_n([_blimit, _limit, _thresh]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_0!(
+    aom_lpf_vertical_14_sse2,
+    aom_lpf_vertical_14_sse2_body,
+    _rda_n
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2432,7 +2551,10 @@ fn aom_lpf_vertical_14_dual_sse2_body<_F0: Fn(isize) -> __m128i, _F1: Fn(isize, 
     _op7(-8_isize + ((7 * p) as isize), q3);
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_vertical_14_dual_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8, _blimit1: *const u8, _limit1: *const u8, _thresh1: *const u8), aom_lpf_vertical_14_dual_sse2_body((_rdu(s.cast_const()), _wru(s), p), _rda_n([_blimit0, _blimit1, _limit0, _limit1, _thresh0, _thresh1])));
+_w_loopfilter_sse2_1!(
+    aom_lpf_vertical_14_dual_sse2,
+    aom_lpf_vertical_14_dual_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2757,7 +2879,28 @@ fn aom_lpf_horizontal_14_quad_sse2_body<
     }
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_14_quad_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8), aom_lpf_horizontal_14_quad_sse2_body((_rda_n([_blimit0, _limit0, _thresh0]), _wru(s), p), _rdu(s.cast_const())));
+macro_rules! _w_loopfilter_sse2_2 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            s: *mut u8,
+            p: i32,
+            _blimit0: *const u8,
+            _limit0: *const u8,
+            _thresh0: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_rda_n([_blimit0, _limit0, _thresh0]), _wru(s), p),
+                _rdu(s.cast_const()),
+            );
+        }
+    };
+}
+_w_loopfilter_sse2_2!(
+    aom_lpf_horizontal_14_quad_sse2,
+    aom_lpf_horizontal_14_quad_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2945,7 +3088,10 @@ fn aom_lpf_horizontal_8_quad_sse2_body<
     }
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_8_quad_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8), aom_lpf_horizontal_8_quad_sse2_body((_rda_n([_blimit0, _limit0, _thresh0]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_2!(
+    aom_lpf_horizontal_8_quad_sse2,
+    aom_lpf_horizontal_8_quad_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -3111,7 +3257,10 @@ fn aom_lpf_horizontal_6_quad_sse2_body<
     }
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_6_quad_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8), aom_lpf_horizontal_6_quad_sse2_body((_rda_n([_blimit0, _limit0, _thresh0]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_2!(
+    aom_lpf_horizontal_6_quad_sse2,
+    aom_lpf_horizontal_6_quad_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -3220,7 +3369,10 @@ fn aom_lpf_horizontal_4_quad_sse2_body<
     }
 }
 
-_e_loopfilter_sse2_0!(pub fn aom_lpf_horizontal_4_quad_sse2(s: *mut u8, p: i32, _blimit0: *const u8, _limit0: *const u8, _thresh0: *const u8), aom_lpf_horizontal_4_quad_sse2_body((_rda_n([_blimit0, _limit0, _thresh0]), _wru(s), p), _rdu(s.cast_const())));
+_w_loopfilter_sse2_2!(
+    aom_lpf_horizontal_4_quad_sse2,
+    aom_lpf_horizontal_4_quad_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -3277,7 +3429,7 @@ pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_sse2(
     );
 }
 
-macro_rules! _w_loopfilter_sse2_0 {
+macro_rules! _w_loopfilter_sse2_3 {
     ($name:ident, $a0:ident) => {
         #[target_feature(enable = "sse2")]
         pub unsafe extern "C-unwind" fn $name(
@@ -3307,9 +3459,9 @@ macro_rules! _w_loopfilter_sse2_0 {
         }
     };
 }
-_w_loopfilter_sse2_0!(aom_lpf_vertical_8_quad_sse2, aom_lpf_horizontal_8_quad);
+_w_loopfilter_sse2_3!(aom_lpf_vertical_8_quad_sse2, aom_lpf_horizontal_8_quad);
 
-_w_loopfilter_sse2_0!(aom_lpf_vertical_6_quad_sse2, aom_lpf_horizontal_6_quad);
+_w_loopfilter_sse2_3!(aom_lpf_vertical_6_quad_sse2, aom_lpf_horizontal_6_quad);
 
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_sse2(

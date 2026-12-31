@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 81.58 % |
-| Function-body lines | 274,393 |
-| Safe function-body lines | 223,867 |
-| `unsafe` function-body lines | 50,526 |
-| `unsafe` regions | 3,477 |
+| Safe share of function-body lines | 81.35 % |
+| Function-body lines | 275,194 |
+| Safe function-body lines | 223,891 |
+| `unsafe` function-body lines | 51,303 |
+| `unsafe` regions | 3,605 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 812 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 940 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,660 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -2974,14 +2974,20 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | `fn hadamard_16x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `hadamard_16x16_avx2`. |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | `fn aom_hadamard_16x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_16x16_avx2`. |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | `fn aom_hadamard_lp_16x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_16x16_avx2`. |
+| `simd/aom_dsp/x86/avg_intrin_avx2.rs` | `fn aom_hadamard_32x32_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_32x32_avx2`. |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | `fn aom_highbd_hadamard_16x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_highbd_hadamard_16x16_avx2`. |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | `fn aom_highbd_hadamard_32x32_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_highbd_hadamard_32x32_avx2`. |
+| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn aom_hadamard_4x4_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_4x4_sse2`. |
+| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn hadamard_8x8_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `hadamard_8x8_sse2`. |
 | `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn hadamard_lp_8x8_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `hadamard_lp_8x8_sse2`. |
 | `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn aom_hadamard_lp_8x8_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_8x8_sse2`. |
+| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn aom_hadamard_lp_8x8_dual_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_8x8_dual_sse2`. |
+| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn aom_hadamard_lp_16x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_16x16_sse2`. |
 | `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn hadamard_16x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `hadamard_16x16_sse2`. |
-| `simd/aom_dsp/x86/bitdepth_conversion_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | `fn aom_hadamard_32x32_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_32x32_sse2`. |
+| `simd/aom_dsp/x86/bitdepth_conversion_avx2.rs` | `fn load_tran_low` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`a`) are valid for the region and alignment accessed by `load_tran_low`. |
+| `simd/aom_dsp/x86/bitdepth_conversion_avx2.rs` | `fn store_tran_low` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_tran_low`. |
 | `simd/aom_dsp/x86/bitdepth_conversion_sse2.rs` | `fn load_tran_low` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`a`) are valid for the region and alignment accessed by `load_tran_low`. |
 | `simd/aom_dsp/x86/bitdepth_conversion_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/blk_sse_sum_avx2.rs` | `fn aom_get_blk_sse_sum_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_avx2`. |
@@ -3055,6 +3061,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | `fn aom_highbd_lpf_vertical_4_dual_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_dual_avx2`. |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | `fn aom_highbd_lpf_vertical_8_dual_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_dual_avx2`. |
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn aom_highbd_lpf_horizontal_14_dual_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_14_dual_sse2`. |
+| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | `fn aom_highbd_lpf_vertical_14_dual_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_dual_sse2`. |
 | `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
 | `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_32x32_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
 | `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | `fn aom_highbd_quantize_b_64x64_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/ `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
@@ -3066,8 +3078,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/highbd_variance_sse4.rs` | `fn variance4x4_64_sse4_1_ref` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`a8`, `b8`) are valid for the region and alignment accessed by `variance4x4_64_sse4_1_ref`. |
 | `simd/aom_dsp/x86/highbd_variance_sse4.rs` | `fn aom_highbd_8_variance4x4_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`a`, `b`, `sse`) are valid for the region and alignment accessed by `aom_highbd_8_variance4x4_sse4_1`. |
 | `simd/aom_dsp/x86/highbd_variance_sse4.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees AVX2 is available, `$dst` has `$bh` writable rows of `$bw` `u16`s at `$stride`, and reference pointers cover the directional extent. |
-| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees AVX2 is available, `$dst` has `$bh` writable rows of `$bw` `u16`s at `$stride`, and reference pointers cover the directional extent. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn av1_highbd_dr_prediction_z1_avx2` | SIMD kernel | Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above` covers the directional extent. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn av1_highbd_dr_prediction_z2_avx2` | SIMD kernel | Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above`/`left` cover the directional extent. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn av1_highbd_dr_prediction_z3_avx2` | SIMD kernel | Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `left` covers the directional extent. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $s` | SIMD kernel | Caller guarantees `p.$off(o)` is readable as `T` for every offset `o`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $n` | SIMD kernel | Caller guarantees `ps[i].$off(o)` is readable as `T` for every `(i, o)`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $s` | SIMD kernel | Caller guarantees `p.$off(o)` is writable as `T` for every offset `o`. |
@@ -3129,10 +3142,29 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn _wru_sel` | SIMD kernel | Caller guarantees every `(s, o)` selects a writable region of `ps[s as usize]` for `T`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn _rdu_sel3` | SIMD kernel | Caller guarantees every `(t, o)` selects a readable region of `ps[t as usize]` for `T`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn _tx3_sel` | SIMD kernel | Caller guarantees `f` is `Some` and the selected pointers satisfy `f`'s preconditions. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn row_store_32xh_ref` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`) are valid for the region and alignment accessed by `row_store_32xh_ref`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn aom_dc_predictor_64x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_64x16_avx2`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn aom_paeth_predictor_16x8_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x8_avx2`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn aom_paeth_predictor_16x64_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_paeth_predictor_16x64_avx2`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn dr_prediction_z1_32xN_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_32xN_avx2`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn dr_prediction_z1_64xN_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_64xN_avx2`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn av1_dr_prediction_z1_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z1_avx2`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn dr_prediction_z2_HxW_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_HxW_avx2`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn av1_dr_prediction_z2_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z2_avx2`. |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | `fn av1_dr_prediction_z3_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z3_avx2`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn dc_store_4xh` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`) are valid for the region and alignment accessed by `dc_store_4xh`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn aom_dc_predictor_32x8_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x8_sse2`. |
 | `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
@@ -3140,34 +3172,69 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn h_predictor_8x16xc` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `h_predictor_8x16xc`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn h_predictor_16xh` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `left`) are valid for the region and alignment accessed by `h_predictor_16xh`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn dr_prediction_z1_32xN_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_32xN_sse4_1`. |
+| `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn dr_prediction_z1_64xN_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_64xN_sse4_1`. |
+| `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn av1_dr_prediction_z1_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z1_sse4_1`. |
 | `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn dr_prediction_z2_HxW_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_HxW_sse4_1`. |
+| `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn av1_dr_prediction_z2_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z2_sse4_1`. |
+| `simd/aom_dsp/x86/intrapred_sse4.rs` | `fn av1_dr_prediction_z3_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z3_sse4_1`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn load_pixel_w8` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`above`, `left`, `pixels`) are valid for the region and alignment accessed by `load_pixel_w8`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn load_weight_w8` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`weight_h`, `weight_w`) are valid for the region and alignment accessed by `load_weight_w8`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn smooth_predictor_wxh` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `smooth_predictor_wxh`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn load_smooth_vertical_weights4` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`weight_array`, `weights`) are valid for the region and alignment accessed by `load_smooth_vertical_weights4`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn aom_smooth_v_predictor_8x8_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_8x8_ssse3`. |
 | `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/intrapred_utils.rs` | `fn transpose4x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `x` (>= 4 `__m128i`), `d` (>= 16 `__m128i`). |
-| `simd/aom_dsp/x86/intrapred_utils.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/intrapred_utils.rs` | `fn transpose16x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`x`, `d`) are valid for the region and alignment accessed by `transpose16x16_sse2`. |
+| `simd/aom_dsp/x86/intrapred_utils.rs` | `fn transpose_TX_16X16` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose_TX_16X16`. |
+| `simd/aom_dsp/x86/intrapred_utils.rs` | `fn transpose` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose`. |
 | `simd/aom_dsp/x86/intrapred_x86.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/loopfilter_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/loopfilter_avx2.rs` | `fn trans_store_16x16_lpf_vert14` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`in0`, `out`) are valid for the region and alignment accessed by `trans_store_16x16_lpf_vert14`. |
 | `simd/aom_dsp/x86/loopfilter_avx2.rs` | `fn aom_lpf_horizontal_14_quad_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`) are valid for the region and alignment accessed by `aom_lpf_horizontal_14_quad_avx2`. |
 | `simd/aom_dsp/x86/loopfilter_avx2.rs` | `fn aom_lpf_vertical_14_quad_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`) are valid for the region and alignment accessed by `aom_lpf_vertical_14_quad_avx2`. |
 | `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn aom_lpf_vertical_4_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit`, `_limit`, `_thresh`) are valid for the region and alignment accessed by `aom_lpf_vertical_4_sse2`. |
+| `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn aom_lpf_horizontal_4_dual_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_lpf_horizontal_4_dual_sse2`. |
+| `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn aom_lpf_vertical_4_dual_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`, `_blimit1`, `_limit1`, `_thresh1`) are valid for the region and alignment accessed by `aom_lpf_vertical_4_dual_sse2`. |
+| `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn aom_lpf_vertical_14_quad_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`) are valid for the region and alignment accessed by `aom_lpf_vertical_14_quad_sse2`. |
 | `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/loopfilter_sse2.rs` | `fn aom_lpf_vertical_4_quad_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`s`, `_blimit0`, `_limit0`, `_thresh0`) are valid for the region and alignment accessed by `aom_lpf_vertical_4_quad_sse2`. |
-| `simd/aom_dsp/x86/lpf_common_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/lpf_common_sse2.rs` | `fn transpose_16x8` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`in0`, `in1`, `out`) are valid for the region and alignment accessed by `transpose_16x8`. |
+| `simd/aom_dsp/x86/lpf_common_sse2.rs` | `fn transpose_16x8_to_8x16` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `dst`) are valid for the region and alignment accessed by `transpose_16x8_to_8x16`. |
 | `simd/aom_dsp/x86/mem_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/mem_sse2.rs` | `fn loadh_epi64` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `loadh_epi64`. |
+| `simd/aom_dsp/x86/mem_sse2.rs` | `fn load_8bit_4x4_to_1_reg_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `load_8bit_4x4_to_1_reg_sse2`. |
 | `simd/aom_dsp/x86/mem_sse2.rs` | `fn load_8bit_8x2_to_1_reg_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `load_8bit_8x2_to_1_reg_sse2`. |
-| `simd/aom_dsp/x86/quantize_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/quantize_avx2.rs` | `fn load_coefficients_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`) are valid for the region and alignment accessed by `load_coefficients_avx2`. |
+| `simd/aom_dsp/x86/quantize_avx2.rs` | `fn store_coefficients_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`) are valid for the region and alignment accessed by `store_coefficients_avx2`. |
+| `simd/aom_dsp/x86/quantize_avx2.rs` | `fn get_max_lane_eob` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`iscan`) are valid for the region and alignment accessed by `get_max_lane_eob`. |
 | `simd/aom_dsp/x86/quantize_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/quantize_sse2.rs` | `fn aom_quantize_b_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `aom_quantize_b_sse2`. |
 | `simd/aom_dsp/x86/quantize_ssse3.rs` | `fn aom_quantize_b_64x64_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `aom_quantize_b_64x64_ssse3`. |
 | `simd/aom_dsp/x86/quantize_x86.rs` | `fn load_b_values` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`zbin_ptr`, `zbin`, `round_ptr`, `round`, `quant_ptr`, `quant`, `dequant_ptr`, `dequant`, `shift_ptr`, `shift`) are valid for the region and alignment accessed by `load_b_values`. |
-| `simd/aom_dsp/x86/quantize_x86.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/sse_avx2.rs` | `fn aom_sse_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`a`, `b`) are valid for the region and alignment accessed by `aom_sse_avx2`. |
 | `simd/aom_dsp/x86/sse_avx2.rs` | `fn aom_highbd_sse_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`a8`, `b8`) are valid for the region and alignment accessed by `aom_highbd_sse_avx2`. |
 | `simd/aom_dsp/x86/sse_sse4.rs` | `fn aom_sse_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`a`, `b`) are valid for the region and alignment accessed by `aom_sse_sse4_1`. |
@@ -3177,12 +3244,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/sum_squares_avx2.rs` | `fn aom_sum_sse_2d_i16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_avx2`. |
 | `simd/aom_dsp/x86/sum_squares_avx2.rs` | `fn aom_var_2d_u8_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_var_2d_u8_avx2`. |
 | `simd/aom_dsp/x86/sum_squares_avx2.rs` | `fn aom_var_2d_u16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_var_2d_u16_avx2`. |
-| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_squares_2d_i16_4x4_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_sum_squares_2d_i16_4x4_sse2`. |
+| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_sse_2d_i16_4x4_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_4x4_sse2`. |
+| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_squares_2d_i16_4xn_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_sum_squares_2d_i16_4xn_sse2`. |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_sse_2d_i16_4xn_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_4xn_sse2`. |
-| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_squares_2d_i16_nxn_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_sum_squares_2d_i16_nxn_sse2`. |
+| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_sse_2d_i16_nxn_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_nxn_sse2`. |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_squares_2d_i16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_sum_squares_2d_i16_sse2`. |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_sse_2d_i16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `sum`) are valid for the region and alignment accessed by `aom_sum_sse_2d_i16_sse2`. |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_sum_squares_i16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_sum_squares_i16_sse2`. |
+| `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_var_2d_u8_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_var_2d_u8_sse2`. |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | `fn aom_var_2d_u16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `aom_var_2d_u16_sse2`. |
 | `simd/aom_dsp/x86/synonyms.rs` | `fn xx_loadl_32` | SIMD kernel | caller guarantees `a` points to 4 readable, initialized bytes. |
 | `simd/aom_dsp/x86/synonyms.rs` | `fn xx_loadl_64` | SIMD kernel | caller guarantees `a` points to 8 readable, initialized bytes. |
@@ -3235,9 +3306,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/variance_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/variance_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/variance_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/aom_dsp/x86/variance_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/variance_avx2.rs` | `fn aom_mse16x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_mse16x16_avx2`. |
+| `simd/aom_dsp/x86/variance_avx2.rs` | `fn aom_mse_wxh_16bit_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_avx2`. |
+| `simd/aom_dsp/x86/variance_avx2.rs` | `fn aom_mse_16xh_16bit_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_16xh_16bit_avx2`. |
+| `simd/aom_dsp/x86/variance_avx2.rs` | `fn aom_get_var_sse_sum_8x8_quad_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse8x8`, `sum8x8`, `tot_sse`, `tot_sum`, `var8x8`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_8x8_quad_avx2`. |
+| `simd/aom_dsp/x86/variance_avx2.rs` | `fn aom_get_var_sse_sum_16x16_dual_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse16x16`, `tot_sse`, `tot_sum`, `var16x16`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_16x16_dual_avx2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn variance_final_256_pel_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `sse` (valid `u32`), `sum` (valid `i32`). |
+| `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_get_var_sse_sum_8x8_quad_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse8x8`, `sum8x8`, `tot_sse`, `tot_sum`, `var8x8`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_8x8_quad_sse2`. |
+| `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_get_var_sse_sum_16x16_dual_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse16x16`, `tot_sse`, `tot_sum`, `var16x16`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_16x16_dual_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
@@ -3245,6 +3323,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse8x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_mse8x16_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse16x8_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_mse16x8_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse16x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_mse16x16_sse2`. |
+| `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse_wxh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse_16xh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_16xh_16bit_sse2`. |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn lowbd_inv_txfm2d_add_small` | SIMD kernel | caller guarantees `input` points to `N` (`W * H`) initialized `i32` coefficients and `output` covers `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`. |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn lowbd_inv_txfm2d_add_sized` | SIMD kernel | caller guarantees `input` points to an initialized `min(32, W) * min(32, H)` block of `i32` coefficients, and `output` covers `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`. |
@@ -3306,9 +3385,17 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/arm/selfguided_neon.rs` | `fn av1_selfguided_restoration_neon` | SIMD kernel | caller guarantees `width <= 64` and `height <= 64`, `dat8` (encoded with `CONVERT_TO_BYTEPTR` and `u16`-aligned when `highbd != 0`) has `height` initialized rows of `width` pixels at stride `stride` (positive or negative) plus a 3-pixel readable border on all four sides, `sgr_params_idx` is in `0..16`, and `flt0` (when `params.r[0] > 0`) and `flt1` (when `params.r[1] > 0`) are `i32`-aligned, non-overlapping buffers (disjoint from each other and `dat8`) each with `height` writable (possibly uninitialized) rows of `width` `i32`s at stride `flt_stride`. |
 | `simd/av1/common/arm/selfguided_neon.rs` | `fn av1_apply_selfguided_restoration_neon` | SIMD kernel | caller guarantees `width <= 64` and `height <= 64`, `dat8` and `dst8` (encoded with `CONVERT_TO_BYTEPTR` and `u16`-aligned when `highbd != 0`, and allowed to alias because `dat8` is copied into the thread-local scratch buffer before `dst8` is written) cover `width x height` pixels at `stride` / `dst_stride` (positive or negative) with a 3-pixel readable border on `dat8`, `eps` is in `0..16`, `xqd` is `i32`-aligned and points to 2 readable `i32`s, and `tmpbuf` is `i32`-aligned with at least `2 * RESTORATION_UNITPELS_MAX` writable `i32`s that do not overlap `dst8` or `dat8`. |
 | `simd/av1/common/arm/wiener_convolve_neon.rs` | `fn av1_wiener_convolve_add_src_neon` | SIMD kernel | caller guarantees `w` is a positive multiple of 8 with `w <= 128`, `0 < h <= 128`, `x_filter` and `y_filter` each point to 8 readable `i16` taps with tap 7 zero, `conv_params` is a readable `WienerConvolveParams`, `src` has `(h + y_taps - 1)` readable initialized rows of `(w + x_taps - 1)` `u8` pixels starting at `src.offset(-(x_taps / 2) - (y_taps / 2) * src_stride)` with stride `src_stride`, and `dst` has `h` writable (possibly uninitialized) rows of `w` `u8` pixels at stride `dst_stride` (`src` and `dst` may alias because the horizontal pass reads all of `src` into the disjoint thread-local scratch buffer before the vertical pass writes `dst`). |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn round_shift_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `round_shift_avx2`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn write_recon_w16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`output`) are valid for the region and alignment accessed by `write_recon_w16_avx2`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_write_buffer_16xn_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`, `output`) are valid for the region and alignment accessed by `lowbd_write_buffer_16xn_avx2`. |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_inv_txfm2d_add_no_identity_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_no_identity_avx2`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_inv_txfm2d_add_idtx_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_idtx_avx2`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_inv_txfm2d_add_h_identity_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_h_identity_avx2`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_inv_txfm2d_add_v_identity_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_v_identity_avx2`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn load_buffer_avx2_ref` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`) are valid for the region and alignment accessed by `load_buffer_avx2_ref`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn round_and_transpose_avx2_ref` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`) are valid for the region and alignment accessed by `round_and_transpose_avx2_ref`. |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_inv_txfm2d_8x8_no_identity_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_8x8_no_identity_avx2`. |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_inv_txfm2d_add_8x8_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_8x8_avx2`. |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn lowbd_inv_txfm2d_add_universe_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_universe_avx2`. |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | `fn av1_lowbd_inv_txfm2d_add_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_avx2`. |
@@ -3316,13 +3403,18 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn round_shift_16bit_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and `in_` points to a valid, aligned buffer of at least `size` `__m128i` vectors. |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn av1_lowbd_inv_txfm2d_add_idtx_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_idtx_ssse3`. |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn lowbd_inv_txfm2d_add_no_identity_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_no_identity_ssse3`. |
+| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn av1_lowbd_inv_txfm2d_add_h_identity_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_h_identity_ssse3`. |
+| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn av1_lowbd_inv_txfm2d_add_v_identity_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_v_identity_ssse3`. |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn lowbd_inv_txfm2d_add_universe_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_inv_txfm2d_add_universe_ssse3`. |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn av1_lowbd_inv_txfm2d_add_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_inv_txfm2d_add_ssse3`. |
 | `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | `fn av1_inv_txfm_add_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dqcoeff`, `dst`, `txfm_param`) are valid for the region and alignment accessed by `av1_inv_txfm_add_ssse3`. |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | `fn flip_buf_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and `in_` and `out` point to valid, aligned buffers of at least `size` `__m128i` vectors. |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | `fn load_32bit_to_16bit` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`a`) are valid for the region and alignment accessed by `load_32bit_to_16bit`. |
+| `simd/av1/common/x86/av1_txfm_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/av1_txfm_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | `fn round_shift_16bit` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `in_` (>= `size` `__m128i`). |
 | `simd/av1/common/x86/av1_txfm_sse4.rs` | `fn av1_round_shift_array_32_sse4_1` | SIMD kernel | caller guarantees `input` points to `size.max(0)` initialized `__m128i` values and `output` points to `size.max(0)` writable `__m128i` slots (may alias `input`). |
@@ -3367,18 +3459,24 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/cfl_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/cfl_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/cfl_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/cfl_avx2.rs` | `fn cfl_predict_lbd_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_avx2`. |
 | `simd/av1/common/x86/cfl_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/cfl_avx2.rs` | `fn cfl_predict_hbd_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_avx2`. |
 | `simd/av1/common/x86/cfl_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/av1/common/x86/cfl_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/cfl_avx2.rs` | `fn subtract_average_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `dst_ptr`) are valid for the region and alignment accessed by `subtract_average_avx2`. |
 | `simd/av1/common/x86/cfl_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/cfl_sse2.rs` | `fn subtract_average_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_ptr`, `dst_ptr`) are valid for the region and alignment accessed by `subtract_average_sse2`. |
 | `simd/av1/common/x86/cfl_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/cfl_sse2.rs` | `fn cfl_get_subtract_average_fn_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and all invariants of `cfl_get_subtract_average_fn_sse2` hold. |
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/cfl_ssse3.rs` | `fn cfl_luma_subsampling_444_lbd_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_lbd_ssse3`. |
+| `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/cfl_ssse3.rs` | `fn cfl_luma_subsampling_444_hbd_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `pred_buf_q3`) are valid for the region and alignment accessed by `cfl_luma_subsampling_444_hbd_ssse3`. |
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/cfl_ssse3.rs` | `fn cfl_predict_lbd_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_lbd_ssse3`. |
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/common/x86/cfl_ssse3.rs` | `fn cfl_predict_hbd_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments (`pred_buf_q3`, `dst`) are valid for the region and alignment accessed by `cfl_predict_hbd_ssse3`. |
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/common/x86/filterintra_sse4.rs` | `fn filter_4xh_sse4_1` | SIMD kernel | caller guarantees `height` is in `{4, 8, 16}`, `above` is readable and initialized for `-1..4`, `left` is readable and initialized for `0..height`, and `dst` has `height` writable rows of 4 `u8` samples at `stride`. |
 | `simd/av1/common/x86/filterintra_sse4.rs` | `fn av1_filter_intra_predictor_sse4_1` | SIMD kernel | caller guarantees `tx_size` has `bw, bh <= 32` (multiples of 4), `mode` in `0..5`, `above` is readable and initialized for `-1..bw`, `left` is readable and initialized for `0..bh`, and `dst` has `bh` writable rows of `bw` `u8` samples at `stride` not overlapping `above` or `left`. |
@@ -3466,7 +3564,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | `fn av1_idtx32_sse4_1` | SIMD kernel | caller guarantees `input` has 32 initialized `__m128i` values at offsets `i * col_num` (`0..32`) and `output` has 32 writable `__m128i` slots at offsets `i * col_num` (may alias `input`, as each lane is read before its slot is written). |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn av1_lowbd_fwd_txfm2d_8x8_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x8_avx2`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn lowbd_fwd_txfm2d_64x64_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_64x64_avx2`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn lowbd_fwd_txfm2d_16x64_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_16x64_avx2`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn lowbd_fwd_txfm2d_64x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_64x16_avx2`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn fidentity8x16_new_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `fidentity8x16_new_avx2`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn lowbd_fwd_txfm2d_8x16_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_8x16_avx2`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn lowbd_fwd_txfm2d_16x8_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_16x8_avx2`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | `fn av1_lowbd_fwd_txfm_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`, `txfm_param`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm_avx2`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs` | `fn run_txfm_buf_op` | SIMD kernel | Caller guarantees SSE4.1 is available and `b`/`o128` cover the transform block. |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs` | `fn $name` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`output` cover the `$tx` block. |
@@ -3480,12 +3587,15 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | `fn av1_lowbd_fwd_txfm2d_32x8_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x8_sse2`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | `fn av1_lowbd_fwd_txfm2d_32x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x16_sse2`. |
 | `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | `fn av1_lowbd_fwd_txfm2d_32x32_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_32x32_sse2`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | `fn av1_lowbd_fwd_txfm2d_64x16_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_64x16_sse2`. |
+| `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | `fn av1_lowbd_fwd_txfm2d_16x64_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_16x64_sse2`. |
 | `simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs` | `fn av1_highbd_quantize_fp_avx2` | SIMD kernel | caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan` each point to `n_coeffs` initialized elements, `round_ptr`/`quant_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr` is valid for a write. |
 | `simd/av1/encoder/x86/av1_highbd_quantize_sse4.rs` | `fn quantize_coeff_phase2` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`qcoeff`, `dquan`, `sign`, `param`, `qAddr`, `dqAddr`) are valid for the region and alignment accessed by `quantize_coeff_phase2`. |
 | `simd/av1/encoder/x86/av1_highbd_quantize_sse4.rs` | `fn av1_highbd_quantize_fp_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `av1_highbd_quantize_fp_sse4_1`. |
 | `simd/av1/encoder/x86/av1_quantize_avx2.rs` | `fn av1_quantize_lp_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff_ptr`, `round_ptr`, `quant_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `av1_quantize_lp_avx2`. |
 | `simd/av1/encoder/x86/av1_quantize_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
-| `simd/av1/encoder/x86/av1_quantize_sse2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/encoder/x86/av1_quantize_sse2.rs` | `fn av1_quantize_fp_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `av1_quantize_fp_sse2`. |
+| `simd/av1/encoder/x86/av1_quantize_sse2.rs` | `fn av1_quantize_lp_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `round_ptr`, `quant_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `av1_quantize_lp_sse2`. |
 | `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | `fn transpose_32_4x4` | SIMD kernel | caller guarantees `input` has 4 initialized `__m128i` rows spaced by `stride` and `output` has 4 writable `__m128i` rows spaced by `stride` (may alias `input`). |
 | `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | `fn transpose_32` | SIMD kernel | caller guarantees `txfm_size >= 0` is a multiple of 4, `input` points to `txfm_size * (txfm_size / 4)` initialized `__m128i` values, and `output` points to `txfm_size * (txfm_size / 4)` writable `__m128i` slots not overlapping `input` (or `txfm_size == 4` where `transpose_32_4x4` handles in-place aliasing). |
 | `simd/av1/encoder/x86/cnn_avx2.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
@@ -3525,10 +3635,28 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn _fdct64_to` | SIMD kernel | Caller guarantees SSE4.1 is available and `d` is a 16-byte aligned writable buffer. |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn _cp_from` | SIMD kernel | Caller guarantees `s` is aligned and readable for `N` `__m128i` vectors. |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn _cp_to` | SIMD kernel | Caller guarantees `d` is aligned and writable for `N` `__m128i` vectors. |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn $name` | SIMD kernel | Caller guarantees SSE4.1 is available and `$input`/`$coeff` satisfy the transform contract for `$name`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_4x4_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x4_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_8x8_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x8_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_16x16_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x16_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_16x8_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x8_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_8x16_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x16_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_4x16_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x16_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_16x4_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x4_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_16x32_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x32_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_32x64_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x64_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_64x32_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_64x32_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_32x16_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x16_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_8x32_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x32_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_32x8_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x8_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_4x8_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x8_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_8x4_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x4_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_16x64_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x64_sse4_1`. |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwd_txfm2d_64x16_sse4_1` | SIMD kernel | Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_64x16_sse4_1`. |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | `fn av1_fwht4x4_sse4_1` | SIMD kernel | Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_fwht4x4_sse4_1`. |
 | `simd/av1/encoder/x86/ml_avx2.rs` | `fn av1_nn_predict_avx2` | SIMD kernel | Caller guarantees x86-64 `avx2` is available and pointer arguments (`input_nodes`, `nn_config`, `output`) are valid for the region and alignment accessed by `av1_nn_predict_avx2`. |
-| `simd/av1/encoder/x86/ml_sse3.rs` | `fn $name` | SIMD kernel | Caller guarantees x86-64 `sse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`. |
+| `simd/av1/encoder/x86/ml_sse3.rs` | `fn av1_nn_propagate_4to1_sse3` | SIMD kernel | Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `output`) are valid for the region and alignment accessed by `av1_nn_propagate_4to1_sse3`. |
+| `simd/av1/encoder/x86/ml_sse3.rs` | `fn av1_nn_propagate_4to4_sse3` | SIMD kernel | Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `outputs`) are valid for the region and alignment accessed by `av1_nn_propagate_4to4_sse3`. |
+| `simd/av1/encoder/x86/ml_sse3.rs` | `fn av1_nn_propagate_4to8_sse3` | SIMD kernel | Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `out_h`, `out_l`) are valid for the region and alignment accessed by `av1_nn_propagate_4to8_sse3`. |
 | `simd/av1/encoder/x86/ml_sse3.rs` | `fn av1_nn_predict_sse3` | SIMD kernel | Caller guarantees x86-64 `sse3` is available and pointer arguments (`input_nodes`, `nn_config`, `output`) are valid for the region and alignment accessed by `av1_nn_predict_sse3`. |
 | `simd/av1/encoder/x86/ml_sse3.rs` | `fn av1_nn_fast_softmax_16_sse3` | SIMD kernel | Caller guarantees x86-64 `sse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_nn_fast_softmax_16_sse3`. |
 | `simd/av1/encoder/x86/model_rd_sse2.rs` | `fn av1_interp_cubic_rate_dist_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`p1`, `p2`, `rate_dist_f`) are valid for the region and alignment accessed by `av1_interp_cubic_rate_dist_sse2`. |
@@ -3711,9 +3839,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/arm/variance_neon.rs` | 8 | 0 | 226 | 77 | SIMD kernel |
 | `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 3 | 0 | 44 | 3 | SIMD kernel |
 | `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 4 | 0 | 3 | 4 | SIMD kernel |
-| `simd/aom_dsp/x86/avg_intrin_avx2.rs` | 6 | 0 | 514 | 30 | SIMD kernel |
-| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | 5 | 0 | 431 | 13 | SIMD kernel |
-| `simd/aom_dsp/x86/bitdepth_conversion_avx2.rs` | 1 | 0 | 10 | 1 | SIMD kernel |
+| `simd/aom_dsp/x86/avg_intrin_avx2.rs` | 7 | 0 | 514 | 36 | SIMD kernel |
+| `simd/aom_dsp/x86/avg_intrin_sse2.rs` | 9 | 0 | 431 | 30 | SIMD kernel |
+| `simd/aom_dsp/x86/bitdepth_conversion_avx2.rs` | 2 | 0 | 10 | 2 | SIMD kernel |
 | `simd/aom_dsp/x86/bitdepth_conversion_sse2.rs` | 2 | 0 | 15 | 3 | SIMD kernel |
 | `simd/aom_dsp/x86/blk_sse_sum_avx2.rs` | 1 | 0 | 182 | 6 | SIMD kernel |
 | `simd/aom_dsp/x86/blk_sse_sum_sse2.rs` | 1 | 0 | 126 | 5 | SIMD kernel |
@@ -3722,37 +3850,37 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 2 | 0 | 243 | 37 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | 57 | 0 | 84 | 120 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | 6 | 0 | 0 | 18 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | 1 | 0 | 1,699 | 1 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | 7 | 0 | 1,699 | 28 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | 3 | 0 | 109 | 36 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | 1 | 0 | 15 | 46 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_variance_avx2.rs` | 3 | 0 | 630 | 13 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_variance_avx2.rs` | 3 | 0 | 630 | 19 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse2.rs` | 1 | 0 | 104 | 5 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse4.rs` | 3 | 0 | 73 | 20 | SIMD kernel |
-| `simd/aom_dsp/x86/intrapred_avx2.rs` | 67 | 0 | 4,999 | 165 | SIMD kernel |
-| `simd/aom_dsp/x86/intrapred_sse2.rs` | 7 | 0 | 880 | 13 | SIMD kernel |
-| `simd/aom_dsp/x86/intrapred_sse4.rs` | 2 | 0 | 1,804 | 3 | SIMD kernel |
-| `simd/aom_dsp/x86/intrapred_ssse3.rs` | 5 | 0 | 4,318 | 21 | SIMD kernel |
-| `simd/aom_dsp/x86/intrapred_utils.rs` | 2 | 0 | 135 | 3 | SIMD kernel |
+| `simd/aom_dsp/x86/intrapred_avx2.rs` | 82 | 0 | 4,999 | 235 | SIMD kernel |
+| `simd/aom_dsp/x86/intrapred_sse2.rs` | 18 | 0 | 880 | 24 | SIMD kernel |
+| `simd/aom_dsp/x86/intrapred_sse4.rs` | 7 | 0 | 1,804 | 43 | SIMD kernel |
+| `simd/aom_dsp/x86/intrapred_ssse3.rs` | 19 | 0 | 4,318 | 87 | SIMD kernel |
+| `simd/aom_dsp/x86/intrapred_utils.rs` | 4 | 0 | 135 | 15 | SIMD kernel |
 | `simd/aom_dsp/x86/intrapred_x86.rs` | 1 | 0 | 13 | 1 | SIMD kernel |
 | `simd/aom_dsp/x86/loopfilter_avx2.rs` | 4 | 0 | 959 | 28 | SIMD kernel |
-| `simd/aom_dsp/x86/loopfilter_sse2.rs` | 4 | 0 | 2,527 | 48 | SIMD kernel |
-| `simd/aom_dsp/x86/lpf_common_sse2.rs` | 1 | 0 | 417 | 1 | SIMD kernel |
-| `simd/aom_dsp/x86/mem_sse2.rs` | 3 | 0 | 12 | 14 | SIMD kernel |
-| `simd/aom_dsp/x86/quantize_avx2.rs` | 2 | 0 | 262 | 2 | SIMD kernel |
+| `simd/aom_dsp/x86/loopfilter_sse2.rs` | 9 | 0 | 2,527 | 72 | SIMD kernel |
+| `simd/aom_dsp/x86/lpf_common_sse2.rs` | 2 | 0 | 417 | 7 | SIMD kernel |
+| `simd/aom_dsp/x86/mem_sse2.rs` | 4 | 0 | 12 | 15 | SIMD kernel |
+| `simd/aom_dsp/x86/quantize_avx2.rs` | 4 | 0 | 262 | 8 | SIMD kernel |
 | `simd/aom_dsp/x86/quantize_sse2.rs` | 1 | 0 | 99 | 18 | SIMD kernel |
 | `simd/aom_dsp/x86/quantize_ssse3.rs` | 1 | 0 | 158 | 12 | SIMD kernel |
-| `simd/aom_dsp/x86/quantize_x86.rs` | 2 | 0 | 115 | 7 | SIMD kernel |
+| `simd/aom_dsp/x86/quantize_x86.rs` | 1 | 0 | 115 | 6 | SIMD kernel |
 | `simd/aom_dsp/x86/sse_avx2.rs` | 2 | 0 | 529 | 17 | SIMD kernel |
 | `simd/aom_dsp/x86/sse_sse4.rs` | 2 | 0 | 587 | 11 | SIMD kernel |
 | `simd/aom_dsp/x86/subtract_avx2.rs` | 1 | 0 | 10 | 38 | SIMD kernel |
 | `simd/aom_dsp/x86/sum_squares_avx2.rs` | 4 | 0 | 268 | 24 | SIMD kernel |
-| `simd/aom_dsp/x86/sum_squares_sse2.rs` | 7 | 0 | 373 | 25 | SIMD kernel |
+| `simd/aom_dsp/x86/sum_squares_sse2.rs` | 11 | 0 | 373 | 32 | SIMD kernel |
 | `simd/aom_dsp/x86/synonyms.rs` | 10 | 0 | 17 | 14 | SIMD kernel |
 | `simd/aom_dsp/x86/synonyms_avx2.rs` | 7 | 0 | 4 | 16 | SIMD kernel |
 | `simd/aom_dsp/x86/transpose_sse2.rs` | 10 | 0 | 137 | 27 | SIMD kernel |
 | `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 0 | 154 | 63 | SIMD kernel |
-| `simd/aom_dsp/x86/variance_avx2.rs` | 4 | 0 | 511 | 9 | SIMD kernel |
-| `simd/aom_dsp/x86/variance_sse2.rs` | 10 | 0 | 580 | 39 | SIMD kernel |
+| `simd/aom_dsp/x86/variance_avx2.rs` | 9 | 0 | 511 | 38 | SIMD kernel |
+| `simd/aom_dsp/x86/variance_sse2.rs` | 13 | 0 | 580 | 59 | SIMD kernel |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 4 | 0 | 3,120 | 113 | SIMD kernel |
 | `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 0 | 17 | 6 | SIMD kernel |
 | `simd/av1/common/arm/cdef_block_neon.rs` | 6 | 0 | 450 | 82 | SIMD kernel |
@@ -3763,15 +3891,15 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/arm/reconintra_neon.rs` | 3 | 0 | 232 | 84 | SIMD kernel |
 | `simd/av1/common/arm/selfguided_neon.rs` | 3 | 0 | 1,290 | 94 | SIMD kernel |
 | `simd/av1/common/arm/wiener_convolve_neon.rs` | 1 | 0 | 207 | 52 | SIMD kernel |
-| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | 7 | 0 | 2,554 | 41 | SIMD kernel |
-| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 8 | 0 | 4,344 | 41 | SIMD kernel |
-| `simd/av1/common/x86/av1_txfm_sse2.rs` | 4 | 0 | 140 | 11 | SIMD kernel |
+| `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | 15 | 0 | 2,554 | 104 | SIMD kernel |
+| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 11 | 0 | 4,344 | 87 | SIMD kernel |
+| `simd/av1/common/x86/av1_txfm_sse2.rs` | 6 | 0 | 140 | 13 | SIMD kernel |
 | `simd/av1/common/x86/av1_txfm_sse4.rs` | 3 | 0 | 23 | 12 | SIMD kernel |
 | `simd/av1/common/x86/cdef_block_avx2.rs` | 18 | 0 | 340 | 490 | SIMD kernel |
 | `simd/av1/common/x86/cdef_block_sse4.rs` | 18 | 0 | 193 | 368 | SIMD kernel |
-| `simd/av1/common/x86/cfl_avx2.rs` | 7 | 0 | 420 | 7 | SIMD kernel |
+| `simd/av1/common/x86/cfl_avx2.rs` | 9 | 0 | 428 | 23 | SIMD kernel |
 | `simd/av1/common/x86/cfl_sse2.rs` | 3 | 0 | 116 | 9 | SIMD kernel |
-| `simd/av1/common/x86/cfl_ssse3.rs` | 6 | 0 | 482 | 6 | SIMD kernel |
+| `simd/av1/common/x86/cfl_ssse3.rs` | 10 | 0 | 498 | 45 | SIMD kernel |
 | `simd/av1/common/x86/filterintra_sse4.rs` | 2 | 0 | 30 | 187 | SIMD kernel |
 | `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 7 | 0 | 3,290 | 140 | SIMD kernel |
 | `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 17 | 0 | 4,377 | 285 | SIMD kernel |
@@ -3795,24 +3923,24 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/arm/quantize_neon.rs` | 8 | 0 | 780 | 176 | SIMD kernel |
 | `simd/av1/encoder/arm/rdopt_neon.rs` | 1 | 0 | 345 | 7 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | 3 | 0 | 881 | 32 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | 4 | 0 | 4,138 | 15 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs` | 4 | 0 | 296 | 33 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | 8 | 0 | 4,663 | 52 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | 13 | 0 | 4,138 | 126 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs` | 4 | 0 | 296 | 45 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | 10 | 0 | 4,663 | 79 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs` | 1 | 0 | 127 | 11 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_highbd_quantize_sse4.rs` | 2 | 0 | 216 | 17 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_quantize_avx2.rs` | 2 | 0 | 301 | 14 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_quantize_sse2.rs` | 1 | 0 | 261 | 1 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_quantize_sse2.rs` | 2 | 0 | 261 | 10 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | 2 | 0 | 10 | 25 | SIMD kernel |
-| `simd/av1/encoder/x86/cnn_avx2.rs` | 5 | 0 | 485 | 86 | SIMD kernel |
+| `simd/av1/encoder/x86/cnn_avx2.rs` | 5 | 0 | 485 | 89 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_avx2.rs` | 1 | 0 | 114 | 4 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_sse2.rs` | 3 | 0 | 526 | 19 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_sse4.rs` | 1 | 0 | 74 | 4 | SIMD kernel |
 | `simd/av1/encoder/x86/error_intrin_avx2.rs` | 2 | 0 | 113 | 22 | SIMD kernel |
 | `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | 1 | 0 | 41 | 12 | SIMD kernel |
 | `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | 9 | 0 | 2,094 | 79 | SIMD kernel |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | 17 | 0 | 1,850 | 31 | SIMD kernel |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | 33 | 0 | 1,850 | 126 | SIMD kernel |
 | `simd/av1/encoder/x86/ml_avx2.rs` | 1 | 0 | 408 | 29 | SIMD kernel |
-| `simd/av1/encoder/x86/ml_sse3.rs` | 3 | 0 | 335 | 18 | SIMD kernel |
+| `simd/av1/encoder/x86/ml_sse3.rs` | 5 | 0 | 335 | 24 | SIMD kernel |
 | `simd/av1/encoder/x86/model_rd_sse2.rs` | 1 | 0 | 28 | 3 | SIMD kernel |
 | `simd/av1/encoder/x86/rdopt_avx2.rs` | 1 | 0 | 191 | 7 | SIMD kernel |
 | `simd/av1/encoder/x86/rdopt_sse4.rs` | 1 | 0 | 204 | 7 | SIMD kernel |

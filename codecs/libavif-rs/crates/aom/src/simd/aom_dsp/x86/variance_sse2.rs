@@ -417,16 +417,26 @@ fn aom_get_var_sse_sum_8x8_quad_sse2_body<
     }
 }
 
-macro_rules! _e_variance_sse2_mse_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[target_feature(enable = "sse2")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_sse2(
+    src_ptr: *const u8,
+    src_stride: i32,
+    ref_ptr: *const u8,
+    ref_stride: i32,
+    sse8x8: *mut u32,
+    sum8x8: *mut i32,
+    tot_sse: *mut u32,
+    tot_sum: *mut i32,
+    var8x8: *mut u32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse8x8`, `sum8x8`, `tot_sse`, `tot_sum`, `var8x8`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_8x8_quad_sse2`.
+    aom_get_var_sse_sum_8x8_quad_sse2_body(
+        _c_a2p2(sse8x8, sum8x8, variance_final_128_pel_sse2),
+        (_rdu_n([src_ptr, ref_ptr]), _rd(sse8x8.cast_const())),
+        (_rd(sum8x8.cast_const()), _wr_add(tot_sse), src_stride),
+        (_wr_add(tot_sum), _wr(var8x8), ref_stride),
+    );
 }
-_e_variance_sse2_mse_0!(pub fn aom_get_var_sse_sum_8x8_quad_sse2(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8, ref_stride: i32, sse8x8: *mut u32, sum8x8: *mut i32, tot_sse: *mut u32, tot_sum: *mut i32, var8x8: *mut u32), aom_get_var_sse_sum_8x8_quad_sse2_body(_c_a2p2(sse8x8, sum8x8, variance_final_128_pel_sse2), (_rdu_n([src_ptr, ref_ptr]), _rd(sse8x8.cast_const())), (_rd(sum8x8.cast_const()), _wr_add(tot_sse), src_stride), (_wr_add(tot_sum), _wr(var8x8), ref_stride)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -476,7 +486,25 @@ fn aom_get_var_sse_sum_16x16_dual_sse2_body<
     }
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_get_var_sse_sum_16x16_dual_sse2(src_ptr: *const u8, src_stride: i32, ref_ptr: *const u8, ref_stride: i32, sse16x16: *mut u32, tot_sse: *mut u32, tot_sum: *mut i32, var16x16: *mut u32), aom_get_var_sse_sum_16x16_dual_sse2_body(_c_a2p1s(sse16x16, variance_final_256_pel_sse2), (_rdu_n([src_ptr, ref_ptr]), _rd(sse16x16.cast_const())), (_wr_add(tot_sse), _wr_add(tot_sum), _wr(var16x16)), (src_stride, ref_stride)));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_sse2(
+    src_ptr: *const u8,
+    src_stride: i32,
+    ref_ptr: *const u8,
+    ref_stride: i32,
+    sse16x16: *mut u32,
+    tot_sse: *mut u32,
+    tot_sum: *mut i32,
+    var16x16: *mut u32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse16x16`, `tot_sse`, `tot_sum`, `var16x16`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_16x16_dual_sse2`.
+    aom_get_var_sse_sum_16x16_dual_sse2_body(
+        _c_a2p1s(sse16x16, variance_final_256_pel_sse2),
+        (_rdu_n([src_ptr, ref_ptr]), _rd(sse16x16.cast_const())),
+        (_wr_add(tot_sse), _wr_add(tot_sum), _wr(var16x16)),
+        (src_stride, ref_stride),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -941,7 +969,25 @@ fn aom_variance32x64_sse2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 11) as u32;
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_variance32x64_sse2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance32x64_sse2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wr(sse))));
+macro_rules! _w_variance_sse2_mse_3 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut src: *const u8,
+            src_stride: i32,
+            mut ref_: *const u8,
+            ref_stride: i32,
+            sse: *mut u32,
+        ) -> u32 {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            return $a0(
+                (_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride),
+                (ref_stride, _wr(sse)),
+            );
+        }
+    };
+}
+_w_variance_sse2_mse_3!(aom_variance32x64_sse2, aom_variance32x64_sse2_body);
 
 // 32x32 * ( 64/32 )
 #[inline]
@@ -976,7 +1022,7 @@ fn aom_variance64x32_sse2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 11) as u32;
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_variance64x32_sse2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance64x32_sse2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wr(sse))));
+_w_variance_sse2_mse_3!(aom_variance64x32_sse2, aom_variance64x32_sse2_body);
 
 // 64x16 * ( 32/16 )
 #[inline]
@@ -1011,7 +1057,7 @@ fn aom_variance64x64_sse2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 12) as u32;
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_variance64x64_sse2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance64x64_sse2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wr(sse))));
+_w_variance_sse2_mse_3!(aom_variance64x64_sse2, aom_variance64x64_sse2_body);
 
 // 64x16 * ( 64/16 )
 #[inline]
@@ -1046,7 +1092,7 @@ fn aom_variance64x128_sse2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 13) as u32;
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_variance64x128_sse2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance64x128_sse2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wr(sse))));
+_w_variance_sse2_mse_3!(aom_variance64x128_sse2, aom_variance64x128_sse2_body);
 
 // 64x16 * ( 128/16 )
 #[inline]
@@ -1081,7 +1127,7 @@ fn aom_variance128x64_sse2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 13) as u32;
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_variance128x64_sse2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance128x64_sse2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wr(sse))));
+_w_variance_sse2_mse_3!(aom_variance128x64_sse2, aom_variance128x64_sse2_body);
 
 // 128x8 * ( 64/8 )
 #[inline]
@@ -1116,7 +1162,7 @@ fn aom_variance128x128_sse2_body<
     return _op3(0_isize) - ((sum as i64 * sum as i64) >> 14) as u32;
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_variance128x128_sse2(src: *const u8, src_stride: i32, ref_: *const u8, ref_stride: i32, sse: *mut u32) -> u32, aom_variance128x128_sse2_body((_rd(sse.cast_const()), _rdu_n([src, ref_]), src_stride), (ref_stride, _wr(sse))));
+_w_variance_sse2_mse_3!(aom_variance128x128_sse2, aom_variance128x128_sse2_body);
 
 // 128x8 * ( 128/8 )
 #[inline]
@@ -1302,7 +1348,22 @@ fn aom_mse_wxh_16bit_sse2_body<
     }
 }
 
-_e_variance_sse2_mse_0!(pub fn aom_mse_wxh_16bit_sse2(dst: *mut u8, dstride: i32, src: *mut u16, sstride: i32, w: i32, h: i32) -> u64, aom_mse_wxh_16bit_sse2_body((_rdu_b(src.cast_const()), _rdu_b(src.cast_const()), w), (_rdu(dst.cast_const()), _rdu(dst.cast_const()), h), (dstride, sstride)));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_sse2(
+    dst: *mut u8,
+    dstride: i32,
+    src: *mut u16,
+    sstride: i32,
+    w: i32,
+    h: i32,
+) -> u64 {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_sse2`.
+    return aom_mse_wxh_16bit_sse2_body(
+        (_rdu_b(src.cast_const()), _rdu_b(src.cast_const()), w),
+        (_rdu(dst.cast_const()), _rdu(dst.cast_const()), h),
+        (dstride, sstride),
+    );
+}
 
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_sse2(

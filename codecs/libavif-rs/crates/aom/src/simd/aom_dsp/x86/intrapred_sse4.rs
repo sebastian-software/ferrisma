@@ -569,18 +569,24 @@ fn dr_prediction_z1_32xN_sse4_1_body(
     }
 }
 
-macro_rules! _e_intrapred_sse4_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($ab:ident, $ap:ident, $al:ident, $at:ty, $az:expr, $an:expr)),*], $call:expr) => {
-        #[inline]
-        #[target_feature(enable = "sse4.1")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $(let mut $ab: $at = $al([$az; $an]); let $ap = $ab.0.as_mut_ptr();)*
-            $call
-        }
-    };
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn dr_prediction_z1_32xN_sse4_1(
+    N: i32,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    upsample_above: i32,
+    dx: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_32xN_sse4_1`.
+    dr_prediction_z1_32xN_sse4_1_body(
+        (N, stride, upsample_above, dx),
+        _rd(above),
+        _rdu(above),
+        _wru(dst),
+    );
 }
-_e_intrapred_sse4_0!(fn dr_prediction_z1_32xN_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, upsample_above: i32, dx: i32), [], dr_prediction_z1_32xN_sse4_1_body((N, stride, upsample_above, dx), _rd(above), _rdu(above), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -694,7 +700,24 @@ fn dr_prediction_z1_64xN_sse4_1_body(
     }
 }
 
-_e_intrapred_sse4_0!(fn dr_prediction_z1_64xN_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, upsample_above: i32, dx: i32), [], dr_prediction_z1_64xN_sse4_1_body((N, stride, upsample_above, dx), _rd(above), _wru(dst), _rdu(above)));
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn dr_prediction_z1_64xN_sse4_1(
+    N: i32,
+    mut dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    upsample_above: i32,
+    dx: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`) are valid for the region and alignment accessed by `dr_prediction_z1_64xN_sse4_1`.
+    dr_prediction_z1_64xN_sse4_1_body(
+        (N, stride, upsample_above, dx),
+        _rd(above),
+        _wru(dst),
+        _rdu(above),
+    );
+}
 
 // Directional prediction, zone 1: 0 < angle < 90
 #[inline]
@@ -749,16 +772,24 @@ fn av1_dr_prediction_z1_sse4_1_body<
     return;
 }
 
-macro_rules! _e_intrapred_sse4_1 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[target_feature(enable = "sse4.1")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_sse4_1(
+    dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
+    upsample_above: i32,
+    dx: i32,
+    dy: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z1_sse4_1`.
+    av1_dr_prediction_z1_sse4_1_body(
+        (upsample_above, _rdu(above), _rd(above), _wru(dst), bw),
+        (_wru(dst), _wru(dst), stride, bh, dx, dy),
+    );
 }
-_e_intrapred_sse4_1!(pub fn av1_dr_prediction_z1_sse4_1(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8, left: *const u8, upsample_above: i32, dx: i32, dy: i32), av1_dr_prediction_z1_sse4_1_body((upsample_above, _rdu(above), _rd(above), _wru(dst), bw), (_wru(dst), _wru(dst), stride, bh, dx, dy)));
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -966,7 +997,37 @@ fn dr_prediction_z2_Nx4_sse4_1_body<
     }
 }
 
-_e_intrapred_sse4_0!(fn dr_prediction_z2_Nx4_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), [(base_y_c, _p_base_y_c, Aligned32, Aligned32<[i16; 8]>, 0, 8)], dr_prediction_z2_Nx4_sse4_1_body((_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx), (upsample_above, upsample_left, _rdu(above), _rd(left)), (_wru(dst), stride, dy, N)));
+macro_rules! _w_intrapred_sse4_0 {
+    ($name:ident, $a0:literal, $a1:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse4.1")]
+        unsafe fn $name(
+            N: i32,
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+            upsample_above: i32,
+            upsample_left: i32,
+            dx: i32,
+            dy: i32,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let mut base_y_c: Aligned32<[i16; $a0]> = Aligned32([0; $a0]);
+            let _p_base_y_c = base_y_c.0.as_mut_ptr();
+            $a1(
+                (_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx),
+                (upsample_above, upsample_left, _rdu(above), _rd(left)),
+                (_wru(dst), stride, dy, N),
+            );
+        }
+    };
+}
+_w_intrapred_sse4_0!(
+    dr_prediction_z2_Nx4_sse4_1,
+    8,
+    dr_prediction_z2_Nx4_sse4_1_body
+);
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1195,7 +1256,11 @@ fn dr_prediction_z2_Nx8_sse4_1_body<
     }
 }
 
-_e_intrapred_sse4_0!(fn dr_prediction_z2_Nx8_sse4_1(N: i32, dst: *mut u8, stride: isize, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), [(base_y_c, _p_base_y_c, Aligned32, Aligned32<[i16; 16]>, 0, 16)], dr_prediction_z2_Nx8_sse4_1_body((_rd(_p_base_y_c.cast_const()), _wra_b(_p_base_y_c), dx), (upsample_above, upsample_left, _rdu(above), _rd(left)), (_wru(dst), stride, dy, N)));
+_w_intrapred_sse4_0!(
+    dr_prediction_z2_Nx8_sse4_1,
+    16,
+    dr_prediction_z2_Nx8_sse4_1_body
+);
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1488,7 +1553,29 @@ fn dr_prediction_z2_HxW_sse4_1_body<
     }
 }
 
-_e_intrapred_sse4_0!(fn dr_prediction_z2_HxW_sse4_1(H: i32, W: i32, dst: *mut u8, stride: isize, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), [(base_y_c, _p_base_y_c, Aligned32, Aligned32<[i16; 16]>, 0, 16)], dr_prediction_z2_HxW_sse4_1_body((_rd(_p_base_y_c.cast_const()), _rdu_n([above, left])), (_wra_b(_p_base_y_c), upsample_above, upsample_left, dx), (_rd(left), _wru(dst), stride, dy, H, W)));
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn dr_prediction_z2_HxW_sse4_1(
+    H: i32,
+    W: i32,
+    mut dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
+    upsample_above: i32,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `dr_prediction_z2_HxW_sse4_1`.
+    let mut base_y_c: Aligned32<[i16; 16]> = Aligned32([0; 16]);
+    let _p_base_y_c = base_y_c.0.as_mut_ptr();
+    dr_prediction_z2_HxW_sse4_1_body(
+        (_rd(_p_base_y_c.cast_const()), _rdu_n([above, left])),
+        (_wra_b(_p_base_y_c), upsample_above, upsample_left, dx),
+        (_rd(left), _wru(dst), stride, dy, H, W),
+    );
+}
 
 // Directional prediction, zone 2: 90 < angle < 180
 #[inline]
@@ -1515,7 +1602,27 @@ fn av1_dr_prediction_z2_sse4_1_body(
     return;
 }
 
-_e_intrapred_sse4_1!(pub fn av1_dr_prediction_z2_sse4_1(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8, left: *const u8, upsample_above: i32, upsample_left: i32, dx: i32, dy: i32), av1_dr_prediction_z2_sse4_1_body((upsample_above, upsample_left, stride, bw, bh, dx, dy), _c_drz2a(dst, above, left, dr_prediction_z2_Nx4_sse4_1), _c_drz2a(dst, above, left, dr_prediction_z2_Nx8_sse4_1), _c_drz2b(dst, above, left, dr_prediction_z2_HxW_sse4_1)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_sse4_1(
+    dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
+    upsample_above: i32,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z2_sse4_1`.
+    av1_dr_prediction_z2_sse4_1_body(
+        (upsample_above, upsample_left, stride, bw, bh, dx, dy),
+        _c_drz2a(dst, above, left, dr_prediction_z2_Nx4_sse4_1),
+        _c_drz2a(dst, above, left, dr_prediction_z2_Nx8_sse4_1),
+        _c_drz2b(dst, above, left, dr_prediction_z2_HxW_sse4_1),
+    );
+}
 
 // z3 functions
 #[inline]
@@ -2467,6 +2574,26 @@ fn av1_dr_prediction_z3_sse4_1_body<
     }
 }
 
-_e_intrapred_sse4_1!(pub fn av1_dr_prediction_z3_sse4_1(dst: *mut u8, stride: isize, bw: i32, bh: i32, above: *const u8, left: *const u8, upsample_left: i32, dx: i32, dy: i32), av1_dr_prediction_z3_sse4_1_body((_c_drz1(left, dr_prediction_z1_64xN_sse4_1), _rd(left)), (_c_drz1(left, dr_prediction_z1_32xN_sse4_1), _wru(dst)), (_c_ss(transpose16x16_sse2), _c_ss(transpose4x16_sse2)), (_c_tr(dst, transpose), upsample_left, _rdu(left), bw), (_wru(dst), _wru(dst), stride, bh, dx, dy)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_sse4_1(
+    dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `av1_dr_prediction_z3_sse4_1`.
+    av1_dr_prediction_z3_sse4_1_body(
+        (_c_drz1(left, dr_prediction_z1_64xN_sse4_1), _rd(left)),
+        (_c_drz1(left, dr_prediction_z1_32xN_sse4_1), _wru(dst)),
+        (_c_ss(transpose16x16_sse2), _c_ss(transpose4x16_sse2)),
+        (_c_tr(dst, transpose), upsample_left, _rdu(left), bw),
+        (_wru(dst), _wru(dst), stride, bh, dx, dy),
+    );
+}
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER

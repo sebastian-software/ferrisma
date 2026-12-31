@@ -71,17 +71,17 @@ fn store_tran_low_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     _op0(4_isize * 4_isize, a_2);
 }
 
-macro_rules! _e_bitdepth_conversion_sse2_h_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_bitdepth_conversion_sse2_h_0 {
+    ($name:ident, $a0:ident) => {
         #[inline]
         #[target_feature(enable = "sse2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe fn $name(a: __m128i, b: *mut i32) {
             // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            $a0(a, _wra_b(b));
         }
     };
 }
-_e_bitdepth_conversion_sse2_h_0!(pub fn store_tran_low(a: __m128i, b: *mut i32), store_tran_low_body(a, _wra_b(b)));
+_w_bitdepth_conversion_sse2_h_0!(store_tran_low, store_tran_low_body);
 
 // Stores the second result at an offset of 8 (instead of 4) to match the output
 // with that of AVX2 implementation and the function is similar to
@@ -96,4 +96,4 @@ fn store_tran_low_offset_4_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     _op0(8_isize * 4_isize, a_2);
 }
 
-_e_bitdepth_conversion_sse2_h_0!(pub fn store_tran_low_offset_4(a: __m128i, b: *mut i32), store_tran_low_offset_4_body(a, _wra_b(b)));
+_w_bitdepth_conversion_sse2_h_0!(store_tran_low_offset_4, store_tran_low_offset_4_body);

@@ -224,17 +224,24 @@ fn aom_hadamard_lp_8x8_dual_avx2_body(
     );
 }
 
-macro_rules! _e_avg_intrin_avx2_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($ab:ident, $ap:ident, $al:ident, $at:ty, $az:expr, $an:expr)),*], $call:expr) => {
+macro_rules! _w_avg_intrin_avx2_0 {
+    ($name:ident, $t0:ty, $a0:ident) => {
         #[target_feature(enable = "avx2")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe extern "C-unwind" fn $name(
+            mut src_diff: *const i16,
+            src_stride: isize,
+            mut coeff: $t0,
+        ) {
             // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $(let mut $ab: $at = $al([$az; $an]); let $ap = $ab.0.as_mut_ptr();)*
-            $call
+            $a0(src_stride, _rdu_b(src_diff), _wru_b(coeff));
         }
     };
 }
-_e_avg_intrin_avx2_0!(pub fn aom_hadamard_lp_8x8_dual_avx2(src_diff: *const i16, src_stride: isize, coeff: *mut i16), [], aom_hadamard_lp_8x8_dual_avx2_body(src_stride, _rdu_b(src_diff), _wru_b(coeff)));
+_w_avg_intrin_avx2_0!(
+    aom_hadamard_lp_8x8_dual_avx2,
+    *mut i16,
+    aom_hadamard_lp_8x8_dual_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -465,7 +472,21 @@ fn aom_hadamard_32x32_avx2_body<_F0: Fn(isize) -> __m256i>(
     }
 }
 
-_e_avg_intrin_avx2_0!(pub fn aom_hadamard_32x32_avx2(src_diff: *const i16, src_stride: isize, coeff: *mut i32), [(temp_coeff, _p_temp_coeff, Aligned32, Aligned32<[i16; (32 * 32) as usize]>, 0, (32 * 32) as usize)], aom_hadamard_32x32_avx2_body((_rdu_b(_p_temp_coeff.cast_const()), src_stride), _c1v(coeff, store_tran_low), _c1a1p1b_a1(src_diff, _p_temp_coeff, hadamard_16x16_avx2)));
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C-unwind" fn aom_hadamard_32x32_avx2(
+    src_diff: *const i16,
+    src_stride: isize,
+    mut coeff: *mut i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_32x32_avx2`.
+    let mut temp_coeff: Aligned32<[i16; (32 * 32) as usize]> = Aligned32([0; (32 * 32) as usize]);
+    let _p_temp_coeff = temp_coeff.0.as_mut_ptr();
+    aom_hadamard_32x32_avx2_body(
+        (_rdu_b(_p_temp_coeff.cast_const()), src_stride),
+        _c1v(coeff, store_tran_low),
+        _c1a1p1b_a1(src_diff, _p_temp_coeff, hadamard_16x16_avx2),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -615,7 +636,11 @@ fn aom_highbd_hadamard_8x8_avx2_body(
     _op1(coeff * 4_isize, src32[7]);
 }
 
-_e_avg_intrin_avx2_0!(pub fn aom_highbd_hadamard_8x8_avx2(src_diff: *const i16, src_stride: isize, coeff: *mut i32), [], aom_highbd_hadamard_8x8_avx2_body(src_stride, _rdu_b(src_diff), _wru_b(coeff)));
+_w_avg_intrin_avx2_0!(
+    aom_highbd_hadamard_8x8_avx2,
+    *mut i32,
+    aom_highbd_hadamard_8x8_avx2_body
+);
 
 #[inline]
 #[target_feature(enable = "avx2")]

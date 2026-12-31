@@ -47,17 +47,12 @@ fn load_tran_low_body(_op0: impl Fn(isize) -> __m256i) -> __m256i {
     return _mm256_packs_epi32(a_low, a_high);
 }
 
-macro_rules! _e_bitdepth_conversion_avx2_h_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[inline]
-        #[target_feature(enable = "avx2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn load_tran_low(a: *const i32) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`a`) are valid for the region and alignment accessed by `load_tran_low`.
+    return load_tran_low_body(_rdu_b(a));
 }
-_e_bitdepth_conversion_avx2_h_0!(pub fn load_tran_low(a: *const i32) -> __m256i, load_tran_low_body(_rdu_b(a)));
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -71,4 +66,9 @@ fn store_tran_low_body(a: __m256i, _op0: impl Fn(isize, __m256i)) {
     _op0(8_isize * 4_isize, a_2);
 }
 
-_e_bitdepth_conversion_avx2_h_0!(pub fn store_tran_low(a: __m256i, b: *mut i32), store_tran_low_body(a, _wru_b(b)));
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn store_tran_low(a: __m256i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_tran_low`.
+    store_tran_low_body(a, _wru_b(b));
+}

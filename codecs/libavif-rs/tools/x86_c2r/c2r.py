@@ -4092,6 +4092,11 @@ class Printer:
             val_arg_codes = []
             poff_ref_spills = []  # (tmp_name, rd_code, wr_code_fn)
             ref_params_map = info.get('ref_params', {})
+            def _flat_elem(t):
+                while t and t[0] == 'arr':
+                    t = t[1]
+                return t
+
             for arg_idx, (a, (pn, pt)) in enumerate(zip(args, params)):
                 rn = rename(pn)
                 if pn in ref_params_map:
@@ -4120,29 +4125,33 @@ class Printer:
                         continue
                     raise _ClosureBail('body_twin non-place ref_param')
                 if pt[0] == 'ptr':
+                    # Inside the callee `*_body`, array-pointee parameters (`*mut [T; N]`) are
+                    # flattened to their scalar element type (`*mut T`) in `closure_bases`, so
+                    # the callee's non-byte closure offsets are already in flattened-element units.
+                    h_flat = _flat_elem(pt[1])
                     ae_p = self._try_poff_arg(a)
                     if ae_p is not None and '{' not in ae_p.code:
                         if ae_p.typ[0] == 'poff':
                             _, c_bid, c_elem, _, c_is_bytes = ae_p.typ
-                            ptr_arg_map[rn] = ('poff', c_bid, ae_p.code, c_elem, c_is_bytes, pt[1])
+                            ptr_arg_map[rn] = ('poff', c_bid, ae_p.code, c_elem, c_is_bytes, h_flat)
                             continue
                         elif ae_p.typ[0] == 'poff2':
                             _, cb0, cb1, c_elem, _, c_is_bytes = ae_p.typ
-                            ptr_arg_map[rn] = ('poff2', cb0, cb1, ae_p.code, c_elem, c_is_bytes, pt[1])
+                            ptr_arg_map[rn] = ('poff2', cb0, cb1, ae_p.code, c_elem, c_is_bytes, h_flat)
                             continue
                     ae_sp = self._try_expr_no_bail(a)
                     if ae_sp is not None:
                         if ae_sp.typ[0] == 'poffn':
                             _, cbases, c_elem, _, c_is_bytes, c_sav = ae_sp.typ
-                            ptr_arg_map[rn] = ('poffn', cbases, ae_sp.code, c_elem, c_is_bytes, c_sav, pt[1])
+                            ptr_arg_map[rn] = ('poffn', cbases, ae_sp.code, c_elem, c_is_bytes, c_sav, h_flat)
                             continue
                         if ae_sp.typ[0] == 'sptr_arr' and '{' not in ae_sp.code:
                             _, c_bid, c_fn, c_elem, _, c_is_bytes, c_siv = ae_sp.typ
-                            ptr_arg_map[rn] = ('sptr_arr', c_bid, c_fn, ae_sp.code, c_elem, c_is_bytes, c_siv, pt[1])
+                            ptr_arg_map[rn] = ('sptr_arr', c_bid, c_fn, ae_sp.code, c_elem, c_is_bytes, c_siv, h_flat)
                             continue
                         if ae_sp.typ[0] == 'sptr' and '{' not in ae_sp.code:
                             _, c_bid, c_fn, c_elem, c_ic, c_is_bytes = ae_sp.typ
-                            ptr_arg_map[rn] = ('sptr', c_bid, c_fn, ae_sp.code, c_elem, c_ic, c_is_bytes, pt[1])
+                            ptr_arg_map[rn] = ('sptr', c_bid, c_fn, ae_sp.code, c_elem, c_ic, c_is_bytes, h_flat)
                             continue
                     ua = a
                     while isinstance(ua, c_ast.Cast):
@@ -4151,31 +4160,31 @@ class Printer:
                         sa = _try_safe_arr_base(ua.expr.name)
                         if sa is not None:
                             oa_s = self.cast(self.as_int(self.expr(ua.expr.subscript)), ('int', 'isize'))
-                            ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], oa_s.code, pt[1])
+                            ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], oa_s.code, h_flat)
                             continue
                         ba_s = self._try_expr_no_bail(ua.expr.name)
                         if ba_s is not None and ba_s.typ[0] in ('arr', 'slice') and '{' not in ba_s.code:
                             oa_s = self.cast(self.as_int(self.expr(ua.expr.subscript)), ('int', 'isize'))
-                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, pt[1])
+                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, h_flat)
                             continue
                     if isinstance(ua, c_ast.BinaryOp) and ua.op == '+':
                         sa = _try_safe_arr_base(ua.left)
                         if sa is not None:
                             oa_s = self.cast(self.as_int(self.expr(ua.right)), ('int', 'isize'))
-                            ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], oa_s.code, pt[1])
+                            ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], oa_s.code, h_flat)
                             continue
                         ba_s = self._try_expr_no_bail(ua.left)
                         if ba_s is not None and ba_s.typ[0] in ('arr', 'slice') and '{' not in ba_s.code:
                             oa_s = self.cast(self.as_int(self.expr(ua.right)), ('int', 'isize'))
-                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, pt[1])
+                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, h_flat)
                             continue
                     sa = _try_safe_arr_base(ua)
                     if sa is not None:
-                        ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], '0_isize', pt[1])
+                        ptr_arg_map[rn] = ('safe_arr', sa[0], sa[1], '0_isize', h_flat)
                         continue
                     ae = self._try_expr_no_bail(ua)
                     if ae is not None and ae.typ[0] in ('arr', 'slice') and '{' not in ae.code:
-                        ptr_arg_map[rn] = ('safe_arr', ae.code, ae.typ[1], '0_isize', pt[1])
+                        ptr_arg_map[rn] = ('safe_arr', ae.code, ae.typ[1], '0_isize', h_flat)
                         continue
                     # Single-value closure lowering is ONLY sound for true scalar local variables (`&local`),
                     # NEVER for array elements (`&arr[k]`) which callees may index at offsets > 0.
@@ -4183,7 +4192,7 @@ class Printer:
                         pl_v = self.place_from_addr(ua)
                         if pl_v is not None and '{' not in pl_v.code:
                             assert '[' not in pl_v.code, f'refusing safe_val lowering on indexed place {pl_v.code}'
-                            ptr_arg_map[rn] = ('safe_val', pl_v.code, pl_v.typ, pt[1])
+                            ptr_arg_map[rn] = ('safe_val', pl_v.code, pl_v.typ, h_flat)
                             continue
                     raise _ClosureBail('body_twin non-poff arg')
                 elif pt[0] == 'ref':
@@ -4283,8 +4292,8 @@ class Printer:
                     raise _ClosureBail('body_twin poff2 in non-rw op')
                 _, c_bid, c_off, c_elem, c_is_bytes, h_elem = ent
                 c_base_elem = self.closure_bases[c_bid][1]
-                h_sz = 1 if h_is_bytes else elem_size(h_elem)
-                c_sz = 1 if c_is_bytes else elem_size(c_base_elem)
+                h_sz = 1 if h_is_bytes else elem_size(_flat_elem(h_elem))
+                c_sz = 1 if c_is_bytes else elem_size(_flat_elem(c_base_elem))
                 if h_sz is None or c_sz is None:
                     raise _ClosureBail('body_twin unknown elem_size')
                 if h_sz == c_sz:
@@ -4308,9 +4317,9 @@ class Printer:
                 if not ent or ent[0] != 'poff2':
                     return None
                 _, cb0, cb1, c_code, c_elem, c_is_bytes, h_elem = ent
-                h_sz = 1 if h_is_bytes else elem_size(h_elem)
-                s0 = 1 if c_is_bytes else elem_size(self.closure_bases[cb0][1])
-                s1 = 1 if c_is_bytes else elem_size(self.closure_bases[cb1][1])
+                h_sz = 1 if h_is_bytes else elem_size(_flat_elem(h_elem))
+                s0 = 1 if c_is_bytes else elem_size(_flat_elem(self.closure_bases[cb0][1]))
+                s1 = 1 if c_is_bytes else elem_size(_flat_elem(self.closure_bases[cb1][1]))
                 if h_sz is None or s0 is None or s1 is None or s0 != s1:
                     raise _ClosureBail('body_twin poff2 elem mismatch')
                 if h_sz == s0:
@@ -6027,18 +6036,20 @@ class Printer:
                         ro_struct_params.add(p)
             # Promote offset-0-only `*const`/`*mut` vector params on non-export helpers to `&T`/`&mut T`
             # (zero closures, zero aliasing issues on `&T`, and strictly <= 2 `&mut` vector params on known disjoint helpers).
+            # ONLY aligned loads/stores or plain `*p` may qualify; unaligned `loadu`/`storeu` MUST keep
+            # unaligned pointer access so callers with unaligned buffers (e.g. `ac_buf_q3` at 24 mod 32) never UB.
             if force_body_twin:
                 _vec_load_fns = {
-                    '__m128i': {'_mm_load_si128', '_mm_loadu_si128'},
-                    '__m256i': {'_mm256_load_si256', '_mm256_loadu_si256'},
-                    '__m128': {'_mm_loadu_ps'},
-                    '__m256': {'_mm256_loadu_ps'},
+                    '__m128i': {'_mm_load_si128'},
+                    '__m256i': {'_mm256_load_si256'},
+                    '__m128': {'_mm_load_ps'},
+                    '__m256': {'_mm256_load_ps'},
                 }
                 _vec_store_fns = {
-                    '__m128i': {'_mm_store_si128', '_mm_storeu_si128'},
-                    '__m256i': {'_mm256_store_si256', '_mm256_storeu_si256'},
-                    '__m128': {'_mm_storeu_ps'},
-                    '__m256': {'_mm256_storeu_ps'},
+                    '__m128i': {'_mm_store_si128'},
+                    '__m256i': {'_mm256_store_si256'},
+                    '__m128': {'_mm_store_ps'},
+                    '__m256': {'_mm256_store_ps'},
                 }
                 parent_map = {}
                 for nd in walk(fd.body):
@@ -8415,215 +8426,6 @@ def _compact_wrapper_macros(lines, cfg, shared):
         lines[s_idx:e_idx] = replacements[gi]
 
 
-def _compact_thin_shim_macros(lines, cfg, shared):
-    """Group `>= 2` thin `unsafe fn` shims that share the exact same signature and ONLY delegate to a
-    safe `*_body(...)` (optionally with stack buffer declarations and zero inline `unsafe {` blocks)
-    into one transparent per-signature entry macro, mirroring `fwd_txfm2d_sse4_entry!` in
-    `highbd_fwd_txfm_sse4.hand.rs`."""
-    hdr_re = re.compile(
-        r'^(?P<vis>(?:pub(?:\([^)]*\))?\s+)?)unsafe\s+(?P<abi>(?:extern\s+"[^"]+"\s+)?)'
-        r'fn\s+(?P<name>[A-Za-z_]\w*)\((?P<params>[^)]*)\)(?P<ret>[^{]*)\{$'
-    )
-    rtcd_set = set(cfg.get('rtcd', []))
-    for cp in (Path(__file__).resolve().parent / 'configs').glob('*.json'):
-        try:
-            rtcd_set.update(json.loads(cp.read_text()).get('rtcd', []))
-        except Exception:
-            pass
-    def _is_dispatch_kernel(tk):
-        return tk in rtcd_set or (tk.endswith('_c') and tk.startswith(('aom_', 'av1_', 'cfl_')))
-
-    fn_spans = []
-    idx = 0
-    n = len(lines)
-    while idx < n:
-        m = hdr_re.match(lines[idx])
-        if not m:
-            idx += 1
-            continue
-        name = m.group('name')
-        s_idx = idx
-        while s_idx > 0 and lines[s_idx - 1].startswith('#['):
-            s_idx -= 1
-        depth = 0
-        e_idx = idx
-        seen = False
-        while e_idx < n:
-            for ch in lines[e_idx]:
-                if ch == '{':
-                    depth += 1
-                    seen = True
-                elif ch == '}':
-                    depth -= 1
-            e_idx += 1
-            if seen and depth == 0:
-                break
-        body_raw = lines[idx + 1:e_idx - 1]
-        code_lines = [l.strip() for l in body_raw if l.strip() and not l.strip().startswith('//')]
-        body_txt = '\n'.join(code_lines)
-        # Strictly require: thin `*_body(` delegation, ZERO `unsafe {`, ZERO `{` or `}` blocks,
-        # ZERO control-flow/loops/nested items, ZERO `_c` or RTCD kernel tokens.
-        if (name not in shared and code_lines
-                and '{' not in body_txt and '}' not in body_txt
-                and 'unsafe' not in body_txt and '"' not in body_txt
-                and not re.search(r'\b(if|while|for|loop|match|static|fn|struct|macro_rules)\b', body_txt)
-                and not any(_is_dispatch_kernel(tk) for tk in re.findall(r'\b[A-Za-z_]\w*\b', body_txt))):
-            last = code_lines[-1]
-            # Last line must be `[return ]<ident>_body(...);`
-            m_call = re.match(r'^(return\s+)?([A-Za-z_]\w*_body\(.+\));$', last)
-            if m_call:
-                setup = code_lines[:-1]
-                # Check two clean setup forms:
-                # 1) No setup at all (`kind == 'direct'`)
-                # 2) Stack array declarations + `.as_mut_ptr()` bindings (`kind == 'bufs'`)
-                kind = None
-                buf_z = None
-                buf_decls = []  # [(bname, pname, z_expr, count_expr)]
-                abuf_decls = []  # [(bname, pname, align_nm, align_ty, z_expr, count_expr)]
-                if not setup:
-                    kind = 'unified'
-                else:
-                    # Parse optional `let _z = ...;`, `let (mut b0, ...) = (...);` / `let mut b = [...; N];`,
-                    # `let mut b: AlignedN<...> = AlignedN([...; N]);`, and `.as_mut_ptr()` bindings.
-                    z_map = {}
-                    arrs = {}  # bname -> (z_expr, n_expr, align_ty_or_None)
-                    ptrs = {}  # bname -> (pname, pexpr)
-                    ok_s = True
-                    for sl in setup:
-                        mz = re.match(r'^let (_z) = (.+);$', sl)
-                        if mz:
-                            z_map[mz.group(1)] = mz.group(2)
-                            continue
-                        mal = re.match(r'^let mut ([A-Za-z_]\w*): (Aligned\d+<.+>) = Aligned\d+\(\[([^;]+);\s*(.+)\]\);$', sl)
-                        if mal:
-                            zv = z_map.get(mal.group(3).strip(), mal.group(3).strip())
-                            arrs[mal.group(1)] = (zv, mal.group(4).strip(), mal.group(2).strip())
-                            continue
-                        ma1 = re.match(r'^let mut ([A-Za-z_]\w*) = \[([^;]+);\s*(.+)\];$', sl)
-                        if ma1:
-                            zv = z_map.get(ma1.group(2).strip(), ma1.group(2).strip())
-                            arrs[ma1.group(1)] = (zv, ma1.group(3).strip(), None)
-                            continue
-                        mat = re.match(r'^let \(([^)]+)\) = \((.+)\);$', sl)
-                        if mat:
-                            lhss = [x.strip() for x in mat.group(1).split(',')]
-                            rhss = [x.strip() for x in mat.group(2).split(',')]
-                            if len(lhss) == len(rhss):
-                                if all(l.startswith('mut ') for l in lhss):
-                                    for l, r in zip(lhss, rhss):
-                                        ma = re.match(r'^\[([^;]+);\s*(.+)\]$', r)
-                                        if not ma:
-                                            ok_s = False
-                                            break
-                                        zv = z_map.get(ma.group(1).strip(), ma.group(1).strip())
-                                        arrs[l[4:].strip()] = (zv, ma.group(2).strip(), None)
-                                    continue
-                                if all(r.endswith('.as_mut_ptr()') for r in rhss):
-                                    for l, r in zip(lhss, rhss):
-                                        ptrs[r[:-13]] = (l, r)
-                                    continue
-                        mp1 = re.match(r'^let ([A-Za-z_]\w*) = ([A-Za-z_]\w*)(?:\.0)?\.as_mut_ptr\(\)(?: as \*mut [A-Za-z0-9_]+)?;$', sl)
-                        if mp1:
-                            ptrs[mp1.group(2)] = (mp1.group(1), sl.split(' = ', 1)[1][:-1])
-                            continue
-                        ok_s = False
-                        break
-                    if ok_s and arrs and set(arrs.keys()) == set(ptrs.keys()):
-                        all_ok_b = True
-                        for bn, (zv, ne, alty) in arrs.items():
-                            pnm, pexpr = ptrs[bn]
-                            if alty is None:
-                                if pexpr != f'{bn}.as_mut_ptr()':
-                                    all_ok_b = False
-                                    break
-                                buf_decls.append((bn, pnm, zv, ne))
-                            else:
-                                m_al = re.match(r'^(Aligned\d+)<.+>$', alty)
-                                if not m_al or pexpr != f'{bn}.0.as_mut_ptr()':
-                                    all_ok_b = False
-                                    break
-                                abuf_decls.append((bn, pnm, m_al.group(1), alty, zv, ne))
-                        if all_ok_b:
-                            kind = 'unified'
-                if kind is not None:
-                    attrs = tuple(lines[s_idx:idx])
-                    vis, abi, params_s, ret_s = m.group('vis'), m.group('abi'), m.group('params'), m.group('ret')
-                    p_parts = [p.strip() for p in params_s.split(',') if p.strip()]
-                    p_norm, p_tys = [], []
-                    ok_p = True
-                    for pp in p_parts:
-                        pm = re.match(r'^(mut\s+)?([A-Za-z_]\w*)\s*:\s*(.+)$', pp)
-                        if not pm:
-                            ok_p = False
-                            break
-                        p_norm.append((pm.group(2), bool(pm.group(1))))
-                        p_tys.append(pm.group(3).strip())
-                    if ok_p:
-                        has_ret = ret_s.strip().startswith('->')
-                        ret_t = ret_s.strip()[2:].strip() if has_ret else ''
-                        ret_kw = bool(m_call.group(1))
-                        call_expr = m_call.group(2)
-                        key = (attrs, abi)
-                        fn_spans.append({
-                            's': s_idx, 'e': e_idx, 'name': name,
-                            'attrs': attrs, 'vis': vis, 'abi': abi,
-                            'p_norm': p_norm, 'p_tys': p_tys, 'has_ret': has_ret, 'ret_t': ret_t,
-                            'ret_kw': ret_kw, 'call_expr': call_expr,
-                            'buf_decls': buf_decls, 'abuf_decls': abuf_decls, 'key': key,
-                        })
-        idx = e_idx
-
-    groups = {}
-    for fi, info in enumerate(fn_spans):
-        groups.setdefault(info['key'], []).append(fi)
-
-    stem = re.sub(r'\W+', '_', Path(cfg.get('output', 'm')).stem)
-    feat = cfg.get('feature', 'sse2')
-    replacements = {}
-    mac_id = 0
-    for key, g_idxs in groups.items():
-        if len(g_idxs) < 2:
-            continue
-        members = [fn_spans[gi] for gi in g_idxs]
-        m0 = members[0]
-        mac_name = f'_e_{stem}_{mac_id}'
-        mac_id += 1
-        any_buf = any(m['buf_decls'] for m in members)
-        any_abuf = any(m['abuf_decls'] for m in members)
-        b_pat = ', [$(($b:ident, $p:ident, $z:expr, $n:expr)),*]' if any_buf else ''
-        ab_pat = ', [$(($ab:ident, $ap:ident, $al:ident, $at:ty, $az:expr, $an:expr)),*]' if any_abuf else ''
-        mac_def = [
-            f'macro_rules! {mac_name} {{',
-            f'    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?{b_pat}{ab_pat}, $call:expr) => {{',
-        ]
-        for attr in m0['attrs']:
-            mac_def.append(f'        {attr}')
-        mac_def.append(f'        $vis unsafe {m0["abi"]}fn $name($(mut $pn: $pt),*) $(-> $ret)? {{')
-        mac_def.append(
-            f'            // SAFETY: Caller guarantees x86-64 `{feat}` is available and pointer arguments are valid for the region and alignment accessed by `$name`.'
-        )
-        if any_buf:
-            mac_def.append('            $(let mut $b = [$z; $n]; let $p = $b.as_mut_ptr();)*')
-        if any_abuf:
-            mac_def.append('            $(let mut $ab: $at = $al([$az; $an]); let $ap = $ab.0.as_mut_ptr();)*')
-        mac_def.append('            $call')
-        mac_def.extend(['        }', '    };', '}'])
-        for mi, gi in enumerate(g_idxs):
-            mem = fn_spans[gi]
-            psig = ', '.join(f'{pn}: {pt}' for (pn, _), pt in zip(mem['p_norm'], mem['p_tys']))
-            ret_a = f' -> {mem["ret_t"]}' if mem['has_ret'] else ''
-            b_arg = f', [{", ".join(f"({bn}, {pn}, {ze}, {ne})" for bn, pn, ze, ne in mem["buf_decls"])}]' if any_buf else ''
-            ab_arg = f', [{", ".join(f"({bn}, {pn}, {al}, {at}, {ze}, {ne})" for bn, pn, al, at, ze, ne in mem["abuf_decls"])}]' if any_abuf else ''
-            inv = f'{mac_name}!({mem["vis"]}fn {mem["name"]}({psig}){ret_a}{b_arg}{ab_arg}, {mem["call_expr"]});'
-            replacements[gi] = (mac_def + [inv]) if mi == 0 else [inv]
-
-    if not replacements:
-        return
-    for gi in sorted(replacements, reverse=True):
-        s_idx, e_idx = fn_spans[gi]['s'], fn_spans[gi]['e']
-        lines[s_idx:e_idx] = replacements[gi]
-
-
 def translate(config_path, work=None):
     """Translate one config; returns the Rust text (also written to WORK/output)."""
     DEFINES.clear()
@@ -8964,7 +8766,6 @@ def translate(config_path, work=None):
                 changed = True
     if object_consts:
         p.out[:0] = [f'const {n}: i32 = {v};' for n, v, _ in object_consts] + ['']
-    _compact_thin_shim_macros(p.out, cfg, shared)
     _compact_wrapper_macros(p.out, cfg, shared)
     if failed:
         raise SystemExit(f'{config_path.name}: {len(failed)} functions not translated: {failed}')

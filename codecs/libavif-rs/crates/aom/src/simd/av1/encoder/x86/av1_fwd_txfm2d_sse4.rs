@@ -348,18 +348,39 @@ fn lowbd_fwd_txfm2d_64x64_sse4_1_body<
     }
 }
 
-macro_rules! _e_av1_fwd_txfm2d_sse4_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($b:ident, $p:ident, $z:expr, $n:expr)),*], $call:expr) => {
+macro_rules! _w_av1_fwd_txfm2d_sse4_0 {
+    ($name:ident, $a0:literal, $a1:literal, $a2:ident, $a3:ident, $a4:ident, $a5:ident, $a6:ident) => {
         #[inline]
         #[target_feature(enable = "sse4.1")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        unsafe fn $name(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32) {
             // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $(let mut $b = [$z; $n]; let $p = $b.as_mut_ptr();)*
-            $call
+            let _z = _mm_setzero_si128();
+            let (mut buf0, mut buf1, mut bufA, mut bufB) =
+                ([_z; 64], [_z; $a0], [_z; $a1], [_z; $a1]);
+            let (_p_buf0, _p_buf1) = (buf0.as_mut_ptr(), buf1.as_mut_ptr());
+            let (_p_bufA, _p_bufB) = (bufA.as_mut_ptr(), bufB.as_mut_ptr());
+            $a2(
+                ($a3([_p_bufA, _p_bufB], $a4), stride),
+                (_rdm_n([_p_buf0, _p_buf1, _p_bufA, _p_bufB]), tx_type),
+                (_rd_tab(&raw const av1_fwd_txfm_shift_ls), bd),
+                (_wr_n([_p_buf0, _p_bufA, _p_bufB]), _fn_tx3(_p_buf0)),
+                (_wra_b(output), _rda_b(input)),
+                _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8),
+                $a5([_p_bufA, _p_bufB], $a6),
+            );
         }
     };
 }
-_e_av1_fwd_txfm2d_sse4_0!(fn lowbd_fwd_txfm2d_64x64_sse4_1(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32), [(buf0, _p_buf0, _mm_setzero_si128(), 64), (buf1, _p_buf1, _mm_setzero_si128(), 512), (bufA, _p_bufA, _mm_setzero_si128(), 64), (bufB, _p_bufB, _mm_setzero_si128(), 64)], lowbd_fwd_txfm2d_64x64_sse4_1_body((_cnm_a3([_p_bufA, _p_bufB], av1_fdct64_sse4_1), stride), (_rdm_n([_p_buf0, _p_buf1, _p_bufA, _p_bufB]), tx_type), (_rd_tab(&raw const av1_fwd_txfm_shift_ls), bd), (_wr_n([_p_buf0, _p_bufA, _p_bufB]), _fn_tx3(_p_buf0)), (_wra_b(output), _rda_b(input)), _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8), _cn_a2([_p_bufA, _p_bufB], av1_round_shift_array_32_sse4_1)));
+_w_av1_fwd_txfm2d_sse4_0!(
+    lowbd_fwd_txfm2d_64x64_sse4_1,
+    512,
+    64,
+    lowbd_fwd_txfm2d_64x64_sse4_1_body,
+    _cnm_a3,
+    av1_fdct64_sse4_1,
+    _cn_a2,
+    av1_round_shift_array_32_sse4_1
+);
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -456,7 +477,16 @@ fn lowbd_fwd_txfm2d_64x32_sse4_1_body<
     }
 }
 
-_e_av1_fwd_txfm2d_sse4_0!(fn lowbd_fwd_txfm2d_64x32_sse4_1(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32), [(buf0, _p_buf0, _mm_setzero_si128(), 64), (buf1, _p_buf1, _mm_setzero_si128(), 256), (bufA, _p_bufA, _mm_setzero_si128(), 64), (bufB, _p_bufB, _mm_setzero_si128(), 64)], lowbd_fwd_txfm2d_64x32_sse4_1_body((_cnm_a3([_p_bufA, _p_bufB], av1_fdct64_sse4_1), stride), (_rdm_n([_p_buf0, _p_buf1, _p_bufA, _p_bufB]), tx_type), (_rd_tab(&raw const av1_fwd_txfm_shift_ls), bd), (_wr_n([_p_buf0, _p_bufA, _p_bufB]), _fn_tx3(_p_buf0)), (_wra_b(output), _rda_b(input)), _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8), _cn_a3([_p_bufA, _p_bufB], av1_round_shift_rect_array_32_sse4_1)));
+_w_av1_fwd_txfm2d_sse4_0!(
+    lowbd_fwd_txfm2d_64x32_sse4_1,
+    256,
+    64,
+    lowbd_fwd_txfm2d_64x32_sse4_1_body,
+    _cnm_a3,
+    av1_fdct64_sse4_1,
+    _cn_a3,
+    av1_round_shift_rect_array_32_sse4_1
+);
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -554,7 +584,16 @@ fn lowbd_fwd_txfm2d_32x64_sse4_1_body<
     }
 }
 
-_e_av1_fwd_txfm2d_sse4_0!(fn lowbd_fwd_txfm2d_32x64_sse4_1(input: *const i16, output: *mut i32, stride: i32, tx_type: u8, bd: i32), [(buf0, _p_buf0, _mm_setzero_si128(), 64), (buf1, _p_buf1, _mm_setzero_si128(), 256), (bufA, _p_bufA, _mm_setzero_si128(), 32), (bufB, _p_bufB, _mm_setzero_si128(), 32)], lowbd_fwd_txfm2d_32x64_sse4_1_body((_cnm_a2([_p_bufA, _p_bufB], av1_fdct32_sse4_1), stride), (_rdm_n([_p_buf0, _p_buf1, _p_bufA, _p_bufB]), tx_type), (_rd_tab(&raw const av1_fwd_txfm_shift_ls), bd), (_wr_n([_p_buf0, _p_bufA, _p_bufB]), _fn_tx3(_p_buf0)), (_wra_b(output), _rda_b(input)), _c2(_p_buf0.cast_const(), _p_buf1, transpose_16bit_8x8), _cn_a3([_p_bufA, _p_bufB], av1_round_shift_rect_array_32_sse4_1)));
+_w_av1_fwd_txfm2d_sse4_0!(
+    lowbd_fwd_txfm2d_32x64_sse4_1,
+    256,
+    32,
+    lowbd_fwd_txfm2d_32x64_sse4_1_body,
+    _cnm_a2,
+    av1_fdct32_sse4_1,
+    _cn_a3,
+    av1_round_shift_rect_array_32_sse4_1
+);
 
 static fwd_txfm2d_func_ls: [FwdTxfm2dFunc; (TX_SIZES_ALL) as usize] = [
     Some(av1_lowbd_fwd_txfm2d_4x4_sse2),

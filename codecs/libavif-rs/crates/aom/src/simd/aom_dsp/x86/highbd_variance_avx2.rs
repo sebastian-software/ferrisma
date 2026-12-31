@@ -104,17 +104,30 @@ fn highbd_calc8x8var_avx2_body(
     _op3(0_isize, _mm_extract_epi32::<1>(v_d) as u32);
 }
 
-macro_rules! _e_highbd_variance_avx2_mse_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_highbd_variance_avx2_mse_0 {
+    ($name:ident, $a0:ident) => {
         #[inline]
         #[target_feature(enable = "avx2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        unsafe fn $name(
+            mut src: *const u16,
+            src_stride: i32,
+            mut ref_: *const u16,
+            ref_stride: i32,
+            sse: *mut u32,
+            sum: *mut i32,
+        ) {
             // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            $a0(
+                (src_stride, ref_stride),
+                _rdu_b(src),
+                _rdu_b(ref_),
+                _wr(sum),
+                _wr(sse),
+            );
         }
     };
 }
-_e_highbd_variance_avx2_mse_0!(fn highbd_calc8x8var_avx2(src: *const u16, src_stride: i32, ref_: *const u16, ref_stride: i32, sse: *mut u32, sum: *mut i32), highbd_calc8x8var_avx2_body((src_stride, ref_stride), _rdu_b(src), _rdu_b(ref_), _wr(sum), _wr(sse)));
+_w_highbd_variance_avx2_mse_0!(highbd_calc8x8var_avx2, highbd_calc8x8var_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -152,7 +165,7 @@ fn highbd_calc16x16var_avx2_body(
     _op3(0_isize, _mm_extract_epi32::<1>(v_d) as u32);
 }
 
-_e_highbd_variance_avx2_mse_0!(fn highbd_calc16x16var_avx2(src: *const u16, src_stride: i32, ref_: *const u16, ref_stride: i32, sse: *mut u32, sum: *mut i32), highbd_calc16x16var_avx2_body((src_stride, ref_stride), _rdu_b(src), _rdu_b(ref_), _wr(sum), _wr(sse)));
+_w_highbd_variance_avx2_mse_0!(highbd_calc16x16var_avx2, highbd_calc16x16var_avx2_body);
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -234,7 +247,7 @@ fn aom_highbd_10_variance128x128_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-macro_rules! _w_highbd_variance_avx2_mse_0 {
+macro_rules! _w_highbd_variance_avx2_mse_1 {
     ($name:ident, $a0:ident) => {
         #[target_feature(enable = "avx2")]
         pub unsafe extern "C-unwind" fn $name(
@@ -255,7 +268,7 @@ macro_rules! _w_highbd_variance_avx2_mse_0 {
         }
     };
 }
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance128x128_avx2,
     aom_highbd_10_variance128x128_avx2_body
 );
@@ -292,7 +305,7 @@ fn aom_highbd_10_variance128x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance128x64_avx2,
     aom_highbd_10_variance128x64_avx2_body
 );
@@ -329,7 +342,7 @@ fn aom_highbd_10_variance64x128_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance64x128_avx2,
     aom_highbd_10_variance64x128_avx2_body
 );
@@ -366,7 +379,7 @@ fn aom_highbd_10_variance64x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance64x64_avx2,
     aom_highbd_10_variance64x64_avx2_body
 );
@@ -403,7 +416,7 @@ fn aom_highbd_10_variance64x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance64x32_avx2,
     aom_highbd_10_variance64x32_avx2_body
 );
@@ -440,7 +453,7 @@ fn aom_highbd_10_variance32x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance32x64_avx2,
     aom_highbd_10_variance32x64_avx2_body
 );
@@ -477,7 +490,7 @@ fn aom_highbd_10_variance32x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance32x32_avx2,
     aom_highbd_10_variance32x32_avx2_body
 );
@@ -514,7 +527,7 @@ fn aom_highbd_10_variance32x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance32x16_avx2,
     aom_highbd_10_variance32x16_avx2_body
 );
@@ -551,7 +564,7 @@ fn aom_highbd_10_variance16x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance16x32_avx2,
     aom_highbd_10_variance16x32_avx2_body
 );
@@ -588,7 +601,7 @@ fn aom_highbd_10_variance16x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance16x16_avx2,
     aom_highbd_10_variance16x16_avx2_body
 );
@@ -625,7 +638,7 @@ fn aom_highbd_10_variance16x8_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance16x8_avx2,
     aom_highbd_10_variance16x8_avx2_body
 );
@@ -662,7 +675,7 @@ fn aom_highbd_10_variance8x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance8x16_avx2,
     aom_highbd_10_variance8x16_avx2_body
 );
@@ -699,7 +712,7 @@ fn aom_highbd_10_variance8x8_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance8x8_avx2,
     aom_highbd_10_variance8x8_avx2_body
 );
@@ -736,7 +749,7 @@ fn aom_highbd_10_variance16x64_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance16x64_avx2,
     aom_highbd_10_variance16x64_avx2_body
 );
@@ -773,7 +786,7 @@ fn aom_highbd_10_variance32x8_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance32x8_avx2,
     aom_highbd_10_variance32x8_avx2_body
 );
@@ -810,7 +823,7 @@ fn aom_highbd_10_variance64x16_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance64x16_avx2,
     aom_highbd_10_variance64x16_avx2_body
 );
@@ -847,7 +860,7 @@ fn aom_highbd_10_variance8x32_avx2_body<_F0: Fn(isize) -> u32>(
     return if var >= 0 { var as u32 } else { 0 };
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_variance8x32_avx2,
     aom_highbd_10_variance8x32_avx2_body
 );
@@ -882,7 +895,7 @@ fn aom_highbd_10_mse16x16_avx2_body<_F0: Fn(isize) -> u32>(
     return _op2(0_isize);
 }
 
-_w_highbd_variance_avx2_mse_0!(
+_w_highbd_variance_avx2_mse_1!(
     aom_highbd_10_mse16x16_avx2,
     aom_highbd_10_mse16x16_avx2_body
 );

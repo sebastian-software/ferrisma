@@ -94,16 +94,15 @@ pub(crate) fn av1_nn_propagate_4to1_sse3_body(
     *output = _mm_add_ps(*output, hadd2);
 }
 
-macro_rules! _e_ml_sse3_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[target_feature(enable = "sse3")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[target_feature(enable = "sse3")]
+pub unsafe fn av1_nn_propagate_4to1_sse3(
+    inputs: *const f32,
+    weights: *const f32,
+    output: *mut __m128,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `output`) are valid for the region and alignment accessed by `av1_nn_propagate_4to1_sse3`.
+    av1_nn_propagate_4to1_sse3_body(&mut *output, _rdu(inputs), _rdu(weights));
 }
-_e_ml_sse3_0!(pub fn av1_nn_propagate_4to1_sse3(inputs: *const f32, weights: *const f32, output: *mut __m128), av1_nn_propagate_4to1_sse3_body(&mut *output, _rdu(inputs), _rdu(weights)));
 
 #[inline]
 #[target_feature(enable = "sse3")]
@@ -129,7 +128,16 @@ pub(crate) fn av1_nn_propagate_4to4_sse3_body(
     *outputs = _mm_add_ps(*outputs, hh);
 }
 
-_e_ml_sse3_0!(pub fn av1_nn_propagate_4to4_sse3(inputs: *const f32, weights: *const f32, outputs: *mut __m128, num_inputs: i32), av1_nn_propagate_4to4_sse3_body((&mut *outputs, num_inputs), _rdu(inputs), _rdu(weights)));
+#[target_feature(enable = "sse3")]
+pub unsafe fn av1_nn_propagate_4to4_sse3(
+    inputs: *const f32,
+    weights: *const f32,
+    outputs: *mut __m128,
+    num_inputs: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `outputs`) are valid for the region and alignment accessed by `av1_nn_propagate_4to4_sse3`.
+    av1_nn_propagate_4to4_sse3_body((&mut *outputs, num_inputs), _rdu(inputs), _rdu(weights));
+}
 
 #[inline]
 #[target_feature(enable = "sse3")]
@@ -160,7 +168,21 @@ pub(crate) fn av1_nn_propagate_4to8_sse3_body(
     *out_l = _mm_add_ps(*out_l, hh0);
 }
 
-_e_ml_sse3_0!(pub fn av1_nn_propagate_4to8_sse3(inputs: *const f32, weights: *const f32, out_h: *mut __m128, out_l: *mut __m128, num_inputs: i32), av1_nn_propagate_4to8_sse3_body((&mut *out_h, &mut *out_l, num_inputs), _rdu(inputs), _rdu(weights)));
+#[target_feature(enable = "sse3")]
+pub unsafe fn av1_nn_propagate_4to8_sse3(
+    inputs: *const f32,
+    weights: *const f32,
+    out_h: *mut __m128,
+    out_l: *mut __m128,
+    num_inputs: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `out_h`, `out_l`) are valid for the region and alignment accessed by `av1_nn_propagate_4to8_sse3`.
+    av1_nn_propagate_4to8_sse3_body(
+        (&mut *out_h, &mut *out_l, num_inputs),
+        _rdu(inputs),
+        _rdu(weights),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "sse3")]

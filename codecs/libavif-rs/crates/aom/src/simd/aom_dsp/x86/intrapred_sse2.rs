@@ -61,17 +61,12 @@ fn dc_store_4xh_body((dc, height, stride): (u32, i32, isize), mut _op0: impl FnM
     }
 }
 
-macro_rules! _e_intrapred_sse2_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[inline]
-        #[target_feature(enable = "sse2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn dc_store_4xh(dc: u32, height: i32, mut dst: *mut u8, stride: isize) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`) are valid for the region and alignment accessed by `dc_store_4xh`.
+    dc_store_4xh_body((dc, height, stride), _wru(dst));
 }
-_e_intrapred_sse2_0!(fn dc_store_4xh(dc: u32, height: i32, dst: *mut u8, stride: isize), dc_store_4xh_body((dc, height, stride), _wru(dst)));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -91,7 +86,17 @@ fn dc_store_8xh_ref_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn dc_store_8xh_ref(row: __m128i, height: i32, dst: *mut u8, stride: isize), dc_store_8xh_ref_body((row, height, stride), _wru(dst)));
+macro_rules! _w_intrapred_sse2_0 {
+    ($name:ident, $a0:ident, $a1:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        unsafe fn $name(row: __m128i, height: i32, mut dst: *mut u8, stride: isize) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0((row, height, stride), $a1(dst));
+        }
+    };
+}
+_w_intrapred_sse2_0!(dc_store_8xh_ref, dc_store_8xh_ref_body, _wru);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -111,7 +116,7 @@ fn dc_store_16xh_ref_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn dc_store_16xh_ref(row: __m128i, height: i32, dst: *mut u8, stride: isize), dc_store_16xh_ref_body((row, height, stride), _wra(dst)));
+_w_intrapred_sse2_0!(dc_store_16xh_ref, dc_store_16xh_ref_body, _wra);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -211,16 +216,26 @@ fn aom_dc_predictor_4x8_sse2_body(
     dc_store_4xh_body((pred, 8, stride), &_op2);
 }
 
-macro_rules! _e_intrapred_sse2_1 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_intrapred_sse2_1 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident) => {
         #[target_feature(enable = "sse2")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
             // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            $a0(stride, $a1([left, above]), $a2(dst));
         }
     };
 }
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_4x8_sse2_body(stride, _rdu_n([left, above]), _wru(dst)));
+_w_intrapred_sse2_1!(
+    aom_dc_predictor_4x8_sse2,
+    aom_dc_predictor_4x8_sse2_body,
+    _rdu_n,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -241,7 +256,27 @@ fn aom_dc_predictor_4x16_sse2_body(
     dc_store_4xh_body((pred, 16, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_4x16_sse2_body(stride, _rda(left), _rdu(above), _wru(dst)));
+macro_rules! _w_intrapred_sse2_2 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident, $a3:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1(left), $a2(above), $a3(dst));
+        }
+    };
+}
+_w_intrapred_sse2_2!(
+    aom_dc_predictor_4x16_sse2,
+    aom_dc_predictor_4x16_sse2_body,
+    _rda,
+    _rdu,
+    _wru
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -261,7 +296,12 @@ fn aom_dc_predictor_8x4_sse2_body(
     dc_store_8xh_ref_body((row, 4, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_8x4_sse2_body(stride, _rdu_n([left, above]), _wru(dst)));
+_w_intrapred_sse2_1!(
+    aom_dc_predictor_8x4_sse2,
+    aom_dc_predictor_8x4_sse2_body,
+    _rdu_n,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -281,7 +321,13 @@ fn aom_dc_predictor_8x16_sse2_body(
     dc_store_8xh_ref_body((row, 16, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_8x16_sse2_body(stride, _rda(left), _rdu(above), _wru(dst)));
+_w_intrapred_sse2_2!(
+    aom_dc_predictor_8x16_sse2,
+    aom_dc_predictor_8x16_sse2_body,
+    _rda,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -301,7 +347,13 @@ fn aom_dc_predictor_8x32_sse2_body(
     dc_store_8xh_ref_body((row, 32, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_8x32_sse2_body(stride, _rda(left), _rdu(above), _wru(dst)));
+_w_intrapred_sse2_2!(
+    aom_dc_predictor_8x32_sse2,
+    aom_dc_predictor_8x32_sse2_body,
+    _rda,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -322,7 +374,13 @@ fn aom_dc_predictor_16x4_sse2_body(
     dc_store_16xh_ref_body((row, 4, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x4_sse2_body(stride, _rdu(left), _rda(above), _wra(dst)));
+_w_intrapred_sse2_2!(
+    aom_dc_predictor_16x4_sse2,
+    aom_dc_predictor_16x4_sse2_body,
+    _rdu,
+    _rda,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -344,7 +402,13 @@ fn aom_dc_predictor_16x8_sse2_body(
     dc_store_16xh_ref_body((row, 8, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x8_sse2_body(stride, _rdu(left), _rda(above), _wra(dst)));
+_w_intrapred_sse2_2!(
+    aom_dc_predictor_16x8_sse2,
+    aom_dc_predictor_16x8_sse2_body,
+    _rdu,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -365,7 +429,12 @@ fn aom_dc_predictor_16x32_sse2_body(
     dc_store_16xh_ref_body((row, 32, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x32_sse2_body(stride, _rda_n([left, above]), _wra(dst)));
+_w_intrapred_sse2_1!(
+    aom_dc_predictor_16x32_sse2,
+    aom_dc_predictor_16x32_sse2_body,
+    _rda_n,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -385,7 +454,12 @@ fn aom_dc_predictor_16x64_sse2_body(
     dc_store_16xh_ref_body((row, 64, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_16x64_sse2_body(stride, _rda_n([left, above]), _wra(dst)));
+_w_intrapred_sse2_1!(
+    aom_dc_predictor_16x64_sse2,
+    aom_dc_predictor_16x64_sse2_body,
+    _rda_n,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -406,7 +480,16 @@ fn aom_dc_predictor_32x8_sse2_body(
     dc_store_32xh_ref_body((row, 8, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_32x8_sse2_body(stride, _rda(above), _rdu(left), _wra(dst)));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn aom_dc_predictor_32x8_sse2(
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `aom_dc_predictor_32x8_sse2`.
+    aom_dc_predictor_32x8_sse2_body(stride, _rda(above), _rdu(left), _wra(dst));
+}
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -428,7 +511,24 @@ fn aom_dc_predictor_32x16_sse2_body(
     dc_store_32xh_ref_body((row, 16, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_32x16_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
+macro_rules! _w_intrapred_sse2_3 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _rda_n([above, left]), _wra(dst));
+        }
+    };
+}
+_w_intrapred_sse2_3!(
+    aom_dc_predictor_32x16_sse2,
+    aom_dc_predictor_32x16_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -448,7 +548,10 @@ fn aom_dc_predictor_32x64_sse2_body(
     dc_store_32xh_ref_body((row, 64, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_32x64_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
+_w_intrapred_sse2_3!(
+    aom_dc_predictor_32x64_sse2,
+    aom_dc_predictor_32x64_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -467,7 +570,10 @@ fn aom_dc_predictor_64x64_sse2_body(
     dc_store_64xh_ref_body((row, 64, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_64x64_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
+_w_intrapred_sse2_3!(
+    aom_dc_predictor_64x64_sse2,
+    aom_dc_predictor_64x64_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -487,7 +593,10 @@ fn aom_dc_predictor_64x32_sse2_body(
     dc_store_64xh_ref_body((row, 32, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_64x32_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
+_w_intrapred_sse2_3!(
+    aom_dc_predictor_64x32_sse2,
+    aom_dc_predictor_64x32_sse2_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -507,7 +616,10 @@ fn aom_dc_predictor_64x16_sse2_body(
     dc_store_64xh_ref_body((row, 16, stride), &_op2);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_predictor_64x16_sse2_body(stride, _rda_n([above, left]), _wra(dst)));
+_w_intrapred_sse2_3!(
+    aom_dc_predictor_64x16_sse2,
+    aom_dc_predictor_64x16_sse2_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -530,7 +642,26 @@ fn aom_dc_top_predictor_4x8_sse2_body(
     dc_store_4xh_body((pred, 8, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_4x8_sse2_body(stride, _rdu(above), _wru(dst)));
+macro_rules! _w_intrapred_sse2_4 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1(above), $a2(dst));
+        }
+    };
+}
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_4x8_sse2,
+    aom_dc_top_predictor_4x8_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -550,7 +681,12 @@ fn aom_dc_top_predictor_4x16_sse2_body(
     dc_store_4xh_body((pred, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_4x16_sse2_body(stride, _rdu(above), _wru(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_4x16_sse2,
+    aom_dc_top_predictor_4x16_sse2_body,
+    _rdu,
+    _wru
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -570,7 +706,12 @@ fn aom_dc_top_predictor_8x4_sse2_body(
     dc_store_8xh_ref_body((row, 4, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_8x4_sse2_body(stride, _rdu(above), _wru(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_8x4_sse2,
+    aom_dc_top_predictor_8x4_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -589,7 +730,12 @@ fn aom_dc_top_predictor_8x16_sse2_body(
     dc_store_8xh_ref_body((row, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_8x16_sse2_body(stride, _rdu(above), _wru(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_8x16_sse2,
+    aom_dc_top_predictor_8x16_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -608,7 +754,12 @@ fn aom_dc_top_predictor_8x32_sse2_body(
     dc_store_8xh_ref_body((row, 32, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_8x32_sse2_body(stride, _rdu(above), _wru(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_8x32_sse2,
+    aom_dc_top_predictor_8x32_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -629,7 +780,12 @@ fn aom_dc_top_predictor_16x4_sse2_body(
     dc_store_16xh_ref_body((row, 4, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x4_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_16x4_sse2,
+    aom_dc_top_predictor_16x4_sse2_body,
+    _rda,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -651,7 +807,12 @@ fn aom_dc_top_predictor_16x8_sse2_body(
     dc_store_16xh_ref_body((row, 8, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x8_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_16x8_sse2,
+    aom_dc_top_predictor_16x8_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -672,7 +833,12 @@ fn aom_dc_top_predictor_16x32_sse2_body(
     dc_store_16xh_ref_body((row, 32, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x32_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_16x32_sse2,
+    aom_dc_top_predictor_16x32_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -693,7 +859,12 @@ fn aom_dc_top_predictor_16x64_sse2_body(
     dc_store_16xh_ref_body((row, 64, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_16x64_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_16x64_sse2,
+    aom_dc_top_predictor_16x64_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -714,7 +885,12 @@ fn aom_dc_top_predictor_32x8_sse2_body(
     dc_store_32xh_ref_body((row, 8, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_32x8_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_32x8_sse2,
+    aom_dc_top_predictor_32x8_sse2_body,
+    _rda,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -736,7 +912,12 @@ fn aom_dc_top_predictor_32x16_sse2_body(
     dc_store_32xh_ref_body((row, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_32x16_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_32x16_sse2,
+    aom_dc_top_predictor_32x16_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -757,7 +938,12 @@ fn aom_dc_top_predictor_32x64_sse2_body(
     dc_store_32xh_ref_body((row, 64, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_32x64_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_32x64_sse2,
+    aom_dc_top_predictor_32x64_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -777,7 +963,12 @@ fn aom_dc_top_predictor_64x64_sse2_body(
     dc_store_64xh_ref_body((row, 64, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_64x64_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_64x64_sse2,
+    aom_dc_top_predictor_64x64_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -797,7 +988,12 @@ fn aom_dc_top_predictor_64x32_sse2_body(
     dc_store_64xh_ref_body((row, 32, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_64x32_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_64x32_sse2,
+    aom_dc_top_predictor_64x32_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -817,7 +1013,12 @@ fn aom_dc_top_predictor_64x16_sse2_body(
     dc_store_64xh_ref_body((row, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_top_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_top_predictor_64x16_sse2_body(stride, _rda(above), _wra(dst)));
+_w_intrapred_sse2_4!(
+    aom_dc_top_predictor_64x16_sse2,
+    aom_dc_top_predictor_64x16_sse2_body,
+    _rda,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -840,7 +1041,26 @@ fn aom_dc_left_predictor_4x8_sse2_body(
     dc_store_4xh_body((pred, 8, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_4x8_sse2_body(stride, _rdu(left), _wru(dst)));
+macro_rules! _w_intrapred_sse2_5 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1(left), $a2(dst));
+        }
+    };
+}
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_4x8_sse2,
+    aom_dc_left_predictor_4x8_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -861,7 +1081,12 @@ fn aom_dc_left_predictor_4x16_sse2_body(
     dc_store_4xh_body((pred, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_4x16_sse2_body(stride, _rda(left), _wru(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_4x16_sse2,
+    aom_dc_left_predictor_4x16_sse2_body,
+    _rda,
+    _wru
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -881,7 +1106,12 @@ fn aom_dc_left_predictor_8x4_sse2_body(
     dc_store_8xh_ref_body((row, 4, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_8x4_sse2_body(stride, _rdu(left), _wru(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_8x4_sse2,
+    aom_dc_left_predictor_8x4_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -901,7 +1131,12 @@ fn aom_dc_left_predictor_8x16_sse2_body(
     dc_store_8xh_ref_body((row, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_8x16_sse2_body(stride, _rda(left), _wru(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_8x16_sse2,
+    aom_dc_left_predictor_8x16_sse2_body,
+    _rda,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -921,7 +1156,12 @@ fn aom_dc_left_predictor_8x32_sse2_body(
     dc_store_8xh_ref_body((row, 32, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_8x32_sse2_body(stride, _rda(left), _wru(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_8x32_sse2,
+    aom_dc_left_predictor_8x32_sse2_body,
+    _rda,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -941,7 +1181,12 @@ fn aom_dc_left_predictor_16x4_sse2_body(
     dc_store_16xh_ref_body((row, 4, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x4_sse2_body(stride, _rdu(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_16x4_sse2,
+    aom_dc_left_predictor_16x4_sse2_body,
+    _rdu,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -962,7 +1207,12 @@ fn aom_dc_left_predictor_16x8_sse2_body(
     dc_store_16xh_ref_body((row, 8, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x8_sse2_body(stride, _rdu(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_16x8_sse2,
+    aom_dc_left_predictor_16x8_sse2_body,
+    _rdu,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -983,7 +1233,12 @@ fn aom_dc_left_predictor_16x32_sse2_body(
     dc_store_16xh_ref_body((row, 32, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x32_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_16x32_sse2,
+    aom_dc_left_predictor_16x32_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1003,7 +1258,12 @@ fn aom_dc_left_predictor_16x64_sse2_body(
     dc_store_16xh_ref_body((row, 64, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_16x64_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_16x64_sse2,
+    aom_dc_left_predictor_16x64_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1023,7 +1283,12 @@ fn aom_dc_left_predictor_32x8_sse2_body(
     dc_store_32xh_ref_body((row, 8, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_32x8_sse2_body(stride, _rdu(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_32x8_sse2,
+    aom_dc_left_predictor_32x8_sse2_body,
+    _rdu,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1045,7 +1310,12 @@ fn aom_dc_left_predictor_32x16_sse2_body(
     dc_store_32xh_ref_body((row, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_32x16_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_32x16_sse2,
+    aom_dc_left_predictor_32x16_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1065,7 +1335,12 @@ fn aom_dc_left_predictor_32x64_sse2_body(
     dc_store_32xh_ref_body((row, 64, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_32x64_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_32x64_sse2,
+    aom_dc_left_predictor_32x64_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1085,7 +1360,12 @@ fn aom_dc_left_predictor_64x64_sse2_body(
     dc_store_64xh_ref_body((row, 64, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_64x64_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_64x64_sse2,
+    aom_dc_left_predictor_64x64_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1106,7 +1386,12 @@ fn aom_dc_left_predictor_64x32_sse2_body(
     dc_store_64xh_ref_body((row, 32, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_64x32_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_64x32_sse2,
+    aom_dc_left_predictor_64x32_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1127,7 +1412,12 @@ fn aom_dc_left_predictor_64x16_sse2_body(
     dc_store_64xh_ref_body((row, 16, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_left_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_left_predictor_64x16_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_dc_left_predictor_64x16_sse2,
+    aom_dc_left_predictor_64x16_sse2_body,
+    _rda,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -1141,7 +1431,25 @@ fn aom_dc_128_predictor_4x8_sse2_body(stride: isize, _op0: impl Fn(isize, u32)) 
     dc_store_4xh_body((pred, 8, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_4x8_sse2_body(stride, _wru(dst)));
+macro_rules! _w_intrapred_sse2_6 {
+    ($name:ident, $a0:ident, $a1:ident) => {
+        #[target_feature(enable = "sse2")]
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1(dst));
+        }
+    };
+}
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_4x8_sse2,
+    aom_dc_128_predictor_4x8_sse2_body,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1152,7 +1460,11 @@ fn aom_dc_128_predictor_4x16_sse2_body(stride: isize, _op0: impl Fn(isize, u32))
     dc_store_4xh_body((pred, 16, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_4x16_sse2_body(stride, _wru(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_4x16_sse2,
+    aom_dc_128_predictor_4x16_sse2_body,
+    _wru
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1164,7 +1476,11 @@ fn aom_dc_128_predictor_8x4_sse2_body(stride: isize, _op0: impl Fn(isize, i64)) 
     dc_store_8xh_ref_body((row, 4, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_8x4_sse2_body(stride, _wru(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_8x4_sse2,
+    aom_dc_128_predictor_8x4_sse2_body,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1175,7 +1491,11 @@ fn aom_dc_128_predictor_8x16_sse2_body(stride: isize, _op0: impl Fn(isize, i64))
     dc_store_8xh_ref_body((row, 16, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_8x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_8x16_sse2_body(stride, _wru(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_8x16_sse2,
+    aom_dc_128_predictor_8x16_sse2_body,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1186,7 +1506,11 @@ fn aom_dc_128_predictor_8x32_sse2_body(stride: isize, _op0: impl Fn(isize, i64))
     dc_store_8xh_ref_body((row, 32, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_8x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_8x32_sse2_body(stride, _wru(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_8x32_sse2,
+    aom_dc_128_predictor_8x32_sse2_body,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1197,7 +1521,11 @@ fn aom_dc_128_predictor_16x4_sse2_body(stride: isize, _op0: impl Fn(isize, __m12
     dc_store_16xh_ref_body((row, 4, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x4_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_16x4_sse2,
+    aom_dc_128_predictor_16x4_sse2_body,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1209,7 +1537,11 @@ fn aom_dc_128_predictor_16x8_sse2_body(stride: isize, _op0: impl Fn(isize, __m12
     dc_store_16xh_ref_body((row, 8, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x8_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_16x8_sse2,
+    aom_dc_128_predictor_16x8_sse2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1220,7 +1552,11 @@ fn aom_dc_128_predictor_16x32_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_16xh_ref_body((row, 32, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x32_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_16x32_sse2,
+    aom_dc_128_predictor_16x32_sse2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1231,7 +1567,11 @@ fn aom_dc_128_predictor_16x64_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_16xh_ref_body((row, 64, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_16x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_16x64_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_16x64_sse2,
+    aom_dc_128_predictor_16x64_sse2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1242,7 +1582,11 @@ fn aom_dc_128_predictor_32x8_sse2_body(stride: isize, _op0: impl Fn(isize, __m12
     dc_store_32xh_ref_body((row, 8, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_32x8_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_32x8_sse2,
+    aom_dc_128_predictor_32x8_sse2_body,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1254,7 +1598,11 @@ fn aom_dc_128_predictor_32x16_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_32xh_ref_body((row, 16, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_32x16_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_32x16_sse2,
+    aom_dc_128_predictor_32x16_sse2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1265,7 +1613,11 @@ fn aom_dc_128_predictor_32x64_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_32xh_ref_body((row, 64, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_32x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_32x64_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_32x64_sse2,
+    aom_dc_128_predictor_32x64_sse2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1276,7 +1628,11 @@ fn aom_dc_128_predictor_64x64_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_64xh_ref_body((row, 64, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_64x64_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_64x64_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_64x64_sse2,
+    aom_dc_128_predictor_64x64_sse2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1287,7 +1643,11 @@ fn aom_dc_128_predictor_64x32_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_64xh_ref_body((row, 32, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_64x32_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_64x32_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_64x32_sse2,
+    aom_dc_128_predictor_64x32_sse2_body,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1298,12 +1658,16 @@ fn aom_dc_128_predictor_64x16_sse2_body(stride: isize, _op0: impl Fn(isize, __m1
     dc_store_64xh_ref_body((row, 16, stride), &_op0);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_dc_128_predictor_64x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_dc_128_predictor_64x16_sse2_body(stride, _wra(dst)));
+_w_intrapred_sse2_6!(
+    aom_dc_128_predictor_64x16_sse2,
+    aom_dc_128_predictor_64x16_sse2_body,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
 // V_PRED
-macro_rules! _w_intrapred_sse2_0 {
+macro_rules! _w_intrapred_sse2_7 {
     ($name:ident, $a0:literal) => {
         #[target_feature(enable = "sse2")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1319,12 +1683,12 @@ macro_rules! _w_intrapred_sse2_0 {
         }
     };
 }
-_w_intrapred_sse2_0!(aom_v_predictor_4x8_sse2, 8);
+_w_intrapred_sse2_7!(aom_v_predictor_4x8_sse2, 8);
 
-_w_intrapred_sse2_0!(aom_v_predictor_4x16_sse2, 16);
+_w_intrapred_sse2_7!(aom_v_predictor_4x16_sse2, 16);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-macro_rules! _w_intrapred_sse2_1 {
+macro_rules! _w_intrapred_sse2_8 {
     ($name:ident, $a0:ident, $a1:ident, $a2:literal) => {
         #[target_feature(enable = "sse2")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1340,28 +1704,28 @@ macro_rules! _w_intrapred_sse2_1 {
         }
     };
 }
-_w_intrapred_sse2_1!(
+_w_intrapred_sse2_8!(
     aom_v_predictor_8x4_sse2,
     _mm_loadl_epi64,
     dc_store_8xh_ref,
     4
 );
 
-_w_intrapred_sse2_1!(
+_w_intrapred_sse2_8!(
     aom_v_predictor_8x16_sse2,
     _mm_loadl_epi64,
     dc_store_8xh_ref,
     16
 );
 
-_w_intrapred_sse2_1!(
+_w_intrapred_sse2_8!(
     aom_v_predictor_8x32_sse2,
     _mm_loadl_epi64,
     dc_store_8xh_ref,
     32
 );
 
-_w_intrapred_sse2_1!(
+_w_intrapred_sse2_8!(
     aom_v_predictor_16x4_sse2,
     _mm_load_si128,
     dc_store_16xh_ref,
@@ -1369,21 +1733,21 @@ _w_intrapred_sse2_1!(
 );
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-_w_intrapred_sse2_1!(
+_w_intrapred_sse2_8!(
     aom_v_predictor_16x8_sse2,
     _mm_load_si128,
     dc_store_16xh_ref,
     8
 );
 
-_w_intrapred_sse2_1!(
+_w_intrapred_sse2_8!(
     aom_v_predictor_16x32_sse2,
     _mm_load_si128,
     dc_store_16xh_ref,
     32
 );
 
-_w_intrapred_sse2_1!(
+_w_intrapred_sse2_8!(
     aom_v_predictor_16x64_sse2,
     _mm_load_si128,
     dc_store_16xh_ref,
@@ -1408,9 +1772,19 @@ fn v_predictor_32xh_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn v_predictor_32xh(dst: *mut u8, stride: isize, above: *const u8, height: i32), v_predictor_32xh_body((stride, height), _rda(above), _wra(dst)));
+macro_rules! _w_intrapred_sse2_9 {
+    ($name:ident, $a0:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        unsafe fn $name(mut dst: *mut u8, stride: isize, above: *const u8, height: i32) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0((stride, height), _rda(above), _wra(dst));
+        }
+    };
+}
+_w_intrapred_sse2_9!(v_predictor_32xh, v_predictor_32xh_body);
 
-macro_rules! _w_intrapred_sse2_2 {
+macro_rules! _w_intrapred_sse2_10 {
     ($name:ident, $a0:ident, $a1:literal) => {
         #[target_feature(enable = "sse2")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1425,12 +1799,12 @@ macro_rules! _w_intrapred_sse2_2 {
         }
     };
 }
-_w_intrapred_sse2_2!(aom_v_predictor_32x8_sse2, v_predictor_32xh, 8);
+_w_intrapred_sse2_10!(aom_v_predictor_32x8_sse2, v_predictor_32xh, 8);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-_w_intrapred_sse2_2!(aom_v_predictor_32x16_sse2, v_predictor_32xh, 16);
+_w_intrapred_sse2_10!(aom_v_predictor_32x16_sse2, v_predictor_32xh, 16);
 
-_w_intrapred_sse2_2!(aom_v_predictor_32x64_sse2, v_predictor_32xh, 64);
+_w_intrapred_sse2_10!(aom_v_predictor_32x64_sse2, v_predictor_32xh, 64);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1453,13 +1827,13 @@ fn v_predictor_64xh_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn v_predictor_64xh(dst: *mut u8, stride: isize, above: *const u8, height: i32), v_predictor_64xh_body((stride, height), _rda(above), _wra(dst)));
+_w_intrapred_sse2_9!(v_predictor_64xh, v_predictor_64xh_body);
 
-_w_intrapred_sse2_2!(aom_v_predictor_64x64_sse2, v_predictor_64xh, 64);
+_w_intrapred_sse2_10!(aom_v_predictor_64x64_sse2, v_predictor_64xh, 64);
 
-_w_intrapred_sse2_2!(aom_v_predictor_64x32_sse2, v_predictor_64xh, 32);
+_w_intrapred_sse2_10!(aom_v_predictor_64x32_sse2, v_predictor_64xh, 32);
 
-_w_intrapred_sse2_2!(aom_v_predictor_64x16_sse2, v_predictor_64xh, 16);
+_w_intrapred_sse2_10!(aom_v_predictor_64x16_sse2, v_predictor_64xh, 16);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -1501,7 +1875,12 @@ fn aom_h_predictor_4x8_sse2_body(
     _op1(dst, _mm_cvtsi128_si32(row3));
 }
 
-_e_intrapred_sse2_1!(pub fn aom_h_predictor_4x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_4x8_sse2_body(stride, _rdu(left), _wru(dst)));
+_w_intrapred_sse2_5!(
+    aom_h_predictor_4x8_sse2,
+    aom_h_predictor_4x8_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1566,7 +1945,12 @@ fn aom_h_predictor_4x16_sse2_body(
     _op1(dst, _mm_cvtsi128_si32(row3));
 }
 
-_e_intrapred_sse2_1!(pub fn aom_h_predictor_4x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_4x16_sse2_body(stride, _rda(left), _wru(dst)));
+_w_intrapred_sse2_5!(
+    aom_h_predictor_4x16_sse2,
+    aom_h_predictor_4x16_sse2_body,
+    _rda,
+    _wru
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1593,7 +1977,12 @@ fn aom_h_predictor_8x4_sse2_body(
     _op1(dst, _mm_cvtsi128_si64(row3));
 }
 
-_e_intrapred_sse2_1!(pub fn aom_h_predictor_8x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_8x4_sse2_body(stride, _rdu(left), _wru(dst)));
+_w_intrapred_sse2_5!(
+    aom_h_predictor_8x4_sse2,
+    aom_h_predictor_8x4_sse2_body,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1663,9 +2052,20 @@ fn h_predictor_8x16xc_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn h_predictor_8x16xc(dst: *mut u8, stride: isize, above: *const u8, left: *const u8, count: i32), h_predictor_8x16xc_body((stride, count), _rda(left), _wru(dst)));
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn h_predictor_8x16xc(
+    mut dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    mut left: *const u8,
+    count: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `above`, `left`) are valid for the region and alignment accessed by `h_predictor_8x16xc`.
+    h_predictor_8x16xc_body((stride, count), _rda(left), _wru(dst));
+}
 
-macro_rules! _w_intrapred_sse2_3 {
+macro_rules! _w_intrapred_sse2_11 {
     ($name:ident, $a0:literal) => {
         #[target_feature(enable = "sse2")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1679,9 +2079,9 @@ macro_rules! _w_intrapred_sse2_3 {
         }
     };
 }
-_w_intrapred_sse2_3!(aom_h_predictor_8x16_sse2, 1);
+_w_intrapred_sse2_11!(aom_h_predictor_8x16_sse2, 1);
 
-_w_intrapred_sse2_3!(aom_h_predictor_8x32_sse2, 2);
+_w_intrapred_sse2_11!(aom_h_predictor_8x32_sse2, 2);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1762,7 +2162,12 @@ fn aom_h_predictor_16x4_sse2_body(
     h_prediction_16x8_1_ref_body((left_col_8p, stride), &_op1);
 }
 
-_e_intrapred_sse2_1!(pub fn aom_h_predictor_16x4_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_16x4_sse2_body(stride, _rdu(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_h_predictor_16x4_sse2,
+    aom_h_predictor_16x4_sse2_body,
+    _rdu,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1781,7 +2186,12 @@ fn aom_h_predictor_16x8_sse2_body(
     h_prediction_16x8_2_ref_body((left_col_8p, stride), |o, v| _op1((dst) + o, v));
 }
 
-_e_intrapred_sse2_1!(pub fn aom_h_predictor_16x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_16x8_sse2_body(stride, _rdu(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_h_predictor_16x8_sse2,
+    aom_h_predictor_16x8_sse2_body,
+    _rdu,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1813,9 +2223,14 @@ fn h_predictor_16xh_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn h_predictor_16xh(dst: *mut u8, stride: isize, left: *const u8, count: i32), h_predictor_16xh_body((stride, count), _rda(left), _wra(dst)));
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn h_predictor_16xh(mut dst: *mut u8, stride: isize, mut left: *const u8, count: i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `left`) are valid for the region and alignment accessed by `h_predictor_16xh`.
+    h_predictor_16xh_body((stride, count), _rda(left), _wra(dst));
+}
 
-macro_rules! _w_intrapred_sse2_4 {
+macro_rules! _w_intrapred_sse2_12 {
     ($name:ident, $a0:ident, $a1:literal) => {
         #[target_feature(enable = "sse2")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1830,9 +2245,9 @@ macro_rules! _w_intrapred_sse2_4 {
         }
     };
 }
-_w_intrapred_sse2_4!(aom_h_predictor_16x32_sse2, h_predictor_16xh, 2);
+_w_intrapred_sse2_12!(aom_h_predictor_16x32_sse2, h_predictor_16xh, 2);
 
-_w_intrapred_sse2_4!(aom_h_predictor_16x64_sse2, h_predictor_16xh, 4);
+_w_intrapred_sse2_12!(aom_h_predictor_16x64_sse2, h_predictor_16xh, 4);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1893,7 +2308,12 @@ fn aom_h_predictor_32x8_sse2_body(
     h_prediction_32x8_2_ref_body((left_col_8p, stride), |o, v| _op1((dst) + o, v));
 }
 
-_e_intrapred_sse2_1!(pub fn aom_h_predictor_32x8_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_32x8_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_h_predictor_32x8_sse2,
+    aom_h_predictor_32x8_sse2_body,
+    _rda,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -1919,7 +2339,12 @@ fn aom_h_predictor_32x16_sse2_body(
     h_prediction_32x8_2_ref_body((left_col_8p, stride), |o, v| _op1((dst) + o, v));
 }
 
-_e_intrapred_sse2_1!(pub fn aom_h_predictor_32x16_sse2(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), aom_h_predictor_32x16_sse2_body(stride, _rda(left), _wra(dst)));
+_w_intrapred_sse2_5!(
+    aom_h_predictor_32x16_sse2,
+    aom_h_predictor_32x16_sse2_body,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -1956,9 +2381,19 @@ fn h_predictor_32xh_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn h_predictor_32xh(dst: *mut u8, stride: isize, left: *const u8, height: i32), h_predictor_32xh_body((stride, height), _rdu(left), _wra(dst)));
+macro_rules! _w_intrapred_sse2_13 {
+    ($name:ident, $a0:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        unsafe fn $name(mut dst: *mut u8, stride: isize, mut left: *const u8, height: i32) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0((stride, height), _rdu(left), _wra(dst));
+        }
+    };
+}
+_w_intrapred_sse2_13!(h_predictor_32xh, h_predictor_32xh_body);
 
-_w_intrapred_sse2_4!(aom_h_predictor_32x64_sse2, h_predictor_32xh, 64);
+_w_intrapred_sse2_12!(aom_h_predictor_32x64_sse2, h_predictor_32xh, 64);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -2003,12 +2438,12 @@ fn h_predictor_64xh_body(
     }
 }
 
-_e_intrapred_sse2_0!(fn h_predictor_64xh(dst: *mut u8, stride: isize, left: *const u8, height: i32), h_predictor_64xh_body((stride, height), _rdu(left), _wra(dst)));
+_w_intrapred_sse2_13!(h_predictor_64xh, h_predictor_64xh_body);
 
-_w_intrapred_sse2_4!(aom_h_predictor_64x64_sse2, h_predictor_64xh, 64);
+_w_intrapred_sse2_12!(aom_h_predictor_64x64_sse2, h_predictor_64xh, 64);
 
-_w_intrapred_sse2_4!(aom_h_predictor_64x32_sse2, h_predictor_64xh, 32);
+_w_intrapred_sse2_12!(aom_h_predictor_64x32_sse2, h_predictor_64xh, 32);
 
-_w_intrapred_sse2_4!(aom_h_predictor_64x16_sse2, h_predictor_64xh, 16);
+_w_intrapred_sse2_12!(aom_h_predictor_64x16_sse2, h_predictor_64xh, 16);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER

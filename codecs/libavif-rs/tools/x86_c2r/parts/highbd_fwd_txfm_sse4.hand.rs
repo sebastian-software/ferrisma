@@ -181,18 +181,6 @@ macro_rules! _sse4_tx_ops {
 }
 _sse4_tx_ops!();
 
-macro_rules! fwd_txfm2d_sse4_entry {
-    ($name:ident, |$input:ident, $coeff:ident, $stride:ident, $tx_type:ident| $call:expr) => {
-        #[target_feature(enable = "sse4.1")]
-        pub unsafe extern "C-unwind" fn $name(
-            $input: *const i16, $coeff: *mut i32, $stride: i32, $tx_type: TX_TYPE, _bd: i32,
-        ) {
-            // SAFETY: Caller guarantees SSE4.1 is available and `$input`/`$coeff` satisfy the transform contract for `$name`.
-            $call;
-        }
-    };
-}
-
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn half_btf_sse4_1_val(
@@ -549,7 +537,13 @@ fn av1_fwd_txfm2d_4x4_body(
     write_buffer_4x4(&out, &store_out);
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_4x4_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_4x4_body((stride, tx_type, _sh::<1>(TX_4X4)[0]), _rdu(input), _wra(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x4_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x4_sse4_1`.
+    av1_fwd_txfm2d_4x4_body((stride, tx_type, _sh::<1>(TX_4X4)[0]), _rdu(input), _wra(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1018,7 +1012,13 @@ fn av1_fwd_txfm2d_8x8_body(
     write_buffer_8x8(&out, 0, &store_out);
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_8x8_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_8x8_body((stride, tx_type, _sh(TX_8X8)), _rda(input), _wra(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x8_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x8_sse4_1`.
+    av1_fwd_txfm2d_8x8_body((stride, tx_type, _sh(TX_8X8)), _rda(input), _wra(coeff));
+}
 
 // Hybrid Transform 16x16
 #[inline]
@@ -1785,7 +1785,13 @@ fn av1_fwd_txfm2d_16x16_body(
     write_buffer_16x16(&out, &store_out);
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_16x16_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_16x16_body((stride, tx_type, _sh(TX_16X16)), _rda(input), _wra(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x16_sse4_1`.
+    av1_fwd_txfm2d_16x16_body((stride, tx_type, _sh(TX_16X16)), _rda(input), _wra(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1942,7 +1948,13 @@ fn av1_fwd_txfm2d_16x8_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_16x8_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_16x8_body((stride, tx_type, _sh(TX_16X8)), _rda(input), _wra(coeff), _rs_io()));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x8_sse4_1`.
+    av1_fwd_txfm2d_16x8_body((stride, tx_type, _sh(TX_16X8)), _rda(input), _wra(coeff), _rs_io());
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -1976,7 +1988,13 @@ fn av1_fwd_txfm2d_8x16_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_8x16_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_8x16_body((stride, tx_type, _sh(TX_8X16)), _rda(input), _wru(coeff), _rs_inp()));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x16_sse4_1`.
+    av1_fwd_txfm2d_8x16_body((stride, tx_type, _sh(TX_8X16)), _rda(input), _wru(coeff), _rs_inp());
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2010,7 +2028,13 @@ fn av1_fwd_txfm2d_4x16_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_4x16_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_4x16_body((stride, tx_type, _sh(TX_4X16)), _rdu(input), _wra(coeff), _t8n()));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x16_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x16_sse4_1`.
+    av1_fwd_txfm2d_4x16_body((stride, tx_type, _sh(TX_4X16)), _rdu(input), _wra(coeff), _t8n());
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2043,7 +2067,13 @@ fn av1_fwd_txfm2d_16x4_body(
     write_buffer_8x8(&out, 0, &store_out);
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_16x4_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_16x4_body((stride, tx_type, _sh(TX_16X4)), _rdu(input), _wra(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x4_sse4_1`.
+    av1_fwd_txfm2d_16x4_body((stride, tx_type, _sh(TX_16X4)), _rdu(input), _wra(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2081,7 +2111,13 @@ fn av1_fwd_txfm2d_16x32_body(
     round_shift_to_out(&in__, 0, 128, -(shifts[2] as i32));
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_16x32_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_16x32_body((stride, tx_type, _sh(TX_16X32)), _rda(input), _tx32_inp(tx_type), _t8n_out(coeff), _cp_from(coeff), _rs_out(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x32_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x32_sse4_1`.
+    av1_fwd_txfm2d_16x32_body((stride, tx_type, _sh(TX_16X32)), _rda(input), _tx32_inp(tx_type), _t8n_out(coeff), _cp_from(coeff), _rs_out(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2121,7 +2157,13 @@ fn av1_fwd_txfm2d_32x64_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_32x64_sse4_1, |input, coeff, stride, _tx_type| av1_fwd_txfm2d_32x64_body((stride, _sh(TX_32X64)), _rdu(input), _fdct64_inp(), _t8n_out(coeff), _tx32_from(coeff, DCT_DCT as u8), _rs_out(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x64_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, _tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x64_sse4_1`.
+    av1_fwd_txfm2d_32x64_body((stride, _sh(TX_32X64)), _rdu(input), _fdct64_inp(), _t8n_out(coeff), _tx32_from(coeff, DCT_DCT as u8), _rs_out(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2167,7 +2209,13 @@ fn av1_fwd_txfm2d_64x32_body(
     round_shift_to_out(&in__, 0, 512, -(shifts[2] as i32));
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_64x32_sse4_1, |input, coeff, stride, _tx_type| av1_fwd_txfm2d_64x32_body((stride, _sh(TX_64X32)), _rdu(input), _tx32_inp(DCT_DCT as u8), _t8n_out(coeff), _fdct64_from(coeff), _rs_out(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x32_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, _tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_64x32_sse4_1`.
+    av1_fwd_txfm2d_64x32_body((stride, _sh(TX_64X32)), _rdu(input), _tx32_inp(DCT_DCT as u8), _t8n_out(coeff), _fdct64_from(coeff), _rs_out(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2200,7 +2248,13 @@ fn av1_fwd_txfm2d_32x16_body(
     round_shift_to_out(&in__, 0, 128, -(shifts[2] as i32));
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_32x16_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_32x16_body((stride, tx_type, _sh(TX_32X16)), _rdu(input), _t8n_out(coeff), _tx32_from(coeff, tx_type), _rs_out(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x16_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x16_sse4_1`.
+    av1_fwd_txfm2d_32x16_body((stride, tx_type, _sh(TX_32X16)), _rdu(input), _t8n_out(coeff), _tx32_from(coeff, tx_type), _rs_out(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2250,7 +2304,13 @@ fn av1_fwd_txfm2d_8x32_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_8x32_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_8x32_body((stride, tx_type, _sh(TX_8X32)), _rda(input), _tx32_inp(tx_type), _t8n(), _wra(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x32_sse4_1`.
+    av1_fwd_txfm2d_8x32_body((stride, tx_type, _sh(TX_8X32)), _rda(input), _tx32_inp(tx_type), _t8n(), _wra(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2285,7 +2345,13 @@ fn av1_fwd_txfm2d_32x8_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_32x8_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_32x8_body((stride, tx_type, _sh(TX_32X8)), _rdu(input), _t8n_out(coeff), _tx32_on(coeff, tx_type)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_32x8_sse4_1`.
+    av1_fwd_txfm2d_32x8_body((stride, tx_type, _sh(TX_32X8)), _rdu(input), _t8n_out(coeff), _tx32_on(coeff, tx_type));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2320,7 +2386,13 @@ fn av1_fwd_txfm2d_4x8_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_4x8_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_4x8_body((stride, tx_type, _sh(TX_4X8)), _rdu(input), _wra(coeff), _rs_inp()));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_4x8_sse4_1`.
+    av1_fwd_txfm2d_4x8_body((stride, tx_type, _sh(TX_4X8)), _rdu(input), _wra(coeff), _rs_inp());
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2356,7 +2428,13 @@ fn av1_fwd_txfm2d_8x4_body(
     }
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_8x4_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_8x4_body((stride, tx_type, _sh(TX_8X4)), _rdu(input), _wra(coeff), _rs_inp()));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_8x4_sse4_1`.
+    av1_fwd_txfm2d_8x4_body((stride, tx_type, _sh(TX_8X4)), _rdu(input), _wra(coeff), _rs_inp());
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2398,7 +2476,13 @@ fn av1_fwd_txfm2d_16x64_body(
     store_out(&mid);
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_16x64_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_16x64_body((stride, tx_type, _sh(TX_16X64)), _rdu(input), _fdct64_io(), _t8n(), _cp_to(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x64_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_16x64_sse4_1`.
+    av1_fwd_txfm2d_16x64_body((stride, tx_type, _sh(TX_16X64)), _rdu(input), _fdct64_io(), _t8n(), _cp_to(coeff));
+}
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -2443,4 +2527,10 @@ fn av1_fwd_txfm2d_64x16_body(
     );
 }
 
-fwd_txfm2d_sse4_entry!(av1_fwd_txfm2d_64x16_sse4_1, |input, coeff, stride, tx_type| av1_fwd_txfm2d_64x16_body((stride, tx_type, _sh(TX_64X16)), _rdu(input), _t8n(), _fdct64_to(coeff), _wbytes(coeff)));
+#[target_feature(enable = "sse4.1")]
+pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x16_sse4_1(
+    input: *const i16, coeff: *mut i32, stride: i32, tx_type: TX_TYPE, _bd: i32,
+) {
+    // SAFETY: Caller guarantees SSE4.1 is available and `input`/`coeff` satisfy the transform contract for `av1_fwd_txfm2d_64x16_sse4_1`.
+    av1_fwd_txfm2d_64x16_body((stride, tx_type, _sh(TX_64X16)), _rdu(input), _t8n(), _fdct64_to(coeff), _wbytes(coeff));
+}

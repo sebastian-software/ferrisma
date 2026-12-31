@@ -47,17 +47,17 @@ fn loadu_int32_body(_op0: impl Fn(isize) -> i32) -> i32 {
     return v;
 }
 
-macro_rules! _e_mem_sse2_h_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_mem_sse2_h_0 {
+    ($name:ident, $t0:ty, $a0:ident) => {
         #[inline]
         #[target_feature(enable = "sse2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe fn $name(src: *const core::ffi::c_void) -> $t0 {
             // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            return $a0(_rdu(src));
         }
     };
 }
-_e_mem_sse2_h_0!(pub fn loadu_int32(src: *const core::ffi::c_void) -> i32, loadu_int32_body(_rdu(src)));
+_w_mem_sse2_h_0!(loadu_int32, i32, loadu_int32_body);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -67,7 +67,7 @@ fn loadu_int64_body(_op0: impl Fn(isize) -> i64) -> i64 {
     return v;
 }
 
-_e_mem_sse2_h_0!(pub fn loadu_int64(src: *const core::ffi::c_void) -> i64, loadu_int64_body(_rdu(src)));
+_w_mem_sse2_h_0!(loadu_int64, i64, loadu_int64_body);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -90,7 +90,15 @@ fn load_8bit_4x4_to_1_reg_sse2_body(byte_stride: i32, _op0: impl Fn(isize) -> i3
     );
 }
 
-_e_mem_sse2_h_0!(pub fn load_8bit_4x4_to_1_reg_sse2(src: *const core::ffi::c_void, byte_stride: i32) -> __m128i, load_8bit_4x4_to_1_reg_sse2_body(byte_stride, _rdu(src)));
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn load_8bit_4x4_to_1_reg_sse2(
+    src: *const core::ffi::c_void,
+    byte_stride: i32,
+) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `load_8bit_4x4_to_1_reg_sse2`.
+    return load_8bit_4x4_to_1_reg_sse2_body(byte_stride, _rdu(src));
+}
 
 #[inline]
 #[target_feature(enable = "sse2")]

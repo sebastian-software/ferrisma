@@ -1389,37 +1389,33 @@ fn av1_highbd_dr_prediction_z1_body(
     }
 }
 
-macro_rules! highbd_dr_entry {
-    ($name:ident, |$dst:ident, $stride:ident, $bw:ident, $bh:ident, $above:ident, $left:ident, $up:ident, $dx:ident, $dy:ident, $bd:ident, $s64:ident| $call:expr) => {
-        #[target_feature(enable = "avx2")]
-        pub unsafe extern "C-unwind" fn $name(
-            $dst: *mut u16, $stride: isize, $bw: i32, $bh: i32,
-            $above: *const u16, $left: *const u16, $up: i32, $dx: i32, $dy: i32, $bd: i32,
-        ) {
-            // SAFETY: Caller guarantees AVX2 is available, `$dst` has `$bh` writable rows of `$bw` `u16`s at `$stride`, and reference pointers cover the directional extent.
-            let w64 = _wru::<u16, i64>($dst);
-            let $s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
-            $call;
-        }
-    };
-    ($name:ident, |$dst:ident, $stride:ident, $bw:ident, $bh:ident, $above:ident, $left:ident, $ua:ident, $ul:ident, $dx:ident, $dy:ident, $bd:ident, $s64:ident| $call:expr) => {
-        #[target_feature(enable = "avx2")]
-        pub unsafe extern "C-unwind" fn $name(
-            $dst: *mut u16, $stride: isize, $bw: i32, $bh: i32,
-            $above: *const u16, $left: *const u16, $ua: i32, $ul: i32, $dx: i32, $dy: i32, $bd: i32,
-        ) {
-            // SAFETY: Caller guarantees AVX2 is available, `$dst` has `$bh` writable rows of `$bw` `u16`s at `$stride`, and reference pointers cover the directional extent.
-            let w64 = _wru::<u16, i64>($dst);
-            let $s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
-            $call;
-        }
-    };
-}
-
 // Directional prediction, zone 1: 0 < angle < 90
-highbd_dr_entry!(av1_highbd_dr_prediction_z1_avx2, |dst, stride, bw, bh, above, _left, upsample_above, dx, _dy, bd, s64|
-    av1_highbd_dr_prediction_z1_body((stride, bw, bh, upsample_above, dx, bd), _rd(above), _rdu(above), _rdu(above), s64, _wru(dst), _wru(dst))
-);
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_avx2(
+    dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    _left: *const u16,
+    upsample_above: i32,
+    dx: i32,
+    _dy: i32,
+    bd: i32,
+) {
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above` covers the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
+    av1_highbd_dr_prediction_z1_body(
+        (stride, bw, bh, upsample_above, dx, bd),
+        _rd(above),
+        _rdu(above),
+        _rdu(above),
+        s64,
+        _wru(dst),
+        _wru(dst),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -2737,9 +2733,32 @@ fn av1_highbd_dr_prediction_z2_body(
 }
 
 // Directional prediction, zone 2: 90 < angle < 180
-highbd_dr_entry!(av1_highbd_dr_prediction_z2_avx2, |dst, stride, bw, bh, above, left, upsample_above, upsample_left, dx, dy, bd, s64|
-    av1_highbd_dr_prediction_z2_body((stride, bw, bh, upsample_above, upsample_left, dx, dy, bd), _rdu(above), _rd(left), s64, _wru(dst), _wru(dst))
-);
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_avx2(
+    dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    upsample_above: i32,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+    bd: i32,
+) {
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `above`/`left` cover the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
+    av1_highbd_dr_prediction_z2_body(
+        (stride, bw, bh, upsample_above, upsample_left, dx, dy, bd),
+        _rdu(above),
+        _rd(left),
+        s64,
+        _wru(dst),
+        _wru(dst),
+    );
+}
 
 // Directional prediction, zone 3 functions
 #[inline]
@@ -3564,9 +3583,32 @@ fn av1_highbd_dr_prediction_z3_body(
     }
 }
 
-highbd_dr_entry!(av1_highbd_dr_prediction_z3_avx2, |dst, stride, bw, bh, _above, left, upsample_left, dx, dy, bd, s64|
-    av1_highbd_dr_prediction_z3_body((stride, bw, bh, upsample_left, dx, dy, bd), _rd(left), _rdu(left), _rdu(left), s64, _wru(dst), _wru(dst))
-);
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_avx2(
+    dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    _above: *const u16,
+    left: *const u16,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+    bd: i32,
+) {
+    // SAFETY: Caller guarantees AVX2 is available, `dst` has `bh` writable rows of `bw` `u16`s at `stride`, and `left` covers the directional extent.
+    let w64 = _wru::<u16, i64>(dst);
+    let s64 = move |o, v| w64(o, _mm_cvtsi128_si64(v));
+    av1_highbd_dr_prediction_z3_body(
+        (stride, bw, bh, upsample_left, dx, dy, bd),
+        _rd(left),
+        _rdu(left),
+        _rdu(left),
+        s64,
+        _wru(dst),
+        _wru(dst),
+    );
+}
 
 #[allow(dead_code)]
 pub(crate) mod ptr_ops {

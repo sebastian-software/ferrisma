@@ -229,17 +229,30 @@ fn perform_convolve_for_8h_2x2_blocks_body(
     *out_accum = _mm256_add_ps(*out_accum, load_src[0]);
 }
 
-macro_rules! _e_cnn_avx2_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_cnn_avx2_0 {
+    ($name:ident, $a0:ident) => {
         #[inline]
         #[target_feature(enable = "avx2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        unsafe fn $name(
+            input_ptr: *const f32,
+            in_stride: i32,
+            weight: *mut __m256,
+            out_accum: *mut __m256,
+            shuffle_output_mask: __m256i,
+        ) {
             // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            $a0(
+                (in_stride, &mut *out_accum, shuffle_output_mask),
+                _rdu(input_ptr),
+                _rd(weight.cast_const()),
+            );
         }
     };
 }
-_e_cnn_avx2_0!(fn perform_convolve_for_8h_2x2_blocks(input_ptr: *const f32, in_stride: i32, weight: *mut __m256, out_accum: *mut __m256, shuffle_output_mask: __m256i), perform_convolve_for_8h_2x2_blocks_body((in_stride, &mut *out_accum, shuffle_output_mask), _rdu(input_ptr), _rd(weight.cast_const())));
+_w_cnn_avx2_0!(
+    perform_convolve_for_8h_2x2_blocks,
+    perform_convolve_for_8h_2x2_blocks_body
+);
 
 // Do convolution on 8 (4 horizontal x 2 vertical) 2x2 blocks.
 #[inline]
@@ -269,7 +282,10 @@ fn perform_convolve_for_4hx2v_2x2_blocks_body(
     *out_accum = _mm256_add_ps(*out_accum, load_src[0]);
 }
 
-_e_cnn_avx2_0!(fn perform_convolve_for_4hx2v_2x2_blocks(input_ptr: *const f32, in_stride: i32, weight: *mut __m256, out_accum: *mut __m256, shuffle_output_mask: __m256i), perform_convolve_for_4hx2v_2x2_blocks_body((in_stride, &mut *out_accum, shuffle_output_mask), _rdu(input_ptr), _rd(weight.cast_const())));
+_w_cnn_avx2_0!(
+    perform_convolve_for_4hx2v_2x2_blocks,
+    perform_convolve_for_4hx2v_2x2_blocks_body
+);
 
 // AVX2 variant of av1_cnn_convolve_no_maxpool_padding_valid_c(), when
 // filter_width and filter_height are equal to 5.
@@ -281,23 +297,22 @@ _e_cnn_avx2_0!(fn perform_convolve_for_4hx2v_2x2_blocks(input_ptr: *const f32, i
 #[inline]
 #[target_feature(enable = "avx2")]
 fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2_body<
-    _F0: Fn(isize) -> __m256,
-    _F1: Fn(isize, f32),
-    _F2: Fn(isize) -> f32,
-    _F3: Fn(isize, isize) -> f32,
+    _F0: Fn(isize) -> f32,
+    _F1: Fn(isize, isize) -> f32,
+    _F2: Fn(isize) -> __m256,
+    _F3: Fn(isize) -> f32,
     _F4: Fn(isize) -> f32,
-    _F5: Fn(isize) -> f32,
-    _F6: Fn(isize, isize) -> __m256,
-    _F7: Fn(isize, isize, f32),
-    _F8: Fn(isize, isize) -> __m128,
+    _F5: Fn(isize, isize) -> __m256,
+    _F6: Fn(isize, isize, f32),
+    _F7: Fn(isize, isize) -> __m128,
+    _F8: Fn(isize, f32),
 >(
-    (_op3, _op2): (_F0, _F1),
-    (_op1, _op7): (_F2, _F3),
-    (_op8, _op0): (_F4, _F5),
-    (_op4, _op5): (_F6, _F7),
-    (_op6, layer_config, out_stride): (_F8, &CNN_LAYER_CONFIG, i32),
+    (_op1, _op7): (_F0, _F1),
+    (_op3, layer_config, in_width): (_F2, &CNN_LAYER_CONFIG, i32),
+    (_op8, _op0): (_F3, _F4),
+    (_op4, _op5): (_F5, _F6),
+    (_op6, _op2, out_stride): (_F7, _F8, i32),
     (channel_step, in_height, in_stride, start_idx, cstep): (i32, i32, i32, i32, i32),
-    in_width: i32,
 ) {
     let kFilterWidth: i32 = 5;
     let kFilterHeight: i32 = 5;
@@ -389,8 +404,8 @@ fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2_body<
                         weight_mask_1,
                     ),
                     &_op1,
-                    |o, v| _op2((o) * 32_isize, v),
-                    |o| _op3((o) * 32_isize),
+                    &_op2,
+                    &_op3,
                 );
                 {
                     let mut h: i32 = 0;
@@ -565,13 +580,12 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
     let mut weight = [[0.0; 8]; 5];
     let _p_weight = weight.as_mut_ptr() as *mut f32;
     cnn_convolve_no_maxpool_padding_valid_5x5_avx2_body(
-        (_rdu_b(_p_weight.cast_const()), _wra_b(_p_weight)),
         (_rd((*layer_config).weights), _drd(input.cast_const())),
+        (_rdu(_p_weight.cast_const()), &*layer_config, in_width),
         (_rd(_p_weight.cast_const()), _rd((*layer_config).bias)),
         (_drdu(input.cast_const()), _dwr(output.cast_const())),
-        (_drdu(input.cast_const()), &*layer_config, out_stride),
+        (_drdu(input.cast_const()), _wr(_p_weight), out_stride),
         (channel_step, in_height, in_stride, start_idx, cstep),
-        in_width,
     );
 }
 
@@ -652,7 +666,7 @@ fn cnn_convolve_no_maxpool_padding_valid_layer1_avx2_body<
     }
 }
 
-macro_rules! _w_cnn_avx2_0 {
+macro_rules! _w_cnn_avx2_1 {
     ($name:ident, $a0:ident, $a1:ident) => {
         #[inline]
         #[target_feature(enable = "avx2")]
@@ -684,7 +698,7 @@ macro_rules! _w_cnn_avx2_0 {
         }
     };
 }
-_w_cnn_avx2_0!(
+_w_cnn_avx2_1!(
     cnn_convolve_no_maxpool_padding_valid_layer1_avx2,
     cnn_convolve_no_maxpool_padding_valid_layer1_avx2_body,
     perform_convolve_for_8h_2x2_blocks
@@ -774,7 +788,7 @@ fn cnn_convolve_no_maxpool_padding_valid_layer2_avx2_body<
     }
 }
 
-_w_cnn_avx2_0!(
+_w_cnn_avx2_1!(
     cnn_convolve_no_maxpool_padding_valid_layer2_avx2,
     cnn_convolve_no_maxpool_padding_valid_layer2_avx2_body,
     perform_convolve_for_4hx2v_2x2_blocks

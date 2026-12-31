@@ -181,17 +181,17 @@ pub(crate) fn store_16bit_to_32bit_w4_body(a: __m128i, _op0: impl Fn(isize, __m1
     _op0(0_isize, a_1);
 }
 
-macro_rules! _e_av1_txfm_sse2_h_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
+macro_rules! _w_av1_txfm_sse2_h_0 {
+    ($name:ident, $a0:ident) => {
         #[inline]
         #[target_feature(enable = "sse2")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe fn $name(a: __m128i, b: *mut i32) {
             // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
+            $a0(a, _wra_b(b));
         }
     };
 }
-_e_av1_txfm_sse2_h_0!(pub fn store_16bit_to_32bit_w4(a: __m128i, b: *mut i32), store_16bit_to_32bit_w4_body(a, _wra_b(b)));
+_w_av1_txfm_sse2_h_0!(store_16bit_to_32bit_w4, store_16bit_to_32bit_w4_body);
 
 // Store 8 16 bit values. Sign extend the values.
 #[inline]
@@ -205,7 +205,7 @@ pub(crate) fn store_16bit_to_32bit_body(a: __m128i, _op0: impl Fn(isize, __m128i
     _op0(4_isize * 4_isize, a_2);
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn store_16bit_to_32bit(a: __m128i, b: *mut i32), store_16bit_to_32bit_body(a, _wra_b(b)));
+_w_av1_txfm_sse2_h_0!(store_16bit_to_32bit, store_16bit_to_32bit_body);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -224,7 +224,10 @@ pub(crate) fn store_rect_16bit_to_32bit_w4_body(a: __m128i, _op0: impl Fn(isize,
     _op0(0_isize, b_lo);
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn store_rect_16bit_to_32bit_w4(a: __m128i, b: *mut i32), store_rect_16bit_to_32bit_w4_body(a, _wra_b(b)));
+_w_av1_txfm_sse2_h_0!(
+    store_rect_16bit_to_32bit_w4,
+    store_rect_16bit_to_32bit_w4_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -238,7 +241,7 @@ pub(crate) fn store_rect_16bit_to_32bit_body(a: __m128i, _op0: impl Fn(isize, __
     _op0(4_isize * 4_isize, b_hi);
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn store_rect_16bit_to_32bit(a: __m128i, b: *mut i32), store_rect_16bit_to_32bit_body(a, _wra_b(b)));
+_w_av1_txfm_sse2_h_0!(store_rect_16bit_to_32bit, store_rect_16bit_to_32bit_body);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -255,7 +258,22 @@ pub(crate) fn load_buffer_16bit_to_16bit_w4_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn load_buffer_16bit_to_16bit_w4(in_: *const i16, stride: i32, out: *mut __m128i, out_size: i32), load_buffer_16bit_to_16bit_w4_body((stride, out_size), _rdu_b(in_), _wr(out)));
+macro_rules! _w_av1_txfm_sse2_h_1 {
+    ($name:ident, $t0:ty, $a0:ident, $a1:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        pub unsafe fn $name(in_: $t0, stride: i32, out: *mut __m128i, out_size: i32) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0((stride, out_size), $a1(in_), _wr(out));
+        }
+    };
+}
+_w_av1_txfm_sse2_h_1!(
+    load_buffer_16bit_to_16bit_w4,
+    *const i16,
+    load_buffer_16bit_to_16bit_w4_body,
+    _rdu_b
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -272,7 +290,12 @@ pub(crate) fn load_buffer_16bit_to_16bit_w4_flip_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn load_buffer_16bit_to_16bit_w4_flip(in_: *const i16, stride: i32, out: *mut __m128i, out_size: i32), load_buffer_16bit_to_16bit_w4_flip_body((stride, out_size), _rdu_b(in_), _wr(out)));
+_w_av1_txfm_sse2_h_1!(
+    load_buffer_16bit_to_16bit_w4_flip,
+    *const i16,
+    load_buffer_16bit_to_16bit_w4_flip_body,
+    _rdu_b
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -289,7 +312,12 @@ pub(crate) fn load_buffer_16bit_to_16bit_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn load_buffer_16bit_to_16bit(in_: *const i16, stride: i32, out: *mut __m128i, out_size: i32), load_buffer_16bit_to_16bit_body((stride, out_size), _rda_b(in_), _wr(out)));
+_w_av1_txfm_sse2_h_1!(
+    load_buffer_16bit_to_16bit,
+    *const i16,
+    load_buffer_16bit_to_16bit_body,
+    _rda_b
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -306,7 +334,12 @@ pub(crate) fn load_buffer_16bit_to_16bit_flip_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn load_buffer_16bit_to_16bit_flip(in_: *const i16, stride: i32, out: *mut __m128i, out_size: i32), load_buffer_16bit_to_16bit_flip_body((stride, out_size), _rda_b(in_), _wr(out)));
+_w_av1_txfm_sse2_h_1!(
+    load_buffer_16bit_to_16bit_flip,
+    *const i16,
+    load_buffer_16bit_to_16bit_flip_body,
+    _rda_b
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -323,7 +356,12 @@ pub(crate) fn load_buffer_32bit_to_16bit_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn load_buffer_32bit_to_16bit(in_: *const i32, stride: i32, out: *mut __m128i, out_size: i32), load_buffer_32bit_to_16bit_body((stride, out_size), _rda_b(in_), _wr(out)));
+_w_av1_txfm_sse2_h_1!(
+    load_buffer_32bit_to_16bit,
+    *const i32,
+    load_buffer_32bit_to_16bit_body,
+    _rda_b
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -340,7 +378,12 @@ pub(crate) fn load_buffer_32bit_to_16bit_w4_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn load_buffer_32bit_to_16bit_w4(in_: *const i32, stride: i32, out: *mut __m128i, out_size: i32), load_buffer_32bit_to_16bit_w4_body((stride, out_size), _rda_b(in_), _wr(out)));
+_w_av1_txfm_sse2_h_1!(
+    load_buffer_32bit_to_16bit_w4,
+    *const i32,
+    load_buffer_32bit_to_16bit_w4_body,
+    _rda_b
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -357,7 +400,12 @@ pub(crate) fn load_buffer_32bit_to_16bit_flip_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn load_buffer_32bit_to_16bit_flip(in_: *const i32, stride: i32, out: *mut __m128i, out_size: i32), load_buffer_32bit_to_16bit_flip_body((stride, out_size), _rda_b(in_), _wr(out)));
+_w_av1_txfm_sse2_h_1!(
+    load_buffer_32bit_to_16bit_flip,
+    *const i32,
+    load_buffer_32bit_to_16bit_flip_body,
+    _rda_b
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -373,7 +421,20 @@ pub(crate) fn store_buffer_16bit_to_32bit_w4_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn store_buffer_16bit_to_32bit_w4(in_: *const __m128i, out: *mut i32, stride: i32, out_size: i32), store_buffer_16bit_to_32bit_w4_body((stride, out_size), _rd(in_), _wra_b(out)));
+macro_rules! _w_av1_txfm_sse2_h_2 {
+    ($name:ident, $a0:ident) => {
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        pub unsafe fn $name(in_: *const __m128i, out: *mut i32, stride: i32, out_size: i32) {
+            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0((stride, out_size), _rd(in_), _wra_b(out));
+        }
+    };
+}
+_w_av1_txfm_sse2_h_2!(
+    store_buffer_16bit_to_32bit_w4,
+    store_buffer_16bit_to_32bit_w4_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -389,7 +450,10 @@ pub(crate) fn store_buffer_16bit_to_32bit_w8_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn store_buffer_16bit_to_32bit_w8(in_: *const __m128i, out: *mut i32, stride: i32, out_size: i32), store_buffer_16bit_to_32bit_w8_body((stride, out_size), _rd(in_), _wra_b(out)));
+_w_av1_txfm_sse2_h_2!(
+    store_buffer_16bit_to_32bit_w8,
+    store_buffer_16bit_to_32bit_w8_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -405,7 +469,10 @@ pub(crate) fn store_rect_buffer_16bit_to_32bit_w4_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn store_rect_buffer_16bit_to_32bit_w4(in_: *const __m128i, out: *mut i32, stride: i32, out_size: i32), store_rect_buffer_16bit_to_32bit_w4_body((stride, out_size), _rd(in_), _wra_b(out)));
+_w_av1_txfm_sse2_h_2!(
+    store_rect_buffer_16bit_to_32bit_w4,
+    store_rect_buffer_16bit_to_32bit_w4_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -421,7 +488,10 @@ pub(crate) fn store_rect_buffer_16bit_to_32bit_w8_body(
     }
 }
 
-_e_av1_txfm_sse2_h_0!(pub fn store_rect_buffer_16bit_to_32bit_w8(in_: *const __m128i, out: *mut i32, stride: i32, out_size: i32), store_rect_buffer_16bit_to_32bit_w8_body((stride, out_size), _rd(in_), _wra_b(out)));
+_w_av1_txfm_sse2_h_2!(
+    store_rect_buffer_16bit_to_32bit_w8,
+    store_rect_buffer_16bit_to_32bit_w8_body
+);
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -434,8 +504,6 @@ pub(crate) fn store_buffer_16bit_to_16bit_8x8_body(
         _op1(((i * stride) as isize) * 2_isize, _op0(i as isize));
     }
 }
-
-_e_av1_txfm_sse2_h_0!(pub fn store_buffer_16bit_to_16bit_8x8(in_: *const __m128i, out: *mut u16, stride: i32), store_buffer_16bit_to_16bit_8x8_body(stride, _rd(in_), _wra_b(out)));
 
 #[inline]
 #[target_feature(enable = "sse2")]

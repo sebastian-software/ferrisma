@@ -133,17 +133,26 @@ fn aom_paeth_predictor_4x4_ssse3_body(
     }
 }
 
-macro_rules! _e_intrapred_ssse3_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, [$(($b:ident, $p:ident, $z:expr, $n:expr)),*], $call:expr) => {
+macro_rules! _w_intrapred_ssse3_0 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident) => {
         #[target_feature(enable = "ssse3")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
             // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $(let mut $b = [$z; $n]; let $p = $b.as_mut_ptr();)*
-            $call
+            $a0(stride, $a1([left, above]), _rd(above), $a2(dst));
         }
     };
 }
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_4x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_4x4_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
+_w_intrapred_ssse3_0!(
+    aom_paeth_predictor_4x4_ssse3,
+    aom_paeth_predictor_4x4_ssse3_body,
+    _rdu_n,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -175,7 +184,12 @@ fn aom_paeth_predictor_4x8_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_4x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_4x8_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
+_w_intrapred_ssse3_0!(
+    aom_paeth_predictor_4x8_ssse3,
+    aom_paeth_predictor_4x8_ssse3_body,
+    _rdu_n,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -203,7 +217,27 @@ fn aom_paeth_predictor_4x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_4x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_4x16_ssse3_body(stride, _rda(left), _rdu(above), _rd(above), _wru(dst)));
+macro_rules! _w_intrapred_ssse3_1 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident, $a3:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1(left), $a2(above), _rd(above), $a3(dst));
+        }
+    };
+}
+_w_intrapred_ssse3_1!(
+    aom_paeth_predictor_4x16_ssse3,
+    aom_paeth_predictor_4x16_ssse3_body,
+    _rda,
+    _rdu,
+    _wru
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -236,7 +270,12 @@ fn aom_paeth_predictor_8x4_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x4_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
+_w_intrapred_ssse3_0!(
+    aom_paeth_predictor_8x4_ssse3,
+    aom_paeth_predictor_8x4_ssse3_body,
+    _rdu_n,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -268,7 +307,12 @@ fn aom_paeth_predictor_8x8_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x8_ssse3_body(stride, _rdu_n([left, above]), _rd(above), _wru(dst)));
+_w_intrapred_ssse3_0!(
+    aom_paeth_predictor_8x8_ssse3,
+    aom_paeth_predictor_8x8_ssse3_body,
+    _rdu_n,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -301,7 +345,13 @@ fn aom_paeth_predictor_8x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x16_ssse3_body(stride, _rda(left), _rdu(above), _rd(above), _wru(dst)));
+_w_intrapred_ssse3_1!(
+    aom_paeth_predictor_8x16_ssse3,
+    aom_paeth_predictor_8x16_ssse3_body,
+    _rda,
+    _rdu,
+    _wru
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -331,7 +381,27 @@ fn aom_paeth_predictor_8x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_8x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_8x32_ssse3_body(stride, _rdu(above), _rd(above), _rda(left), _wru(dst)));
+macro_rules! _w_intrapred_ssse3_2 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident, $a3:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, $a1(above), _rd(above), $a2(left), $a3(dst));
+        }
+    };
+}
+_w_intrapred_ssse3_2!(
+    aom_paeth_predictor_8x32_ssse3,
+    aom_paeth_predictor_8x32_ssse3_body,
+    _rdu,
+    _rda,
+    _wru
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // Return 16 8-bit pixels in one row
@@ -370,7 +440,13 @@ fn aom_paeth_predictor_16x4_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x4_ssse3_body(stride, _rdu(left), _rda(above), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_1!(
+    aom_paeth_predictor_16x4_ssse3,
+    aom_paeth_predictor_16x4_ssse3_body,
+    _rdu,
+    _rda,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -405,7 +481,13 @@ fn aom_paeth_predictor_16x8_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x8_ssse3_body(stride, _rdu(left), _rda(above), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_1!(
+    aom_paeth_predictor_16x8_ssse3,
+    aom_paeth_predictor_16x8_ssse3_body,
+    _rdu,
+    _rda,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -438,7 +520,12 @@ fn aom_paeth_predictor_16x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x16_ssse3_body(stride, _rda_n([left, above]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_0!(
+    aom_paeth_predictor_16x16_ssse3,
+    aom_paeth_predictor_16x16_ssse3_body,
+    _rda_n,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -485,7 +572,12 @@ fn aom_paeth_predictor_16x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x32_ssse3_body(stride, _rda_n([left, above]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_0!(
+    aom_paeth_predictor_16x32_ssse3,
+    aom_paeth_predictor_16x32_ssse3_body,
+    _rda_n,
+    _wra
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -515,7 +607,24 @@ fn aom_paeth_predictor_16x64_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_16x64_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_16x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
+macro_rules! _w_intrapred_ssse3_3 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _rda_n([above, left]), _rd(above), _wra(dst));
+        }
+    };
+}
+_w_intrapred_ssse3_3!(
+    aom_paeth_predictor_16x64_ssse3,
+    aom_paeth_predictor_16x64_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -550,7 +659,13 @@ fn aom_paeth_predictor_32x8_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x8_ssse3_body(stride, _rda(above), _rd(above), _rdu(left), _wra(dst)));
+_w_intrapred_ssse3_2!(
+    aom_paeth_predictor_32x8_ssse3,
+    aom_paeth_predictor_32x8_ssse3_body,
+    _rda,
+    _rdu,
+    _wra
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -590,7 +705,10 @@ fn aom_paeth_predictor_32x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x16_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_3!(
+    aom_paeth_predictor_32x16_ssse3,
+    aom_paeth_predictor_32x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -644,7 +762,10 @@ fn aom_paeth_predictor_32x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x32_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_3!(
+    aom_paeth_predictor_32x32_ssse3,
+    aom_paeth_predictor_32x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -690,7 +811,10 @@ fn aom_paeth_predictor_32x64_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_32x64_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_32x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_3!(
+    aom_paeth_predictor_32x64_ssse3,
+    aom_paeth_predictor_32x64_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -746,7 +870,10 @@ fn aom_paeth_predictor_64x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_64x32_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_64x32_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_3!(
+    aom_paeth_predictor_64x32_ssse3,
+    aom_paeth_predictor_64x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -802,7 +929,10 @@ fn aom_paeth_predictor_64x64_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_64x64_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_64x64_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_3!(
+    aom_paeth_predictor_64x64_ssse3,
+    aom_paeth_predictor_64x64_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -851,7 +981,10 @@ fn aom_paeth_predictor_64x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_paeth_predictor_64x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [], aom_paeth_predictor_64x16_ssse3_body(stride, _rda_n([above, left]), _rd(above), _wra(dst)));
+_w_intrapred_ssse3_3!(
+    aom_paeth_predictor_64x16_ssse3,
+    aom_paeth_predictor_64x16_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // -----------------------------------------------------------------------------
@@ -1019,7 +1152,31 @@ fn aom_smooth_predictor_4x4_ssse3_body<
     );
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_predictor_4x4_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [(wh, _p_wh, _mm_setzero_si128(), 4)], aom_smooth_predictor_4x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])), (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])), (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)), (_wr(_p_wh), _wru(dst), stride)));
+macro_rules! _w_intrapred_ssse3_4 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            above: *const u8,
+            left: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            let mut wh = [_mm_setzero_si128(); 4];
+            let _p_wh = wh.as_mut_ptr();
+            $a0(
+                (_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])),
+                (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])),
+                (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)),
+                (_wr(_p_wh), _wru(dst), stride),
+            );
+        }
+    };
+}
+_w_intrapred_ssse3_4!(
+    aom_smooth_predictor_4x4_ssse3,
+    aom_smooth_predictor_4x4_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1066,7 +1223,10 @@ fn aom_smooth_predictor_4x8_ssse3_body<
     );
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_predictor_4x8_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [(wh, _p_wh, _mm_setzero_si128(), 4)], aom_smooth_predictor_4x8_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])), (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])), (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)), (_wr(_p_wh), _wru(dst), stride)));
+_w_intrapred_ssse3_4!(
+    aom_smooth_predictor_4x8_ssse3,
+    aom_smooth_predictor_4x8_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1122,7 +1282,10 @@ fn aom_smooth_predictor_4x16_ssse3_body<
     );
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_predictor_4x16_ssse3(dst: *mut u8, stride: isize, above: *const u8, left: *const u8), [(wh, _p_wh, _mm_setzero_si128(), 4)], aom_smooth_predictor_4x16_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu_n([above, left])), (_rdu(smooth_weights.0.as_ptr()), _rd_n([above, left])), (_rd(_p_wh.cast_const()), _rdu(left), _rdu(left)), (_wr(_p_wh), _wru(dst), stride)));
+_w_intrapred_ssse3_4!(
+    aom_smooth_predictor_4x16_ssse3,
+    aom_smooth_predictor_4x16_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // pixels[0]: above and below_pred interleave vector, first half
@@ -1168,17 +1331,22 @@ fn load_pixel_w8_body(
     }
 }
 
-macro_rules! _e_intrapred_ssse3_1 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[inline]
-        #[target_feature(enable = "ssse3")]
-        $vis unsafe fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn load_pixel_w8(above: *const u8, left: *const u8, height: i32, pixels: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`above`, `left`, `pixels`) are valid for the region and alignment accessed by `load_pixel_w8`.
+    load_pixel_w8_body(
+        height,
+        _rd(left),
+        _rdu(above),
+        _wr(pixels),
+        _rd(above),
+        _rdu(left),
+        _rdu(left),
+        _rda(left),
+        _rd(pixels.cast_const()),
+    );
 }
-_e_intrapred_ssse3_1!(fn load_pixel_w8(above: *const u8, left: *const u8, height: i32, pixels: *mut __m128i), load_pixel_w8_body(height, _rd(left), _rdu(above), _wr(pixels), _rd(above), _rdu(left), _rdu(left), _rda(left), _rd(pixels.cast_const())));
 
 // weight_h[0]: weight_h vector
 // weight_h[1]: scale - weight_h vector
@@ -1269,7 +1437,18 @@ fn load_weight_w8_body(
     }
 }
 
-_e_intrapred_ssse3_1!(fn load_weight_w8(height: i32, weight_h: *mut __m128i, weight_w: *mut __m128i), load_weight_w8_body(height, _rdu(smooth_weights.0.as_ptr()), _wr(weight_h), _rd(weight_h.cast_const()), _wr(weight_w)));
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn load_weight_w8(height: i32, weight_h: *mut __m128i, weight_w: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`weight_h`, `weight_w`) are valid for the region and alignment accessed by `load_weight_w8`.
+    load_weight_w8_body(
+        height,
+        _rdu(smooth_weights.0.as_ptr()),
+        _wr(weight_h),
+        _rd(weight_h.cast_const()),
+        _wr(weight_w),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1342,7 +1521,7 @@ fn aom_smooth_predictor_8x4_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-macro_rules! _w_intrapred_ssse3_0 {
+macro_rules! _w_intrapred_ssse3_5 {
     ($name:ident, $a0:ident) => {
         #[target_feature(enable = "ssse3")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1362,7 +1541,7 @@ macro_rules! _w_intrapred_ssse3_0 {
         }
     };
 }
-_w_intrapred_ssse3_0!(
+_w_intrapred_ssse3_5!(
     aom_smooth_predictor_8x4_ssse3,
     aom_smooth_predictor_8x4_ssse3_body
 );
@@ -1388,7 +1567,7 @@ fn aom_smooth_predictor_8x8_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-_w_intrapred_ssse3_0!(
+_w_intrapred_ssse3_5!(
     aom_smooth_predictor_8x8_ssse3,
     aom_smooth_predictor_8x8_ssse3_body
 );
@@ -1423,7 +1602,7 @@ fn aom_smooth_predictor_8x16_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-_w_intrapred_ssse3_0!(
+_w_intrapred_ssse3_5!(
     aom_smooth_predictor_8x16_ssse3,
     aom_smooth_predictor_8x16_ssse3_body
 );
@@ -1474,7 +1653,7 @@ fn aom_smooth_predictor_8x32_ssse3_body<_F0: Fn(isize, i64)>(
     );
 }
 
-_w_intrapred_ssse3_0!(
+_w_intrapred_ssse3_5!(
     aom_smooth_predictor_8x32_ssse3,
     aom_smooth_predictor_8x32_ssse3_body
 );
@@ -1583,9 +1762,29 @@ fn smooth_predictor_wxh_body(
     }
 }
 
-_e_intrapred_ssse3_1!(fn smooth_predictor_wxh(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8, width: i32, height: i32), smooth_predictor_wxh_body((stride, width, height), _rd(left_column), _rd(top_row), _rd(smooth_weights.0.as_ptr()), _rdu(top_row), _rdu(smooth_weights.0.as_ptr()), _wru(dst)));
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn smooth_predictor_wxh(
+    mut dst: *mut u8,
+    stride: isize,
+    top_row: *const u8,
+    left_column: *const u8,
+    width: i32,
+    height: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `smooth_predictor_wxh`.
+    smooth_predictor_wxh_body(
+        (stride, width, height),
+        _rd(left_column),
+        _rd(top_row),
+        _rd(smooth_weights.0.as_ptr()),
+        _rdu(top_row),
+        _rdu(smooth_weights.0.as_ptr()),
+        _wru(dst),
+    );
+}
 
-macro_rules! _w_intrapred_ssse3_1 {
+macro_rules! _w_intrapred_ssse3_6 {
     ($name:ident, $a0:literal, $a1:literal) => {
         #[target_feature(enable = "ssse3")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1599,32 +1798,32 @@ macro_rules! _w_intrapred_ssse3_1 {
         }
     };
 }
-_w_intrapred_ssse3_1!(aom_smooth_predictor_16x4_ssse3, 16, 4);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_16x4_ssse3, 16, 4);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-_w_intrapred_ssse3_1!(aom_smooth_predictor_16x8_ssse3, 16, 8);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_16x8_ssse3, 16, 8);
 
-_w_intrapred_ssse3_1!(aom_smooth_predictor_16x16_ssse3, 16, 16);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_16x16_ssse3, 16, 16);
 
-_w_intrapred_ssse3_1!(aom_smooth_predictor_16x32_ssse3, 16, 32);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_16x32_ssse3, 16, 32);
 
-_w_intrapred_ssse3_1!(aom_smooth_predictor_16x64_ssse3, 16, 64);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_16x64_ssse3, 16, 64);
 
-_w_intrapred_ssse3_1!(aom_smooth_predictor_32x8_ssse3, 32, 8);
-
-// !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-_w_intrapred_ssse3_1!(aom_smooth_predictor_32x16_ssse3, 32, 16);
-
-_w_intrapred_ssse3_1!(aom_smooth_predictor_32x32_ssse3, 32, 32);
-
-_w_intrapred_ssse3_1!(aom_smooth_predictor_32x64_ssse3, 32, 64);
-
-_w_intrapred_ssse3_1!(aom_smooth_predictor_64x16_ssse3, 64, 16);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_32x8_ssse3, 32, 8);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-_w_intrapred_ssse3_1!(aom_smooth_predictor_64x32_ssse3, 64, 32);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_32x16_ssse3, 32, 16);
 
-_w_intrapred_ssse3_1!(aom_smooth_predictor_64x64_ssse3, 64, 64);
+_w_intrapred_ssse3_6!(aom_smooth_predictor_32x32_ssse3, 32, 32);
+
+_w_intrapred_ssse3_6!(aom_smooth_predictor_32x64_ssse3, 32, 64);
+
+_w_intrapred_ssse3_6!(aom_smooth_predictor_64x16_ssse3, 64, 16);
+
+// !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
+_w_intrapred_ssse3_6!(aom_smooth_predictor_64x32_ssse3, 64, 32);
+
+_w_intrapred_ssse3_6!(aom_smooth_predictor_64x64_ssse3, 64, 64);
 
 // -----------------------------------------------------------------------------
 // Smooth horizontal/vertical helper functions.
@@ -1723,7 +1922,23 @@ fn load_smooth_vertical_weights4_body(
     }
 }
 
-_e_intrapred_ssse3_1!(fn load_smooth_vertical_weights4(weight_array: *const u8, height: i32, weights: *mut __m128i), load_smooth_vertical_weights4_body(height, _rdu(weight_array), _wr(weights), _rd(weights.cast_const()), _rdu(weight_array), _rdu(weight_array)));
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn load_smooth_vertical_weights4(
+    weight_array: *const u8,
+    height: i32,
+    weights: *mut __m128i,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`weight_array`, `weights`) are valid for the region and alignment accessed by `load_smooth_vertical_weights4`.
+    load_smooth_vertical_weights4_body(
+        height,
+        _rdu(weight_array),
+        _wr(weights),
+        _rd(weights.cast_const()),
+        _rdu(weight_array),
+        _rdu(weight_array),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1783,7 +1998,7 @@ fn aom_smooth_v_predictor_4x4_ssse3_body<
     );
 }
 
-macro_rules! _w_intrapred_ssse3_2 {
+macro_rules! _w_intrapred_ssse3_7 {
     ($name:ident, $a0:ident) => {
         #[target_feature(enable = "ssse3")]
         pub unsafe extern "C-unwind" fn $name(
@@ -1806,7 +2021,7 @@ macro_rules! _w_intrapred_ssse3_2 {
         }
     };
 }
-_w_intrapred_ssse3_2!(
+_w_intrapred_ssse3_7!(
     aom_smooth_v_predictor_4x4_ssse3,
     aom_smooth_v_predictor_4x4_ssse3_body
 );
@@ -1839,7 +2054,7 @@ fn aom_smooth_v_predictor_4x8_ssse3_body<
     );
 }
 
-_w_intrapred_ssse3_2!(
+_w_intrapred_ssse3_7!(
     aom_smooth_v_predictor_4x8_ssse3,
     aom_smooth_v_predictor_4x8_ssse3_body
 );
@@ -1883,7 +2098,7 @@ fn aom_smooth_v_predictor_4x16_ssse3_body<
     );
 }
 
-_w_intrapred_ssse3_2!(
+_w_intrapred_ssse3_7!(
     aom_smooth_v_predictor_4x16_ssse3,
     aom_smooth_v_predictor_4x16_ssse3_body
 );
@@ -1941,7 +2156,29 @@ fn aom_smooth_v_predictor_8x4_ssse3_body<
     );
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
+macro_rules! _w_intrapred_ssse3_8 {
+    ($name:ident, $a0:ident, $a1:ident, $a2:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            top_row: *const u8,
+            left_column: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_rdu(smooth_weights.0.as_ptr()), $a1(left_column)),
+                ($a2(top_row), _wru(dst), stride),
+            );
+        }
+    };
+}
+_w_intrapred_ssse3_8!(
+    aom_smooth_v_predictor_8x4_ssse3,
+    aom_smooth_v_predictor_8x4_ssse3_body,
+    _rd,
+    _rdu
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -1973,7 +2210,19 @@ fn aom_smooth_v_predictor_8x8_ssse3_body<
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x8_ssse3_body((_rdu_n([smooth_weights.0.as_ptr(), top_row]), stride), (_rd(left_column), _wru(dst))));
+#[target_feature(enable = "ssse3")]
+pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x8_ssse3(
+    mut dst: *mut u8,
+    stride: isize,
+    top_row: *const u8,
+    left_column: *const u8,
+) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`dst`, `top_row`, `left_column`) are valid for the region and alignment accessed by `aom_smooth_v_predictor_8x8_ssse3`.
+    aom_smooth_v_predictor_8x8_ssse3_body(
+        (_rdu_n([smooth_weights.0.as_ptr(), top_row]), stride),
+        (_rd(left_column), _wru(dst)),
+    );
+}
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2034,7 +2283,24 @@ fn aom_smooth_v_predictor_8x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+macro_rules! _w_intrapred_ssse3_9 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            top_row: *const u8,
+            left_column: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _rd(left_column), _rdu(top_row), _wru(dst));
+        }
+    };
+}
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_8x16_ssse3,
+    aom_smooth_v_predictor_8x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2140,7 +2406,10 @@ fn aom_smooth_v_predictor_8x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_8x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_8x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_8x32_ssse3,
+    aom_smooth_v_predictor_8x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2228,7 +2497,12 @@ fn aom_smooth_v_predictor_16x4_ssse3_body<
     );
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_8!(
+    aom_smooth_v_predictor_16x4_ssse3,
+    aom_smooth_v_predictor_16x4_ssse3_body,
+    _rd,
+    _rdu
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2272,7 +2546,12 @@ fn aom_smooth_v_predictor_16x8_ssse3_body<
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x8_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_8!(
+    aom_smooth_v_predictor_16x8_ssse3,
+    aom_smooth_v_predictor_16x8_ssse3_body,
+    _rd,
+    _rdu
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2352,7 +2631,10 @@ fn aom_smooth_v_predictor_16x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_16x16_ssse3,
+    aom_smooth_v_predictor_16x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2492,7 +2774,10 @@ fn aom_smooth_v_predictor_16x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_16x32_ssse3,
+    aom_smooth_v_predictor_16x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2560,7 +2845,27 @@ fn aom_smooth_v_predictor_16x64_ssse3_body<
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_16x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_16x64_ssse3_body((_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride), (_rd(left_column), _wru(dst))));
+macro_rules! _w_intrapred_ssse3_10 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            top_row: *const u8,
+            left_column: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                (_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride),
+                (_rd(left_column), _wru(dst)),
+            );
+        }
+    };
+}
+_w_intrapred_ssse3_10!(
+    aom_smooth_v_predictor_16x64_ssse3,
+    aom_smooth_v_predictor_16x64_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2619,7 +2924,12 @@ fn aom_smooth_v_predictor_32x8_ssse3_body<
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x8_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rd(left_column)), (_rdu(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_8!(
+    aom_smooth_v_predictor_32x8_ssse3,
+    aom_smooth_v_predictor_32x8_ssse3_body,
+    _rd,
+    _rdu
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -2727,7 +3037,10 @@ fn aom_smooth_v_predictor_32x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_32x16_ssse3,
+    aom_smooth_v_predictor_32x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -2918,7 +3231,10 @@ fn aom_smooth_v_predictor_32x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_32x32_ssse3,
+    aom_smooth_v_predictor_32x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3013,7 +3329,10 @@ fn aom_smooth_v_predictor_32x64_ssse3_body<
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_32x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_32x64_ssse3_body((_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride), (_rd(left_column), _wru(dst))));
+_w_intrapred_ssse3_10!(
+    aom_smooth_v_predictor_32x64_ssse3,
+    aom_smooth_v_predictor_32x64_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3174,7 +3493,10 @@ fn aom_smooth_v_predictor_64x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_64x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_64x16_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_64x16_ssse3,
+    aom_smooth_v_predictor_64x16_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -3468,7 +3790,10 @@ fn aom_smooth_v_predictor_64x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_64x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_64x32_ssse3_body(stride, _rd(left_column), _rdu(top_row), _wru(dst)));
+_w_intrapred_ssse3_9!(
+    aom_smooth_v_predictor_64x32_ssse3,
+    aom_smooth_v_predictor_64x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3617,7 +3942,10 @@ fn aom_smooth_v_predictor_64x64_ssse3_body<
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_v_predictor_64x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_v_predictor_64x64_ssse3_body((_rdu_n([top_row, smooth_weights.0.as_ptr()]), stride), (_rd(left_column), _wru(dst))));
+_w_intrapred_ssse3_10!(
+    aom_smooth_v_predictor_64x64_ssse3,
+    aom_smooth_v_predictor_64x64_ssse3_body
+);
 
 // -----------------------------------------------------------------------------
 // SMOOTH_H_PRED
@@ -3670,7 +3998,27 @@ fn aom_smooth_h_predictor_4x4_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i3
     });
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_4x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_4x4_ssse3_body(_rdu_n([left_column, smooth_weights.0.as_ptr()]), (_rd(top_row), _wru(dst), stride)));
+macro_rules! _w_intrapred_ssse3_11 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            top_row: *const u8,
+            left_column: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                _rdu_n([left_column, smooth_weights.0.as_ptr()]),
+                (_rd(top_row), _wru(dst), stride),
+            );
+        }
+    };
+}
+_w_intrapred_ssse3_11!(
+    aom_smooth_h_predictor_4x4_ssse3,
+    aom_smooth_h_predictor_4x4_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3728,7 +4076,27 @@ fn aom_smooth_h_predictor_4x8_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i3
     });
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_4x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_4x8_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
+macro_rules! _w_intrapred_ssse3_12 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            top_row: *const u8,
+            left_column: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(
+                _rdu_n([smooth_weights.0.as_ptr(), left_column]),
+                (_rd(top_row), _wru(dst), stride),
+            );
+        }
+    };
+}
+_w_intrapred_ssse3_12!(
+    aom_smooth_h_predictor_4x8_ssse3,
+    aom_smooth_h_predictor_4x8_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3828,7 +4196,10 @@ fn aom_smooth_h_predictor_4x16_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i
     });
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_4x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_4x16_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_12!(
+    aom_smooth_h_predictor_4x16_ssse3,
+    aom_smooth_h_predictor_4x16_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 // For SMOOTH_H, |pixels| is the repeated left value for the row. For SMOOTH_V,
@@ -3878,7 +4249,12 @@ fn aom_smooth_h_predictor_8x4_ssse3_body<
     });
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x4_ssse3_body((_rdu(smooth_weights.0.as_ptr()), _rdu(left_column)), (_rd(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_8!(
+    aom_smooth_h_predictor_8x4_ssse3,
+    aom_smooth_h_predictor_8x4_ssse3_body,
+    _rdu,
+    _rd
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3905,7 +4281,10 @@ fn aom_smooth_h_predictor_8x8_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i6
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x8_ssse3_body(_rdu_n([left_column, smooth_weights.0.as_ptr()]), (_rd(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_11!(
+    aom_smooth_h_predictor_8x8_ssse3,
+    aom_smooth_h_predictor_8x8_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3942,7 +4321,10 @@ fn aom_smooth_h_predictor_8x16_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x16_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_12!(
+    aom_smooth_h_predictor_8x16_ssse3,
+    aom_smooth_h_predictor_8x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -3999,7 +4381,10 @@ fn aom_smooth_h_predictor_8x32_ssse3_body<_F0: Fn(isize) -> u8, _F1: Fn(isize, i
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_8x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_8x32_ssse3_body(_rdu_n([smooth_weights.0.as_ptr(), left_column]), (_rd(top_row), _wru(dst), stride)));
+_w_intrapred_ssse3_12!(
+    aom_smooth_h_predictor_8x32_ssse3,
+    aom_smooth_h_predictor_8x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4099,7 +4484,24 @@ fn aom_smooth_h_predictor_16x4_ssse3_body(
     );
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x4_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x4_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+macro_rules! _w_intrapred_ssse3_13 {
+    ($name:ident, $a0:ident) => {
+        #[target_feature(enable = "ssse3")]
+        pub unsafe extern "C-unwind" fn $name(
+            mut dst: *mut u8,
+            stride: isize,
+            top_row: *const u8,
+            left_column: *const u8,
+        ) {
+            // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
+            $a0(stride, _rd(top_row), _rdu(left_column), _wru(dst));
+        }
+    };
+}
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_16x4_ssse3,
+    aom_smooth_h_predictor_16x4_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -4158,7 +4560,10 @@ fn aom_smooth_h_predictor_16x8_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x8_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_16x8_ssse3,
+    aom_smooth_h_predictor_16x8_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4234,7 +4639,10 @@ fn aom_smooth_h_predictor_16x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_16x16_ssse3,
+    aom_smooth_h_predictor_16x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4346,7 +4754,10 @@ fn aom_smooth_h_predictor_16x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_16x32_ssse3,
+    aom_smooth_h_predictor_16x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4406,7 +4817,10 @@ fn aom_smooth_h_predictor_16x64_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_16x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_16x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_16x64_ssse3,
+    aom_smooth_h_predictor_16x64_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4500,7 +4914,10 @@ fn aom_smooth_h_predictor_32x8_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x8_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x8_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_32x8_ssse3,
+    aom_smooth_h_predictor_32x8_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -4625,7 +5042,10 @@ fn aom_smooth_h_predictor_32x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_32x16_ssse3,
+    aom_smooth_h_predictor_32x16_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4809,7 +5229,10 @@ fn aom_smooth_h_predictor_32x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_32x32_ssse3,
+    aom_smooth_h_predictor_32x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -4905,7 +5328,10 @@ fn aom_smooth_h_predictor_32x64_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_32x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_32x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_32x64_ssse3,
+    aom_smooth_h_predictor_32x64_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5125,7 +5551,10 @@ fn aom_smooth_h_predictor_64x16_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_64x16_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_64x16_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_64x16_ssse3,
+    aom_smooth_h_predictor_64x16_ssse3_body
+);
 
 // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 #[inline]
@@ -5454,7 +5883,10 @@ fn aom_smooth_h_predictor_64x32_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_64x32_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_64x32_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_64x32_ssse3,
+    aom_smooth_h_predictor_64x32_ssse3_body
+);
 
 #[inline]
 #[target_feature(enable = "ssse3")]
@@ -5622,4 +6054,7 @@ fn aom_smooth_h_predictor_64x64_ssse3_body(
     }
 }
 
-_e_intrapred_ssse3_0!(pub fn aom_smooth_h_predictor_64x64_ssse3(dst: *mut u8, stride: isize, top_row: *const u8, left_column: *const u8), [], aom_smooth_h_predictor_64x64_ssse3_body(stride, _rd(top_row), _rdu(left_column), _wru(dst)));
+_w_intrapred_ssse3_13!(
+    aom_smooth_h_predictor_64x64_ssse3,
+    aom_smooth_h_predictor_64x64_ssse3_body
+);

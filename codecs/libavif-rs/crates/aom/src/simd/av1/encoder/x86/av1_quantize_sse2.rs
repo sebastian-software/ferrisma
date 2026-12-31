@@ -247,16 +247,28 @@ fn av1_quantize_fp_sse2_body<
     }
 }
 
-macro_rules! _e_av1_quantize_sse2_0 {
-    ($vis:vis fn $name:ident($($pn:ident: $pt:ty),*) $(-> $ret:ty)?, $call:expr) => {
-        #[target_feature(enable = "sse2")]
-        $vis unsafe extern "C-unwind" fn $name($(mut $pn: $pt),*) $(-> $ret)? {
-            // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments are valid for the region and alignment accessed by `$name`.
-            $call
-        }
-    };
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn av1_quantize_fp_sse2(
+    mut coeff_ptr: *const i32,
+    mut n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    mut qcoeff_ptr: *mut i32,
+    mut dqcoeff_ptr: *mut i32,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan_ptr: *const i16,
+    mut iscan_ptr: *const i16,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan_ptr`, `iscan_ptr`) are valid for the region and alignment accessed by `av1_quantize_fp_sse2`.
+    av1_quantize_fp_sse2_body(
+        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)),
+        (_wr(eob_ptr), n_coeffs),
+        _rda_bn([round_ptr, quant_ptr, dequant_ptr, iscan_ptr]),
+    );
 }
-_e_av1_quantize_sse2_0!(pub fn av1_quantize_fp_sse2(coeff_ptr: *const i32, n_coeffs: isize, zbin_ptr: *const i16, round_ptr: *const i16, quant_ptr: *const i16, quant_shift_ptr: *const i16, qcoeff_ptr: *mut i32, dqcoeff_ptr: *mut i32, dequant_ptr: *const i16, eob_ptr: *mut u16, scan_ptr: *const i16, iscan_ptr: *const i16), av1_quantize_fp_sse2_body((_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _rda_b(coeff_ptr)), (_wr(eob_ptr), n_coeffs), _rda_bn([round_ptr, quant_ptr, dequant_ptr, iscan_ptr])));
 
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -412,4 +424,23 @@ fn av1_quantize_lp_sse2_body<_F0: Fn(usize, isize, __m128i), _F1: Fn(isize, u16)
     _op7(0_isize, accumulate_eob(eob) as u16);
 }
 
-_e_av1_quantize_sse2_0!(pub fn av1_quantize_lp_sse2(coeff_ptr: *const i16, n_coeffs: isize, round_ptr: *const i16, quant_ptr: *const i16, qcoeff_ptr: *mut i16, dqcoeff_ptr: *mut i16, dequant_ptr: *const i16, eob_ptr: *mut u16, scan: *const i16, iscan: *const i16), av1_quantize_lp_sse2_body((_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _wr(eob_ptr)), n_coeffs, _rda_bn([round_ptr, quant_ptr, dequant_ptr, coeff_ptr, iscan])));
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn av1_quantize_lp_sse2(
+    mut coeff_ptr: *const i16,
+    mut n_coeffs: isize,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    mut qcoeff_ptr: *mut i16,
+    mut dqcoeff_ptr: *mut i16,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    mut iscan: *const i16,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff_ptr`, `round_ptr`, `quant_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `av1_quantize_lp_sse2`.
+    av1_quantize_lp_sse2_body(
+        (_wra_bn([qcoeff_ptr, dqcoeff_ptr]), _wr(eob_ptr)),
+        n_coeffs,
+        _rda_bn([round_ptr, quant_ptr, dequant_ptr, coeff_ptr, iscan]),
+    );
+}
