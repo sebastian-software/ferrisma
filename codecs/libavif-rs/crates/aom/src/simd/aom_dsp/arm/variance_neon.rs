@@ -136,21 +136,19 @@ fn variance_16xh_neon(
     )
 }
 
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "neon")]
-fn variance_large_neon(
-    w: i32,
+fn variance_large_neon<const W: i32, const H_LIMIT: i32>(
     h: i32,
-    h_limit: i32,
     mut load_pair: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
 ) -> (u32, i32) {
     let mut sum_s32: int32x4_t = vdupq_n_s32(0);
     let mut sse_s32: [int32x4_t; 2] = [vdupq_n_s32(0), vdupq_n_s32(0)];
 
-    // 'h_limit' is the number of 'w'-width rows we can process before our 16-bit
+    // 'H_LIMIT' is the number of 'W'-width rows we can process before our 16-bit
     // accumulator overflows. After hitting this limit we accumulate into 32-bit
     // elements.
-    let mut h_tmp: i32 = if h > h_limit { h_limit } else { h };
+    let mut h_tmp: i32 = if h > H_LIMIT { H_LIMIT } else { h };
 
     let mut i: i32 = 0;
     loop {
@@ -174,7 +172,7 @@ fn variance_large_neon(
                 sse_s32[1] = vmlal_s16(sse_s32[1], vget_high_s16(diff_h), vget_high_s16(diff_h));
 
                 j += 16;
-                if j >= w {
+                if j >= W {
                     break;
                 }
             }
@@ -188,7 +186,7 @@ fn variance_large_neon(
         sum_s32 = vpadalq_s16(sum_s32, sum_s16[0]);
         sum_s32 = vpadalq_s16(sum_s32, sum_s16[1]);
 
-        h_tmp += h_limit;
+        h_tmp += H_LIMIT;
         if i >= h {
             break;
         }
@@ -200,21 +198,56 @@ fn variance_large_neon(
     )
 }
 
-#[inline]
-#[target_feature(enable = "neon")]
-fn variance_wxh_core<const W: i32, const H: i32, const SHIFT: i32>(
-    load_4x2: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-    load_8: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
-    mut load_16: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
-) -> (u32, u32) {
-    let (sse_val, sum) = match W {
-        4 => variance_4xh_neon(H, load_4x2),
-        8 => variance_8xh_neon(H, load_8),
-        16 => variance_16xh_neon(H, |r| load_16(r, 0)),
-        _ => variance_large_neon(W, H, 2048 / W, load_16),
-    };
-    let var = sse_val - ((sum as i64 * sum as i64) >> SHIFT) as u32;
-    (sse_val, var)
+#[inline(always)]
+unsafe fn variance_eval<const W: i32>(
+    src: *const u8,
+    src_stride: i32,
+    ref_: *const u8,
+    ref_stride: i32,
+    h: i32,
+) -> (u32, i32) {
+    // SAFETY: forwarded from the exported `aom_variance*x*_neon` entry points
+    // below, which guarantee `src` and `ref_` each point to `h` readable rows
+    // of `W` `u8` values at `src_stride`/`ref_stride`.
+    let (ss, rs) = (src_stride as isize, ref_stride as isize);
+    match W {
+        4 => variance_4xh_neon(h, move |r| {
+            (
+                load_unaligned_u8(src.wrapping_offset(r * ss), ss),
+                load_unaligned_u8(ref_.wrapping_offset(r * rs), rs),
+            )
+        }),
+        8 => variance_8xh_neon(h, move |r| {
+            (
+                vld1_u8(src.wrapping_offset(r * ss)),
+                vld1_u8(ref_.wrapping_offset(r * rs)),
+            )
+        }),
+        16 => variance_16xh_neon(h, move |r| {
+            (
+                vld1q_u8(src.wrapping_offset(r * ss)),
+                vld1q_u8(ref_.wrapping_offset(r * rs)),
+            )
+        }),
+        32 => variance_large_neon::<32, 64>(h, move |r, c| {
+            (
+                vld1q_u8(src.wrapping_offset(r * ss + c)),
+                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
+            )
+        }),
+        64 => variance_large_neon::<64, 32>(h, move |r, c| {
+            (
+                vld1q_u8(src.wrapping_offset(r * ss + c)),
+                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
+            )
+        }),
+        _ => variance_large_neon::<128, 16>(h, move |r, c| {
+            (
+                vld1q_u8(src.wrapping_offset(r * ss + c)),
+                vld1q_u8(ref_.wrapping_offset(r * rs + c)),
+            )
+        }),
+    }
 }
 
 // #define VARIANCE_WXH_NEON(w, h, shift)
@@ -230,14 +263,9 @@ macro_rules! variance_wxh_neon {
             ref_stride: i32,
             sse: *mut u32,
         ) -> u32 {
-            let (ss, rs) = (src_stride as isize, ref_stride as isize);
-            let (sse_val, var) = variance_wxh_core::<$w, $h, $shift>(
-                |r| (load_unaligned_u8(src.wrapping_offset(r * ss), ss), load_unaligned_u8(ref_.wrapping_offset(r * rs), rs)),
-                |r| (vld1_u8(src.wrapping_offset(r * ss)), vld1_u8(ref_.wrapping_offset(r * rs))),
-                |r, c| (vld1q_u8(src.wrapping_offset(r * ss + c)), vld1q_u8(ref_.wrapping_offset(r * rs + c))),
-            );
+            let (sse_val, sum) = variance_eval::<$w>(src, src_stride, ref_, ref_stride, $h);
             *sse = sse_val;
-            var
+            sse_val - ((sum as i64 * sum as i64) >> $shift) as u32
         }
     };
 }
@@ -297,8 +325,10 @@ fn get_var_sse_sum_8x8_quad_core(
 
 // SAFETY: caller guarantees `src` and `ref_` each point to 8 readable rows of
 // 32 `u8` values at `src_stride`/`ref_stride`, `sse8x8`, `sum8x8`, `var8x8`,
-// `tot_sse`, and `tot_sum` are valid, properly aligned, non-overlapping
-// writable outputs.
+// `tot_sse`, and `tot_sum` are valid, properly aligned, initialized,
+// non-overlapping writable outputs (disjoint from `src`/`ref_`), and `tot_sse`
+// and `tot_sum` are already initialized because this kernel accumulates into
+// them.
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_neon(
     src: *const u8,
     src_stride: i32,
@@ -346,8 +376,10 @@ fn get_var_sse_sum_16x16_dual_core(
 
 // SAFETY: caller guarantees `src` and `ref_` each point to 16 readable rows of
 // 32 `u8` values at `src_stride`/`ref_stride`, `sse16x16`, `var16x16`,
-// `tot_sse`, and `tot_sum` are valid, properly aligned, non-overlapping
-// writable outputs.
+// `tot_sse`, and `tot_sum` are valid, properly aligned, initialized,
+// non-overlapping writable outputs (disjoint from `src`/`ref_`), and `tot_sse`
+// and `tot_sum` are already initialized because this kernel accumulates into
+// them.
 pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_neon(
     src: *const u8,
     src_stride: i32,

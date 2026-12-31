@@ -353,7 +353,7 @@ fn filter14(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn lpf_14_neon(p: &mut [uint8x8_t; 7], blimit: u8, limit: u8, thresh: u8) {
+fn lpf_14_neon<const CALLSITE: u8>(p: &mut [uint8x8_t; 7], blimit: u8, limit: u8, thresh: u8) {
     // p = [p0q0, p1q1, p2q2, p3q3, p4q4, p5q5, p6q6]
     let mask_8x8: uint8x8_t = lpf_mask(p[3], p[2], p[1], p[0], blimit, limit);
     let flat_8x8: uint8x8_t = lpf_flat_mask4(p[3], p[2], p[1], p[0]);
@@ -607,7 +607,7 @@ fn lpf_vertical_14_core(
         vreinterpret_u8_u32(p6q6_p2q2.0),
     ];
 
-    lpf_14_neon(&mut p, blimit, limit, thresh);
+    lpf_14_neon::<0>(&mut p, blimit, limit, thresh);
 
     let mut pxqx_p3q3 = vtrn_u32(pxqx_p3q3.0, vreinterpret_u32_u8(p[3]));
     let mut p5q5_p1q1 = vtrn_u32(vreinterpret_u32_u8(p[5]), vreinterpret_u32_u8(p[1]));
@@ -1021,7 +1021,7 @@ pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_neon(
         load_u8_4x2(src.offset(-7 * stride), 13 * stride),
     ];
 
-    lpf_14_neon(&mut p, *blimit, *limit, *thresh);
+    lpf_14_neon::<1>(&mut p, *blimit, *limit, *thresh);
 
     store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
     store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);

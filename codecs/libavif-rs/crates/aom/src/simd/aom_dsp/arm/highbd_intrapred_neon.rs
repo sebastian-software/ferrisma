@@ -1717,9 +1717,13 @@ fn highbd_dr_prediction_z1_dispatch(
 
 // Directional prediction, zone 1: 0 < angle < 90
 // SAFETY: `dst` must be writable for `bh` rows of `bw` `u16`s separated by
-// `stride` (`bw`, `bh` multiples of 4), and `above` must be readable through
-// `(bw + bh - 1) << (upsample_above != 0)` plus the trailing SIMD vector span
-// required by AV1's padded `above_row` buffer.
+// `stride` (`bw`, `bh` multiples of 4, `dx > 0`, `dy == 1`), and `above` must
+// be readable over:
+// - `[0, bw + bh + 3)` when `upsample_above == 0` and `bw == 4`,
+// - `[0, bw + bh)` when `upsample_above == 0` and `bw >= 8`,
+// - `[0, 2 * (bw + bh - 1) + 7)` when `upsample_above != 0` and `bw == 4`,
+// - `[0, 2 * (bw + bh - 1) + 2 * bw - 1)` when `upsample_above != 0` and
+//   `bw >= 8`.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_neon(
     dst: *mut u16,
@@ -2381,9 +2385,14 @@ fn highbd_dr_prediction_z2_large_dispatch(
 
 // Directional prediction, zone 2: 90 < angle < 180
 // SAFETY: `dst` must be writable for `bh` rows of `bw` `u16`s separated by
-// `stride`, and `above`/`left` must be readable over the padded negative and
-// positive ranges required by AV1's zone-2 directional predictor for `(bw, bh)`
-// and `(upsample_above, upsample_left)`.
+// `stride` (valid AV1 `(bw, bh)` with `bh <= 64`, `dx > 0`, `dy > 0`), and
+// `above`/`left` must be readable over:
+// - when `bw <= 8 && bh <= 8`: `above` over `[-1, bw)` (`upsample_above == 0`)
+//   or `[-2, 2 * bw - 1)` (`upsample_above != 0`), and `left` over `[-1, bh)`
+//   (`upsample_left == 0`) or `[-2, 2 * bh - 1)` (`upsample_left != 0`);
+// - when `bw > 8 || bh > 8` (`upsample_above == 0 && upsample_left == 0`):
+//   `above` over `[-1, bw)` and `left` over `[-1, bh)` (with all gathered
+//   `base_y` indices in `-1..bh - 1`).
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_neon(
     dst: *mut u16,
@@ -2741,9 +2750,14 @@ fn highbd_dr_prediction_z3_dispatch(
 
 // Directional prediction, zone 3: 180 < angle < 270
 // SAFETY: `dst` must be writable for `bh` rows of `bw` `u16`s separated by
-// `stride` (`bw`, `bh` multiples of 4), and `left` must be readable through
-// `(bw + bh - 1) << (upsample_left != 0)` plus the trailing SIMD vector span
-// required by AV1's padded `left_col` buffer.
+// `stride` (`bw`, `bh` multiples of 4, `dx == 1`, `dy > 0`), and `left` must be
+// readable over:
+// - `[0, bw + bh + 3)` when `upsample_left == 0` and `bh == 4`,
+// - `[0, bw + bh)` when `upsample_left == 0` and `bh >= 8`,
+// - `[0, max(2 * (bw + bh - 1) + 1, ((bw * dy) >> 5) + 8))` when
+//   `upsample_left != 0` and `bh == 4`,
+// - `[0, max(2 * (bw + bh - 1) + 1, ((bw * dy) >> 5) + 2 * bh))` when
+//   `upsample_left != 0` and `bh >= 8`.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_neon(
     dst: *mut u16,

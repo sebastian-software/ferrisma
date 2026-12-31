@@ -237,9 +237,14 @@ fn sse_4xh_neon(
 }
 
 // SAFETY: caller guarantees `width > 0` and `height > 0` (even when `width == 4`,
-// `width == 16`, or `(width & 7) in 1..5`), and `src`/`ref_` each point to
-// `height` readable rows of at least `width` bytes (rounded up to 8-byte blocks
-// when `(width & 7) >= 5`) at `src_stride`/`ref_stride`.
+// `width == 16`, or `(width & 7) in 1..=4`), and `src`/`ref_` each point to
+// `height` readable rows at `src_stride`/`ref_stride` covering at least:
+// - `width` bytes when `width` is in `{4, 8, 16, 32, 64, 128}` or `(width & 7) == 0`
+//   or `4`,
+// - `width` rounded up to a 4-byte block when `width > 4` and `(width & 7)` is
+//   `1..=3` (the trailing `load_4x2` reads a 4-byte block past `width`),
+// - `width` rounded up to an 8-byte block when `(width & 7) >= 5`,
+// - `12` bytes per row if `width < 4`.
 pub unsafe extern "C-unwind" fn aom_sse_neon(
     src: *const u8,
     src_stride: i32,

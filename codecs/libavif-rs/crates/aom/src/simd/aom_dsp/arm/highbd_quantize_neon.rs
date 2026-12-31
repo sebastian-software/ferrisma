@@ -523,8 +523,12 @@ unsafe fn dispatch_highbd_quantize_b_adaptive(
 ) {
     // SAFETY: forwarded from the exported adaptive RTCD entry points below,
     // which guarantee `n_coeffs > 8` (multiple of 8), 4-element parameter
-    // tables, `n_coeffs`-element `coeff_ptr`/`scan`/`iscan`/`qcoeff_ptr`/
-    // `dqcoeff_ptr`, and writable `eob_ptr`.
+    // tables, `n_coeffs`-element `scan` and `iscan` (with `scan` entries in
+    // `0..n_coeffs`), `coeff_ptr`, `qcoeff_ptr`, and `dqcoeff_ptr` covering
+    // `< 2 * n_coeffs - 8` elements (the upstream-matching single-coefficient
+    // path indexes `base + scan[eob]` where `base <= n_coeffs - 8`), that the
+    // `qcoeff_ptr` element read in the single-coefficient path is already
+    // initialized, and that `eob_ptr` is valid for writes.
     *eob_ptr = highbd_quantize_b_adaptive_neon_impl(
         n_coeffs,
         vld1_s16(zbin_ptr),
@@ -557,9 +561,13 @@ macro_rules! highbd_quantize_b_adaptive_entry {
     ($name:ident, $log_scale:literal) => {
         // SAFETY: caller guarantees `n_coeffs > 8` (multiple of 8), `zbin_ptr`,
         // `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to
-        // at least 4 readable `i16` values, `coeff_ptr`, `scan`, and `iscan` point to
-        // `n_coeffs` readable elements, `qcoeff_ptr` and `dqcoeff_ptr` point to
-        // `n_coeffs` writable elements, and `eob_ptr` is valid for writes.
+        // at least 4 readable `i16` values, `scan` and `iscan` point to `n_coeffs`
+        // readable elements (with `scan` entries in `0..n_coeffs`), `coeff_ptr` is
+        // readable and `qcoeff_ptr`/`dqcoeff_ptr` are writable for `< 2 * n_coeffs - 8`
+        // elements (because the upstream-matching single-coefficient path indexes
+        // `base + scan[eob]` where `base <= n_coeffs - 8`), the `qcoeff_ptr` element
+        // read in the single-coefficient path is already initialized, and `eob_ptr` is
+        // valid for writes.
         pub unsafe extern "C-unwind" fn $name(
             coeff_ptr: *const tran_low_t,
             n_coeffs: isize,

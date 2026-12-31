@@ -978,7 +978,7 @@ fn filter14(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn highbd_lpf_14_vectors(
+fn highbd_lpf_14_vectors<const CALLSITE: u8>(
     p: [uint16x8_t; 7],
     blimit: u8,
     limit: u8,
@@ -1104,7 +1104,7 @@ fn highbd_lpf_horizontal_14_core(
         vcombine_u16(src[1], src[12]),
         vcombine_u16(src[0], src[13]),
     ];
-    let out = highbd_lpf_14_vectors(p, blimit, limit, thresh, bd)?;
+    let out = highbd_lpf_14_vectors::<0>(p, blimit, limit, thresh, bd)?;
     Some([
         vget_low_u16(out[5]),
         vget_low_u16(out[4]),
@@ -1232,7 +1232,7 @@ fn highbd_lpf_vertical_14_core(
     ];
     let p7q7 = vcombine_u16(vget_low_u16(src_p[0]), vget_high_u16(src_q[3]));
 
-    let out = highbd_lpf_14_vectors(p, blimit, limit, thresh, bd)?;
+    let out = highbd_lpf_14_vectors::<1>(p, blimit, limit, thresh, bd)?;
 
     let p7p3_q3q7 = permute_acdb64(p7q7, out[3]);
     let p6p2_q2q6 = permute_acdb64(p[6], out[2]);

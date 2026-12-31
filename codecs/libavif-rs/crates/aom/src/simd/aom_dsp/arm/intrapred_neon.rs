@@ -1494,15 +1494,15 @@ static K_LOAD_MAX_SHUFFLES: [[u8; 16]; 16] = [
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z1_small_impl(
+fn dr_prediction_z1_small_impl<const UPSAMPLE: bool>(
     W: i32,
     H: i32,
     above_max: u8,
-    upsample_above: i32,
     dx: i32,
     mut load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_row: impl FnMut(usize, uint8x8_t),
 ) {
+    let upsample_above = UPSAMPLE as i32;
     let frac_bits = 6 - upsample_above;
     let max_base_x = ((W + H) - 1) << upsample_above;
     debug_assert!(dx > 0);
@@ -1523,7 +1523,7 @@ fn dr_prediction_z1_small_impl(
         }
 
         let a01_128 = load_pair(base as isize);
-        let shift = if upsample_above != 0 {
+        let shift = if UPSAMPLE {
             vdupq_n_u16((x & 0x1f) as u16)
         } else {
             vdupq_n_u16(((x & 0x3f) >> 1) as u16)
@@ -1709,23 +1709,34 @@ fn dr_prediction_z1_dispatch(
     bh: i32,
     upsample_above: i32,
     dx: i32,
-    mut load_a1: impl FnMut(isize) -> u8,
-    mut load_a8: impl FnMut(isize) -> uint8x8_t,
-    mut load_a8x2: impl FnMut(isize) -> uint8x8x2_t,
-    mut load_a16: impl FnMut(isize) -> uint8x16_t,
-    store_4: impl FnMut(usize, uint8x8_t),
-    store_8: impl FnMut(usize, uint8x8_t),
-    mut store_16: impl FnMut(usize, usize, uint8x16_t),
+    load_a1: impl Fn(isize) -> u8 + Copy,
+    load_a8: impl Fn(isize) -> uint8x8_t + Copy,
+    load_a8x2: impl Fn(isize) -> uint8x8x2_t + Copy,
+    load_a16: impl Fn(isize) -> uint8x16_t + Copy,
+    store_4: impl Fn(usize, uint8x8_t) + Copy,
+    store_8: impl Fn(usize, uint8x8_t) + Copy,
+    store_16: impl Fn(usize, usize, uint8x16_t) + Copy,
 ) {
     let max_base_x = ((bw + bh) - 1) << upsample_above;
-    let load_small_pair = |base: isize| {
-        if upsample_above != 0 { load_a8x2(base) } else { uint8x8x2_t(load_a8(base), load_a8(base + 1)) }
-    };
     let load_large_pair = |base: isize| (load_a16(base), load_a16(base + 1));
 
     match bw {
-        4 => dr_prediction_z1_small_impl(4, bh, load_a1(max_base_x as isize), upsample_above, dx, load_small_pair, store_4),
-        8 => dr_prediction_z1_small_impl(8, bh, load_a1(max_base_x as isize), upsample_above, dx, load_small_pair, store_8),
+        4 => {
+            let amax = load_a1(max_base_x as isize);
+            if upsample_above != 0 {
+                dr_prediction_z1_small_impl::<true>(4, bh, amax, dx, load_a8x2, store_4);
+            } else {
+                dr_prediction_z1_small_impl::<false>(4, bh, amax, dx, |b| uint8x8x2_t(load_a8(b), load_a8(b + 1)), store_4);
+            }
+        }
+        8 => {
+            let amax = load_a1(max_base_x as isize);
+            if upsample_above != 0 {
+                dr_prediction_z1_small_impl::<true>(8, bh, amax, dx, load_a8x2, store_8);
+            } else {
+                dr_prediction_z1_small_impl::<false>(8, bh, amax, dx, |b| uint8x8x2_t(load_a8(b), load_a8(b + 1)), store_8);
+            }
+        }
         16 => dr_prediction_z1_large_impl(16, bh, load_a1(((16 + bh) - 1) as isize), dx, load_large_pair, |r, v| store_16(r, 0, v)),
         32 => dr_prediction_z1_32xh_impl(bh, load_a1(((32 + bh) - 1) as isize), dx, load_large_pair, |r, v0, v1| {
             store_16(r, 0, v0);
@@ -1738,8 +1749,12 @@ fn dr_prediction_z1_dispatch(
 
 // Directional prediction, zone 1: 0 < angle < 90
 // SAFETY: caller guarantees `bw` is in `{4, 8, 16, 32, 64}`, `bh > 0`, `dx > 0`,
-// `dst` points to `bh` writable rows of `bw` `u8`s at `stride`, and `above`
-// holds the full directional reference span for `(bw, bh, upsample_above)`.
+// `upsample_above` is in `{0, 1}` (`0` for `bw >= 16`), `dst` points to `bh`
+// writable rows of `bw` `u8`s at `stride`, and `above` is readable over:
+// - `[0, bw + bh + 7)` when `bw in {4, 8}` and `upsample_above == 0`,
+// - `[0, 2 * (bw + bh - 1) + 14)` when `bw in {4, 8}` and `upsample_above == 1`,
+// - `[0, bw + bh + 15)` when `bw in {16, 32}`,
+// - `[0, 64 + bh)` when `bw == 64`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z1_neon(
     dst: *mut u8,
     stride: isize,
@@ -2166,10 +2181,16 @@ fn dr_prediction_z2_dispatch(
 }
 
 // Directional prediction, zone 2: 90 < angle < 180
-// SAFETY: caller guarantees `dx > 0`, `dy > 0`, `dst` points to `bh` writable
-// rows of `bw` `u8`s at `stride`, and `above`/`left` hold the padded negative-
-// indexed reference spans (`left.offset(-2)` / `left.offset(-1)` and `above`
-// up to `bw`) required by AV1 zone-2 directional prediction.
+// SAFETY: caller guarantees `dx > 0`, `dy > 0`, `upsample_above` and
+// `upsample_left` are in `{0, 1}` (both `0` for `bw >= 16`), `dst` points to
+// `bh` writable rows of `bw` `u8`s at `stride`, and `above`/`left` are readable
+// over the exact spans below (note `left` is independent of `bh` and
+// `upsample_left`):
+// - `bw == 4`: `left` `[-2, 16)`; `above` `[-4, 4)` (`upsample_above == 0`) or
+//   `[-8, 7)` (`upsample_above == 1`),
+// - `bw == 8`: `left` `[-2, 32)`; `above` `[-8, 8)` (`upsample_above == 0`) or
+//   `[-16, 15)` (`upsample_above == 1`),
+// - `bw >= 16`: `left` `[-1, 64)`; `above` `[-16, bw)`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z2_neon(
     dst: *mut u8,
     stride: isize,
@@ -2417,15 +2438,14 @@ fn transpose_u8_32x16(lo: &[uint8x16_t; 16], hi: &[uint8x16_t; 16]) -> ([uint8x1
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z3_4x4_impl(
+fn dr_prediction_z3_4x4_impl<const UPSAMPLE: bool>(
     left_max: u8,
-    upsample_left: i32,
     dy: i32,
     load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_4x2: impl FnMut(usize, uint8x8_t),
 ) {
     let mut dstvec = [vdup_n_u8(0); 4];
-    dr_prediction_z1_small_impl(4, 4, left_max, upsample_left, dy, load_pair, |r, v| {
+    dr_prediction_z1_small_impl::<UPSAMPLE>(4, 4, left_max, dy, load_pair, |r, v| {
         dstvec[r] = v;
     });
     let dest = z3_transpose_u8_4x4(&dstvec);
@@ -2435,15 +2455,14 @@ fn dr_prediction_z3_4x4_impl(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z3_8x8_impl(
+fn dr_prediction_z3_8x8_impl<const UPSAMPLE: bool>(
     left_max: u8,
-    upsample_left: i32,
     dy: i32,
     load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_8: impl FnMut(usize, uint8x8_t),
 ) {
     let mut dstvec = [vdup_n_u8(0); 8];
-    dr_prediction_z1_small_impl(8, 8, left_max, upsample_left, dy, load_pair, |r, v| {
+    dr_prediction_z1_small_impl::<UPSAMPLE>(8, 8, left_max, dy, load_pair, |r, v| {
         dstvec[r] = v;
     });
     let d = transpose_u8_8x8(&dstvec);
@@ -2454,15 +2473,14 @@ fn dr_prediction_z3_8x8_impl(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z3_4x8_impl(
+fn dr_prediction_z3_4x8_impl<const UPSAMPLE: bool>(
     left_max: u8,
-    upsample_left: i32,
     dy: i32,
     load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_4x2: impl FnMut(usize, uint8x8_t),
 ) {
     let mut dstvec = [vdup_n_u8(0); 4];
-    dr_prediction_z1_small_impl(8, 4, left_max, upsample_left, dy, load_pair, |r, v| {
+    dr_prediction_z1_small_impl::<UPSAMPLE>(8, 4, left_max, dy, load_pair, |r, v| {
         dstvec[r] = v;
     });
     let d = z3_transpose_u8_8x4(&dstvec);
@@ -2474,15 +2492,14 @@ fn dr_prediction_z3_4x8_impl(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z3_8x4_impl(
+fn dr_prediction_z3_8x4_impl<const UPSAMPLE: bool>(
     left_max: u8,
-    upsample_left: i32,
     dy: i32,
     load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_8: impl FnMut(usize, uint8x8_t),
 ) {
     let mut dstvec = [vdup_n_u8(0); 8];
-    dr_prediction_z1_small_impl(4, 8, left_max, upsample_left, dy, load_pair, |r, v| {
+    dr_prediction_z1_small_impl::<UPSAMPLE>(4, 8, left_max, dy, load_pair, |r, v| {
         dstvec[r] = v;
     });
     let d = transpose_u8_8x8(&dstvec);
@@ -2511,15 +2528,14 @@ fn dr_prediction_z3_8x16_impl(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z3_16x8_impl(
+fn dr_prediction_z3_16x8_impl<const UPSAMPLE: bool>(
     left_max: u8,
-    upsample_left: i32,
     dy: i32,
     load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_16: impl FnMut(usize, usize, uint8x16_t),
 ) {
     let mut dstvec = [vdup_n_u8(0); 16];
-    dr_prediction_z1_small_impl(8, 16, left_max, upsample_left, dy, load_pair, |r, v| {
+    dr_prediction_z1_small_impl::<UPSAMPLE>(8, 16, left_max, dy, load_pair, |r, v| {
         dstvec[r] = v;
     });
     let d = transpose_u8_8x16(&dstvec);
@@ -2549,15 +2565,14 @@ fn dr_prediction_z3_4x16_impl(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z3_16x4_impl(
+fn dr_prediction_z3_16x4_impl<const UPSAMPLE: bool>(
     left_max: u8,
-    upsample_left: i32,
     dy: i32,
     load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_16: impl FnMut(usize, usize, uint8x16_t),
 ) {
     let mut dstvec = [vdup_n_u8(0); 16];
-    dr_prediction_z1_small_impl(4, 16, left_max, upsample_left, dy, load_pair, |r, v| {
+    dr_prediction_z1_small_impl::<UPSAMPLE>(4, 16, left_max, dy, load_pair, |r, v| {
         dstvec[r] = v;
     });
     let d = transpose_u8_8x16(&dstvec);
@@ -2589,16 +2604,15 @@ fn dr_prediction_z3_8x32_impl(
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn dr_prediction_z3_32x8_impl(
+fn dr_prediction_z3_32x8_impl<const UPSAMPLE: bool>(
     left_max: u8,
-    upsample_left: i32,
     dy: i32,
     load_pair: impl FnMut(isize) -> uint8x8x2_t,
     mut store_16: impl FnMut(usize, usize, uint8x16_t),
 ) {
     let mut lo = [vdup_n_u8(0); 16];
     let mut hi = [vdup_n_u8(0); 16];
-    dr_prediction_z1_small_impl(8, 32, left_max, upsample_left, dy, load_pair, |r, v| {
+    dr_prediction_z1_small_impl::<UPSAMPLE>(8, 32, left_max, dy, load_pair, |r, v| {
         if r < 16 {
             lo[r] = v;
         } else {
@@ -2631,7 +2645,7 @@ fn dr_prediction_z3_16x16_impl(
     }
 }
 
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "neon")]
 fn dr_prediction_z3_32x32_impl(
     left_max: u8,
@@ -2708,7 +2722,7 @@ fn dr_prediction_z3_32x16_impl(
     }
 }
 
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "neon")]
 fn dr_prediction_z3_64x16_impl(
     left_max: u8,
@@ -2728,7 +2742,7 @@ fn dr_prediction_z3_64x16_impl(
     }
 }
 
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "neon")]
 fn dr_prediction_z3_64x32_impl(
     left_max: u8,
@@ -2751,7 +2765,7 @@ fn dr_prediction_z3_64x32_impl(
     }
 }
 
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "neon")]
 fn dr_prediction_z3_64_height_impl<const W_BLKS: usize>(
     left_max: u8,
@@ -2781,36 +2795,62 @@ fn dr_prediction_z3_dispatch(
     bh: i32,
     upsample_left: i32,
     dy: i32,
-    mut load_l1: impl FnMut(isize) -> u8,
-    mut load_l8: impl FnMut(isize) -> uint8x8_t,
-    mut load_l8x2: impl FnMut(isize) -> uint8x8x2_t,
-    mut load_l16: impl FnMut(isize) -> uint8x16_t,
-    store_4x2: impl FnMut(usize, uint8x8_t),
-    store_4x4: impl FnMut(usize, uint8x16_t),
-    store_8: impl FnMut(usize, uint8x8_t),
-    store_16: impl FnMut(usize, usize, uint8x16_t),
+    load_l1: impl Fn(isize) -> u8 + Copy,
+    load_l8: impl Fn(isize) -> uint8x8_t + Copy,
+    load_l8x2: impl Fn(isize) -> uint8x8x2_t + Copy,
+    load_l16: impl Fn(isize) -> uint8x16_t + Copy,
+    store_4x2: impl Fn(usize, uint8x8_t) + Copy,
+    store_4x4: impl Fn(usize, uint8x16_t) + Copy,
+    store_8: impl Fn(usize, uint8x8_t) + Copy,
+    store_16: impl Fn(usize, usize, uint8x16_t) + Copy,
 ) {
     let max_base_y_up = ((bw + bh) - 1) << upsample_left;
     let max_base_y = (bw + bh) - 1;
-    let load_small_pair = |base: isize| {
-        if upsample_left != 0 { load_l8x2(base) } else { uint8x8x2_t(load_l8(base), load_l8(base + 1)) }
-    };
-    let load_large_pair = |base: isize| (load_l16(base), load_l16(base + 1));
+    let load_small_u0 = move |base: isize| uint8x8x2_t(load_l8(base), load_l8(base + 1));
+    let load_large_pair = move |base: isize| (load_l16(base), load_l16(base + 1));
 
     match (bw, bh) {
-        (4, 4) => dr_prediction_z3_4x4_impl(load_l1(max_base_y_up as isize), upsample_left, dy, load_small_pair, store_4x2),
-        (4, 8) => dr_prediction_z3_4x8_impl(load_l1(max_base_y_up as isize), upsample_left, dy, load_small_pair, store_4x2),
+        (4, 4) => {
+            let lmax = load_l1(max_base_y_up as isize);
+            if upsample_left != 0 { dr_prediction_z3_4x4_impl::<true>(lmax, dy, load_l8x2, store_4x2); }
+            else { dr_prediction_z3_4x4_impl::<false>(lmax, dy, load_small_u0, store_4x2); }
+        }
+        (4, 8) => {
+            let lmax = load_l1(max_base_y_up as isize);
+            if upsample_left != 0 { dr_prediction_z3_4x8_impl::<true>(lmax, dy, load_l8x2, store_4x2); }
+            else { dr_prediction_z3_4x8_impl::<false>(lmax, dy, load_small_u0, store_4x2); }
+        }
         (4, 16) => dr_prediction_z3_4x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_4x4),
-        (8, 4) => dr_prediction_z3_8x4_impl(load_l1(max_base_y_up as isize), upsample_left, dy, load_small_pair, store_8),
-        (8, 8) => dr_prediction_z3_8x8_impl(load_l1(max_base_y_up as isize), upsample_left, dy, load_small_pair, store_8),
+        (8, 4) => {
+            let lmax = load_l1(max_base_y_up as isize);
+            if upsample_left != 0 { dr_prediction_z3_8x4_impl::<true>(lmax, dy, load_l8x2, store_8); }
+            else { dr_prediction_z3_8x4_impl::<false>(lmax, dy, load_small_u0, store_8); }
+        }
+        (8, 8) => {
+            let lmax = load_l1(max_base_y_up as isize);
+            if upsample_left != 0 { dr_prediction_z3_8x8_impl::<true>(lmax, dy, load_l8x2, store_8); }
+            else { dr_prediction_z3_8x8_impl::<false>(lmax, dy, load_small_u0, store_8); }
+        }
         (8, 16) => dr_prediction_z3_8x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_8),
         (8, 32) => dr_prediction_z3_8x32_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_8),
-        (16, 4) => dr_prediction_z3_16x4_impl(load_l1(max_base_y_up as isize), upsample_left, dy, load_small_pair, store_16),
-        (16, 8) => dr_prediction_z3_16x8_impl(load_l1(max_base_y_up as isize), upsample_left, dy, load_small_pair, store_16),
+        (16, 4) => {
+            let lmax = load_l1(max_base_y_up as isize);
+            if upsample_left != 0 { dr_prediction_z3_16x4_impl::<true>(lmax, dy, load_l8x2, store_16); }
+            else { dr_prediction_z3_16x4_impl::<false>(lmax, dy, load_small_u0, store_16); }
+        }
+        (16, 8) => {
+            let lmax = load_l1(max_base_y_up as isize);
+            if upsample_left != 0 { dr_prediction_z3_16x8_impl::<true>(lmax, dy, load_l8x2, store_16); }
+            else { dr_prediction_z3_16x8_impl::<false>(lmax, dy, load_small_u0, store_16); }
+        }
         (16, 16) => dr_prediction_z3_16x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
         (16, 32) => dr_prediction_z3_16x32_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
         (16, 64) => dr_prediction_z3_64_height_impl::<1>(load_l1(max_base_y as isize), dy, load_l16, store_16),
-        (32, 8) => dr_prediction_z3_32x8_impl(load_l1(max_base_y_up as isize), upsample_left, dy, load_small_pair, store_16),
+        (32, 8) => {
+            let lmax = load_l1(max_base_y_up as isize);
+            if upsample_left != 0 { dr_prediction_z3_32x8_impl::<true>(lmax, dy, load_l8x2, store_16); }
+            else { dr_prediction_z3_32x8_impl::<false>(lmax, dy, load_small_u0, store_16); }
+        }
         (32, 16) => dr_prediction_z3_32x16_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
         (32, 32) => dr_prediction_z3_32x32_impl(load_l1(max_base_y as isize), dy, load_large_pair, store_16),
         (32, 64) => dr_prediction_z3_64_height_impl::<2>(load_l1(max_base_y as isize), dy, load_l16, store_16),
@@ -2822,9 +2862,13 @@ fn dr_prediction_z3_dispatch(
 }
 
 // Directional prediction, zone 3: 180 < angle < 270
-// SAFETY: caller guarantees `dx == 1`, `dy > 0`, `(bw, bh)` is a valid AV1
-// block size, `dst` points to `bh` writable rows of `bw` `u8`s at `stride`,
-// and `left` holds the full directional reference span for `(bw, bh, upsample_left)`.
+// SAFETY: caller guarantees `dx == 1`, `dy > 0`, `upsample_left` is in `{0, 1}`
+// (`0` for `bh >= 16`), `(bw, bh)` is a valid AV1 block size, `dst` points to
+// `bh` writable rows of `bw` `u8`s at `stride`, and `left` is readable over:
+// - `[0, bw + bh + 7)` when `bh in {4, 8}` and `upsample_left == 0`,
+// - `[0, 2 * (bw + bh - 1) + 14)` when `bh in {4, 8}` and `upsample_left == 1`,
+// - `[0, bw + bh + 15)` when `bh in {16, 32}`,
+// - `[0, bw + 64)` when `bh == 64`.
 pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_neon(
     dst: *mut u8,
     stride: isize,
@@ -2842,13 +2886,13 @@ pub unsafe extern "C-unwind" fn av1_dr_prediction_z3_neon(
         bh,
         upsample_left,
         dy,
-        |o| *left.offset(o),
-        |o| vld1_u8(left.offset(o)),
-        |o| vld2_u8(left.offset(o)),
-        |o| vld1q_u8(left.offset(o)),
-        |r, v| store_u8x4_strided_x2(dst.offset(stride * r as isize), stride, v),
-        |r, v| store_u8x4_strided_x4(dst.offset(stride * r as isize), stride, v),
-        |r, v| vst1_u8(dst.offset(stride * r as isize), v),
-        |r, c, v| vst1q_u8(dst.offset(stride * r as isize + c as isize), v),
+        move |o| *left.offset(o),
+        move |o| vld1_u8(left.offset(o)),
+        move |o| vld2_u8(left.offset(o)),
+        move |o| vld1q_u8(left.offset(o)),
+        move |r, v| store_u8x4_strided_x2(dst.offset(stride * r as isize), stride, v),
+        move |r, v| store_u8x4_strided_x4(dst.offset(stride * r as isize), stride, v),
+        move |r, v| vst1_u8(dst.offset(stride * r as isize), v),
+        move |r, c, v| vst1q_u8(dst.offset(stride * r as isize + c as isize), v),
     );
 }
