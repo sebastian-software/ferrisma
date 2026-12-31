@@ -12,28 +12,21 @@
 // Ported from upstream/aom/av1/encoder/var_based_part.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use core::cell::Cell;
 use core::mem::size_of;
 use core::ptr;
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_dsp::aom_dsp_common::clamp;
-use crate::aom_dsp::avg::{
-    aom_avg_4x4_c, aom_avg_8x8_c, aom_avg_8x8_quad_c, aom_highbd_avg_4x4_c, aom_highbd_avg_8x8_c,
-};
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::{
     av1_num_planes, frame_is_intra_only, get_alloc_mi_idx, get_mi_grid_idx, get_ref_scale_factors,
     get_ref_scale_factors_const,
 };
-use crate::av1::common::blockd::{get_plane_block_size, is_cur_buf_hbd};
-use crate::av1::common::filter::av1_broadcast_interp_filter;
-use crate::av1::common::mv::{
-    clamp_mv, get_fullmv_from_mv, get_mv_from_fullmv, kZeroFullMv, kZeroMv,
-};
-use crate::av1::common::quant_common::{av1_ac_quant_QTX, av1_get_qindex};
+use crate::av1::common::blockd::is_cur_buf_hbd;
+use crate::av1::common::mv::kZeroMv;
 use crate::av1::common::reconinter::{av1_setup_pre_planes, setup_pred_plane};
 use crate::av1::common::scale::av1_setup_scale_factors_for_frame;
-use crate::av1::encoder::aq_cyclicrefresh::cyclic_refresh_segment_id_boosted;
 use crate::av1::encoder::av1_noise_estimate::av1_noise_estimate_extract_level;
 use crate::av1::encoder::encodeframe::av1_get_perpixel_variance_facade;
 use crate::av1::encoder::encodeframe_utils::av1_set_fixed_partitioning;
@@ -44,7 +37,6 @@ use crate::av1::encoder::mcomp::{
 use crate::av1::encoder::rd::av1_get_scaled_ref_frame;
 use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 pub type PART_EVAL_STATUS = u8;
@@ -61,10 +53,15 @@ pub const PART_EVAL_ALL: u32 = 0;
 #[forbid(unsafe_code)]
 mod core_impl {
     use super::{PART_EVAL_ALL, PART_EVAL_ONLY_NONE, PART_EVAL_ONLY_SPLIT, PART_EVAL_STATUS};
+    use crate::aom_dsp::aom_dsp_common::clamp;
     use crate::av1::common::blockd::{get_partition_subsize, get_plane_block_size};
     use crate::av1::common::common_data::{
         block_size_high, block_size_wide, mi_size_high, mi_size_wide,
     };
+    use crate::av1::common::mv::core::{clamp_mv, get_fullmv_from_mv, get_mv_from_fullmv};
+    use crate::av1::common::mv::kZeroFullMv;
+    use crate::av1::common::quant_common::av1_ac_quant_QTX;
+    use crate::av1::encoder::aq_cyclicrefresh::cyclic_refresh_segment_id_boosted;
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
     use crate::types::*;
@@ -836,7 +833,7 @@ mod core_impl {
         }
     }
 
-    pub(super) fn set_low_temp_var_flag<F: Fn(i32, i32) -> Option<BLOCK_SIZE>>(
+    pub(super) fn set_low_temp_var_flag<F: FnMut(i32, i32) -> Option<BLOCK_SIZE>>(
         variance_low: &mut [u8; 105],
         top_bsize: BLOCK_SIZE,
         tree: &VarTree,
@@ -844,7 +841,7 @@ mod core_impl {
         is_small_sb: bool,
         mi_row: i32,
         mi_col: i32,
-        get_mi_bsize: F,
+        mut get_mi_bsize: F,
     ) {
         if is_small_sb {
             let sub64 = &tree.sub64[0];
@@ -1278,6 +1275,1193 @@ mod core_impl {
             ZeromvSkipDecision::None
         }
     }
+
+    pub(super) struct ThresholdContext<'a> {
+        pub(super) sf: &'a SPEED_FEATURES,
+        pub(super) oxcf: &'a AV1EncoderConfig,
+        pub(super) rc: &'a RATE_CONTROL,
+        pub(super) svc: &'a SVC,
+        pub(super) width: i32,
+        pub(super) height: i32,
+        pub(super) frame_number: u32,
+        pub(super) base_qindex: i32,
+        pub(super) non_reference_frame: i32,
+        pub(super) bit_depth: aom_bit_depth_t,
+        pub(super) noise_estimate_enabled: bool,
+        pub(super) is_intra_only: bool,
+    }
+
+    #[inline]
+    pub(super) fn set_variance_partition_thresholds_core(
+        ctx: &ThresholdContext<'_>,
+        vbp_info: &mut VarBasedPartitionInfo,
+        qindex: i32,
+        content_lowsumdiff: i32,
+        extract_noise_level: impl FnOnce() -> noise_level,
+    ) {
+        if ctx.sf.part_sf.partition_search_type as i32 != VAR_BASED_PARTITION as i32 {
+            return;
+        }
+        let width = ctx.width;
+        let height = ctx.height;
+        let frame_number = ctx.frame_number;
+        let ac_q = av1_ac_quant_QTX(qindex, 0, ctx.bit_depth) as i32;
+        let noise_level = if !ctx.is_intra_only
+            && ctx.noise_estimate_enabled
+            && content_lowsumdiff != 0
+            && width * height > RESOLUTION_480P
+            && frame_number > 60
+        {
+            extract_noise_level()
+        } else {
+            kLow
+        };
+        let inputs = VbpThresholdInputs {
+            is_key_frame: ctx.is_intra_only,
+            ac_q,
+            current_qindex: ctx.base_qindex,
+            threshold_left_shift: ctx.sf.rt_sf.var_part_split_threshold_shift,
+            width,
+            height,
+            force_large_partition_blocks_intra: ctx.sf.rt_sf.force_large_partition_blocks_intra,
+            mode: ctx.oxcf.mode,
+            content: ctx.oxcf.tune_cfg.content,
+            speed: ctx.oxcf.speed,
+            noise_estimate_enabled: ctx.noise_estimate_enabled,
+            noise_level,
+            frame_number,
+            prefer_large_partition_blocks: ctx.sf.rt_sf.prefer_large_partition_blocks,
+            non_reference_frame: ctx.non_reference_frame,
+            frame_source_sad: ctx.rc.frame_source_sad,
+            high_motion_content_screen_rtc: ctx.rc.high_motion_content_screen_rtc,
+            var_part_based_on_qidx: ctx.sf.rt_sf.var_part_based_on_qidx,
+            disable_8x8_part_based_on_qidx: ctx.sf.part_sf.disable_8x8_part_based_on_qidx,
+            svc_temporal_layer_id: ctx.svc.temporal_layer_id,
+            svc_number_temporal_layers: ctx.svc.number_temporal_layers,
+            avg_source_sad: ctx.rc.avg_source_sad,
+            blk_sad: 0,
+            content_lowsumdiff,
+            source_sad_nonrd: 0,
+            source_sad_rd: 0,
+            is_segment_id_boosted: false,
+            lighting_change: 0,
+        };
+        compute_vbp_thresholds(&inputs, &mut vbp_info.thresholds);
+        vbp_info.threshold_minmax = (15 + (qindex >> 3)) as i64;
+    }
+
+    pub(super) struct VbpParams {
+        pub(super) width: i32,
+        pub(super) height: i32,
+        pub(super) sb_size: BLOCK_SIZE,
+        pub(super) mib_size: i32,
+        pub(super) bit_depth: aom_bit_depth_t,
+        pub(super) mi_rows: i32,
+        pub(super) mi_cols: i32,
+        pub(super) base_qindex: i32,
+        pub(super) frame_number: u32,
+        pub(super) num_planes: i32,
+        pub(super) is_intra_only: bool,
+        pub(super) svc_is_key_frame: bool,
+        pub(super) use_svc: i32,
+        pub(super) non_reference_frame: i32,
+        pub(super) set_ref_frame_config: i32,
+        pub(super) thresholds: [i64; 5],
+        pub(super) ref_frame_flags: i32,
+        pub(super) noise_enabled: bool,
+        pub(super) zeromv_skip_thresh_exit_part: [u32; BLOCK_SIZES_ALL as usize],
+        pub(super) tile_mi_col_end: i32,
+        pub(super) tile_mi_row_end: i32,
+        // sf fields
+        pub(super) skip_encoding_non_reference_slide_change: i32,
+        pub(super) var_part_split_threshold_shift: i32,
+        pub(super) force_large_partition_blocks_intra: i32,
+        pub(super) prefer_large_partition_blocks: i32,
+        pub(super) var_part_based_on_qidx: i32,
+        pub(super) disable_8x8_part_based_on_qidx: i32,
+        pub(super) use_nonrd_pick_mode: i32,
+        pub(super) use_nonrd_altref_frame: i32,
+        pub(super) use_comp_ref_nonrd: i32,
+        pub(super) ref_frame_comp_nonrd_2: i32,
+        pub(super) estimate_motion_for_var_based_partition: i32,
+        pub(super) nonrd_prune_ref_frame_search: i32,
+        pub(super) part_early_exit_zeromv: i32,
+        pub(super) set_zeromv_skip_based_on_source_sad: i32,
+        pub(super) increase_source_sad_thresh: i32,
+        pub(super) use_rtc_tf: i32,
+        pub(super) vbp_prune_16x16_split_using_min_max_sub_blk_var: bool,
+        pub(super) short_circuit_low_temp_var: i32,
+        // oxcf / rc / svc fields
+        pub(super) mode: MODE,
+        pub(super) content: aom_tune_content,
+        pub(super) speed: i32,
+        pub(super) enable_monochrome: bool,
+        pub(super) high_source_sad: i32,
+        pub(super) frame_source_sad: u64,
+        pub(super) avg_source_sad: u64,
+        pub(super) high_motion_content_screen_rtc: i32,
+        pub(super) percent_blocks_with_motion: i32,
+        pub(super) frames_since_key: i32,
+        pub(super) tl_id: i32,
+        pub(super) num_tl: i32,
+        pub(super) sl_id: i32,
+        pub(super) num_sl: i32,
+        pub(super) has_lower_q: i32,
+        // x / xd snapshot fields
+        pub(super) segment_id: i32,
+        pub(super) low_sumdiff: i32,
+        pub(super) source_sad_nonrd: SOURCE_SAD,
+        pub(super) source_sad_rd: SOURCE_SAD,
+        pub(super) lighting_change: i32,
+        pub(super) mb_right: i32,
+        pub(super) mb_bottom: i32,
+        pub(super) up_avail: bool,
+        pub(super) left_avail: bool,
+        pub(super) cur_buf_flags: i32,
+        pub(super) is_hbd: bool,
+        pub(super) chroma_ss_x: [i32; 2],
+        pub(super) chroma_ss_y: [i32; 2],
+        pub(super) xd_mi_row: i32,
+        pub(super) xd_mi_col: i32,
+        pub(super) mi_row: i32,
+        pub(super) mi_col: i32,
+        pub(super) has_sad_blk: bool,
+        pub(super) resolved_qindex: i32,
+        pub(super) is_segment_id_boosted: bool,
+        pub(super) setjmp_ok: bool,
+    }
+
+    pub(super) struct VbpSbOutputs {
+        pub(super) source_variance: u32,
+        pub(super) sb_me_partition: i32,
+        pub(super) sb_me_mv: int_mv,
+        pub(super) sb_col_scroll: i32,
+        pub(super) sb_row_scroll: i32,
+        pub(super) nonrd_prune_ref_frame_search: i32,
+        pub(super) color_sensitivity_sb: [u8; 2],
+        pub(super) color_sensitivity_sb_g: [u8; 2],
+        pub(super) color_sensitivity_sb_alt: [u8; 2],
+        pub(super) force_zeromv_skip_for_sb: i32,
+        pub(super) variance_low: Option<[u8; 105]>,
+    }
+
+    #[inline]
+    pub(super) fn apply_sb_outputs(x: &mut MACROBLOCK, out: &VbpSbOutputs) {
+        x.source_variance = out.source_variance;
+        x.sb_me_partition = out.sb_me_partition;
+        x.sb_me_mv = out.sb_me_mv;
+        x.sb_col_scroll = out.sb_col_scroll;
+        x.sb_row_scroll = out.sb_row_scroll;
+        x.nonrd_prune_ref_frame_search = out.nonrd_prune_ref_frame_search;
+        x.color_sensitivity_sb = out.color_sensitivity_sb;
+        x.color_sensitivity_sb_g = out.color_sensitivity_sb_g;
+        x.color_sensitivity_sb_alt = out.color_sensitivity_sb_alt;
+        x.force_zeromv_skip_for_sb = out.force_zeromv_skip_for_sb;
+        if let Some(v) = out.variance_low {
+            x.part_search_info.variance_low = v;
+        }
+    }
+
+    #[inline]
+    pub(super) fn init_last_ref_mi(mi: &mut MB_MODE_INFO, bs: BLOCK_SIZE) {
+        mi.ref_frame = [LAST_FRAME as _, NONE_FRAME as _];
+        mi.bsize = bs;
+        mi.mv[0].as_int = 0;
+        mi.interp_filters = crate::av1::common::filter::av1_broadcast_interp_filter(BILINEAR);
+    }
+
+    #[inline]
+    pub(super) fn select_ref_mi(
+        mi: &mut MB_MODE_INFO,
+        ch: PartitionRefChoice,
+    ) -> MV_REFERENCE_FRAME {
+        let rf = if ch == PartitionRefChoice::Golden {
+            GOLDEN_FRAME as MV_REFERENCE_FRAME
+        } else {
+            ALTREF_FRAME as MV_REFERENCE_FRAME
+        };
+        mi.ref_frame[0] = rf;
+        mi.mv[0].as_int = 0;
+        rf
+    }
+
+    #[inline]
+    pub(super) fn neighbor_last_mv(
+        mode: PREDICTION_MODE,
+        ref0: MV_REFERENCE_FRAME,
+        mv0: MV,
+    ) -> Option<MV> {
+        (mode as i32 >= INTRA_MODE_END as i32 && ref0 as i32 == LAST_FRAME).then_some(mv0)
+    }
+
+    #[inline]
+    pub(super) fn is_ref_scaled(crop_w: i32, crop_h: i32, w: i32, h: i32) -> bool {
+        crop_h != h || crop_w != w
+    }
+
+    #[inline]
+    pub(super) fn luma_view_dims(
+        is_small_sb: bool,
+        mb_right: i32,
+        mb_bottom: i32,
+    ) -> (usize, usize) {
+        let dim = if is_small_sb { 64i32 } else { 128 };
+        let pw = if mb_right < 0 {
+            dim + (mb_right >> 3)
+        } else {
+            dim
+        };
+        let ph = if mb_bottom < 0 {
+            dim + (mb_bottom >> 3)
+        } else {
+            dim
+        };
+        let cols = ((pw + 7) & !7).clamp(0, dim) as usize;
+        let rows = ((ph + 7) & !7).clamp(0, dim) as usize;
+        (rows, cols)
+    }
+
+    impl VbpParams {
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn extract(
+            sf: &SPEED_FEATURES,
+            oxcf: &AV1EncoderConfig,
+            rc: &RATE_CONTROL,
+            svc: &SVC,
+            roi: &aom_roi_map_t,
+            vbp_info: &VarBasedPartitionInfo,
+            zeromv_skip_thresh_exit_part: &[u32; BLOCK_SIZES_ALL as usize],
+            rtc_ref: &RTC_REF,
+            seq_params: &SequenceHeader,
+            tile: &TileInfo,
+            cm_parts: (
+                &CommonModeInfoParams,
+                &CommonQuantParams,
+                &segmentation,
+                &DeltaQInfo,
+                &CurrentFrame,
+            ),
+            x: &MACROBLOCK,
+            mbmi0: &MB_MODE_INFO,
+            cur_buf_flags: i32,
+            flags: (i32, bool, bool, i32, i32, bool, bool, bool, bool),
+            dims: (i32, i32, i32, i32),
+        ) -> (Self, VbpSbOutputs) {
+            let (mi_params, qp, seg, dq, cf) = cm_parts;
+            let (mi_rows, mi_cols, base_qindex, seg_enabled, delta_q_present_flag, frame_number) = (
+                mi_params.mi_rows,
+                mi_params.mi_cols,
+                qp.base_qindex,
+                seg.enabled,
+                dq.delta_q_present_flag,
+                cf.frame_number,
+            );
+            let (
+                use_svc,
+                svc_is_key_frame,
+                is_intra_only,
+                num_planes,
+                ref_frame_flags,
+                noise_enabled,
+                is_hbd,
+                has_sad_blk,
+                setjmp_ok,
+            ) = flags;
+            let (width, height, mi_row, mi_col) = dims;
+            let xd = &x.e_mbd;
+            let segment_id = mbmi0.segment_id() as i32;
+            let is_segment_id_boosted = oxcf.q_cfg.aq_mode as i32 == CYCLIC_REFRESH_AQ as i32
+                && seg_enabled != 0
+                && cyclic_refresh_segment_id_boosted(segment_id) != 0;
+            let sb_qindex = clamp(
+                if delta_q_present_flag != 0 {
+                    base_qindex + x.delta_qindex
+                } else {
+                    base_qindex
+                },
+                0,
+                QINDEX_RANGE - 1,
+            );
+            let resolved_qindex = if is_segment_id_boosted || roi.delta_qp_enabled != 0 {
+                crate::av1::common::quant_common::get_qindex(seg, segment_id, sb_qindex)
+            } else {
+                sb_qindex
+            };
+            let p = Self {
+                width,
+                height,
+                sb_size: seq_params.sb_size,
+                mib_size: seq_params.mib_size,
+                bit_depth: seq_params.bit_depth,
+                mi_rows,
+                mi_cols,
+                base_qindex,
+                frame_number,
+                num_planes,
+                is_intra_only,
+                svc_is_key_frame,
+                use_svc,
+                non_reference_frame: rtc_ref.non_reference_frame,
+                set_ref_frame_config: rtc_ref.set_ref_frame_config,
+                thresholds: vbp_info.thresholds,
+                ref_frame_flags,
+                noise_enabled,
+                zeromv_skip_thresh_exit_part: *zeromv_skip_thresh_exit_part,
+                tile_mi_col_end: tile.mi_col_end,
+                tile_mi_row_end: tile.mi_row_end,
+                skip_encoding_non_reference_slide_change: sf
+                    .rt_sf
+                    .skip_encoding_non_reference_slide_change,
+                var_part_split_threshold_shift: sf.rt_sf.var_part_split_threshold_shift,
+                force_large_partition_blocks_intra: sf.rt_sf.force_large_partition_blocks_intra,
+                prefer_large_partition_blocks: sf.rt_sf.prefer_large_partition_blocks,
+                var_part_based_on_qidx: sf.rt_sf.var_part_based_on_qidx,
+                disable_8x8_part_based_on_qidx: sf.part_sf.disable_8x8_part_based_on_qidx,
+                use_nonrd_pick_mode: sf.rt_sf.use_nonrd_pick_mode,
+                use_nonrd_altref_frame: sf.rt_sf.use_nonrd_altref_frame,
+                use_comp_ref_nonrd: sf.rt_sf.use_comp_ref_nonrd,
+                ref_frame_comp_nonrd_2: sf.rt_sf.ref_frame_comp_nonrd[2],
+                estimate_motion_for_var_based_partition: sf
+                    .rt_sf
+                    .estimate_motion_for_var_based_partition,
+                nonrd_prune_ref_frame_search: sf.rt_sf.nonrd_prune_ref_frame_search,
+                part_early_exit_zeromv: sf.rt_sf.part_early_exit_zeromv,
+                set_zeromv_skip_based_on_source_sad: sf.rt_sf.set_zeromv_skip_based_on_source_sad,
+                increase_source_sad_thresh: sf.rt_sf.increase_source_sad_thresh,
+                use_rtc_tf: sf.rt_sf.use_rtc_tf,
+                vbp_prune_16x16_split_using_min_max_sub_blk_var: sf
+                    .rt_sf
+                    .vbp_prune_16x16_split_using_min_max_sub_blk_var,
+                short_circuit_low_temp_var: sf.rt_sf.short_circuit_low_temp_var,
+                mode: oxcf.mode,
+                content: oxcf.tune_cfg.content,
+                speed: oxcf.speed,
+                enable_monochrome: oxcf.tool_cfg.enable_monochrome,
+                high_source_sad: rc.high_source_sad,
+                frame_source_sad: rc.frame_source_sad,
+                avg_source_sad: rc.avg_source_sad,
+                high_motion_content_screen_rtc: rc.high_motion_content_screen_rtc,
+                percent_blocks_with_motion: rc.percent_blocks_with_motion,
+                frames_since_key: rc.frames_since_key,
+                tl_id: svc.temporal_layer_id,
+                num_tl: svc.number_temporal_layers,
+                sl_id: svc.spatial_layer_id,
+                num_sl: svc.number_spatial_layers,
+                has_lower_q: svc.has_lower_quality_layer,
+                segment_id: mbmi0.segment_id() as i32,
+                low_sumdiff: x.content_state_sb.low_sumdiff,
+                source_sad_nonrd: x.content_state_sb.source_sad_nonrd,
+                source_sad_rd: x.content_state_sb.source_sad_rd,
+                lighting_change: x.content_state_sb.lighting_change,
+                mb_right: xd.mb_to_right_edge,
+                mb_bottom: xd.mb_to_bottom_edge,
+                up_avail: xd.up_available,
+                left_avail: xd.left_available,
+                cur_buf_flags,
+                is_hbd,
+                chroma_ss_x: [xd.plane[1].subsampling_x, xd.plane[2].subsampling_x],
+                chroma_ss_y: [xd.plane[1].subsampling_y, xd.plane[2].subsampling_y],
+                xd_mi_row: xd.mi_row,
+                xd_mi_col: xd.mi_col,
+                mi_row,
+                mi_col,
+                has_sad_blk,
+                resolved_qindex,
+                is_segment_id_boosted,
+                setjmp_ok,
+            };
+            let out = VbpSbOutputs {
+                source_variance: x.source_variance,
+                sb_me_partition: x.sb_me_partition,
+                sb_me_mv: x.sb_me_mv,
+                sb_col_scroll: x.sb_col_scroll,
+                sb_row_scroll: x.sb_row_scroll,
+                nonrd_prune_ref_frame_search: x.nonrd_prune_ref_frame_search,
+                color_sensitivity_sb: x.color_sensitivity_sb,
+                color_sensitivity_sb_g: x.color_sensitivity_sb_g,
+                color_sensitivity_sb_alt: x.color_sensitivity_sb_alt,
+                force_zeromv_skip_for_sb: x.force_zeromv_skip_for_sb,
+                variance_low: None,
+            };
+            (p, out)
+        }
+    }
+
+    pub(super) enum PlaneView<'a> {
+        U8([&'a [u8]; 128]),
+        U16([&'a [u16]; 128]),
+    }
+
+    impl PlaneView<'_> {
+        #[inline(always)]
+        pub(super) fn avg_4x4(&self, x: i32, y: i32) -> i32 {
+            let (x, y) = (x as usize, y as usize);
+            let mut sum = 0i32;
+            match self {
+                PlaneView::U8(rows) => {
+                    for r in 0..4 {
+                        let row = &rows[y + r][x..x + 4];
+                        for &px in row {
+                            sum = sum.wrapping_add(i32::from(px));
+                        }
+                    }
+                }
+                PlaneView::U16(rows) => {
+                    for r in 0..4 {
+                        let row = &rows[y + r][x..x + 4];
+                        for &px in row {
+                            sum = sum.wrapping_add(i32::from(px));
+                        }
+                    }
+                }
+            }
+            ((sum + 8) >> 4) as u32 as i32
+        }
+
+        #[inline(always)]
+        pub(super) fn avg_8x8(&self, x: i32, y: i32) -> i32 {
+            let (x, y) = (x as usize, y as usize);
+            let mut sum = 0i32;
+            match self {
+                PlaneView::U8(rows) => {
+                    for r in 0..8 {
+                        let row = &rows[y + r][x..x + 8];
+                        for &px in row {
+                            sum = sum.wrapping_add(i32::from(px));
+                        }
+                    }
+                }
+                PlaneView::U16(rows) => {
+                    for r in 0..8 {
+                        let row = &rows[y + r][x..x + 8];
+                        for &px in row {
+                            sum = sum.wrapping_add(i32::from(px));
+                        }
+                    }
+                }
+            }
+            ((sum + 32) >> 6) as u32 as i32
+        }
+
+        #[inline(always)]
+        pub(super) fn avg_8x8_quad(&self, x16: i32, y16: i32) -> [i32; 4] {
+            [
+                self.avg_8x8(x16, y16),
+                self.avg_8x8(x16 + 8, y16),
+                self.avg_8x8(x16, y16 + 8),
+                self.avg_8x8(x16 + 8, y16 + 8),
+            ]
+        }
+    }
+
+    pub(super) enum VbpOp {
+        SetFixedPart(BLOCK_SIZE),
+        ReadBlkSad(isize),
+        ExtractNoiseLevel,
+        CheckLastRef,
+        SourceVariance(BLOCK_SIZE),
+        AltRefSad(MV_REFERENCE_FRAME, BLOCK_SIZE, bool),
+        SetupLastRef(bool, BLOCK_SIZE),
+        IntProMe(BLOCK_SIZE, i32, i32, bool),
+        SubpelLimits,
+        MiMv0,
+        NeighborMv(bool),
+        FullMvSad(BLOCK_SIZE, FULLPEL_MV),
+        SetMiMv0(MV),
+        SelectRef(PartitionRefChoice),
+        FinalizePred(bool, bool, BLOCK_SIZE),
+        ChromaSad(i32, BLOCK_SIZE, Option<MV_REFERENCE_FRAME>, bool),
+        AllocVt,
+        SetBsize(i32, i32, BLOCK_SIZE),
+        TopBsize,
+        MiBsize(i32, i32),
+    }
+
+    pub(super) enum VbpRes {
+        Unit,
+        Bool(bool),
+        U64(u64),
+        U32(u32),
+        Noise(noise_level),
+        LastRef(bool, bool),
+        IntProMe(u32, u32),
+        Limits(SubpelMvLimits),
+        Mv(MV),
+        OptMv(Option<MV>),
+        Bsize(BLOCK_SIZE),
+        OptBsize(Option<BLOCK_SIZE>),
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn fill_variance_tree_leaves(
+        p: &VbpParams,
+        is_key_frame: bool,
+        is_small_sb: bool,
+        num_64x64_blocks: usize,
+        src: &PlaneView<'_>,
+        dst: Option<&PlaneView<'_>>,
+        thresholds: &[i64; 5],
+        tree: &mut VarTree,
+        force_split: &mut [PART_EVAL_STATUS; 85],
+        avg_16x16: &mut [[i32; 4]; 4],
+        maxvar_16x16: &mut [[i32; 4]; 4],
+        minvar_16x16: &mut [[i32; 4]; 4],
+    ) {
+        c_assert!(
+            !is_key_frame || dst.is_none(),
+            c"IMPLIES(is_key_frame, dst_buf == NULL)",
+            c"upstream/aom/av1/encoder/var_based_part.c",
+            1120,
+            c"fill_variance_tree_leaves"
+        );
+        let mut pixels_wide = if is_small_sb { 64 } else { 128 };
+        let mut pixels_high = if is_small_sb { 64 } else { 128 };
+        if p.mb_right < 0 {
+            pixels_wide += p.mb_right >> 3;
+        }
+        if p.mb_bottom < 0 {
+            pixels_high += p.mb_bottom >> 3;
+        }
+        let border_offset_4x4 = if !is_key_frame && p.use_rtc_tf != 0 {
+            4
+        } else {
+            0
+        };
+
+        for blk64_idx in 0..num_64x64_blocks {
+            let x64_idx = ((blk64_idx as i32) & 0x1) << 6;
+            let y64_idx = ((blk64_idx as i32) >> 0x1) << 6;
+            let blk64_scale_idx = blk64_idx << 2;
+            force_split[blk64_idx + 1] = PART_EVAL_ALL as PART_EVAL_STATUS;
+            let sub64 = &mut tree.sub64[blk64_idx];
+
+            for lvl1_idx in 0..4 {
+                let x32_idx = x64_idx + (((lvl1_idx as i32) & 0x1) << 5);
+                let y32_idx = y64_idx + (((lvl1_idx as i32) >> 0x1) << 5);
+                let lvl1_scale_idx = (blk64_scale_idx + lvl1_idx) << 2;
+                force_split[5 + blk64_scale_idx + lvl1_idx] = PART_EVAL_ALL as PART_EVAL_STATUS;
+                avg_16x16[blk64_idx][lvl1_idx] = 0;
+                maxvar_16x16[blk64_idx][lvl1_idx] = 0;
+                minvar_16x16[blk64_idx][lvl1_idx] = i32::MAX;
+
+                for lvl2_idx in 0..4 {
+                    let x16_idx = x32_idx + (((lvl2_idx as i32) & 0x1) << 4);
+                    let y16_idx = y32_idx + (((lvl2_idx as i32) >> 0x1) << 4);
+                    let split_index = 21 + lvl1_scale_idx + lvl2_idx;
+                    force_split[split_index] = PART_EVAL_ALL as PART_EVAL_STATUS;
+
+                    if is_key_frame {
+                        for lvl3_idx in 0..4 {
+                            let x8_idx = x16_idx + (((lvl3_idx as i32) & 0x1) << 3);
+                            let y8_idx = y16_idx + (((lvl3_idx as i32) >> 0x1) << 3);
+                            let mut leaves4 = [make_vpartvar(0, 0, 0); 4];
+                            for idx in 0..4 {
+                                let x4_idx = x8_idx + (((idx as i32) & 0x1) << 2);
+                                let y4_idx = y8_idx + (((idx as i32) >> 0x1) << 2);
+                                if x4_idx < pixels_wide - border_offset_4x4
+                                    && y4_idx < pixels_high - border_offset_4x4
+                                {
+                                    let sum = src.avg_4x4(x4_idx, y4_idx) - 128;
+                                    leaves4[idx] = make_vpartvar((sum * sum) as u32, sum, 0);
+                                }
+                            }
+                            sub64.b8_none[lvl1_idx][lvl2_idx][lvl3_idx] =
+                                fill_variance_node(leaves4).none;
+                        }
+                    } else {
+                        let dst_v = dst.expect("non-null dst_buf on inter frame");
+                        let mut leaves8 = [make_vpartvar(0, 0, 0); 4];
+                        if !p.is_hbd && all_blks_inside(x16_idx, y16_idx, pixels_wide, pixels_high)
+                        {
+                            let src_avg = src.avg_8x8_quad(x16_idx, y16_idx);
+                            let dst_avg = dst_v.avg_8x8_quad(x16_idx, y16_idx);
+                            for idx in 0..4 {
+                                let sum = src_avg[idx] - dst_avg[idx];
+                                leaves8[idx] = make_vpartvar((sum * sum) as u32, sum, 0);
+                            }
+                        } else {
+                            for idx in 0..4 {
+                                let x8_idx = x16_idx + (((idx as i32) & 0x1) << 3);
+                                let y8_idx = y16_idx + (((idx as i32) >> 0x1) << 3);
+                                if x8_idx < pixels_wide && y8_idx < pixels_high {
+                                    let sum =
+                                        src.avg_8x8(x8_idx, y8_idx) - dst_v.avg_8x8(x8_idx, y8_idx);
+                                    leaves8[idx] = make_vpartvar((sum * sum) as u32, sum, 0);
+                                }
+                            }
+                        }
+                        sub64.b8_none[lvl1_idx][lvl2_idx] = leaves8;
+                        sub64.b16[lvl1_idx][lvl2_idx] = fill_variance_node(leaves8);
+                        let val_none_var =
+                            compute_variance(&mut sub64.b16[lvl1_idx][lvl2_idx].none);
+                        avg_16x16[blk64_idx][lvl1_idx] += val_none_var;
+                        if val_none_var < minvar_16x16[blk64_idx][lvl1_idx] {
+                            minvar_16x16[blk64_idx][lvl1_idx] = val_none_var;
+                        }
+                        if val_none_var > maxvar_16x16[blk64_idx][lvl1_idx] {
+                            maxvar_16x16[blk64_idx][lvl1_idx] = val_none_var;
+                        }
+                        if val_none_var as i64 > thresholds[3] {
+                            force_split[split_index] = PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
+                            force_split[5 + blk64_scale_idx + lvl1_idx] =
+                                PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
+                            force_split[blk64_idx + 1] = PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
+                            force_split[0] = PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn choose_var_based_partitioning_core(
+        p: &VbpParams,
+        out: &mut VbpSbOutputs,
+        host: &mut impl FnMut(VbpOp) -> VbpRes,
+        with_luma: impl FnOnce(
+            usize,
+            usize,
+            bool,
+            &mut dyn FnMut(&PlaneView<'_>, Option<&PlaneView<'_>>),
+        ),
+    ) -> i32 {
+        let mut is_key_frame = p.is_intra_only || (p.use_svc != 0 && p.svc_is_key_frame);
+        c_assert!(
+            p.sb_size as i32 == BLOCK_64X64 as i32 || p.sb_size as i32 == BLOCK_128X128 as i32,
+            c"cm->seq_params->sb_size == BLOCK_64X64 || cm->seq_params->sb_size == BLOCK_128X128",
+            c"upstream/aom/av1/encoder/var_based_part.c",
+            1638,
+            c"av1_choose_var_based_partitioning"
+        );
+        let is_small_sb = p.sb_size as i32 == BLOCK_64X64 as i32;
+        let num_64x64_blocks = if is_small_sb { 1usize } else { 4usize };
+        let bsize = if is_small_sb {
+            BLOCK_64X64 as BLOCK_SIZE
+        } else {
+            BLOCK_128X128 as BLOCK_SIZE
+        };
+
+        if p.skip_encoding_non_reference_slide_change != 0
+            && p.high_source_sad != 0
+            && p.non_reference_frame != 0
+        {
+            host(VbpOp::SetFixedPart(bsize));
+            out.force_zeromv_skip_for_sb = 1;
+            return 0;
+        }
+
+        let mut thresholds = p.thresholds;
+        let mut blk_sad = 0u64;
+        if p.has_sad_blk && p.sl_id == p.num_sl - 1 {
+            let sb_size_by_mb = if p.sb_size as i32 == BLOCK_128X128 as i32 {
+                p.mib_size >> 1
+            } else {
+                p.mib_size
+            };
+            let sb_cols = (p.mi_cols + sb_size_by_mb - 1) / sb_size_by_mb;
+            let sbi_col = p.mi_col / sb_size_by_mb;
+            let sbi_row = p.mi_row / sb_size_by_mb;
+            let VbpRes::U64(v) = host(VbpOp::ReadBlkSad((sbi_col + sbi_row * sb_cols) as isize))
+            else {
+                unreachable!();
+            };
+            blk_sad = v;
+        }
+
+        let is_segment_id_boosted = p.is_segment_id_boosted;
+        let qindex = p.resolved_qindex;
+        let thresh_noise_level = if !p.is_intra_only
+            && p.noise_enabled
+            && p.low_sumdiff != 0
+            && p.width * p.height > RESOLUTION_480P
+            && p.frame_number > 60
+        {
+            let VbpRes::Noise(n) = host(VbpOp::ExtractNoiseLevel) else {
+                unreachable!();
+            };
+            n
+        } else {
+            kLow
+        };
+        let thresh_inputs = VbpThresholdInputs {
+            is_key_frame: p.is_intra_only,
+            ac_q: av1_ac_quant_QTX(qindex, 0, p.bit_depth) as i32,
+            current_qindex: p.base_qindex,
+            threshold_left_shift: p.var_part_split_threshold_shift,
+            width: p.width,
+            height: p.height,
+            force_large_partition_blocks_intra: p.force_large_partition_blocks_intra,
+            mode: p.mode,
+            content: p.content,
+            speed: p.speed,
+            noise_estimate_enabled: p.noise_enabled,
+            noise_level: thresh_noise_level,
+            frame_number: p.frame_number,
+            prefer_large_partition_blocks: p.prefer_large_partition_blocks,
+            non_reference_frame: p.non_reference_frame,
+            frame_source_sad: p.frame_source_sad,
+            high_motion_content_screen_rtc: p.high_motion_content_screen_rtc,
+            var_part_based_on_qidx: p.var_part_based_on_qidx,
+            disable_8x8_part_based_on_qidx: p.disable_8x8_part_based_on_qidx,
+            svc_temporal_layer_id: p.tl_id,
+            svc_number_temporal_layers: p.num_tl,
+            avg_source_sad: p.avg_source_sad,
+            blk_sad,
+            content_lowsumdiff: p.low_sumdiff,
+            source_sad_nonrd: p.source_sad_nonrd as i32,
+            source_sad_rd: p.source_sad_rd as i32,
+            is_segment_id_boosted,
+            lighting_change: p.lighting_change,
+        };
+        compute_vbp_thresholds(&thresh_inputs, &mut thresholds);
+        out.variance_low = Some([0u8; 105]);
+
+        let mut scaled_ref_last = false;
+        let mut has_last_ref = false;
+        if !p.is_intra_only {
+            let VbpRes::LastRef(force_kf, scaled) = host(VbpOp::CheckLastRef) else {
+                unreachable!();
+            };
+            scaled_ref_last = scaled;
+            has_last_ref = !force_kf;
+            if force_kf {
+                is_key_frame = true;
+            }
+        }
+
+        out.source_variance = u32::MAX;
+        if p.use_nonrd_pick_mode != 0 && p.source_sad_nonrd as u32 > kLowSad as u32 {
+            let VbpRes::U32(sv) = host(VbpOp::SourceVariance(p.sb_size)) else {
+                unreachable!();
+            };
+            out.source_variance = sv;
+        }
+
+        let mut y_sad = u32::MAX;
+        let mut y_sad_g = u32::MAX;
+        let mut y_sad_alt = u32::MAX;
+        let mut y_sad_last = u32::MAX;
+        let mut ref_frame_partition = LAST_FRAME as MV_REFERENCE_FRAME;
+        let mut is_zero_motion = true;
+        let mut has_dst_buf = false;
+
+        if !is_key_frame {
+            c_assert!(
+                has_last_ref,
+                c"yv12 != NULL",
+                c"upstream/aom/av1/encoder/var_based_part.c",
+                1405,
+                c"setup_planes"
+            );
+            let use_last_ref = (p.ref_frame_flags & AOM_LAST_FLAG as i32) != 0 || p.num_sl > 1;
+            let use_golden_ref = (p.ref_frame_flags & AOM_GOLD_FLAG as i32) != 0;
+            let use_alt_ref = p.set_ref_frame_config != 0
+                || p.use_nonrd_altref_frame != 0
+                || (p.use_comp_ref_nonrd != 0 && p.ref_frame_comp_nonrd_2 == 1);
+
+            if (p.num_sl == 1 || p.has_lower_q != 0)
+                && use_golden_ref
+                && (p.source_sad_nonrd as u32 != kZeroSad as u32 || !use_last_ref)
+            {
+                let VbpRes::U32(sad) = host(VbpOp::AltRefSad(
+                    GOLDEN_FRAME as MV_REFERENCE_FRAME,
+                    bsize,
+                    use_last_ref,
+                )) else {
+                    unreachable!();
+                };
+                y_sad_g = sad;
+            }
+            if (p.num_sl == 1 || p.has_lower_q != 0)
+                && use_alt_ref
+                && (p.ref_frame_flags & AOM_ALT_FLAG as i32) != 0
+                && (p.source_sad_nonrd as u32 != kZeroSad as u32 || !use_last_ref)
+            {
+                let VbpRes::U32(sad) = host(VbpOp::AltRefSad(
+                    ALTREF_FRAME as MV_REFERENCE_FRAME,
+                    bsize,
+                    use_last_ref,
+                )) else {
+                    unreachable!();
+                };
+                y_sad_alt = sad;
+            }
+
+            if use_last_ref {
+                host(VbpOp::SetupLastRef(scaled_ref_last, p.sb_size));
+                let mut est_motion = p.estimate_motion_for_var_based_partition;
+                if est_motion > 2 && p.source_sad_nonrd as i32 > kMedSad as i32 {
+                    est_motion = 2;
+                }
+                if (est_motion == 1 || est_motion == 2)
+                    && p.mb_right >= 0
+                    && p.mb_bottom >= 0
+                    && out.source_variance > 100
+                    && p.source_sad_nonrd as i32 > kLowSad as i32
+                {
+                    let (large_search, col_sw, row_sw) = int_pro_me_search_sizes(
+                        p.content,
+                        p.source_sad_nonrd as i32,
+                        p.width,
+                        p.height,
+                        p.high_motion_content_screen_rtc,
+                        p.sb_size,
+                    );
+                    let VbpRes::IntProMe(me_sad, y_sad_zero) =
+                        host(VbpOp::IntProMe(p.sb_size, col_sw, row_sw, large_search))
+                    else {
+                        unreachable!();
+                    };
+                    y_sad = me_sad;
+                    if large_search {
+                        let thresh_sad = if p.sb_size as i32 == BLOCK_128X128 as i32 {
+                            50000u32
+                        } else {
+                            20000u32
+                        };
+                        if y_sad < (y_sad_zero >> 1) && y_sad < thresh_sad {
+                            let VbpRes::Mv(mv0) = host(VbpOp::MiMv0) else {
+                                unreachable!();
+                            };
+                            out.sb_me_partition = 1;
+                            out.sb_me_mv = int_mv { as_mv: mv0 };
+                            if p.tl_id == 0 {
+                                if (mv0.col as i32).wrapping_abs() > 16 && mv0.row == 0 {
+                                    out.sb_col_scroll += 1;
+                                } else if (mv0.row as i32).wrapping_abs() > 16 && mv0.col == 0 {
+                                    out.sb_row_scroll += 1;
+                                }
+                            }
+                        } else {
+                            out.sb_me_partition = 0;
+                            y_sad = y_sad_zero;
+                            host(VbpOp::SetMiMv0(MV { row: 0, col: 0 }));
+                        }
+                    }
+                }
+                if y_sad == u32::MAX {
+                    let VbpRes::U32(sad) = host(VbpOp::FullMvSad(bsize, kZeroFullMv)) else {
+                        unreachable!();
+                    };
+                    y_sad = sad;
+                }
+                if est_motion >= 2
+                    && (p.up_avail || p.left_avail)
+                    && !(est_motion > 2 && p.source_sad_nonrd as i32 > kMedSad as i32)
+                {
+                    let mut above_y_sad = u32::MAX;
+                    let mut left_y_sad = u32::MAX;
+                    let mut above_mv = kZeroFullMv;
+                    let mut left_mv = kZeroFullMv;
+                    let VbpRes::Limits(subpel_mv_limits) = host(VbpOp::SubpelLimits) else {
+                        unreachable!();
+                    };
+                    let VbpRes::Mv(cur_mv0) = host(VbpOp::MiMv0) else {
+                        unreachable!();
+                    };
+                    let best_mv = get_fullmv_from_mv(&cur_mv0);
+                    let multi = if est_motion > 2 && p.source_sad_nonrd as i32 > kLowSad as i32 {
+                        7u32
+                    } else {
+                        8u32
+                    };
+                    if p.up_avail {
+                        let VbpRes::OptMv(opt_mv) = host(VbpOp::NeighborMv(true)) else {
+                            unreachable!();
+                        };
+                        if let Some(mut temp) = opt_mv {
+                            clamp_mv(&mut temp, &subpel_mv_limits);
+                            above_mv = get_fullmv_from_mv(&temp);
+                            if mv_distance(best_mv, above_mv) > 0 {
+                                let VbpRes::U32(sad) = host(VbpOp::FullMvSad(bsize, above_mv))
+                                else {
+                                    unreachable!();
+                                };
+                                above_y_sad = sad;
+                            }
+                        }
+                    }
+                    if p.left_avail {
+                        let VbpRes::OptMv(opt_mv) = host(VbpOp::NeighborMv(false)) else {
+                            unreachable!();
+                        };
+                        if let Some(mut temp) = opt_mv {
+                            clamp_mv(&mut temp, &subpel_mv_limits);
+                            left_mv = get_fullmv_from_mv(&temp);
+                            if mv_distance(best_mv, left_mv) > 0
+                                && mv_distance(above_mv, left_mv) > 0
+                            {
+                                let VbpRes::U32(sad) = host(VbpOp::FullMvSad(bsize, left_mv))
+                                else {
+                                    unreachable!();
+                                };
+                                left_y_sad = sad;
+                            }
+                        }
+                    }
+                    if above_y_sad < (multi.wrapping_mul(y_sad) >> 3) && above_y_sad < left_y_sad {
+                        y_sad = above_y_sad;
+                        let mut mv = get_mv_from_fullmv(&above_mv);
+                        clamp_mv(&mut mv, &subpel_mv_limits);
+                        host(VbpOp::SetMiMv0(mv));
+                    }
+                    if left_y_sad < (multi.wrapping_mul(y_sad) >> 3) && left_y_sad < above_y_sad {
+                        y_sad = left_y_sad;
+                        let mut mv = get_mv_from_fullmv(&left_mv);
+                        clamp_mv(&mut mv, &subpel_mv_limits);
+                        host(VbpOp::SetMiMv0(mv));
+                    }
+                }
+                y_sad_last = y_sad;
+            }
+
+            let choice = choose_partition_ref(p.sl_id, p.has_lower_q, y_sad, y_sad_g, y_sad_alt);
+            match choice {
+                PartitionRefChoice::Golden => {
+                    y_sad = y_sad_g;
+                    ref_frame_partition = GOLDEN_FRAME as MV_REFERENCE_FRAME;
+                    out.nonrd_prune_ref_frame_search = 0;
+                    out.sb_me_partition = 0;
+                    host(VbpOp::SelectRef(choice));
+                }
+                PartitionRefChoice::Altref => {
+                    y_sad = y_sad_alt;
+                    ref_frame_partition = ALTREF_FRAME as MV_REFERENCE_FRAME;
+                    out.nonrd_prune_ref_frame_search = 0;
+                    out.sb_me_partition = 0;
+                    host(VbpOp::SelectRef(choice));
+                }
+                PartitionRefChoice::Last => {
+                    ref_frame_partition = LAST_FRAME as MV_REFERENCE_FRAME;
+                    out.nonrd_prune_ref_frame_search = p.nonrd_prune_ref_frame_search;
+                }
+            }
+            let VbpRes::Mv(cur_mv0) = host(VbpOp::MiMv0) else {
+                unreachable!();
+            };
+            is_zero_motion = cur_mv0.row == 0 && cur_mv0.col == 0;
+            let VbpRes::Bool(has_dst) = host(VbpOp::FinalizePred(
+                is_zero_motion,
+                scaled_ref_last,
+                p.sb_size,
+            )) else {
+                unreachable!();
+            };
+            has_dst_buf = has_dst;
+        }
+
+        let mut uv_sad = [0u32; 2];
+        if !is_key_frame && !p.enable_monochrome {
+            let (shift_upper, shift_lower, fac_uv) = chroma_check_params(
+                p.content,
+                p.width,
+                p.height,
+                p.high_source_sad,
+                p.percent_blocks_with_motion,
+                p.frame_source_sad,
+                p.source_sad_nonrd as i32,
+                out.source_variance,
+            );
+            let mut uv_sad_g = 0u32;
+            let mut uv_sad_alt = 0u32;
+            for plane in AOM_PLANE_U..MAX_MB_PLANE {
+                let c_idx = (plane - 1) as usize;
+                let bs = get_plane_block_size(bsize, p.chroma_ss_x[c_idx], p.chroma_ss_y[c_idx]);
+                if bs as i32 != BLOCK_INVALID as i32 {
+                    let VbpRes::U32(uv) = host(VbpOp::ChromaSad(plane, bs, None, !is_zero_motion))
+                    else {
+                        unreachable!();
+                    };
+                    uv_sad[c_idx] = uv;
+                    if y_sad_g != u32::MAX {
+                        let VbpRes::U32(v) = host(VbpOp::ChromaSad(
+                            plane,
+                            bs,
+                            Some(GOLDEN_FRAME as MV_REFERENCE_FRAME),
+                            false,
+                        )) else {
+                            unreachable!();
+                        };
+                        uv_sad_g = v;
+                    }
+                    if y_sad_alt != u32::MAX {
+                        let VbpRes::U32(v) = host(VbpOp::ChromaSad(
+                            plane,
+                            bs,
+                            Some(ALTREF_FRAME as MV_REFERENCE_FRAME),
+                            false,
+                        )) else {
+                            unreachable!();
+                        };
+                        uv_sad_alt = v;
+                    }
+                }
+                out.color_sensitivity_sb[c_idx] =
+                    classify_color_sensitivity(uv_sad[c_idx], y_sad_last, shift_upper, shift_lower);
+                out.color_sensitivity_sb_g[c_idx] =
+                    u8::from(uv_sad_g > y_sad_g.wrapping_div(fac_uv));
+                out.color_sensitivity_sb_alt[c_idx] =
+                    u8::from(uv_sad_alt > y_sad_alt.wrapping_div(fac_uv));
+            }
+        }
+
+        out.force_zeromv_skip_for_sb = 0;
+        c_assert!(
+            p.setjmp_ok,
+            c"(xd->error_info)->setjmp",
+            c"upstream/aom/av1/encoder/var_based_part.c",
+            1761,
+            c"av1_choose_var_based_partitioning"
+        );
+        host(VbpOp::AllocVt);
+
+        let mi_mv0_zero = {
+            let VbpRes::Mv(mv0) = host(VbpOp::MiMv0) else {
+                unreachable!();
+            };
+            mv0.row == 0 && mv0.col == 0
+        };
+        if !is_key_frame
+            && p.part_early_exit_zeromv != 0
+            && p.frames_since_key > 30
+            && p.segment_id == CR_SEGMENT_ID_BASE
+            && ref_frame_partition as i32 == LAST_FRAME as i32
+            && mi_mv0_zero
+        {
+            match decide_force_zeromv_skip(
+                p.set_zeromv_skip_based_on_source_sad,
+                p.source_sad_nonrd,
+                p.increase_source_sad_thresh,
+                p.part_early_exit_zeromv,
+                p.sb_size,
+                p.tile_mi_col_end,
+                p.tile_mi_row_end,
+                p.mi_row,
+                p.mi_col,
+                y_sad,
+                uv_sad,
+                p.zeromv_skip_thresh_exit_part[bsize as usize],
+            ) {
+                ZeromvSkipDecision::EarlyExit => {
+                    host(VbpOp::SetBsize(p.mi_row, p.mi_col, bsize));
+                    out.force_zeromv_skip_for_sb = 1;
+                    return 0;
+                }
+                ZeromvSkipDecision::MarkMode2 => {
+                    out.force_zeromv_skip_for_sb = 2;
+                }
+                ZeromvSkipDecision::None => {}
+            }
+        }
+
+        let noise_level = if p.noise_enabled {
+            let VbpRes::Noise(n) = host(VbpOp::ExtractNoiseLevel) else {
+                unreachable!();
+            };
+            n
+        } else {
+            kLow
+        };
+
+        let mut tree = VarTree::new();
+        let mut force_split = [PART_EVAL_ALL as PART_EVAL_STATUS; 85];
+        let mut avg_16x16 = [[0i32; 4]; 4];
+        let mut maxvar_16x16 = [[0i32; 4]; 4];
+        let mut minvar_16x16 = [[0i32; 4]; 4];
+        let leaf_hbd = if is_key_frame {
+            (p.cur_buf_flags & YV12_FLAG_HIGHBITDEPTH) != 0
+        } else {
+            p.is_hbd
+        };
+        let (view_rows, view_cols) = luma_view_dims(is_small_sb, p.mb_right, p.mb_bottom);
+        let _ = has_dst_buf;
+        with_luma(view_rows, view_cols, leaf_hbd, &mut |src_view, dst_view| {
+            fill_variance_tree_leaves(
+                p,
+                is_key_frame,
+                is_small_sb,
+                num_64x64_blocks,
+                src_view,
+                dst_view,
+                &thresholds,
+                &mut tree,
+                &mut force_split,
+                &mut avg_16x16,
+                &mut maxvar_16x16,
+                &mut minvar_16x16,
+            );
+        });
+
+        let mut frame_sad_thresh = 20000u64;
+        if p.num_tl > 2 && p.tl_id == 0 {
+            frame_sad_thresh <<= 1;
+        }
+        let agg_inputs = AggregateInputs {
+            is_key_frame,
+            is_small_sb,
+            num_64x64_blocks,
+            vbp_prune_16x16: p.vbp_prune_16x16_split_using_min_max_sub_blk_var,
+            is_360p_or_smaller: p.width * p.height <= RESOLUTION_360P,
+            frame_sad_thresh,
+            prefer_large_partition_blocks: p.prefer_large_partition_blocks,
+            source_sad_nonrd: p.source_sad_nonrd,
+            frame_source_sad: p.frame_source_sad,
+            check_noise_lvl: noise_level as u32 >= kMedium as u32
+                || p.use_svc != 0
+                || p.prefer_large_partition_blocks != 0,
+        };
+        let vt_ctx = VtPartContext {
+            sb_size: p.sb_size,
+            tile_mi_col_end: p.tile_mi_col_end,
+            tile_mi_row_end: p.tile_mi_row_end,
+            mi_cols: p.mi_cols,
+            mi_rows: p.mi_rows,
+            is_intra_only: p.is_intra_only,
+            u_subsampling_x: p.chroma_ss_x[0],
+            u_subsampling_y: p.chroma_ss_y[0],
+        };
+        aggregate_and_partition(
+            &mut tree,
+            &mut force_split,
+            &avg_16x16,
+            &maxvar_16x16,
+            &minvar_16x16,
+            &thresholds,
+            &agg_inputs,
+            &vt_ctx,
+            p.mi_row,
+            p.mi_col,
+            &mut |r, c, bs| {
+                host(VbpOp::SetBsize(r, c, bs));
+            },
+        );
+
+        if p.short_circuit_low_temp_var != 0 && ref_frame_partition as i32 == LAST_FRAME as i32 {
+            let VbpRes::Bsize(top_bsize) = host(VbpOp::TopBsize) else {
+                unreachable!();
+            };
+            let var_low = out.variance_low.get_or_insert([0u8; 105]);
+            set_low_temp_var_flag(
+                var_low,
+                top_bsize,
+                &tree,
+                &thresholds,
+                is_small_sb,
+                p.mi_row,
+                p.mi_col,
+                |r, c| {
+                    let VbpRes::OptBsize(b) = host(VbpOp::MiBsize(r, c)) else {
+                        unreachable!();
+                    };
+                    b
+                },
+            );
+        }
+
+        0
+    }
 }
 
 // SAFETY: caller guarantees `variance_low` points to at least 25 initialized `u8` entries.
@@ -1307,85 +2491,46 @@ pub unsafe extern "C-unwind" fn av1_get_force_skip_low_temp_var(
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`,
-// `common.seq_params`, and `vbp_info`.
+// `common.seq_params`, and `vbp_info`. Individual disjoint fields are projected
+// through raw pointers (never whole-struct `&(*cpi).common`) so `vbp_info` does
+// not alias read-only configuration fields or `noise_estimate`.
 pub unsafe extern "C-unwind" fn av1_set_variance_partition_thresholds(
     cpi: *mut AV1_COMP,
     qindex: i32,
     content_lowsumdiff: i32,
 ) {
-    if (&raw const (*cpi).sf.part_sf.partition_search_type).read() as i32
-        != VAR_BASED_PARTITION as i32
-    {
-        return;
-    }
-    let cm = &raw mut (*cpi).common;
-    let ppi = (&raw const (*cpi).ppi).read();
-    let seq_params = (&raw const (*cm).seq_params).read();
-    let is_key_frame = frame_is_intra_only(cm) != 0;
-    let ac_q = av1_ac_quant_QTX(qindex, 0, (&raw const (*seq_params).bit_depth).read()) as i32;
-    let noise_enabled = (&raw const (*cpi).noise_estimate.enabled).read() != 0;
-    let width = (&raw const (*cm).width).read();
-    let height = (&raw const (*cm).height).read();
-    let frame_number = (&raw const (*cm).current_frame.frame_number).read();
-    let noise_level = if !is_key_frame
-        && noise_enabled
-        && content_lowsumdiff != 0
-        && width * height > RESOLUTION_480P
-        && frame_number > 60
-    {
-        av1_noise_estimate_extract_level(&raw mut (*cpi).noise_estimate)
-    } else {
-        kLow
+    let cm = &raw const (*cpi).common;
+    let ctx = core_impl::ThresholdContext {
+        sf: &*(&raw const (*cpi).sf),
+        oxcf: &*(&raw const (*cpi).oxcf),
+        rc: &*(&raw const (*cpi).rc),
+        svc: &*(&raw const (*cpi).svc),
+        width: (*cm).width,
+        height: (*cm).height,
+        frame_number: (*cm).current_frame.frame_number,
+        base_qindex: (*cm).quant_params.base_qindex,
+        non_reference_frame: (*(*cpi).ppi).rtc_ref.non_reference_frame,
+        bit_depth: (*(*cm).seq_params).bit_depth,
+        noise_estimate_enabled: (*cpi).noise_estimate.enabled != 0,
+        is_intra_only: frame_is_intra_only(cm) != 0,
     };
-    let inputs = core_impl::VbpThresholdInputs {
-        is_key_frame,
-        ac_q,
-        current_qindex: (&raw const (*cm).quant_params.base_qindex).read(),
-        threshold_left_shift: (&raw const (*cpi).sf.rt_sf.var_part_split_threshold_shift).read(),
-        width,
-        height,
-        force_large_partition_blocks_intra: (&raw const (*cpi)
-            .sf
-            .rt_sf
-            .force_large_partition_blocks_intra)
-            .read(),
-        mode: (&raw const (*cpi).oxcf.mode).read(),
-        content: (&raw const (*cpi).oxcf.tune_cfg.content).read(),
-        speed: (&raw const (*cpi).oxcf.speed).read(),
-        noise_estimate_enabled: noise_enabled,
-        noise_level,
-        frame_number,
-        prefer_large_partition_blocks: (&raw const (*cpi).sf.rt_sf.prefer_large_partition_blocks)
-            .read(),
-        non_reference_frame: (&raw const (*ppi).rtc_ref.non_reference_frame).read(),
-        frame_source_sad: (&raw const (*cpi).rc.frame_source_sad).read(),
-        high_motion_content_screen_rtc: (&raw const (*cpi).rc.high_motion_content_screen_rtc)
-            .read(),
-        var_part_based_on_qidx: (&raw const (*cpi).sf.rt_sf.var_part_based_on_qidx).read(),
-        disable_8x8_part_based_on_qidx: (&raw const (*cpi)
-            .sf
-            .part_sf
-            .disable_8x8_part_based_on_qidx)
-            .read(),
-        svc_temporal_layer_id: (&raw const (*cpi).svc.temporal_layer_id).read(),
-        svc_number_temporal_layers: (&raw const (*cpi).svc.number_temporal_layers).read(),
-        avg_source_sad: (&raw const (*cpi).rc.avg_source_sad).read(),
-        blk_sad: 0,
+    core_impl::set_variance_partition_thresholds_core(
+        &ctx,
+        &mut *(&raw mut (*cpi).vbp_info),
+        qindex,
         content_lowsumdiff,
-        source_sad_nonrd: 0,
-        source_sad_rd: 0,
-        is_segment_id_boosted: false,
-        lighting_change: 0,
-    };
-    let mut thresholds = (&raw const (*cpi).vbp_info.thresholds).read();
-    core_impl::compute_vbp_thresholds(&inputs, &mut thresholds);
-    (&raw mut (*cpi).vbp_info.thresholds).write(thresholds);
-    (&raw mut (*cpi).vbp_info.threshold_minmax).write((15 + (qindex >> 3)) as i64);
+        || av1_noise_estimate_extract_level(&raw mut (*cpi).noise_estimate),
+    );
 }
 
 // SAFETY: caller guarantees `cpi`, `tile`, `td`, and `x` point to valid structures for the
 // current superblock at `(mi_row, mi_col)`, with `xd->error_info` carrying an active jump
 // buffer and valid frame/reference/MI buffers matching `cm->seq_params->sb_size`.
+// Only disjoint read-only fields are snapshotted before any mutable raw-pointer call
+// (never whole-struct `&*cpi` or `&(*cpi).common`), and `x` is exclusively owned by this
+// thread. Per-row luma views in `with_luma` borrow only `[0..cols]` on each row `0..rows`
+// (`cols <= sb_dim`), keeping every slice strictly inside the current tile's columns so
+// sibling tile workers concurrently writing neighboring tile columns never alias.
 pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
     cpi: *mut AV1_COMP,
     tile: *const TileInfo,
@@ -1394,1036 +2539,343 @@ pub unsafe extern "C-unwind" fn av1_choose_var_based_partitioning(
     mi_row: i32,
     mi_col: i32,
 ) -> i32 {
-    let cm = &raw mut (*cpi).common;
-    let xd = &raw mut (*x).e_mbd;
-    let ppi = (&raw const (*cpi).ppi).read();
-    let seq_params = (&raw const (*cm).seq_params).read();
-    let width = (&raw const (*cm).width).read();
-    let height = (&raw const (*cm).height).read();
-    let sb_size = (&raw const (*seq_params).sb_size).read();
-    let mib_size = (&raw const (*seq_params).mib_size).read();
-    let bit_depth = (&raw const (*seq_params).bit_depth).read();
-
-    let mut sf_no_scale = scale_factors {
-        x_scale_fp: 0,
-        y_scale_fp: 0,
-        x_step_q4: 0,
-        y_step_q4: 0,
-    };
+    let (cm, xd, ppi) = (&raw mut (*cpi).common, &raw mut (*x).e_mbd, (*cpi).ppi);
+    let (width, height) = ((*cm).width, (*cm).height);
+    let mut sf_no_scale: scale_factors = core::mem::zeroed();
     av1_setup_scale_factors_for_frame(&raw mut sf_no_scale, width, height, width, height);
-
-    let is_intra_only = frame_is_intra_only(cm) != 0;
-    let use_svc = (&raw const (*ppi).use_svc).read();
-    let tl_id = (&raw const (*cpi).svc.temporal_layer_id).read();
-    let mut is_key_frame = is_intra_only
-        || (use_svc != 0 && {
-            let lc = (&raw const (*cpi).svc.layer_context).read();
-            (&raw const (*lc.offset(tl_id as isize)).is_key_frame).read() != 0
-        });
-    c_assert!(
-        sb_size as i32 == BLOCK_64X64 as i32 || sb_size as i32 == BLOCK_128X128 as i32,
-        c"cm->seq_params->sb_size == BLOCK_64X64 || cm->seq_params->sb_size == BLOCK_128X128",
-        c"upstream/aom/av1/encoder/var_based_part.c",
-        1638,
-        c"av1_choose_var_based_partitioning"
+    let (use_svc, tl_id) = ((*ppi).use_svc, (*cpi).svc.temporal_layer_id);
+    let svc_kf =
+        use_svc != 0 && (*(*cpi).svc.layer_context.offset(tl_id as isize)).is_key_frame != 0;
+    let (params, mut sb_out) = core_impl::VbpParams::extract(
+        &*(&raw const (*cpi).sf),
+        &*(&raw const (*cpi).oxcf),
+        &*(&raw const (*cpi).rc),
+        &*(&raw const (*cpi).svc),
+        &*(&raw const (*cpi).roi),
+        &*(&raw const (*cpi).vbp_info),
+        &*(&raw const (*cpi).zeromv_skip_thresh_exit_part),
+        &*(&raw const (*ppi).rtc_ref),
+        &*(*cm).seq_params,
+        &*tile,
+        (
+            &*(&raw const (*cm).mi_params),
+            &*(&raw const (*cm).quant_params),
+            &*(&raw const (*cm).seg),
+            &*(&raw const (*cm).delta_q_info),
+            &*(&raw const (*cm).current_frame),
+        ),
+        &*x,
+        &**(*xd).mi,
+        (*(*xd).cur_buf).flags,
+        (
+            use_svc,
+            svc_kf,
+            frame_is_intra_only(cm) != 0,
+            av1_num_planes(cm),
+            (*cpi).ref_frame_flags,
+            (*cpi).noise_estimate.enabled != 0,
+            is_cur_buf_hbd(xd) != 0,
+            !(*cpi).src_sad_blk_64x64.is_null(),
+            (*(*xd).error_info).setjmp != 0,
+        ),
+        (width, height, mi_row, mi_col),
     );
-    let is_small_sb = sb_size as i32 == BLOCK_64X64 as i32;
-    let num_64x64_blocks = if is_small_sb { 1usize } else { 4usize };
-    let bsize = if is_small_sb {
-        BLOCK_64X64 as BLOCK_SIZE
-    } else {
-        BLOCK_128X128 as BLOCK_SIZE
-    };
-
-    if (&raw const (*cpi).sf.rt_sf.skip_encoding_non_reference_slide_change).read() != 0
-        && (&raw const (*cpi).rc.high_source_sad).read() != 0
-        && (&raw const (*ppi).rtc_ref.non_reference_frame).read() != 0
-    {
-        let grid_idx = get_mi_grid_idx(&raw mut (*cm).mi_params, mi_row, mi_col);
-        let mi = (&raw const (*cm).mi_params.mi_grid_base)
-            .read()
-            .offset(grid_idx as isize);
-        av1_set_fixed_partitioning(cpi, tile, mi, mi_row, mi_col, bsize);
-        (&raw mut (*x).force_zeromv_skip_for_sb).write(1);
-        return 0;
-    }
-
-    let mut thresholds = (&raw const (*cpi).vbp_info.thresholds).read();
-    let mbmi0 = (*xd).mi.read();
-    let segment_id = (*mbmi0).segment_id() as i32;
-    let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let mut blk_sad = 0u64;
-    let sad_blk_ptr = (&raw const (*cpi).src_sad_blk_64x64).read();
-    let sl_id = (&raw const (*cpi).svc.spatial_layer_id).read();
-    let num_sl = (&raw const (*cpi).svc.number_spatial_layers).read();
-    if !sad_blk_ptr.is_null() && sl_id == num_sl - 1 {
-        let sb_size_by_mb = if sb_size as i32 == BLOCK_128X128 as i32 {
-            mib_size >> 1
-        } else {
-            mib_size
-        };
-        let sb_cols = (mi_cols + sb_size_by_mb - 1) / sb_size_by_mb;
-        let sbi_col = mi_col / sb_size_by_mb;
-        let sbi_row = mi_row / sb_size_by_mb;
-        blk_sad = sad_blk_ptr
-            .offset((sbi_col + sbi_row * sb_cols) as isize)
-            .read();
-    }
-
-    let is_segment_id_boosted = (&raw const (*cpi).oxcf.q_cfg.aq_mode).read() as i32
-        == CYCLIC_REFRESH_AQ as i32
-        && (&raw const (*cm).seg.enabled).read() != 0
-        && cyclic_refresh_segment_id_boosted(segment_id) != 0;
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let sb_qindex = clamp(
-        if (&raw const (*cm).delta_q_info.delta_q_present_flag).read() != 0 {
-            base_qindex + (&raw const (*x).delta_qindex).read()
-        } else {
-            base_qindex
-        },
-        0,
-        QINDEX_RANGE - 1,
-    );
-    let qindex = if is_segment_id_boosted || (&raw const (*cpi).roi.delta_qp_enabled).read() != 0 {
-        av1_get_qindex(&raw const (*cm).seg, segment_id, sb_qindex)
-    } else {
-        sb_qindex
-    };
-    let low_sumdiff = (&raw const (*x).content_state_sb.low_sumdiff).read();
-    let source_sad_nonrd = (&raw const (*x).content_state_sb.source_sad_nonrd).read();
-    let source_sad_rd = (&raw const (*x).content_state_sb.source_sad_rd).read();
-    let lighting_change = (&raw const (*x).content_state_sb.lighting_change).read();
-    let noise_enabled = (&raw const (*cpi).noise_estimate.enabled).read() != 0;
-    let frame_number = (&raw const (*cm).current_frame.frame_number).read();
-    let thresh_noise_level = if !is_intra_only
-        && noise_enabled
-        && low_sumdiff != 0
-        && width * height > RESOLUTION_480P
-        && frame_number > 60
-    {
-        av1_noise_estimate_extract_level(&raw mut (*cpi).noise_estimate)
-    } else {
-        kLow
-    };
-    let thresh_inputs = core_impl::VbpThresholdInputs {
-        is_key_frame: is_intra_only,
-        ac_q: av1_ac_quant_QTX(qindex, 0, bit_depth) as i32,
-        current_qindex: base_qindex,
-        threshold_left_shift: (&raw const (*cpi).sf.rt_sf.var_part_split_threshold_shift).read(),
-        width,
-        height,
-        force_large_partition_blocks_intra: (&raw const (*cpi)
-            .sf
-            .rt_sf
-            .force_large_partition_blocks_intra)
-            .read(),
-        mode: (&raw const (*cpi).oxcf.mode).read(),
-        content: (&raw const (*cpi).oxcf.tune_cfg.content).read(),
-        speed: (&raw const (*cpi).oxcf.speed).read(),
-        noise_estimate_enabled: noise_enabled,
-        noise_level: thresh_noise_level,
-        frame_number,
-        prefer_large_partition_blocks: (&raw const (*cpi).sf.rt_sf.prefer_large_partition_blocks)
-            .read(),
-        non_reference_frame: (&raw const (*ppi).rtc_ref.non_reference_frame).read(),
-        frame_source_sad: (&raw const (*cpi).rc.frame_source_sad).read(),
-        high_motion_content_screen_rtc: (&raw const (*cpi).rc.high_motion_content_screen_rtc)
-            .read(),
-        var_part_based_on_qidx: (&raw const (*cpi).sf.rt_sf.var_part_based_on_qidx).read(),
-        disable_8x8_part_based_on_qidx: (&raw const (*cpi)
-            .sf
-            .part_sf
-            .disable_8x8_part_based_on_qidx)
-            .read(),
-        svc_temporal_layer_id: tl_id,
-        svc_number_temporal_layers: (&raw const (*cpi).svc.number_temporal_layers).read(),
-        avg_source_sad: (&raw const (*cpi).rc.avg_source_sad).read(),
-        blk_sad,
-        content_lowsumdiff: low_sumdiff,
-        source_sad_nonrd: source_sad_nonrd as i32,
-        source_sad_rd: source_sad_rd as i32,
-        is_segment_id_boosted,
-        lighting_change,
-    };
-    core_impl::compute_vbp_thresholds(&thresh_inputs, &mut thresholds);
-
-    let src_buf = (&raw const (*x).plane[AOM_PLANE_Y as usize].src.buf).read();
-    let src_stride = (&raw const (*x).plane[AOM_PLANE_Y as usize].src.stride).read();
-    ptr::write_bytes(&raw mut (*x).part_search_info.variance_low, 0, 1);
-
-    let mut scaled_ref_last = false;
-    if !is_intra_only {
-        let ref_0 = get_ref_frame_yv12_buf(cm, LAST_FRAME as MV_REFERENCE_FRAME);
-        if ref_0.is_null() {
-            is_key_frame = true;
-        } else if (&raw const (*ref_0).c2rust_unnamed_2.c2rust_unnamed.y_crop_height).read()
-            != height
-            || (&raw const (*ref_0).c2rust_unnamed_1.c2rust_unnamed.y_crop_width).read() != width
-        {
-            scaled_ref_last = true;
-            if av1_get_scaled_ref_frame(cpi, LAST_FRAME as i32).is_null() {
-                is_key_frame = true;
-            }
-        }
-    }
-
-    (&raw mut (*x).source_variance).write(u32::MAX);
-    if (&raw const (*cpi).sf.rt_sf.use_nonrd_pick_mode).read() != 0
-        && source_sad_nonrd as u32 > kLowSad as u32
-    {
-        let sv = av1_get_perpixel_variance_facade(
-            cpi,
-            xd,
-            &raw const (*x).plane[0].src,
-            sb_size,
-            AOM_PLANE_Y,
-        );
-        (&raw mut (*x).source_variance).write(sv);
-    }
-
-    let mut y_sad = u32::MAX;
-    let mut y_sad_g = u32::MAX;
-    let mut y_sad_alt = u32::MAX;
-    let mut y_sad_last = u32::MAX;
-    let mut ref_frame_partition = LAST_FRAME as MV_REFERENCE_FRAME;
-    let mut is_zero_motion = true;
-    let (dst_buf, dst_stride) = if !is_key_frame {
-        // Inline setup_planes logic with narrow unsafe surface.
-        let num_planes = av1_num_planes(cm);
-        let mi = (*xd).mi.read();
-        let yv12 = if scaled_ref_last {
-            av1_get_scaled_ref_frame(cpi, LAST_FRAME as i32) as *const YV12_BUFFER_CONFIG
-        } else {
-            get_ref_frame_yv12_buf(cm, LAST_FRAME as MV_REFERENCE_FRAME)
-        };
-        c_assert!(
-            !yv12.is_null(),
-            c"yv12 != NULL",
-            c"upstream/aom/av1/encoder/var_based_part.c",
-            1405,
-            c"setup_planes"
-        );
-        let ref_frame_flags = (&raw const (*cpi).ref_frame_flags).read();
-        let has_lower_q = (&raw const (*cpi).svc.has_lower_quality_layer).read();
-        let use_last_ref = (ref_frame_flags & AOM_LAST_FLAG as i32) != 0 || num_sl > 1;
-        let use_golden_ref = (ref_frame_flags & AOM_GOLD_FLAG as i32) != 0;
-        let use_alt_ref = (&raw const (*ppi).rtc_ref.set_ref_frame_config).read() != 0
-            || (&raw const (*cpi).sf.rt_sf.use_nonrd_altref_frame).read() != 0
-            || ((&raw const (*cpi).sf.rt_sf.use_comp_ref_nonrd).read() != 0
-                && (&raw const (*cpi).sf.rt_sf.ref_frame_comp_nonrd[2]).read() == 1);
-        let sdf_bsize = (&raw const (*ppi).fn_ptr[bsize as usize].sdf)
-            .read()
-            .expect("non-null function pointer");
-
-        let mut yv12_g: *const YV12_BUFFER_CONFIG = ptr::null();
-        if (num_sl == 1 || has_lower_q != 0)
-            && use_golden_ref
-            && (source_sad_nonrd as u32 != kZeroSad as u32 || !use_last_ref)
-        {
-            let mut scaled_g = false;
-            yv12_g = get_ref_frame_yv12_buf(cm, GOLDEN_FRAME as MV_REFERENCE_FRAME);
-            if !yv12_g.is_null()
-                && ((&raw const (*yv12_g).c2rust_unnamed_2.c2rust_unnamed.y_crop_height).read()
-                    != height
-                    || (&raw const (*yv12_g).c2rust_unnamed_1.c2rust_unnamed.y_crop_width).read()
-                        != width)
-            {
-                yv12_g = av1_get_scaled_ref_frame(cpi, GOLDEN_FRAME as i32);
-                scaled_g = true;
-            }
-            if !yv12_g.is_null() && (yv12_g != yv12 || !use_last_ref) {
-                av1_setup_pre_planes(
-                    xd,
-                    0,
-                    yv12_g,
-                    mi_row,
-                    mi_col,
-                    if scaled_g {
-                        ptr::null_mut()
-                    } else {
-                        get_ref_scale_factors(cm, GOLDEN_FRAME as MV_REFERENCE_FRAME)
-                    },
-                    num_planes,
-                );
-                y_sad_g = sdf_bsize(
-                    src_buf,
-                    src_stride,
-                    (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].buf).read(),
-                    (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].stride).read(),
-                );
-            }
-        }
-
-        let mut yv12_alt: *const YV12_BUFFER_CONFIG = ptr::null();
-        if (num_sl == 1 || has_lower_q != 0)
-            && use_alt_ref
-            && (ref_frame_flags & AOM_ALT_FLAG as i32) != 0
-            && (source_sad_nonrd as u32 != kZeroSad as u32 || !use_last_ref)
-        {
-            let mut scaled_alt = false;
-            yv12_alt = get_ref_frame_yv12_buf(cm, ALTREF_FRAME as MV_REFERENCE_FRAME);
-            if !yv12_alt.is_null()
-                && ((&raw const (*yv12_alt).c2rust_unnamed_2.c2rust_unnamed.y_crop_height).read()
-                    != height
-                    || (&raw const (*yv12_alt).c2rust_unnamed_1.c2rust_unnamed.y_crop_width).read()
-                        != width)
-            {
-                yv12_alt = av1_get_scaled_ref_frame(cpi, ALTREF_FRAME as i32);
-                scaled_alt = true;
-            }
-            if !yv12_alt.is_null() && (yv12_alt != yv12 || !use_last_ref) {
-                av1_setup_pre_planes(
-                    xd,
-                    0,
-                    yv12_alt,
-                    mi_row,
-                    mi_col,
-                    if scaled_alt {
-                        ptr::null_mut()
-                    } else {
-                        get_ref_scale_factors(cm, ALTREF_FRAME as MV_REFERENCE_FRAME)
-                    },
-                    num_planes,
-                );
-                y_sad_alt = sdf_bsize(
-                    src_buf,
-                    src_stride,
-                    (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].buf).read(),
-                    (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].stride).read(),
-                );
-            }
-        }
-
-        if use_last_ref {
-            av1_setup_pre_planes(
-                xd,
-                0,
-                yv12,
-                mi_row,
-                mi_col,
-                if scaled_ref_last {
-                    ptr::null_mut()
-                } else {
-                    get_ref_scale_factors(cm, LAST_FRAME as MV_REFERENCE_FRAME)
-                },
-                num_planes,
+    let (src_buf, src_stride) = ((*x).plane[0].src.buf, (*x).plane[0].src.stride);
+    let (mut yv12_last, mut yv12_g, mut yv12_alt) = (ptr::null(), ptr::null(), ptr::null());
+    let mut vt: *mut VP128x128 = ptr::null_mut();
+    let (dst_buf, dst_stride) = (Cell::new(ptr::null()), Cell::new(0i32));
+    let sdf =
+        |bs: BLOCK_SIZE, sb, ss, rb, rs| (*ppi).fn_ptr[bs as usize].sdf.unwrap()(sb, ss, rb, rs);
+    let resolve_ref = |rf: MV_REFERENCE_FRAME| -> (*const YV12_BUFFER_CONFIG, bool) {
+        let r = get_ref_frame_yv12_buf(cm, rf);
+        let sc = !r.is_null()
+            && core_impl::is_ref_scaled(
+                (*r).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+                (*r).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+                width,
+                height,
             );
-            (&raw mut (*mi).ref_frame[0]).write(LAST_FRAME as MV_REFERENCE_FRAME);
-            (&raw mut (*mi).ref_frame[1]).write(NONE_FRAME as MV_REFERENCE_FRAME);
-            (&raw mut (*mi).bsize).write(sb_size);
-            (&raw mut (*mi).mv[0].as_int).write(0);
-            (&raw mut (*mi).interp_filters).write(av1_broadcast_interp_filter(BILINEAR));
-
-            let mut est_motion =
-                (&raw const (*cpi).sf.rt_sf.estimate_motion_for_var_based_partition).read();
-            if est_motion > 2 && source_sad_nonrd as i32 > kMedSad as i32 {
-                est_motion = 2;
-            }
-            if (est_motion == 1 || est_motion == 2)
-                && (&raw const (*xd).mb_to_right_edge).read() >= 0
-                && (&raw const (*xd).mb_to_bottom_edge).read() >= 0
-                && (&raw const (*x).source_variance).read() > 100
-                && source_sad_nonrd as i32 > kLowSad as i32
-            {
-                let (large_search, col_sw, row_sw) = core_impl::int_pro_me_search_sizes(
-                    (&raw const (*cpi).oxcf.tune_cfg.content).read(),
-                    source_sad_nonrd as i32,
-                    width,
-                    height,
-                    (&raw const (*cpi).rc.high_motion_content_screen_rtc).read(),
-                    sb_size,
-                );
-                let mut y_sad_zero = 0u32;
-                y_sad = av1_int_pro_motion_estimation(
-                    cpi,
-                    x,
-                    sb_size,
-                    mi_row,
-                    mi_col,
-                    &raw const kZeroMv,
-                    &raw mut y_sad_zero,
-                    col_sw,
-                    row_sw,
-                    1,
-                    i32::from(large_search),
-                );
-                if large_search {
-                    let thresh_sad = if sb_size as i32 == BLOCK_128X128 as i32 {
-                        50000u32
-                    } else {
-                        20000u32
-                    };
-                    if y_sad < (y_sad_zero >> 1) && y_sad < thresh_sad {
-                        (&raw mut (*x).sb_me_partition).write(1);
-                        let mv0_int = (&raw const (*mi).mv[0].as_int).read();
-                        (&raw mut (*x).sb_me_mv.as_int).write(mv0_int);
-                        if tl_id == 0 {
-                            let mv0 = (&raw const (*mi).mv[0].as_mv).read();
-                            if (mv0.col as i32).wrapping_abs() > 16 && mv0.row == 0 {
-                                let c = (&raw const (*x).sb_col_scroll).read();
-                                (&raw mut (*x).sb_col_scroll).write(c + 1);
-                            } else if (mv0.row as i32).wrapping_abs() > 16 && mv0.col == 0 {
-                                let r = (&raw const (*x).sb_row_scroll).read();
-                                (&raw mut (*x).sb_row_scroll).write(r + 1);
-                            }
-                        }
-                    } else {
-                        (&raw mut (*x).sb_me_partition).write(0);
-                        y_sad = y_sad_zero;
-                        (&raw mut (*mi).mv[0].as_int).write(0);
-                    }
-                }
-            }
-            if y_sad == u32::MAX {
-                y_sad = sdf_bsize(
-                    src_buf,
-                    src_stride,
-                    (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].buf).read(),
-                    (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].stride).read(),
-                );
-            }
-            let up_avail = (&raw const (*xd).up_available).read();
-            let left_avail = (&raw const (*xd).left_available).read();
-            if est_motion >= 2
-                && (up_avail || left_avail)
-                && !(est_motion > 2 && source_sad_nonrd as i32 > kMedSad as i32)
-            {
-                let mut above_y_sad = u32::MAX;
-                let mut left_y_sad = u32::MAX;
-                let mut above_mv = kZeroFullMv;
-                let mut left_mv = kZeroFullMv;
-                let mut subpel_mv_limits = SubpelMvLimits {
-                    col_min: 0,
-                    col_max: 0,
-                    row_min: 0,
-                    row_max: 0,
-                };
-                let dummy_mv = MV { row: 0, col: 0 };
-                av1_set_subpel_mv_search_range(
-                    &raw mut subpel_mv_limits,
-                    &raw const (*x).mv_limits,
-                    &raw const dummy_mv,
-                );
-                let best_mv = get_fullmv_from_mv(&raw const (*mi).mv[0].as_mv);
-                let multi = if est_motion > 2 && source_sad_nonrd as i32 > kLowSad as i32 {
-                    7u32
-                } else {
-                    8u32
-                };
-                let pre0 = &raw const (*xd).plane[0].pre[0];
-                let pre0_stride = (&raw const (*pre0).stride).read();
-                if up_avail {
-                    let above_mbmi = (&raw const (*xd).above_mbmi).read();
-                    if (&raw const (*above_mbmi).mode).read() as i32 >= INTRA_MODE_END as i32
-                        && (&raw const (*above_mbmi).ref_frame[0]).read() as i32
-                            == LAST_FRAME as i32
-                    {
-                        let mut temp = (&raw const (*above_mbmi).mv[0].as_mv).read();
-                        clamp_mv(&raw mut temp, &raw const subpel_mv_limits);
-                        above_mv = get_fullmv_from_mv(&raw const temp);
-                        if core_impl::mv_distance(best_mv, above_mv) > 0 {
-                            let ref_buf = get_buf_from_fullmv(pre0, &raw const above_mv);
-                            above_y_sad = sdf_bsize(src_buf, src_stride, ref_buf, pre0_stride);
-                        }
-                    }
-                }
-                if left_avail {
-                    let left_mbmi = (&raw const (*xd).left_mbmi).read();
-                    if (&raw const (*left_mbmi).mode).read() as i32 >= INTRA_MODE_END as i32
-                        && (&raw const (*left_mbmi).ref_frame[0]).read() as i32 == LAST_FRAME as i32
-                    {
-                        let mut temp = (&raw const (*left_mbmi).mv[0].as_mv).read();
-                        clamp_mv(&raw mut temp, &raw const subpel_mv_limits);
-                        left_mv = get_fullmv_from_mv(&raw const temp);
-                        if core_impl::mv_distance(best_mv, left_mv) > 0
-                            && core_impl::mv_distance(above_mv, left_mv) > 0
-                        {
-                            let ref_buf = get_buf_from_fullmv(pre0, &raw const left_mv);
-                            left_y_sad = sdf_bsize(src_buf, src_stride, ref_buf, pre0_stride);
-                        }
-                    }
-                }
-                if above_y_sad < (multi.wrapping_mul(y_sad) >> 3) && above_y_sad < left_y_sad {
-                    y_sad = above_y_sad;
-                    let mut mv = get_mv_from_fullmv(&raw const above_mv);
-                    clamp_mv(&raw mut mv, &raw const subpel_mv_limits);
-                    (&raw mut (*mi).mv[0].as_mv).write(mv);
-                }
-                if left_y_sad < (multi.wrapping_mul(y_sad) >> 3) && left_y_sad < above_y_sad {
-                    y_sad = left_y_sad;
-                    let mut mv = get_mv_from_fullmv(&raw const left_mv);
-                    clamp_mv(&raw mut mv, &raw const subpel_mv_limits);
-                    (&raw mut (*mi).mv[0].as_mv).write(mv);
-                }
-            }
-            y_sad_last = y_sad;
-        }
-
-        match core_impl::choose_partition_ref(sl_id, has_lower_q, y_sad, y_sad_g, y_sad_alt) {
-            core_impl::PartitionRefChoice::Golden => {
-                av1_setup_pre_planes(
-                    xd,
-                    0,
-                    yv12_g,
-                    mi_row,
-                    mi_col,
-                    get_ref_scale_factors(cm, GOLDEN_FRAME as MV_REFERENCE_FRAME),
-                    num_planes,
-                );
-                (&raw mut (*mi).ref_frame[0]).write(GOLDEN_FRAME as MV_REFERENCE_FRAME);
-                (&raw mut (*mi).mv[0].as_int).write(0);
-                y_sad = y_sad_g;
-                ref_frame_partition = GOLDEN_FRAME as MV_REFERENCE_FRAME;
-                (&raw mut (*x).nonrd_prune_ref_frame_search).write(0);
-                (&raw mut (*x).sb_me_partition).write(0);
-            }
-            core_impl::PartitionRefChoice::Altref => {
-                av1_setup_pre_planes(
-                    xd,
-                    0,
-                    yv12_alt,
-                    mi_row,
-                    mi_col,
-                    get_ref_scale_factors(cm, ALTREF_FRAME as MV_REFERENCE_FRAME),
-                    num_planes,
-                );
-                (&raw mut (*mi).ref_frame[0]).write(ALTREF_FRAME as MV_REFERENCE_FRAME);
-                (&raw mut (*mi).mv[0].as_int).write(0);
-                y_sad = y_sad_alt;
-                ref_frame_partition = ALTREF_FRAME as MV_REFERENCE_FRAME;
-                (&raw mut (*x).nonrd_prune_ref_frame_search).write(0);
-                (&raw mut (*x).sb_me_partition).write(0);
-            }
-            core_impl::PartitionRefChoice::Last => {
-                ref_frame_partition = LAST_FRAME as MV_REFERENCE_FRAME;
-                let prune_rf = (&raw const (*cpi).sf.rt_sf.nonrd_prune_ref_frame_search).read();
-                (&raw mut (*x).nonrd_prune_ref_frame_search).write(prune_rf);
-            }
-        }
-
-        if (&raw const (*mi).mv[0].as_int).read() != 0 {
-            if !scaled_ref_last {
-                set_ref_ptrs(
-                    cm,
-                    xd,
-                    (&raw const (*mi).ref_frame[0]).read(),
-                    (&raw const (*mi).ref_frame[1]).read(),
-                );
+        (
+            if sc {
+                av1_get_scaled_ref_frame(cpi, rf as i32) as *const _
             } else {
-                (&raw mut (*xd).block_ref_scale_factors[0]).write(&raw const sf_no_scale);
-                (&raw mut (*xd).block_ref_scale_factors[1]).write(&raw const sf_no_scale);
-            }
-            av1_enc_build_inter_predictor(
-                cm,
-                xd,
-                mi_row,
-                mi_col,
-                ptr::null(),
-                sb_size,
-                AOM_PLANE_Y,
-                num_planes - 1,
-            );
-            is_zero_motion = false;
-            (
-                (&raw const (*xd).plane[AOM_PLANE_Y as usize].dst.buf).read() as *const u8,
-                (&raw const (*xd).plane[AOM_PLANE_Y as usize].dst.stride).read(),
-            )
-        } else {
-            (
-                (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].buf).read() as *const u8,
-                (&raw const (*xd).plane[AOM_PLANE_Y as usize].pre[0].stride).read(),
-            )
-        }
-    } else {
-        (ptr::null(), 0)
-    };
-
-    // chroma_check
-    let mut uv_sad = [0u32; 2];
-    if !is_key_frame && !(&raw const (*cpi).oxcf.tool_cfg.enable_monochrome).read() {
-        let (shift_upper, shift_lower, fac_uv) = core_impl::chroma_check_params(
-            (&raw const (*cpi).oxcf.tune_cfg.content).read(),
-            width,
-            height,
-            (&raw const (*cpi).rc.high_source_sad).read(),
-            (&raw const (*cpi).rc.percent_blocks_with_motion).read(),
-            (&raw const (*cpi).rc.frame_source_sad).read(),
-            source_sad_nonrd as i32,
-            (&raw const (*x).source_variance).read(),
-        );
-        let mi = (*xd).mi.read();
-        let mi_ref0 = (&raw const (*mi).ref_frame[0]).read();
-        let mi_bsize = (&raw const (*mi).bsize).read();
-        let xd_mi_row = (&raw const (*xd).mi_row).read();
-        let xd_mi_col = (&raw const (*xd).mi_col).read();
-        let yv12 = get_ref_frame_yv12_buf(cm, LAST_FRAME as MV_REFERENCE_FRAME);
-        let yv12_g = get_ref_frame_yv12_buf(cm, GOLDEN_FRAME as MV_REFERENCE_FRAME);
-        let yv12_alt = get_ref_frame_yv12_buf(cm, ALTREF_FRAME as MV_REFERENCE_FRAME);
-        let sf = get_ref_scale_factors_const(cm, LAST_FRAME as MV_REFERENCE_FRAME);
-        let sf_g = get_ref_scale_factors_const(cm, GOLDEN_FRAME as MV_REFERENCE_FRAME);
-        let sf_alt = get_ref_scale_factors_const(cm, ALTREF_FRAME as MV_REFERENCE_FRAME);
-        let mut dst = buf_2d {
-            buf: ptr::null_mut(),
-            buf0: ptr::null_mut(),
-            width: 0,
-            height: 0,
-            stride: 0,
-        };
-        let mut uv_sad_g = 0u32;
-        let mut uv_sad_alt = 0u32;
-        for plane in AOM_PLANE_U..MAX_MB_PLANE {
-            let p_idx = plane as usize;
-            let c_idx = (plane - 1) as usize;
-            let p_src_buf = (&raw const (*x).plane[p_idx].src.buf).read();
-            let p_src_stride = (&raw const (*x).plane[p_idx].src.stride).read();
-            let ss_x = (&raw const (*xd).plane[p_idx].subsampling_x).read();
-            let ss_y = (&raw const (*xd).plane[p_idx].subsampling_y).read();
-            let bs = get_plane_block_size(bsize, ss_x, ss_y);
-            if bs as i32 != BLOCK_INVALID as i32 {
-                let sdf = (&raw const (*ppi).fn_ptr[bs as usize].sdf)
-                    .read()
-                    .expect("non-null function pointer");
-                if is_zero_motion {
-                    if mi_ref0 as i32 == LAST_FRAME as i32 {
-                        uv_sad[c_idx] = sdf(
-                            p_src_buf,
-                            p_src_stride,
-                            (&raw const (*xd).plane[p_idx].pre[0].buf).read(),
-                            (&raw const (*xd).plane[p_idx].pre[0].stride).read(),
-                        );
-                    } else {
-                        let ref_plane = if plane == 1 {
-                            (&raw const (*yv12).c2rust_unnamed_4.c2rust_unnamed.u_buffer).read()
-                        } else {
-                            (&raw const (*yv12).c2rust_unnamed_4.c2rust_unnamed.v_buffer).read()
-                        };
-                        setup_pred_plane(
-                            &raw mut dst,
-                            mi_bsize,
-                            ref_plane,
-                            (&raw const (*yv12).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-                                .read(),
-                            (&raw const (*yv12).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-                                .read(),
-                            (&raw const (*yv12).c2rust_unnamed_3.c2rust_unnamed.uv_stride).read(),
-                            xd_mi_row,
-                            xd_mi_col,
-                            sf,
-                            ss_x,
-                            ss_y,
-                        );
-                        uv_sad[c_idx] = sdf(p_src_buf, p_src_stride, dst.buf, dst.stride);
-                    }
-                } else {
-                    uv_sad[c_idx] = sdf(
-                        p_src_buf,
-                        p_src_stride,
-                        (&raw const (*xd).plane[p_idx].dst.buf).read(),
-                        (&raw const (*xd).plane[p_idx].dst.stride).read(),
-                    );
-                }
-                if y_sad_g != u32::MAX {
-                    let ref_plane = if plane == 1 {
-                        (&raw const (*yv12_g).c2rust_unnamed_4.c2rust_unnamed.u_buffer).read()
-                    } else {
-                        (&raw const (*yv12_g).c2rust_unnamed_4.c2rust_unnamed.v_buffer).read()
-                    };
-                    setup_pred_plane(
-                        &raw mut dst,
-                        mi_bsize,
-                        ref_plane,
-                        (&raw const (*yv12_g).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width).read(),
-                        (&raw const (*yv12_g).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-                            .read(),
-                        (&raw const (*yv12_g).c2rust_unnamed_3.c2rust_unnamed.uv_stride).read(),
-                        xd_mi_row,
-                        xd_mi_col,
-                        sf_g,
-                        ss_x,
-                        ss_y,
-                    );
-                    uv_sad_g = sdf(p_src_buf, p_src_stride, dst.buf, dst.stride);
-                }
-                if y_sad_alt != u32::MAX {
-                    let ref_plane = if plane == 1 {
-                        (&raw const (*yv12_alt).c2rust_unnamed_4.c2rust_unnamed.u_buffer).read()
-                    } else {
-                        (&raw const (*yv12_alt).c2rust_unnamed_4.c2rust_unnamed.v_buffer).read()
-                    };
-                    setup_pred_plane(
-                        &raw mut dst,
-                        mi_bsize,
-                        ref_plane,
-                        (&raw const (*yv12_alt).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-                            .read(),
-                        (&raw const (*yv12_alt).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-                            .read(),
-                        (&raw const (*yv12_alt).c2rust_unnamed_3.c2rust_unnamed.uv_stride).read(),
-                        xd_mi_row,
-                        xd_mi_col,
-                        sf_alt,
-                        ss_x,
-                        ss_y,
-                    );
-                    uv_sad_alt = sdf(p_src_buf, p_src_stride, dst.buf, dst.stride);
-                }
-            }
-            (&raw mut (*x).color_sensitivity_sb[c_idx]).write(
-                core_impl::classify_color_sensitivity(
-                    uv_sad[c_idx],
-                    y_sad_last,
-                    shift_upper,
-                    shift_lower,
-                ),
-            );
-            (&raw mut (*x).color_sensitivity_sb_g[c_idx])
-                .write(u8::from(uv_sad_g > y_sad_g.wrapping_div(fac_uv)));
-            (&raw mut (*x).color_sensitivity_sb_alt[c_idx])
-                .write(u8::from(uv_sad_alt > y_sad_alt.wrapping_div(fac_uv)));
-        }
-    }
-
-    (&raw mut (*x).force_zeromv_skip_for_sb).write(0);
-    let err_info = (&raw const (*xd).error_info).read();
-    c_assert!(
-        (&raw const (*err_info).setjmp).read() != 0,
-        c"(xd->error_info)->setjmp",
-        c"upstream/aom/av1/encoder/var_based_part.c",
-        1761,
-        c"av1_choose_var_based_partitioning"
-    );
-    // Preserve upstream allocation point and OOM fault-injection behavior.
-    let vt = aom_malloc(size_of::<VP128x128>()) as *mut VP128x128;
-    if vt.is_null() {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                err_info,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate vt at %s:%d\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/var_based_part.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1761,
-            );
-        } else {
-            aom_internal_error(
-                err_info,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate vt\0" as *const u8 as *const core::ffi::c_char,
-            );
-        }
-    }
-
-    let tile_mi_col_end = (&raw const (*tile).mi_col_end).read();
-    let tile_mi_row_end = (&raw const (*tile).mi_row_end).read();
-    let part_early_exit_zeromv = (&raw const (*cpi).sf.rt_sf.part_early_exit_zeromv).read();
-    if !is_key_frame
-        && part_early_exit_zeromv != 0
-        && (&raw const (*cpi).rc.frames_since_key).read() > 30
-        && segment_id == CR_SEGMENT_ID_BASE
-        && ref_frame_partition as i32 == LAST_FRAME as i32
-        && (&raw const (*(*xd).mi.read()).mv[0].as_int).read() == 0
-    {
-        match core_impl::decide_force_zeromv_skip(
-            (&raw const (*cpi).sf.rt_sf.set_zeromv_skip_based_on_source_sad).read(),
-            source_sad_nonrd,
-            (&raw const (*cpi).sf.rt_sf.increase_source_sad_thresh).read(),
-            part_early_exit_zeromv,
-            sb_size,
-            tile_mi_col_end,
-            tile_mi_row_end,
-            mi_row,
-            mi_col,
-            y_sad,
-            uv_sad,
-            (&raw const (*cpi).zeromv_skip_thresh_exit_part[bsize as usize]).read(),
-        ) {
-            core_impl::ZeromvSkipDecision::EarlyExit => {
-                if mi_cols > mi_col && mi_rows > mi_row {
-                    let mi_params = &raw mut (*cm).mi_params;
-                    let grid_idx = get_mi_grid_idx(mi_params, mi_row, mi_col);
-                    let alloc_idx = get_alloc_mi_idx(mi_params, mi_row, mi_col);
-                    let mi_ptr = (&raw const (*mi_params).mi_alloc)
-                        .read()
-                        .offset(alloc_idx as isize);
-                    (&raw const (*mi_params).mi_grid_base)
-                        .read()
-                        .offset(grid_idx as isize)
-                        .write(mi_ptr);
-                    (&raw mut (*mi_ptr).bsize).write(bsize);
-                }
-                (&raw mut (*x).force_zeromv_skip_for_sb).write(1);
-                aom_free(vt.cast());
-                return 0;
-            }
-            core_impl::ZeromvSkipDecision::MarkMode2 => {
-                (&raw mut (*x).force_zeromv_skip_for_sb).write(2);
-            }
-            core_impl::ZeromvSkipDecision::None => {}
-        }
-    }
-
-    let noise_level = if noise_enabled {
-        av1_noise_estimate_extract_level(&raw mut (*cpi).noise_estimate)
-    } else {
-        kLow
-    };
-
-    // Build safe variance tree leaves.
-    let mut tree = core_impl::VarTree::new();
-    let mut force_split = [PART_EVAL_ALL as PART_EVAL_STATUS; 85];
-    let mut avg_16x16 = [[0i32; 4]; 4];
-    let mut maxvar_16x16 = [[0i32; 4]; 4];
-    let mut minvar_16x16 = [[0i32; 4]; 4];
-
-    c_assert!(
-        !is_key_frame || dst_buf.is_null(),
-        c"IMPLIES(is_key_frame, dst_buf == NULL)",
-        c"upstream/aom/av1/encoder/var_based_part.c",
-        1120,
-        c"fill_variance_tree_leaves"
-    );
-    let mut pixels_wide = if is_small_sb { 64 } else { 128 };
-    let mut pixels_high = if is_small_sb { 64 } else { 128 };
-    let mb_right = (&raw const (*xd).mb_to_right_edge).read();
-    let mb_bottom = (&raw const (*xd).mb_to_bottom_edge).read();
-    if mb_right < 0 {
-        pixels_wide += mb_right >> 3;
-    }
-    if mb_bottom < 0 {
-        pixels_high += mb_bottom >> 3;
-    }
-    let border_offset_4x4 = if !is_key_frame && (&raw const (*cpi).sf.rt_sf.use_rtc_tf).read() != 0
-    {
-        4
-    } else {
-        0
-    };
-    let cur_buf_flags = (&raw const (*(&raw const (*xd).cur_buf).read()).flags).read();
-    let is_hbd = is_cur_buf_hbd(xd) != 0;
-
-    for blk64_idx in 0..num_64x64_blocks {
-        let x64_idx = ((blk64_idx as i32) & 0x1) << 6;
-        let y64_idx = ((blk64_idx as i32) >> 0x1) << 6;
-        let blk64_scale_idx = blk64_idx << 2;
-        force_split[blk64_idx + 1] = PART_EVAL_ALL as PART_EVAL_STATUS;
-        let sub64 = &mut tree.sub64[blk64_idx];
-
-        for lvl1_idx in 0..4 {
-            let x32_idx = x64_idx + (((lvl1_idx as i32) & 0x1) << 5);
-            let y32_idx = y64_idx + (((lvl1_idx as i32) >> 0x1) << 5);
-            let lvl1_scale_idx = (blk64_scale_idx + lvl1_idx) << 2;
-            force_split[5 + blk64_scale_idx + lvl1_idx] = PART_EVAL_ALL as PART_EVAL_STATUS;
-            avg_16x16[blk64_idx][lvl1_idx] = 0;
-            maxvar_16x16[blk64_idx][lvl1_idx] = 0;
-            minvar_16x16[blk64_idx][lvl1_idx] = i32::MAX;
-
-            for lvl2_idx in 0..4 {
-                let x16_idx = x32_idx + (((lvl2_idx as i32) & 0x1) << 4);
-                let y16_idx = y32_idx + (((lvl2_idx as i32) >> 0x1) << 4);
-                let split_index = 21 + lvl1_scale_idx + lvl2_idx;
-                force_split[split_index] = PART_EVAL_ALL as PART_EVAL_STATUS;
-
-                if is_key_frame {
-                    let use_highbd_4x4 = (cur_buf_flags & YV12_FLAG_HIGHBITDEPTH) != 0;
-                    for lvl3_idx in 0..4 {
-                        let x8_idx = x16_idx + (((lvl3_idx as i32) & 0x1) << 3);
-                        let y8_idx = y16_idx + (((lvl3_idx as i32) >> 0x1) << 3);
-                        let mut leaves4 = [core_impl::make_vpartvar(0, 0, 0); 4];
-                        for idx in 0..4 {
-                            let x4_idx = x8_idx + (((idx as i32) & 0x1) << 2);
-                            let y4_idx = y8_idx + (((idx as i32) >> 0x1) << 2);
-                            if x4_idx < pixels_wide - border_offset_4x4
-                                && y4_idx < pixels_high - border_offset_4x4
-                            {
-                                let ptr = src_buf.offset((y4_idx * src_stride + x4_idx) as isize);
-                                let src_avg = if use_highbd_4x4 {
-                                    aom_highbd_avg_4x4_c(ptr, src_stride) as i32
-                                } else {
-                                    aom_avg_4x4_c(ptr, src_stride) as i32
-                                };
-                                let sum = src_avg - 128;
-                                leaves4[idx] = core_impl::make_vpartvar((sum * sum) as u32, sum, 0);
-                            }
-                        }
-                        sub64.b8_none[lvl1_idx][lvl2_idx][lvl3_idx] =
-                            core_impl::fill_variance_node(leaves4).none;
-                    }
-                } else {
-                    let mut leaves8 = [core_impl::make_vpartvar(0, 0, 0); 4];
-                    if is_hbd {
-                        for idx in 0..4 {
-                            let x8_idx = x16_idx + (((idx as i32) & 0x1) << 3);
-                            let y8_idx = y16_idx + (((idx as i32) >> 0x1) << 3);
-                            if x8_idx < pixels_wide && y8_idx < pixels_high {
-                                let s_avg = aom_highbd_avg_8x8_c(
-                                    src_buf.offset((y8_idx * src_stride + x8_idx) as isize),
-                                    src_stride,
-                                ) as i32;
-                                let d_avg = aom_highbd_avg_8x8_c(
-                                    dst_buf.offset((y8_idx * dst_stride + x8_idx) as isize),
-                                    dst_stride,
-                                ) as i32;
-                                let sum = s_avg - d_avg;
-                                leaves8[idx] = core_impl::make_vpartvar((sum * sum) as u32, sum, 0);
-                            }
-                        }
-                    } else if core_impl::all_blks_inside(x16_idx, y16_idx, pixels_wide, pixels_high)
-                    {
-                        let mut src_avg = [0i32; 4];
-                        let mut dst_avg = [0i32; 4];
-                        aom_avg_8x8_quad_c(
-                            src_buf,
-                            src_stride,
-                            x16_idx,
-                            y16_idx,
-                            src_avg.as_mut_ptr(),
-                        );
-                        aom_avg_8x8_quad_c(
-                            dst_buf,
-                            dst_stride,
-                            x16_idx,
-                            y16_idx,
-                            dst_avg.as_mut_ptr(),
-                        );
-                        for idx in 0..4 {
-                            let sum = src_avg[idx] - dst_avg[idx];
-                            leaves8[idx] = core_impl::make_vpartvar((sum * sum) as u32, sum, 0);
-                        }
-                    } else {
-                        for idx in 0..4 {
-                            let x8_idx = x16_idx + (((idx as i32) & 0x1) << 3);
-                            let y8_idx = y16_idx + (((idx as i32) >> 0x1) << 3);
-                            if x8_idx < pixels_wide && y8_idx < pixels_high {
-                                let s_avg = aom_avg_8x8_c(
-                                    src_buf.offset((y8_idx * src_stride + x8_idx) as isize),
-                                    src_stride,
-                                ) as i32;
-                                let d_avg = aom_avg_8x8_c(
-                                    dst_buf.offset((y8_idx * dst_stride + x8_idx) as isize),
-                                    dst_stride,
-                                ) as i32;
-                                let sum = s_avg - d_avg;
-                                leaves8[idx] = core_impl::make_vpartvar((sum * sum) as u32, sum, 0);
-                            }
-                        }
-                    }
-                    sub64.b8_none[lvl1_idx][lvl2_idx] = leaves8;
-                    sub64.b16[lvl1_idx][lvl2_idx] = core_impl::fill_variance_node(leaves8);
-                    let val_none_var =
-                        core_impl::compute_variance(&mut sub64.b16[lvl1_idx][lvl2_idx].none);
-                    avg_16x16[blk64_idx][lvl1_idx] += val_none_var;
-                    if val_none_var < minvar_16x16[blk64_idx][lvl1_idx] {
-                        minvar_16x16[blk64_idx][lvl1_idx] = val_none_var;
-                    }
-                    if val_none_var > maxvar_16x16[blk64_idx][lvl1_idx] {
-                        maxvar_16x16[blk64_idx][lvl1_idx] = val_none_var;
-                    }
-                    if val_none_var as i64 > thresholds[3] {
-                        force_split[split_index] = PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
-                        force_split[5 + blk64_scale_idx + lvl1_idx] =
-                            PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
-                        force_split[blk64_idx + 1] = PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
-                        force_split[0] = PART_EVAL_ONLY_SPLIT as PART_EVAL_STATUS;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut frame_sad_thresh = 20000u64;
-    if (&raw const (*cpi).svc.number_temporal_layers).read() > 2 && tl_id == 0 {
-        frame_sad_thresh <<= 1;
-    }
-    let agg_inputs = core_impl::AggregateInputs {
-        is_key_frame,
-        is_small_sb,
-        num_64x64_blocks,
-        vbp_prune_16x16: (&raw const (*cpi)
-            .sf
-            .rt_sf
-            .vbp_prune_16x16_split_using_min_max_sub_blk_var)
-            .read(),
-        is_360p_or_smaller: width * height <= RESOLUTION_360P,
-        frame_sad_thresh,
-        prefer_large_partition_blocks: (&raw const (*cpi).sf.rt_sf.prefer_large_partition_blocks)
-            .read(),
-        source_sad_nonrd,
-        frame_source_sad: (&raw const (*cpi).rc.frame_source_sad).read(),
-        check_noise_lvl: noise_level as u32 >= kMedium as u32
-            || use_svc != 0
-            || (&raw const (*cpi).sf.rt_sf.prefer_large_partition_blocks).read() != 0,
-    };
-    let vt_ctx = core_impl::VtPartContext {
-        sb_size,
-        tile_mi_col_end,
-        tile_mi_row_end,
-        mi_cols,
-        mi_rows,
-        is_intra_only,
-        u_subsampling_x: (&raw const (*xd).plane[AOM_PLANE_U as usize].subsampling_x).read(),
-        u_subsampling_y: (&raw const (*xd).plane[AOM_PLANE_U as usize].subsampling_y).read(),
-    };
-    let mi_params = &raw mut (*cm).mi_params;
-    let mut set_bsize = |r: i32, c: i32, bs: BLOCK_SIZE| {
-        if mi_cols > c && mi_rows > r {
-            let grid_idx = get_mi_grid_idx(mi_params, r, c);
-            let alloc_idx = get_alloc_mi_idx(mi_params, r, c);
-            let mi_ptr = (&raw const (*mi_params).mi_alloc)
-                .read()
-                .offset(alloc_idx as isize);
-            (&raw const (*mi_params).mi_grid_base)
-                .read()
-                .offset(grid_idx as isize)
-                .write(mi_ptr);
-            (&raw mut (*mi_ptr).bsize).write(bs);
-        }
-    };
-    core_impl::aggregate_and_partition(
-        &mut tree,
-        &mut force_split,
-        &avg_16x16,
-        &maxvar_16x16,
-        &minvar_16x16,
-        &thresholds,
-        &agg_inputs,
-        &vt_ctx,
-        mi_row,
-        mi_col,
-        &mut set_bsize,
-    );
-
-    if (&raw const (*cpi).sf.rt_sf.short_circuit_low_temp_var).read() != 0
-        && ref_frame_partition as i32 == LAST_FRAME as i32
-    {
-        let top_bsize = (&raw const (*(*xd).mi.read()).bsize).read();
-        let mi_stride = (&raw const (*mi_params).mi_stride).read();
-        let mi_grid_base = (&raw const (*mi_params).mi_grid_base).read();
-        let var_low = &mut *(&raw mut (*x).part_search_info.variance_low);
-        core_impl::set_low_temp_var_flag(
-            var_low,
-            top_bsize,
-            &tree,
-            &thresholds,
-            is_small_sb,
-            mi_row,
-            mi_col,
-            |r, c| {
-                if c >= mi_cols || r >= mi_rows {
-                    return None;
-                }
-                let p = mi_grid_base.offset((mi_stride * r + c) as isize).read();
-                if p.is_null() {
-                    None
-                } else {
-                    Some((&raw const (*p).bsize).read())
-                }
+                r
             },
-        );
+            sc,
+        )
+    };
+    let setup_pre = |yv: *const YV12_BUFFER_CONFIG, rf: MV_REFERENCE_FRAME, sc: bool| {
+        let s = if sc {
+            ptr::null_mut()
+        } else {
+            get_ref_scale_factors(cm, rf)
+        };
+        av1_setup_pre_planes(xd, 0, yv, mi_row, mi_col, s, params.num_planes);
+    };
+    let ret = core_impl::choose_var_based_partitioning_core(
+        &params,
+        &mut sb_out,
+        &mut |op: core_impl::VbpOp| -> core_impl::VbpRes {
+            use core_impl::{VbpOp, VbpRes};
+            match op {
+                VbpOp::SetFixedPart(bs) => {
+                    let gi = get_mi_grid_idx(&raw mut (*cm).mi_params, mi_row, mi_col);
+                    av1_set_fixed_partitioning(
+                        cpi,
+                        tile,
+                        (*cm).mi_params.mi_grid_base.offset(gi as isize),
+                        mi_row,
+                        mi_col,
+                        bs,
+                    );
+                    VbpRes::Unit
+                }
+                VbpOp::ReadBlkSad(idx) => VbpRes::U64(*(*cpi).src_sad_blk_64x64.offset(idx)),
+                VbpOp::ExtractNoiseLevel => VbpRes::Noise(av1_noise_estimate_extract_level(
+                    &raw mut (*cpi).noise_estimate,
+                )),
+                VbpOp::CheckLastRef => {
+                    let (r, sc) = resolve_ref(LAST_FRAME as _);
+                    yv12_last = r;
+                    VbpRes::LastRef(r.is_null(), sc)
+                }
+                VbpOp::SourceVariance(bs) => VbpRes::U32(av1_get_perpixel_variance_facade(
+                    cpi,
+                    xd,
+                    &raw const (*x).plane[0].src,
+                    bs,
+                    AOM_PLANE_Y,
+                )),
+                VbpOp::AltRefSad(rf, bs, ulr) => {
+                    let (buf, sc) = resolve_ref(rf);
+                    if rf as i32 == GOLDEN_FRAME {
+                        yv12_g = buf;
+                    } else {
+                        yv12_alt = buf;
+                    }
+                    VbpRes::U32(if !buf.is_null() && (buf != yv12_last || !ulr) {
+                        setup_pre(buf, rf, sc);
+                        let p = &(*xd).plane[0].pre[0];
+                        sdf(bs, src_buf, src_stride, p.buf, p.stride)
+                    } else {
+                        u32::MAX
+                    })
+                }
+                VbpOp::SetupLastRef(sc, bs) => {
+                    setup_pre(yv12_last, LAST_FRAME as _, sc);
+                    core_impl::init_last_ref_mi(&mut **(*xd).mi, bs);
+                    VbpRes::Unit
+                }
+                VbpOp::IntProMe(bs, csw, rsw, ls) => {
+                    let mut z = 0u32;
+                    let s = av1_int_pro_motion_estimation(
+                        cpi,
+                        x,
+                        bs,
+                        mi_row,
+                        mi_col,
+                        &raw const kZeroMv,
+                        &raw mut z,
+                        csw,
+                        rsw,
+                        1,
+                        i32::from(ls),
+                    );
+                    VbpRes::IntProMe(s, z)
+                }
+                VbpOp::SubpelLimits => {
+                    let mut lim: SubpelMvLimits = core::mem::zeroed();
+                    av1_set_subpel_mv_search_range(
+                        &raw mut lim,
+                        &raw const (*x).mv_limits,
+                        &raw const kZeroMv,
+                    );
+                    VbpRes::Limits(lim)
+                }
+                VbpOp::MiMv0 => VbpRes::Mv((**(*xd).mi).mv[0].as_mv),
+                VbpOp::NeighborMv(above) => {
+                    let nb = if above {
+                        (*xd).above_mbmi
+                    } else {
+                        (*xd).left_mbmi
+                    };
+                    VbpRes::OptMv(core_impl::neighbor_last_mv(
+                        (*nb).mode,
+                        (*nb).ref_frame[0],
+                        (*nb).mv[0].as_mv,
+                    ))
+                }
+                VbpOp::FullMvSad(bs, fmv) => {
+                    let p0 = &raw const (*xd).plane[0].pre[0];
+                    VbpRes::U32(sdf(
+                        bs,
+                        src_buf,
+                        src_stride,
+                        get_buf_from_fullmv(p0, &raw const fmv),
+                        (*p0).stride,
+                    ))
+                }
+                VbpOp::SetMiMv0(mv) => {
+                    (**(*xd).mi).mv[0].as_mv = mv;
+                    VbpRes::Unit
+                }
+                VbpOp::SelectRef(ch) => {
+                    let rf = core_impl::select_ref_mi(&mut **(*xd).mi, ch);
+                    setup_pre(
+                        if rf as i32 == GOLDEN_FRAME {
+                            yv12_g
+                        } else {
+                            yv12_alt
+                        },
+                        rf,
+                        false,
+                    );
+                    VbpRes::Unit
+                }
+                VbpOp::FinalizePred(zm, sc, bs) => {
+                    if !zm {
+                        let mi = *(*xd).mi;
+                        if !sc {
+                            set_ref_ptrs(cm, xd, (*mi).ref_frame[0], (*mi).ref_frame[1]);
+                        } else {
+                            (*xd).block_ref_scale_factors = [&raw const sf_no_scale; 2];
+                        }
+                        av1_enc_build_inter_predictor(
+                            cm,
+                            xd,
+                            mi_row,
+                            mi_col,
+                            ptr::null(),
+                            bs,
+                            AOM_PLANE_Y,
+                            params.num_planes - 1,
+                        );
+                        dst_buf.set((*xd).plane[0].dst.buf);
+                        dst_stride.set((*xd).plane[0].dst.stride);
+                    } else {
+                        dst_buf.set((*xd).plane[0].pre[0].buf);
+                        dst_stride.set((*xd).plane[0].pre[0].stride);
+                    }
+                    VbpRes::Bool(!dst_buf.get().is_null())
+                }
+                VbpOp::ChromaSad(plane, bs, opt_rf, use_dst) => {
+                    let p = plane as usize;
+                    let (sb, ss) = ((*x).plane[p].src.buf, (*x).plane[p].src.stride);
+                    let setup_rf = opt_rf.or_else(|| {
+                        (!use_dst && (**(*xd).mi).ref_frame[0] as i32 != LAST_FRAME)
+                            .then_some(LAST_FRAME as MV_REFERENCE_FRAME)
+                    });
+                    let d = if let Some(rf) = setup_rf {
+                        let yv = &*get_ref_frame_yv12_buf(cm, rf);
+                        let rp = if plane == 1 {
+                            yv.c2rust_unnamed_4.c2rust_unnamed.u_buffer
+                        } else {
+                            yv.c2rust_unnamed_4.c2rust_unnamed.v_buffer
+                        };
+                        let mut d: buf_2d = core::mem::zeroed();
+                        setup_pred_plane(
+                            &raw mut d,
+                            (**(*xd).mi).bsize,
+                            rp,
+                            yv.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+                            yv.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+                            yv.c2rust_unnamed_3.c2rust_unnamed.uv_stride,
+                            params.xd_mi_row,
+                            params.xd_mi_col,
+                            get_ref_scale_factors_const(cm, rf),
+                            params.chroma_ss_x[p - 1],
+                            params.chroma_ss_y[p - 1],
+                        );
+                        d
+                    } else if use_dst {
+                        (*xd).plane[p].dst
+                    } else {
+                        (*xd).plane[p].pre[0]
+                    };
+                    VbpRes::U32(sdf(bs, sb, ss, d.buf, d.stride))
+                }
+                VbpOp::AllocVt => {
+                    // Preserve upstream allocation point and OOM fault-injection behavior.
+                    vt = aom_malloc(size_of::<VP128x128>()) as *mut VP128x128;
+                    if vt.is_null() {
+                        let err_info = (*xd).error_info;
+                        if cfg!(debug_assertions) {
+                            aom_internal_error(
+                                err_info,
+                                AOM_CODEC_MEM_ERROR,
+                                c"Failed to allocate vt at %s:%d".as_ptr(),
+                                c"upstream/aom/av1/encoder/var_based_part.c".as_ptr(),
+                                1761,
+                            );
+                        } else {
+                            aom_internal_error(
+                                err_info,
+                                AOM_CODEC_MEM_ERROR,
+                                c"Failed to allocate vt".as_ptr(),
+                            );
+                        }
+                    }
+                    VbpRes::Unit
+                }
+                VbpOp::SetBsize(r, c, bs) => {
+                    if params.mi_cols > c && params.mi_rows > r {
+                        let mp = &raw mut (*cm).mi_params;
+                        let mi_ptr = (*mp).mi_alloc.offset(get_alloc_mi_idx(mp, r, c) as isize);
+                        (*mp)
+                            .mi_grid_base
+                            .offset(get_mi_grid_idx(mp, r, c) as isize)
+                            .write(mi_ptr);
+                        (*mi_ptr).bsize = bs;
+                    }
+                    VbpRes::Unit
+                }
+                VbpOp::TopBsize => VbpRes::Bsize((**(*xd).mi).bsize),
+                VbpOp::MiBsize(r, c) => VbpRes::OptBsize(
+                    (c < params.mi_cols && r < params.mi_rows)
+                        .then(|| {
+                            let p = *(*cm)
+                                .mi_params
+                                .mi_grid_base
+                                .offset(((*cm).mi_params.mi_stride * r + c) as isize);
+                            (!p.is_null()).then(|| (*p).bsize)
+                        })
+                        .flatten(),
+                ),
+            }
+        },
+        |rows, cols, hbd, f| {
+            let view = |buf: *const u8, st: i32| -> core_impl::PlaneView<'_> {
+                let s = st as usize;
+                if hbd {
+                    let base = CONVERT_TO_SHORTPTR(buf).cast_const();
+                    core_impl::PlaneView::U16(core::array::from_fn(|r| {
+                        if r < rows && cols > 0 {
+                            core::slice::from_raw_parts(base.add(r * s), cols)
+                        } else {
+                            &[]
+                        }
+                    }))
+                } else {
+                    core_impl::PlaneView::U8(core::array::from_fn(|r| {
+                        if r < rows && cols > 0 {
+                            core::slice::from_raw_parts(buf.add(r * s), cols)
+                        } else {
+                            &[]
+                        }
+                    }))
+                }
+            };
+            let (db, ds) = (dst_buf.get(), dst_stride.get());
+            let src_v = view(src_buf, src_stride);
+            let dst_v = (!db.is_null()).then(|| view(db, ds));
+            f(&src_v, dst_v.as_ref());
+        },
+    );
+    if !vt.is_null() {
+        aom_free(vt.cast());
     }
-
-    aom_free(vt.cast());
-    0
+    core_impl::apply_sb_outputs(&mut *x, &sb_out);
+    ret
 }
 
 #[cfg(test)]
@@ -2515,5 +2967,113 @@ mod tests {
         assert_eq!(thresholds[2], 1600);
         assert_eq!(thresholds[3], 2400);
         assert_eq!(thresholds[4], 19200);
+    }
+
+    #[test]
+    fn per_row_luma_view_disjoint_across_concurrent_tiles_miri() {
+        use std::sync::Barrier;
+
+        #[derive(Clone, Copy)]
+        struct SendPtr<T>(*mut T);
+        impl<T> SendPtr<T> {
+            fn ptr(self) -> *mut T {
+                self.0
+            }
+        }
+        // SAFETY: test threads access strictly disjoint column ranges `[0..64)` vs `[64..128)`.
+        unsafe impl<T> Send for SendPtr<T> {}
+        unsafe impl<T> Sync for SendPtr<T> {}
+
+        const ROWS: usize = 64;
+        const COLS: usize = 64;
+        const STRIDE: usize = 128;
+
+        // 8-bit backing buffer shared between two adjacent tile columns.
+        let mut buf8 = vec![0u8; ROWS * STRIDE];
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                buf8[r * STRIDE + c] = 40;
+            }
+        }
+        let ptr8 = SendPtr(buf8.as_mut_ptr());
+        let barrier8 = Barrier::new(2);
+        std::thread::scope(|s| {
+            let b = &barrier8;
+            s.spawn(move || {
+                b.wait();
+                let base = ptr8.ptr();
+                for iter in 0..4u8 {
+                    for r in 0..ROWS {
+                        for c in COLS..STRIDE {
+                            // SAFETY: tile 1 exclusively owns columns `[64..128)` on every row.
+                            unsafe {
+                                base.add(r * STRIDE + c).write(100u8.wrapping_add(iter));
+                            }
+                        }
+                    }
+                }
+            });
+            b.wait();
+            let base = ptr8.ptr();
+            // SAFETY: tile 0 exclusively reads columns `[0..64)` per row; rows never span
+            // into tile 1's `[64..128)` region.
+            let view8 = core_impl::PlaneView::U8(core::array::from_fn(|r| {
+                if r < ROWS {
+                    unsafe { core::slice::from_raw_parts(base.add(r * STRIDE).cast_const(), COLS) }
+                } else {
+                    &[]
+                }
+            }));
+            for y in (0..ROWS as i32).step_by(16) {
+                for x in (0..COLS as i32).step_by(16) {
+                    assert_eq!(view8.avg_8x8_quad(x, y), [40; 4]);
+                    assert_eq!(view8.avg_4x4(x, y), 40);
+                }
+            }
+        });
+
+        // 16-bit (HBD) backing buffer shared between two adjacent tile columns.
+        let mut buf16 = vec![0u16; ROWS * STRIDE];
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                buf16[r * STRIDE + c] = 300;
+            }
+        }
+        let ptr16 = SendPtr(buf16.as_mut_ptr());
+        let barrier16 = Barrier::new(2);
+        std::thread::scope(|s| {
+            let b = &barrier16;
+            s.spawn(move || {
+                b.wait();
+                let base = ptr16.ptr();
+                for iter in 0..4u16 {
+                    for r in 0..ROWS {
+                        for c in COLS..STRIDE {
+                            // SAFETY: tile 1 exclusively owns columns `[64..128)` on every row.
+                            unsafe {
+                                base.add(r * STRIDE + c).write(700u16.wrapping_add(iter));
+                            }
+                        }
+                    }
+                }
+            });
+            b.wait();
+            let base = ptr16.ptr();
+            // SAFETY: tile 0 exclusively reads columns `[0..64)` per row; rows never span
+            // into tile 1's `[64..128)` region.
+            let view16 = core_impl::PlaneView::U16(core::array::from_fn(|r| {
+                if r < ROWS {
+                    unsafe { core::slice::from_raw_parts(base.add(r * STRIDE).cast_const(), COLS) }
+                } else {
+                    &[]
+                }
+            }));
+            for y in (0..ROWS as i32).step_by(16) {
+                for x in (0..COLS as i32).step_by(16) {
+                    assert_eq!(view16.avg_8x8_quad(x, y), [300; 4]);
+                    assert_eq!(view16.avg_4x4(x, y), 300);
+                }
+            }
+        });
     }
 }
