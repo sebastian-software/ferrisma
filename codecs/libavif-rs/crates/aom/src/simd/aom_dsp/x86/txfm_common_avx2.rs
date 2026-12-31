@@ -97,9 +97,13 @@ pub unsafe fn btf_16_w16_avx2(
 ) {
     // SAFETY: caller guarantees `in0` and `in1` each point to an initialized, writable,
     // 32-byte-aligned `__m256i`.
-    let (out0, out1) = btf_16_w16_vals_avx2(w0, w1, *in0, *in1, _r, cos_bit);
-    *in0 = out0;
-    *in1 = out1;
+    (*in0, *in1) = btf_16_w16_vals_avx2(w0, w1, *in0, *in1, _r, cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_16_adds_subs_vals_avx2(in0: __m256i, in1: __m256i) -> (__m256i, __m256i) {
+    (_mm256_adds_epi16(in0, in1), _mm256_subs_epi16(in0, in1))
 }
 
 #[inline]
@@ -107,10 +111,13 @@ pub unsafe fn btf_16_w16_avx2(
 pub unsafe fn btf_16_adds_subs_avx2(in0: *mut __m256i, in1: *mut __m256i) {
     // SAFETY: caller guarantees `in0` and `in1` each point to an initialized, writable,
     // 32-byte-aligned `__m256i`.
-    let _in0 = *in0;
-    let _in1 = *in1;
-    *in0 = _mm256_adds_epi16(_in0, _in1);
-    *in1 = _mm256_subs_epi16(_in0, _in1);
+    (*in0, *in1) = btf_16_adds_subs_vals_avx2(*in0, *in1);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_add_sub_vals_avx2(in0: __m256i, in1: __m256i) -> (__m256i, __m256i) {
+    (_mm256_add_epi32(in0, in1), _mm256_sub_epi32(in0, in1))
 }
 
 #[inline]
@@ -118,10 +125,7 @@ pub unsafe fn btf_16_adds_subs_avx2(in0: *mut __m256i, in1: *mut __m256i) {
 pub unsafe fn btf_32_add_sub_avx2(in0: *mut __m256i, in1: *mut __m256i) {
     // SAFETY: caller guarantees `in0` and `in1` each point to an initialized, writable,
     // 32-byte-aligned `__m256i`.
-    let _in0 = *in0;
-    let _in1 = *in1;
-    *in0 = _mm256_add_epi32(_in0, _in1);
-    *in1 = _mm256_sub_epi32(_in0, _in1);
+    (*in0, *in1) = btf_32_add_sub_vals_avx2(*in0, *in1);
 }
 
 #[inline]
@@ -134,8 +138,7 @@ pub unsafe fn btf_16_adds_subs_out_avx2(
 ) {
     // SAFETY: caller guarantees `out0` and `out1` each point to a writable, 32-byte-aligned
     // `__m256i`.
-    *out0 = _mm256_adds_epi16(in0, in1);
-    *out1 = _mm256_subs_epi16(in0, in1);
+    (*out0, *out1) = btf_16_adds_subs_vals_avx2(in0, in1);
 }
 
 #[inline]
@@ -148,8 +151,24 @@ pub unsafe fn btf_32_add_sub_out_avx2(
 ) {
     // SAFETY: caller guarantees `out0` and `out1` each point to a writable, 32-byte-aligned
     // `__m256i`.
-    *out0 = _mm256_add_epi32(in0, in1);
-    *out1 = _mm256_sub_epi32(in0, in1);
+    (*out0, *out1) = btf_32_add_sub_vals_avx2(in0, in1);
+}
+
+#[inline]
+#[target_feature(enable = "avx")]
+fn for_each_row_avx(out_size: i32, mut f: impl FnMut(usize)) {
+    for i in 0..out_size.max(0) as usize {
+        f(i);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx")]
+fn for_each_row_flip_avx(out_size: i32, mut f: impl FnMut(usize, usize)) {
+    let n = out_size.max(0) as usize;
+    for i in 0..n {
+        f(i, n - i - 1);
+    }
 }
 
 #[inline]
@@ -170,9 +189,9 @@ pub unsafe fn load_buffer_16bit_to_16bit_avx2(
     // SAFETY: caller guarantees `in_` has `out_size.max(0)` 32-byte-aligned rows of 16
     // initialized `i16` values at `stride`, and `out` has `out_size.max(0)` writable `__m256i`
     // slots.
-    for i in 0..out_size.max(0) as usize {
+    for_each_row_avx(out_size, |i| {
         *out.add(i) = load_16bit_to_16bit_avx2(in_.offset(i as isize * stride as isize));
-    }
+    });
 }
 
 #[inline]
@@ -186,19 +205,25 @@ pub unsafe fn load_buffer_16bit_to_16bit_flip_avx2(
     // SAFETY: caller guarantees `in_` has `out_size.max(0)` 32-byte-aligned rows of 16
     // initialized `i16` values at `stride`, and `out` has `out_size.max(0)` writable `__m256i`
     // slots.
-    let n = out_size.max(0) as usize;
-    for i in 0..n {
-        *out.add(n - i - 1) = load_16bit_to_16bit_avx2(in_.offset(i as isize * stride as isize));
-    }
+    for_each_row_flip_avx(out_size, |i, dst| {
+        *out.add(dst) = load_16bit_to_16bit_avx2(in_.offset(i as isize * stride as isize));
+    });
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn pack_32bit_to_16bit_w16_avx2(a_low: __m256i, a_high: __m256i) -> __m256i {
+    _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi32(a_low, a_high))
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 pub unsafe fn load_32bit_to_16bit_w16_avx2(a: *const i32) -> __m256i {
     // SAFETY: caller guarantees `a` points to 16 readable, initialized `i32` values.
-    let a_low = _mm256_lddqu_si256(a as *const __m256i);
-    let b = _mm256_packs_epi32(a_low, ptr::read_unaligned(a.add(8) as *const __m256i));
-    _mm256_permute4x64_epi64::<0xD8>(b)
+    pack_32bit_to_16bit_w16_avx2(
+        _mm256_lddqu_si256(a as *const __m256i),
+        ptr::read_unaligned(a.add(8) as *const __m256i),
+    )
 }
 
 #[inline]
@@ -211,9 +236,9 @@ pub unsafe fn load_buffer_32bit_to_16bit_w16_avx2(
 ) {
     // SAFETY: caller guarantees `in_` has `out_size.max(0)` rows of 16 initialized `i32` values
     // at `stride`, and `out` has `out_size.max(0)` writable `__m256i` slots.
-    for i in 0..out_size.max(0) as usize {
+    for_each_row_avx(out_size, |i| {
         *out.add(i) = load_32bit_to_16bit_w16_avx2(in_.offset(i as isize * stride as isize));
-    }
+    });
 }
 
 #[inline]
@@ -332,10 +357,7 @@ pub unsafe fn transpose_16bit_16x8_avx2(in_: *const __m256i, out: *mut __m256i) 
 pub unsafe fn flip_buf_avx2(in_: *mut __m256i, out: *mut __m256i, size: i32) {
     // SAFETY: caller guarantees `in_` points to `size.max(0)` initialized `__m256i` values and
     // `out` points to `size.max(0)` writable `__m256i` slots not overlapping `in_`.
-    let n = size.max(0) as usize;
-    for i in 0..n {
-        *out.add(n - i - 1) = *in_.add(i);
-    }
+    for_each_row_flip_avx(size, |i, dst| *out.add(dst) = *in_.add(i));
 }
 
 #[inline]
@@ -364,10 +386,8 @@ fn round_shift_16bit_w16_slice_avx2(buf: &mut [__m256i], bit: i32) {
 pub unsafe fn round_shift_16bit_w16_avx2(in_: *mut __m256i, size: i32, bit: i32) {
     // SAFETY: caller guarantees `in_` points to `size.max(0)` initialized, writable,
     // 32-byte-aligned `__m256i` values.
-    let n = size.max(0) as usize;
-    if n > 0 {
-        let buf = core::slice::from_raw_parts_mut(in_, n);
-        round_shift_16bit_w16_slice_avx2(buf, bit);
+    if size > 0 {
+        round_shift_16bit_w16_slice_avx2(core::slice::from_raw_parts_mut(in_, size as usize), bit);
     }
 }
 
@@ -393,6 +413,19 @@ fn round_shift_vec_32_avx2(v: __m256i, bit: i32) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn round_shift_array_32_core_avx2(
+    size: i32,
+    bit: i32,
+    mut load: impl FnMut(usize) -> __m256i,
+    mut store: impl FnMut(usize, __m256i),
+) {
+    for i in 0..size.max(0) as usize {
+        store(i, round_shift_vec_32_avx2(load(i), bit));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 pub unsafe fn round_shift_array_32_avx2(
     input: *mut __m256i,
     output: *mut __m256i,
@@ -401,9 +434,7 @@ pub unsafe fn round_shift_array_32_avx2(
 ) {
     // SAFETY: caller guarantees `input` points to `size.max(0)` initialized `__m256i` values
     // and `output` points to `size.max(0)` writable `__m256i` slots (may alias `input`).
-    for i in 0..size.max(0) as usize {
-        *output.add(i) = round_shift_vec_32_avx2(*input.add(i), bit);
-    }
+    round_shift_array_32_core_avx2(size, bit, |i| *input.add(i), |i, v| *output.add(i) = v);
 }
 
 #[inline]
@@ -425,6 +456,21 @@ pub(crate) fn round_shift_rect_slice_32_avx2(buf: &mut [__m256i], bit: i32, val:
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn round_shift_rect_array_32_core_avx2(
+    size: i32,
+    bit: i32,
+    val: i32,
+    mut load: impl FnMut(usize) -> __m256i,
+    mut store: impl FnMut(usize, __m256i),
+) {
+    let sqrt2 = _mm256_set1_epi32(val);
+    for i in 0..size.max(0) as usize {
+        store(i, round_shift_rect_vec_32_avx2(load(i), bit, sqrt2));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 pub unsafe fn round_shift_rect_array_32_avx2(
     input: *mut __m256i,
     output: *mut __m256i,
@@ -434,10 +480,13 @@ pub unsafe fn round_shift_rect_array_32_avx2(
 ) {
     // SAFETY: caller guarantees `input` points to `size.max(0)` initialized `__m256i` values
     // and `output` points to `size.max(0)` writable `__m256i` slots (may alias `input`).
-    let sqrt2 = _mm256_set1_epi32(val);
-    for i in 0..size.max(0) as usize {
-        *output.add(i) = round_shift_rect_vec_32_avx2(*input.add(i), bit, sqrt2);
-    }
+    round_shift_rect_array_32_core_avx2(
+        size,
+        bit,
+        val,
+        |i| *input.add(i),
+        |i, v| *output.add(i) = v,
+    );
 }
 
 #[inline]
@@ -486,9 +535,9 @@ pub unsafe fn store_rect_buffer_16bit_to_32bit_w8_avx2(
     // SAFETY: caller guarantees `in_` points to `out_size.max(0)` initialized `__m256i` values
     // and each `out.offset(i * stride)` meets `store_rect_16bit_to_32bit_w8_avx2`'s alignment
     // and extent invariants.
-    for i in 0..out_size.max(0) as usize {
+    for_each_row_avx(out_size, |i| {
         store_rect_16bit_to_32bit_w8_avx2(*in_.add(i), out.offset(i as isize * stride as isize));
-    }
+    });
 }
 
 #[inline]
