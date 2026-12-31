@@ -5791,9 +5791,10 @@ mod core {
 mod env {
     use super::core::{self, FrameOps, HeaderOps, TileOps};
     use super::*;
+    use crate::av1::common::blockd::get_plane_block_size;
     use crate::av1::common::common_data::{
-        block_size_high, block_size_wide, mi_size_high, mi_size_wide, tx_size_2d,
-        tx_size_high_unit, tx_size_wide_unit,
+        block_size_high, block_size_wide, mi_size_high, mi_size_wide, tx_size_2d, tx_size_high,
+        tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
     };
     use crate::platform::{sync_op, SyncOp};
 
@@ -7945,6 +7946,7 @@ mod env {
         ipp_ready: bool,
         obmc_ready: bool,
         mc_ext_dims: [(i32, i32); 2],
+        intrabc_dims: (i32, i32),
     }
 
     enum PredFfi<'a> {
@@ -7992,6 +7994,7 @@ mod env {
                 ipp_ready: false,
                 obmc_ready: false,
                 mc_ext_dims: [(0, 0); 2],
+                intrabc_dims: (0, 0),
             }
         }
 
@@ -8139,6 +8142,7 @@ mod env {
                 stride: 0,
             };
             let mut init_args: Option<(
+                i32,
                 [i32; 8],
                 *const scale_factors,
                 *const buf_2d,
@@ -8177,10 +8181,12 @@ mod env {
                                 && pb_tmp.height > 0
                                 && pb_tmp.stride > 0
                         );
-                        init_args = Some((a, sf, &raw const pb_tmp, (*m).interp_filters));
+                        init_args = Some((pl, a, sf, &raw const pb_tmp, (*m).interp_filters));
                         *out_mv = (*m).mv[0].as_mv;
                     }
-                    F::InitParams8x8(a, _, _, _, fl) => init_args = Some((a, sf_i, pre_i, fl)),
+                    F::InitParams8x8(a, pl, _, _, fl) => {
+                        init_args = Some((pl, a, sf_i, pre_i, fl));
+                    }
                     F::InitComp => f_ic(ipp),
                     F::DistWtd(mi, ic) => {
                         if (*(&raw const (*cm).seq_params)).is_null()
@@ -8244,8 +8250,9 @@ mod env {
                         f_bo(cm, xd, o0, so.as_mut_ptr(), o1, so.as_mut_ptr());
                     }
                 }
-                if let Some((a, sf, pre, fl)) = init_args {
-                    if (*xd).cur_buf.is_null() {
+                if let Some((pl, a, sf, pre, fl)) = init_args {
+                    let cb = (*xd).cur_buf;
+                    if cb.is_null() {
                         oob_panic("PredEnv null xd.cur_buf");
                     }
                     *ipp = ::core::mem::zeroed();
@@ -8253,6 +8260,15 @@ mod env {
                     f_ip(
                         ipp, a[0], a[1], a[2], a[3], a[4], a[5], a[6], h, a[7], sf, pre, fl,
                     );
+                    self.intrabc_dims = if a[7] != 0 {
+                        let u = usize::from(pl > 0);
+                        (
+                            (*(&raw const (*cb).c2rust_unnamed)).widths[u],
+                            (*(&raw const (*cb).c2rust_unnamed_0)).heights[u],
+                        )
+                    } else {
+                        (0, 0)
+                    };
                 }
             }
         }
@@ -8454,6 +8470,9 @@ mod env {
                 } => {
                     if !((0..3).contains(&plane) && (0..2).contains(&ref_idx)) {
                         oob_panic("Prep8x8Plus plane or ref_idx out of bounds");
+                    }
+                    if (is_intrabc != 0) != (mi.use_intrabc() != 0) {
+                        oob_panic("Prep8x8Plus mismatched is_intrabc");
                     }
                     self.mc_ext_dims[ref_idx as usize] = (0, 0);
                     let (bd, sx, sy, tmp_c, smask) = self.with_xd(|x| {
@@ -8692,6 +8711,36 @@ mod env {
                                     && pad_r + i64::from(bh) <= i64::from(ext_h)));
                         if !pad_ok {
                             oob_panic("RunMakeInterPred pad_off out of bounds");
+                        }
+                    } else if self.ipp.is_intrabc != 0 {
+                        let pb = self.ipp.ref_frame_buf;
+                        let (aligned_w, aligned_h) = self.intrabc_dims;
+                        let x_extra = i64::from(subpel.subpel_x != 0);
+                        let y_extra = i64::from(subpel.subpel_y != 0);
+                        let src_ok = !pb.buf0.is_null()
+                            && !is_scaled
+                            && !is_warp
+                            && pb.stride > 0
+                            && aligned_w > 0
+                            && aligned_h > 0
+                            && aligned_w <= pb.stride
+                            && block_x0 >= 0
+                            && block_y0 >= 0
+                            && i64::from(block_x0)
+                                .checked_add(i64::from(bw) + x_extra)
+                                .is_some_and(|e| e <= i64::from(aligned_w))
+                            && i64::from(block_y0)
+                                .checked_add(i64::from(bh) + y_extra)
+                                .is_some_and(|e| e <= i64::from(aligned_h))
+                            && i64::from(block_y0)
+                                .checked_add(i64::from(bh) + y_extra - 1)
+                                .and_then(|r| r.checked_mul(i64::from(pb.stride)))
+                                .and_then(|v| {
+                                    v.checked_add(i64::from(block_x0) + i64::from(bw) + x_extra)
+                                })
+                                .is_some_and(|e| isize::try_from(e).is_ok());
+                        if !src_ok {
+                            oob_panic("RunMakeInterPred IntraBC src bounds invalid");
                         }
                     } else {
                         let pb = self.ipp.ref_frame_buf;
@@ -9817,7 +9866,7 @@ mod env {
                     let c1 = cb
                         .wrapping_byte_add(
                             ::core::mem::offset_of!(CB_BUFFER, color_index_map)
-                                + ::core::mem::size_of::<[u8; 4096]>(),
+                                + ::core::mem::size_of::<[u8; 16384]>(),
                         )
                         .cast();
                     self.with_dcb_mut(|d| {
@@ -9927,12 +9976,15 @@ mod env {
                     } else {
                         (0, 0)
                     };
-                    let ok0 = ps[0] == 0 || (c0_ok && off0 + bw0 * bh0 <= 4096);
+                    let ok0 = ps[0] == 0
+                        || (c0_ok && off0.checked_add(bw0 * bh0).is_some_and(|e| e <= 16384));
                     let ok1 = ps[1] == 0
                         || (c1_ok
                             && (0..=1).contains(&ssx1)
                             && (0..=1).contains(&ssy1)
-                            && off1 + (bw0 >> ssx1) * (bh0 >> ssy1) <= 4096);
+                            && off1
+                                .checked_add((bw0 >> ssx1) * (bh0 >> ssy1))
+                                .is_some_and(|e| e <= 16384));
                     if !(ok_bs && ok0 && ok1) {
                         oob_panic("VisitPalette color_index_map bounds invalid");
                     }
@@ -9987,7 +10039,48 @@ mod env {
                     }
                     self.hot_ffi(H::SetTxfmCtxs(ts, w, h, sk));
                 }
-                C::ResetEntropyContext(bs, np) => self.hot_ffi(H::ResetEntropyCtx(bs, np)),
+                C::ResetEntropyContext(bs, np) => {
+                    if !((bs as usize) < BLOCK_SIZES_ALL as usize && (1..=3).contains(&np)) {
+                        oob_panic("ResetEntropyContext invalid block size or num_planes");
+                    }
+                    let ok = self.with_dcb(|d| {
+                        let (mr, mc) = (d.xd.mi_row, d.xd.mi_col);
+                        if mr < 0 || mc < 0 {
+                            return false;
+                        }
+                        let nplanes = if d.xd.is_chroma_ref { np as usize } else { 1 };
+                        for p in 0..nplanes {
+                            let pd = &d.xd.plane[p];
+                            if pd.above_entropy_context.is_null()
+                                || pd.left_entropy_context.is_null()
+                                || !(0..=1).contains(&pd.subsampling_x)
+                                || !(0..=1).contains(&pd.subsampling_y)
+                            {
+                                return false;
+                            }
+                            let pbs = get_plane_block_size(bs, pd.subsampling_x, pd.subsampling_y);
+                            if (pbs as usize) >= BLOCK_SIZES_ALL as usize {
+                                return false;
+                            }
+                            let tw = i64::from(mi_size_wide[pbs as usize]);
+                            let th = i64::from(mi_size_high[pbs as usize]);
+                            let above_ok = i64::from(mc >> pd.subsampling_x)
+                                .checked_add(tw)
+                                .is_some_and(|e| e <= i64::from(self.above_mi_cols));
+                            let left_ok = i64::from((mr & MAX_MIB_MASK) >> pd.subsampling_y)
+                                .checked_add(th)
+                                .is_some_and(|e| e <= i64::from(MAX_MIB_SIZE));
+                            if !(above_ok && left_ok) {
+                                return false;
+                            }
+                        }
+                        true
+                    });
+                    if !ok {
+                        oob_panic("ResetEntropyContext out of bounds or null entropy context");
+                    }
+                    self.hot_ffi(H::ResetEntropyCtx(bs, np));
+                }
                 C::UpdateExtPartitionContext(r, c, ss, bs, pt) => {
                     if !((bs as usize) < BLOCK_SIZES_ALL as usize
                         && (ss as usize) < BLOCK_SIZES_ALL as usize)
@@ -10126,7 +10219,82 @@ mod env {
                     self.hot_ffi(H::ReadCoeffsTxb(pl, r, c, ts));
                 }
                 C::PredictIntraFacade(pl, r, c, ts) => self.hot_ffi(H::PredictIntra(pl, r, c, ts)),
-                C::CflStoreTx(r, c, ts, bs) => self.hot_ffi(H::CflStoreTx(r, c, ts, bs)),
+                C::CflStoreTx(r, c, ts, bs) => {
+                    if !(r >= 0
+                        && c >= 0
+                        && (ts as usize) < TX_SIZES_ALL as usize
+                        && (bs as usize) < BLOCK_SIZES_ALL as usize)
+                    {
+                        oob_panic("CflStoreTx invalid args");
+                    }
+                    let txw_u = i64::from(tx_size_wide_unit[ts as usize]);
+                    let txh_u = i64::from(tx_size_high_unit[ts as usize]);
+                    let ok = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[0];
+                        let (db, pw, ph) = (pd.dst, pd.width, pd.height);
+                        let (cfl_sx, cfl_sy) = (d.xd.cfl.subsampling_x, d.xd.cfl.subsampling_y);
+                        if d.xd.cur_buf.is_null()
+                            || db.buf.is_null()
+                            || db.stride <= 0
+                            || !(0..=1).contains(&cfl_sx)
+                            || !(0..=1).contains(&cfl_sy)
+                        {
+                            return false;
+                        }
+                        let doff_ok = i64::from(r)
+                            .checked_mul(i64::from(db.stride))
+                            .and_then(|v| v.checked_add(i64::from(c)))
+                            .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                            .and_then(|v| isize::try_from(v).ok())
+                            .is_some();
+                        let last_row_ok = i64::from(r)
+                            .checked_shl(MI_SIZE_LOG2 as u32)
+                            .and_then(|y| y.checked_add(i64::from(tx_size_high[ts as usize]) - 1))
+                            .and_then(|row| row.checked_mul(i64::from(db.stride)))
+                            .and_then(|off| off.checked_add((i64::from(c) + txw_u) << MI_SIZE_LOG2))
+                            .is_some_and(|e| isize::try_from(e).is_ok());
+                        let dst_ok = doff_ok
+                            && last_row_ok
+                            && i64::from(c)
+                                .checked_add(txw_u)
+                                .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                                .is_some_and(|e| e <= i64::from(pw) && e <= i64::from(db.stride))
+                            && i64::from(r)
+                                .checked_add(txh_u)
+                                .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                                .is_some_and(|e| e <= i64::from(ph));
+                        if !dst_ok {
+                            return false;
+                        }
+                        let (mut adj_r, mut adj_c) = (i64::from(r), i64::from(c));
+                        if block_size_high[bs as usize] == 4 || block_size_wide[bs as usize] == 4 {
+                            if (d.xd.mi_row & 1) != 0 && cfl_sy != 0 {
+                                if r != 0 {
+                                    return false;
+                                }
+                                adj_r += 1;
+                            }
+                            if (d.xd.mi_col & 1) != 0 && cfl_sx != 0 {
+                                if c != 0 {
+                                    return false;
+                                }
+                                adj_c += 1;
+                            }
+                        }
+                        let store_r = adj_r << (MI_SIZE_LOG2 - cfl_sy);
+                        let store_c = adj_c << (MI_SIZE_LOG2 - cfl_sx);
+                        let store_w = i64::from(tx_size_wide[ts as usize]) >> cfl_sx;
+                        let store_h = i64::from(tx_size_high[ts as usize]) >> cfl_sy;
+                        store_r >= 0
+                            && store_c >= 0
+                            && store_r + store_h <= 32
+                            && store_c + store_w <= 32
+                    });
+                    if !ok {
+                        oob_panic("CflStoreTx dst or cfl buffer bounds invalid");
+                    }
+                    self.hot_ffi(H::CflStoreTx(r, c, ts, bs));
+                }
                 C::CflStoreBlock(bs, ts) => self.hot_ffi(H::CflStoreBlock(bs, ts)),
                 C::ResetTileContexts(tr, tc, np, o) => {
                     self.cold_ffi(F::ResetTileCtx(tr, tc, np, o))
@@ -11113,7 +11281,7 @@ mod tests {
     fn multitile_and_film_grain_round_trip_matches_across_threading_modes() {
         use crate::{
             DecodeConfig, Decoder, DecoderControl, EncodeConfig, EncodeFlags, Encoder,
-            EncoderControl, Frame, Packet, PixelFormat, Usage,
+            EncoderControl, Frame, Packet, PixelFormat, SuperblockSize, Usage,
         };
 
         let width = 128usize;
@@ -11787,7 +11955,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "GetPartition coords out of bounds")]
     fn tile_env_rejects_oob_get_partition() {
         use super::core::{TileOps, TileQuery};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -11808,13 +11976,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "InvTxBlock bounds or state invalid")]
     fn tile_env_rejects_null_dst_on_inv_tx_block() {
         use super::core::{TileCmd, TileOps};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
         let mut seq: Box<SequenceHeader> = box_zeroed();
         pbi.common.seq_params = &raw mut *seq;
+        pbi.common.mi_params.mi_stride = 4;
+        pbi.common.mi_params.mi_grid_size = 16;
         let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut ttm = [0u8; 16];
+        td.dcb.xd.plane[0].dst.buf = ::core::ptr::null_mut();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        td.dcb.xd.tx_type_map = ttm.as_mut_ptr();
+        td.dcb.xd.tx_type_map_stride = 4;
         let mut env = unsafe {
             super::env::TileEnv::new(
                 &raw mut *pbi,
@@ -11823,11 +12000,12 @@ mod tests {
                 ::core::ptr::null(),
             )
         };
+        env.exec(TileCmd::SetCbBuffer(false, 1, 0));
         env.exec(TileCmd::InvTxBlock(0, 0, 0, TX_4X4 as TX_SIZE));
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "GetPartition index exceeds mi_grid_size")]
     fn tile_env_rejects_get_partition_exceeding_mi_grid_size() {
         use super::core::{TileOps, TileQuery};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -11854,7 +12032,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "TileMtQueue enqueue out of bounds")]
     fn frame_env_rejects_tile_mt_queue_window_exceeding_capacity() {
         use super::core::{AllocOp, FrameOps, TileDecodeWindow};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -11888,7 +12066,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "RowMtFrameInit max_sb_rows exceeds allocated_sb_rows")]
     fn frame_env_rejects_row_mt_frame_init_exceeding_allocated_sb_rows() {
         use super::core::{AllocOp, FrameOps, TileDecodeWindow};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -11922,7 +12100,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(
+        expected = "PartitionPlaneContext out of bounds or null above_partition_context"
+    )]
     fn tile_env_rejects_oob_partition_plane_context() {
         use super::core::{TileOps, TileQuery};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -11948,7 +12128,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "UpdateExtPartitionContext out of bounds or null context")]
     fn tile_env_rejects_oob_update_ext_partition_context() {
         use super::core::{TileCmd, TileOps};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -11976,7 +12156,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "SetTxfmCtxs out of bounds or null txfm context")]
     fn tile_env_rejects_oob_set_txfm_ctxs() {
         use super::core::{TileCmd, TileOps};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -12000,7 +12180,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "ReadCoeffsTxb before SetCbBuffer or invalid args")]
     fn tile_env_rejects_read_coeffs_txb_before_set_cb_buffer() {
         use super::core::{TileCmd, TileOps};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -12019,7 +12199,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "VisitPalette called before SetCbBuffer")]
     fn tile_env_rejects_visit_palette_before_set_cb_buffer() {
         use super::core::{TileCmd, TileOps};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -12038,7 +12218,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "InvTxBlock bounds or state invalid")]
     fn tile_env_rejects_oob_inv_tx_block_after_set_cb_buffer() {
         use super::core::{TileCmd, TileOps};
         let mut pbi: Box<super::AV1Decoder> = box_zeroed();
@@ -12069,7 +12249,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "PrepSub8x8 mi offset out of bounds")]
     fn pred_env_rejects_oob_prep_sub8x8() {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
@@ -12100,7 +12280,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "PredEnv null xd.cur_buf")]
     fn pred_env_rejects_null_cur_buf_on_prep8x8plus() {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
@@ -12127,7 +12307,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "RunMakeInterPred ref_frame_buf src bounds invalid")]
     fn pred_env_rejects_oob_run_make_inter_pred_unextended_src() {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
@@ -12185,7 +12365,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "RunMakeInterPred extended mc_buf bounds invalid")]
     fn pred_env_rejects_run_make_inter_pred_extended_without_extend_border() {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
@@ -12240,7 +12420,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "RunMakeInterPred dst bounds invalid")]
     fn pred_env_rejects_oob_run_make_inter_pred_dst() {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
@@ -12292,6 +12472,622 @@ mod tests {
             pad_off: 0,
             subpel: &mut sp,
         });
+    }
+
+    #[test]
+    fn tile_env_set_cb_buffer_palette_plane1_offset_is_16384() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetCbBuffer(false, 3, 0));
+        let p0 = td.dcb.xd.plane[0].color_index_map;
+        let p1 = td.dcb.xd.plane[1].color_index_map;
+        assert_eq!(p0, td.cb_buffer_base.color_index_map[0].as_mut_ptr());
+        assert_eq!(p1, td.cb_buffer_base.color_index_map[1].as_mut_ptr());
+        assert_eq!(unsafe { p1.offset_from(p0) }, 16384);
+    }
+
+    #[test]
+    #[should_panic(expected = "VisitPalette color_index_map bounds invalid")]
+    fn tile_env_rejects_visit_palette_exceeding_16384() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mbmi.bsize = BLOCK_64X64 as BLOCK_SIZE;
+        mbmi.palette_mode_info.palette_size[0] = 2;
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        td.dcb.xd.mi = &raw mut mi_slot;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetCbBuffer(false, 3, 0));
+        // Set offset so offset + 64*64 (4096) > 16384.
+        td.dcb.xd.color_index_map_offset[0] = 12289;
+        env.exec(TileCmd::VisitPalette(false));
+    }
+
+    #[test]
+    #[should_panic(expected = "ResetEntropyContext out of bounds or null entropy context")]
+    fn tile_env_rejects_oob_reset_entropy_context() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above = [0 as ENTROPY_CONTEXT; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.mi_col = 3;
+        td.dcb.xd.mi_row = 0;
+        td.dcb.xd.plane[0].above_entropy_context = above.as_mut_ptr();
+        td.dcb.xd.plane[0].left_entropy_context = td.dcb.xd.left_entropy_context[0].as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        // BLOCK_8X8 needs 2 MI cols from mi_col = 3 -> end 5 > above_mi_cols (4).
+        env.exec(TileCmd::ResetEntropyContext(BLOCK_8X8 as BLOCK_SIZE, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "ResetEntropyContext out of bounds or null entropy context")]
+    fn tile_env_rejects_null_above_on_reset_entropy_context() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.plane[0].above_entropy_context = ::core::ptr::null_mut();
+        td.dcb.xd.plane[0].left_entropy_context = td.dcb.xd.left_entropy_context[0].as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::ResetEntropyContext(BLOCK_4X4 as BLOCK_SIZE, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreTx dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_oob_cfl_store_tx() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 64];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 4;
+        td.dcb.xd.plane[0].height = 4;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        // TX_8X8 (8px) exceeds plane[0].width (4px).
+        env.exec(TileCmd::CflStoreTx(
+            0,
+            0,
+            TX_8X8 as TX_SIZE,
+            BLOCK_8X8 as BLOCK_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreTx dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_null_dst_on_cfl_store_tx() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.plane[0].dst.buf = ::core::ptr::null_mut();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreTx(
+            0,
+            0,
+            TX_4X4 as TX_SIZE,
+            BLOCK_8X8 as BLOCK_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "RunMakeInterPred IntraBC src bounds invalid")]
+    fn pred_env_rejects_oob_intrabc_2tap_src() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        cur_buf.c2rust_unnamed = yv12_buffer_config_widths { widths: [136, 0] };
+        cur_buf.c2rust_unnamed_0 = yv12_buffer_config_heights { heights: [16, 0] };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut buf = vec![0u8; 136 * 16];
+        dcb.xd.plane[0].dst.buf0 = buf.as_mut_ptr();
+        dcb.xd.plane[0].dst.buf = buf.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 136;
+        dcb.xd.plane[0].dst.width = 131;
+        dcb.xd.plane[0].dst.height = 16;
+        dcb.xd.plane[0].width = 4;
+        dcb.xd.plane[0].height = 4;
+        dcb.xd.bd = 8;
+        let mut mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mi.set_use_intrabc(1);
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 1,
+            build_for_obmc: 1,
+            bw: 4,
+            bh: 4,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        sp.subpel_x = 1 << (SCALE_SUBPEL_BITS - 1);
+        // x0 = 132, bw = 4, subpel_x != 0 needs 132 + 4 + 1 = 137 > aligned_w (136).
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 132,
+            block_y0: 0,
+            b_w: 4,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
+    }
+
+    #[test]
+    fn pred_env_accepts_intrabc_zero_margin_and_aligned_width_miri_clean() {
+        use super::core::{PredCmd, PredOps};
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        cur_buf.c2rust_unnamed = yv12_buffer_config_widths { widths: [136, 0] };
+        cur_buf.c2rust_unnamed_0 = yv12_buffer_config_heights { heights: [16, 0] };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut src = vec![0u8; 136 * 16];
+        for (i, px) in src.iter_mut().enumerate() {
+            *px = ((i * 7 + 13) & 0xff) as u8;
+        }
+        let mut dst = [0u8; 136 * 4];
+        dcb.xd.plane[0].dst.buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 136;
+        dcb.xd.plane[0].dst.width = 131;
+        dcb.xd.plane[0].dst.height = 16;
+        dcb.xd.plane[0].width = 4;
+        dcb.xd.plane[0].height = 4;
+        dcb.xd.bd = 8;
+        let mut mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mi.set_use_intrabc(1);
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 1,
+            build_for_obmc: 1,
+            bw: 4,
+            bh: 4,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        // Case 1: 2-tap subpel at origin (x0 = 0, y0 = 0) with zero negative border margin.
+        let mut sp_sub: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp_sub.xs = SCALE_SUBPEL_SHIFTS;
+        sp_sub.ys = SCALE_SUBPEL_SHIFTS;
+        sp_sub.subpel_x = 1 << (SCALE_SUBPEL_BITS - 1);
+        sp_sub.subpel_y = 1 << (SCALE_SUBPEL_BITS - 1);
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 0,
+            block_y0: 0,
+            b_w: 4,
+            pad_off: 0,
+            subpel: &mut sp_sub,
+        });
+        // Case 2: aligned-width source past crop width (x0 = 132 in a 131-px crop / 136-px aligned plane).
+        let mut sp_int: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp_int.xs = SCALE_SUBPEL_SHIFTS;
+        sp_int.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 132,
+            block_y0: 0,
+            b_w: 4,
+            pad_off: 0,
+            subpel: &mut sp_int,
+        });
+        for r in 0..4 {
+            assert_eq!(
+                &dst[r * 136..r * 136 + 4],
+                &src[r * 136 + 132..r * 136 + 136]
+            );
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn intrabc_420_odd_offset_near_origin_decodes_bit_exact() {
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, Usage,
+        };
+
+        let (w, h) = (128usize, 128usize);
+        let (cw, ch) = (w / 2, h / 2);
+        let mut y = vec![128u8; w * h];
+        let mut u = vec![128u8; cw * ch];
+        let mut v = vec![128u8; cw * ch];
+        // Build a sharp high-contrast top-left 64x64 motif starting at (0, 0), then replicate
+        // it at odd luma offsets (+65, 0) and (+1, +65) so 4:2:0 IntraBC copies from x0/y0 in 0..=2
+        // with chroma half-pel subpixel shifts.
+        let motif = |r: usize, c: usize| -> u8 {
+            let v0 = ((r * 37 + c * 73) ^ ((r >> 1) * 29) ^ ((c >> 2) * 53)) & 0xff;
+            if ((r + c) & 3) == 0 {
+                v0 as u8
+            } else {
+                (255 - v0) as u8
+            }
+        };
+        for r in 0..64 {
+            for c in 0..64 {
+                let p = motif(r, c);
+                y[r * w + c] = p;
+                if c + 65 < w {
+                    y[r * w + (c + 65)] = p;
+                }
+                if r + 65 < h && c + 1 < w {
+                    y[(r + 65) * w + (c + 1)] = p;
+                }
+            }
+        }
+        for r in 0..32 {
+            for c in 0..32 {
+                let pu = (40 + ((r * 19 + c * 31) & 0x7f)) as u8;
+                let pv = (90 + ((r * 23 + c * 17) & 0x7f)) as u8;
+                u[r * cw + c] = pu;
+                v[r * cw + c] = pv;
+                if c + 32 < cw {
+                    u[r * cw + (c + 32)] = pu;
+                    v[r * cw + (c + 32)] = pv;
+                }
+                if r + 32 < ch {
+                    u[(r + 32) * cw + c] = pu;
+                    v[(r + 32) * cw + c] = pv;
+                }
+            }
+        }
+
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default encode config");
+        cfg.set_size(w as u32, h as u32)
+            .set_threads(1)
+            .set_bit_depth(8);
+        let mut enc = Encoder::open(&cfg).expect("open encoder");
+        enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
+        enc.set_control(EncoderControl::TuneContent(1)).unwrap(); // AOM_CONTENT_SCREEN
+        enc.set_control(EncoderControl::EnableIntrabc(true))
+            .unwrap();
+        enc.set_control(EncoderControl::EnablePalette(false))
+            .unwrap();
+        enc.set_control(EncoderControl::Lossless(true)).unwrap();
+
+        let frame = Frame::from_u8(
+            w as u32,
+            h as u32,
+            PixelFormat::I420,
+            [&y, &u, &v],
+            [w, cw, cw],
+        )
+        .expect("build frame");
+        let mut obu = Vec::new();
+        {
+            let mut pkts = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        {
+            let mut pkts = enc.flush(1, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        assert!(!obu.is_empty());
+
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .expect("open decoder");
+        dec.decode(&obu).expect("decode odd-offset 4:2:0 IntraBC");
+        let pic = dec.next_picture().unwrap().expect("decoded picture");
+        for (p_idx, expected) in [(&y, w, h), (&u, cw, ch), (&v, cw, ch)]
+            .into_iter()
+            .enumerate()
+        {
+            let plane = pic.plane(p_idx).unwrap();
+            let mut actual = Vec::with_capacity(expected.1 * expected.2);
+            for row in 0..expected.2 {
+                actual.extend_from_slice(plane.row(row));
+            }
+            assert_eq!(&actual, expected.0, "plane {p_idx} must decode losslessly");
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn intrabc_444_non_aligned_131px_width_decodes_bit_exact() {
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, Usage,
+        };
+
+        let (w, h) = (131usize, 131usize);
+        let mut y = vec![0u8; w * h];
+        let mut u = vec![0u8; w * h];
+        let mut v = vec![0u8; w * h];
+        // Populate rows 0..64 with a detailed screen pattern and repeat into rows 64..128
+        // (including right-edge columns up to 131 so IntraBC exercises the aligned 136-px plane).
+        for r in 0..64 {
+            for c in 0..w {
+                let py = (((r * 41 + c * 67) ^ ((r >> 1) * 19)) & 0xff) as u8;
+                let pu = (((r * 29 + c * 53) ^ ((c >> 1) * 37)) & 0xff) as u8;
+                let pv = (((r * 59 + c * 17) ^ ((r + c) * 13)) & 0xff) as u8;
+                y[r * w + c] = py;
+                u[r * w + c] = pu;
+                v[r * w + c] = pv;
+                if r + 64 < h {
+                    y[(r + 64) * w + c] = py;
+                    u[(r + 64) * w + c] = pu;
+                    v[(r + 64) * w + c] = pv;
+                }
+            }
+        }
+        for r in 128..h {
+            for c in 0..w {
+                y[r * w + c] = y[(r - 64) * w + c];
+                u[r * w + c] = u[(r - 64) * w + c];
+                v[r * w + c] = v[(r - 64) * w + c];
+            }
+        }
+
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default encode config");
+        cfg.set_size(w as u32, h as u32)
+            .set_profile(1)
+            .set_threads(1)
+            .set_bit_depth(8);
+        let mut enc = Encoder::open(&cfg).expect("open encoder");
+        enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
+        enc.set_control(EncoderControl::TuneContent(1)).unwrap(); // AOM_CONTENT_SCREEN
+        enc.set_control(EncoderControl::EnableIntrabc(true))
+            .unwrap();
+        enc.set_control(EncoderControl::EnablePalette(false))
+            .unwrap();
+        enc.set_control(EncoderControl::Lossless(true)).unwrap();
+
+        let frame = Frame::from_u8(
+            w as u32,
+            h as u32,
+            PixelFormat::I444,
+            [&y, &u, &v],
+            [w, w, w],
+        )
+        .expect("build frame");
+        let mut obu = Vec::new();
+        {
+            let mut pkts = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        {
+            let mut pkts = enc.flush(1, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        assert!(!obu.is_empty());
+
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .expect("open decoder");
+        dec.decode(&obu).expect("decode 131px 4:4:4 IntraBC");
+        let pic = dec.next_picture().unwrap().expect("decoded picture");
+        for (p_idx, expected) in [&y, &u, &v].into_iter().enumerate() {
+            let plane = pic.plane(p_idx).unwrap();
+            let mut actual = Vec::with_capacity(w * h);
+            for row in 0..h {
+                actual.extend_from_slice(plane.row(row));
+            }
+            assert_eq!(&actual, expected, "plane {p_idx} must decode losslessly");
+        }
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn palette_444_screen_content_matches_1_vs_4_threads() {
+        use crate::{
+            DecodeConfig, Decoder, DecoderControl, EncodeConfig, EncodeFlags, Encoder,
+            EncoderControl, Frame, Packet, PixelFormat, SuperblockSize, Usage,
+        };
+
+        let (w, h) = (256usize, 256usize);
+        let y_pal = [16u8, 84, 152, 220, 48, 192];
+        let u_pal = [32u8, 96, 160, 224, 64, 192];
+        let v_pal = [224u8, 160, 96, 32, 192, 64];
+        let mut y = vec![0u8; w * h];
+        let mut u = vec![0u8; w * h];
+        let mut v = vec![0u8; w * h];
+        // Crisp 6-color synthetic screen-content pattern across luma and both chroma planes
+        // to trigger luma + chroma palette mode across 4:4:4 blocks and multiple tiles.
+        for r in 0..h {
+            for c in 0..w {
+                let idx = ((r / 3 + c / 5) ^ ((r & 1) * 2) ^ ((c & 1) * 3)) % y_pal.len();
+                y[r * w + c] = y_pal[idx];
+                u[r * w + c] = u_pal[(idx + 1) % u_pal.len()];
+                v[r * w + c] = v_pal[(idx + 2) % v_pal.len()];
+            }
+        }
+
+        let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default encode config");
+        cfg.set_size(w as u32, h as u32)
+            .set_profile(1)
+            .set_threads(1)
+            .set_bit_depth(8);
+        let mut enc = Encoder::open(&cfg).expect("open encoder");
+        enc.set_control(EncoderControl::CpuUsed(4)).unwrap();
+        enc.set_control(EncoderControl::TuneContent(1)).unwrap(); // AOM_CONTENT_SCREEN
+        enc.set_control(EncoderControl::SuperblockSize(SuperblockSize::S128x128))
+            .unwrap();
+        enc.set_control(EncoderControl::EnablePalette(true))
+            .unwrap();
+        enc.set_control(EncoderControl::EnableIntrabc(false))
+            .unwrap();
+        enc.set_control(EncoderControl::TileColumns(1)).unwrap();
+        enc.set_control(EncoderControl::TileRows(1)).unwrap();
+        enc.set_control(EncoderControl::Lossless(true)).unwrap();
+
+        let frame = Frame::from_u8(
+            w as u32,
+            h as u32,
+            PixelFormat::I444,
+            [&y, &u, &v],
+            [w, w, w],
+        )
+        .expect("build frame");
+        let mut obu = Vec::new();
+        {
+            let mut pkts = enc.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        {
+            let mut pkts = enc.flush(1, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(f) = pkt {
+                    obu.extend_from_slice(f.data);
+                }
+            }
+        }
+        assert!(!obu.is_empty());
+
+        let decode_planes = |threads: u32, row_mt: bool| -> Vec<Vec<u8>> {
+            let mut dec = Decoder::open(DecodeConfig {
+                threads,
+                allow_lowbitdepth: true,
+            })
+            .expect("open decoder");
+            dec.set_control(DecoderControl::RowMt(row_mt)).unwrap();
+            dec.decode(&obu).expect("decode 4:4:4 palette stream");
+            let pic = dec.next_picture().unwrap().expect("decoded picture");
+            (0..3)
+                .map(|p| {
+                    let plane = pic.plane(p).unwrap();
+                    let mut out = Vec::with_capacity(w * h);
+                    for row in 0..h {
+                        out.extend_from_slice(plane.row(row));
+                    }
+                    out
+                })
+                .collect()
+        };
+
+        let st = decode_planes(1, false);
+        let mt_tile = decode_planes(4, false);
+        let mt_row = decode_planes(4, true);
+        assert_eq!(st, vec![y, u, v], "1-thread 4:4:4 palette must be lossless");
+        assert_eq!(
+            st, mt_tile,
+            "4-thread tile-MT 4:4:4 palette must match 1-thread bit-identically"
+        );
+        assert_eq!(
+            st, mt_row,
+            "4-thread row-MT 4:4:4 palette must match 1-thread bit-identically"
+        );
     }
 
     #[test]
