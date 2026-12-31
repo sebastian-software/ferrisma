@@ -2678,11 +2678,12 @@ class Printer:
                 continue
             # Unused pointer param (e.g. neither deref nor indexed) -> bail so we don't invent length
             return None
-        # B2: Refuse slice promotion when a wrapper would simultaneously form `&[T]` + `&mut [T]`
-        # or multiple `&mut [T]` slices from potentially aliasing raw pointers.
+        # B2: Refuse slice promotion when a wrapper would simultaneously form `&[T]` + `&mut [T]`,
+        # multiple `&mut [T]` slices, or `&[T]` + `&mut [T; N]` from potentially aliasing raw pointers.
         n_slice_ro = sum(1 for sp in specs if sp['mode'] == 'slice_ro')
         n_slice_rw = sum(1 for sp in specs if sp['mode'] == 'slice_rw')
-        if n_slice_rw > 0 and (n_slice_ro > 0 or n_slice_rw > 1) and not disjoint_params:
+        n_arr_rw = sum(1 for sp in specs if sp['mode'] == 'arr_rw')
+        if ((n_slice_rw > 0 and (n_slice_ro > 0 or n_slice_rw > 1)) or (n_slice_ro > 0 and n_arr_rw > 0)) and not disjoint_params:
             if allow_mixed:
                 pmap = dict(params)
                 specs = [
@@ -2900,16 +2901,16 @@ class Printer:
                         root_k = None
                         if mode in ('single_ro', 'single_rw'):
                             if isinstance(ua, c_ast.ID):
-                                root_k = ('id', ua.name)
+                                root_k = ua.name
                             elif isinstance(ua, c_ast.UnaryOp) and ua.op == '&':
                                 inner_a = ua.expr
                                 if isinstance(inner_a, c_ast.ID):
-                                    root_k = ('id', inner_a.name)
+                                    root_k = inner_a.name
                                 elif isinstance(inner_a, c_ast.ArrayRef) and isinstance(inner_a.name, c_ast.ID) and isinstance(inner_a.subscript, c_ast.Constant):
-                                    root_k = ('arr', inner_a.name.name, inner_a.subscript.value)
+                                    root_k = inner_a.name.name
                         elif mode in ('arr_ro', 'arr_rw', 'slice_ro', 'slice_rw'):
                             if isinstance(ua, c_ast.ID):
-                                root_k = ('id', ua.name)
+                                root_k = ua.name
                         if root_k is None or root_k in site_roots:
                             all_sites_ok = False
                             break

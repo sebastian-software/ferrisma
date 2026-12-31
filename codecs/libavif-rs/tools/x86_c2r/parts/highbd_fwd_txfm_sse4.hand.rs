@@ -1968,7 +1968,10 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x8_sse4_1(
     }
 
     if lr_flip != 0 {
-        flip_buf_sse4_1(&mut in__, &out_);
+        flip_buf_sse4_1(
+            &mut *(in_ as *mut [__m128i; 32]),
+            &*(out as *const [__m128i; 32]),
+        );
         row_txfm.unwrap()(in_, out, bit, 2);
     } else {
         row_txfm.unwrap()(out, out, bit, 2);
@@ -2012,7 +2015,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x16_sse4_1(
 
     load_buffer_8x16(input, in_, stride, ud_flip, lr_flip, *shift.add(0) as i32);
     col_txfm.unwrap()(in_, in_, bit, 2);
-    col_txfm_8x16_rounding(&mut in__, -(*shift.add(1) as i32));
+    col_txfm_8x16_rounding(&mut *(in_ as *mut [__m128i; 32]), -(*shift.add(1) as i32));
     transpose_8x8(in_, out);
     transpose_8x8(in_.add(16), out.add(16));
 
@@ -2098,7 +2101,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x4_sse4_1(
         col_txfm.unwrap()(cur_in, cur_in, bitcol, 1);
         transpose_32bit_4x4(cur_in, cur_in);
     }
-    col_txfm_8x8_rounding_core(&mut in__, -(*shift.add(1) as i32));
+    col_txfm_8x8_rounding_core(&mut *(in_ as *mut [__m128i; 16]), -(*shift.add(1) as i32));
 
     // row transform
     row_txfm.unwrap()(in_, outcoeff128, bitrow, 1);
@@ -2359,7 +2362,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x32_sse4_1(
     for i in 0..num_col {
         col_txfm.unwrap()(in_.offset(i as isize), in_.offset(i as isize), bitcol, num_col);
     }
-    col_txfm_16x16_rounding_core(&mut in__, -(*shift.add(1) as i32));
+    col_txfm_16x16_rounding_core(&mut *(in_ as *mut [__m128i; 64]), -(*shift.add(1) as i32));
     transpose_8nx8n(in_, outcoef128, txfm_size_col, txfm_size_row);
 
     // row transform
@@ -2404,7 +2407,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x8_sse4_1(
         col_txfm.unwrap()(in_.offset(i as isize), in_.offset(i as isize), bitcol, txfm_size_row);
     }
 
-    col_txfm_16x16_rounding_core(&mut in__, -(*shift.add(1) as i32));
+    col_txfm_16x16_rounding_core(&mut *(in_ as *mut [__m128i; 64]), -(*shift.add(1) as i32));
     transpose_8nx8n(in_, outcoef128, txfm_size_col, txfm_size_row);
 
     // row transform
@@ -2446,7 +2449,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_4x8_sse4_1(
 
     load_buffer_4x8(input, in_, stride, ud_flip, lr_flip, *shift.add(0) as i32);
     col_txfm.unwrap()(in_, in_, bitcol, 1);
-    col_txfm_4x8_rounding(&mut in__, -(*shift.add(1) as i32));
+    col_txfm_4x8_rounding(&mut *(in_ as *mut [__m128i; 8]), -(*shift.add(1) as i32));
 
     for i in 0..2 {
         let cur_in: *mut __m128i = in_.offset((i * 4) as isize);
@@ -2495,7 +2498,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_8x4_sse4_1(
         col_txfm.unwrap()(cur_in, cur_in, bitcol, 1);
         transpose_32bit_4x4(cur_in, cur_in);
     }
-    col_txfm_4x8_rounding(&mut in__, -(*shift.add(1) as i32));
+    col_txfm_4x8_rounding(&mut *(in_ as *mut [__m128i; 8]), -(*shift.add(1) as i32));
 
     // row tranform
     row_txfm.unwrap()(in_, outcoeff128, bitrow, 1);
