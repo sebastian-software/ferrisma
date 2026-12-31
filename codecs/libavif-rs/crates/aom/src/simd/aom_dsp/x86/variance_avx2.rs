@@ -1269,12 +1269,13 @@ unsafe fn calc_sum_sse_wd32_avx2_ref(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn calc_sum_sse_order_core(
+fn calc_sum_sse_order_simd_1(
     sse_hx16: &[__m256i; 2],
     sum_hx16: &[__m256i; 2],
-    tot_sse: &mut u32,
-    tot_sum: &mut i32,
-) -> __m256i {
+    sum_sse_order_add_out: &mut __m256i,
+    sum_sse_order_add_final_out: &mut __m256i,
+    first_value_out: &mut u32,
+) {
     // s00 s01 s10 s11 s20 s21 s30 s31
     let sse_results: __m256i = _mm256_hadd_epi32(sse_hx16[0], sse_hx16[1]);
     // d00 d01 d02 d03 | d10 d11 d12 d13 | d20 d21 d22 d23 | d30 d31 d32 d33
@@ -1297,30 +1298,35 @@ fn calc_sum_sse_order_core(
         _mm256_hadd_epi32(sum_sse_order_add_1, sum_sse_order_add_1);
     // s0
     let first_value: u32 = _mm256_extract_epi32::<0>(sum_sse_order_add_final) as u32;
+    *sum_sse_order_add_out = sum_sse_order_add;
+    *sum_sse_order_add_final_out = sum_sse_order_add_final;
+    *first_value_out = first_value;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn calc_sum_sse_order_ref(
+    sse_hx16: &[__m256i; 2],
+    sum_hx16: &[__m256i; 2],
+    tot_sse: *mut u32,
+    tot_sum: *mut i32,
+) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`tot_sse`, `tot_sum`) are valid for the region and alignment accessed by `calc_sum_sse_order_ref`.
+    let mut sum_sse_order_add: __m256i = _mm256_setzero_si256();
+    let mut sum_sse_order_add_final: __m256i = _mm256_setzero_si256();
+    let mut first_value: u32 = 0;
+    calc_sum_sse_order_simd_1(
+        sse_hx16,
+        sum_hx16,
+        &mut sum_sse_order_add,
+        &mut sum_sse_order_add_final,
+        &mut first_value,
+    );
     *tot_sse += first_value;
     // d0
     let second_value: i32 = _mm256_extract_epi32::<4>(sum_sse_order_add_final);
     *tot_sum += second_value;
     return sum_sse_order_add;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn calc_sum_sse_order(
-    sse_hx16: *mut __m256i,
-    sum_hx16: *mut __m256i,
-    tot_sse: *mut u32,
-    tot_sum: *mut i32,
-) -> __m256i {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `sse_hx16` (>= 2 `__m256i`), `sum_hx16` (>= 2 `__m256i`), `tot_sse` (valid `u32`), `tot_sum` (valid `i32`).
-    let sse_hx16_v: &[__m256i; 2] = &*(sse_hx16 as *const [__m256i; 2]);
-    let sum_hx16_v: &[__m256i; 2] = &*(sum_hx16 as *const [__m256i; 2]);
-    let mut tot_sse_v = 0;
-    let mut tot_sum_v = 0;
-    let _ret = calc_sum_sse_order_core(sse_hx16_v, sum_hx16_v, &mut tot_sse_v, &mut tot_sum_v);
-    *tot_sse = tot_sse_v;
-    *tot_sum = tot_sum_v;
-    return _ret;
 }
 
 #[inline]
@@ -1379,12 +1385,7 @@ unsafe fn get_var_sse_sum_8x8_quad_avx2(
         src = src.offset(src_stride as isize);
         ref_ = ref_.offset(ref_stride as isize);
     }
-    let sum_sse_order_add: __m256i = calc_sum_sse_order(
-        sse_8x16.as_mut_ptr(),
-        sum_8x16.as_mut_ptr(),
-        tot_sse,
-        tot_sum,
-    );
+    let sum_sse_order_add: __m256i = calc_sum_sse_order_ref(&sse_8x16, &sum_8x16, tot_sse, tot_sum);
     // s0 s1 s2 s3
     _mm_storeu_si128(
         sse8x8 as *mut __m128i,
@@ -1456,12 +1457,8 @@ unsafe fn get_var_sse_sum_16x16_dual_avx2(
         src = src.offset(src_stride as isize);
         ref_ = ref_.offset(ref_stride as isize);
     }
-    let sum_sse_order_add: __m256i = calc_sum_sse_order(
-        sse_16x16.as_mut_ptr(),
-        sum_16x16.as_mut_ptr(),
-        tot_sse,
-        tot_sum,
-    );
+    let sum_sse_order_add: __m256i =
+        calc_sum_sse_order_ref(&sse_16x16, &sum_16x16, tot_sse, tot_sum);
     let sum_sse_order_add_1: __m256i = _mm256_hadd_epi32(sum_sse_order_add, sum_sse_order_add);
     // s0+s1 s2+s3 x x
     _mm_storel_epi64(

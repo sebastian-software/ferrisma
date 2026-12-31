@@ -42,8 +42,8 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn read_coeff_ref(coeff: *const i32, offset: isize, c0: &mut __m128i, c1: &mut __m128i) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff`) are valid for the region and alignment accessed by `read_coeff_ref`.
+unsafe fn read_coeff(coeff: *const i32, offset: isize, c0: *mut __m128i, c1: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`coeff`, `c0`, `c1`) are valid for the region and alignment accessed by `read_coeff`.
     let mut addr: *const i32 = coeff.offset(offset);
     if core::mem::size_of::<i32>() == 4 {
         let x0: __m128i = _mm_load_si128(addr as *const __m128i);
@@ -179,7 +179,7 @@ unsafe fn quantize(
     let mut coeff0: __m128i = _mm_setzero_si128();
     let mut coeff1: __m128i = _mm_setzero_si128();
     // Do DC and first 15 AC
-    read_coeff_ref(coeff_ptr, n_coeffs, &mut coeff0, &mut coeff1);
+    read_coeff(coeff_ptr, n_coeffs, &raw mut coeff0, &raw mut coeff1);
     let mut _esc128 = [_mm_setzero_si128(); 4];
     quantize_simd_1(coeff0, coeff1, &mut _esc128);
     let [mut coeff0_sign, mut coeff1_sign, mut qcoeff0, mut qcoeff1] = _esc128;

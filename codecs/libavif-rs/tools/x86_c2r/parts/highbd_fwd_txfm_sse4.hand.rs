@@ -146,34 +146,32 @@ fn transpose_8x8_val(in_: &[__m128i; 16]) -> [__m128i; 16] {
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn transpose_16x16_val(in_: &[__m128i; 64]) -> [__m128i; 64] {
-    let mut out = [_mm_setzero_si128(); 64];
-    let blocks: [(usize, usize); 16] = [
-        (0, 0),
-        (1, 16),
-        (16, 1),
-        (17, 17),
-        (2, 32),
-        (3, 48),
-        (18, 33),
-        (19, 49),
-        (32, 2),
-        (33, 18),
-        (48, 3),
-        (49, 19),
-        (34, 34),
-        (35, 50),
-        (50, 35),
-        (51, 51),
-    ];
-    for (s, d) in blocks {
-        let t = transpose_32bit_4x4_val([in_[s], in_[s + 4], in_[s + 8], in_[s + 12]]);
-        out[d] = t[0];
-        out[d + 4] = t[1];
-        out[d + 8] = t[2];
-        out[d + 12] = t[3];
+fn transpose_16x16_into(in_: &[__m128i; 64], out: &mut [__m128i; 64]) {
+    macro_rules! t4x4 {
+        ($s:literal, $d:literal) => {{
+            let t = transpose_32bit_4x4_val([in_[$s], in_[$s + 4], in_[$s + 8], in_[$s + 12]]);
+            out[$d] = t[0];
+            out[$d + 4] = t[1];
+            out[$d + 8] = t[2];
+            out[$d + 12] = t[3];
+        }};
     }
-    out
+    t4x4!(0, 0);
+    t4x4!(1, 16);
+    t4x4!(16, 1);
+    t4x4!(17, 17);
+    t4x4!(2, 32);
+    t4x4!(3, 48);
+    t4x4!(18, 33);
+    t4x4!(19, 49);
+    t4x4!(32, 2);
+    t4x4!(33, 18);
+    t4x4!(48, 3);
+    t4x4!(49, 19);
+    t4x4!(34, 34);
+    t4x4!(35, 50);
+    t4x4!(50, 35);
+    t4x4!(51, 51);
 }
 
 #[inline]
@@ -1621,40 +1619,39 @@ unsafe fn idtx16x16_sse4_1(in_: *mut __m128i, out: *mut __m128i, bit: i32, col_n
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn apply_16x16_1d(in_: &[__m128i; 64], kind: i32, bit: i32) -> [__m128i; 64] {
-    let mut out = [_mm_setzero_si128(); 64];
+fn apply_16x16_1d_into(in_: &[__m128i; 64], out: &mut [__m128i; 64], kind: i32, bit: i32) {
     if kind == 2 {
-        for i in 0..64 {
-            out[i] = idtx16x16_scale(in_[i]);
+        for (dst, &src) in out.iter_mut().zip(in_.iter()) {
+            *dst = idtx16x16_scale(src);
         }
-        return out;
+        return;
     }
     for col in 0..4 {
         let mut x = [_mm_setzero_si128(); 16];
-        for r in 0..16 {
-            x[r] = in_[4 * r + col];
+        for (dst, row) in x.iter_mut().zip(in_.chunks_exact(4)) {
+            *dst = row[col];
         }
         let y = if kind == 0 {
             fdct16x16_col(x, bit)
         } else {
             fadst16x16_col(x, bit)
         };
-        for r in 0..16 {
-            out[4 * r + col] = y[r];
+        for (row, &val) in out.chunks_exact_mut(4).zip(y.iter()) {
+            row[col] = val;
         }
     }
-    out
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn txfm2d_16x16_core(
-    in_: &[__m128i; 64],
+    buf: &mut [__m128i; 64],
+    out: &mut [__m128i; 64],
     tx_type: i32,
     bit_col: i32,
     bit_row: i32,
     shift1: i32,
-) -> [__m128i; 64] {
+) {
     let (col_k, row_k) = match tx_type {
         DCT_DCT => (0, 0),
         ADST_DCT | FLIPADST_DCT => (1, 0),
@@ -1665,12 +1662,12 @@ fn txfm2d_16x16_core(
         H_DCT => (2, 0),
         V_ADST | V_FLIPADST => (1, 2),
         H_ADST | H_FLIPADST => (2, 1),
-        _ => return *in_,
+        _ => return,
     };
-    let mut mid = apply_16x16_1d(in_, col_k, bit_col);
-    col_txfm_16x16_rounding_core(&mut mid, shift1);
-    let tr = transpose_16x16_val(&mid);
-    apply_16x16_1d(&tr, row_k, bit_row)
+    apply_16x16_1d_into(buf, out, col_k, bit_col);
+    col_txfm_16x16_rounding_core(out, shift1);
+    transpose_16x16_into(out, buf);
+    apply_16x16_1d_into(buf, out, row_k, bit_row);
 }
 
 #[target_feature(enable = "sse4.1")]
@@ -1696,6 +1693,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_sse4_1(
     let mut lr_flip: i32 = 0;
     get_flip_cfg(tx_type, &mut ud_flip, &mut lr_flip);
     let mut in__: [__m128i; 64] = [_mm_setzero_si128(); 64];
+    let mut out: [__m128i; 64] = [_mm_setzero_si128(); 64];
     load_buffer_16x16(
         input,
         in__.as_mut_ptr(),
@@ -1704,7 +1702,14 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_16x16_sse4_1(
         lr_flip,
         *shift.add(0) as i32,
     );
-    let out = txfm2d_16x16_core(&in__, tx_type as i32, bit_col, bit_row, -(*shift.add(1) as i32));
+    txfm2d_16x16_core(
+        &mut in__,
+        &mut out,
+        tx_type as i32,
+        bit_col,
+        bit_row,
+        -(*shift.add(1) as i32),
+    );
     write_buffer_16x16(out.as_ptr(), coeff);
 }
 

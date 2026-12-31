@@ -2184,13 +2184,16 @@ class Printer:
             if t[0] == 'ptr':
                 if t[1][0] == 'vec' and t[1][1] in ('__m128i', '__m256i', '__m128', '__m256'):
                     ptr_params[p] = {'elem': t[1], 'const': t[2], 'indices': set(), 'uncond_indices': set(),
-                                     'deref': False, 'read': False, 'write': False, 'bad': False, 'read_after_write': False}
+                                     'uncond_write_indices': set(), 'deref': False, 'read': False, 'write': False,
+                                     'bad': False, 'read_after_write': False}
                 elif t[1] == ('int', 'i32') and t[2] and p in ('cospi', 'sinpi'):
                     ptr_params[p] = {'elem': t[1], 'const': True, 'fixed_slice': 64 if p == 'cospi' else 5,
-                                     'indices': set(), 'uncond_indices': set(), 'deref': False, 'read': False, 'write': False, 'bad': False}
+                                     'indices': set(), 'uncond_indices': set(), 'uncond_write_indices': set(),
+                                     'deref': False, 'read': False, 'write': False, 'bad': False}
                 elif not allow_mixed and t[1][0] in ('int', 'float'):
-                    ptr_params[p] = {'elem': t[1], 'const': t[2], 'single_only': True, 'indices': set(), 'uncond_indices': set(),
-                                     'deref': False, 'read': False, 'write': False, 'bad': False, 'read_after_write': False}
+                    ptr_params[p] = {'elem': t[1], 'const': t[2], 'single_only': True, 'indices': set(),
+                                     'uncond_indices': set(), 'uncond_write_indices': set(), 'deref': False,
+                                     'read': False, 'write': False, 'bad': False, 'read_after_write': False}
                 elif allow_mixed:
                     continue
                 else:
@@ -2283,9 +2286,15 @@ class Printer:
                 return
             if isinstance(node, c_ast.Assignment):
                 check_node(node.rvalue, in_lvalue=False, cond_depth=cond_depth)
+                if node.op != '=':
+                    check_node(node.lvalue, in_lvalue=False, cond_depth=cond_depth)
                 check_node(node.lvalue, in_lvalue=True, cond_depth=cond_depth)
                 return
             if isinstance(node, c_ast.UnaryOp):
+                if node.op in ('++', '--', 'p++', 'p--'):
+                    check_node(node.expr, in_lvalue=False, cond_depth=cond_depth)
+                    check_node(node.expr, in_lvalue=True, cond_depth=cond_depth)
+                    return
                 if node.op == '*' and isinstance(node.expr, c_ast.ID) and node.expr.name in ptr_params:
                     info = ptr_params[node.expr.name]
                     info['deref'] = True
@@ -2293,6 +2302,8 @@ class Printer:
                         info['uncond_indices'].add(0)
                     if in_lvalue:
                         info['write'] = True
+                        if cond_depth == 0 and not seen_return[0]:
+                            info['uncond_write_indices'].add(0)
                         mark_written(node.expr.name, 0)
                     else:
                         info['read'] = True
@@ -2316,6 +2327,8 @@ class Printer:
                         info['uncond_indices'].add(k)
                     if in_lvalue:
                         info['write'] = True
+                        if cond_depth == 0 and not seen_return[0]:
+                            info['uncond_write_indices'].add(k)
                         mark_written(node.expr.name.name, k)
                     else:
                         info['read'] = True
@@ -2327,16 +2340,19 @@ class Printer:
                 info = ptr_params[node.name.name]
                 sub = node.subscript
                 k = const_int(sub)
+                written_range = None
                 if k is not None and k >= 0:
                     info['indices'].add(k)
                     if cond_depth == 0 and not seen_return[0]:
                         info['uncond_indices'].add(k)
+                    written_range = (k,)
                 elif isinstance(sub, c_ast.ID) and sub.name in loop_bounds:
                     bk, sv, bv = loop_bounds[sub.name]
                     if bk == 'const':
                         info['indices'].update(range(sv, bv))
                         if cond_depth == 0 and not seen_return[0]:
                             info['uncond_indices'].update(range(sv, bv))
+                        written_range = range(sv, bv)
                     else:
                         info['dyn_bound'] = bv
                 elif isinstance(sub, c_ast.BinaryOp) and sub.op == '-' \
@@ -2349,6 +2365,7 @@ class Printer:
                             info['indices'].update(range(sv - dk, bv - dk))
                             if cond_depth == 0 and not seen_return[0]:
                                 info['uncond_indices'].update(range(sv - dk, bv - dk))
+                            written_range = range(sv - dk, bv - dk)
                         else:
                             info['dyn_bound'] = bv
                     else:
@@ -2361,6 +2378,8 @@ class Printer:
                     return
                 if in_lvalue:
                     info['write'] = True
+                    if cond_depth == 0 and not seen_return[0] and written_range is not None:
+                        info['uncond_write_indices'].update(written_range)
                     mark_written(node.name.name, k)
                 else:
                     info['read'] = True
@@ -2418,6 +2437,8 @@ class Printer:
                                                         info['read_after_write'] = True
                                         else:
                                             info['write'] = True
+                                            if cond_depth == 0 and not seen_return[0]:
+                                                info['uncond_write_indices'].add(k)
                                             mark_written(a.left.name, k)
                                 elif isinstance(a, c_ast.ID) and a.name in ptr_params:
                                     info = ptr_params[a.name]
@@ -2432,6 +2453,8 @@ class Printer:
                                                     info['read_after_write'] = True
                                     else:
                                         info['write'] = True
+                                        if cond_depth == 0 and not seen_return[0]:
+                                            info['uncond_write_indices'].add(0)
                                         mark_written(a.name, 0)
                                 elif phase == 'read':
                                     check_node(a, cond_depth=cond_depth)
@@ -2456,6 +2479,8 @@ class Printer:
                                 else:
                                     info['write'] = True
                                     info['read'] = True
+                                    if cond_depth == 0 and not seen_return[0] and sp.get('uncond_full_write'):
+                                        info['uncond_write_indices'].update(range(sp['len']))
                                     written_any_ptr[0] = True
                                     written_indices[ua.name] = None
                             elif isinstance(ua, c_ast.ID) and ua.name in ptr_params and sp['mode'] in ('slice_ro', 'slice_rw'):
@@ -2485,6 +2510,8 @@ class Printer:
                                 ptr_params[ua.name]['deref'] = True
                                 if cond_depth == 0 and not seen_return[0]:
                                     ptr_params[ua.name]['uncond_indices'].add(0)
+                                    if sp.get('uncond_full_write'):
+                                        ptr_params[ua.name]['uncond_write_indices'].add(0)
                                 ptr_params[ua.name]['write'] = True
                                 ptr_params[ua.name]['read'] = True
                                 written_any_ptr[0] = True
@@ -2504,6 +2531,8 @@ class Printer:
                                     else:
                                         info['write'] = True
                                         info['read'] = True
+                                        if cond_depth == 0 and not seen_return[0] and sp.get('uncond_full_write'):
+                                            info['uncond_write_indices'].add(k)
                                         mark_written(ua.expr.name.name, k)
                             elif isinstance(ua, c_ast.BinaryOp) and ua.op == '+' \
                                     and isinstance(ua.left, c_ast.ID) and ua.left.name in ptr_params \
@@ -2521,6 +2550,8 @@ class Printer:
                                     else:
                                         info['write'] = True
                                         info['read'] = True
+                                        if cond_depth == 0 and not seen_return[0] and sp.get('uncond_full_write'):
+                                            info['uncond_write_indices'].add(k)
                                         mark_written(ua.left.name, k)
                             else:
                                 check_node(a, cond_depth=cond_depth)
@@ -2602,8 +2633,16 @@ class Printer:
                         continue
                     return None
                 if info['write']:
+                    full_w = 0 in info['uncond_write_indices']
+                    # NB4: reject write-back promotion for conditionally-written outputs unless read-before-write.
+                    if not full_w and not info['read']:
+                        if allow_mixed:
+                            specs.append({'name': p, 'mode': 'plain', 'type': t})
+                            continue
+                        return None
                     specs.append({'name': p, 'mode': 'single_rw', 'elem': info['elem'],
-                                  'read': info['read'], 'type': ('ref', info['elem'], False)})
+                                  'read': info['read'], 'uncond_full_write': full_w,
+                                  'type': ('ref', info['elem'], False)})
                 else:
                     specs.append({'name': p, 'mode': 'single_ro', 'elem': info['elem'],
                                   'type': info['elem']})
@@ -2625,8 +2664,10 @@ class Printer:
                         continue
                     return None
                 if info['write']:
+                    full_w = set(range(n_len)).issubset(info['uncond_write_indices'])
                     specs.append({'name': p, 'mode': 'arr_rw', 'elem': info['elem'], 'len': n_len,
-                                  'read': info['read'], 'type': ('slice', info['elem'], False, str(n_len))})
+                                  'read': info['read'], 'uncond_full_write': full_w,
+                                  'type': ('slice', info['elem'], False, str(n_len))})
                 else:
                     specs.append({'name': p, 'mode': 'arr_ro', 'elem': info['elem'], 'len': n_len,
                                   'type': ('slice', info['elem'], True, str(n_len))})
@@ -2637,6 +2678,36 @@ class Printer:
                 continue
             # Unused pointer param (e.g. neither deref nor indexed) -> bail so we don't invent length
             return None
+        # B2: Refuse slice promotion when a wrapper would simultaneously form `&[T]` + `&mut [T]`
+        # or multiple `&mut [T]` slices from potentially aliasing raw pointers.
+        n_slice_ro = sum(1 for sp in specs if sp['mode'] == 'slice_ro')
+        n_slice_rw = sum(1 for sp in specs if sp['mode'] == 'slice_rw')
+        if n_slice_rw > 0 and (n_slice_ro > 0 or n_slice_rw > 1) and not disjoint_params:
+            if allow_mixed:
+                pmap = dict(params)
+                specs = [
+                    {'name': sp['name'], 'mode': 'plain', 'type': pmap[sp['name']]}
+                    if sp['mode'] in ('slice_ro', 'slice_rw') else sp
+                    for sp in specs
+                ]
+                promoted_any = any(sp['mode'] != 'plain' for sp in specs)
+            else:
+                return None
+        # NB4: Refuse multi-array write-back promotion if any write-only `arr_rw` has sparse or conditional writes.
+        mut_arr_cnt = sum(1 for sp in specs if sp['mode'] in ('arr_rw', 'slice_rw'))
+        if mut_arr_cnt > 1:
+            for sp in specs:
+                if sp['mode'] == 'arr_rw' and not sp.get('read') and not sp.get('uncond_full_write'):
+                    if allow_mixed:
+                        pmap = dict(params)
+                        specs = [
+                            {'name': s['name'], 'mode': 'plain', 'type': pmap[s['name']]}
+                            if (s['mode'] == 'arr_rw' and not s.get('read') and not s.get('uncond_full_write')) else s
+                            for s in specs
+                        ]
+                        promoted_any = any(s['mode'] != 'plain' for s in specs)
+                        break
+                    return None
         return specs if promoted_any else None
 
     # ---------------------------------------------------------------- top level
@@ -3570,19 +3641,67 @@ def translate(config_path, work=None):
             if ext.coord is not None and ext.coord.file == src_path.name:
                 _scan_fn_refs(ext)
 
-        def _arg_root(a):
+        # NB3: Map bare `x`, `&x[i]`, and `x +/- i` to the same base variable root so `f(x, &x[3])`
+        # is never falsely treated as disjoint. Prove pairwise disjointness for mutable pointer params
+        # by fixed-point induction: two distinct base names are disjoint if at least one is a
+        # non-escaping local stack object in the caller, or both are distinct params of a caller
+        # already proven disjoint (with at least one mutable param in the caller).
+        _call_sites_scoped = {}
+        _fn_param_mut = {}
+        for ext in ast.ext:
+            if isinstance(ext, c_ast.FuncDef) and ext.coord is not None and ext.coord.file == src_path.name:
+                fn_nm = ext.decl.name
+                if fn_nm in p.funcs:
+                    _fn_param_mut[fn_nm] = {pn: (pt[0] == 'ptr' and not pt[2]) for pn, pt in p.funcs[fn_nm][2]}
+
+        def _scan_fn_refs_scoped(node, caller_name=None, non_esc_locals=frozenset(), caller_params=frozenset()):
+            if isinstance(node, c_ast.FuncDef):
+                caller_name = node.decl.name
+                loc_non_ptr = set()
+                loc_ptr = set()
+                for sub in walk(node.body):
+                    if isinstance(sub, c_ast.Decl) and sub.name:
+                        if isinstance(sub.type, c_ast.PtrDecl):
+                            loc_ptr.add(sub.name)
+                        else:
+                            loc_non_ptr.add(sub.name)
+                # Exclude any local whose address is assigned to a pointer variable.
+                escaped = set()
+                for sub in walk(node.body):
+                    if isinstance(sub, c_ast.Decl) and sub.name in loc_ptr and sub.init is not None:
+                        for id_n in walk(sub.init):
+                            if isinstance(id_n, c_ast.ID) and id_n.name in loc_non_ptr:
+                                escaped.add(id_n.name)
+                    elif isinstance(sub, c_ast.Assignment) and isinstance(sub.lvalue, c_ast.ID) and sub.lvalue.name in loc_ptr:
+                        for id_n in walk(sub.rvalue):
+                            if isinstance(id_n, c_ast.ID) and id_n.name in loc_non_ptr:
+                                escaped.add(id_n.name)
+                non_esc_locals = frozenset(loc_non_ptr - escaped)
+                caller_params = frozenset(_fn_param_mut.get(caller_name, {}).keys())
+            if isinstance(node, c_ast.FuncCall) and isinstance(node.name, c_ast.ID) and caller_name is not None:
+                _call_sites_scoped.setdefault(node.name.name, []).append(
+                    (caller_name, node.args.exprs if node.args else [], non_esc_locals, caller_params)
+                )
+            for _, ch in node.children():
+                _scan_fn_refs_scoped(ch, caller_name, non_esc_locals, caller_params)
+        for ext in ast.ext:
+            if ext.coord is not None and ext.coord.file == src_path.name:
+                _scan_fn_refs_scoped(ext)
+
+        def _arg_base(a):
             while isinstance(a, c_ast.Cast):
                 a = a.expr
             if isinstance(a, c_ast.UnaryOp) and a.op == '&':
                 a = a.expr
             if isinstance(a, c_ast.ID):
-                return ('id', a.name)
-            if isinstance(a, c_ast.ArrayRef) and isinstance(a.name, c_ast.ID) and isinstance(a.subscript, c_ast.Constant):
-                return ('arr', a.name.name, a.subscript.value)
-            if isinstance(a, c_ast.BinaryOp) and a.op == '+' and isinstance(a.left, c_ast.ID) and isinstance(a.right, c_ast.Constant):
-                return ('arr', a.left.name, a.right.value)
+                return a.name
+            if isinstance(a, c_ast.ArrayRef) and isinstance(a.name, c_ast.ID):
+                return a.name.name
+            if isinstance(a, c_ast.BinaryOp) and a.op in ('+', '-') and isinstance(a.left, c_ast.ID):
+                return a.left.name
             return None
 
+        _candidates = []
         for ext in ast.ext:
             if not isinstance(ext, c_ast.FuncDef) or ext.coord is None or ext.coord.file != src_path.name:
                 continue
@@ -3591,29 +3710,61 @@ def translate(config_path, work=None):
                 continue
             if re.match(cfg.get('extern_c_regex', '$^'), fname):
                 continue
-            sites = _call_sites.get(fname, [])
+            sites = _call_sites_scoped.get(fname, [])
             if not sites or fname not in p.funcs:
                 continue
             fparams = p.funcs[fname][2]
             ptr_idxs = [k for k, (_, pt) in enumerate(fparams) if pt[0] == 'ptr']
             if len(ptr_idxs) < 2:
                 continue
-            all_disjoint = True
-            for site_args in sites:
-                if len(site_args) != len(fparams):
-                    all_disjoint = False
-                    break
-                roots = []
-                for k in ptr_idxs:
-                    r_ = _arg_root(site_args[k])
-                    if r_ is None or r_ in roots:
+            _candidates.append((fname, fparams, ptr_idxs, sites))
+
+        changed = True
+        while changed:
+            changed = False
+            for fname, fparams, ptr_idxs, sites in _candidates:
+                if fname in p.disjoint_static_fns:
+                    continue
+                all_disjoint = True
+                for caller_name, site_args, loc_set, cparams in sites:
+                    if len(site_args) != len(fparams):
                         all_disjoint = False
                         break
-                    roots.append(r_)
-                if not all_disjoint:
-                    break
-            if all_disjoint:
-                p.disjoint_static_fns.add(fname)
+                    bases = {}
+                    for k in ptr_idxs:
+                        b = _arg_base(site_args[k])
+                        if b is None:
+                            all_disjoint = False
+                            break
+                        bases[k] = b
+                    if not all_disjoint:
+                        break
+                    caller_mut_map = _fn_param_mut.get(caller_name, {})
+                    for idx_a in range(len(ptr_idxs)):
+                        ka = ptr_idxs[idx_a]
+                        for idx_b in range(idx_a + 1, len(ptr_idxs)):
+                            kb = ptr_idxs[idx_b]
+                            # Only pairs with at least one mutable pointer parameter can conflict.
+                            if fparams[ka][1][2] and fparams[kb][1][2]:
+                                continue
+                            ba, bb = bases[ka], bases[kb]
+                            if ba == bb:
+                                all_disjoint = False
+                                break
+                            if ba in loc_set or bb in loc_set:
+                                continue
+                            if (caller_name in p.disjoint_static_fns and ba in cparams and bb in cparams
+                                    and (caller_mut_map.get(ba, False) or caller_mut_map.get(bb, False))):
+                                continue
+                            all_disjoint = False
+                            break
+                        if not all_disjoint:
+                            break
+                    if not all_disjoint:
+                        break
+                if all_disjoint:
+                    p.disjoint_static_fns.add(fname)
+                    changed = True
         p.private_call_sites = _call_sites
         p.addr_taken_fns = _addr_taken_fns
     for name, sig in p.fnptrs.items():

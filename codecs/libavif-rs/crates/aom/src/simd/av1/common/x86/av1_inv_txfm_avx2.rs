@@ -126,22 +126,12 @@ pub(crate) fn btf_32_add_sub_avx2_val(in0: __m256i, in1: __m256i) -> (__m256i, _
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn round_shift_avx2_core(input: &[__m256i], output: &mut [__m256i], size: i32) {
+pub unsafe fn round_shift_avx2(input: *const __m256i, output: *mut __m256i, size: i32) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `round_shift_avx2`.
     let scale: __m256i = _mm256_set1_epi16((NewInvSqrt2 * 8) as i16);
     for i in 0..size {
-        output[i as usize] = _mm256_mulhrs_epi16(input[i as usize], scale);
+        *output.offset(i as isize) = _mm256_mulhrs_epi16(*input.offset(i as isize), scale);
     }
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-pub unsafe fn round_shift_avx2(input: *const __m256i, output: *mut __m256i, size: i32) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= `size` `__m256i`), `output` (>= `size` `__m256i`).
-    round_shift_avx2_core(
-        core::slice::from_raw_parts(input, size as usize),
-        core::slice::from_raw_parts_mut(output, size as usize),
-        size,
-    );
 }
 
 #[inline]

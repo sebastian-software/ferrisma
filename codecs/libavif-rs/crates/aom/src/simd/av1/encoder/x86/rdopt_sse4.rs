@@ -55,8 +55,10 @@ extern "C" {
 fn horver_correlation_4x4_simd_1(
     pixelsa: __m128i,
     pixelsb: __m128i,
+    x2_sum_32: &mut __m128i,
+    x_sum_32: &mut __m128i,
     xy_sum_32: &mut __m128i,
-    _esc128: &mut [__m128i; 3],
+    xz_sum_32: &mut __m128i,
 ) {
     // pixelsa = [d c b a l k j i] as i16
     // pixelsb = [h g f e p o n m] as i16
@@ -78,35 +80,6 @@ fn horver_correlation_4x4_simd_1(
     let xz_madd_b: __m128i = _mm_madd_epi16(slli_a, swap_b);
     // xz_madd_b = [0 0 gk+fj ei] i32
     let xz32: __m128i = _mm_hadd_epi32(xz_madd_b, xz_madd_a);
-    *_esc128 = [slli_a, swap_b, xz32];
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-unsafe fn horver_correlation_4x4_ref(
-    diff: *const i16,
-    stride: i32,
-    xy_sum_32: &mut __m128i,
-    xz_sum_32: *mut __m128i,
-    x_sum_32: *mut __m128i,
-    x2_sum_32: *mut __m128i,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`diff`, `xz_sum_32`, `x_sum_32`, `x2_sum_32`) are valid for the region and alignment accessed by `horver_correlation_4x4_ref`.
-    // Pixels in this 4x4   [ a b c d ]
-    // are referred to as:  [ e f g h ]
-    //                      [ i j k l ]
-    //                      [ m n o p ]
-    let pixelsa: __m128i = xx_loadu_2x64(
-        diff.offset((0 * stride) as isize) as *const core::ffi::c_void,
-        diff.offset((2 * stride) as isize) as *const core::ffi::c_void,
-    );
-    let pixelsb: __m128i = xx_loadu_2x64(
-        diff.offset((1 * stride) as isize) as *const core::ffi::c_void,
-        diff.offset((3 * stride) as isize) as *const core::ffi::c_void,
-    );
-    let mut _esc128 = [_mm_setzero_si128(); 3];
-    horver_correlation_4x4_simd_1(pixelsa, pixelsb, xy_sum_32, &mut _esc128);
-    let [mut slli_a, mut swap_b, mut xz32] = _esc128;
     // xz32 = [ae+bf+cg im+jn+ko 0 ei+fj+gk] i32
     *xz_sum_32 = _mm_add_epi32(*xz_sum_32, xz32);
     // Now calculate the straight sums, x_sum += a+b+c+e+f+g+i+j+k
@@ -127,6 +100,32 @@ unsafe fn horver_correlation_4x4_ref(
     let sum2: __m128i = _mm_hadd_epi32(slli_a_2, swap_b_2);
     // sum2 = [0 g2+f2+e2 c2+b2+a2 k2+j2+i2]
     *x2_sum_32 = _mm_add_epi32(*x2_sum_32, sum2);
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn horver_correlation_4x4_ref(
+    diff: *const i16,
+    stride: i32,
+    xy_sum_32: &mut __m128i,
+    xz_sum_32: &mut __m128i,
+    x_sum_32: &mut __m128i,
+    x2_sum_32: &mut __m128i,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`diff`) are valid for the region and alignment accessed by `horver_correlation_4x4_ref`.
+    // Pixels in this 4x4   [ a b c d ]
+    // are referred to as:  [ e f g h ]
+    //                      [ i j k l ]
+    //                      [ m n o p ]
+    let pixelsa: __m128i = xx_loadu_2x64(
+        diff.offset((0 * stride) as isize) as *const core::ffi::c_void,
+        diff.offset((2 * stride) as isize) as *const core::ffi::c_void,
+    );
+    let pixelsb: __m128i = xx_loadu_2x64(
+        diff.offset((1 * stride) as isize) as *const core::ffi::c_void,
+        diff.offset((3 * stride) as isize) as *const core::ffi::c_void,
+    );
+    horver_correlation_4x4_simd_1(pixelsa, pixelsb, x2_sum_32, x_sum_32, xy_sum_32, xz_sum_32);
 }
 
 #[inline]
@@ -183,9 +182,9 @@ pub unsafe extern "C-unwind" fn av1_get_horver_correlation_full_sse4_1(
                 diff.offset((i * stride + j) as isize),
                 stride,
                 &mut xy_sum_32,
-                &raw mut xz_sum_32,
-                &raw mut x_sum_32,
-                &raw mut x2_sum_32,
+                &mut xz_sum_32,
+                &mut x_sum_32,
+                &mut x2_sum_32,
             );
         }
         xx_storeu_128(xy_tmp.as_mut_ptr() as *mut core::ffi::c_void, xy_sum_32);

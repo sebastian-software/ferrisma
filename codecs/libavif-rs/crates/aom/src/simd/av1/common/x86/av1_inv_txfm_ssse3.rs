@@ -5080,22 +5080,12 @@ unsafe fn lowbd_write_buffer_16xn_sse2(
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn round_shift_ssse3_core(input: &[__m128i], output: &mut [__m128i], size: i32) {
+unsafe fn round_shift_ssse3(input: *const __m128i, output: *mut __m128i, size: i32) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `round_shift_ssse3`.
     let scale: __m128i = _mm_set1_epi16((NewInvSqrt2 * 8) as i16);
     for i in 0..size {
-        output[i as usize] = _mm_mulhrs_epi16(input[i as usize], scale);
+        *output.offset(i as isize) = _mm_mulhrs_epi16(*input.offset(i as isize), scale);
     }
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-unsafe fn round_shift_ssse3(input: *const __m128i, output: *mut __m128i, size: i32) {
-    // SAFETY: Caller guarantees x86-64 `ssse3` is available and pointer arguments point to valid, aligned buffers: `input` (>= `size` `__m128i`), `output` (>= `size` `__m128i`).
-    round_shift_ssse3_core(
-        core::slice::from_raw_parts(input, size as usize),
-        core::slice::from_raw_parts_mut(output, size as usize),
-        size,
-    );
 }
 
 #[inline]

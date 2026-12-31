@@ -162,7 +162,7 @@ unsafe fn variance_final_256_pel_sse2(
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `sse` (valid `u32`), `sum` (valid `i32`).
     let mut sse_v = 0;
-    let mut sum_v = 0;
+    let mut sum_v = *sum;
     variance_final_256_pel_sse2_core(vsse, vsum, &mut sse_v, &mut sum_v);
     *sse = sse_v;
     *sum = sum_v;

@@ -43,15 +43,9 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn accumulate_sse_sum_core(
-    mut regx_sum: __m256i,
-    mut regx2_sum: __m256i,
-    x_sum: &mut i32,
-    x2_sum: &mut i64,
-) {
-    let mut sum_buffer: __m256i;
-    let mut sse_buffer: __m256i;
-    let mut out_buffer: __m128i;
+fn accumulate_sse_sum_simd_1(out_buffer_out: &mut __m128i, _rw256: &mut [__m256i; 4]) {
+    let mut out_buffer: __m128i = *out_buffer_out;
+    let [mut regx2_sum, mut regx_sum, mut sse_buffer, mut sum_buffer] = *_rw256;
     // Accumulate the various elements of register into first element.
     sum_buffer = _mm256_permute2f128_si256::<1>(regx_sum, regx_sum);
     regx_sum = _mm256_add_epi32(sum_buffer, regx_sum);
@@ -61,9 +55,8 @@ fn accumulate_sse_sum_core(
     regx2_sum = _mm256_add_epi64(sse_buffer, regx2_sum);
     regx2_sum = _mm256_add_epi64(regx2_sum, _mm256_srli_si256::<8>(regx2_sum));
     out_buffer = _mm256_castsi256_si128(regx_sum);
-    *x_sum += _mm_cvtsi128_si32(out_buffer);
-    out_buffer = _mm256_castsi256_si128(regx2_sum);
-    *x2_sum += _mm_cvtsi128_si64(out_buffer);
+    *out_buffer_out = out_buffer;
+    *_rw256 = [regx2_sum, regx_sum, sse_buffer, sum_buffer];
 }
 
 #[inline]
@@ -74,12 +67,16 @@ unsafe fn accumulate_sse_sum(
     x_sum: *mut i32,
     x2_sum: *mut i64,
 ) {
-    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `x_sum` (valid `i32`), `x2_sum` (valid `i64`).
-    let mut x_sum_v = 0;
-    let mut x2_sum_v = 0;
-    accumulate_sse_sum_core(regx_sum, regx2_sum, &mut x_sum_v, &mut x2_sum_v);
-    *x_sum = x_sum_v;
-    *x2_sum = x2_sum_v;
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`x_sum`, `x2_sum`) are valid for the region and alignment accessed by `accumulate_sse_sum`.
+    let mut sum_buffer: __m256i = _mm256_setzero_si256();
+    let mut sse_buffer: __m256i = _mm256_setzero_si256();
+    let mut out_buffer: __m128i = _mm_setzero_si128();
+    let mut _rw256 = [regx2_sum, regx_sum, sse_buffer, sum_buffer];
+    accumulate_sse_sum_simd_1(&mut out_buffer, &mut _rw256);
+    [regx2_sum, regx_sum, sse_buffer, sum_buffer] = _rw256;
+    *x_sum += _mm_cvtsi128_si32(out_buffer);
+    out_buffer = _mm256_castsi256_si128(regx2_sum);
+    *x2_sum += _mm_cvtsi128_si64(out_buffer);
 }
 
 #[inline]
