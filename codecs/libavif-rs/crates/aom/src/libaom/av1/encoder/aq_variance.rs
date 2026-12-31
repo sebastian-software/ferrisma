@@ -14,14 +14,8 @@
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::common::blockd::is_cur_buf_hbd;
-use crate::av1::common::common_data::{block_size_high, block_size_wide};
-use crate::av1::common::seg_common::{
-    av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata,
-};
 use crate::av1::encoder::dwt::av1_haar_ac_sad_mxn_uint8_input;
-use crate::av1::encoder::encoder::is_stat_consumption_stage_twopass;
 use crate::av1::encoder::ratectrl::av1_compute_qdelta_by_rate;
-use crate::av1::encoder::segmentation::{av1_disable_segmentation, av1_enable_segmentation};
 use crate::av1::encoder::types::*;
 use crate::types::*;
 
@@ -50,6 +44,7 @@ mod safe {
     };
     use crate::aom_dsp::aom_dsp_common::clamp;
     use crate::av1::common::common_data::{mi_size_high, mi_size_wide, num_pels_log2_lookup};
+    use crate::av1::common::seg_common::{clearall_segfeatures, enable_segfeature, set_segdata};
     use crate::av1::encoder::types::DELTA_Q_PERCEPTUAL_MODULATION;
     use crate::platform::c_assert;
     use crate::types::*;
@@ -192,6 +187,132 @@ mod safe {
         }
         var as i32
     }
+
+    #[inline]
+    pub(super) fn should_refresh_vaq(
+        is_intra_only: bool,
+        error_resilient: bool,
+        alt_ref: bool,
+        golden: bool,
+        is_src_alt: bool,
+    ) -> bool {
+        is_intra_only || error_resilient || alt_ref || (golden && !is_src_alt)
+    }
+
+    #[inline]
+    pub(super) fn haar_grid_dims(bs: BLOCK_SIZE) -> (i32, i32) {
+        (
+            crate::av1::common::common_data::block_size_high[bs as usize] as i32 / 8,
+            crate::av1::common::common_data::block_size_wide[bs as usize] as i32 / 8,
+        )
+    }
+
+    pub(super) fn collect_variance_boost_64(mut eval_8x8: impl FnMut(i32, i32) -> u32) -> u32 {
+        let mut variances = [0u32; 64];
+        for subb_i in 0..super::SUBBLOCKS_IN_SB_DIM {
+            let i = subb_i * super::SUBBLOCK_SIZE;
+            for subb_j in 0..super::SUBBLOCKS_IN_SB_DIM {
+                let j = subb_j * super::SUBBLOCK_SIZE;
+                variances[(subb_i * super::SUBBLOCKS_IN_SB_DIM + subb_j) as usize] =
+                    eval_8x8(i, j).wrapping_div(64);
+            }
+        }
+        variance_boost_from_subblocks(variances)
+    }
+
+    pub(super) fn reset_vaq_on_resize(seg: &mut segmentation, map: Option<&mut [u8]>) {
+        if let Some(m) = map {
+            m.fill(0);
+        }
+        clearall_segfeatures(seg);
+        seg.enabled = 0;
+        seg.update_map = 0;
+        seg.update_data = 0;
+        seg.temporal_update = 0;
+    }
+
+    pub(super) fn apply_vaq_segments(
+        seg: &mut segmentation,
+        base_q: i32,
+        raw_deltas: [i32; MAX_SEGMENTS as usize],
+    ) {
+        seg.enabled = 1;
+        seg.update_map = 1;
+        seg.update_data = 1;
+        seg.temporal_update = 0;
+        clearall_segfeatures(seg);
+        let feat = SEG_LVL_ALT_Q as SEG_LVL_FEATURES;
+        for (i, &raw) in raw_deltas.iter().enumerate() {
+            set_segdata(seg, i as i32, feat, clamp_nonzero_qindex_delta(base_q, raw));
+            enable_segfeature(seg, i as i32, feat);
+        }
+    }
+
+    pub(super) fn collect_log_block_var(
+        bs: BLOCK_SIZE,
+        mb_to_right_edge: i32,
+        mb_to_bottom_edge: i32,
+        mut eval_4x4: impl FnMut(i32, i32) -> u32,
+    ) -> i32 {
+        let (bw, bh) = clamped_block_dims(bs, mb_to_right_edge, mb_to_bottom_edge);
+        let mut var = 0.0f64;
+        let mut i = 0;
+        while i < bh {
+            let mut j = 0;
+            while j < bw {
+                var += (eval_4x4(i, j) as f64 / 16.0f64).ln_1p();
+                j += 4;
+            }
+            i += 4;
+        }
+        finalize_log_block_var(var, bw, bh)
+    }
+
+    pub(super) fn vaq_setup_mode(
+        prev_wh: Option<(i32, i32)>,
+        wh: (i32, i32),
+        io: bool,
+        er: bool,
+        rf: &crate::av1::encoder::types::RefreshFrameInfo,
+        alt: bool,
+        energy: f64,
+    ) -> Option<Option<f64>> {
+        if let Some(p) = prev_wh {
+            if wh != p {
+                return Some(None);
+            }
+        }
+        should_refresh_vaq(io, er, rf.alt_ref_frame, rf.golden_frame, alt)
+            .then(|| Some(vaq_avg_ratio(energy)))
+    }
+}
+
+static AV1_HIGHBD_ALL_ZEROS: crate::platform::Aligned32<[u16; 128]> =
+    crate::platform::Aligned32([0u16; 128]);
+static AV1_ALL_ZEROS: crate::platform::Aligned32<[u8; 128]> =
+    crate::platform::Aligned32([0u8; 128]);
+
+#[inline]
+fn all_zeros_ptr(is_hbd: bool) -> *const u8 {
+    if is_hbd {
+        ((&raw const AV1_HIGHBD_ALL_ZEROS.0).cast::<u16>() as usize >> 1) as *const u8
+    } else {
+        (&raw const AV1_ALL_ZEROS.0).cast::<u8>()
+    }
+}
+
+fn avg_u16_rows<'a>(r0: i32, r1: i32, mut row: impl FnMut(i32) -> &'a [u16]) -> i32 {
+    let (mut sum, mut npix) = (0u32, 0u32);
+    for r in r0..r1 {
+        let s = row(r);
+        sum = sum.wrapping_add(safe::sum_u16_row(s));
+        npix = npix.wrapping_add(s.len() as u32);
+    }
+    if npix != 0 {
+        sum.wrapping_div(npix) as i32
+    } else {
+        0
+    }
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid, exclusively accessible
@@ -199,48 +320,32 @@ mod safe {
 // `mi_rows * mi_cols` bytes when non-empty.
 pub unsafe extern "C-unwind" fn av1_vaq_frame_setup(cpi: *mut AV1_COMP) {
     let cm = &raw mut (*cpi).common;
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let seg = &raw mut (*cm).seg;
-    let prev_frame = (&raw const (*cm).prev_frame).read();
-    let width = (&raw const (*cm).width).read();
-    let height = (&raw const (*cm).height).read();
-    let resolution_change =
-        !prev_frame.is_null() && (width != (*prev_frame).width || height != (*prev_frame).height);
-    let avg_ratio = safe::vaq_avg_ratio((&raw const (*cpi).twopass_frame.mb_av_energy).read());
-
-    if resolution_change {
-        let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-        let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-        let map_len = (mi_rows * mi_cols) as usize;
-        let seg_map = (&raw const (*cpi).enc_seg.map).read();
-        if map_len > 0 && !seg_map.is_null() {
-            core::slice::from_raw_parts_mut(seg_map, map_len).fill(0);
+    let prev = *(&raw const (*cm).prev_frame);
+    let pwh =
+        (!prev.is_null()).then(|| (*(&raw const (*prev).width), *(&raw const (*prev).height)));
+    let wh = (*(&raw const (*cm).width), *(&raw const (*cm).height));
+    let io = frame_is_intra_only(cm) != 0;
+    let er = *(&raw const (*cm).features.error_resilient_mode);
+    let rf = &*(&raw const (*cpi).refresh_frame);
+    let alt = *(&raw const (*cpi).rc.is_src_frame_alt_ref) != 0;
+    let e = *(&raw const (*cpi).twopass_frame.mb_av_energy);
+    match safe::vaq_setup_mode(pwh, wh, io, er, rf, alt, e) {
+        None => {}
+        Some(None) => {
+            let mr = *(&raw const (*cm).mi_params.mi_rows);
+            let mc = *(&raw const (*cm).mi_params.mi_cols);
+            let mp = *(&raw const (*cpi).enc_seg.map);
+            let n = (mr * mc) as usize;
+            let map = (n > 0 && !mp.is_null()).then(|| core::slice::from_raw_parts_mut(mp, n));
+            safe::reset_vaq_on_resize(&mut *(&raw mut (*cm).seg), map);
         }
-        av1_clearall_segfeatures(seg);
-        av1_disable_segmentation(seg);
-        return;
-    }
-
-    let is_intra_only = frame_is_intra_only(cm) != 0;
-    let error_resilient = (&raw const (*cm).features.error_resilient_mode).read();
-    let alt_ref = (&raw const (*cpi).refresh_frame.alt_ref_frame).read();
-    let golden = (&raw const (*cpi).refresh_frame.golden_frame).read();
-    let is_src_alt = (&raw const (*cpi).rc.is_src_frame_alt_ref).read() != 0;
-    if is_intra_only || error_resilient || alt_ref || (golden && !is_src_alt) {
-        (&raw mut (*cpi).vaq_refresh).write(1);
-        av1_enable_segmentation(seg);
-        av1_clearall_segfeatures(seg);
-        let frame_type = (&raw const (*cm).current_frame.frame_type).read();
-        for i in 0..MAX_SEGMENTS {
-            let raw_delta = av1_compute_qdelta_by_rate(
-                cpi,
-                frame_type,
-                base_qindex,
-                safe::vaq_segment_rate_ratio(i as usize, avg_ratio),
-            );
-            let qindex_delta = safe::clamp_nonzero_qindex_delta(base_qindex, raw_delta);
-            av1_set_segdata(seg, i, SEG_LVL_ALT_Q as SEG_LVL_FEATURES, qindex_delta);
-            av1_enable_segfeature(seg, i, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
+        Some(Some(avg)) => {
+            *(&raw mut (*cpi).vaq_refresh) = 1;
+            let bq = *(&raw const (*cm).quant_params.base_qindex);
+            let ft = *(&raw const (*cm).current_frame.frame_type);
+            let qd =
+                |i| av1_compute_qdelta_by_rate(cpi, ft, bq, safe::vaq_segment_rate_ratio(i, avg));
+            safe::apply_vaq_segments(&mut *(&raw mut (*cm).seg), bq, core::array::from_fn(qd));
         }
     }
 }
@@ -256,30 +361,18 @@ pub unsafe extern "C-unwind" fn av1_log_block_avg(
     mi_row: i32,
     mi_col: i32,
 ) -> i32 {
-    let pic_w = (&raw const (*cpi).common.width).read();
-    let pic_h = (&raw const (*cpi).common.height).read();
-    let (row_start, row_end, col_start, col_end) =
-        safe::block_avg_bounds(pic_w, pic_h, bs, mi_row, mi_col);
-    if row_start >= row_end || col_start >= col_end {
+    let cw = *(&raw const (*cpi).common.width);
+    let ch = *(&raw const (*cpi).common.height);
+    let (r0, r1, c0, c1) = safe::block_avg_bounds(cw, ch, bs, mi_row, mi_col);
+    if r0 >= r1 || c0 >= c1 {
         return 0;
     }
-    let src_buf = (&raw const (*x).plane[0].src.buf).read();
-    let stride = (&raw const (*x).plane[0].src.stride).read() as isize;
-    let x16 = CONVERT_TO_SHORTPTR(src_buf) as *const u16;
-    let width = (col_end - col_start) as usize;
-    let mut sum = 0u32;
-    let mut num_pix = 0u32;
-    for r in row_start..row_end {
-        let row_ptr = x16.offset(r as isize * stride + col_start as isize);
-        let row = core::slice::from_raw_parts(row_ptr, width);
-        sum = sum.wrapping_add(safe::sum_u16_row(row));
-        num_pix = num_pix.wrapping_add(width as u32);
-    }
-    if num_pix != 0 {
-        sum.wrapping_div(num_pix) as i32
-    } else {
-        0
-    }
+    let st = *(&raw const (*x).plane[0].src.stride) as isize;
+    let w = (c1 - c0) as usize;
+    let x16 = CONVERT_TO_SHORTPTR(*(&raw const (*x).plane[0].src.buf)) as *const u16;
+    avg_u16_rows(r0, r1, |r| {
+        core::slice::from_raw_parts(x16.offset(r as isize * st + c0 as isize), w)
+    })
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid structures and
@@ -289,17 +382,14 @@ pub unsafe extern "C-unwind" fn av1_block_wavelet_energy_level(
     x: *const MACROBLOCK,
     bs: BLOCK_SIZE,
 ) -> i32 {
-    let xd = &raw const (*x).e_mbd;
-    let stride = (&raw const (*x).plane[0].src.stride).read();
-    let buf = (&raw const (*x).plane[0].src.buf).read();
-    let num_8x8_cols = block_size_wide[bs as usize] as i32 / 8;
-    let num_8x8_rows = block_size_high[bs as usize] as i32 / 8;
-    let hbd = is_cur_buf_hbd(xd);
-    let var = av1_haar_ac_sad_mxn_uint8_input(buf, stride, hbd, num_8x8_rows, num_8x8_cols);
-    let haar_sad = safe::haar_ac_energy_from_sad(var, bs);
-    let is_twopass = is_stat_consumption_stage_twopass(cpi) != 0;
-    let frame_avg = (&raw const (*cpi).twopass_frame.frame_avg_haar_energy).read();
-    safe::block_wavelet_energy_level(haar_sad, is_twopass, frame_avg)
+    let (nr, nc) = safe::haar_grid_dims(bs);
+    let buf = *(&raw const (*x).plane[0].src.buf);
+    let st = *(&raw const (*x).plane[0].src.stride);
+    let hbd = is_cur_buf_hbd(&raw const (*x).e_mbd);
+    let s = av1_haar_ac_sad_mxn_uint8_input(buf, st, hbd, nr, nc);
+    let tp = *(&raw const (*cpi).oxcf.pass) >= AOM_RC_SECOND_PASS;
+    let avg = *(&raw const (*cpi).twopass_frame.frame_avg_haar_energy);
+    safe::block_wavelet_energy_level(safe::haar_ac_energy_from_sad(s, bs), tp, avg)
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with initialized
@@ -309,11 +399,10 @@ pub unsafe extern "C-unwind" fn av1_compute_q_from_energy_level_deltaq_mode(
     block_var_level: i32,
 ) -> i32 {
     let cm = &raw const (*cpi).common;
-    let target_rate_ratio = safe::deltaq_rate_ratio_for_level(block_var_level);
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let frame_type = (&raw const (*cm).current_frame.frame_type).read();
-    let raw_delta = av1_compute_qdelta_by_rate(cpi, frame_type, base_qindex, target_rate_ratio);
-    base_qindex + safe::clamp_nonzero_qindex_delta(base_qindex, raw_delta)
+    let bq = *(&raw const (*cm).quant_params.base_qindex);
+    let ft = *(&raw const (*cm).current_frame.frame_type);
+    let r = safe::deltaq_rate_ratio_for_level(block_var_level);
+    bq + safe::clamp_nonzero_qindex_delta(bq, av1_compute_qdelta_by_rate(cpi, ft, bq, r))
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid structures,
@@ -324,40 +413,21 @@ pub unsafe extern "C-unwind" fn av1_get_variance_boost_block_variance(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,
 ) -> u32 {
-    static av1_highbd_all_zeros: crate::platform::Aligned32<[u16; 32]> =
-        crate::platform::Aligned32([0u16; 32]);
-    static av1_all_zeros: crate::platform::Aligned32<[u8; 32]> =
-        crate::platform::Aligned32([0u8; 32]);
-    let xd = &raw const (*x).e_mbd;
-    let all_zeros: *const u8 = if is_cur_buf_hbd(xd) != 0 {
-        ((&raw const av1_highbd_all_zeros.0).cast::<u16>() as usize >> 1) as *const u8
-    } else {
-        (&raw const av1_all_zeros.0).cast::<u8>()
-    };
-    let ppi = (&raw const (*cpi).ppi).read();
-    let vf = (&raw const (*ppi).fn_ptr[BLOCK_8X8 as usize].vf)
-        .read()
-        .expect("non-null function pointer");
-    let src_buf = (&raw const (*x).plane[0].src.buf).read();
-    let stride = (&raw const (*x).plane[0].src.stride).read();
-    let mut variances = [0u32; 64];
+    let z = all_zeros_ptr(is_cur_buf_hbd(&raw const (*x).e_mbd) != 0);
+    let ppi = *(&raw const (*cpi).ppi);
+    let vf = (*(&raw const (*ppi).fn_ptr[BLOCK_8X8 as usize].vf)).expect("non-null");
+    let sb = *(&raw const (*x).plane[0].src.buf);
+    let st = *(&raw const (*x).plane[0].src.stride);
     let mut sse = 0u32;
-    for subb_i in 0..SUBBLOCKS_IN_SB_DIM {
-        let i = subb_i * SUBBLOCK_SIZE;
-        for subb_j in 0..SUBBLOCKS_IN_SB_DIM {
-            let j = subb_j * SUBBLOCK_SIZE;
-            let offset = (i * stride + j) as isize;
-            variances[(subb_i * SUBBLOCKS_IN_SB_DIM + subb_j) as usize] = vf(
-                src_buf.wrapping_offset(offset),
-                stride,
-                all_zeros,
-                0,
-                &raw mut sse,
-            )
-            .wrapping_div(64);
-        }
-    }
-    safe::variance_boost_from_subblocks(variances)
+    safe::collect_variance_boost_64(|i, j| {
+        vf(
+            sb.wrapping_offset((i * st + j) as isize),
+            st,
+            z,
+            0,
+            &raw mut sse,
+        )
+    })
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid structures,
@@ -369,46 +439,24 @@ pub unsafe extern "C-unwind" fn av1_log_block_var(
     x: *const MACROBLOCK,
     bs: BLOCK_SIZE,
 ) -> i32 {
-    static av1_highbd_all_zeros: crate::platform::Aligned32<[u16; 128]> =
-        crate::platform::Aligned32([0u16; 128]);
-    static av1_all_zeros: crate::platform::Aligned32<[u8; 128]> =
-        crate::platform::Aligned32([0u8; 128]);
     let xd = &raw const (*x).e_mbd;
-    let mb_to_right_edge = (&raw const (*xd).mb_to_right_edge).read();
-    let mb_to_bottom_edge = (&raw const (*xd).mb_to_bottom_edge).read();
-    let (bw, bh) = safe::clamped_block_dims(bs, mb_to_right_edge, mb_to_bottom_edge);
-    let ppi = (&raw const (*cpi).ppi).read();
-    let vf = (&raw const (*ppi).fn_ptr[BLOCK_4X4 as usize].vf)
-        .read()
-        .expect("non-null function pointer");
-    let src_buf = (&raw const (*x).plane[0].src.buf).read();
-    let stride = (&raw const (*x).plane[0].src.stride).read();
-    let zeros: *const u8 = if is_cur_buf_hbd(xd) != 0 {
-        ((&raw const av1_highbd_all_zeros.0).cast::<u16>() as usize >> 1) as *const u8
-    } else {
-        (&raw const av1_all_zeros.0).cast::<u8>()
-    };
-    let mut var = 0.0f64;
+    let z = all_zeros_ptr(is_cur_buf_hbd(xd) != 0);
+    let ppi = *(&raw const (*cpi).ppi);
+    let vf = (*(&raw const (*ppi).fn_ptr[BLOCK_4X4 as usize].vf)).expect("non-null");
+    let sb = *(&raw const (*x).plane[0].src.buf);
+    let st = *(&raw const (*x).plane[0].src.stride);
+    let re = *(&raw const (*xd).mb_to_right_edge);
+    let be = *(&raw const (*xd).mb_to_bottom_edge);
     let mut sse = 0u32;
-    let mut i = 0;
-    while i < bh {
-        let mut j = 0;
-        while j < bw {
-            let offset = (i * stride + j) as isize;
-            var += (vf(
-                src_buf.wrapping_offset(offset),
-                stride,
-                zeros,
-                0,
-                &raw mut sse,
-            ) as f64
-                / 16.0f64)
-                .ln_1p();
-            j += 4;
-        }
-        i += 4;
-    }
-    safe::finalize_log_block_var(var, bw, bh)
+    safe::collect_log_block_var(bs, re, be, |i, j| {
+        vf(
+            sb.wrapping_offset((i * st + j) as isize),
+            st,
+            z,
+            0,
+            &raw mut sse,
+        )
+    })
 }
 
 #[cfg(test)]

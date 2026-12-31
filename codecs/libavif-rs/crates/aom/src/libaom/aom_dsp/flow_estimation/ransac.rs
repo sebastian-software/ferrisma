@@ -12,10 +12,6 @@
 // Ported from upstream/aom/aom_dsp/flow_estimation/ransac.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use ::core::mem::MaybeUninit;
-
-use crate::aom_dsp::flow_estimation::flow_estimation::kIdentityParams;
-use crate::platform::c_assert;
 use crate::types::*;
 
 pub const MINPTS_MULTIPLIER: i32 = 5;
@@ -32,7 +28,7 @@ pub(crate) mod core {
     use crate::av1::encoder::random::safe::lcg_next;
     use crate::platform::c_assert;
     use crate::types::{
-        Correspondence, TransformationType, AFFINE, ROTZOOM, TRANSLATION, TRANS_TYPES,
+        Correspondence, MotionModel, TransformationType, AFFINE, ROTZOOM, TRANSLATION, TRANS_TYPES,
     };
 
     use super::{INLIER_THRESHOLD_SQUARED, MINPTS_MULTIPLIER, NUM_REFINES, NUM_TRIALS};
@@ -365,7 +361,61 @@ pub(crate) mod core {
 
         Ok(Some(results))
     }
+    pub(super) fn run_ransac(
+        matched_points: &[Correspondence],
+        npoints: i32,
+        type_0: TransformationType,
+        models: &mut [MotionModel],
+        mem_alloc_failed: &mut bool,
+    ) -> Option<Vec<Option<SolvedMotion>>> {
+        c_assert!(
+            npoints >= 0,
+            c"npoints >= 0",
+            c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
+            290,
+            c"ransac_internal"
+        );
+        for m in models.iter_mut() {
+            m.params = crate::aom_dsp::flow_estimation::flow_estimation::kIdentityParams;
+            m.num_inliers = 0;
+        }
+        match ransac_core(matched_points, type_0, models.len()) {
+            Err(()) => {
+                *mem_alloc_failed = true;
+                None
+            }
+            Ok(None) => None,
+            Ok(Some(solved)) => Some(solved),
+        }
+    }
+
+    #[inline]
+    pub(super) fn write_inliers(out: &mut [::core::mem::MaybeUninit<i32>], inliers: &[(i32, i32)]) {
+        for (j, &(ix, iy)) in inliers.iter().enumerate() {
+            out[2 * j].write(ix);
+            out[2 * j + 1].write(iy);
+        }
+    }
+    pub(super) fn apply_models<F>(
+        models: &mut [MotionModel],
+        solved: &[Option<SolvedMotion>],
+        mut write_inliers_raw: F,
+    ) where
+        F: FnMut(*mut i32, &[(i32, i32)]),
+    {
+        for (dst, m) in models.iter_mut().zip(solved) {
+            if let Some(m) = m {
+                dst.params = m.params;
+                dst.num_inliers = m.inliers.len() as i32;
+                if !m.inliers.is_empty() {
+                    write_inliers_raw(dst.inliers, &m.inliers);
+                }
+            }
+        }
+    }
 }
+
+use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
 
 // SAFETY: caller guarantees `npoints >= 0`, `num_desired_motions >= 0`,
 // `matched_points` points to `npoints` readable `Correspondence` entries (when
@@ -373,68 +423,28 @@ pub(crate) mod core {
 // `MotionModel` entries whose `inliers` pointers have space for at least
 // `2 * npoints` `i32`s, and `mem_alloc_failed` is valid for writes.
 pub unsafe extern "C-unwind" fn ransac(
-    matched_points: *const Correspondence,
-    npoints: i32,
-    type_0: TransformationType,
-    motion_models: *mut MotionModel,
-    num_desired_motions: i32,
-    mem_alloc_failed: *mut bool,
+    pts: *const Correspondence,
+    n: i32,
+    ty: TransformationType,
+    mm: *mut MotionModel,
+    nm: i32,
+    oom: *mut bool,
 ) -> bool {
-    c_assert!(
-        npoints >= 0,
-        c"npoints >= 0",
-        c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
-        290,
-        c"ransac_internal"
-    );
-    let num_models = num_desired_motions.max(0) as usize;
-    let models_slice = if num_models > 0 {
-        ::core::slice::from_raw_parts_mut(motion_models, num_models)
-    } else {
-        &mut []
+    let models = (nm > 0).then(|| slm(mm, nm as usize)).unwrap_or(&mut []);
+    let corrs = (n > 0).then(|| sl(pts, n as usize)).unwrap_or(&[]);
+    let Some(s) = core::run_ransac(corrs, n, ty, models, &mut *oom) else {
+        return false;
     };
-    for m in models_slice.iter_mut() {
-        m.params = kIdentityParams;
-        m.num_inliers = 0;
-    }
-
-    let points = if npoints > 0 {
-        ::core::slice::from_raw_parts(matched_points, npoints as usize)
-    } else {
-        &[]
-    };
-
-    match core::ransac_core(points, type_0, num_models) {
-        Err(()) => {
-            *mem_alloc_failed = true;
-            false
-        }
-        Ok(None) => false,
-        Ok(Some(solved)) => {
-            for (dst, maybe_model) in models_slice.iter_mut().zip(solved.into_iter()) {
-                if let Some(model) = maybe_model {
-                    dst.params = model.params;
-                    let count = model.inliers.len();
-                    if count > 0 {
-                        let out_inliers = ::core::slice::from_raw_parts_mut(
-                            dst.inliers.cast::<MaybeUninit<i32>>(),
-                            2 * count,
-                        );
-                        for (j, (ix, iy)) in model.inliers.into_iter().enumerate() {
-                            out_inliers[2 * j].write(ix);
-                            out_inliers[2 * j + 1].write(iy);
-                        }
-                    }
-                    dst.num_inliers = count as i32;
-                }
-            }
-            true
-        }
-    }
+    core::apply_models(models, &s, |p, i| {
+        core::write_inliers(slm(p.cast(), 2 * i.len()), i)
+    });
+    true
 }
 
 #[cfg(test)]
 mod tests {
+    use ::core::mem::MaybeUninit;
+
     use super::*;
 
     #[test]

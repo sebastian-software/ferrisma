@@ -12,17 +12,10 @@
 // Ported from upstream/aom/av1/encoder/aq_complexity.c.
 
 use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only};
-use crate::av1::common::quant_common::av1_ac_quant_QTX;
-use crate::av1::common::seg_common::{
-    av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata, set_segment_id,
-};
+use crate::av1::common::seg_common::set_segment_id;
 use crate::av1::encoder::aq_variance::av1_log_block_var;
 use crate::av1::encoder::encodeframe::av1_setup_src_planes;
-use crate::av1::encoder::encoder::is_stat_consumption_stage_twopass;
 use crate::av1::encoder::ratectrl::av1_compute_qdelta_by_rate;
-use crate::av1::encoder::segmentation::{
-    av1_disable_segfeature, av1_disable_segmentation, av1_enable_segmentation,
-};
 use crate::av1::encoder::types::*;
 use crate::types::*;
 
@@ -52,6 +45,7 @@ mod safe {
         aq_c_q_adj_factor, aq_c_transitions, aq_c_var_thresholds, AQ_C_SEGMENTS, DEFAULT_LV_THRESH,
     };
     use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
+    use crate::av1::common::seg_common::{clearall_segfeatures, enable_segfeature, set_segdata};
     use crate::av1::encoder::types::AV1_PROB_COST_SHIFT;
     use crate::types::*;
 
@@ -147,18 +141,84 @@ mod safe {
         }
         (AQ_C_SEGMENTS - 1) as u8
     }
-}
 
-// SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` whose `common`,
-// `refresh_frame`, and `rc` fields are readable.
-unsafe fn frame_aq_enabled(cpi: *const AV1_COMP) -> bool {
-    let cm = &raw const (*cpi).common;
-    let is_intra_only = frame_is_intra_only(cm) != 0;
-    let error_resilient = (&raw const (*cm).features.error_resilient_mode).read();
-    let alt_ref = (&raw const (*cpi).refresh_frame.alt_ref_frame).read();
-    let golden = (&raw const (*cpi).refresh_frame.golden_frame).read();
-    let is_src_alt = (&raw const (*cpi).rc.is_src_frame_alt_ref).read();
-    safe::is_frame_aq_enabled(is_intra_only, error_resilient, alt_ref, golden, is_src_alt)
+    pub(super) fn disable_seg(seg: &mut segmentation, map: Option<&mut [u8]>, fill_val: u8) {
+        if let Some(m) = map {
+            m.fill(fill_val);
+        }
+        clearall_segfeatures(seg);
+        seg.enabled = 0;
+        seg.update_map = 0;
+        seg.update_data = 0;
+        seg.temporal_update = 0;
+    }
+
+    pub(super) fn apply_caq_segments(
+        seg: &mut segmentation,
+        map: Option<&mut [u8]>,
+        base_q: i32,
+        raw_deltas: [i32; AQ_C_SEGMENTS as usize],
+    ) {
+        if let Some(m) = map {
+            m.fill(super::DEFAULT_AQ2_SEG as u8);
+        }
+        clearall_segfeatures(seg);
+        seg.enabled = 1;
+        seg.update_map = 1;
+        seg.update_data = 1;
+        seg.temporal_update = 0;
+        let feat = SEG_LVL_ALT_Q as SEG_LVL_FEATURES;
+        seg.feature_mask[super::DEFAULT_AQ2_SEG as usize] &= !(1u32 << feat as i32);
+        for (i, &raw) in raw_deltas.iter().enumerate() {
+            if i as i32 == super::DEFAULT_AQ2_SEG {
+                continue;
+            }
+            if let Some(qd) = clamp_qindex_delta(base_q, raw) {
+                enable_segfeature(seg, i as i32, feat);
+                set_segdata(seg, i as i32, feat, qd);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn aq_strength(base_qindex: i32, bit_depth: aom_bit_depth_t) -> i32 {
+        aq_c_strength_from_ac_quant(crate::av1::common::quant_common::av1_ac_quant_QTX(
+            base_qindex,
+            0,
+            bit_depth,
+        ) as i32)
+    }
+
+    pub(super) enum CaqPlan {
+        Skip,
+        Disable(u8),
+        Apply(i32),
+    }
+
+    pub(super) fn plan_caq_setup(
+        prev_wh: Option<(i32, i32)>,
+        wh: (i32, i32),
+        io: bool,
+        er: bool,
+        rf: &crate::av1::encoder::types::RefreshFrameInfo,
+        alt: i32,
+        sb64: i32,
+        bq: i32,
+        bd: aom_bit_depth_t,
+    ) -> CaqPlan {
+        if let Some(p) = prev_wh {
+            if wh != p {
+                return CaqPlan::Disable(0);
+            }
+        }
+        if !is_frame_aq_enabled(io, er, rf.alt_ref_frame, rf.golden_frame, alt) {
+            return CaqPlan::Skip;
+        }
+        if !is_sb_aq_enabled(sb64) {
+            return CaqPlan::Disable(super::DEFAULT_AQ2_SEG as u8);
+        }
+        CaqPlan::Apply(aq_strength(bq, bd))
+    }
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid, exclusively accessible
@@ -166,62 +226,40 @@ unsafe fn frame_aq_enabled(cpi: *const AV1_COMP) -> bool {
 // `common`, `enc_seg.map` covering `mi_rows * mi_cols` bytes, and `seq_params`.
 pub unsafe extern "C-unwind" fn av1_setup_in_frame_q_adj(cpi: *mut AV1_COMP) {
     let cm = &raw mut (*cpi).common;
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let seg = &raw mut (*cm).seg;
-    let prev_frame = (&raw const (*cm).prev_frame).read();
-    let width = (&raw const (*cm).width).read();
-    let height = (&raw const (*cm).height).read();
-    let resolution_change =
-        !prev_frame.is_null() && (width != (*prev_frame).width || height != (*prev_frame).height);
-    let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let map_len = (mi_rows * mi_cols) as usize;
-    let seg_map = (&raw const (*cpi).enc_seg.map).read();
-
-    if resolution_change {
-        if map_len > 0 && !seg_map.is_null() {
-            core::slice::from_raw_parts_mut(seg_map, map_len).fill(0);
+    let prev = *(&raw const (*cm).prev_frame);
+    let pwh =
+        (!prev.is_null()).then(|| (*(&raw const (*prev).width), *(&raw const (*prev).height)));
+    let wh = (*(&raw const (*cm).width), *(&raw const (*cm).height));
+    let io = frame_is_intra_only(cm) != 0;
+    let er = *(&raw const (*cm).features.error_resilient_mode);
+    let rf = &*(&raw const (*cpi).refresh_frame);
+    let alt = *(&raw const (*cpi).rc.is_src_frame_alt_ref);
+    let sb64 = *(&raw const (*cpi).rc.sb64_target_rate);
+    let bq = *(&raw const (*cm).quant_params.base_qindex);
+    let bd = *(&raw const (**(&raw const (*cm).seq_params)).bit_depth);
+    let plan = safe::plan_caq_setup(pwh, wh, io, er, rf, alt, sb64, bq, bd);
+    let mp = *(&raw const (*cpi).enc_seg.map);
+    let mr = *(&raw const (*cm).mi_params.mi_rows);
+    let mc = *(&raw const (*cm).mi_params.mi_cols);
+    let n = (mr * mc) as usize;
+    match plan {
+        safe::CaqPlan::Skip => {}
+        safe::CaqPlan::Disable(v) => {
+            let map = (n > 0 && !mp.is_null()).then(|| core::slice::from_raw_parts_mut(mp, n));
+            safe::disable_seg(&mut *(&raw mut (*cm).seg), map, v);
         }
-        av1_clearall_segfeatures(seg);
-        av1_disable_segmentation(seg);
-        return;
-    }
-
-    if frame_aq_enabled(cpi) {
-        let bit_depth = (*(*cm).seq_params).bit_depth;
-        let ac_quant = av1_ac_quant_QTX(base_qindex, 0, bit_depth) as i32;
-        let aq_strength = safe::aq_c_strength_from_ac_quant(ac_quant);
-        if map_len > 0 && !seg_map.is_null() {
-            core::slice::from_raw_parts_mut(seg_map, map_len).fill(DEFAULT_AQ2_SEG as u8);
-        }
-        av1_clearall_segfeatures(seg);
-        let sb64_target_rate = (&raw const (*cpi).rc.sb64_target_rate).read();
-        if !safe::is_sb_aq_enabled(sb64_target_rate) {
-            av1_disable_segmentation(seg);
-            return;
-        }
-        av1_enable_segmentation(seg);
-        av1_disable_segfeature(seg, DEFAULT_AQ2_SEG, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
-        let frame_type = (&raw const (*cm).current_frame.frame_type).read();
-        for segment in 0..AQ_C_SEGMENTS {
-            if segment == DEFAULT_AQ2_SEG {
-                continue;
-            }
-            let raw_delta = av1_compute_qdelta_by_rate(
-                cpi,
-                frame_type,
-                base_qindex,
-                safe::q_adj_factor(aq_strength, segment),
-            );
-            if let Some(qindex_delta) = safe::clamp_qindex_delta(base_qindex, raw_delta) {
-                av1_enable_segfeature(seg, segment, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
-                av1_set_segdata(
-                    seg,
-                    segment,
-                    SEG_LVL_ALT_Q as SEG_LVL_FEATURES,
-                    qindex_delta,
-                );
-            }
+        safe::CaqPlan::Apply(st) => {
+            let ft = *(&raw const (*cm).current_frame.frame_type);
+            let qd = |i| {
+                if i == 3 {
+                    0
+                } else {
+                    av1_compute_qdelta_by_rate(cpi, ft, bq, safe::q_adj_factor(st, i as i32))
+                }
+            };
+            let deltas = core::array::from_fn(qd);
+            let map = (n > 0 && !mp.is_null()).then(|| core::slice::from_raw_parts_mut(mp, n));
+            safe::apply_caq_segments(&mut *(&raw mut (*cm).seg), map, bq, deltas);
         }
     }
 }
@@ -237,47 +275,37 @@ pub unsafe extern "C-unwind" fn av1_caq_select_segment(
     mi_col: i32,
     projected_rate: i32,
 ) {
-    let sb64_target_rate = (&raw const (*cpi).rc.sb64_target_rate).read();
-    if !frame_aq_enabled(cpi) || !safe::is_sb_aq_enabled(sb64_target_rate) {
+    let cm = &raw const (*cpi).common;
+    let sb64 = *(&raw const (*cpi).rc.sb64_target_rate);
+    let rf = &*(&raw const (*cpi).refresh_frame);
+    let io = frame_is_intra_only(cm) != 0;
+    let er = *(&raw const (*cm).features.error_resilient_mode);
+    let alt = *(&raw const (*cpi).rc.is_src_frame_alt_ref);
+    if !safe::is_frame_aq_enabled(io, er, rf.alt_ref_frame, rf.golden_frame, alt)
+        || !safe::is_sb_aq_enabled(sb64)
+    {
         return;
     }
-    let cm = &raw const (*cpi).common;
-    let num_planes = av1_num_planes(cm);
-    let mi_rows = (&raw const (*cm).mi_params.mi_rows).read();
-    let mi_cols = (&raw const (*cm).mi_params.mi_cols).read();
-    let seq = (&raw const (*cm).seq_params).read();
-    let mib_size = (&raw const (*seq).mib_size).read();
-    let bit_depth = (&raw const (*seq).bit_depth).read();
-    let base_qindex = (&raw const (*cm).quant_params.base_qindex).read();
-    let is_twopass = is_stat_consumption_stage_twopass(cpi) != 0;
-    let mb_av_energy = (&raw const (*cpi).twopass_frame.mb_av_energy).read();
-
-    let (mi_offset, xmis, ymis, target_rate, low_var_thresh) = safe::caq_block_params(
-        bs,
+    let mr = *(&raw const (*cm).mi_params.mi_rows);
+    let mc = *(&raw const (*cm).mi_params.mi_cols);
+    let seq = *(&raw const (*cm).seq_params);
+    let ms = *(&raw const (*seq).mib_size);
+    let tp = *(&raw const (*cpi).oxcf.pass) >= AOM_RC_SECOND_PASS;
+    let e = *(&raw const (*cpi).twopass_frame.mb_av_energy);
+    let (off, xm, ym, tr, lv) = safe::caq_block_params(bs, mi_row, mi_col, mr, mc, sb64, ms, tp, e);
+    let bq = *(&raw const (*cm).quant_params.base_qindex);
+    let bd = *(&raw const (*seq).bit_depth);
+    av1_setup_src_planes(
+        mb,
+        *(&raw const (*cpi).source),
         mi_row,
         mi_col,
-        mi_rows,
-        mi_cols,
-        sb64_target_rate,
-        mib_size,
-        is_twopass,
-        mb_av_energy,
+        av1_num_planes(cm),
+        bs,
     );
-    let ac_quant = av1_ac_quant_QTX(base_qindex, 0, bit_depth) as i32;
-    let aq_strength = safe::aq_c_strength_from_ac_quant(ac_quant);
-
-    let source = (&raw const (*cpi).source).read();
-    av1_setup_src_planes(mb, source, mi_row, mi_col, num_planes, bs);
-    let logvar = av1_log_block_var(cpi, mb, bs) as f64;
-    let segment = safe::select_caq_segment(
-        aq_strength,
-        projected_rate,
-        target_rate,
-        logvar,
-        low_var_thresh,
-    );
-    let seg_map = (&raw const (*cpi).enc_seg.map).read();
-    set_segment_id(seg_map, mi_offset, xmis, ymis, mi_cols, segment);
+    let lv_f = av1_log_block_var(cpi, mb, bs) as f64;
+    let seg = safe::select_caq_segment(safe::aq_strength(bq, bd), projected_rate, tr, lv_f, lv);
+    set_segment_id(*(&raw const (*cpi).enc_seg.map), off, xm, ym, mc, seg);
 }
 
 #[cfg(test)]

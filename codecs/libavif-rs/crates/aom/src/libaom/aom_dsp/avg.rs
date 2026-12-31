@@ -13,33 +13,57 @@
 
 use core::mem::MaybeUninit;
 
+use crate::aom_dsp::variance::Plane2D;
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
-fn minmax_row<T: Copy + Into<i32>>(s: &[T], d: &[T], min: &mut i32, max: &mut i32) {
-    for (&sv, &dv) in s.iter().zip(d) {
-        let si: i32 = sv.into();
-        let di: i32 = dv.into();
-        let diff = (si - di).abs();
-        if diff < *min {
-            *min = diff;
-        }
-        if diff > *max {
-            *max = diff;
+fn minmax_8x8<T: Copy + Into<i32>>(
+    s: Plane2D<'_, T>,
+    d: Plane2D<'_, T>,
+    init_min: i32,
+) -> (i32, i32) {
+    let mut min = init_min;
+    let mut max = 0i32;
+    for i in 0..8 {
+        for (&sv, &dv) in s.row(i).iter().zip(d.row(i)) {
+            let diff = (sv.into() - dv.into()).abs();
+            if diff < min {
+                min = diff;
+            }
+            if diff > max {
+                max = diff;
+            }
         }
     }
+    (min, max)
 }
 
 #[inline]
-fn sum_row<T: Copy + Into<i32>>(s: &[T]) -> i32 {
+fn avg_block<T: Copy + Into<i32>, const N: usize, const SHIFT: u32>(s: Plane2D<'_, T>) -> u32 {
     let mut sum: i32 = 0;
-    for &v in s {
-        let vi: i32 = v.into();
-        sum = sum.wrapping_add(vi);
+    for i in 0..N {
+        for &v in s.row(i) {
+            sum = sum.wrapping_add(v.into());
+        }
     }
-    sum
+    ((sum + (1 << (SHIFT - 1))) >> SHIFT) as u32
+}
+
+#[inline]
+fn avg_8x8_quad(s: Plane2D<'_, u8>, avg: &mut [MaybeUninit<i32>; 4]) {
+    for k in 0..4usize {
+        let y0 = (k >> 1) * 8;
+        let x0 = (k & 1) * 8;
+        let mut sum: i32 = 0;
+        for i in 0..8 {
+            for &v in &s.row(y0 + i)[x0..x0 + 8] {
+                sum = sum.wrapping_add(i32::from(v));
+            }
+        }
+        avg[k].write(((sum + 32) >> 6) as i32);
+    }
 }
 
 #[inline]
@@ -123,7 +147,17 @@ fn hadamard_col8_i32(x: [i16; 8]) -> [i32; 8] {
     ]
 }
 
-fn hadamard_4x4(input: &[[i16; 4]; 4], coeff: &mut [MaybeUninit<tran_low_t>; 16]) {
+#[inline]
+fn read_block<const N: usize>(src: Plane2D<'_, i16>, r0: usize, c0: usize) -> [[i16; N]; N] {
+    let mut block = [[0i16; N]; N];
+    for r in 0..N {
+        block[r].copy_from_slice(&src.row(r0 + r)[c0..c0 + N]);
+    }
+    block
+}
+
+fn hadamard_4x4_plane(src: Plane2D<'_, i16>, coeff: &mut [MaybeUninit<tran_low_t>; 16]) {
+    let input = read_block::<4>(src, 0, 0);
     let mut buffer = [[0i16; 4]; 4];
     for idx in 0..4 {
         buffer[idx] = hadamard_col4(input[0][idx], input[1][idx], input[2][idx], input[3][idx]);
@@ -174,8 +208,19 @@ fn hadamard_8x8_passes(input: &[[i16; 8]; 8]) -> [[i16; 8]; 8] {
     buffer2
 }
 
-fn hadamard_8x8(input: &[[i16; 8]; 8], coeff: &mut [MaybeUninit<tran_low_t>; 64]) {
-    let buffer2 = hadamard_8x8_passes(input);
+fn hadamard_8x8_into(src: Plane2D<'_, i16>, r0: usize, c0: usize, out: &mut [tran_low_t]) {
+    let block = read_block::<8>(src, r0, c0);
+    let buffer2 = hadamard_8x8_passes(&block);
+    for i in 0..8 {
+        for j in 0..8 {
+            out[i * 8 + j] = tran_low_t::from(buffer2[j][i]);
+        }
+    }
+}
+
+fn hadamard_8x8_plane(src: Plane2D<'_, i16>, coeff: &mut [MaybeUninit<tran_low_t>; 64]) {
+    let block = read_block::<8>(src, 0, 0);
+    let buffer2 = hadamard_8x8_passes(&block);
     for i in 0..8 {
         for j in 0..8 {
             coeff[i * 8 + j].write(tran_low_t::from(buffer2[j][i]));
@@ -183,8 +228,19 @@ fn hadamard_8x8(input: &[[i16; 8]; 8], coeff: &mut [MaybeUninit<tran_low_t>; 64]
     }
 }
 
-fn hadamard_lp_8x8(input: &[[i16; 8]; 8], coeff: &mut [MaybeUninit<i16>; 64]) {
-    let buffer2 = hadamard_8x8_passes(input);
+fn hadamard_lp_8x8_into(src: Plane2D<'_, i16>, r0: usize, c0: usize, out: &mut [i16]) {
+    let block = read_block::<8>(src, r0, c0);
+    let buffer2 = hadamard_8x8_passes(&block);
+    for i in 0..8 {
+        for j in 0..8 {
+            out[i * 8 + j] = buffer2[j][i];
+        }
+    }
+}
+
+fn hadamard_lp_8x8_plane(src: Plane2D<'_, i16>, coeff: &mut [MaybeUninit<i16>; 64]) {
+    let block = read_block::<8>(src, 0, 0);
+    let buffer2 = hadamard_8x8_passes(&block);
     for i in 0..8 {
         for j in 0..8 {
             coeff[i * 8 + j].write(buffer2[j][i]);
@@ -192,7 +248,20 @@ fn hadamard_lp_8x8(input: &[[i16; 8]; 8], coeff: &mut [MaybeUninit<i16>; 64]) {
     }
 }
 
-fn highbd_hadamard_8x8(input: &[[i16; 8]; 8], coeff: &mut [MaybeUninit<tran_low_t>; 64]) {
+fn hadamard_lp_8x8_dual_plane(src: Plane2D<'_, i16>, coeff: &mut [MaybeUninit<i16>; 128]) {
+    for q in 0..2 {
+        let block = read_block::<8>(src, 0, q * 8);
+        let buffer2 = hadamard_8x8_passes(&block);
+        for i in 0..8 {
+            for j in 0..8 {
+                coeff[q * 64 + i * 8 + j].write(buffer2[j][i]);
+            }
+        }
+    }
+}
+
+fn highbd_hadamard_8x8_into(src: Plane2D<'_, i16>, r0: usize, c0: usize, out: &mut [tran_low_t]) {
+    let input = read_block::<8>(src, r0, c0);
     let mut buffer = [[0i16; 8]; 8];
     for idx in 0..8 {
         buffer[idx] = hadamard_col8_i16([
@@ -207,7 +276,7 @@ fn highbd_hadamard_8x8(input: &[[i16; 8]; 8], coeff: &mut [MaybeUninit<tran_low_
         ]);
     }
     for idx in 0..8 {
-        let out = hadamard_col8_i32([
+        let res = hadamard_col8_i32([
             buffer[0][idx],
             buffer[1][idx],
             buffer[2][idx],
@@ -217,9 +286,15 @@ fn highbd_hadamard_8x8(input: &[[i16; 8]; 8], coeff: &mut [MaybeUninit<tran_low_
             buffer[6][idx],
             buffer[7][idx],
         ]);
-        for j in 0..8 {
-            coeff[idx * 8 + j].write(out[j]);
-        }
+        out[idx * 8..idx * 8 + 8].copy_from_slice(&res);
+    }
+}
+
+fn highbd_hadamard_8x8_plane(src: Plane2D<'_, i16>, coeff: &mut [MaybeUninit<tran_low_t>; 64]) {
+    let mut tmp = [0 as tran_low_t; 64];
+    highbd_hadamard_8x8_into(src, 0, 0, &mut tmp);
+    for (d, &s) in coeff.iter_mut().zip(&tmp) {
+        d.write(s);
     }
 }
 
@@ -247,37 +322,93 @@ fn hadamard_16x16_butterfly(coeff: &mut [tran_low_t; 256], swap_mid: bool) {
     }
 }
 
-fn hadamard_lp_16x16_butterfly(coeff: &mut [i16; 256]) {
+fn hadamard_16x16_into(
+    src: Plane2D<'_, i16>,
+    r0: usize,
+    c0: usize,
+    out: &mut [tran_low_t; 256],
+    highbd: bool,
+) {
+    for idx in 0..4 {
+        let r = r0 + (idx >> 1) * 8;
+        let c = c0 + (idx & 1) * 8;
+        if highbd {
+            highbd_hadamard_8x8_into(src, r, c, &mut out[idx * 64..(idx + 1) * 64]);
+        } else {
+            hadamard_8x8_into(src, r, c, &mut out[idx * 64..(idx + 1) * 64]);
+        }
+    }
+    hadamard_16x16_butterfly(out, !highbd);
+}
+
+fn hadamard_16x16_plane(
+    src: Plane2D<'_, i16>,
+    coeff: &mut [MaybeUninit<tran_low_t>; 256],
+    highbd: bool,
+) {
+    let mut tmp = [0 as tran_low_t; 256];
+    hadamard_16x16_into(src, 0, 0, &mut tmp, highbd);
+    for (d, &s) in coeff.iter_mut().zip(&tmp) {
+        d.write(s);
+    }
+}
+
+fn hadamard_lp_16x16_plane(src: Plane2D<'_, i16>, coeff: &mut [MaybeUninit<i16>; 256]) {
+    let mut tmp = [0i16; 256];
+    for idx in 0..4 {
+        hadamard_lp_8x8_into(
+            src,
+            (idx >> 1) * 8,
+            (idx & 1) * 8,
+            &mut tmp[idx * 64..(idx + 1) * 64],
+        );
+    }
     for idx in 0..64 {
-        let a0 = i32::from(coeff[idx]);
-        let a1 = i32::from(coeff[idx + 64]);
-        let a2 = i32::from(coeff[idx + 128]);
-        let a3 = i32::from(coeff[idx + 192]);
+        let a0 = i32::from(tmp[idx]);
+        let a1 = i32::from(tmp[idx + 64]);
+        let a2 = i32::from(tmp[idx + 128]);
+        let a3 = i32::from(tmp[idx + 192]);
         let b0 = ((a0 + a1) >> 1) as i16;
         let b1 = ((a0 - a1) >> 1) as i16;
         let b2 = ((a2 + a3) >> 1) as i16;
         let b3 = ((a2 - a3) >> 1) as i16;
-        coeff[idx] = (i32::from(b0) + i32::from(b2)) as i16;
-        coeff[idx + 64] = (i32::from(b1) + i32::from(b3)) as i16;
-        coeff[idx + 128] = (i32::from(b0) - i32::from(b2)) as i16;
-        coeff[idx + 192] = (i32::from(b1) - i32::from(b3)) as i16;
+        tmp[idx] = (i32::from(b0) + i32::from(b2)) as i16;
+        tmp[idx + 64] = (i32::from(b1) + i32::from(b3)) as i16;
+        tmp[idx + 128] = (i32::from(b0) - i32::from(b2)) as i16;
+        tmp[idx + 192] = (i32::from(b1) - i32::from(b3)) as i16;
+    }
+    for (d, &s) in coeff.iter_mut().zip(&tmp) {
+        d.write(s);
     }
 }
 
-fn hadamard_32x32_butterfly(coeff: &mut [tran_low_t; 1024]) {
+fn hadamard_32x32_plane(
+    src: Plane2D<'_, i16>,
+    coeff: &mut [MaybeUninit<tran_low_t>; 1024],
+    highbd: bool,
+) {
+    let mut tmp = [0 as tran_low_t; 1024];
+    for idx in 0..4 {
+        let sub: &mut [tran_low_t; 256] =
+            (&mut tmp[idx * 256..(idx + 1) * 256]).try_into().unwrap();
+        hadamard_16x16_into(src, (idx >> 1) * 16, (idx & 1) * 16, sub, highbd);
+    }
     for idx in 0..256 {
-        let a0 = coeff[idx];
-        let a1 = coeff[idx + 256];
-        let a2 = coeff[idx + 512];
-        let a3 = coeff[idx + 768];
+        let a0 = tmp[idx];
+        let a1 = tmp[idx + 256];
+        let a2 = tmp[idx + 512];
+        let a3 = tmp[idx + 768];
         let b0 = a0.wrapping_add(a1) >> 2;
         let b1 = a0.wrapping_sub(a1) >> 2;
         let b2 = a2.wrapping_add(a3) >> 2;
         let b3 = a2.wrapping_sub(a3) >> 2;
-        coeff[idx] = b0.wrapping_add(b2);
-        coeff[idx + 256] = b1.wrapping_add(b3);
-        coeff[idx + 512] = b0.wrapping_sub(b2);
-        coeff[idx + 768] = b1.wrapping_sub(b3);
+        tmp[idx] = b0.wrapping_add(b2);
+        tmp[idx + 256] = b1.wrapping_add(b3);
+        tmp[idx + 512] = b0.wrapping_sub(b2);
+        tmp[idx + 768] = b1.wrapping_sub(b3);
+    }
+    for (d, &s) in coeff.iter_mut().zip(&tmp) {
+        d.write(s);
     }
 }
 
@@ -300,26 +431,49 @@ fn satd_i16(coeff: &[i16]) -> i32 {
 }
 
 #[inline]
-fn int_pro_row_accum(hbuf: &mut [i16], row: &[u8]) {
-    for (acc, &px) in hbuf.iter_mut().zip(row) {
-        *acc = (i32::from(*acc) + i32::from(px)) as i16;
+fn int_pro_row_plane(
+    hbuf: &mut [MaybeUninit<i16>],
+    src: Plane2D<'_, u8>,
+    height: i32,
+    norm_factor: i32,
+) {
+    c_assert!(
+        height >= 2,
+        c"height >= 2",
+        c"upstream/aom/aom_dsp/avg.c",
+        532,
+        c"aom_int_pro_row_c"
+    );
+    if hbuf.is_empty() {
+        return;
+    }
+    let mut stack_acc = [0i16; 128];
+    let mut heap_acc = Vec::new();
+    let acc: &mut [i16] = if hbuf.len() <= stack_acc.len() {
+        &mut stack_acc[..hbuf.len()]
+    } else {
+        heap_acc.resize(hbuf.len(), 0);
+        &mut heap_acc
+    };
+    for i in 0..src.height() {
+        for (a, &px) in acc.iter_mut().zip(src.row(i)) {
+            *a = (i32::from(*a) + i32::from(px)) as i16;
+        }
+    }
+    for (dst, &a) in hbuf.iter_mut().zip(acc.iter()) {
+        dst.write((i32::from(a) >> norm_factor) as i16);
     }
 }
 
 #[inline]
-fn int_pro_row_shift(hbuf: &mut [i16], norm_factor: i32) {
-    for acc in hbuf.iter_mut() {
-        *acc = (i32::from(*acc) >> norm_factor) as i16;
+fn int_pro_col_plane(vbuf: &mut [MaybeUninit<i16>], src: Plane2D<'_, u8>, norm_factor: i32) {
+    for (ht, dst) in vbuf.iter_mut().enumerate() {
+        let mut sum: i16 = 0;
+        for &px in src.row(ht) {
+            sum = (i32::from(sum) + i32::from(px)) as i16;
+        }
+        dst.write((i32::from(sum) >> norm_factor) as i16);
     }
-}
-
-#[inline]
-fn int_pro_col_row(row: &[u8], norm_factor: i32) -> i16 {
-    let mut sum: i16 = 0;
-    for &px in row {
-        sum = (i32::from(sum) + i32::from(px)) as i16;
-    }
-    (i32::from(sum) >> norm_factor) as i16
 }
 
 fn vector_var(ref_s: &[i16], src_s: &[i16], bwl: i32) -> i32 {
@@ -334,6 +488,8 @@ fn vector_var(ref_s: &[i16], src_s: &[i16], bwl: i32) -> i32 {
     (sse as u32).wrapping_sub(mean_abs.wrapping_mul(mean_abs) >> (bwl + 2)) as i32
 }
 
+use core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+
 // SAFETY: caller guarantees `s` and `d` point to 8 readable rows of 8 `u8`
 // samples at strides `p` and `dp`, and `min`/`max` are valid for writes.
 pub unsafe extern "C-unwind" fn aom_minmax_8x8_c(
@@ -344,41 +500,23 @@ pub unsafe extern "C-unwind" fn aom_minmax_8x8_c(
     min: *mut i32,
     max: *mut i32,
 ) {
-    let mut min_v = 255i32;
-    let mut max_v = 0i32;
-    for i in 0..8isize {
-        let sr = core::slice::from_raw_parts(s.offset(i * p as isize), 8);
-        let dr = core::slice::from_raw_parts(d.offset(i * dp as isize), 8);
-        minmax_row(sr, dr, &mut min_v, &mut max_v);
-    }
-    min.write(min_v);
-    max.write(max_v);
+    let sp = Plane2D::from_raw(s, p as isize, 8, 8);
+    let dp = Plane2D::from_raw(d, dp as isize, 8, 8);
+    let (mn, mx) = minmax_8x8(sp, dp, 255);
+    min.write(mn);
+    max.write(mx);
 }
 
 // SAFETY: caller guarantees `s` points to 4 readable rows of 4 `u8` samples at
 // stride `p`.
 pub unsafe extern "C-unwind" fn aom_avg_4x4_c(s: *const u8, p: i32) -> u32 {
-    let mut sum = 0i32;
-    for i in 0..4isize {
-        sum = sum.wrapping_add(sum_row(core::slice::from_raw_parts(
-            s.offset(i * p as isize),
-            4,
-        )));
-    }
-    ((sum + 8) >> 4) as u32
+    avg_block::<u8, 4, 4>(Plane2D::from_raw(s, p as isize, 4, 4))
 }
 
 // SAFETY: caller guarantees `s` points to 8 readable rows of 8 `u8` samples at
 // stride `p`.
 pub unsafe extern "C-unwind" fn aom_avg_8x8_c(s: *const u8, p: i32) -> u32 {
-    let mut sum = 0i32;
-    for i in 0..8isize {
-        sum = sum.wrapping_add(sum_row(core::slice::from_raw_parts(
-            s.offset(i * p as isize),
-            8,
-        )));
-    }
-    ((sum + 32) >> 6) as u32
+    avg_block::<u8, 8, 6>(Plane2D::from_raw(s, p as isize, 8, 8))
 }
 
 // SAFETY: caller guarantees `s` covers the 16x16 region at `(x16_idx, y16_idx)`
@@ -387,42 +525,29 @@ pub unsafe extern "C-unwind" fn aom_avg_8x8_c(s: *const u8, p: i32) -> u32 {
 pub unsafe extern "C-unwind" fn aom_avg_8x8_quad_c(
     s: *const u8,
     p: i32,
-    x16_idx: i32,
-    y16_idx: i32,
+    x16: i32,
+    y16: i32,
     avg: *mut i32,
 ) {
-    for k in 0..4i32 {
-        let s_tmp = s.offset(quad_block_offset(x16_idx, y16_idx, p, k));
-        avg.offset(k as isize).write(aom_avg_8x8_c(s_tmp, p) as i32);
-    }
+    let pl = Plane2D::from_raw(
+        s.offset(quad_block_offset(x16, y16, p, 0)),
+        p as isize,
+        16,
+        16,
+    );
+    avg_8x8_quad(pl, &mut *avg.cast());
 }
 
 // SAFETY: caller guarantees `s8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to
 // 8 readable rows of 8 `u16` samples at stride `p`.
 pub unsafe extern "C-unwind" fn aom_highbd_avg_8x8_c(s8: *const u8, p: i32) -> u32 {
-    let s = CONVERT_TO_SHORTPTR(s8).cast_const();
-    let mut sum = 0i32;
-    for i in 0..8isize {
-        sum = sum.wrapping_add(sum_row(core::slice::from_raw_parts(
-            s.offset(i * p as isize),
-            8,
-        )));
-    }
-    ((sum + 32) >> 6) as u32
+    avg_block::<u16, 8, 6>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(s8), p as isize, 8, 8))
 }
 
 // SAFETY: caller guarantees `s8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to
 // 4 readable rows of 4 `u16` samples at stride `p`.
 pub unsafe extern "C-unwind" fn aom_highbd_avg_4x4_c(s8: *const u8, p: i32) -> u32 {
-    let s = CONVERT_TO_SHORTPTR(s8).cast_const();
-    let mut sum = 0i32;
-    for i in 0..4isize {
-        sum = sum.wrapping_add(sum_row(core::slice::from_raw_parts(
-            s.offset(i * p as isize),
-            4,
-        )));
-    }
-    ((sum + 8) >> 4) as u32
+    avg_block::<u16, 4, 4>(Plane2D::from_raw(CONVERT_TO_SHORTPTR(s8), p as isize, 4, 4))
 }
 
 // SAFETY: caller guarantees `s8` and `d8` are `CONVERT_TO_BYTEPTR`-encoded
@@ -436,214 +561,105 @@ pub unsafe extern "C-unwind" fn aom_highbd_minmax_8x8_c(
     min: *mut i32,
     max: *mut i32,
 ) {
-    let s = CONVERT_TO_SHORTPTR(s8).cast_const();
-    let d = CONVERT_TO_SHORTPTR(d8).cast_const();
-    let mut min_v = 65535i32;
-    let mut max_v = 0i32;
-    for i in 0..8isize {
-        let sr = core::slice::from_raw_parts(s.offset(i * p as isize), 8);
-        let dr = core::slice::from_raw_parts(d.offset(i * dp as isize), 8);
-        minmax_row(sr, dr, &mut min_v, &mut max_v);
-    }
-    min.write(min_v);
-    max.write(max_v);
+    let sp = Plane2D::from_raw(CONVERT_TO_SHORTPTR(s8), p as isize, 8, 8);
+    let dp = Plane2D::from_raw(CONVERT_TO_SHORTPTR(d8), dp as isize, 8, 8);
+    let (mn, mx) = minmax_8x8(sp, dp, 65535);
+    min.write(mn);
+    max.write(mx);
 }
 
 // SAFETY: caller guarantees `src_diff` points to 4 readable rows of 4 `i16`
 // values at `src_stride`, and `coeff` points to 16 writable (possibly
 // uninitialized) `tran_low_t` values not aliasing `src_diff`.
-pub unsafe extern "C-unwind" fn aom_hadamard_4x4_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
-) {
-    let mut block = [[0i16; 4]; 4];
-    for r in 0..4usize {
-        block[r].copy_from_slice(core::slice::from_raw_parts(
-            src_diff.offset(r as isize * src_stride),
-            4,
-        ));
-    }
-    let out = &mut *(coeff.cast::<[MaybeUninit<tran_low_t>; 16]>());
-    hadamard_4x4(&block, out);
+pub unsafe extern "C-unwind" fn aom_hadamard_4x4_c(s: *const i16, ss: isize, c: *mut tran_low_t) {
+    hadamard_4x4_plane(Plane2D::from_raw(s, ss, 4, 4), &mut *c.cast());
 }
 
 // SAFETY: caller guarantees `src_diff` points to 8 readable rows of 8 `i16`
 // values at `src_stride`, and `coeff` points to 64 writable (possibly
 // uninitialized) `tran_low_t` values not aliasing `src_diff`.
-pub unsafe extern "C-unwind" fn aom_hadamard_8x8_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
-) {
-    let mut block = [[0i16; 8]; 8];
-    for r in 0..8usize {
-        block[r].copy_from_slice(core::slice::from_raw_parts(
-            src_diff.offset(r as isize * src_stride),
-            8,
-        ));
-    }
-    let out = &mut *(coeff.cast::<[MaybeUninit<tran_low_t>; 64]>());
-    hadamard_8x8(&block, out);
+pub unsafe extern "C-unwind" fn aom_hadamard_8x8_c(s: *const i16, ss: isize, c: *mut tran_low_t) {
+    hadamard_8x8_plane(Plane2D::from_raw(s, ss, 8, 8), &mut *c.cast());
 }
 
 // SAFETY: caller guarantees `src_diff` points to 8 readable rows of 8 `i16`
 // values at `src_stride`, and `coeff` points to 64 writable (possibly
 // uninitialized) `i16` values not aliasing `src_diff`.
-pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut i16,
-) {
-    let mut block = [[0i16; 8]; 8];
-    for r in 0..8usize {
-        block[r].copy_from_slice(core::slice::from_raw_parts(
-            src_diff.offset(r as isize * src_stride),
-            8,
-        ));
-    }
-    let out = &mut *(coeff.cast::<[MaybeUninit<i16>; 64]>());
-    hadamard_lp_8x8(&block, out);
+pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_c(s: *const i16, ss: isize, c: *mut i16) {
+    hadamard_lp_8x8_plane(Plane2D::from_raw(s, ss, 8, 8), &mut *c.cast());
 }
 
 // SAFETY: caller guarantees `src_diff` points to 8 readable rows of 16 `i16`
 // values at `src_stride`, and `coeff` points to 128 writable (possibly
 // uninitialized) `i16` values not aliasing `src_diff`.
-pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut i16,
-) {
-    for i in 0..2isize {
-        aom_hadamard_lp_8x8_c(src_diff.offset(i * 8), src_stride, coeff.offset(i * 64));
-    }
+pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_c(s: *const i16, ss: isize, c: *mut i16) {
+    hadamard_lp_8x8_dual_plane(Plane2D::from_raw(s, ss, 16, 8), &mut *c.cast());
 }
 
 // SAFETY: caller guarantees `src_diff` points to 16 readable rows of 16 `i16`
 // values at `src_stride`, and `coeff` points to 256 writable (possibly
 // uninitialized) `tran_low_t` values not aliasing `src_diff`.
-pub unsafe extern "C-unwind" fn aom_hadamard_16x16_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
-) {
-    for idx in 0..4isize {
-        let src_ptr = src_diff
-            .offset((idx >> 1) * 8 * src_stride)
-            .offset((idx & 1) * 8);
-        aom_hadamard_8x8_c(src_ptr, src_stride, coeff.offset(idx * 64));
-    }
-    let out = &mut *(coeff.cast::<[tran_low_t; 256]>());
-    hadamard_16x16_butterfly(out, true);
+pub unsafe extern "C-unwind" fn aom_hadamard_16x16_c(s: *const i16, ss: isize, c: *mut tran_low_t) {
+    hadamard_16x16_plane(Plane2D::from_raw(s, ss, 16, 16), &mut *c.cast(), false);
 }
 
 // SAFETY: caller guarantees `src_diff` points to 16 readable rows of 16 `i16`
 // values at `src_stride`, and `coeff` points to 256 writable (possibly
 // uninitialized) `i16` values not aliasing `src_diff`.
-pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut i16,
-) {
-    for idx in 0..4isize {
-        let src_ptr = src_diff
-            .offset((idx >> 1) * 8 * src_stride)
-            .offset((idx & 1) * 8);
-        aom_hadamard_lp_8x8_c(src_ptr, src_stride, coeff.offset(idx * 64));
-    }
-    let out = &mut *(coeff.cast::<[i16; 256]>());
-    hadamard_lp_16x16_butterfly(out);
+pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_c(s: *const i16, ss: isize, c: *mut i16) {
+    hadamard_lp_16x16_plane(Plane2D::from_raw(s, ss, 16, 16), &mut *c.cast());
 }
 
 // SAFETY: caller guarantees `src_diff` points to 32 readable rows of 32 `i16`
 // values at `src_stride`, and `coeff` points to 1024 writable (possibly
 // uninitialized) `tran_low_t` values not aliasing `src_diff`.
-pub unsafe extern "C-unwind" fn aom_hadamard_32x32_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
-) {
-    for idx in 0..4isize {
-        let src_ptr = src_diff
-            .offset((idx >> 1) * 16 * src_stride)
-            .offset((idx & 1) * 16);
-        aom_hadamard_16x16_c(src_ptr, src_stride, coeff.offset(idx * 256));
-    }
-    let out = &mut *(coeff.cast::<[tran_low_t; 1024]>());
-    hadamard_32x32_butterfly(out);
+pub unsafe extern "C-unwind" fn aom_hadamard_32x32_c(s: *const i16, ss: isize, c: *mut tran_low_t) {
+    hadamard_32x32_plane(Plane2D::from_raw(s, ss, 32, 32), &mut *c.cast(), false);
 }
 
 // SAFETY: caller guarantees `src_diff` points to 8 readable rows of 8 `i16`
 // values at `src_stride`, and `coeff` points to 64 writable (possibly
 // uninitialized) `tran_low_t` values not aliasing `src_diff`.
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
+    s: *const i16,
+    ss: isize,
+    c: *mut tran_low_t,
 ) {
-    let mut block = [[0i16; 8]; 8];
-    for r in 0..8usize {
-        block[r].copy_from_slice(core::slice::from_raw_parts(
-            src_diff.offset(r as isize * src_stride),
-            8,
-        ));
-    }
-    let out = &mut *(coeff.cast::<[MaybeUninit<tran_low_t>; 64]>());
-    highbd_hadamard_8x8(&block, out);
+    highbd_hadamard_8x8_plane(Plane2D::from_raw(s, ss, 8, 8), &mut *c.cast());
 }
 
 // SAFETY: caller guarantees `src_diff` points to 16 readable rows of 16 `i16`
 // values at `src_stride`, and `coeff` points to 256 writable (possibly
 // uninitialized) `tran_low_t` values not aliasing `src_diff`.
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
+    s: *const i16,
+    ss: isize,
+    c: *mut tran_low_t,
 ) {
-    for idx in 0..4isize {
-        let src_ptr = src_diff
-            .offset((idx >> 1) * 8 * src_stride)
-            .offset((idx & 1) * 8);
-        aom_highbd_hadamard_8x8_c(src_ptr, src_stride, coeff.offset(idx * 64));
-    }
-    let out = &mut *(coeff.cast::<[tran_low_t; 256]>());
-    hadamard_16x16_butterfly(out, false);
+    hadamard_16x16_plane(Plane2D::from_raw(s, ss, 16, 16), &mut *c.cast(), true);
 }
 
 // SAFETY: caller guarantees `src_diff` points to 32 readable rows of 32 `i16`
 // values at `src_stride`, and `coeff` points to 1024 writable (possibly
 // uninitialized) `tran_low_t` values not aliasing `src_diff`.
 pub unsafe extern "C-unwind" fn aom_highbd_hadamard_32x32_c(
-    src_diff: *const i16,
-    src_stride: isize,
-    coeff: *mut tran_low_t,
+    s: *const i16,
+    ss: isize,
+    c: *mut tran_low_t,
 ) {
-    for idx in 0..4isize {
-        let src_ptr = src_diff
-            .offset((idx >> 1) * 16 * src_stride)
-            .offset((idx & 1) * 16);
-        aom_highbd_hadamard_16x16_c(src_ptr, src_stride, coeff.offset(idx * 256));
-    }
-    let out = &mut *(coeff.cast::<[tran_low_t; 1024]>());
-    hadamard_32x32_butterfly(out);
+    hadamard_32x32_plane(Plane2D::from_raw(s, ss, 32, 32), &mut *c.cast(), true);
 }
 
 // SAFETY: caller guarantees that when `length > 0`, `coeff` points to `length`
 // readable `tran_low_t` values.
-pub unsafe extern "C-unwind" fn aom_satd_c(coeff: *const tran_low_t, length: i32) -> i32 {
-    if length <= 0 {
-        return 0;
-    }
-    satd_i32(core::slice::from_raw_parts(coeff, length as usize))
+pub unsafe extern "C-unwind" fn aom_satd_c(c: *const tran_low_t, n: i32) -> i32 {
+    (n > 0).then(|| satd_i32(sl(c, n as usize))).unwrap_or(0)
 }
 
 // SAFETY: caller guarantees that when `length > 0`, `coeff` points to `length`
 // readable `i16` values.
-pub unsafe extern "C-unwind" fn aom_satd_lp_c(coeff: *const i16, length: i32) -> i32 {
-    if length <= 0 {
-        return 0;
-    }
-    satd_i16(core::slice::from_raw_parts(coeff, length as usize))
+pub unsafe extern "C-unwind" fn aom_satd_lp_c(c: *const i16, n: i32) -> i32 {
+    (n > 0).then(|| satd_i16(sl(c, n as usize))).unwrap_or(0)
 }
 
 // SAFETY: caller guarantees `height >= 2`, and when `width > 0`, `hbuf` points
@@ -652,31 +668,15 @@ pub unsafe extern "C-unwind" fn aom_satd_lp_c(coeff: *const i16, length: i32) ->
 // aliasing `hbuf`.
 pub unsafe extern "C-unwind" fn aom_int_pro_row_c(
     hbuf: *mut i16,
-    ref_0: *const u8,
-    ref_stride: i32,
-    width: i32,
-    height: i32,
-    norm_factor: i32,
+    r: *const u8,
+    rs: i32,
+    w: i32,
+    h: i32,
+    nf: i32,
 ) {
-    c_assert!(
-        height >= 2,
-        c"height >= 2",
-        c"upstream/aom/aom_dsp/avg.c",
-        532,
-        c"aom_int_pro_row_c"
-    );
-    if width <= 0 {
-        return;
-    }
-    let w = width as usize;
-    let out_uninit = core::slice::from_raw_parts_mut(hbuf.cast::<MaybeUninit<i16>>(), w);
-    out_uninit.fill(MaybeUninit::new(0));
-    let out = core::slice::from_raw_parts_mut(hbuf, w);
-    for i in 0..height as isize {
-        let row = core::slice::from_raw_parts(ref_0.offset(i * ref_stride as isize), w);
-        int_pro_row_accum(out, row);
-    }
-    int_pro_row_shift(out, norm_factor);
+    let (wu, hu) = (w.max(0) as usize, h.max(0) as usize);
+    let out = (wu > 0).then(|| slm(hbuf.cast(), wu)).unwrap_or(&mut []);
+    int_pro_row_plane(out, Plane2D::from_raw(r, rs as isize, wu, hu), h, nf);
 }
 
 // SAFETY: caller guarantees that when `height > 0`, `vbuf` points to `height`
@@ -685,38 +685,22 @@ pub unsafe extern "C-unwind" fn aom_int_pro_row_c(
 // `ref_stride`, not aliasing `vbuf`.
 pub unsafe extern "C-unwind" fn aom_int_pro_col_c(
     vbuf: *mut i16,
-    ref_0: *const u8,
-    ref_stride: i32,
-    width: i32,
-    height: i32,
-    norm_factor: i32,
+    r: *const u8,
+    rs: i32,
+    w: i32,
+    h: i32,
+    nf: i32,
 ) {
-    if height <= 0 {
-        return;
-    }
-    let w = width.max(0) as usize;
-    for ht in 0..height as isize {
-        let val = if w == 0 {
-            0
-        } else {
-            let row = core::slice::from_raw_parts(ref_0.offset(ht * ref_stride as isize), w);
-            int_pro_col_row(row, norm_factor)
-        };
-        vbuf.offset(ht).write(val);
-    }
+    let (wu, hu) = (w.max(0) as usize, h.max(0) as usize);
+    let out = (hu > 0).then(|| slm(vbuf.cast(), hu)).unwrap_or(&mut []);
+    int_pro_col_plane(out, Plane2D::from_raw(r, rs as isize, wu, hu), nf);
 }
 
 // SAFETY: caller guarantees `bwl >= 0` and `ref_0` and `src` each point to
 // `4 << bwl` readable `i16` values.
-pub unsafe extern "C-unwind" fn aom_vector_var_c(
-    ref_0: *const i16,
-    src: *const i16,
-    bwl: i32,
-) -> i32 {
-    let width = 4usize << (bwl as u32);
-    let r = core::slice::from_raw_parts(ref_0, width);
-    let s = core::slice::from_raw_parts(src, width);
-    vector_var(r, s, bwl)
+pub unsafe extern "C-unwind" fn aom_vector_var_c(r: *const i16, s: *const i16, bwl: i32) -> i32 {
+    let w = 4usize << (bwl as u32);
+    vector_var(sl(r, w), sl(s, w), bwl)
 }
 
 #[cfg(test)]

@@ -151,16 +151,91 @@ fn build_quick_txfm_param(tx_size: TX_SIZE, bd_info: BitDepthInfo) -> TxfmParam 
     }
 }
 
+type FwdTxfm2dFn = unsafe extern "C-unwind" fn(*const i16, *mut i32, i32, TX_TYPE, i32);
+type HadamardFn = unsafe extern "C-unwind" fn(*const i16, isize, *mut tran_low_t);
+
+#[inline]
+fn select_fwd_txfm2d(tx_size: TX_SIZE, tx_type: TX_TYPE) -> (Option<FwdTxfm2dFn>, TX_TYPE) {
+    let dct = DCT_DCT as TX_TYPE;
+    match u32::from(tx_size) {
+        TX_4X4 => (*av1_fwd_txfm2d_4x4, tx_type),
+        TX_8X8 => (*av1_fwd_txfm2d_8x8, tx_type),
+        TX_16X16 => (*av1_fwd_txfm2d_16x16, tx_type),
+        TX_32X32 => (*av1_fwd_txfm2d_32x32, tx_type),
+        TX_64X64 => (*av1_fwd_txfm2d_64x64, dct),
+        TX_4X8 => (*av1_fwd_txfm2d_4x8, tx_type),
+        TX_8X4 => (*av1_fwd_txfm2d_8x4, tx_type),
+        TX_8X16 => (*av1_fwd_txfm2d_8x16, tx_type),
+        TX_16X8 => (*av1_fwd_txfm2d_16x8, tx_type),
+        TX_16X32 => (*av1_fwd_txfm2d_16x32, tx_type),
+        TX_32X16 => (*av1_fwd_txfm2d_32x16, tx_type),
+        TX_32X64 => (*av1_fwd_txfm2d_32x64, tx_type),
+        TX_64X32 => (*av1_fwd_txfm2d_64x32, tx_type),
+        TX_4X16 => (*av1_fwd_txfm2d_4x16, tx_type),
+        TX_16X4 => (*av1_fwd_txfm2d_16x4, tx_type),
+        TX_8X32 => (*av1_fwd_txfm2d_8x32, tx_type),
+        TX_32X8 => (*av1_fwd_txfm2d_32x8, tx_type),
+        TX_16X64 => (*av1_fwd_txfm2d_16x64, dct),
+        TX_64X16 => (*av1_fwd_txfm2d_64x16, dct),
+        _ => {
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+                311,
+                c"av1_highbd_fwd_txfm"
+            );
+            (None, tx_type)
+        }
+    }
+}
+
+#[inline]
+fn select_hadamard(tx_size: TX_SIZE, use_highbitdepth_buf: i32) -> Option<HadamardFn> {
+    if use_highbitdepth_buf != 0 {
+        match u32::from(tx_size) {
+            TX_4X4 => *aom_hadamard_4x4,
+            TX_8X8 => *aom_highbd_hadamard_8x8,
+            TX_16X16 => *aom_highbd_hadamard_16x16,
+            TX_32X32 => *aom_highbd_hadamard_32x32,
+            _ => {
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+                    331,
+                    c"highbd_wht_fwd_txfm"
+                );
+                None
+            }
+        }
+    } else {
+        match u32::from(tx_size) {
+            TX_4X4 => *aom_hadamard_4x4,
+            TX_8X8 => *aom_hadamard_8x8,
+            TX_16X16 => *aom_hadamard_16x16,
+            TX_32X32 => *aom_hadamard_32x32,
+            _ => {
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
+                    343,
+                    c"wht_fwd_txfm"
+                );
+                None
+            }
+        }
+    }
+}
+
 // SAFETY: caller guarantees `input` points to 4 readable rows of 4 `i16`
 // residuals at `stride` and `output` points to 16 writable (possibly
 // uninitialized) `tran_low_t` values.
 #[inline]
 unsafe fn fwht4x4_raw(input: *const i16, output: *mut tran_low_t, stride: i32) {
-    let stride = stride as isize;
-    let mut rows = [[0i16; 4]; 4];
-    for (r, row) in rows.iter_mut().enumerate() {
-        *row = input.offset(r as isize * stride).cast::<[i16; 4]>().read();
-    }
+    let st = stride as isize;
+    let rows = core::array::from_fn(|r| input.offset(r as isize * st).cast::<[i16; 4]>().read());
     output.cast::<[tran_low_t; 16]>().write(fwht4x4(&rows));
 }
 
@@ -186,12 +261,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm(
     txfm_param: *mut TxfmParam,
 ) {
     if (*txfm_param).bd == 8 {
-        av1_lowbd_fwd_txfm.expect("non-null function pointer")(
-            src_diff,
-            coeff,
-            diff_stride,
-            txfm_param,
-        );
+        av1_lowbd_fwd_txfm.expect("non-null")(src_diff, coeff, diff_stride, txfm_param);
     } else {
         av1_highbd_fwd_txfm(src_diff, coeff, diff_stride, txfm_param);
     }
@@ -221,196 +291,10 @@ pub unsafe extern "C-unwind" fn av1_highbd_fwd_txfm(
 ) {
     let param = *txfm_param;
     validate_highbd_fwd_txfm_param(&param);
-
-    let dst_coeff = coeff as *mut i32;
-    let tx_type = param.tx_type;
-    let bd = param.bd;
-
-    match u32::from(param.tx_size) {
-        TX_4X4 => {
-            if param.lossless != 0 {
-                av1_fwht4x4.expect("non-null function pointer")(src_diff, coeff, diff_stride);
-            } else {
-                av1_fwd_txfm2d_4x4.expect("non-null function pointer")(
-                    src_diff,
-                    dst_coeff,
-                    diff_stride,
-                    tx_type,
-                    bd,
-                );
-            }
-        }
-        TX_8X8 => {
-            av1_fwd_txfm2d_8x8.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_16X16 => {
-            av1_fwd_txfm2d_16x16.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_32X32 => {
-            av1_fwd_txfm2d_32x32.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_64X64 => {
-            av1_fwd_txfm2d_64x64.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                DCT_DCT as TX_TYPE,
-                bd,
-            );
-        }
-        TX_4X8 => {
-            av1_fwd_txfm2d_4x8.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_8X4 => {
-            av1_fwd_txfm2d_8x4.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_8X16 => {
-            av1_fwd_txfm2d_8x16.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_16X8 => {
-            av1_fwd_txfm2d_16x8.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_16X32 => {
-            av1_fwd_txfm2d_16x32.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_32X16 => {
-            av1_fwd_txfm2d_32x16.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_32X64 => {
-            av1_fwd_txfm2d_32x64.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_64X32 => {
-            av1_fwd_txfm2d_64x32.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_4X16 => {
-            av1_fwd_txfm2d_4x16.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_16X4 => {
-            av1_fwd_txfm2d_16x4.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_8X32 => {
-            av1_fwd_txfm2d_8x32.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_32X8 => {
-            av1_fwd_txfm2d_32x8.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                tx_type,
-                bd,
-            );
-        }
-        TX_16X64 => {
-            av1_fwd_txfm2d_16x64.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                DCT_DCT as TX_TYPE,
-                bd,
-            );
-        }
-        TX_64X16 => {
-            av1_fwd_txfm2d_64x16.expect("non-null function pointer")(
-                src_diff,
-                dst_coeff,
-                diff_stride,
-                DCT_DCT as TX_TYPE,
-                bd,
-            );
-        }
-        _ => {
-            c_assert!(
-                false,
-                c"0",
-                c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
-                311,
-                c"av1_highbd_fwd_txfm"
-            );
-        }
+    if u32::from(param.tx_size) == TX_4X4 && param.lossless != 0 {
+        av1_fwht4x4.expect("non-null")(src_diff, coeff, diff_stride);
+    } else if let (Some(f), tx_type) = select_fwd_txfm2d(param.tx_size, param.tx_type) {
+        f(src_diff, coeff as *mut i32, diff_stride, tx_type, param.bd);
     }
 }
 
@@ -429,65 +313,12 @@ pub unsafe extern "C-unwind" fn av1_quick_txfm(
     coeff: *mut tran_low_t,
 ) {
     if use_hadamard != 0 {
-        let stride = src_stride as isize;
-        if bd_info.use_highbitdepth_buf != 0 {
-            match u32::from(tx_size) {
-                TX_4X4 => {
-                    aom_hadamard_4x4.expect("non-null function pointer")(src_diff, stride, coeff);
-                }
-                TX_8X8 => {
-                    aom_highbd_hadamard_8x8.expect("non-null function pointer")(
-                        src_diff, stride, coeff,
-                    );
-                }
-                TX_16X16 => {
-                    aom_highbd_hadamard_16x16.expect("non-null function pointer")(
-                        src_diff, stride, coeff,
-                    );
-                }
-                TX_32X32 => {
-                    aom_highbd_hadamard_32x32.expect("non-null function pointer")(
-                        src_diff, stride, coeff,
-                    );
-                }
-                _ => {
-                    c_assert!(
-                        false,
-                        c"0",
-                        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
-                        331,
-                        c"highbd_wht_fwd_txfm"
-                    );
-                }
-            }
-        } else {
-            match u32::from(tx_size) {
-                TX_4X4 => {
-                    aom_hadamard_4x4.expect("non-null function pointer")(src_diff, stride, coeff);
-                }
-                TX_8X8 => {
-                    aom_hadamard_8x8.expect("non-null function pointer")(src_diff, stride, coeff);
-                }
-                TX_16X16 => {
-                    aom_hadamard_16x16.expect("non-null function pointer")(src_diff, stride, coeff);
-                }
-                TX_32X32 => {
-                    aom_hadamard_32x32.expect("non-null function pointer")(src_diff, stride, coeff);
-                }
-                _ => {
-                    c_assert!(
-                        false,
-                        c"0",
-                        c"upstream/aom/av1/encoder/hybrid_fwd_txfm.c",
-                        343,
-                        c"wht_fwd_txfm"
-                    );
-                }
-            }
+        if let Some(f) = select_hadamard(tx_size, bd_info.use_highbitdepth_buf) {
+            f(src_diff, src_stride as isize, coeff);
         }
     } else {
-        let mut txfm_param = build_quick_txfm_param(tx_size, bd_info);
-        av1_fwd_txfm(src_diff, coeff, src_stride, &raw mut txfm_param);
+        let mut p = build_quick_txfm_param(tx_size, bd_info);
+        av1_fwd_txfm(src_diff, coeff, src_stride, &raw mut p);
     }
 }
 

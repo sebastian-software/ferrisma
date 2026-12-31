@@ -24,11 +24,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 79.22 % |
-| Function-body lines | 277,549 |
-| Safe function-body lines | 219,892 |
-| `unsafe` function-body lines | 57,657 |
-| `unsafe` regions | 4,196 |
+| Safe share of function-body lines | 80.52 % |
+| Function-body lines | 277,028 |
+| Safe function-body lines | 223,071 |
+| `unsafe` function-body lines | 53,957 |
+| `unsafe` regions | 4,190 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 1,525 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,666 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,660 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -101,17 +101,16 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_metadata_array_alloc` | translated C | allocates a zero-initialized `aom_metadata_array_t` (and optional pointer array of `sz` null slots) owned by the caller until freed with `aom_img_metadata_array_free`. |
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_metadata_array_free` | translated C | caller guarantees `arr` is null or was allocated by `aom_img_metadata_array_alloc` with `arr.sz` owned (or null) entries. |
 | `libaom/aom/src/aom_image.rs` | `fn aom_img_remove_metadata` | translated C | caller guarantees `img` is null or points to a valid `aom_image_t` whose non-null `metadata` field is exclusively owned. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_horiz_raw` | translated C | caller guarantees `src` points to `h` readable rows covering columns `[min_col, min_col + row_len)` at `src_stride` (where `min_col`/`row_len` match `core::horiz_col_bounds(x0_q4, x_step_q4, w)`), `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` samples at `dst_stride` not aliasing `src`, and `x_filters` points to 16 readable `InterpKernel`s. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_vert_raw` | translated C | caller guarantees `src` points to readable rows covering `((y0_q4 + y * y_step_q4) >> SUBPEL_BITS) - 3 .. +8` of width `w` at `src_stride` for every `0 <= y < h`, `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` samples at `dst_stride` not aliasing `src`, and `y_filters` points to 16 readable `InterpKernel`s. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn convolve_copy_raw` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `T` elements at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `T` elements at `dst_stride` (overlapping `src` and `dst` is permitted per upstream `memmove` semantics). |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn get_filter_offset` | translated C | caller guarantees `f` and `base` lie in the same 256-byte-aligned `[InterpKernel; 16]` table allocation, with `f` aligned to `InterpKernel`. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_horiz_c` | translated C | caller guarantees `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_horiz_raw::<u8>` preconditions. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_vert_c` | translated C | caller guarantees `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table and `src`/`dst` satisfy `convolve_vert_raw::<u8>` preconditions. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn from_raw` | translated C | caller guarantees that for every `y in 0..height`, `base.offset((y as isize) * stride)` is properly aligned for `T` and points to `width` valid writable `T` elements exclusively accessible for `'a`, and that `(y as isize) * stride` does not overflow `isize` (with `height <= isize::MAX as usize`). |
+| `libaom/aom_dsp/aom_convolve.rs` | `unsafe` block in `row_mut` | translated C | `y < self.height` is checked above; `Plane2DMut::from_raw` guarantees that `base.offset((y as isize) * stride)` is aligned and points to `self.width` exclusively writable `T` elements, and `&mut self` prevents aliasing across concurrent row borrows. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn from_raw` | translated C | caller guarantees `dst` has `h` writable rows of `w` `T` samples at `dst_stride` (initialized if `src0 == dst` or `src1 == dst`, with matching stride), `src0` and `src1` have `h` initialized readable rows of `w` `T` samples at their strides, and any pointer unequal to `dst` does not overlap `dst`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_horiz_c` | translated C | caller guarantees `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table, `src` has `h` readable rows covering horizontal tap bounds at `src_stride`, and `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` not aliasing `src`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve8_vert_c` | translated C | caller guarantees `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table, `src` has readable rows covering vertical tap bounds of width `w` at `src_stride`, and `dst` has `h` writable rows of `w` `u8` samples at `dst_stride` not aliasing `src`. |
 | `libaom/aom_dsp/aom_convolve.rs` | `fn aom_scaled_2d_c` | translated C | caller guarantees `w <= 64`, `h <= 64`, `x_step_q4 <= 64`, `y_step_q4 <= 32 \|\| (y_step_q4 <= 64 && h <= 32)`, `filter` points to 16 readable `InterpKernel`s, `src` has readable horizontal and vertical tap borders around the scaled footprint at `src_stride`, and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride` not aliasing `src`. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u8` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride`. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_horiz_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers satisfying `convolve_horiz_raw::<u16>` preconditions, and `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_vert_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers satisfying `convolve_vert_raw::<u16>` preconditions, and `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
-| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u16` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u16` samples at `dst_stride`. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u8` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u8` samples at `dst_stride` (overlapping `src` and `dst` is permitted per upstream `memmove` semantics). |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_horiz_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with readable tap bounds and `h` writable rows of `w` samples not aliasing `src`, and `filter_x` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve8_vert_c` | translated C | caller guarantees `src` and `dst` are `CONVERT_TO_BYTEPTR`-encoded pointers to 2-byte-aligned `u16` buffers with readable vertical tap bounds and `h` writable rows of `w` samples not aliasing `src`, and `filter_y` points into a 256-byte-aligned `[InterpKernel; 16]` table. |
+| `libaom/aom_dsp/aom_convolve.rs` | `fn aom_highbd_convolve_copy_c` | translated C | caller guarantees that when `w > 0 && h > 0`, `src` points to `h` readable rows of `w` `u16` samples at `src_stride` and `dst` points to `h` writable (possibly uninitialized) rows of `w` `u16` samples at `dst_stride` (overlapping `src` and `dst` is permitted per upstream `memmove` semantics). |
 | `libaom/aom_dsp/avg.rs` | `fn aom_minmax_8x8_c` | translated C | caller guarantees `s` and `d` point to 8 readable rows of 8 `u8` samples at strides `p` and `dp`, and `min`/`max` are valid for writes. |
 | `libaom/aom_dsp/avg.rs` | `fn aom_avg_4x4_c` | translated C | caller guarantees `s` points to 4 readable rows of 4 `u8` samples at stride `p`. |
 | `libaom/aom_dsp/avg.rs` | `fn aom_avg_8x8_c` | translated C | caller guarantees `s` points to 8 readable rows of 8 `u8` samples at stride `p`. |
@@ -136,10 +135,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/avg.rs` | `fn aom_vector_var_c` | translated C | caller guarantees `bwl >= 0` and `ref_0` and `src` each point to `4 << bwl` readable `i16` values. |
 | `libaom/aom_dsp/bitreader.rs` | `fn aom_reader_init` | translated C | caller guarantees `r` is valid for writes (it may point to uninitialized `aom_reader` storage) and, when `size != 0`, `buffer` points to at least `size` readable bytes that remain valid for the reader's lifetime. |
 | `libaom/aom_dsp/bitreader.rs` | `fn reader_parts` | translated C | caller guarantees `r` points to an initialized `aom_reader` whose underlying buffer (`ec.buf[..ec.len]`) remains valid and readable for `'a`. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_bit_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_cdf_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer and `cdf` points to at least `nsymbs` readable entries. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_literal_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer. |
-| `libaom/aom_dsp/bitreader.rs` | `fn aom_read_symbol_` | translated C | caller guarantees `r` points to an initialized `aom_reader` with a live backing buffer, and `cdf` points to `nsymbs` readable entries (plus a writable count entry at index `nsymbs` when `(*r).allow_update_cdf != 0`). |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn raw_read_buf` | translated C | caller guarantees `rb` is valid, `bit_buffer..bit_buffer_end` (when `bit_buffer < bit_buffer_end`) is readable for the call, and `error_handler` (when `Some`) may be called with `error_handler_data` without aliasing `rb`. |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_bit` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
 | `libaom/aom_dsp/bitreader_buffer.rs` | `fn aom_rb_read_literal` | translated C | caller guarantees `rb` points to a valid `aom_read_bit_buffer` with readable `bit_buffer..bit_buffer_end` and a sound optional `error_handler`. |
@@ -183,7 +178,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/fft.rs` | `fn aom_fft8x8_float_c` | translated C | caller guarantees `input` has 64 readable floats, `temp` has 64 writable floats, and `output` has 128 writable floats disjoint from `temp`. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_fft16x16_float_c` | translated C | caller guarantees `input` has 256 readable floats, `temp` has 256 writable floats, and `output` has 512 writable floats disjoint from `temp`. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_fft32x32_float_c` | translated C | caller guarantees `input` has 1024 readable floats, `temp` has 1024 writable floats, and `output` has 2048 writable floats disjoint from `temp`. |
-| `libaom/aom_dsp/fft.rs` | `fn aom_ifft_2d_gen` | translated C | caller guarantees `input`, `temp`, and `output` satisfy the sizes required by `n` and the provided callback pointers `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`, with `vec_size > 0`. |
+| `libaom/aom_dsp/fft.rs` | `fn aom_ifft_2d_gen` | translated C | caller guarantees `input` holds initialized edge entries for `y in 0..=n/2, x in 0..=n/2` (`n + 2` floats per row at stride `2 * n`) and interior entries for `y in 0..n, x in 1..n/2` (`n` floats per row at stride `2 * n`), `temp` and `output` are disjoint `n * n`-float writable buffers satisfying `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`, with `vec_size > 0`. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_ifft2x2_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 2x2 (row stride 4), and `temp` and `output` are disjoint 4-float writable buffers. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_ifft4x4_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 4x4 (row stride 8), and `temp` and `output` are disjoint 16-float writable buffers. |
 | `libaom/aom_dsp/fft.rs` | `fn aom_ifft8x8_float_c` | translated C | caller guarantees `input` holds the half-spectrum for 8x8 (row stride 16), and `temp` and `output` are disjoint 64-float writable buffers. |
@@ -591,48 +586,48 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/intrapred.rs` | `fn aom_highbd_dc_predictor_64x16_c` | translated C | caller guarantees aligned pointers where `dst` has 16 writable rows of 64 `u16` at `stride`, `above` has 64 and `left` has 16 initialized readable `u16`, not overlapping `dst`. |
 | `libaom/aom_dsp/intrapred.rs` | `fn aom_highbd_dc_predictor_64x32_c` | translated C | caller guarantees aligned pointers where `dst` has 32 writable rows of 64 `u16` at `stride`, `above` has 64 and `left` has 32 initialized readable `u16`, not overlapping `dst`. |
 | `libaom/aom_dsp/intrapred.rs` | `fn aom_highbd_dc_predictor_64x64_c` | translated C | caller guarantees aligned pointers where `dst` has 64 writable rows of 64 `u16` at `stride`, `above` has 64 and `left` has 64 initialized readable `u16`, not overlapping `dst`. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_h` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized elements across `N` rows centered at `-HALF..HALF` by stride `p` for `COLS` columns (writable on the filtered inner rows), and `blimit`, `limit`, `thresh` each point to an initialized readable `u8`. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_v` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized, writable elements on the `N` contiguous pixels at `row * pitch - HALF..row * pitch + HALF` for `row in 0..ROWS`, and `blimit`, `limit`, `thresh` each point to an initialized readable `u8`. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap horizontal edge window (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap horizontal edge window (rows `-2..2` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap horizontal edge window (rows `-2..2` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap vertical edge window (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap vertical edge window (cols `-2..2`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap vertical edge window (cols `-2..2`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap horizontal edge window (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap horizontal edge window (rows `-3..3` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap horizontal edge window (rows `-3..3` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap horizontal edge window (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap horizontal edge window (rows `-4..4` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap horizontal edge window (rows `-4..4` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap vertical edge window (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap vertical edge window (cols `-3..3`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap vertical edge window (cols `-3..3`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap vertical edge window (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap vertical edge window (cols `-4..4`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap vertical edge window (cols `-4..4`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap horizontal edge window (rows `-7..7` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap horizontal edge window (rows `-7..7` at stride `p`, cols `0..8`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap horizontal edge window (rows `-7..7` at stride `p`, cols `0..16`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap vertical edge window (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap vertical edge window (cols `-7..7`, rows `0..8` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap vertical edge window (cols `-7..7`, rows `0..16` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a properly aligned, initialized 4-tap highbd horizontal edge window (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd horizontal edge window (rows `-2..2` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_c` | translated C | caller guarantees `s` has a properly aligned, initialized 4-tap highbd vertical edge window (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd vertical edge window (cols `-2..2`, rows `0..8` at `pitch`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a properly aligned, initialized 8-tap highbd horizontal edge window (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a properly aligned, initialized 6-tap highbd horizontal edge window (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd horizontal edge window (rows `-3..3` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd horizontal edge window (rows `-4..4` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_c` | translated C | caller guarantees `s` has a properly aligned, initialized 6-tap highbd vertical edge window (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd vertical edge window (cols `-3..3`, rows `0..8` at `pitch`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_c` | translated C | caller guarantees `s` has a properly aligned, initialized 8-tap highbd vertical edge window (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd vertical edge window (cols `-4..4`, rows `0..8` at `pitch`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a properly aligned, initialized 14-tap highbd horizontal edge window (rows `-7..7` at stride `pitch`, cols `0..4`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd horizontal edge window (rows `-7..7` at stride `p`, cols `0..8`) and readable thresholds. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_c` | translated C | caller guarantees `s` has a properly aligned, initialized 14-tap highbd vertical edge window (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers. |
-| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd vertical edge window (cols `-7..7`, rows `0..8` at `pitch`) and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_h` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized elements across `N` rows centered at `-HALF..HALF` by stride `p` for `COLS` columns (or `2 * COLS` when `t1` is `Some`), and threshold pointers each point to an initialized readable `u8`. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn lpf_v` | translated C | caller guarantees `s` is properly aligned for `T` and points to initialized, writable elements on the `N` contiguous pixels at `row * pitch - HALF..row * pitch + HALF` for `row in 0..ROWS` (or `0..2*ROWS` when `t1` is `Some`), and threshold pointers are readable. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_c` | translated C | caller guarantees `s` has a valid initialized 4-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 4-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_4_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 4-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_c` | translated C | caller guarantees `s` has a valid initialized 6-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 6-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_6_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 6-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_c` | translated C | caller guarantees `s` has a valid initialized 8-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 8-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_8_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 8-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_horizontal_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_c` | translated C | caller guarantees `s` has a valid initialized 14-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a valid initialized dual 14-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_lpf_vertical_14_quad_c` | translated C | caller guarantees `s` has a valid initialized quad 14-tap vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_c` | translated C | caller guarantees `s` has a properly aligned initialized 4-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_4_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 4-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_c` | translated C | caller guarantees `s` has a properly aligned initialized 4-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_4_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 4-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_c` | translated C | caller guarantees `s` has a properly aligned initialized 6-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_6_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 6-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_c` | translated C | caller guarantees `s` has a properly aligned initialized 6-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_6_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 6-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_c` | translated C | caller guarantees `s` has a properly aligned initialized 8-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_8_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 8-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_c` | translated C | caller guarantees `s` has a properly aligned initialized 8-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_8_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 8-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_c` | translated C | caller guarantees `s` has a properly aligned initialized 14-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_horizontal_14_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 14-tap highbd horizontal edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_c` | translated C | caller guarantees `s` has a properly aligned initialized 14-tap highbd vertical edge window and readable thresholds. |
+| `libaom/aom_dsp/loopfilter.rs` | `fn aom_highbd_lpf_vertical_14_dual_c` | translated C | caller guarantees `s` has a properly aligned initialized dual 14-tap highbd vertical edge window and readable thresholds. |
 | `libaom/aom_dsp/noise_model.rs` | `fn alloc_typed` | translated C | returns a `aom_malloc`-allocated buffer for `n` elements of `T` (zeroed when `zero` is true), or null on OOM. |
 | `libaom/aom_dsp/noise_model.rs` | `fn equation_system_init` | translated C | caller guarantees `eqns` is valid for writes (it may be uninitialized). |
 | `libaom/aom_dsp/noise_model.rs` | `fn equation_system_free` | translated C | caller guarantees `eqns` is either null or points to a valid `aom_equation_system_t` initialized by `equation_system_init`. |
@@ -1612,7 +1607,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_set_mb_ur_variance` | translated C | caller guarantees `cpi` points to an exclusively accessible `AV1_COMP` during single-threaded frame setup with `mb_delta_q` allocated and `(*(*cpi).common.error).setjmp != 0`. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_get_sbq_user_rating_based` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose `mb_delta_q` buffer covers the superblock grid and is read-only during tile encoding. |
 | `libaom/av1/encoder/allintra_vis.rs` | `fn av1_get_sbq_variance_boost` | translated C | caller guarantees `cpi` and `x` point to valid structures with `sb_size == BLOCK_64X64`, `fn_ptr[BLOCK_8X8].vf` initialized, and `(*x).plane[0].src.buf` covering a 64x64 superblock at `src.stride`. |
-| `libaom/av1/encoder/aq_complexity.rs` | `fn frame_aq_enabled` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP` whose `common`, `refresh_frame`, and `rc` fields are readable. |
 | `libaom/av1/encoder/aq_complexity.rs` | `fn av1_setup_in_frame_q_adj` | translated C | caller guarantees `cpi` points to a valid, exclusively accessible `AV1_COMP` (called during single-threaded frame setup) with initialized `common`, `enc_seg.map` covering `mi_rows * mi_cols` bytes, and `seq_params`. |
 | `libaom/av1/encoder/aq_complexity.rs` | `fn av1_caq_select_segment` | translated C | caller guarantees `cpi` points to a valid `AV1_COMP`, `mb` points to an exclusively accessible `MACROBLOCK`, and `enc_seg.map` covers the target `(mi_row, mi_col)` block without conflicting writes from other threads. |
 | `libaom/av1/encoder/aq_cyclicrefresh.rs` | `fn av1_cyclic_refresh_alloc` | translated C | caller guarantees `mi_rows * mi_cols` fits in a non-negative `i32` / `usize`. Returns null on allocation failure without leaking. |
@@ -1635,17 +1629,17 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/aq_variance.rs` | `fn av1_get_variance_boost_block_variance` | translated C | caller guarantees `cpi` and `x` point to valid structures, `(*(*cpi).ppi).fn_ptr[BLOCK_8X8].vf` is initialized, and `(*x).plane[0].src.buf` covers a 64x64 superblock at `src.stride` with the alignment/padding required by the dispatched 8x8 variance kernel (16-byte aligned zero reference provided). |
 | `libaom/av1/encoder/aq_variance.rs` | `fn av1_log_block_var` | translated C | caller guarantees `cpi` and `x` point to valid structures, `(*(*cpi).ppi).fn_ptr[BLOCK_4X4].vf` is initialized, and `(*x).plane[0].src.buf` covers the clamped `(bw x bh)` block at `src.stride` with the padding required by the dispatched 4x4 variance kernel. |
 | `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct4` | translated C | caller guarantees `input` points to 4 readable `i32` values and `output` points to 4 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct8` | translated C | caller guarantees `input` points to 8 readable `i32` values and `output` points to 8 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct16` | translated C | caller guarantees `input` points to 16 readable `i32` values and `output` points to 16 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct32` | translated C | caller guarantees `input` points to 32 readable `i32` values and `output` points to 32 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct64` | translated C | caller guarantees `input` points to 64 readable `i32` values and `output` points to 64 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst4` | translated C | caller guarantees `input` points to 4 readable `i32` values and `output` points to 4 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst8` | translated C | caller guarantees `input` points to 8 readable `i32` values and `output` points to 8 writable (possibly uninitialized) `i32` values distinct from `input`; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst16` | translated C | caller guarantees `input` points to 16 readable `i32` values and `output` points to 16 writable (possibly uninitialized) `i32` values distinct from `input`; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity4_c` | translated C | caller guarantees `input` points to 4 readable `i32` values, `output` points to 4 writable (possibly uninitialized) `i32` values, and `stage_range` points to at least 1 readable `i8` value. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity8_c` | translated C | caller guarantees `input` points to 8 readable `i32` values and `output` points to 8 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity16_c` | translated C | caller guarantees `input` points to 16 readable `i32` values, `output` points to 16 writable (possibly uninitialized) `i32` values, and `stage_range` points to at least 1 readable `i8` value. |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity32_c` | translated C | caller guarantees `input` points to 32 readable `i32` values and `output` points to 32 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct8` | translated C | caller guarantees `i` points to 8 readable `i32` values and `o` points to 8 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct16` | translated C | caller guarantees `i` points to 16 readable `i32` values and `o` points to 16 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct32` | translated C | caller guarantees `i` points to 32 readable `i32` values and `o` points to 32 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fdct64` | translated C | caller guarantees `i` points to 64 readable `i32` values and `o` points to 64 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst4` | translated C | caller guarantees `i` points to 4 readable `i32` values and `o` points to 4 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst8` | translated C | caller guarantees `i` points to 8 readable `i32` values and `o` points to 8 writable (possibly uninitialized) `i32` values distinct from `i`; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fadst16` | translated C | caller guarantees `i` points to 16 readable `i32` values and `o` points to 16 writable (possibly uninitialized) `i32` values distinct from `i`; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity4_c` | translated C | caller guarantees `i` points to 4 readable `i32` values, `o` points to 4 writable (possibly uninitialized) `i32` values, and `sr` points to at least 1 readable `i8` value. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity8_c` | translated C | caller guarantees `i` points to 8 readable `i32` values and `o` points to 8 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity16_c` | translated C | caller guarantees `i` points to 16 readable `i32` values, `o` points to 16 writable (possibly uninitialized) `i32` values, and `sr` points to at least 1 readable `i8` value. |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | `fn av1_fidentity32_c` | translated C | caller guarantees `i` points to 32 readable `i32` values and `o` points to 32 writable (possibly uninitialized) `i32` values; `stage_range` is unused. |
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_gen_fwd_stage_range` | translated C | caller guarantees `cfg` points to a readable `TXFM_2D_FLIP_CFG` whose `shift` points to at least 2 readable `i8` values, `stage_range_col` points to at least `cfg.stage_num_col.min(MAX_TXFM_STAGE_NUM)` writable (possibly uninitialized) `i8` values, and `stage_range_row` points to at least `cfg.stage_num_row.min(MAX_TXFM_STAGE_NUM)` writable `i8` values. |
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn av1_get_fwd_txfm_cfg` | translated C | caller guarantees `cfg` is a non-null, writable (possibly uninitialized) pointer to `TXFM_2D_FLIP_CFG`. |
 | `libaom/av1/encoder/av1_fwd_txfm2d.rs` | `fn fwd_txfm2d_raw` | translated C | caller guarantees `input` points to `H` readable rows of `W` `i16` residuals at `stride`, `output` points to `W.min(32) * H.min(32)` writable (possibly uninitialized) `i32` coefficients, and `tx_size` has dimensions `W x H`. |
@@ -2088,7 +2082,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/ethread.rs` | `fn av1_cdef_mt_dealloc` | translated C | caller guarantees `cdef_sync` is non-null and valid with no active CDEF workers. |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_cdef_mse_calc_frame_mt` | translated C | caller guarantees `cpi` is valid, `cdef_sync.mutex_` is initialized, and workers are idle. |
 | `libaom/av1/encoder/ethread.rs` | `fn av1_compute_num_workers_for_mt` | translated C | caller guarantees `cpi`, `(*cpi).ppi`, and `(*cpi).common.seq_params` are valid. |
-| `libaom/av1/encoder/extend.rs` | `fn copy_and_extend_plane_raw` | translated C | `src` must be valid for `h` rows separated by `src_pitch` elements with `(w - 1) * chroma_step + 1` initialized elements per row; `dst` must be valid for rows `-extend_top..h + extend_bottom` separated by `dst_pitch` elements with `[-extend_left..w + extend_right]` writable per row, non-aliasing with `src`, and `extend_left + w + extend_right <= dst_pitch`. |
+| `libaom/av1/encoder/extend.rs` | `fn extend_plane_checked` | translated C | `src` must be valid for `p.h` rows separated by `p.src_pitch` elements with `p.src_row_len` initialized elements per row; `dst` must be valid for rows `-p.et..p.h + p.eb` separated by `p.dst_pitch` elements with `[-p.el..p.w + p.er]` writable per row, non-aliasing with `src`. |
 | `libaom/av1/encoder/extend.rs` | `fn av1_copy_and_extend_frame` | translated C | `src` and `dst` must point to valid, non-aliasing `YV12_BUFFER_CONFIG` frame descriptors whose plane buffers satisfy the dimensions, strides, border margins, and high-bitdepth encoding (`CONVERT_TO_SHORTPTR`) implied by their metadata fields. |
 | `libaom/av1/encoder/firstpass.rs` | `fn output_stats` | translated C | caller guarantees `stats` is valid for reads and `pktlist`, if non-null, is a valid `aom_codec_pkt_list`. |
 | `libaom/av1/encoder/firstpass.rs` | `fn av1_twopass_zero_stats` | translated C | caller guarantees `section` is valid for writes (it may be uninitialized). |
@@ -2113,7 +2107,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/firstpass.rs` | `fn is_fp_wavelet_energy_invalid` | translated C | caller guarantees `fp_stats` points to an initialized `FIRSTPASS_STATS`. |
 | `libaom/av1/encoder/global_motion.rs` | `fn av1_convert_model_to_params` | translated C | caller guarantees `params` points to 6 initialized `f64` values and `model` points to writable `WarpedMotionParams` storage (`wmmat`, `wmtype`, and `invalid` are written without reading any potentially uninitialized fields). |
 | `libaom/av1/encoder/global_motion.rs` | `fn av1_segmented_frame_error` | translated C | caller guarantees `ref_0` and `dst` point to readable `p_height` rows of `p_width` samples at `ref_stride` and `dst_stride` (`u8` when `use_hbd == 0`, `CONVERT_TO_BYTEPTR`-encoded `u16` when `use_hbd != 0`), and `segment_map` covers `((p_height - 1) >> 5) * segment_map_stride + ((p_width - 1) >> 5) + 1` initialized `u8` entries when `p_width > 0 && p_height > 0`. |
-| `libaom/av1/encoder/global_motion.rs` | `fn eval_warp_error` | translated C | caller guarantees `wm` is initialized, `ref_0` and `dst` cover the declared reference and destination dimensions at `r_stride`/`d_stride` (`CONVERT_TO_BYTEPTR`-encoded when `use_hbd != 0`), and `segment_map` covers the block grid at `segment_map_stride`. |
+| `libaom/av1/encoder/global_motion.rs` | `fn eval_warp_error` | translated C | caller guarantees `wm` is initialized, `ref_0` and `dst` cover the declared reference and destination dimensions at `spec.r_st`/`spec.d_st` (`CONVERT_TO_BYTEPTR`-encoded when `spec.use_hbd`), and `segment_map` covers the block grid at `spec.seg_st`. |
 | `libaom/av1/encoder/global_motion.rs` | `fn av1_refine_integerized_param` | translated C | caller guarantees `wm` points to an initialized `WarpedMotionParams`, `ref_0` and `dst` cover the declared frame planes (`CONVERT_TO_BYTEPTR`-encoded when `use_hbd != 0`), and `segment_map` covers the active block grid at `segment_map_stride`. |
 | `libaom/av1/encoder/global_motion.rs` | `fn av1_compute_feature_segmentation_map` | translated C | caller guarantees `width >= 0`, `height >= 0`, `segment_map` points to `width * height` writable (possibly uninitialized) `u8` entries, and when `num_inliers > 0`, `inliers` points to `2 * num_inliers` initialized `i32` coordinates within the `[0, width << 5) x [0, height << 5)` frame bounds. |
 | `libaom/av1/encoder/global_motion_facade.rs` | `fn gm_alloc_data` | translated C | caller guarantees `cpi` and `gm_data` are valid and `(*cm).error` has an active `setjmp` handler for allocation failures. |
@@ -2129,7 +2123,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/hash_motion.rs` | `fn clear_all` | translated C | caller guarantees `p_hash_table` is valid and, when `p_lookup_table` is non-null, it points to `kMaxAddr` initialized `*mut Vector` slots whose non-null entries were allocated via `aom_malloc` + `aom_vector_setup`. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_hash_table_destroy` | translated C | caller guarantees `p_hash_table` points to a valid `hash_table` created by `av1_hash_table_init` / `av1_hash_table_create`. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_hash_table_create` | translated C | caller guarantees `p_hash_table` points to a valid `hash_table`. |
-| `libaom/av1/encoder/hash_motion.rs` | `fn hash_table_add_to_table` | translated C | caller guarantees `p_hash_table` has an allocated `p_lookup_table` of `kMaxAddr` entries, `hash_value < kMaxAddr as u32`, and `curr_block_hash` points to an initialized `block_hash`. |
+| `libaom/av1/encoder/hash_motion.rs` | `fn check_perfect_pic` | translated C | caller guarantees `picture` covers `[ys..ys+bs) x [xs..xs+bs)` at `y_stride`. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_hash_table_count` | translated C | caller guarantees `p_hash_table` has an allocated `p_lookup_table` and `hash_value < kMaxAddr as u32`. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_hash_get_first_iterator` | translated C | caller guarantees `p_hash_table` has an allocated `p_lookup_table`, `hash_value < kMaxAddr as u32`, and the bucket is non-empty. |
 | `libaom/av1/encoder/hash_motion.rs` | `fn av1_generate_block_2x2_hash_value` | translated C | caller guarantees `picture` points to a valid `YV12_BUFFER_CONFIG` whose luma buffer covers `y_crop_height` rows of `y_crop_width` samples at `y_stride`, and `pic_block_hash` points to at least `y_crop_width * y_crop_height` writable (possibly uninitialized) `u32` slots. |
@@ -2145,19 +2139,19 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_highbd_fwd_txfm` | translated C | caller guarantees `txfm_param` points to a valid `TxfmParam`, `src_diff` points to `tx_size_high` readable rows of `tx_size_wide` `i16` residuals at `diff_stride`, `coeff` is 32-byte aligned (as required by dispatched x86 AVX2 / 16-byte SSE2/SSE4.1 SIMD kernels) and points to enough writable (possibly uninitialized) `tran_low_t` entries for `txfm_param.tx_size`, and RTCD forward-transform pointers are initialized. |
 | `libaom/av1/encoder/hybrid_fwd_txfm.rs` | `fn av1_quick_txfm` | translated C | caller guarantees `src_diff` points to `tx_size_high` readable rows of `tx_size_wide` `i16` residuals at `src_stride`, `coeff` is 32-byte aligned (as required by dispatched x86 AVX2 / 16-byte SSE2/SSE4.1 Hadamard and forward-transform SIMD kernels) and points to enough writable (possibly uninitialized) `tran_low_t` entries for `tx_size`, and RTCD Hadamard and forward-transform function pointers are initialized. |
 | `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `filters_from_union` | translated C | `int_interpfilters` is a plain POD union of `u32` and `InterpFilters { y_filter: u16, x_filter: u16 }`. |
+| `libaom/av1/encoder/interp_search.rs` | `fn new` | translated C | caller guarantees `x`, `cpi`, `tmp_dst`, `orig_dst`, and `stats` are valid for `'a` and sized for `bsize`, `x` and `stats` are exclusively mutable, and `cpi`'s read-only fields (`common`, `sf`, `ppi`, `oxcf`, `interp_search_flags`, `gf_frame_index`) do not alias `x`. |
 | `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `get_interp_filters` | translated C | `self.x` has an initialized `e_mbd.mi[0]` pointing to a live `MB_MODE_INFO`. |
 | `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `set_interp_filters` | translated C | `self.x` has an exclusively-mutable `e_mbd.mi[0]->interp_filters`. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `switchable_interp_cost` | translated C | `ctx` and `filter` are valid AV1 switchable-interp indices and `self.x->mode_costs.switchable_interp_costs` is initialized. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `pred_ctx_switchable` | translated C | `self.x->e_mbd` is a valid `MACROBLOCKD` for switchable-interp context lookup. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `frame_interp_probs` | translated C | `self.cpi->ppi` is valid for reading `frame_probs.switchable_interp_probs`. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `eval_model_rd` | translated C | `self.cpi`, `self.x`, and `self.orig_dst` are valid for `av1_enc_build_inter_predictor` and `model_rd_sb_fn`. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `build_inter_predictor_y` | translated C | `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid for luma inter prediction. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `swap_dst` | translated C | `self.x->e_mbd` and `self.dst_bufs` hold valid destination buffer sets. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `restore_tmp_dst` | translated C | `self.x->e_mbd` and `self.dst_bufs[0]` (`tmp_dst`) are valid. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `is_ref_scaled` | translated C | `self.cpi->common` has valid reference scale factors for `ref_frame`. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `clamp_mv_umv` | translated C | `self.x->e_mbd` has valid plane descriptors for `plane_idx < MAX_MB_PLANE`. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `get_stat` | translated C | `idx < stats_idx <= MAX_INTERP_FILTER_STATS` and `self.stats[idx]` was previously written. |
-| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `set_stat` | translated C | `idx < MAX_INTERP_FILTER_STATS` and `self.stats` points to `args.interp_filter_stats`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `switchable_interp_cost` | translated C | `ctx < 16` and `filter < 3` are checked above; `self.x->mode_costs` is valid. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `pred_ctx_switchable` | translated C | `dir` is 0 or 1 and `self.x->e_mbd` is a valid `MACROBLOCKD`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `frame_interp_probs` | translated C | `update_type < 7` and `ctx < 16` are checked above; `self.cpi->ppi` is valid. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `eval_model_rd` | translated C | `bsize == self.bsize` and `0 <= plane_from <= plane_to < MAX_MB_PLANE` are checked above; both plane bounds are checked against `av1_num_planes(cm)` below before touching plane buffers; `self.cpi`, `self.x`, and `self.orig_dst` are valid for `self.bsize` per `new`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `build_inter_predictor_y` | translated C | `bsize == self.bsize` checked above; `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid for `self.bsize` per `new`. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `swap_dst` | translated C | `num_planes` is in `0..=MAX_MB_PLANE`; `self.x->e_mbd` and `self.dst_bufs` are valid. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `restore_tmp_dst` | translated C | `num_planes` is in `0..=MAX_MB_PLANE`; `self.x->e_mbd` and `self.dst_bufs[0]` are valid. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `is_ref_scaled` | translated C | `ref_frame` is checked to be in `LAST_FRAME..=ALTREF_FRAME` (excluding `INTRA_FRAME`), `self.cpi->common` is valid per `new`, and the returned `scale_factors` pointer is asserted non-null before deref. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `clamp_mv_umv` | translated C | `plane_idx < MAX_MB_PLANE` is checked above; `self.x->e_mbd` is valid. |
+| `libaom/av1/encoder/interp_search.rs` | `unsafe` block in `get_stat` | translated C | `int_mv` is a plain POD union of `u32` and `MV { row: i16, col: i16 }`. |
 | `libaom/av1/encoder/interp_search.rs` | `fn av1_interpolation_filter_search` | translated C | caller guarantees `x`, `cpi`, `tmp_dst`, `orig_dst`, `rd`, `switchable_rate`, `skip_build_pred`, and `args` point to valid encoder structures for the current inter-mode search, with `x`, `rd`, `switchable_rate`, `skip_build_pred`, and `args` exclusively accessible on the calling worker thread. |
 | `libaom/av1/encoder/intra_mode_search.rs` | `fn init_intra_mode_search_state` | translated C | caller guarantees `intra_search_state` is valid for writes (it may point to uninitialized `IntraModeSearchState` storage). |
 | `libaom/av1/encoder/intra_mode_search.rs` | `fn prune_intra_mode_with_hog_raw` | translated C | caller guarantees `x` is valid, `plane` is in `0..MAX_MB_PLANE`, `bsize`/`sb_size < BLOCK_SIZES_ALL`, and either the gradient cache covers initialized interior elements `(1..rows-1, 1..cols-1)` (outer border entries may remain uninitialized) or the source plane buffer covers `rows` x `cols`. |
@@ -2415,9 +2409,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/pickcdef.rs` | `fn av1_cdef_dealloc_data` | translated C | `ctx` may be null or point to a valid `CdefSearchCtx` whose `mse[0]`, `mse[1]`, and `sb_index` were allocated by `aom_malloc` or are null. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn av1_pick_cdef_from_qp` | translated C | `cm` must point to a valid `AV1_COMMON` with valid `seq_params` and, if `mi_params.mi_grid_base` is non-null and `skip == 0`, valid superblock `MB_MODE_INFO` pointers for `nvfb x nhfb`. |
 | `libaom/av1/encoder/pickcdef.rs` | `fn av1_cdef_search` | translated C | `cpi` must point to a valid, initialized `AV1_COMP` instance with valid `common.seq_params`, `common.cur_frame`, `common.error` (with active `setjmp`), `source`, and `ppi`. |
-| `libaom/av1/encoder/picklpf.rs` | `fn yv12_copy_plane` | translated C | `src_bc` and `dst_bc` must point to valid, allocated frame buffers with compatible dimensions and bit depth for `plane` in `0..=2`. |
-| `libaom/av1/encoder/picklpf.rs` | `fn try_filter_frame` | translated C | `sd` and `cpi` must point to valid, initialized encoder/frame state with `(*cpi).common.cur_frame`, `(*cpi).last_frame_uf`, and worker arrays properly allocated for `plane` in `0..=2`. |
-| `libaom/av1/encoder/picklpf.rs` | `fn search_filter_level` | translated C | `sd`, `cpi`, and `best_filter_sse` must be valid for the search; `cpi` and its frame/worker buffers must be fully initialized. |
+| `libaom/av1/encoder/picklpf.rs` | `fn exec_raw` | translated C | `sd` and `cpi` satisfy `LpfEnv::new` preconditions; plane/dir indices are bounds-checked by `LpfEnv::exec`; all `cpi`/`cm` accesses use disjoint per-field raw pointers. |
+| `libaom/av1/encoder/picklpf.rs` | `fn new` | translated C | caller guarantees `sd` and `cpi` point to valid, initialized source buffer and compressor state (`cpi->common.seq_params`, `cpi->common.cur_frame`, `cpi->ppi`, `cpi->common.error`, and `cpi->mt_info` must be valid for `'a`). |
+| `libaom/av1/encoder/picklpf.rs` | `unsafe` block in `exec` | translated C | `self.sd`/`self.cpi` satisfy `new` preconditions; plane/dir and `last_uf_ready` preconditions are checked above. |
 | `libaom/av1/encoder/picklpf.rs` | `fn av1_pick_filter_level` | translated C | `sd` and `cpi` must point to valid, initialized source buffer and compressor state (`cpi->common.seq_params`, `cpi->common.cur_frame`, `cpi->ppi`, and `cpi->common.error` must be non-null and valid). |
 | `libaom/av1/encoder/pickrst.rs` | `fn for_each_sgr_row` | translated C | `s`/`d` must cover `w x h` samples at `ss`/`ds`, and `f0`/`f1` must cover `w x h` `i32` entries whenever `r0`/`r1` are true. |
 | `libaom/av1/encoder/pickrst.rs` | `fn visit_stats_row` | translated C | `dgd` must cover `[i - hw..i + hw] x [hs - hw..he + hw)` at `ds`, and `src` must cover row `i` across `[hs..he)` at `ss` (`win <= 7`). |
@@ -4262,50 +4256,50 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_decoder.rs` | 6 | 0 | 127 | 14 | translated C |
 | `libaom/aom/src/aom_encoder.rs` | 9 | 0 | 186 | 73 | translated C |
 | `libaom/aom/src/aom_image.rs` | 15 | 0 | 360 | 133 | translated C |
-| `libaom/aom_dsp/aom_convolve.rs` | 11 | 0 | 86 | 114 | translated C |
-| `libaom/aom_dsp/avg.rs` | 22 | 0 | 246 | 181 | translated C |
-| `libaom/aom_dsp/bitreader.rs` | 6 | 0 | 18 | 51 | translated C |
+| `libaom/aom_dsp/aom_convolve.rs` | 10 | 0 | 211 | 61 | translated C |
+| `libaom/aom_dsp/avg.rs` | 22 | 0 | 354 | 41 | translated C |
+| `libaom/aom_dsp/bitreader.rs` | 2 | 0 | 31 | 15 | translated C |
 | `libaom/aom_dsp/bitreader_buffer.rs` | 7 | 0 | 85 | 24 | translated C |
 | `libaom/aom_dsp/bitwriter.rs` | 5 | 0 | 14 | 29 | translated C |
 | `libaom/aom_dsp/bitwriter_buffer.rs` | 8 | 0 | 84 | 19 | translated C |
-| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 0 | 83 | 57 | translated C |
-| `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 0 | 303 | 177 | translated C |
-| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 0 | 82 | 57 | translated C |
+| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 0 | 139 | 11 | translated C |
+| `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 0 | 584 | 36 | translated C |
+| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 0 | 138 | 11 | translated C |
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 0 | 8 | 13 | translated C |
-| `libaom/aom_dsp/fft.rs` | 20 | 0 | 776 | 170 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 5 | 0 | 70 | 86 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 3 | 0 | 151 | 136 | translated C |
-| `libaom/aom_dsp/flow_estimation/disflow.rs` | 2 | 0 | 405 | 130 | translated C |
+| `libaom/aom_dsp/fft.rs` | 20 | 0 | 839 | 44 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 5 | 0 | 88 | 40 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 3 | 0 | 204 | 44 | translated C |
+| `libaom/aom_dsp/flow_estimation/disflow.rs` | 2 | 0 | 464 | 25 | translated C |
 | `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 0 | 0 | 32 | translated C |
-| `libaom/aom_dsp/flow_estimation/ransac.rs` | 1 | 0 | 243 | 49 | translated C |
+| `libaom/aom_dsp/flow_estimation/ransac.rs` | 1 | 0 | 275 | 9 | translated C |
 | `libaom/aom_dsp/fwd_txfm.rs` | 2 | 0 | 95 | 18 | translated C |
-| `libaom/aom_dsp/grain_table.rs` | 5 | 0 | 355 | 178 | translated C |
+| `libaom/aom_dsp/grain_table.rs` | 5 | 0 | 524 | 93 | translated C |
 | `libaom/aom_dsp/intrapred.rs` | 383 | 0 | 145 | 407 | translated C |
-| `libaom/aom_dsp/loopfilter.rs` | 42 | 0 | 215 | 86 | translated C |
+| `libaom/aom_dsp/loopfilter.rs` | 42 | 0 | 238 | 54 | translated C |
 | `libaom/aom_dsp/noise_model.rs` | 29 | 0 | 1,605 | 635 | translated C |
-| `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 104 | 79 | translated C |
+| `libaom/aom_dsp/noise_util.rs` | 8 | 0 | 126 | 38 | translated C |
 | `libaom/aom_dsp/prob.rs` | 1 | 0 | 20 | 3 | translated C |
 | `libaom/aom_dsp/psnr.rs` | 23 | 0 | 291 | 80 | translated C |
 | `libaom/aom_dsp/pyramid.rs` | 6 | 0 | 197 | 122 | translated C |
 | `libaom/aom_dsp/quantize.rs` | 16 | 0 | 230 | 122 | translated C |
-| `libaom/aom_dsp/sad.rs` | 12 | 0 | 64 | 88 | translated C |
+| `libaom/aom_dsp/sad.rs` | 12 | 0 | 52 | 16 | translated C |
 | `libaom/aom_dsp/sad_av1.rs` | 4 | 0 | 53 | 21 | translated C |
 | `libaom/aom_dsp/sse.rs` | 2 | 0 | 8 | 24 | translated C |
 | `libaom/aom_dsp/ssim.rs` | 4 | 0 | 120 | 42 | translated C |
 | `libaom/aom_dsp/subtract.rs` | 2 | 0 | 5 | 22 | translated C |
-| `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 27 | 53 | translated C |
+| `libaom/aom_dsp/sum_squares.rs` | 5 | 0 | 52 | 12 | translated C |
 | `libaom/aom_dsp/variance.rs` | 134 | 0 | 619 | 300 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 4 | 0 | 31 | 27 | translated C |
 | `libaom/aom_ports/mem_ops.rs` | 1 | 0 | 7 | 1 | translated C |
 | `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 261 | 131 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 324 | 72 | translated C |
-| `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
+| `libaom/aom_util/aom_thread.rs` | 8 | 0 | 193 | 116 | translated C |
 | `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 29 | 0 | 903 | 677 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 18 | 0 | 355 | 400 | translated C |
 | `libaom/av1/common/av1_common_int.rs` | 41 | 0 | 392 | 315 | translated C |
-| `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,472 | 138 | translated C |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | 11 | 0 | 1,493 | 11 | translated C |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 11 | 0 | 1,142 | 125 | translated C |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
@@ -4314,13 +4308,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 263 | 135 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 406 | 158 | translated C |
 | `libaom/av1/common/convolve.rs` | 35 | 0 | 1,309 | 209 | translated C |
-| `libaom/av1/common/entropymode.rs` | 3 | 0 | 171 | 61 | translated C |
+| `libaom/av1/common/entropymode.rs` | 3 | 0 | 191 | 37 | translated C |
 | `libaom/av1/common/filter.rs` | 3 | 0 | 23 | 6 | translated C |
-| `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 25 | 94 | translated C |
-| `libaom/av1/common/idct.rs` | 4 | 0 | 46 | 116 | translated C |
+| `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 31 | 62 | translated C |
+| `libaom/av1/common/idct.rs` | 4 | 0 | 134 | 38 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
 | `libaom/av1/common/mvref_common.rs` | 24 | 0 | 1,554 | 346 | translated C |
-| `libaom/av1/common/obmc.rs` | 2 | 0 | 30 | 66 | translated C |
+| `libaom/av1/common/obmc.rs` | 2 | 0 | 67 | 18 | translated C |
 | `libaom/av1/common/pred_common.rs` | 44 | 0 | 386 | 164 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
@@ -4330,7 +4324,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
 | `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |
 | `libaom/av1/common/thread_common.rs` | 33 | 0 | 1,200 | 938 | translated C |
-| `libaom/av1/common/tile_common.rs` | 10 | 0 | 159 | 51 | translated C |
+| `libaom/av1/common/tile_common.rs` | 10 | 0 | 190 | 10 | translated C |
 | `libaom/av1/common/txb_common.rs` | 5 | 0 | 175 | 39 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 8 | 0 | 530 | 95 | translated C |
 | `libaom/av1/decoder/decodeframe.rs` | 89 | 0 | 7,339 | 1,045 | translated C |
@@ -4341,12 +4335,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/decoder/grain_synthesis.rs` | 1 | 0 | 1,098 | 33 | translated C |
 | `libaom/av1/decoder/obu.rs` | 6 | 0 | 1,740 | 328 | translated C |
 | `libaom/av1/encoder/allintra_vis.rs` | 14 | 0 | 447 | 707 | translated C |
-| `libaom/av1/encoder/aq_complexity.rs` | 3 | 0 | 43 | 103 | translated C |
+| `libaom/av1/encoder/aq_complexity.rs` | 2 | 0 | 87 | 68 | translated C |
 | `libaom/av1/encoder/aq_cyclicrefresh.rs` | 13 | 0 | 399 | 463 | translated C |
-| `libaom/av1/encoder/aq_variance.rs` | 6 | 0 | 81 | 150 | translated C |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 12 | 0 | 1,457 | 72 | translated C |
-| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 22 | 0 | 156 | 70 | translated C |
-| `libaom/av1/encoder/av1_noise_estimate.rs` | 3 | 0 | 128 | 99 | translated C |
+| `libaom/av1/encoder/aq_variance.rs` | 6 | 0 | 149 | 87 | translated C |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 12 | 0 | 1,467 | 28 | translated C |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 22 | 0 | 186 | 35 | translated C |
+| `libaom/av1/encoder/av1_noise_estimate.rs` | 3 | 0 | 187 | 35 | translated C |
 | `libaom/av1/encoder/av1_quantize.rs` | 23 | 0 | 668 | 745 | translated C |
 | `libaom/av1/encoder/bitstream.rs` | 26 | 0 | 5,079 | 600 | translated C |
 | `libaom/av1/encoder/block.rs` | 2 | 0 | 24 | 28 | translated C |
@@ -4359,30 +4353,30 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 2,190 | 1,195 | translated C |
 | `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 1,843 | 1,228 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 23 | 0 | 369 | 728 | translated C |
-| `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 366 | 59 | translated C |
+| `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 382 | 27 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 135 | 0 | 6,448 | 2,196 | translated C |
 | `libaom/av1/encoder/encoder_alloc.rs` | 9 | 0 | 8 | 289 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 22 | 0 | 1,325 | 508 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 12 | 0 | 565 | 694 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 58 | 0 | 3,525 | 2,589 | translated C |
-| `libaom/av1/encoder/extend.rs` | 2 | 0 | 30 | 193 | translated C |
+| `libaom/av1/encoder/extend.rs` | 2 | 0 | 115 | 56 | translated C |
 | `libaom/av1/encoder/firstpass.rs` | 21 | 0 | 837 | 791 | translated C |
-| `libaom/av1/encoder/global_motion.rs` | 5 | 0 | 214 | 210 | translated C |
+| `libaom/av1/encoder/global_motion.rs` | 5 | 0 | 370 | 85 | translated C |
 | `libaom/av1/encoder/global_motion_facade.rs` | 4 | 0 | 107 | 368 | translated C |
-| `libaom/av1/encoder/gop_structure.rs` | 3 | 0 | 721 | 82 | translated C |
+| `libaom/av1/encoder/gop_structure.rs` | 3 | 0 | 775 | 20 | translated C |
 | `libaom/av1/encoder/hash.rs` | 2 | 0 | 41 | 9 | translated C |
-| `libaom/av1/encoder/hash_motion.rs` | 13 | 0 | 177 | 236 | translated C |
-| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 6 | 0 | 110 | 270 | translated C |
-| `libaom/av1/encoder/interp_search.rs` | 15 | 0 | 671 | 237 | translated C |
+| `libaom/av1/encoder/hash_motion.rs` | 13 | 0 | 257 | 116 | translated C |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 6 | 0 | 177 | 25 | translated C |
+| `libaom/av1/encoder/interp_search.rs` | 15 | 0 | 761 | 112 | translated C |
 | `libaom/av1/encoder/intra_mode_search.rs` | 15 | 0 | 1,330 | 849 | translated C |
-| `libaom/av1/encoder/intra_mode_search_utils.rs` | 4 | 0 | 122 | 107 | translated C |
-| `libaom/av1/encoder/level.rs` | 6 | 0 | 752 | 173 | translated C |
-| `libaom/av1/encoder/lookahead.rs` | 8 | 0 | 103 | 192 | translated C |
+| `libaom/av1/encoder/intra_mode_search_utils.rs` | 4 | 0 | 205 | 54 | translated C |
+| `libaom/av1/encoder/level.rs` | 6 | 0 | 854 | 92 | translated C |
+| `libaom/av1/encoder/lookahead.rs` | 8 | 0 | 157 | 94 | translated C |
 | `libaom/av1/encoder/mcomp.rs` | 51 | 0 | 2,822 | 1,283 | translated C |
-| `libaom/av1/encoder/ml.rs` | 4 | 0 | 100 | 103 | translated C |
-| `libaom/av1/encoder/model_rd.rs` | 6 | 0 | 156 | 223 | translated C |
+| `libaom/av1/encoder/ml.rs` | 4 | 0 | 135 | 48 | translated C |
+| `libaom/av1/encoder/model_rd.rs` | 6 | 0 | 159 | 97 | translated C |
 | `libaom/av1/encoder/motion_search_facade.rs` | 9 | 0 | 833 | 909 | translated C |
-| `libaom/av1/encoder/mv_prec.rs` | 6 | 0 | 391 | 187 | translated C |
+| `libaom/av1/encoder/mv_prec.rs` | 6 | 0 | 433 | 109 | translated C |
 | `libaom/av1/encoder/nonrd_opt.rs` | 10 | 0 | 741 | 524 | translated C |
 | `libaom/av1/encoder/nonrd_pickmode.rs` | 15 | 0 | 4,576 | 464 | translated C |
 | `libaom/av1/encoder/palette.rs` | 14 | 0 | 1,495 | 576 | translated C |
@@ -4390,28 +4384,28 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/partition_strategy.rs` | 25 | 0 | 2,185 | 294 | translated C |
 | `libaom/av1/encoder/pass2_strategy.rs` | 34 | 0 | 4,141 | 452 | translated C |
 | `libaom/av1/encoder/pickcdef.rs` | 12 | 0 | 1,228 | 491 | translated C |
-| `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 206 | 282 | translated C |
+| `libaom/av1/encoder/picklpf.rs` | 4 | 0 | 449 | 154 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 18 | 0 | 1,904 | 471 | translated C |
 | `libaom/av1/encoder/random.rs` | 2 | 0 | 5 | 2 | translated C |
 | `libaom/av1/encoder/ratectrl.rs` | 29 | 0 | 3,967 | 947 | translated C |
 | `libaom/av1/encoder/rc_utils.rs` | 2 | 0 | 43 | 31 | translated C |
 | `libaom/av1/encoder/rd.rs` | 31 | 0 | 1,071 | 474 | translated C |
 | `libaom/av1/encoder/rdopt.rs` | 49 | 0 | 6,794 | 858 | translated C |
-| `libaom/av1/encoder/rdopt_utils.rs` | 14 | 0 | 338 | 255 | translated C |
+| `libaom/av1/encoder/rdopt_utils.rs` | 14 | 0 | 439 | 109 | translated C |
 | `libaom/av1/encoder/reconinter_enc.rs` | 21 | 0 | 675 | 660 | translated C |
 | `libaom/av1/encoder/segmentation.rs` | 5 | 0 | 13 | 7 | translated C |
-| `libaom/av1/encoder/speed_features.rs` | 3 | 0 | 2,338 | 233 | translated C |
+| `libaom/av1/encoder/speed_features.rs` | 3 | 0 | 2,607 | 62 | translated C |
 | `libaom/av1/encoder/superres_scale.rs` | 7 | 0 | 585 | 178 | translated C |
 | `libaom/av1/encoder/svc_layercontext.rs` | 18 | 0 | 270 | 610 | translated C |
 | `libaom/av1/encoder/temporal_filter.rs` | 20 | 0 | 903 | 853 | translated C |
-| `libaom/av1/encoder/tokenize.rs` | 5 | 0 | 217 | 195 | translated C |
+| `libaom/av1/encoder/tokenize.rs` | 5 | 0 | 315 | 104 | translated C |
 | `libaom/av1/encoder/tpl_model.rs` | 23 | 0 | 1,566 | 1,762 | translated C |
 | `libaom/av1/encoder/tx_search.rs` | 33 | 0 | 3,878 | 393 | translated C |
 | `libaom/av1/encoder/txb_rdopt.rs` | 6 | 0 | 997 | 348 | translated C |
 | `libaom/av1/encoder/txb_rdopt_utils.rs` | 1 | 0 | 9 | 3 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 4 | 0 | 1,802 | 365 | translated C |
 | `libaom/av1/encoder/wedge_utils.rs` | 3 | 0 | 39 | 34 | translated C |
-| `libaom/third_party/vector/vector.rs` | 10 | 0 | 35 | 115 | translated C |
+| `libaom/third_party/vector/vector.rs` | 10 | 0 | 100 | 69 | translated C |
 | `platform.rs` | 5 | 0 | 19 | 190 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 1 | 0 | 65 | 16 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 0 | 173 | 68 | SIMD kernel |

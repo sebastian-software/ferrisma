@@ -11,13 +11,10 @@
 
 // Ported from upstream/aom/av1/encoder/hash_motion.c.
 
-use core::mem::MaybeUninit;
-
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::encoder::hash::av1_crc32c_calculator_init;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::third_party::vector::vector::{
     aom_vector_begin, aom_vector_byte_size, aom_vector_destroy, aom_vector_push_back,
     aom_vector_setup,
@@ -145,10 +142,10 @@ mod safe {
         }
     }
 
-    pub(super) fn hash_pyramid_step(
+    fn hash_pyramid_step_slice(
         table: &[[u32; 256]; 8],
         src: &[u32],
-        dst: &mut [MaybeUninit<u32>],
+        dst: &mut [u32],
         src_w: usize,
         dst_w: usize,
     ) {
@@ -185,7 +182,7 @@ mod safe {
                     src[row1_base + (x << 1)],
                     src[row1_base + (x << 1) + 1],
                 ];
-                dst[dst_pos].write(crc32c_u32x4(table, p));
+                dst[dst_pos] = crc32c_u32x4(table, p);
                 dst_pos += 1;
             }
         }
@@ -276,32 +273,168 @@ mod safe {
         );
         (idx << kSrcBits) as u32
     }
+    pub(super) fn assert_bucket_nonempty(nonempty: bool) {
+        crate::platform::c_assert!(
+            nonempty,
+            c"av1_hash_table_count(p_hash_table, hash_value) > 0",
+            c"upstream/aom/av1/encoder/hash_motion.c",
+            165,
+            c"av1_hash_get_first_iterator"
+        );
+    }
+
+    pub(super) fn hash_2x2_dims(pic_w: i32, pic_h: i32) -> Option<(usize, usize, usize)> {
+        if pic_w <= 1 || pic_h <= 1 {
+            return None;
+        }
+        Some((pic_w as usize, (pic_w - 1) as usize, (pic_h - 1) as usize))
+    }
+
+    pub(super) fn block_hash_dims(
+        pic_w: i32,
+        pic_h: i32,
+        block_size: i32,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let x_end = pic_w - block_size + 1;
+        let y_end = pic_h - block_size + 1;
+        if x_end <= 0 || y_end <= 0 {
+            return None;
+        }
+        Some((
+            pic_w as usize,
+            (block_size >> 1) as usize,
+            x_end as usize,
+            y_end as usize,
+        ))
+    }
+
+    pub(super) fn run_hash_pyramid(
+        table: &[[u32; 256]; 8],
+        b0: &mut [u32],
+        bs: usize,
+        add_val: u32,
+    ) -> (u32, u32) {
+        let mut b1 = [0u32; 1024];
+        let (mut src_w, mut sub_w, mut sw, mut src_is_b0) = (bs >> 1, bs >> 2, 4usize, true);
+        let mut last = b0[0];
+        while sw <= bs {
+            if src_is_b0 {
+                hash_pyramid_step_slice(
+                    table,
+                    &b0[..src_w * src_w],
+                    &mut b1[..sub_w * sub_w],
+                    src_w,
+                    sub_w,
+                );
+                last = b1[0];
+            } else {
+                hash_pyramid_step_slice(
+                    table,
+                    &b1[..src_w * src_w],
+                    &mut b0[..sub_w * sub_w],
+                    src_w,
+                    sub_w,
+                );
+                last = b0[0];
+            }
+            (src_w, sub_w, sw, src_is_b0) = (sub_w, sub_w >> 1, sw * 2, !src_is_b0);
+        }
+        (
+            (last & ((1 << kSrcBits) - 1) as u32).wrapping_add(add_val),
+            last,
+        )
+    }
+
+    pub(super) fn check_perfect_rows<'a, T: PartialEq + Copy + 'a>(
+        bs: usize,
+        horiz: bool,
+        mut row: impl FnMut(usize) -> &'a [T],
+    ) -> i32 {
+        let f = row(0);
+        if horiz && !is_row_constant(f) {
+            return 0;
+        }
+        for i in 1..bs {
+            let r = row(i);
+            if if horiz { !is_row_constant(r) } else { r != f } {
+                return 0;
+            }
+        }
+        1
+    }
+
+    pub(super) fn hash_2x2_plane<'a, T: 'a>(
+        yl: usize,
+        xl: usize,
+        pw: usize,
+        dst: &mut [MaybeUninit<u32>],
+        mut row: impl FnMut(usize) -> &'a [T],
+        mut hash_row: impl FnMut(&'a [T], &'a [T], &mut [MaybeUninit<u32>]),
+    ) {
+        for y in 0..yl {
+            hash_row(row(y), row(y + 1), &mut dst[y * pw..y * pw + xl]);
+        }
+    }
+
+    pub(super) fn combine_block_hash_plane<'a>(
+        table: &[[u32; 256]; 8],
+        yl: usize,
+        ss: usize,
+        mut src_row: impl FnMut(usize) -> &'a [u32],
+        mut dst_row: impl FnMut(usize) -> &'a mut [MaybeUninit<u32>],
+    ) {
+        for y in 0..yl {
+            combine_block_hash_row(table, src_row(y), src_row(y + ss), ss, dst_row(y));
+        }
+    }
+
+    pub(super) fn hash_block_2x2<'a, T: 'a>(
+        sub_w: usize,
+        line: u32,
+        b0: &mut [MaybeUninit<u32>],
+        mut row: impl FnMut(usize) -> &'a [T],
+        mut hash_row: impl FnMut(&'a [T], &'a [T], &mut [MaybeUninit<u32>]),
+    ) {
+        for hy in 0..sub_w {
+            assert_hash_buf_pos(hy * sub_w + sub_w - 1, line);
+            let dst = &mut b0[hy * sub_w..hy * sub_w + sub_w];
+            hash_row(row(hy * 2), row(hy * 2 + 1), dst);
+        }
+    }
+
+    pub(super) fn assert_hash_buf_pos(pos: usize, line: u32) {
+        crate::platform::c_assert!(
+            pos < 4096,
+            c"pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
+            c"upstream/aom/av1/encoder/hash_motion.c",
+            line,
+            c"av1_get_block_hash_value"
+        );
+    }
 }
 
 // SAFETY: caller guarantees `intrabc_hash_info` points to a valid, exclusively
 // accessible `IntraBCHashInfo` struct.
 pub unsafe extern "C-unwind" fn av1_hash_table_init(intrabc_hash_info: *mut IntraBCHashInfo) {
-    if (*intrabc_hash_info).crc_initialized == 0 {
+    if *(&raw const (*intrabc_hash_info).crc_initialized) == 0 {
         av1_crc32c_calculator_init(&raw mut (*intrabc_hash_info).crc_calculator);
-        (*intrabc_hash_info).crc_initialized = 1;
+        *(&raw mut (*intrabc_hash_info).crc_initialized) = 1;
     }
-    (*intrabc_hash_info).intrabc_hash_table.p_lookup_table = core::ptr::null_mut();
+    *(&raw mut (*intrabc_hash_info).intrabc_hash_table.p_lookup_table) = core::ptr::null_mut();
 }
 
 // SAFETY: caller guarantees `p_hash_table` is valid and, when `p_lookup_table`
 // is non-null, it points to `kMaxAddr` initialized `*mut Vector` slots whose
 // non-null entries were allocated via `aom_malloc` + `aom_vector_setup`.
 unsafe fn clear_all(p_hash_table: *mut hash_table) {
-    let table = (*p_hash_table).p_lookup_table;
-    if table.is_null() {
+    let t = *(&raw const (*p_hash_table).p_lookup_table);
+    if t.is_null() {
         return;
     }
-    let slots = core::slice::from_raw_parts_mut(table, kMaxAddr as usize);
-    for slot in slots.iter_mut() {
-        if !slot.is_null() {
-            aom_vector_destroy(*slot);
-            aom_free((*slot).cast::<core::ffi::c_void>());
-            *slot = core::ptr::null_mut();
+    for s in core::slice::from_raw_parts_mut(t, kMaxAddr as usize) {
+        if !s.is_null() {
+            (aom_vector_destroy(*s), aom_free((*s).cast()));
+            *s = core::ptr::null_mut();
         }
     }
 }
@@ -310,50 +443,46 @@ unsafe fn clear_all(p_hash_table: *mut hash_table) {
 // created by `av1_hash_table_init` / `av1_hash_table_create`.
 pub unsafe extern "C-unwind" fn av1_hash_table_destroy(p_hash_table: *mut hash_table) {
     clear_all(p_hash_table);
-    aom_free((*p_hash_table).p_lookup_table.cast::<core::ffi::c_void>());
-    (*p_hash_table).p_lookup_table = core::ptr::null_mut();
+    aom_free((*(&raw const (*p_hash_table).p_lookup_table)).cast());
+    *(&raw mut (*p_hash_table).p_lookup_table) = core::ptr::null_mut();
 }
 
 // SAFETY: caller guarantees `p_hash_table` points to a valid `hash_table`.
 pub unsafe extern "C-unwind" fn av1_hash_table_create(p_hash_table: *mut hash_table) -> bool {
-    if !(*p_hash_table).p_lookup_table.is_null() {
+    if !(*(&raw const (*p_hash_table).p_lookup_table)).is_null() {
         clear_all(p_hash_table);
         return true;
     }
-    (*p_hash_table).p_lookup_table =
-        aom_calloc(kMaxAddr as usize, core::mem::size_of::<*mut Vector>()) as *mut *mut Vector;
-    !(*p_hash_table).p_lookup_table.is_null()
+    let p = aom_calloc(kMaxAddr as usize, core::mem::size_of::<*mut Vector>()) as *mut *mut Vector;
+    *(&raw mut (*p_hash_table).p_lookup_table) = p;
+    !p.is_null()
 }
 
-// SAFETY: caller guarantees `p_hash_table` has an allocated `p_lookup_table` of
-// `kMaxAddr` entries, `hash_value < kMaxAddr as u32`, and `curr_block_hash`
-// points to an initialized `block_hash`.
-unsafe fn hash_table_add_to_table(
-    p_hash_table: *mut hash_table,
-    hash_value: u32,
-    curr_block_hash: *const block_hash,
-) -> bool {
-    let slot = (*p_hash_table).p_lookup_table.add(hash_value as usize);
-    if (*slot).is_null() {
-        let vec = aom_malloc(core::mem::size_of::<Vector>()) as *mut Vector;
-        if vec.is_null() {
-            return false;
-        }
-        if aom_vector_setup(vec, 10, core::mem::size_of::<block_hash>()) == VECTOR_ERROR {
-            aom_free(vec.cast::<core::ffi::c_void>());
-            return false;
-        }
-        *slot = vec;
+// SAFETY: caller guarantees `picture` covers `[ys..ys+bs) x [xs..xs+bs)` at `y_stride`.
+unsafe fn check_perfect_pic(
+    picture: *const YV12_BUFFER_CONFIG,
+    block_size: i32,
+    xs: i32,
+    ys: i32,
+    horiz: bool,
+) -> i32 {
+    if block_size <= 1 {
+        return 1;
     }
-    let vec = *slot;
-    if aom_vector_byte_size(vec)
-        < (kMaxCandidatesPerHashBucket as usize).wrapping_mul(core::mem::size_of::<block_hash>())
-    {
-        if aom_vector_push_back(vec, curr_block_hash as *mut core::ffi::c_void) == VECTOR_ERROR {
-            return false;
-        }
+    let p = &*picture;
+    let st = p.c2rust_unnamed_3.c2rust_unnamed.y_stride as isize;
+    let yb = p.c2rust_unnamed_4.c2rust_unnamed.y_buffer;
+    let bs = block_size as usize;
+    let off = ys as isize * st + xs as isize;
+    if p.flags & YV12_FLAG_HIGHBITDEPTH != 0 {
+        let b = (CONVERT_TO_SHORTPTR(yb) as *const u16).offset(off);
+        let row = |i| core::slice::from_raw_parts(b.offset(i as isize * st), bs);
+        safe::check_perfect_rows(bs, horiz, row)
+    } else {
+        let b = yb.offset(off);
+        let row = |i| core::slice::from_raw_parts(b.offset(i as isize * st), bs);
+        safe::check_perfect_rows(bs, horiz, row)
     }
-    true
 }
 
 // SAFETY: caller guarantees `p_hash_table` has an allocated `p_lookup_table`
@@ -362,11 +491,11 @@ pub unsafe extern "C-unwind" fn av1_hash_table_count(
     p_hash_table: *const hash_table,
     hash_value: u32,
 ) -> i32 {
-    let vec = *(*p_hash_table).p_lookup_table.add(hash_value as usize);
-    if vec.is_null() {
+    let v = *(*(&raw const (*p_hash_table).p_lookup_table)).add(hash_value as usize);
+    if v.is_null() {
         0
     } else {
-        (*vec).size as i32
+        *(&raw const (*v).size) as i32
     }
 }
 
@@ -376,14 +505,8 @@ pub unsafe extern "C-unwind" fn av1_hash_get_first_iterator(
     p_hash_table: *mut hash_table,
     hash_value: u32,
 ) -> VectorIterator {
-    c_assert!(
-        av1_hash_table_count(p_hash_table, hash_value) > 0,
-        c"av1_hash_table_count(p_hash_table, hash_value) > 0",
-        c"upstream/aom/av1/encoder/hash_motion.c",
-        165,
-        c"av1_hash_get_first_iterator"
-    );
-    aom_vector_begin(*(*p_hash_table).p_lookup_table.add(hash_value as usize))
+    safe::assert_bucket_nonempty(av1_hash_table_count(p_hash_table, hash_value) > 0);
+    aom_vector_begin(*(*(&raw const (*p_hash_table).p_lookup_table)).add(hash_value as usize))
 }
 
 // SAFETY: caller guarantees `picture` points to a valid `YV12_BUFFER_CONFIG`
@@ -394,36 +517,22 @@ pub unsafe extern "C-unwind" fn av1_generate_block_2x2_hash_value(
     picture: *const YV12_BUFFER_CONFIG,
     pic_block_hash: *mut u32,
 ) {
-    let pic_width = (*picture).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-    let pic_height = (*picture).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-    let x_end = pic_width - 1;
-    let y_end = pic_height - 1;
-    if x_end <= 0 || y_end <= 0 {
+    let p = &*picture;
+    let cw = p.c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
+    let ch = p.c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
+    let Some((pw, xl, yl)) = safe::hash_2x2_dims(cw, ch) else {
         return;
-    }
-    let stride = (*picture).c2rust_unnamed_3.c2rust_unnamed.y_stride as isize;
-    let y_buf = (*picture).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let dst_base = pic_block_hash.cast::<MaybeUninit<u32>>();
-    let x_len = x_end as usize;
-    let row_len = x_len + 1;
-    let pic_w = pic_width as usize;
-
-    if (*picture).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        let y16 = CONVERT_TO_SHORTPTR(y_buf) as *const u16;
-        for y in 0..(y_end as usize) {
-            let row0 = core::slice::from_raw_parts(y16.offset(y as isize * stride), row_len);
-            let row1 = core::slice::from_raw_parts(y16.offset((y as isize + 1) * stride), row_len);
-            let dst = core::slice::from_raw_parts_mut(dst_base.add(y * pic_w), x_len);
-            safe::hash_2x2_row_u16(row0, row1, dst);
-        }
+    };
+    let st = p.c2rust_unnamed_3.c2rust_unnamed.y_stride as isize;
+    let yb = p.c2rust_unnamed_4.c2rust_unnamed.y_buffer;
+    let dst = core::slice::from_raw_parts_mut(pic_block_hash.cast(), (yl - 1) * pw + xl);
+    if p.flags & YV12_FLAG_HIGHBITDEPTH != 0 {
+        let y16 = CONVERT_TO_SHORTPTR(yb) as *const u16;
+        let row = |y| core::slice::from_raw_parts(y16.offset(y as isize * st), xl + 1);
+        safe::hash_2x2_plane(yl, xl, pw, dst, row, safe::hash_2x2_row_u16);
     } else {
-        for y in 0..(y_end as usize) {
-            let row0 = core::slice::from_raw_parts(y_buf.offset(y as isize * stride), row_len);
-            let row1 =
-                core::slice::from_raw_parts(y_buf.offset((y as isize + 1) * stride), row_len);
-            let dst = core::slice::from_raw_parts_mut(dst_base.add(y * pic_w), x_len);
-            safe::hash_2x2_row_u8(row0, row1, dst);
-        }
+        let row = |y| core::slice::from_raw_parts(yb.offset(y as isize * st), xl + 1);
+        safe::hash_2x2_plane(yl, xl, pw, dst, row, safe::hash_2x2_row_u8);
     }
 }
 
@@ -438,29 +547,16 @@ pub unsafe extern "C-unwind" fn av1_generate_block_hash_value(
     src_pic_block_hash: *const u32,
     dst_pic_block_hash: *mut u32,
 ) {
-    let table = &(*intrabc_hash_info).crc_calculator.table;
-    let pic_width = (*picture).c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-    let pic_height = (*picture).c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-    let x_end = pic_width - block_size + 1;
-    let y_end = pic_height - block_size + 1;
-    if x_end <= 0 || y_end <= 0 {
+    let p = &*picture;
+    let cw = p.c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
+    let ch = p.c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
+    let Some((pw, ss, xl, yl)) = safe::block_hash_dims(cw, ch, block_size) else {
         return;
-    }
-    let src_size = (block_size >> 1) as usize;
-    let pic_w = pic_width as usize;
-    let x_len = x_end as usize;
-    let src_row_len = x_len + src_size;
-    let dst_base = dst_pic_block_hash.cast::<MaybeUninit<u32>>();
-
-    for y in 0..(y_end as usize) {
-        let src_row0 = core::slice::from_raw_parts(src_pic_block_hash.add(y * pic_w), src_row_len);
-        let src_row1 = core::slice::from_raw_parts(
-            src_pic_block_hash.add((y + src_size) * pic_w),
-            src_row_len,
-        );
-        let dst_row = core::slice::from_raw_parts_mut(dst_base.add(y * pic_w), x_len);
-        safe::combine_block_hash_row(table, src_row0, src_row1, src_size, dst_row);
-    }
+    };
+    let tbl = &*(&raw const (*intrabc_hash_info).crc_calculator.table);
+    let sr = |y| core::slice::from_raw_parts(src_pic_block_hash.add(y * pw), xl + ss);
+    let dr = |y| core::slice::from_raw_parts_mut(dst_pic_block_hash.add(y * pw).cast(), xl);
+    safe::combine_block_hash_plane(tbl, yl, ss, sr, dr);
 }
 
 // SAFETY: caller guarantees `p_hash_table` has an allocated `p_lookup_table`,
@@ -475,13 +571,26 @@ pub unsafe extern "C-unwind" fn av1_add_to_hash_map_by_row_with_precal_data(
     pic_height: i32,
     block_size: i32,
 ) -> bool {
-    safe::for_each_precal_hash_entry(
-        pic_width,
-        pic_height,
-        block_size,
-        |x_pos, y_pos| pic_hash.offset((y_pos * pic_width + x_pos) as isize).read(),
-        |h1, entry| hash_table_add_to_table(p_hash_table, h1, &raw const entry),
-    )
+    let lt = *(&raw const (*p_hash_table).p_lookup_table);
+    let bsz = core::mem::size_of::<block_hash>();
+    let max_b = (kMaxCandidatesPerHashBucket as usize).wrapping_mul(bsz);
+    let read_h = |x, y| pic_hash.offset((y * pic_width + x) as isize).read();
+    safe::for_each_precal_hash_entry(pic_width, pic_height, block_size, read_h, |h1, e| {
+        let s = lt.add(h1 as usize);
+        if (*s).is_null() {
+            let v = aom_malloc(core::mem::size_of::<Vector>()) as *mut Vector;
+            if v.is_null() {
+                return false;
+            }
+            if aom_vector_setup(v, 10, bsz) == VECTOR_ERROR {
+                aom_free(v.cast());
+                return false;
+            }
+            *s = v;
+        }
+        aom_vector_byte_size(*s) >= max_b
+            || aom_vector_push_back(*s, (&raw const e).cast_mut().cast()) != VECTOR_ERROR
+    })
 }
 
 // SAFETY: caller guarantees `picture` points to a valid `YV12_BUFFER_CONFIG`
@@ -493,31 +602,7 @@ pub unsafe extern "C-unwind" fn av1_hash_is_horizontal_perfect(
     x_start: i32,
     y_start: i32,
 ) -> i32 {
-    if block_size <= 1 {
-        return 1;
-    }
-    let stride = (*picture).c2rust_unnamed_3.c2rust_unnamed.y_stride as isize;
-    let y_buf = (*picture).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let bs = block_size as usize;
-    let start_off = y_start as isize * stride + x_start as isize;
-    if (*picture).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        let base = (CONVERT_TO_SHORTPTR(y_buf) as *const u16).offset(start_off);
-        for i in 0..bs {
-            let row = core::slice::from_raw_parts(base.offset(i as isize * stride), bs);
-            if !safe::is_row_constant(row) {
-                return 0;
-            }
-        }
-    } else {
-        let base = y_buf.offset(start_off);
-        for i in 0..bs {
-            let row = core::slice::from_raw_parts(base.offset(i as isize * stride), bs);
-            if !safe::is_row_constant(row) {
-                return 0;
-            }
-        }
-    }
-    1
+    check_perfect_pic(picture, block_size, x_start, y_start, true)
 }
 
 // SAFETY: caller guarantees `picture` points to a valid `YV12_BUFFER_CONFIG`
@@ -529,33 +614,7 @@ pub unsafe extern "C-unwind" fn av1_hash_is_vertical_perfect(
     x_start: i32,
     y_start: i32,
 ) -> i32 {
-    if block_size <= 1 {
-        return 1;
-    }
-    let stride = (*picture).c2rust_unnamed_3.c2rust_unnamed.y_stride as isize;
-    let y_buf = (*picture).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let bs = block_size as usize;
-    let start_off = y_start as isize * stride + x_start as isize;
-    if (*picture).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        let base = (CONVERT_TO_SHORTPTR(y_buf) as *const u16).offset(start_off);
-        let first_row = core::slice::from_raw_parts(base, bs);
-        for j in 1..bs {
-            let row = core::slice::from_raw_parts(base.offset(j as isize * stride), bs);
-            if row != first_row {
-                return 0;
-            }
-        }
-    } else {
-        let base = y_buf.offset(start_off);
-        let first_row = core::slice::from_raw_parts(base, bs);
-        for j in 1..bs {
-            let row = core::slice::from_raw_parts(base.offset(j as isize * stride), bs);
-            if row != first_row {
-                return 0;
-            }
-        }
-    }
-    1
+    check_perfect_pic(picture, block_size, x_start, y_start, false)
 }
 
 // SAFETY: caller guarantees `intra_bc_hash_info` has an initialized CRC32C table
@@ -572,77 +631,29 @@ pub unsafe extern "C-unwind" fn av1_get_block_hash_value(
     hash_value2: *mut u32,
     use_highbitdepth: i32,
 ) {
-    let add_value = safe::block_hash_add_value(block_size);
-    let crc_mask = ((1 << kSrcBits) - 1) as u32;
-    let table = &(*intra_bc_hash_info).crc_calculator.table;
-    let bufs = (*intra_bc_hash_info).hash_value_buffer;
-    let bs = block_size as usize;
-    let mut sub_w = bs >> 1;
-    let stride_isize = stride as isize;
-
-    // Pass 0: populate 2x2 hashes into `bufs[0][..sub_w * sub_w]`.
-    let buf0_uninit = bufs[0].cast::<MaybeUninit<u32>>();
+    let add_val = safe::block_hash_add_value(block_size);
+    let (bs, st) = (block_size as usize, stride as isize);
+    let tbl = &*(&raw const (*intra_bc_hash_info).crc_calculator.table);
+    let b0_ptr = *(&raw const (*intra_bc_hash_info).hash_value_buffer[0]);
+    let sub_w = bs >> 1;
+    let b0 = core::slice::from_raw_parts_mut(b0_ptr.cast(), sub_w * sub_w);
     if use_highbitdepth != 0 {
         let y16 = CONVERT_TO_SHORTPTR(y_src) as *const u16;
-        for hy in 0..sub_w {
-            let y_pos = (hy * 2) as isize;
-            let row0 = core::slice::from_raw_parts(y16.offset(y_pos * stride_isize), bs);
-            let row1 = core::slice::from_raw_parts(y16.offset((y_pos + 1) * stride_isize), bs);
-            let dst_base = hy * sub_w;
-            c_assert!(
-                (dst_base + sub_w - 1) < 4096,
-                c"pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
-                c"upstream/aom/av1/encoder/hash_motion.c",
-                420,
-                c"av1_get_block_hash_value"
-            );
-            let dst = core::slice::from_raw_parts_mut(buf0_uninit.add(dst_base), sub_w);
-            safe::hash_2x2_strided_u16(row0, row1, dst);
-        }
+        let row = |r| core::slice::from_raw_parts(y16.offset(r as isize * st), bs);
+        safe::hash_block_2x2(sub_w, 420, b0, row, safe::hash_2x2_strided_u16);
     } else {
-        for hy in 0..sub_w {
-            let y_pos = (hy * 2) as isize;
-            let row0 = core::slice::from_raw_parts(y_src.offset(y_pos * stride_isize), bs);
-            let row1 = core::slice::from_raw_parts(y_src.offset((y_pos + 1) * stride_isize), bs);
-            let dst_base = hy * sub_w;
-            c_assert!(
-                (dst_base + sub_w - 1) < 4096,
-                c"pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
-                c"upstream/aom/av1/encoder/hash_motion.c",
-                436,
-                c"av1_get_block_hash_value"
-            );
-            let dst = core::slice::from_raw_parts_mut(buf0_uninit.add(dst_base), sub_w);
-            safe::hash_2x2_strided_u8(row0, row1, dst);
-        }
+        let row = |r| core::slice::from_raw_parts(y_src.offset(r as isize * st), bs);
+        safe::hash_block_2x2(sub_w, 436, b0, row, safe::hash_2x2_strided_u8);
     }
-
-    let mut src_w = sub_w;
-    sub_w >>= 1;
-    let mut src_idx = 0usize;
-    let mut dst_idx = 1usize;
-    let mut sub_width = 4usize;
-    while sub_width <= bs {
-        dst_idx = 1 - src_idx;
-        let src_slice = core::slice::from_raw_parts(bufs[src_idx], src_w * src_w);
-        let dst_slice = core::slice::from_raw_parts_mut(
-            bufs[dst_idx].cast::<MaybeUninit<u32>>(),
-            sub_w * sub_w,
-        );
-        safe::hash_pyramid_step(table, src_slice, dst_slice, src_w, sub_w);
-        src_w = sub_w;
-        sub_w >>= 1;
-        sub_width *= 2;
-        src_idx = 1 - src_idx;
-    }
-
-    let final_hash = *bufs[dst_idx];
-    hash_value1.write((final_hash & crc_mask).wrapping_add(add_value));
-    hash_value2.write(final_hash);
+    let init0 = core::slice::from_raw_parts_mut(b0_ptr, sub_w * sub_w);
+    let (h1, h2) = safe::run_hash_pyramid(tbl, init0, bs, add_val);
+    (hash_value1.write(h1), hash_value2.write(h2));
 }
 
 #[cfg(test)]
 mod tests {
+    use core::mem::MaybeUninit;
+
     use super::*;
 
     #[test]
@@ -726,10 +737,11 @@ mod tests {
     #[test]
     fn add_to_hash_map_handles_uninit_aom_malloc_trailing_entries() {
         // Mirrors `encodeframe.rs`: `pic_block_hash` is allocated via `aom_malloc`
-        // so entries outside `[0..y_end) x [0..x_end)` remain uninitialized.
-        let pic_w = 8i32;
-        let pic_h = 8i32;
-        let mut img = [0u8; 64];
+        // so entries outside `[0..y_end) x [0..x_end)` remain uninitialized across
+        // every pyramid level (2x2 -> 4x4 -> 8x8).
+        let pic_w = 16i32;
+        let pic_h = 16i32;
+        let mut img = [0u8; 256];
         for (i, px) in img.iter_mut().enumerate() {
             *px = (i as u8).wrapping_mul(17).wrapping_add(3);
         }
@@ -751,10 +763,12 @@ mod tests {
             let bytes = (pic_w * pic_h) as usize * core::mem::size_of::<u32>();
             let hash_2x2 = aom_malloc(bytes) as *mut u32;
             let hash_4x4 = aom_malloc(bytes) as *mut u32;
-            assert!(!hash_2x2.is_null() && !hash_4x4.is_null());
+            let hash_8x8 = aom_malloc(bytes) as *mut u32;
+            assert!(!hash_2x2.is_null() && !hash_4x4.is_null() && !hash_8x8.is_null());
 
             av1_generate_block_2x2_hash_value(&raw const pic, hash_2x2);
             av1_generate_block_hash_value(&raw mut info, &raw const pic, 4, hash_2x2, hash_4x4);
+            av1_generate_block_hash_value(&raw mut info, &raw const pic, 8, hash_4x4, hash_8x8);
             assert!(av1_add_to_hash_map_by_row_with_precal_data(
                 &raw mut info.intrabc_hash_table,
                 hash_4x4,
@@ -762,11 +776,19 @@ mod tests {
                 pic_h,
                 4,
             ));
+            assert!(av1_add_to_hash_map_by_row_with_precal_data(
+                &raw mut info.intrabc_hash_table,
+                hash_8x8,
+                pic_w,
+                pic_h,
+                8,
+            ));
 
             let h0 = hash_4x4.read();
             let h1 = h0 & ((1 << kSrcBits) - 1);
             assert!(av1_hash_table_count(&raw const info.intrabc_hash_table, h1) >= 1);
 
+            aom_free(hash_8x8.cast());
             aom_free(hash_4x4.cast());
             aom_free(hash_2x2.cast());
             av1_hash_table_destroy(&raw mut info.intrabc_hash_table);
