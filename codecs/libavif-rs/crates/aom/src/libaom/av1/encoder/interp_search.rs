@@ -1022,185 +1022,190 @@ fn filters_to_union(p: core::FilterPair) -> int_interpfilters {
     }
 }
 
-struct RawInterpBackend {
-    x: *mut MACROBLOCK,
-    cpi: *const AV1_COMP,
-    orig_dst: *const BUFFER_SET,
-    dst_bufs: [*const BUFFER_SET; 2],
-    stats: *mut INTERPOLATION_FILTER_STATS,
-    use_simple_rd_model: bool,
-}
+mod env {
+    use ::core::marker::PhantomData;
 
-impl core::InterpSearchBackend for RawInterpBackend {
-    #[inline]
-    fn get_interp_filters(&self) -> core::FilterPair {
-        // SAFETY: `self.x` has an initialized `e_mbd.mi[0]` pointing to a live `MB_MODE_INFO`.
-        let f = unsafe {
-            let mbmi = *(*(&raw const (*self.x).e_mbd.mi));
-            *(&raw const (*mbmi).interp_filters)
-        };
-        filters_from_union(f)
+    use super::*;
+
+    pub(super) struct RawInterpBackend<'a> {
+        x: *mut MACROBLOCK,
+        cpi: *const AV1_COMP,
+        orig_dst: *const BUFFER_SET,
+        dst_bufs: [*const BUFFER_SET; 2],
+        stats: &'a mut [INTERPOLATION_FILTER_STATS; 128],
+        use_simple_rd_model: bool,
+        _marker: PhantomData<&'a mut MACROBLOCK>,
     }
 
-    #[inline]
-    fn set_interp_filters(&mut self, filters: core::FilterPair) {
-        // SAFETY: `self.x` has an exclusively-mutable `e_mbd.mi[0]->interp_filters`.
-        unsafe {
-            let mbmi = *(*(&raw const (*self.x).e_mbd.mi));
-            *(&raw mut (*mbmi).interp_filters) = filters_to_union(filters);
-        }
-    }
-
-    #[inline]
-    fn switchable_interp_cost(&self, ctx: usize, filter: usize) -> i32 {
-        // SAFETY: `ctx` and `filter` are valid AV1 switchable-interp indices and
-        // `self.x->mode_costs.switchable_interp_costs` is initialized.
-        unsafe { *(&raw const (*self.x).mode_costs.switchable_interp_costs[ctx][filter]) }
-    }
-
-    #[inline]
-    fn pred_ctx_switchable(&self, dir: i32) -> i32 {
-        // SAFETY: `self.x->e_mbd` is a valid `MACROBLOCKD` for switchable-interp context lookup.
-        unsafe { av1_get_pred_context_switchable_interp(&raw const (*self.x).e_mbd, dir) }
-    }
-
-    #[inline]
-    fn frame_interp_probs(&self, update_type: usize, ctx: usize) -> [i32; 3] {
-        // SAFETY: `self.cpi->ppi` is valid for reading `frame_probs.switchable_interp_probs`.
-        unsafe {
-            let ppi = *(&raw const (*self.cpi).ppi);
-            *(&raw const (*ppi).frame_probs.switchable_interp_probs[update_type][ctx])
-        }
-    }
-
-    #[inline]
-    fn eval_model_rd(
-        &mut self,
-        bsize: BLOCK_SIZE,
-        plane_from: i32,
-        plane_to: i32,
-        is_skip_build_pred: i32,
-    ) -> RD_STATS {
-        let mut tmp_rd_stats = core::init_rd_stats();
-        // SAFETY: `self.cpi`, `self.x`, and `self.orig_dst` are valid for
-        // `av1_enc_build_inter_predictor` and `model_rd_sb_fn`.
-        unsafe {
-            let cm = &raw const (*self.cpi).common;
-            let xd = &raw mut (*self.x).e_mbd;
-            if is_skip_build_pred == 0 {
-                let mi_row = *(&raw const (*xd).mi_row);
-                let mi_col = *(&raw const (*xd).mi_col);
-                av1_enc_build_inter_predictor(
-                    cm,
-                    xd,
-                    mi_row,
-                    mi_col,
-                    self.orig_dst,
-                    bsize,
-                    plane_from,
-                    plane_to,
-                );
+    impl<'a> RawInterpBackend<'a> {
+        // SAFETY: caller guarantees `x`, `cpi`, `tmp_dst`, `orig_dst`, and
+        // `stats` are valid for `'a`, `x` and `stats` are exclusively mutable,
+        // and `cpi`'s read-only fields (`common`, `sf`, `ppi`, `oxcf`,
+        // `interp_search_flags`, `gf_frame_index`) do not alias `x`.
+        #[inline]
+        pub(super) unsafe fn new(
+            x: *mut MACROBLOCK,
+            cpi: *const AV1_COMP,
+            tmp_dst: *const BUFFER_SET,
+            orig_dst: *const BUFFER_SET,
+            stats: &'a mut [INTERPOLATION_FILTER_STATS; 128],
+            use_simple_rd_model: bool,
+        ) -> Self {
+            assert!(
+                !x.is_null() && !cpi.is_null() && !tmp_dst.is_null() && !orig_dst.is_null(),
+                "RawInterpBackend: null pointer"
+            );
+            let dst_bufs = [tmp_dst, orig_dst];
+            Self {
+                x,
+                cpi,
+                orig_dst,
+                dst_bufs,
+                stats,
+                use_simple_rd_model,
+                _marker: PhantomData,
             }
-            let fn_idx = if self.use_simple_rd_model {
+        }
+    }
+
+    impl core::InterpSearchBackend for RawInterpBackend<'_> {
+        #[inline]
+        fn get_interp_filters(&self) -> core::FilterPair {
+            // SAFETY: `self.x` has an initialized `e_mbd.mi[0]` pointing to a live `MB_MODE_INFO`.
+            let f = unsafe { *(&raw const (**(*(&raw const (*self.x).e_mbd.mi))).interp_filters) };
+            filters_from_union(f)
+        }
+
+        #[inline]
+        fn set_interp_filters(&mut self, filters: core::FilterPair) {
+            let u = filters_to_union(filters);
+            // SAFETY: `self.x` has an exclusively-mutable `e_mbd.mi[0]->interp_filters`.
+            unsafe { *(&raw mut (**(*(&raw const (*self.x).e_mbd.mi))).interp_filters) = u };
+        }
+
+        #[inline]
+        fn switchable_interp_cost(&self, ctx: usize, filter: usize) -> i32 {
+            assert!(ctx < 16 && filter < 3, "switchable_interp_cost index OOB");
+            // SAFETY: `ctx < 16` and `filter < 3` are checked above; `self.x->mode_costs` is valid.
+            unsafe { *(&raw const (*self.x).mode_costs.switchable_interp_costs[ctx][filter]) }
+        }
+
+        #[inline]
+        fn pred_ctx_switchable(&self, dir: i32) -> i32 {
+            assert!(dir == 0 || dir == 1, "pred_ctx_switchable dir OOB");
+            // SAFETY: `dir` is 0 or 1 and `self.x->e_mbd` is a valid `MACROBLOCKD`.
+            unsafe { av1_get_pred_context_switchable_interp(&raw const (*self.x).e_mbd, dir) }
+        }
+
+        #[inline]
+        fn frame_interp_probs(&self, update_type: usize, ctx: usize) -> [i32; 3] {
+            assert!(update_type < 7 && ctx < 16, "frame_interp_probs index OOB");
+            // SAFETY: `update_type < 7` and `ctx < 16` are checked above; `self.cpi->ppi` is valid.
+            unsafe {
+                let p = *(&raw const (*self.cpi).ppi);
+                *(&raw const (*p).frame_probs.switchable_interp_probs[update_type][ctx])
+            }
+        }
+
+        #[inline]
+        fn eval_model_rd(
+            &mut self,
+            bsize: BLOCK_SIZE,
+            plane_from: i32,
+            plane_to: i32,
+            is_skip_build_pred: i32,
+        ) -> RD_STATS {
+            assert!(
+                (bsize as usize) < BLOCK_SIZES_ALL as usize
+                    && (0..MAX_MB_PLANE).contains(&plane_from)
+                    && (plane_from..MAX_MB_PLANE).contains(&plane_to),
+                "eval_model_rd args OOB"
+            );
+            let mut t = core::init_rd_stats();
+            let idx = if self.use_simple_rd_model {
                 MODELRD_LEGACY as usize
             } else {
                 MODELRD_TYPE_INTERP_FILTER as usize
             };
-            model_rd_sb_fn[fn_idx].expect("non-null function pointer")(
-                self.cpi,
-                bsize,
-                self.x,
-                xd,
-                plane_from,
-                plane_to,
-                &raw mut tmp_rd_stats.rate,
-                &raw mut tmp_rd_stats.dist,
-                &raw mut tmp_rd_stats.skip_txfm,
-                &raw mut tmp_rd_stats.sse,
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
+            let mf = model_rd_sb_fn[idx].expect("non-null");
+            let (pf, pt, bs) = (plane_from, plane_to, bsize);
+            let (n32, n64) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
+            let (rt, dt) = (&raw mut t.rate, &raw mut t.dist);
+            let (sk, ss) = (&raw mut t.skip_txfm, &raw mut t.sse);
+            // SAFETY: bounds checked above; `self.cpi`, `self.x`, and `self.orig_dst` are valid per `new`.
+            unsafe {
+                let (cm, xd) = (&raw const (*self.cpi).common, &raw mut (*self.x).e_mbd);
+                let (r, c) = (*(&raw const (*xd).mi_row), *(&raw const (*xd).mi_col));
+                if is_skip_build_pred == 0 {
+                    av1_enc_build_inter_predictor(cm, xd, r, c, self.orig_dst, bs, pf, pt);
+                }
+                mf(
+                    self.cpi, bs, self.x, xd, pf, pt, rt, dt, sk, ss, n32, n64, n64,
+                );
+            }
+            t
+        }
+
+        #[inline]
+        fn build_inter_predictor_y(&mut self, bsize: BLOCK_SIZE) {
+            assert!((bsize as usize) < BLOCK_SIZES_ALL as usize, "bsize OOB");
+            let y = AOM_PLANE_Y;
+            // SAFETY: `bsize` checked above; `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid.
+            unsafe {
+                let (cm, xd) = (&raw const (*self.cpi).common, &raw mut (*self.x).e_mbd);
+                let (r, c) = (*(&raw const (*xd).mi_row), *(&raw const (*xd).mi_col));
+                av1_enc_build_inter_predictor(cm, xd, r, c, self.orig_dst, bsize, y, y);
+            }
+        }
+
+        #[inline]
+        fn swap_dst(&mut self, num_planes: i32) {
+            assert!((0..=MAX_MB_PLANE).contains(&num_planes), "num_planes OOB");
+            let p = self.dst_bufs.as_mut_ptr();
+            // SAFETY: `num_planes` is in `0..=MAX_MB_PLANE`; `self.x->e_mbd` and `self.dst_bufs` are valid.
+            unsafe { swap_dst_buf(&raw mut (*self.x).e_mbd, p, num_planes) };
+        }
+
+        #[inline]
+        fn restore_tmp_dst(&mut self, num_planes: i32) {
+            assert!((0..=MAX_MB_PLANE).contains(&num_planes), "num_planes OOB");
+            // SAFETY: `num_planes` is in `0..=MAX_MB_PLANE`; `self.x->e_mbd` and `self.dst_bufs[0]` are valid.
+            unsafe { restore_dst_buf(&raw mut (*self.x).e_mbd, *self.dst_bufs[0], num_planes) };
+        }
+
+        #[inline]
+        fn is_ref_scaled(&self, ref_frame: MV_REFERENCE_FRAME) -> bool {
+            assert!(
+                (0..REF_FRAMES).contains(&(ref_frame as i32)),
+                "ref_frame OOB"
             );
+            // SAFETY: `ref_frame` is in `0..REF_FRAMES`; `self.cpi->common` is valid.
+            unsafe {
+                let sf = get_ref_scale_factors_const(&raw const (*self.cpi).common, ref_frame);
+                av1_is_scaled(sf) != 0
+            }
         }
-        tmp_rd_stats
-    }
 
-    #[inline]
-    fn build_inter_predictor_y(&mut self, bsize: BLOCK_SIZE) {
-        // SAFETY: `self.cpi`, `self.x->e_mbd`, and `self.orig_dst` are valid for
-        // luma inter prediction.
-        unsafe {
-            let cm = &raw const (*self.cpi).common;
-            let xd = &raw mut (*self.x).e_mbd;
-            let mi_row = *(&raw const (*xd).mi_row);
-            let mi_col = *(&raw const (*xd).mi_col);
-            av1_enc_build_inter_predictor(
-                cm,
-                xd,
-                mi_row,
-                mi_col,
-                self.orig_dst,
-                bsize,
-                AOM_PLANE_Y,
-                AOM_PLANE_Y,
-            );
+        #[inline]
+        fn clamp_mv_umv(&self, mv: MV, plane_idx: usize) -> MV {
+            assert!(plane_idx < MAX_MB_PLANE as usize, "plane_idx OOB");
+            // SAFETY: `plane_idx < MAX_MB_PLANE` is checked above; `self.x->e_mbd` is valid.
+            unsafe {
+                let xd = &raw const (*self.x).e_mbd;
+                let pd = &*(&raw const (*xd).plane[plane_idx]);
+                let (w, h) = (i32::from(pd.width), i32::from(pd.height));
+                clamp_mv_to_umv_border_sb(xd, &mv, w, h, pd.subsampling_x, pd.subsampling_y)
+            }
         }
-    }
 
-    #[inline]
-    fn swap_dst(&mut self, num_planes: i32) {
-        // SAFETY: `self.x->e_mbd` and `self.dst_bufs` hold valid destination buffer sets.
-        unsafe {
-            swap_dst_buf(
-                &raw mut (*self.x).e_mbd,
-                self.dst_bufs.as_mut_ptr(),
-                num_planes,
-            );
-        }
-    }
-
-    #[inline]
-    fn restore_tmp_dst(&mut self, num_planes: i32) {
-        // SAFETY: `self.x->e_mbd` and `self.dst_bufs[0]` (`tmp_dst`) are valid.
-        unsafe {
-            restore_dst_buf(&raw mut (*self.x).e_mbd, *self.dst_bufs[0], num_planes);
-        }
-    }
-
-    #[inline]
-    fn is_ref_scaled(&self, ref_frame: MV_REFERENCE_FRAME) -> bool {
-        // SAFETY: `self.cpi->common` has valid reference scale factors for `ref_frame`.
-        unsafe {
-            let sf = get_ref_scale_factors_const(&raw const (*self.cpi).common, ref_frame);
-            av1_is_scaled(sf) != 0
-        }
-    }
-
-    #[inline]
-    fn clamp_mv_umv(&self, mv: MV, plane_idx: usize) -> MV {
-        // SAFETY: `self.x->e_mbd` has valid plane descriptors for `plane_idx < MAX_MB_PLANE`.
-        unsafe {
-            let xd = &raw const (*self.x).e_mbd;
-            let pd = &raw const (*xd).plane[plane_idx];
-            clamp_mv_to_umv_border_sb(
-                xd,
-                &mv,
-                i32::from(*(&raw const (*pd).width)),
-                i32::from(*(&raw const (*pd).height)),
-                *(&raw const (*pd).subsampling_x),
-                *(&raw const (*pd).subsampling_y),
-            )
-        }
-    }
-
-    #[inline]
-    fn get_stat(&self, idx: usize) -> core::StatEntry {
-        // SAFETY: `idx < stats_idx <= MAX_INTERP_FILTER_STATS` and `self.stats[idx]` was previously written.
-        unsafe {
-            let st = *self.stats.add(idx);
+        #[inline]
+        fn get_stat(&self, idx: usize) -> core::StatEntry {
+            let st = self.stats[idx];
+            // SAFETY: `int_mv` is a plain POD union of `u32` and `MV { row: i16, col: i16 }`.
+            let mv = unsafe { [st.mv[0].as_mv, st.mv[1].as_mv] };
             core::StatEntry {
                 filters: filters_from_union(st.filters),
-                mv: [st.mv[0].as_mv, st.mv[1].as_mv],
+                mv,
                 ref_frames: st.ref_frames,
                 comp_type: st.comp_type,
                 compound_idx: st.compound_idx,
@@ -1208,13 +1213,10 @@ impl core::InterpSearchBackend for RawInterpBackend {
                 pred_sse: st.pred_sse,
             }
         }
-    }
 
-    #[inline]
-    fn set_stat(&mut self, idx: usize, entry: core::StatEntry) {
-        // SAFETY: `idx < MAX_INTERP_FILTER_STATS` and `self.stats` points to `args.interp_filter_stats`.
-        unsafe {
-            *self.stats.add(idx) = INTERPOLATION_FILTER_STATS {
+        #[inline]
+        fn set_stat(&mut self, idx: usize, entry: core::StatEntry) {
+            self.stats[idx] = INTERPOLATION_FILTER_STATS {
                 filters: filters_to_union(entry.filters),
                 mv: [int_mv { as_mv: entry.mv[0] }, int_mv { as_mv: entry.mv[1] }],
                 ref_frames: entry.ref_frames,
@@ -1225,6 +1227,71 @@ impl core::InterpSearchBackend for RawInterpBackend {
             };
         }
     }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn build_search_config(
+    bsize: BLOCK_SIZE,
+    ints: [i32; 6],
+    assign_filter: InterpFilter,
+    bools: [bool; 2],
+    flags: &InterpSearchFlags,
+    isf: &INTERP_FILTER_SPEED_FEATURES,
+    nbrs: [Option<core::FilterPair>; 2],
+    update_type: FRAME_UPDATE_TYPE,
+    modelled_rd_min: Option<i64>,
+    ref_best_rd: i64,
+) -> core::SearchConfig {
+    let [num_planes, rdmult, sharpness, frame_number, mi_row, mi_col] = ints;
+    let [enable_dual_filter, need_search] = bools;
+    core::SearchConfig {
+        bsize,
+        num_planes,
+        rdmult,
+        assign_filter,
+        enable_dual_filter,
+        need_search,
+        default_interp_skip_flags: flags.default_interp_skip_flags,
+        interp_filter_search_mask: flags.interp_filter_search_mask,
+        use_interp_filter: isf.use_interp_filter,
+        use_more_sharp_interp: isf.use_more_sharp_interp != 0,
+        skip_model_rd_uv: isf.skip_model_rd_uv != 0,
+        cb_pred_filter_search: isf.cb_pred_filter_search != 0,
+        use_fast_interpolation_filter_search: isf.use_fast_interpolation_filter_search != 0,
+        adaptive_interp_filter_search: isf.adaptive_interp_filter_search,
+        skip_sharp_interp_filter_search: isf.skip_sharp_interp_filter_search != 0,
+        sharpness,
+        frame_number,
+        mi_row,
+        mi_col,
+        above_inter_filters: nbrs[0],
+        left_inter_filters: nbrs[1],
+        update_type,
+        modelled_rd_min,
+        ref_best_rd,
+    }
+}
+
+#[inline]
+fn mbmi_snapshot(mbmi: &MB_MODE_INFO, mv: [MV; 2]) -> core::MbmiSnapshot {
+    core::MbmiSnapshot {
+        mode: mbmi.mode,
+        ref_frame: mbmi.ref_frame,
+        mv,
+        comp_type: mbmi.interinter_comp.type_0,
+        compound_idx: i32::from(mbmi.compound_idx()),
+        comp_group_idx: i32::from(mbmi.comp_group_idx()),
+        ref_mv_idx: i32::from(mbmi.ref_mv_idx()),
+        is_intrabc: mbmi.use_intrabc() != 0,
+    }
+}
+
+#[inline]
+fn neighbor_inter_filters(mbmi: Option<&MB_MODE_INFO>) -> Option<core::FilterPair> {
+    let m = mbmi?;
+    (m.use_intrabc() != 0 || i32::from(m.ref_frame[0]) > INTRA_FRAME)
+        .then(|| filters_from_union(m.interp_filters))
 }
 
 // SAFETY: caller guarantees `x`, `cpi`, `tmp_dst`, `orig_dst`, `rd`,
@@ -1244,132 +1311,56 @@ pub unsafe extern "C-unwind" fn av1_interpolation_filter_search(
     args: *mut HandleInterModeArgs,
     ref_best_rd: i64,
 ) -> i64 {
-    let cm = &raw const (*cpi).common;
-    let xd = &raw mut (*x).e_mbd;
+    let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
     let mbmi = *(*(&raw const (*xd).mi));
-
-    let ref_frame = *(&raw const (*mbmi).ref_frame);
-    let mi = core::MbmiSnapshot {
-        mode: *(&raw const (*mbmi).mode),
-        ref_frame,
-        mv: [
-            (*(&raw const (*mbmi).mv[0])).as_mv,
-            (*(&raw const (*mbmi).mv[1])).as_mv,
-        ],
-        comp_type: *(&raw const (*mbmi).interinter_comp.type_0),
-        compound_idx: i32::from((*mbmi).compound_idx()),
-        comp_group_idx: i32::from((*mbmi).comp_group_idx()),
-        ref_mv_idx: i32::from((*mbmi).ref_mv_idx()),
-        is_intrabc: (*mbmi).use_intrabc() != 0,
-    };
-
-    let above_mbmi = *(&raw const (*xd).above_mbmi);
-    let above_inter_filters = if !above_mbmi.is_null()
-        && ((*above_mbmi).use_intrabc() != 0
-            || i32::from(*(&raw const (*above_mbmi).ref_frame[0])) > INTRA_FRAME)
-    {
-        Some(filters_from_union(
-            *(&raw const (*above_mbmi).interp_filters),
-        ))
-    } else {
-        None
-    };
-    let left_mbmi = *(&raw const (*xd).left_mbmi);
-    let left_inter_filters = if !left_mbmi.is_null()
-        && ((*left_mbmi).use_intrabc() != 0
-            || i32::from(*(&raw const (*left_mbmi).ref_frame[0])) > INTRA_FRAME)
-    {
-        Some(filters_from_union(
-            *(&raw const (*left_mbmi).interp_filters),
-        ))
-    } else {
-        None
-    };
-
-    let adaptive_interp = *(&raw const (*cpi).sf.interp_sf.adaptive_interp_filter_search);
-    let update_type = if adaptive_interp == 2 {
-        let ppi = *(&raw const (*cpi).ppi);
-        let gf_idx = *(&raw const (*cpi).gf_frame_index) as i32;
-        get_frame_update_type(&raw const (*ppi).gf_group, gf_idx)
+    let mv = [
+        (*(&raw const (*mbmi).mv[0])).as_mv,
+        (*(&raw const (*mbmi).mv[1])).as_mv,
+    ];
+    let mi = mbmi_snapshot(&*mbmi, mv);
+    let isf = &*(&raw const (*cpi).sf.interp_sf);
+    let ut = if isf.adaptive_interp_filter_search == 2 {
+        let gf = &raw const (**(&raw const (*cpi).ppi)).gf_group;
+        get_frame_update_type(gf, *(&raw const (*cpi).gf_frame_index) as i32)
     } else {
         KF_UPDATE as FRAME_UPDATE_TYPE
     };
-
-    let modelled_rd_ptr = *(&raw const (*args).modelled_rd);
-    let modelled_rd_min = if !modelled_rd_ptr.is_null() && mi.is_compound() {
-        let (mode0, mode1) = core::compound_ref_modes(mi.mode);
-        let r0 = (*modelled_rd_ptr.add(mode0))[mi.ref_mv_idx as usize][ref_frame[0] as usize];
-        let r1 = (*modelled_rd_ptr.add(mode1))[mi.ref_mv_idx as usize][ref_frame[1] as usize];
-        Some(r0.min(r1))
-    } else {
-        None
-    };
-
-    let seq_params = *(&raw const (*cm).seq_params);
-    let cfg = core::SearchConfig {
-        bsize,
-        num_planes: av1_num_planes(cm),
-        rdmult: *(&raw const (*x).rdmult),
-        assign_filter: *(&raw const (*cm).features.interp_filter),
-        enable_dual_filter: *(&raw const (*seq_params).enable_dual_filter) != 0,
-        need_search: av1_is_interp_needed(xd) != 0,
-        default_interp_skip_flags: *(&raw const (*cpi)
-            .interp_search_flags
-            .default_interp_skip_flags),
-        interp_filter_search_mask: *(&raw const (*cpi)
-            .interp_search_flags
-            .interp_filter_search_mask),
-        use_interp_filter: *(&raw const (*cpi).sf.interp_sf.use_interp_filter),
-        use_more_sharp_interp: *(&raw const (*cpi).sf.interp_sf.use_more_sharp_interp) != 0,
-        skip_model_rd_uv: *(&raw const (*cpi).sf.interp_sf.skip_model_rd_uv) != 0,
-        cb_pred_filter_search: *(&raw const (*cpi).sf.interp_sf.cb_pred_filter_search) != 0,
-        use_fast_interpolation_filter_search: *(&raw const (*cpi)
-            .sf
-            .interp_sf
-            .use_fast_interpolation_filter_search)
-            != 0,
-        adaptive_interp_filter_search: adaptive_interp,
-        skip_sharp_interp_filter_search: *(&raw const (*cpi)
-            .sf
-            .interp_sf
-            .skip_sharp_interp_filter_search)
-            != 0,
-        sharpness: *(&raw const (*cpi).oxcf.algo_cfg.sharpness),
-        frame_number: *(&raw const (*cm).current_frame.frame_number) as i32,
-        mi_row: *(&raw const (*xd).mi_row),
-        mi_col: *(&raw const (*xd).mi_col),
-        above_inter_filters,
-        left_inter_filters,
-        update_type,
-        modelled_rd_min,
-        ref_best_rd,
-    };
-
-    let mut backend = RawInterpBackend {
-        x,
-        cpi,
-        orig_dst,
-        dst_bufs: [tmp_dst, orig_dst],
-        stats: (&raw mut (*args).interp_filter_stats).cast::<INTERPOLATION_FILTER_STATS>(),
-        use_simple_rd_model: *(&raw const (*cpi).sf.rt_sf.use_simple_rd_model) != 0,
-    };
-
-    let stats_idx = *(&raw const (*args).interp_filter_stats_idx);
-    let outcome = core::interpolation_filter_search(
-        &mut backend,
-        &cfg,
-        &mi,
-        &mut *rd,
-        &mut *switchable_rate,
-        &mut *skip_build_pred,
-        stats_idx,
-    );
-    *(&raw mut (*x).pred_sse[ref_frame[0] as usize]) = outcome.pred_sse;
-    if let Some(recalc) = outcome.recalc_luma_mc_data {
-        *(&raw mut (*x).recalc_luma_mc_data) = recalc;
+    let mrd = *(&raw const (*args).modelled_rd);
+    let mrd_min = (!mrd.is_null() && mi.is_compound()).then(|| {
+        let ((m0, m1), i) = (core::compound_ref_modes(mi.mode), mi.ref_mv_idx as usize);
+        let (r0, r1) = (mi.ref_frame[0] as usize, mi.ref_frame[1] as usize);
+        (*mrd.add(m0))[i][r0].min((*mrd.add(m1))[i][r1])
+    });
+    let ints = [
+        av1_num_planes(cm),
+        *(&raw const (*x).rdmult),
+        *(&raw const (*cpi).oxcf.algo_cfg.sharpness),
+        *(&raw const (*cm).current_frame.frame_number) as i32,
+        *(&raw const (*xd).mi_row),
+        *(&raw const (*xd).mi_col),
+    ];
+    let af = *(&raw const (*cm).features.interp_filter);
+    let df = *(&raw const (**(&raw const (*cm).seq_params)).enable_dual_filter) != 0;
+    let ns = av1_is_interp_needed(xd) != 0;
+    let fl = &*(&raw const (*cpi).interp_search_flags);
+    let nb = [
+        neighbor_inter_filters((*(&raw const (*xd).above_mbmi)).as_ref()),
+        neighbor_inter_filters((*(&raw const (*xd).left_mbmi)).as_ref()),
+    ];
+    let (bs, rb) = (bsize, ref_best_rd);
+    let cfg = build_search_config(bs, ints, af, [df, ns], fl, isf, nb, ut, mrd_min, rb);
+    let st = &mut *(&raw mut (*args).interp_filter_stats);
+    let smp = *(&raw const (*cpi).sf.rt_sf.use_simple_rd_model) != 0;
+    let mut b = env::RawInterpBackend::new(x, cpi, tmp_dst, orig_dst, st, smp);
+    let idx = *(&raw const (*args).interp_filter_stats_idx);
+    let (r, sr, sb) = (&mut *rd, &mut *switchable_rate, &mut *skip_build_pred);
+    let out = core::interpolation_filter_search(&mut b, &cfg, &mi, r, sr, sb, idx);
+    *(&raw mut (*x).pred_sse[mi.ref_frame[0] as usize]) = out.pred_sse;
+    if let Some(rc) = out.recalc_luma_mc_data {
+        *(&raw mut (*x).recalc_luma_mc_data) = rc;
     }
-    *(&raw mut (*args).interp_filter_stats_idx) = outcome.new_stats_idx;
-    outcome.ret
+    *(&raw mut (*args).interp_filter_stats_idx) = out.new_stats_idx;
+    out.ret
 }
 
 #[cfg(test)]
@@ -1562,5 +1553,111 @@ mod tests {
         let (skip_hor, skip_ver) = calc_interp_skip_pred_flag(&backend, &cfg, &mi);
         assert_eq!(skip_hor, 0);
         assert_eq!(skip_ver, 3);
+    }
+
+    fn make_dummy_raw_backend<'a>(
+        x: &'a mut Box<::core::mem::MaybeUninit<MACROBLOCK>>,
+        cpi: &'a Box<::core::mem::MaybeUninit<AV1_COMP>>,
+        tmp: &'a BUFFER_SET,
+        orig: &'a BUFFER_SET,
+        stats: &'a mut [INTERPOLATION_FILTER_STATS; 128],
+    ) -> super::env::RawInterpBackend<'a> {
+        unsafe {
+            super::env::RawInterpBackend::new(x.as_mut_ptr(), cpi.as_ptr(), tmp, orig, stats, false)
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "RawInterpBackend: null pointer")]
+    fn raw_interp_backend_rejects_null_pointer() {
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let _ = unsafe {
+            super::env::RawInterpBackend::new(
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                &tmp,
+                &tmp,
+                &mut stats,
+                false,
+            )
+        };
+    }
+
+    #[test]
+    #[should_panic(expected = "switchable_interp_cost index OOB")]
+    fn raw_interp_backend_rejects_cost_oob() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.switchable_interp_cost(16, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "pred_ctx_switchable dir OOB")]
+    fn raw_interp_backend_rejects_dir_oob() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.pred_ctx_switchable(2);
+    }
+
+    #[test]
+    #[should_panic(expected = "frame_interp_probs index OOB")]
+    fn raw_interp_backend_rejects_probs_oob() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.frame_interp_probs(7, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "eval_model_rd args OOB")]
+    fn raw_interp_backend_rejects_eval_plane_oob() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let mut b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.eval_model_rd(BLOCK_16X16, 0, MAX_MB_PLANE, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "num_planes OOB")]
+    fn raw_interp_backend_rejects_swap_planes_oob() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let mut b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        b.swap_dst(MAX_MB_PLANE + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "ref_frame OOB")]
+    fn raw_interp_backend_rejects_ref_frame_oob() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.is_ref_scaled(REF_FRAMES as MV_REFERENCE_FRAME);
+    }
+
+    #[test]
+    #[should_panic(expected = "plane_idx OOB")]
+    fn raw_interp_backend_rejects_clamp_plane_oob() {
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let cpi = Box::<AV1_COMP>::new_uninit();
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.clamp_mv_umv(MV { row: 0, col: 0 }, MAX_MB_PLANE as usize);
     }
 }

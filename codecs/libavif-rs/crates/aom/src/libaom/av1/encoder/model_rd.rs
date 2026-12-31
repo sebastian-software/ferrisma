@@ -13,8 +13,8 @@
 
 use crate::aom_dsp::aom_dsp_rtcd::{aom_highbd_sse, aom_sse};
 use crate::aom_dsp::variance::{aom_highbd_sse_odd_size, aom_sse_odd_size};
-use crate::av1::common::blockd::{get_plane_block_size, is_cur_buf_hbd};
-use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels_log2_lookup};
+use crate::av1::common::blockd::is_cur_buf_hbd;
+use crate::av1::common::common_data::num_pels_log2_lookup;
 use crate::av1::encoder::rd::{av1_model_rd_curvfit, av1_model_rd_from_var_lapndz};
 use crate::av1::encoder::rdopt_utils::get_visible_dimensions;
 use crate::av1::encoder::types::*;
@@ -55,6 +55,7 @@ pub(crate) mod core_impl {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn model_rd_from_sse(
         simple_model_rd_from_var: bool,
@@ -94,6 +95,7 @@ pub(crate) mod core_impl {
         (rate, dist)
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn model_rd_with_curvfit(
         plane_bsize: BLOCK_SIZE,
@@ -148,6 +150,7 @@ pub(crate) mod core_impl {
         pub luma_pred_sse: Option<u32>,
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn model_rd_for_sb(
         bsize: BLOCK_SIZE,
@@ -197,6 +200,8 @@ pub(crate) mod core_impl {
         }
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn model_rd_for_sb_with_curvfit(
         is_chroma_ref: bool,
@@ -231,6 +236,7 @@ pub(crate) mod core_impl {
         }
     }
 
+    #[cfg(test)]
     #[inline]
     pub(crate) fn pixel_dist_visible_only(
         txb_rows: i32,
@@ -266,6 +272,272 @@ pub(crate) mod core_impl {
             eval_lowbd_odd(visible_cols, visible_rows)
         }
     }
+
+    #[inline]
+    pub(crate) fn plane_bsize_dims(
+        bsize: BLOCK_SIZE,
+        ss_x: i32,
+        ss_y: i32,
+        check_bsize: bool,
+    ) -> (BLOCK_SIZE, i32, i32) {
+        let plane_bsize = crate::av1::common::blockd::get_plane_block_size(bsize, ss_x, ss_y);
+        if check_bsize {
+            c_assert!(
+                (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+                c"plane_bsize < BLOCK_SIZES_ALL",
+                c"upstream/aom/av1/encoder/model_rd.h",
+                227,
+                c"model_rd_for_sb"
+            );
+        }
+        (
+            plane_bsize,
+            i32::from(crate::av1::common::common_data::block_size_wide[plane_bsize as usize]),
+            i32::from(crate::av1::common::common_data::block_size_high[plane_bsize as usize]),
+        )
+    }
+
+    pub(crate) struct SbAccum {
+        cur: i32,
+        end: i32,
+        is_chroma_ref: bool,
+        curvfit: bool,
+        rate_sum: i64,
+        dist_sum: i64,
+        total_sse: i64,
+        luma_pred_sse: Option<u32>,
+    }
+
+    impl SbAccum {
+        #[inline]
+        pub(crate) fn new(
+            bsize: BLOCK_SIZE,
+            is_chroma_ref: bool,
+            plane_from: i32,
+            plane_to: i32,
+            curvfit: bool,
+        ) -> Self {
+            if !curvfit {
+                c_assert!(
+                    (bsize as i32) < BLOCK_SIZES_ALL as i32,
+                    c"bsize < BLOCK_SIZES_ALL",
+                    c"upstream/aom/av1/encoder/model_rd.h",
+                    219,
+                    c"model_rd_for_sb"
+                );
+            }
+            Self {
+                cur: plane_from,
+                end: plane_to,
+                is_chroma_ref,
+                curvfit,
+                rate_sum: 0,
+                dist_sum: 0,
+                total_sse: 0,
+                luma_pred_sse: None,
+            }
+        }
+
+        #[inline]
+        pub(crate) fn next_plane(&mut self) -> Option<i32> {
+            if self.cur > self.end || (self.cur != 0 && !self.is_chroma_ref) {
+                return None;
+            }
+            let p = self.cur;
+            self.cur += 1;
+            Some(p)
+        }
+
+        #[inline]
+        pub(crate) fn record(&mut self, plane: i32, sse: i64, rate: i32, dist: i64) {
+            if plane == 0 {
+                self.luma_pred_sse = Some(clamp_pred_sse(sse));
+            }
+            self.total_sse += sse;
+            self.rate_sum += i64::from(rate);
+            self.dist_sum += dist;
+            if !self.curvfit {
+                c_assert!(
+                    self.rate_sum >= 0,
+                    c"rate_sum >= 0",
+                    c"upstream/aom/av1/encoder/model_rd.h",
+                    246,
+                    c"model_rd_for_sb"
+                );
+            }
+        }
+
+        #[inline]
+        pub(crate) fn finish(self) -> ModelRdSbSummary {
+            ModelRdSbSummary {
+                rate_sum: if self.curvfit {
+                    self.rate_sum as i32
+                } else {
+                    self.rate_sum.min(i32::MAX as i64) as i32
+                },
+                dist_sum: self.dist_sum,
+                skip_txfm_sb: u8::from(if self.curvfit {
+                    self.rate_sum == 0
+                } else {
+                    self.total_sse == 0
+                }),
+                skip_sse_sb: self.total_sse << 4,
+                luma_pred_sse: self.luma_pred_sse,
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn prep_model_rd_from_sse(
+        simple: bool,
+        plane_bsize: BLOCK_SIZE,
+        sse: i64,
+        dequant_ac: i16,
+        is_hbd: bool,
+        bd: i32,
+    ) -> Result<(i32, i64), (u32, u32)> {
+        let q = i32::from(dequant_ac) >> dequant_shift(is_hbd, bd);
+        if simple {
+            let rate = if q < 120 {
+                ((sse * i64::from(280 - q)) >> 7).min(i32::MAX as i64) as i32
+            } else {
+                0
+            };
+            c_assert!(
+                rate >= 0,
+                c"*rate >= 0",
+                c"upstream/aom/av1/encoder/model_rd.h",
+                150,
+                c"model_rd_from_sse"
+            );
+            Ok((rate, ((sse * i64::from(q)) >> 8) << 4))
+        } else {
+            Err((num_pels_log2_lookup[plane_bsize as usize] as u32, q as u32))
+        }
+    }
+
+    #[inline]
+    pub(crate) fn prep_curvfit(
+        sse: i64,
+        num_samples: i32,
+        dequant_ac: i16,
+        is_hbd: bool,
+        bd: i32,
+    ) -> Option<(f64, f64)> {
+        if sse == 0 {
+            return None;
+        }
+        let qstep = (i32::from(dequant_ac) >> dequant_shift(is_hbd, bd)).max(1) as f64;
+        let sse_norm = sse as f64 / num_samples as f64;
+        Some((sse_norm, (sse_norm / (qstep * qstep)).log2()))
+    }
+
+    #[inline]
+    pub(crate) fn finish_curvfit(
+        sse: i64,
+        num_samples: i32,
+        rdmult: i32,
+        sse_norm: f64,
+        rate_dist_f: [f64; 2],
+    ) -> (i32, i64) {
+        let ns = num_samples as f64;
+        let mut rate_i = ((rate_dist_f[0] * ns).max(0.0) + 0.5) as i32;
+        let mut dist_i = ((rate_dist_f[1] * sse_norm * ns).max(0.0) + 0.5) as i64;
+        if rate_i == 0 {
+            dist_i = sse << 4;
+        } else if (((i64::from(rate_i) * i64::from(rdmult) + 256) >> 9)
+            + dist_i * (1 << RDDIV_BITS) as i64)
+            >= (((0i64 * i64::from(rdmult) + 256) >> 9) + (sse << 4) * (1 << RDDIV_BITS) as i64)
+        {
+            rate_i = 0;
+            dist_i = sse << 4;
+        }
+        (rate_i, dist_i)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_sb_planes(
+        bsize: BLOCK_SIZE,
+        is_chroma_ref: bool,
+        plane_from: i32,
+        plane_to: i32,
+        curvfit: bool,
+        out_rate: &mut i32,
+        out_dist: &mut i64,
+        skip_txfm: Option<&mut u8>,
+        skip_sse: Option<&mut i64>,
+        mut eval: impl FnMut(i32) -> (i64, i32, i64),
+    ) -> Option<u32> {
+        let mut acc = SbAccum::new(bsize, is_chroma_ref, plane_from, plane_to, curvfit);
+        while let Some(pl) = acc.next_plane() {
+            let (sse, r, d) = eval(pl);
+            acc.record(pl, sse, r, d);
+        }
+        let s = acc.finish();
+        if let Some(p) = skip_txfm {
+            *p = s.skip_txfm_sb;
+        }
+        if let Some(p) = skip_sse {
+            *p = s.skip_sse_sb;
+        }
+        (*out_rate, *out_dist) = (s.rate_sum, s.dist_sum);
+        s.luma_pred_sse
+    }
+
+    #[inline]
+    pub(crate) fn write_opt_pair(rate: Option<&mut i32>, dist: Option<&mut i64>, r: i32, d: i64) {
+        if let Some(p) = rate {
+            *p = r;
+        }
+        if let Some(p) = dist {
+            *p = d;
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum VisibleDistPlan {
+        Zero,
+        FullVf,
+        HighbdEven,
+        HighbdOdd,
+        LowbdEven,
+        LowbdOdd,
+    }
+
+    #[inline(always)]
+    pub(crate) fn classify_visible_dist(
+        txb_rows: i32,
+        txb_cols: i32,
+        visible_rows: i32,
+        visible_cols: i32,
+        is_hbd: bool,
+    ) -> VisibleDistPlan {
+        if visible_rows == 0 || visible_cols == 0 {
+            return VisibleDistPlan::Zero;
+        }
+        if txb_rows == visible_rows && txb_cols == visible_cols {
+            return VisibleDistPlan::FullVf;
+        }
+        let even = visible_rows % 4 == 0 && visible_cols % 4 == 0;
+        match (is_hbd, even) {
+            (true, true) => VisibleDistPlan::HighbdEven,
+            (true, false) => VisibleDistPlan::HighbdOdd,
+            (false, true) => VisibleDistPlan::LowbdEven,
+            (false, false) => VisibleDistPlan::LowbdOdd,
+        }
+    }
+}
+
+type SseFn = unsafe extern "C-unwind" fn(*const u8, i32, *const u8, i32, i32, i32) -> i64;
+
+#[inline(always)]
+fn select_sse_fn(hbd: bool) -> SseFn {
+    if hbd {
+        aom_highbd_sse.expect("non-null")
+    } else {
+        aom_sse.expect("non-null")
+    }
 }
 
 // SAFETY: caller guarantees `xd`, `p`, and `pd` point to valid structs and
@@ -280,26 +552,10 @@ pub(crate) unsafe extern "C-unwind" fn calculate_sse(
     bw: i32,
     bh: i32,
 ) -> i64 {
-    let sse = if is_cur_buf_hbd(xd) != 0 {
-        aom_highbd_sse.expect("non-null function pointer")(
-            (*p).src.buf,
-            (*p).src.stride,
-            (*pd).dst.buf,
-            (*pd).dst.stride,
-            bw,
-            bh,
-        )
-    } else {
-        aom_sse.expect("non-null function pointer")(
-            (*p).src.buf,
-            (*p).src.stride,
-            (*pd).dst.buf,
-            (*pd).dst.stride,
-            bw,
-            bh,
-        )
-    };
-    core_impl::scale_sse_to_8bit(sse, (*xd).bd)
+    let f = select_sse_fn(is_cur_buf_hbd(xd) != 0);
+    let (sb, ss) = (*(&raw const (*p).src.buf), *(&raw const (*p).src.stride));
+    let (db, ds) = (*(&raw const (*pd).dst.buf), *(&raw const (*pd).dst.stride));
+    core_impl::scale_sse_to_8bit(f(sb, ss, db, ds, bw, bh), *(&raw const (*xd).bd))
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `xd`, `out_rate_sum`, and `out_dist_sum`
@@ -323,63 +579,28 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_for_sb(
     plane_sse: *mut i64,
     plane_dist: *mut i64,
 ) {
-    let ref_0 = (**(*xd).mi).ref_frame[0] as usize;
-    let summary = core_impl::model_rd_for_sb(
-        bsize,
-        (*xd).is_chroma_ref,
-        plane_from,
-        plane_to,
-        |plane| {
-            let p = (*x).plane.as_mut_ptr().offset(plane as isize);
-            let pd = (*xd).plane.as_mut_ptr().offset(plane as isize);
-            let plane_bsize = get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y);
-            c_assert!(
-                (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
-                c"plane_bsize < BLOCK_SIZES_ALL",
-                c"upstream/aom/av1/encoder/model_rd.h",
-                227,
-                c"model_rd_for_sb"
-            );
-            let bw = block_size_wide[plane_bsize as usize] as i32;
-            let bh = block_size_high[plane_bsize as usize] as i32;
-            let sse = calculate_sse(xd, p, pd, bw, bh);
-            let mut rate = 0i32;
-            let mut dist = 0i64;
-            model_rd_from_sse(
-                cpi,
-                x,
-                plane_bsize,
-                plane,
-                sse,
-                bw * bh,
-                &raw mut rate,
-                &raw mut dist,
-            );
-            (sse, rate, dist)
-        },
-        |plane, rate, sse, dist| {
-            if !plane_rate.is_null() {
-                *plane_rate.offset(plane as isize) = rate;
-            }
-            if !plane_sse.is_null() {
-                *plane_sse.offset(plane as isize) = sse;
-            }
-            if !plane_dist.is_null() {
-                *plane_dist.offset(plane as isize) = dist;
-            }
-        },
-    );
-    if let Some(pred_sse) = summary.luma_pred_sse {
-        (*x).pred_sse[ref_0] = pred_sse;
+    let r0 = (*(&raw const (**(*(&raw const (*xd).mi))).ref_frame))[0] as usize;
+    let cr = *(&raw const (*xd).is_chroma_ref);
+    let (pf, pt) = (plane_from, plane_to);
+    let (or, od) = (&mut *out_rate_sum, &mut *out_dist_sum);
+    let (sk, ss) = (skip_txfm_sb.as_mut(), skip_sse_sb.as_mut());
+    let eval = |pl: i32| {
+        let p = &raw const (*x).plane[pl as usize];
+        let pd = &raw mut (*xd).plane[pl as usize];
+        let sx = *(&raw const (*pd).subsampling_x);
+        let sy = *(&raw const (*pd).subsampling_y);
+        let (pb, bw, bh) = core_impl::plane_bsize_dims(bsize, sx, sy, true);
+        let (sse, mut r, mut d) = (calculate_sse(xd, p, pd, bw, bh), 0, 0);
+        model_rd_from_sse(cpi, x, pb, pl, sse, bw * bh, &raw mut r, &raw mut d);
+        let pi = pl as isize;
+        let _ = (!plane_rate.is_null()).then(|| *plane_rate.offset(pi) = r);
+        let _ = (!plane_sse.is_null()).then(|| *plane_sse.offset(pi) = sse);
+        let _ = (!plane_dist.is_null()).then(|| *plane_dist.offset(pi) = d);
+        (sse, r, d)
+    };
+    if let Some(v) = core_impl::run_sb_planes(bsize, cr, pf, pt, false, or, od, sk, ss, eval) {
+        *(&raw mut (*x).pred_sse[r0]) = v;
     }
-    if !skip_txfm_sb.is_null() {
-        *skip_txfm_sb = summary.skip_txfm_sb;
-    }
-    if !skip_sse_sb.is_null() {
-        *skip_sse_sb = summary.skip_sse_sb;
-    }
-    *out_rate_sum = summary.rate_sum;
-    *out_dist_sum = summary.dist_sum;
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `xd`, `out_rate_sum`, and `out_dist_sum`
@@ -402,81 +623,33 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_for_sb_with_curvfit(
     plane_sse: *mut i64,
     plane_dist: *mut i64,
 ) {
-    let ref_0 = (**(*xd).mi).ref_frame[0] as usize;
-    let summary = core_impl::model_rd_for_sb_with_curvfit(
-        (*xd).is_chroma_ref,
-        plane_from,
-        plane_to,
-        |plane| {
-            let pd = (*xd).plane.as_mut_ptr().offset(plane as isize);
-            let plane_bsize = get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y);
-            let p: *const macroblock_plane = (*x).plane.as_mut_ptr().offset(plane as isize);
-            let block_width = block_size_wide[plane_bsize as usize] as i32;
-            let block_height = block_size_high[plane_bsize as usize] as i32;
-            let mut bw = 0i32;
-            let mut bh = 0i32;
-            get_visible_dimensions(
-                x,
-                plane,
-                plane_bsize,
-                0,
-                0,
-                block_width,
-                block_height,
-                true,
-                &raw mut bw,
-                &raw mut bh,
-            );
-            let sse = pixel_dist_visible_only(
-                cpi,
-                x,
-                (*p).src.buf,
-                (*p).src.stride,
-                (*pd).dst.buf,
-                (*pd).dst.stride,
-                plane_bsize,
-                block_height,
-                block_width,
-                bh,
-                bw,
-            ) as i64;
-            let mut rate = 0i32;
-            let mut dist = 0i64;
-            model_rd_with_curvfit(
-                cpi,
-                x,
-                plane_bsize,
-                plane,
-                sse,
-                bw * bh,
-                &raw mut rate,
-                &raw mut dist,
-            );
-            (sse, rate, dist)
-        },
-        |plane, rate, sse, dist| {
-            if !plane_rate.is_null() {
-                *plane_rate.offset(plane as isize) = rate;
-            }
-            if !plane_sse.is_null() {
-                *plane_sse.offset(plane as isize) = sse;
-            }
-            if !plane_dist.is_null() {
-                *plane_dist.offset(plane as isize) = dist;
-            }
-        },
-    );
-    if let Some(pred_sse) = summary.luma_pred_sse {
-        (*x).pred_sse[ref_0] = pred_sse;
+    let r0 = (*(&raw const (**(*(&raw const (*xd).mi))).ref_frame))[0] as usize;
+    let cr = *(&raw const (*xd).is_chroma_ref);
+    let (pf, pt) = (plane_from, plane_to);
+    let (or, od) = (&mut *out_rate_sum, &mut *out_dist_sum);
+    let (sk, ss) = (skip_txfm_sb.as_mut(), skip_sse_sb.as_mut());
+    let eval = |pl: i32| {
+        let p = &raw const (*x).plane[pl as usize];
+        let pd = &raw const (*xd).plane[pl as usize];
+        let sx = *(&raw const (*pd).subsampling_x);
+        let sy = *(&raw const (*pd).subsampling_y);
+        let (pb, w, h) = core_impl::plane_bsize_dims(bsize, sx, sy, false);
+        let (mut bw, mut bh) = (0, 0);
+        get_visible_dimensions(x, pl, pb, 0, 0, w, h, true, &raw mut bw, &raw mut bh);
+        let (sb, ss) = (*(&raw const (*p).src.buf), *(&raw const (*p).src.stride));
+        let (db, ds) = (*(&raw const (*pd).dst.buf), *(&raw const (*pd).dst.stride));
+        let sse = pixel_dist_visible_only(cpi, x, sb, ss, db, ds, pb, h, w, bh, bw) as i64;
+        let (mut r, mut d) = (0, 0);
+        model_rd_with_curvfit(cpi, x, pb, pl, sse, bw * bh, &raw mut r, &raw mut d);
+        let pi = pl as isize;
+        let _ = (!plane_rate.is_null()).then(|| *plane_rate.offset(pi) = r);
+        let _ = (!plane_sse.is_null()).then(|| *plane_sse.offset(pi) = sse);
+        let _ = (!plane_dist.is_null()).then(|| *plane_dist.offset(pi) = d);
+        (sse, r, d)
+    };
+    if let Some(v) = core_impl::run_sb_planes(bsize, cr, pf, pt, true, or, od, sk, ss, eval) {
+        *(&raw mut (*x).pred_sse[r0]) = v;
     }
-    if !skip_txfm_sb.is_null() {
-        *skip_txfm_sb = summary.skip_txfm_sb;
-    }
-    if !skip_sse_sb.is_null() {
-        *skip_sse_sb = summary.skip_sse_sb;
-    }
-    *out_rate_sum = summary.rate_sum;
-    *out_dist_sum = summary.dist_sum;
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, `rate`, and `dist` are valid pointers,
@@ -494,23 +667,16 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_from_sse(
     dist: *mut i64,
 ) {
     let xd = &raw const (*x).e_mbd;
-    let p = (*x).plane.as_ptr().offset(plane as isize);
-    let (r, d) = core_impl::model_rd_from_sse(
-        (*cpi).sf.rd_sf.simple_model_rd_from_var != 0,
-        plane_bsize,
-        sse,
-        *(*p).dequant_QTX.offset(1),
-        is_cur_buf_hbd(xd) != 0,
-        (*xd).bd,
-        |s, log2_pels, qstep| {
-            let mut r = 0i32;
-            let mut d = 0i64;
-            av1_model_rd_from_var_lapndz(s, log2_pels, qstep, &raw mut r, &raw mut d);
-            (r, d)
-        },
-    );
-    *rate = r;
-    *dist = d;
+    let dq = *(*(&raw const (*x).plane[plane as usize].dequant_QTX)).add(1);
+    let smp = *(&raw const (*cpi).sf.rd_sf.simple_model_rd_from_var) != 0;
+    let (hbd, bd) = (is_cur_buf_hbd(xd) != 0, *(&raw const (*xd).bd));
+    match core_impl::prep_model_rd_from_sse(smp, plane_bsize, sse, dq, hbd, bd) {
+        Ok(rd) => (*rate, *dist) = rd,
+        Err((l2, q)) => {
+            av1_model_rd_from_var_lapndz(sse, l2, q, rate, dist);
+            *dist <<= 4;
+        }
+    }
 }
 
 pub(crate) static model_rd_sb_fn: [model_rd_for_sb_type; 2] =
@@ -534,27 +700,17 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_with_curvfit(
     dist: *mut i64,
 ) {
     let xd = &raw const (*x).e_mbd;
-    let p = (*x).plane.as_ptr().offset(plane as isize);
-    let (rate_i, dist_i) = core_impl::model_rd_with_curvfit(
-        plane_bsize,
-        sse,
-        num_samples,
-        *(*p).dequant_QTX.offset(1),
-        is_cur_buf_hbd(xd) != 0,
-        (*xd).bd,
-        (*x).rdmult,
-        |bsize, sse_norm, xqr| {
-            let mut rate_dist_f = [0.0f64; 2];
-            av1_model_rd_curvfit(bsize, sse_norm, xqr, rate_dist_f.as_mut_ptr());
-            rate_dist_f
-        },
-    );
-    if !rate.is_null() {
-        *rate = rate_i;
-    }
-    if !dist.is_null() {
-        *dist = dist_i;
-    }
+    let dq = *(*(&raw const (*x).plane[plane as usize].dequant_QTX)).add(1);
+    let (hbd, bd) = (is_cur_buf_hbd(xd) != 0, *(&raw const (*xd).bd));
+    let (r, d) = match core_impl::prep_curvfit(sse, num_samples, dq, hbd, bd) {
+        None => (0, 0),
+        Some((sn, xqr)) => {
+            let mut out = [0.0; 2];
+            av1_model_rd_curvfit(plane_bsize, sn, xqr, out.as_mut_ptr());
+            core_impl::finish_curvfit(sse, num_samples, *(&raw const (*x).rdmult), sn, out)
+        }
+    };
+    core_impl::write_opt_pair(rate.as_mut(), dist.as_mut(), r, d);
 }
 
 // SAFETY: caller guarantees `cpi` and `x` are valid, `(*cpi).ppi` is valid with
@@ -575,37 +731,28 @@ pub(crate) unsafe extern "C-unwind" fn pixel_dist_visible_only(
     visible_rows: i32,
     visible_cols: i32,
 ) -> u32 {
+    use core_impl::VisibleDistPlan::*;
     let xd = &raw const (*x).e_mbd;
-    core_impl::pixel_dist_visible_only(
-        txb_rows,
-        txb_cols,
-        visible_rows,
-        visible_cols,
-        is_cur_buf_hbd(xd) != 0,
-        (*xd).bd,
-        || {
-            let mut sse = 0u32;
-            ((*(*cpi).ppi).fn_ptr[tx_bsize as usize].vf).expect("non-null function pointer")(
-                src,
-                src_stride,
-                dst,
-                dst_stride,
-                &raw mut sse,
-            );
+    let (ss, ds, vr, vc) = (src_stride, dst_stride, visible_rows, visible_cols);
+    match core_impl::classify_visible_dist(txb_rows, txb_cols, vr, vc, is_cur_buf_hbd(xd) != 0) {
+        Zero => 0,
+        FullVf => {
+            let (mut sse, ppi) = (0u32, *(&raw const (*cpi).ppi));
+            let vf = (*(&raw const (*ppi).fn_ptr[tx_bsize as usize].vf)).expect("non-null");
+            vf(src, ss, dst, ds, &raw mut sse);
             sse
-        },
-        |w, h| {
-            aom_highbd_sse.expect("non-null function pointer")(
-                src, src_stride, dst, dst_stride, w, h,
-            ) as u64
-        },
-        |w, h| aom_highbd_sse_odd_size(src, src_stride, dst, dst_stride, w, h),
-        |w, h| {
-            aom_sse.expect("non-null function pointer")(src, src_stride, dst, dst_stride, w, h)
-                as u32
-        },
-        |w, h| aom_sse_odd_size(src, src_stride, dst, dst_stride, w, h) as u32,
-    )
+        }
+        HighbdEven => {
+            let s = aom_highbd_sse.expect("non-null")(src, ss, dst, ds, vc, vr) as u64;
+            core_impl::scale_highbd_visible_sse(s, *(&raw const (*xd).bd))
+        }
+        HighbdOdd => {
+            let s = aom_highbd_sse_odd_size(src, ss, dst, ds, vc, vr);
+            core_impl::scale_highbd_visible_sse(s, *(&raw const (*xd).bd))
+        }
+        LowbdEven => aom_sse.expect("non-null")(src, ss, dst, ds, vc, vr) as u32,
+        LowbdOdd => aom_sse_odd_size(src, ss, dst, ds, vc, vr) as u32,
+    }
 }
 
 #[cfg(test)]

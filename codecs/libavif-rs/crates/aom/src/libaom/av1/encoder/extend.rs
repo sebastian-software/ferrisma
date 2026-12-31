@@ -154,11 +154,178 @@ pub(crate) fn copy_and_extend_plane_slice<T: Copy>(
     }
 }
 
-// SAFETY: `src` must be valid for `h` rows separated by `src_pitch` elements
-// with `(w - 1) * chroma_step + 1` initialized elements per row; `dst` must be
-// valid for rows `-extend_top..h + extend_bottom` separated by `dst_pitch`
-// elements with `[-extend_left..w + extend_right]` writable per row, non-aliasing
-// with `src`, and `extend_left + w + extend_right <= dst_pitch`.
+#[derive(Clone, Copy)]
+struct PlaneExtendParams {
+    src_pitch: isize,
+    dst_pitch: isize,
+    w: usize,
+    h: usize,
+    et: usize,
+    el: usize,
+    eb: usize,
+    er: usize,
+    step: usize,
+    src_row_len: usize,
+    linesize: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_plane_extend(
+    src_pitch: i32,
+    dst_pitch: i32,
+    w: i32,
+    h: i32,
+    extend_top: i32,
+    extend_left: i32,
+    extend_bottom: i32,
+    extend_right: i32,
+    chroma_step: i32,
+    assert_line: u32,
+    assert_fn: &'static core::ffi::CStr,
+) -> Option<PlaneExtendParams> {
+    let linesize = i64::from(extend_left) + i64::from(extend_right) + i64::from(w);
+    c_assert!(
+        linesize <= i64::from(dst_pitch),
+        c"linesize <= dst_pitch",
+        c"upstream/aom/av1/encoder/extend.c",
+        assert_line,
+        assert_fn
+    );
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let w = usize::try_from(w).expect("w >= 0");
+    let h = usize::try_from(h).expect("h >= 0");
+    let el = usize::try_from(extend_left).expect("el >= 0");
+    let er = usize::try_from(extend_right).expect("er >= 0");
+    let et = usize::try_from(extend_top).expect("et >= 0");
+    let eb = usize::try_from(extend_bottom).expect("eb >= 0");
+    let step = usize::try_from(chroma_step).expect("step >= 0");
+    let linesize = usize::try_from(linesize).expect("linesize >= 0");
+    let src_row_len = if step == 1 {
+        w
+    } else {
+        (w - 1)
+            .checked_mul(step)
+            .and_then(|v| v.checked_add(1))
+            .expect("src_row_len overflow")
+    };
+    Some(PlaneExtendParams {
+        src_pitch: src_pitch as isize,
+        dst_pitch: dst_pitch as isize,
+        w,
+        h,
+        et,
+        el,
+        eb,
+        er,
+        step,
+        src_row_len,
+        linesize,
+    })
+}
+
+fn plan_frame_extend(
+    y_crop_w: i32,
+    y_crop_h: i32,
+    uv_crop_w: i32,
+    uv_crop_h: i32,
+    border: i32,
+    sx: i32,
+    sy: i32,
+    src_y_stride: i32,
+    dst_y_stride: i32,
+    src_uv_stride: i32,
+    dst_uv_stride: i32,
+    is_highbd: bool,
+    monochrome: bool,
+    src_v_is_null: bool,
+) -> ([Option<PlaneExtendParams>; 3], bool) {
+    let b = compute_frame_borders(y_crop_w, y_crop_h, border, sx, sy);
+    let (line, func) = if is_highbd {
+        (100, c"highbd_copy_and_extend_plane")
+    } else {
+        (56, c"copy_and_extend_plane")
+    };
+    let y = prepare_plane_extend(
+        src_y_stride,
+        dst_y_stride,
+        y_crop_w,
+        y_crop_h,
+        b.et_y,
+        b.el_y,
+        b.eb_y,
+        b.er_y,
+        1,
+        line,
+        func,
+    );
+    let uv = if monochrome {
+        None
+    } else {
+        let step = if !is_highbd && src_v_is_null { 2 } else { 1 };
+        prepare_plane_extend(
+            src_uv_stride,
+            dst_uv_stride,
+            uv_crop_w,
+            uv_crop_h,
+            b.et_uv,
+            b.el_uv,
+            b.eb_uv,
+            b.er_uv,
+            step,
+            line,
+            func,
+        )
+    };
+    ([y, uv, uv], !is_highbd && !monochrome && src_v_is_null)
+}
+
+#[inline]
+fn extend_row_p<T: Copy>(sr: &[T], dr: &mut [MaybeUninit<T>], p: &PlaneExtendParams) {
+    copy_and_extend_row(sr, dr, p.w, p.el, p.er, p.step);
+}
+
+fn plan_frame_extend_pack(
+    dims: [i32; 7],
+    strides: [i32; 4],
+    flags: [bool; 3],
+) -> ([Option<PlaneExtendParams>; 3], bool) {
+    let [yw, yh, uw, uh, b, sx, sy] = dims;
+    let [sy0, dy0, suv, duv] = strides;
+    let [hbd, mono, v_null] = flags;
+    plan_frame_extend(
+        yw, yh, uw, uh, b, sx, sy, sy0, dy0, suv, duv, hbd, mono, v_null,
+    )
+}
+
+// SAFETY: `src` must be valid for `p.h` rows separated by `p.src_pitch` elements
+// with `p.src_row_len` initialized elements per row; `dst` must be valid for rows
+// `-p.et..p.h + p.eb` separated by `p.dst_pitch` elements with `[-p.el..p.w + p.er]`
+// writable per row, non-aliasing with `src`.
+unsafe fn extend_plane_checked<T: Copy>(src: *const T, dst: *mut T, p: &PlaneExtendParams) {
+    let (el, ls, dp) = (p.el as isize, p.linesize, p.dst_pitch);
+    for row in 0..p.h {
+        let sr = core::slice::from_raw_parts(src.offset(row as isize * p.src_pitch), p.src_row_len);
+        let d = dst.offset(row as isize * dp - el).cast::<MaybeUninit<T>>();
+        extend_row_p(sr, core::slice::from_raw_parts_mut(d, ls), p);
+    }
+    let top = core::slice::from_raw_parts(dst.offset(-el).cast::<MaybeUninit<T>>(), ls);
+    for r in 0..p.et {
+        let d = dst.offset((r as isize - p.et as isize) * dp - el).cast();
+        core::slice::from_raw_parts_mut(d, ls).copy_from_slice(top);
+    }
+    let bp = dst
+        .offset((p.h as isize - 1) * dp - el)
+        .cast::<MaybeUninit<T>>();
+    let bot = core::slice::from_raw_parts(bp, ls);
+    for r in 0..p.eb {
+        let d = dst.offset((p.h as isize + r as isize) * dp - el).cast();
+        core::slice::from_raw_parts_mut(d, ls).copy_from_slice(bot);
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 unsafe fn copy_and_extend_plane_raw<T: Copy>(
     src: *const T,
@@ -175,75 +342,20 @@ unsafe fn copy_and_extend_plane_raw<T: Copy>(
     assert_line: u32,
     assert_fn: &'static core::ffi::CStr,
 ) {
-    let linesize = extend_left + extend_right + w;
-    if w <= 0 || h <= 0 {
-        c_assert!(
-            linesize <= dst_pitch,
-            c"linesize <= dst_pitch",
-            c"upstream/aom/av1/encoder/extend.c",
-            assert_line,
-            assert_fn
-        );
-        return;
-    }
-
-    let w_usize = w as usize;
-    let h_usize = h as usize;
-    let el = extend_left as usize;
-    let er = extend_right as usize;
-    let et = extend_top as usize;
-    let eb = extend_bottom as usize;
-    let step = chroma_step as usize;
-    let linesize_usize = linesize as usize;
-    let src_row_len = if step == 1 {
-        w_usize
-    } else {
-        (w_usize - 1) * step + 1
-    };
-    let src_pitch_isize = src_pitch as isize;
-    let dst_pitch_isize = dst_pitch as isize;
-
-    for row in 0..h_usize {
-        let src_row_ptr = src.offset(row as isize * src_pitch_isize);
-        let dst_row_ptr = dst
-            .offset(row as isize * dst_pitch_isize - el as isize)
-            .cast::<MaybeUninit<T>>();
-        let src_row = core::slice::from_raw_parts(src_row_ptr, src_row_len);
-        let dst_row = core::slice::from_raw_parts_mut(dst_row_ptr, linesize_usize);
-        copy_and_extend_row(src_row, dst_row, w_usize, el, er, step);
-    }
-
-    c_assert!(
-        linesize <= dst_pitch,
-        c"linesize <= dst_pitch",
-        c"upstream/aom/av1/encoder/extend.c",
+    if let Some(p) = prepare_plane_extend(
+        src_pitch,
+        dst_pitch,
+        w,
+        h,
+        extend_top,
+        extend_left,
+        extend_bottom,
+        extend_right,
+        chroma_step,
         assert_line,
-        assert_fn
-    );
-
-    let top_src_row = core::slice::from_raw_parts(
-        dst.offset(-(el as isize)).cast::<MaybeUninit<T>>(),
-        linesize_usize,
-    );
-    for r in 0..et {
-        let dst_row_ptr = dst
-            .offset((r as isize - et as isize) * dst_pitch_isize - el as isize)
-            .cast::<MaybeUninit<T>>();
-        let dst_row = core::slice::from_raw_parts_mut(dst_row_ptr, linesize_usize);
-        dst_row.copy_from_slice(top_src_row);
-    }
-
-    let bot_src_row = core::slice::from_raw_parts(
-        dst.offset((h_usize as isize - 1) * dst_pitch_isize - el as isize)
-            .cast::<MaybeUninit<T>>(),
-        linesize_usize,
-    );
-    for r in 0..eb {
-        let dst_row_ptr = dst
-            .offset((h_usize as isize + r as isize) * dst_pitch_isize - el as isize)
-            .cast::<MaybeUninit<T>>();
-        let dst_row = core::slice::from_raw_parts_mut(dst_row_ptr, linesize_usize);
-        dst_row.copy_from_slice(bot_src_row);
+        assert_fn,
+    ) {
+        extend_plane_checked(src, dst, &p);
     }
 }
 
@@ -255,136 +367,42 @@ pub unsafe extern "C-unwind" fn av1_copy_and_extend_frame(
     src: *const YV12_BUFFER_CONFIG,
     dst: *mut YV12_BUFFER_CONFIG,
 ) {
-    let src_ref = &*src;
-    let dst_ref = &*dst;
-    let y_crop_w = src_ref.c2rust_unnamed_1.c2rust_unnamed.y_crop_width;
-    let y_crop_h = src_ref.c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-    let uv_crop_w = src_ref.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width;
-    let uv_crop_h = src_ref.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height;
-    let borders = compute_frame_borders(
-        y_crop_w,
-        y_crop_h,
-        dst_ref.border,
-        src_ref.subsampling_x,
-        src_ref.subsampling_y,
+    let (s, d) = (&*src, &*dst);
+    let (hbd, mono) = (s.flags & YV12_FLAG_HIGHBITDEPTH != 0, s.monochrome != 0);
+    let sb = s.c2rust_unnamed_4.c2rust_unnamed;
+    let db = d.c2rust_unnamed_4.c2rust_unnamed;
+    let sw = s.c2rust_unnamed_1.c2rust_unnamed;
+    let sh = s.c2rust_unnamed_2.c2rust_unnamed;
+    let ss = s.c2rust_unnamed_3.c2rust_unnamed;
+    let ds = d.c2rust_unnamed_3.c2rust_unnamed;
+    let dims = [
+        sw.y_crop_width,
+        sh.y_crop_height,
+        sw.uv_crop_width,
+        sh.uv_crop_height,
+        d.border,
+        s.subsampling_x,
+        s.subsampling_y,
+    ];
+    let st = [ss.y_stride, ds.y_stride, ss.uv_stride, ds.uv_stride];
+    let (plans, v_u) = plan_frame_extend_pack(dims, st, [hbd, mono, sb.v_buffer.is_null()]);
+    let sv = if v_u {
+        sb.u_buffer.offset(1)
+    } else {
+        sb.v_buffer
+    };
+    let (srcs, dsts) = (
+        [sb.y_buffer, sb.u_buffer, sv],
+        [db.y_buffer, db.u_buffer, db.v_buffer],
     );
-
-    let src_y_stride = src_ref.c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let dst_y_stride = dst_ref.c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    let src_uv_stride = src_ref.c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-    let dst_uv_stride = dst_ref.c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-    let src_y = src_ref.c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let dst_y = dst_ref.c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-    let src_u = src_ref.c2rust_unnamed_4.c2rust_unnamed.u_buffer;
-    let dst_u = dst_ref.c2rust_unnamed_4.c2rust_unnamed.u_buffer;
-    let src_v = src_ref.c2rust_unnamed_4.c2rust_unnamed.v_buffer;
-    let dst_v = dst_ref.c2rust_unnamed_4.c2rust_unnamed.v_buffer;
-    let is_highbd = src_ref.flags & YV12_FLAG_HIGHBITDEPTH != 0;
-    let monochrome = src_ref.monochrome != 0;
-
-    if is_highbd {
-        copy_and_extend_plane_raw::<u16>(
-            CONVERT_TO_SHORTPTR(src_y),
-            src_y_stride,
-            CONVERT_TO_SHORTPTR(dst_y),
-            dst_y_stride,
-            y_crop_w,
-            y_crop_h,
-            borders.et_y,
-            borders.el_y,
-            borders.eb_y,
-            borders.er_y,
-            1,
-            100,
-            c"highbd_copy_and_extend_plane",
-        );
-        if !monochrome {
-            copy_and_extend_plane_raw::<u16>(
-                CONVERT_TO_SHORTPTR(src_u),
-                src_uv_stride,
-                CONVERT_TO_SHORTPTR(dst_u),
-                dst_uv_stride,
-                uv_crop_w,
-                uv_crop_h,
-                borders.et_uv,
-                borders.el_uv,
-                borders.eb_uv,
-                borders.er_uv,
-                1,
-                100,
-                c"highbd_copy_and_extend_plane",
-            );
-            copy_and_extend_plane_raw::<u16>(
-                CONVERT_TO_SHORTPTR(src_v),
-                src_uv_stride,
-                CONVERT_TO_SHORTPTR(dst_v),
-                dst_uv_stride,
-                uv_crop_w,
-                uv_crop_h,
-                borders.et_uv,
-                borders.el_uv,
-                borders.eb_uv,
-                borders.er_uv,
-                1,
-                100,
-                c"highbd_copy_and_extend_plane",
-            );
+    for ((p, &sp), &dp) in plans.iter().zip(&srcs).zip(&dsts) {
+        if let Some(p) = p {
+            if hbd {
+                extend_plane_checked::<u16>(CONVERT_TO_SHORTPTR(sp), CONVERT_TO_SHORTPTR(dp), p);
+            } else {
+                extend_plane_checked::<u8>(sp, dp, p);
+            }
         }
-        return;
-    }
-
-    copy_and_extend_plane_raw::<u8>(
-        src_y,
-        src_y_stride,
-        dst_y,
-        dst_y_stride,
-        y_crop_w,
-        y_crop_h,
-        borders.et_y,
-        borders.el_y,
-        borders.eb_y,
-        borders.er_y,
-        1,
-        56,
-        c"copy_and_extend_plane",
-    );
-    if !monochrome {
-        let chroma_step = if !src_v.is_null() { 1 } else { 2 };
-        let src_v_buffer = if !src_v.is_null() {
-            src_v
-        } else {
-            src_u.offset(1)
-        };
-        copy_and_extend_plane_raw::<u8>(
-            src_u,
-            src_uv_stride,
-            dst_u,
-            dst_uv_stride,
-            uv_crop_w,
-            uv_crop_h,
-            borders.et_uv,
-            borders.el_uv,
-            borders.eb_uv,
-            borders.er_uv,
-            chroma_step,
-            56,
-            c"copy_and_extend_plane",
-        );
-        copy_and_extend_plane_raw::<u8>(
-            src_v_buffer,
-            src_uv_stride,
-            dst_v,
-            dst_uv_stride,
-            uv_crop_w,
-            uv_crop_h,
-            borders.et_uv,
-            borders.el_uv,
-            borders.eb_uv,
-            borders.er_uv,
-            chroma_step,
-            56,
-            c"copy_and_extend_plane",
-        );
     }
 }
 
@@ -645,5 +663,17 @@ mod tests {
         assert_eq!(&dst_y[11 * 96 + 8..11 * 96 + 12], &[10, 11, 12, 13]);
         // Right border of row 11 should replicate 13
         assert_eq!(dst_y[11 * 96 + 12], 13);
+    }
+
+    #[test]
+    #[should_panic(expected = "el >= 0")]
+    fn prepare_plane_extend_rejects_negative_border() {
+        let _ = prepare_plane_extend(16, 32, 8, 8, 0, -1, 0, 0, 1, 56, c"copy_and_extend_plane");
+    }
+
+    #[test]
+    #[should_panic(expected = "step >= 0")]
+    fn prepare_plane_extend_rejects_negative_step() {
+        let _ = prepare_plane_extend(16, 32, 8, 8, 0, 0, 0, 0, -1, 56, c"copy_and_extend_plane");
     }
 }

@@ -16,8 +16,8 @@ use core::mem::MaybeUninit;
 use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::common::blockd::{
-    av1_get_block_dimensions, has_second_ref, have_newmv_in_inter_mode, is_global_mv_block,
-    is_inter_block, is_inter_mode,
+    av1_get_block_dimensions, have_newmv_in_inter_mode, is_inter_mode, mbmi_has_second_ref,
+    mbmi_is_global_mv_block, mbmi_is_inter,
 };
 use crate::av1::common::cfl::is_cfl_allowed;
 use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels_log2_lookup};
@@ -2294,6 +2294,186 @@ pub(crate) mod core_impl {
     pub(crate) fn next_winner_mode_count(current: i32, max_winner_mode_count: i32) -> i32 {
         (current + 1).min(max_winner_mode_count)
     }
+
+    #[inline]
+    pub(crate) fn apply_mode_eval_params(
+        oxcf: &AV1EncoderConfig,
+        sf: &SPEED_FEATURES,
+        wmp: &WinnerModeParams,
+        coded_lossless: bool,
+        txfm_params: &mut TxfmSearchParams,
+        mode_eval_type: MODE_EVAL_TYPE,
+    ) -> (Option<(i32, i32)>, bool) {
+        let cfg = ModeEvalConfig {
+            dist_metric: oxcf.tune_cfg.dist_metric,
+            fast_intra_tx_type_search: sf.tx_sf.tx_type_search.fast_intra_tx_type_search,
+            use_intra_default_tx_only: oxcf.txfm_cfg.use_intra_default_tx_only,
+            fast_inter_tx_type_prob_thresh: sf.tx_sf.tx_type_search.fast_inter_tx_type_prob_thresh,
+            enable_winner_mode_for_use_tx_domain_dist: sf
+                .winner_mode_sf
+                .enable_winner_mode_for_use_tx_domain_dist,
+            enable_winner_mode_for_coeff_opt: sf.winner_mode_sf.enable_winner_mode_for_coeff_opt,
+            enable_winner_mode_for_tx_size_srch: sf
+                .winner_mode_sf
+                .enable_winner_mode_for_tx_size_srch,
+            winner_mode_tx_type_pruning: sf.tx_sf.tx_type_search.winner_mode_tx_type_pruning,
+            base_prune_2d_txfm_mode: sf.tx_sf.tx_type_search.prune_2d_txfm_mode as i32,
+            coded_lossless,
+        };
+        let coeff_opt = if let Some(d) = compute_mode_eval_params(
+            &cfg,
+            &wmp.skip_txfm_level,
+            &wmp.predict_dc_level,
+            &wmp.use_transform_domain_distortion,
+            &wmp.tx_domain_dist_threshold,
+            &wmp.tx_size_search_methods,
+            mode_eval_type,
+        ) {
+            txfm_params.use_qm_dist_metric = d.use_qm_dist_metric;
+            txfm_params.default_inter_tx_type_prob_thresh = d.default_inter_tx_type_prob_thresh;
+            txfm_params.use_default_intra_tx_type = d.use_default_intra_tx_type;
+            txfm_params.use_derived_intra_tx_type_set = d.use_derived_intra_tx_type_set;
+            txfm_params.skip_txfm_level = d.skip_txfm_level;
+            txfm_params.predict_dc_level = d.predict_dc_level;
+            txfm_params.use_transform_domain_distortion = d.use_transform_domain_distortion;
+            txfm_params.tx_domain_dist_threshold = d.tx_domain_dist_threshold;
+            txfm_params.tx_size_search_method = d.tx_size_search_method;
+            txfm_params.tx_mode_search_type = d.tx_mode_search_type;
+            txfm_params.prune_2d_txfm_mode = d.prune_2d_txfm_mode;
+            Some((d.coeff_opt_enable_winner, d.coeff_opt_is_winner))
+        } else {
+            txfm_params.use_qm_dist_metric =
+                i32::from(cfg.dist_metric as u32 == AOM_DIST_METRIC_QM_PSNR as u32);
+            None
+        };
+        let changed = txfm_params.mode_eval_type != mode_eval_type as i32;
+        txfm_params.mode_eval_type = mode_eval_type as i32;
+        (coeff_opt, changed)
+    }
+
+    #[inline]
+    pub(crate) fn is_winner_mode_processing_enabled_ref(
+        oxcf: &AV1EncoderConfig,
+        sf: &SPEED_FEATURES,
+        seg_opt_type: u8,
+        qindex: i32,
+        source_variance: u32,
+        mbmi: &MB_MODE_INFO,
+        is_inter_blk: bool,
+        actual_txfm_skip: i32,
+    ) -> i32 {
+        let input = WinnerModeEnabledInput {
+            qindex,
+            source_variance,
+            prune_winner_mode_eval_level: sf.winner_mode_sf.prune_winner_mode_eval_level,
+            perform_coeff_opt: sf.rd_sf.perform_coeff_opt,
+            use_txfm_skip: mbmi.skip_txfm as i32,
+            actual_txfm_skip,
+            best_mode: mbmi.mode,
+            is_inter_blk,
+            fast_inter_tx_type_prob_thresh: sf.tx_sf.tx_type_search.fast_inter_tx_type_prob_thresh,
+            use_inter_dct_only: oxcf.txfm_cfg.use_inter_dct_only,
+            fast_intra_tx_type_search: sf.tx_sf.tx_type_search.fast_intra_tx_type_search,
+            use_intra_default_tx_only: oxcf.txfm_cfg.use_intra_default_tx_only,
+            use_intra_dct_only: oxcf.txfm_cfg.use_intra_dct_only,
+            enable_winner_mode_for_coeff_opt: sf.winner_mode_sf.enable_winner_mode_for_coeff_opt,
+            seg_opt_type,
+            enable_winner_mode_for_tx_size_srch: sf
+                .winner_mode_sf
+                .enable_winner_mode_for_tx_size_srch,
+        };
+        is_winner_mode_processing_enabled(&input)
+    }
+
+    #[inline]
+    pub(crate) fn global_mv_bias_for_mbmi(
+        pct: f32,
+        fi: bool,
+        mbmi: &MB_MODE_INFO,
+        gm: &[WarpedMotionParams; REF_FRAMES as usize],
+    ) -> f32 {
+        if pct <= 0.0f32 || fi {
+            return 0.0f32;
+        }
+        let rf = mbmi.ref_frame;
+        let f1 = mbmi_is_global_mv_block(mbmi, gm[rf[0] as usize].wmtype);
+        let f2 = !f1
+            && mbmi_has_second_ref(mbmi)
+            && mbmi_is_global_mv_block(mbmi, gm[rf[1] as usize].wmtype);
+        get_global_mv_mode_bias(pct, fi, mbmi.mode, f1, f2)
+    }
+
+    #[inline]
+    pub(crate) fn increase_motion_mode_rate_isf(
+        isf: &INTER_MODE_SPEED_FEATURES,
+        mbmi: &MB_MODE_INFO,
+        fi: bool,
+        gm: &[WarpedMotionParams; REF_FRAMES as usize],
+        rate: i32,
+    ) -> i32 {
+        increase_motion_mode_rate(
+            mbmi.motion_mode,
+            mbmi.mode,
+            isf.bias_warp_mode_rd_scale_pct,
+            isf.bias_obmc_mode_rd_scale_pct,
+            || global_mv_bias_for_mbmi(isf.bias_gm_mode_rd_scale_pct, fi, mbmi, gm),
+            rate,
+        )
+    }
+
+    #[inline]
+    pub(crate) fn should_store_winner_mode(
+        multi_winner_mode_type: i32,
+        this_rd: i64,
+        intra_only: bool,
+        is_palette_mode: bool,
+    ) -> Option<i32> {
+        if multi_winner_mode_type == MULTI_WINNER_MODE_OFF as i32
+            || this_rd == i64::MAX
+            || (!intra_only && is_palette_mode)
+        {
+            return None;
+        }
+        Some(winner_mode_count_allowed[multi_winner_mode_type as usize])
+    }
+}
+
+#[inline]
+fn visible_dims_p(d: [i32; 8], bs: BLOCK_SIZE, cl: bool) -> (i32, i32, i32) {
+    core_impl::get_visible_dimensions(d[0], d[1], d[2], d[3], bs, d[4], d[5], d[6], d[7], cl)
+}
+
+#[inline]
+fn is_wmp_p(
+    ox: &AV1EncoderConfig,
+    sf: &SPEED_FEATURES,
+    m: &MB_MODE_INFO,
+    seg: u8,
+    q: i32,
+    sv: u32,
+    skip: i32,
+) -> i32 {
+    core_impl::is_winner_mode_processing_enabled_ref(ox, sf, seg, q, sv, m, mbmi_is_inter(m), skip)
+}
+
+#[inline]
+fn copy_mu<T: Copy>(dst: &mut [MaybeUninit<T>], src: &[MaybeUninit<T>]) {
+    core_impl::copy_uninit_slice(dst, src);
+}
+
+#[inline]
+fn insert_winner_slot(
+    cnt: i32,
+    mc: i32,
+    this_rd: i64,
+    rds: &[i64],
+    slots: &mut [MaybeUninit<WinnerModeStats>],
+) -> Option<(usize, i32)> {
+    let idx = core_impl::find_winner_mode_insert_idx(cnt, rds, mc, this_rd)?;
+    if cnt != 0 {
+        core_impl::shift_winner_mode_slots(slots, idx);
+    }
+    Some((idx, core_impl::next_winner_mode_count(cnt, mc)))
 }
 
 // SAFETY: caller guarantees `xd` and `mbmi_ext` are valid non-overlapping
@@ -2305,25 +2485,13 @@ pub(crate) unsafe extern "C-unwind" fn av1_copy_usable_ref_mv_stack_and_weight(
     mbmi_ext: *mut MB_MODE_INFO_EXT,
     ref_frame: MV_REFERENCE_FRAME,
 ) {
-    let rf = ref_frame as usize;
-    let n = USABLE_REF_MV_STACK_SIZE as usize;
-    let src_w =
-        core::slice::from_raw_parts((&raw const (*xd).weight[rf]).cast::<MaybeUninit<u16>>(), n);
-    let dst_w = core::slice::from_raw_parts_mut(
-        (&raw mut (*mbmi_ext).weight[rf]).cast::<MaybeUninit<u16>>(),
-        n,
-    );
-    core_impl::copy_uninit_slice(dst_w, src_w);
-
-    let src_mv = core::slice::from_raw_parts(
-        (&raw const (*xd).ref_mv_stack[rf]).cast::<MaybeUninit<CANDIDATE_MV>>(),
-        n,
-    );
-    let dst_mv = core::slice::from_raw_parts_mut(
-        (&raw mut (*mbmi_ext).ref_mv_stack[rf]).cast::<MaybeUninit<CANDIDATE_MV>>(),
-        n,
-    );
-    core_impl::copy_uninit_slice(dst_mv, src_mv);
+    let (rf, n) = (ref_frame as usize, USABLE_REF_MV_STACK_SIZE as usize);
+    let sw = core::slice::from_raw_parts((&raw const (*xd).weight[rf]).cast(), n);
+    let dw = core::slice::from_raw_parts_mut((&raw mut (*mbmi_ext).weight[rf]).cast(), n);
+    copy_mu::<u16>(dw, sw);
+    let sm = core::slice::from_raw_parts((&raw const (*xd).ref_mv_stack[rf]).cast(), n);
+    let dm = core::slice::from_raw_parts_mut((&raw mut (*mbmi_ext).ref_mv_stack[rf]).cast(), n);
+    copy_mu::<CANDIDATE_MV>(dm, sm);
 }
 
 #[inline]
@@ -2341,15 +2509,9 @@ pub(crate) unsafe extern "C-unwind" fn check_txfm_eval(
     level: i32,
     is_luma_only: i32,
 ) -> i32 {
-    core_impl::check_txfm_eval(
-        (*x).qindex,
-        (*x).source_variance,
-        bsize,
-        best_skip_rd,
-        skip_rd,
-        level,
-        is_luma_only,
-    )
+    let q = *(&raw const (*x).qindex);
+    let sv = *(&raw const (*x).source_variance);
+    core_impl::check_txfm_eval(q, sv, bsize, best_skip_rd, skip_rd, level, is_luma_only)
 }
 
 // SAFETY: caller guarantees `cpi` and `mbmi` point to valid initialized structs
@@ -2359,22 +2521,9 @@ pub(crate) unsafe extern "C-unwind" fn get_global_mv_mode_bias(
     cpi: *const AV1_COMP,
     mbmi: *const MB_MODE_INFO,
 ) -> f32 {
-    let pct = (*cpi).sf.inter_sf.bias_gm_mode_rd_scale_pct;
-    let force_int = (*cpi).common.features.cur_frame_force_integer_mv;
-    if pct <= 0.0f32 || force_int {
-        return 0.0f32;
-    }
-    let first_is_gm = is_global_mv_block(
-        mbmi,
-        (*cpi).common.global_motion[(*mbmi).ref_frame[0] as usize].wmtype,
-    ) != 0;
-    let second_is_gm = !first_is_gm
-        && has_second_ref(mbmi) != 0
-        && is_global_mv_block(
-            mbmi,
-            (*cpi).common.global_motion[(*mbmi).ref_frame[1] as usize].wmtype,
-        ) != 0;
-    core_impl::get_global_mv_mode_bias(pct, force_int, (*mbmi).mode, first_is_gm, second_is_gm)
+    let pct = *(&raw const (*cpi).sf.inter_sf.bias_gm_mode_rd_scale_pct);
+    let fi = *(&raw const (*cpi).common.features.cur_frame_force_integer_mv);
+    core_impl::global_mv_bias_for_mbmi(pct, fi, &*mbmi, &*(&raw const (*cpi).common.global_motion))
 }
 
 #[inline]
@@ -2396,14 +2545,9 @@ pub(crate) unsafe extern "C-unwind" fn get_txfm_rd_gate_level(
     tx_search_case: TX_SEARCH_CASE,
     eval_motion_mode: i32,
 ) -> i32 {
-    let levels = &*(txfm_rd_gate_level as *const [i32; 3]);
-    core_impl::get_txfm_rd_gate_level(
-        is_masked_compound_enabled,
-        levels,
-        bsize,
-        tx_search_case,
-        eval_motion_mode,
-    )
+    let l = &*(txfm_rd_gate_level as *const [i32; 3]);
+    let (m, tc, em) = (is_masked_compound_enabled, tx_search_case, eval_motion_mode);
+    core_impl::get_txfm_rd_gate_level(m, l, bsize, tc, em)
 }
 
 // SAFETY: caller guarantees `x` points to an initialized `MACROBLOCK`, `plane`
@@ -2422,24 +2566,17 @@ pub(crate) unsafe extern "C-unwind" fn get_visible_dimensions(
     visible_cols: *mut i32,
     visible_rows: *mut i32,
 ) -> i32 {
-    let pd = (*x).e_mbd.plane.as_ptr().offset(plane as isize);
-    let (vc, vr, clipped) = core_impl::get_visible_dimensions(
-        (*x).pix_to_bottom_edge,
-        (*x).pix_to_right_edge,
-        (*pd).subsampling_x,
-        (*pd).subsampling_y,
-        plane_bsize,
-        blk_col,
-        blk_row,
-        cols,
-        rows,
-        clip_dims,
-    );
+    let pd = &raw const (*x).e_mbd.plane[plane as usize];
+    let pb = *(&raw const (*x).pix_to_bottom_edge);
+    let pr = *(&raw const (*x).pix_to_right_edge);
+    let sx = *(&raw const (*pd).subsampling_x);
+    let sy = *(&raw const (*pd).subsampling_y);
+    let d = [pb, pr, sx, sy, blk_col, blk_row, cols, rows];
+    let (vc, vr, cl) = visible_dims_p(d, plane_bsize, clip_dims);
     if !visible_cols.is_null() && !visible_rows.is_null() {
-        *visible_cols = vc;
-        *visible_rows = vr;
+        (*visible_cols, *visible_rows) = (vc, vr);
     }
-    clipped
+    cl
 }
 
 // SAFETY: caller guarantees `cpi` and `this_mbmi` point to valid initialized
@@ -2451,15 +2588,10 @@ pub(crate) unsafe extern "C-unwind" fn increase_motion_mode_rate(
     this_mbmi: *const MB_MODE_INFO,
     rate: i32,
 ) -> i32 {
-    let inter_sf = &raw const (*cpi).sf.inter_sf;
-    core_impl::increase_motion_mode_rate(
-        (*this_mbmi).motion_mode,
-        (*this_mbmi).mode,
-        (*inter_sf).bias_warp_mode_rd_scale_pct,
-        (*inter_sf).bias_obmc_mode_rd_scale_pct,
-        || get_global_mv_mode_bias(cpi, this_mbmi),
-        rate,
-    )
+    let isf = &*(&raw const (*cpi).sf.inter_sf);
+    let fi = *(&raw const (*cpi).common.features.cur_frame_force_integer_mv);
+    let gm = &*(&raw const (*cpi).common.global_motion);
+    core_impl::increase_motion_mode_rate_isf(isf, &*this_mbmi, fi, gm, rate)
 }
 
 #[inline]
@@ -2476,28 +2608,11 @@ pub(crate) unsafe extern "C-unwind" fn is_winner_mode_processing_enabled(
     mbmi: *mut MB_MODE_INFO,
     actual_txfm_skip: i32,
 ) -> i32 {
-    let sf = &raw const (*cpi).sf;
-    let input = core_impl::WinnerModeEnabledInput {
-        qindex: (*x).qindex,
-        source_variance: (*x).source_variance,
-        prune_winner_mode_eval_level: (*sf).winner_mode_sf.prune_winner_mode_eval_level,
-        perform_coeff_opt: (*sf).rd_sf.perform_coeff_opt,
-        use_txfm_skip: (*mbmi).skip_txfm as i32,
-        actual_txfm_skip,
-        best_mode: (*mbmi).mode,
-        is_inter_blk: is_inter_block(mbmi) != 0,
-        fast_inter_tx_type_prob_thresh: (*sf).tx_sf.tx_type_search.fast_inter_tx_type_prob_thresh,
-        use_inter_dct_only: (*cpi).oxcf.txfm_cfg.use_inter_dct_only,
-        fast_intra_tx_type_search: (*sf).tx_sf.tx_type_search.fast_intra_tx_type_search,
-        use_intra_default_tx_only: (*cpi).oxcf.txfm_cfg.use_intra_default_tx_only,
-        use_intra_dct_only: (*cpi).oxcf.txfm_cfg.use_intra_dct_only,
-        enable_winner_mode_for_coeff_opt: (*sf).winner_mode_sf.enable_winner_mode_for_coeff_opt,
-        seg_opt_type: (*cpi).optimize_seg_arr[(*mbmi).segment_id() as usize],
-        enable_winner_mode_for_tx_size_srch: (*sf)
-            .winner_mode_sf
-            .enable_winner_mode_for_tx_size_srch,
-    };
-    core_impl::is_winner_mode_processing_enabled(&input)
+    let (ox, sf, m) = (&*(&raw const (*cpi).oxcf), &*(&raw const (*cpi).sf), &*mbmi);
+    let seg = *(&raw const (*cpi).optimize_seg_arr[m.segment_id() as usize]);
+    let q = *(&raw const (*x).qindex);
+    let sv = *(&raw const (*x).source_variance);
+    is_wmp_p(ox, sf, m, seg, q, sv, actual_txfm_skip)
 }
 
 // SAFETY: caller guarantees `xd` is valid and `num_planes` is in
@@ -2509,8 +2624,8 @@ pub(crate) unsafe extern "C-unwind" fn restore_dst_buf(
     num_planes: i32,
 ) {
     for i in 0..(num_planes as usize) {
-        (*xd).plane[i].dst.buf = dst.plane[i];
-        (*xd).plane[i].dst.stride = dst.stride[i];
+        *(&raw mut (*xd).plane[i].dst.buf) = dst.plane[i];
+        *(&raw mut (*xd).plane[i].dst.stride) = dst.stride[i];
     }
 }
 
@@ -2519,7 +2634,8 @@ pub(crate) unsafe extern "C-unwind" fn select_tx_mode(
     cm: *const AV1_COMMON,
     tx_size_search_method: TX_SIZE_SEARCH_METHOD,
 ) -> TX_MODE {
-    core_impl::select_tx_mode((*cm).features.coded_lossless, tx_size_search_method)
+    let cl = *(&raw const (*cm).features.coded_lossless);
+    core_impl::select_tx_mode(cl, tx_size_search_method)
 }
 
 // SAFETY: caller guarantees `cpi` and `x` point to valid initialized structs
@@ -2530,60 +2646,18 @@ pub(crate) unsafe extern "C-unwind" fn set_mode_eval_params(
     x: *mut MACROBLOCK,
     mode_eval_type: MODE_EVAL_TYPE,
 ) {
-    let cm = &raw const (*cpi).common;
-    let sf = &raw const (*cpi).sf;
-    let wmp = &raw const (*cpi).winner_mode_params;
-    let txfm_params = &raw mut (*x).txfm_search_params;
-    let cfg = core_impl::ModeEvalConfig {
-        dist_metric: (*cpi).oxcf.tune_cfg.dist_metric,
-        fast_intra_tx_type_search: (*sf).tx_sf.tx_type_search.fast_intra_tx_type_search,
-        use_intra_default_tx_only: (*cpi).oxcf.txfm_cfg.use_intra_default_tx_only,
-        fast_inter_tx_type_prob_thresh: (*sf).tx_sf.tx_type_search.fast_inter_tx_type_prob_thresh,
-        enable_winner_mode_for_use_tx_domain_dist: (*sf)
-            .winner_mode_sf
-            .enable_winner_mode_for_use_tx_domain_dist,
-        enable_winner_mode_for_coeff_opt: (*sf).winner_mode_sf.enable_winner_mode_for_coeff_opt,
-        enable_winner_mode_for_tx_size_srch: (*sf)
-            .winner_mode_sf
-            .enable_winner_mode_for_tx_size_srch,
-        winner_mode_tx_type_pruning: (*sf).tx_sf.tx_type_search.winner_mode_tx_type_pruning,
-        base_prune_2d_txfm_mode: (*sf).tx_sf.tx_type_search.prune_2d_txfm_mode as i32,
-        coded_lossless: (*cm).features.coded_lossless,
-    };
-    if let Some(d) = core_impl::compute_mode_eval_params(
-        &cfg,
-        &(*wmp).skip_txfm_level,
-        &(*wmp).predict_dc_level,
-        &(*wmp).use_transform_domain_distortion,
-        &(*wmp).tx_domain_dist_threshold,
-        &(*wmp).tx_size_search_methods,
-        mode_eval_type,
-    ) {
-        (*txfm_params).use_qm_dist_metric = d.use_qm_dist_metric;
-        (*txfm_params).default_inter_tx_type_prob_thresh = d.default_inter_tx_type_prob_thresh;
-        (*txfm_params).use_default_intra_tx_type = d.use_default_intra_tx_type;
-        (*txfm_params).use_derived_intra_tx_type_set = d.use_derived_intra_tx_type_set;
-        (*txfm_params).skip_txfm_level = d.skip_txfm_level;
-        (*txfm_params).predict_dc_level = d.predict_dc_level;
-        (*txfm_params).use_transform_domain_distortion = d.use_transform_domain_distortion;
-        (*txfm_params).tx_domain_dist_threshold = d.tx_domain_dist_threshold;
-        (*txfm_params).tx_size_search_method = d.tx_size_search_method;
-        (*txfm_params).tx_mode_search_type = d.tx_mode_search_type;
-        (*txfm_params).prune_2d_txfm_mode = d.prune_2d_txfm_mode;
-        get_rd_opt_coeff_thresh(
-            (*wmp).coeff_opt_thresholds.as_ptr() as *const [u32; 2],
-            txfm_params,
-            d.coeff_opt_enable_winner,
-            d.coeff_opt_is_winner,
-        );
-    } else {
-        (*txfm_params).use_qm_dist_metric =
-            i32::from(cfg.dist_metric as u32 == AOM_DIST_METRIC_QM_PSNR as u32);
+    let (ox, sf) = (&*(&raw const (*cpi).oxcf), &*(&raw const (*cpi).sf));
+    let wmp = &*(&raw const (*cpi).winner_mode_params);
+    let cl = *(&raw const (*cpi).common.features.coded_lossless);
+    let tp = &raw mut (*x).txfm_search_params;
+    let (co, chg) = core_impl::apply_mode_eval_params(ox, sf, wmp, cl, &mut *tp, mode_eval_type);
+    if let Some((ew, iw)) = co {
+        let thr = wmp.coeff_opt_thresholds.as_ptr() as *const [u32; 2];
+        get_rd_opt_coeff_thresh(thr, tp, ew, iw);
     }
-    if (*txfm_params).mode_eval_type != mode_eval_type as i32 {
-        reset_mb_rd_record((*x).txfm_search_info.mb_rd_record);
+    if chg {
+        reset_mb_rd_record(*(&raw const (*x).txfm_search_info.mb_rd_record));
     }
-    (*txfm_params).mode_eval_type = mode_eval_type as i32;
 }
 
 // SAFETY: caller guarantees `cm`, `winner_mode_params`, and `txfm_params` point
@@ -2596,14 +2670,12 @@ pub(crate) unsafe extern "C-unwind" fn set_tx_size_search_method(
     enable_winner_mode_for_tx_size_srch: i32,
     is_winner_mode: i32,
 ) {
-    let (method, tx_mode) = core_impl::compute_tx_size_search_method(
-        (*cm).features.coded_lossless,
-        &(*winner_mode_params).tx_size_search_methods,
-        enable_winner_mode_for_tx_size_srch,
-        is_winner_mode,
-    );
-    (*txfm_params).tx_size_search_method = method;
-    (*txfm_params).tx_mode_search_type = tx_mode;
+    let cl = *(&raw const (*cm).features.coded_lossless);
+    let ms = &*(&raw const (*winner_mode_params).tx_size_search_methods);
+    let (en, win) = (enable_winner_mode_for_tx_size_srch, is_winner_mode);
+    let (m, tm) = core_impl::compute_tx_size_search_method(cl, ms, en, win);
+    *(&raw mut (*txfm_params).tx_size_search_method) = m;
+    *(&raw mut (*txfm_params).tx_mode_search_type) = tm;
 }
 
 // SAFETY: caller guarantees `cm`, `(*cm).seq_params`, and `x` point to valid
@@ -2614,11 +2686,9 @@ pub(crate) unsafe extern "C-unwind" fn store_cfl_required_rdo(
     x: *const MACROBLOCK,
 ) -> CFL_ALLOWED_TYPE {
     let xd = &raw const (*x).e_mbd;
-    core_impl::store_cfl_required_rdo(
-        (*(*cm).seq_params).monochrome != 0,
-        (*xd).is_chroma_ref,
-        || is_cfl_allowed(xd),
-    )
+    let mono = *(&raw const (**(&raw const (*cm).seq_params)).monochrome) != 0;
+    let cr = *(&raw const (*xd).is_chroma_ref);
+    core_impl::store_cfl_required_rdo(mono, cr, || is_cfl_allowed(xd))
 }
 
 // SAFETY: caller guarantees `cpi`, `x`, and `mbmi` are valid, `(*x).winner_mode_stats`
@@ -2641,85 +2711,48 @@ pub(crate) unsafe extern "C-unwind" fn store_winner_mode_stats(
     multi_winner_mode_type: i32,
     txfm_search_done: i32,
 ) {
-    let cm = &raw const (*cpi).common;
-    let is_palette_mode = (*mbmi).palette_mode_info.palette_size[PLANE_TYPE_Y as usize] > 0;
-    if multi_winner_mode_type == MULTI_WINNER_MODE_OFF as i32 || this_rd == i64::MAX {
-        return;
-    }
-    let intra_only = frame_is_intra_only(cm) != 0;
-    if !intra_only && is_palette_mode {
-        return;
-    }
-    let max_winner_mode_count = winner_mode_count_allowed[multi_winner_mode_type as usize];
-    let winner_mode_stats = (*x).winner_mode_stats;
-    let count = (*x).winner_mode_count;
-    let mut existing_rds = [0i64; 3];
-    let read_len = if count > 0 {
-        (count as usize).min(existing_rds.len())
-    } else {
-        0
-    };
-    for (i, slot) in existing_rds[..read_len].iter_mut().enumerate() {
-        *slot = (*winner_mode_stats.add(i)).rd;
-    }
-    let Some(mode_idx) = core_impl::find_winner_mode_insert_idx(
-        count,
-        &existing_rds[..read_len],
-        max_winner_mode_count,
-        this_rd,
-    ) else {
+    let io = frame_is_intra_only(&raw const (*cpi).common) != 0;
+    let plt = *(&raw const (*mbmi).palette_mode_info.palette_size[0]) > 0;
+    let mt = multi_winner_mode_type;
+    let Some(mc) = core_impl::should_store_winner_mode(mt, this_rd, io, plt) else {
         return;
     };
-    if count != 0 {
-        let slots = core::slice::from_raw_parts_mut(
-            winner_mode_stats as *mut MaybeUninit<WinnerModeStats>,
-            max_winner_mode_count as usize,
-        );
-        core_impl::shift_winner_mode_slots(slots, mode_idx);
+    let st = *(&raw const (*x).winner_mode_stats);
+    let cnt = *(&raw const (*x).winner_mode_count);
+    let (mut rds, rlen) = ([0i64; 3], (cnt.max(0) as usize).min(3));
+    for (i, s) in rds[..rlen].iter_mut().enumerate() {
+        *s = *(&raw const (*st.add(i)).rd);
     }
-    let dst = winner_mode_stats.add(mode_idx);
+    let slots = core::slice::from_raw_parts_mut(st.cast(), mc as usize);
+    let Some((idx, next_cnt)) = insert_winner_slot(cnt, mc, this_rd, &rds[..rlen], slots) else {
+        return;
+    };
+    let dst = st.add(idx);
     (&raw mut (*dst).mbmi).write(*mbmi);
     (&raw mut (*dst).rd).write(this_rd);
     (&raw mut (*dst).mode_index).write(mode_index);
-    if !intra_only && !rd_cost.is_null() && !rd_cost_y.is_null() && !rd_cost_uv.is_null() {
-        let xd = &raw const (*x).e_mbd;
-        let skip_ctx = av1_get_skip_txfm_context(xd) as usize;
-        let skip_flag = core_impl::winner_mode_skip_txfm_flag(
-            mode_index,
-            (*mbmi).skip_txfm,
-            (*rd_cost).skip_txfm,
-        );
+    if !io && !rd_cost.is_null() && !rd_cost_y.is_null() && !rd_cost_uv.is_null() {
         (&raw mut (*dst).rd_cost).write(*rd_cost);
         if txfm_search_done != 0 {
-            let skip_rate = (*x).mode_costs.skip_txfm_cost[skip_ctx][skip_flag];
-            let scaled_skip_rate = increase_motion_mode_rate(cpi, mbmi, skip_rate);
-            (&raw mut (*dst).rate_y).write((*rd_cost_y).rate + scaled_skip_rate);
-            (&raw mut (*dst).rate_uv).write((*rd_cost_uv).rate);
+            let ctx = av1_get_skip_txfm_context(&raw const (*x).e_mbd) as usize;
+            let ms = *(&raw const (*mbmi).skip_txfm);
+            let rs = *(&raw const (*rd_cost).skip_txfm);
+            let sf = core_impl::winner_mode_skip_txfm_flag(mode_index, ms, rs);
+            let sc = *(&raw const (*x).mode_costs.skip_txfm_cost[ctx][sf]);
+            let sr = increase_motion_mode_rate(cpi, mbmi, sc);
+            (&raw mut (*dst).rate_y).write(*(&raw const (*rd_cost_y).rate) + sr);
+            (&raw mut (*dst).rate_uv).write(*(&raw const (*rd_cost_uv).rate));
         }
     }
     if !color_map.is_null() {
-        let xd = &raw const (*x).e_mbd;
-        let mut block_width = 0i32;
-        let mut block_height = 0i32;
-        av1_get_block_dimensions(
-            bsize,
-            AOM_PLANE_Y,
-            xd,
-            &raw mut block_width,
-            &raw mut block_height,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        );
-        let len = (block_width * block_height) as usize;
-        let src_map = core::slice::from_raw_parts(color_map as *const MaybeUninit<u8>, len);
-        let dst_map = core::slice::from_raw_parts_mut(
-            (&raw mut (*dst).color_index_map) as *mut MaybeUninit<u8>,
-            len,
-        );
-        core_impl::copy_uninit_slice(dst_map, src_map);
+        let (mut bw, mut bh, n, xd) = (0, 0, core::ptr::null_mut(), &raw const (*x).e_mbd);
+        av1_get_block_dimensions(bsize, 0, xd, &raw mut bw, &raw mut bh, n, n);
+        let len = (bw * bh) as usize;
+        let dm = core::slice::from_raw_parts_mut((&raw mut (*dst).color_index_map).cast(), len);
+        let sm = core::slice::from_raw_parts(color_map.cast(), len);
+        copy_mu::<u8>(dm, sm);
     }
-    (*x).winner_mode_count =
-        core_impl::next_winner_mode_count((*x).winner_mode_count, max_winner_mode_count);
+    *(&raw mut (*x).winner_mode_count) = next_cnt;
 }
 
 // SAFETY: caller guarantees `xd` is valid, `dst_bufs` points to at least 2
