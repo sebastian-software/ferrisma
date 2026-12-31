@@ -11,8 +11,6 @@
 
 // Ported from upstream/aom/av1/encoder/mcomp.c.
 
-use ::core::mem::MaybeUninit;
-
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::avg::{aom_int_pro_col_c, aom_int_pro_row_c, aom_vector_var_c};
 use crate::aom_dsp::variance::{
@@ -21,12 +19,6 @@ use crate::aom_dsp::variance::{
 };
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
 use crate::av1::common::blockd::is_cur_buf_hbd;
-use crate::av1::common::common_data::{
-    block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
-};
-use crate::av1::common::mv::{
-    clamp_fullmv, convert_fullmv_to_mv, get_fullmv_from_mv, get_mv_from_fullmv, kZeroFullMv,
-};
 use crate::av1::common::mvref_common::{av1_is_dv_valid, av1_selectSamples, lower_mv_precision};
 use crate::av1::common::reconinter::av1_setup_pre_planes;
 use crate::av1::common::scale::av1_is_scaled;
@@ -89,8 +81,10 @@ mod core {
         SSE_LAMBDA_LOWRES, SSE_LAMBDA_MIDRES,
     };
     use crate::av1::common::common_data::{
-        mi_size_high, mi_size_high_log2, mi_size_wide, mi_size_wide_log2,
+        block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
+        mi_size_wide_log2,
     };
+    use crate::av1::common::mv::kZeroFullMv;
     use crate::av1::encoder::types::*;
     use crate::platform::c_assert;
     use crate::types::*;
@@ -1782,11 +1776,2870 @@ mod core {
     pub(super) fn init_subpel_hstep() -> i32 {
         INIT_SUBPEL_STEP_SIZE
     }
+
+    #[inline(always)]
+    pub(super) fn calc_int_sad_list_core(
+        best_mv: FULLPEL_MV,
+        mv_limits: &FullMvLimits,
+        cost_list: &mut [i32; 5],
+        costlist_has_sad: bool,
+        mut eval_sdf: impl FnMut(FULLPEL_MV) -> i32,
+        mut eval_mv_cost: impl FnMut(FULLPEL_MV) -> i32,
+    ) {
+        c_assert!(
+            is_fullmv_in_range(mv_limits, best_mv),
+            c"av1_is_fullmv_in_range(&ms_params->mv_limits, best_mv)",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            791,
+            c"calc_int_sad_list"
+        );
+        let br = i32::from(best_mv.row);
+        let bc = i32::from(best_mv.col);
+        if !costlist_has_sad {
+            cost_list[0] = eval_sdf(best_mv);
+            let all_in = check_bounds(mv_limits, br, bc, 1);
+            for (i, &nb) in CARDINAL_NEIGHBORS.iter().enumerate() {
+                let mv = FULLPEL_MV {
+                    row: (br + i32::from(nb.row)) as i16,
+                    col: (bc + i32::from(nb.col)) as i16,
+                };
+                if all_in || is_fullmv_in_range(mv_limits, mv) {
+                    cost_list[i + 1] = eval_sdf(mv);
+                } else {
+                    cost_list[i + 1] = i32::MAX;
+                }
+            }
+        }
+        cost_list[0] += eval_mv_cost(best_mv);
+        for (idx, &nb) in CARDINAL_NEIGHBORS.iter().enumerate() {
+            if cost_list[idx + 1] != i32::MAX {
+                let mv = FULLPEL_MV {
+                    row: (br + i32::from(nb.row)) as i16,
+                    col: (bc + i32::from(nb.col)) as i16,
+                };
+                cost_list[idx + 1] += eval_mv_cost(mv);
+            }
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn diamond_search_driver_core(
+        start_mv: FULLPEL_MV,
+        cfg: &search_site_config,
+        mv_limits: &FullMvLimits,
+        step_param: i32,
+        is_compound: bool,
+        mut sec: FULLPEL_MV,
+        cost_list: Option<&mut [i32; 5]>,
+        mut eval_sad_mv: impl FnMut(FULLPEL_MV) -> u32,
+        mut eval_sad_off: impl FnMut(isize) -> u32,
+        mut eval_sad4_off: impl FnMut([isize; 4]) -> [u32; 4],
+        mut eval_sdf_mv: impl FnMut(FULLPEL_MV) -> i32,
+        mut eval_mv_cost: impl FnMut(FULLPEL_MV) -> i32,
+        mut eval_var_cost: impl FnMut(FULLPEL_MV) -> (i32, FULLPEL_MV_STATS),
+    ) -> (i32, FULLPEL_MV, FULLPEL_MV_STATS, FULLPEL_MV) {
+        let start_mv = clamp_fullmv_val(start_mv, mv_limits);
+        let start_mv_sad = (eval_mv_cost(start_mv) as u32).wrapping_add(eval_sad_mv(start_mv));
+        let (_, mut cur_best_mv, new_sec, mut n) = diamond_search_sad_core(
+            start_mv,
+            start_mv_sad,
+            cfg,
+            mv_limits,
+            step_param,
+            is_compound,
+            sec,
+            &mut eval_sad_off,
+            &mut eval_sad4_off,
+            &mut eval_mv_cost,
+        );
+        sec = new_sec;
+        let (mut bestsme, mut best_mv_stats) = eval_var_cost(cur_best_mv);
+        let further_steps = cfg.num_search_steps - 1 - step_param;
+        while n < further_steps {
+            n += 1;
+            let (_, tmp_mv, next_sec, num00) = diamond_search_sad_core(
+                start_mv,
+                start_mv_sad,
+                cfg,
+                mv_limits,
+                step_param + n,
+                is_compound,
+                sec,
+                &mut eval_sad_off,
+                &mut eval_sad4_off,
+                &mut eval_mv_cost,
+            );
+            sec = next_sec;
+            let (thissme, tmp_stats) = eval_var_cost(tmp_mv);
+            if thissme < bestsme {
+                bestsme = thissme;
+                cur_best_mv = tmp_mv;
+                best_mv_stats = tmp_stats;
+            }
+            if num00 != 0 {
+                n += num00;
+            }
+        }
+        if let Some(cl) = cost_list {
+            calc_int_sad_list_core(
+                cur_best_mv,
+                mv_limits,
+                cl,
+                false,
+                &mut eval_sdf_mv,
+                &mut eval_mv_cost,
+            );
+        }
+        (bestsme, cur_best_mv, best_mv_stats, sec)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn exhaustive_mesh_search_core(
+        start_mv: FULLPEL_MV,
+        mv_limits: &FullMvLimits,
+        range: i32,
+        step: i32,
+        best_mv: &mut FULLPEL_MV,
+        mut second_best_mv: Option<&mut FULLPEL_MV>,
+        mut eval_sdf_mv: impl FnMut(FULLPEL_MV) -> u32,
+        mut eval_sdf4_mvs: impl FnMut([FULLPEL_MV; 4]) -> [u32; 4],
+        mut eval_mv_cost: impl FnMut(FULLPEL_MV) -> i32,
+    ) -> i32 {
+        c_assert!(
+            step >= 1,
+            c"step >= 1",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            1556,
+            c"exhaustive_mesh_search"
+        );
+        let start_mv = clamp_fullmv_val(start_mv, mv_limits);
+        *best_mv = start_mv;
+        let mut best_sad = eval_sdf_mv(start_mv).wrapping_add(eval_mv_cost(start_mv) as u32);
+        let (start_row, end_row, start_col, end_col) =
+            exhaustive_mesh_bounds(start_mv, mv_limits, range);
+        let col_step = if step > 1 { step } else { 4 };
+
+        let mut r = start_row;
+        while r <= end_row {
+            let mut c = start_col;
+            while c <= end_col {
+                if step > 1 {
+                    let mv = FULLPEL_MV {
+                        row: (i32::from(start_mv.row) + r) as i16,
+                        col: (i32::from(start_mv.col) + c) as i16,
+                    };
+                    let this_sad = eval_sdf_mv(mv);
+                    if this_sad < best_sad {
+                        let sad = this_sad.wrapping_add(eval_mv_cost(mv) as u32);
+                        if sad < best_sad {
+                            best_sad = sad;
+                            if let Some(sb) = second_best_mv.as_deref_mut() {
+                                *sb = *best_mv;
+                            }
+                            *best_mv = mv;
+                        }
+                    }
+                } else if c + 3 <= end_col {
+                    let mvs = [
+                        FULLPEL_MV {
+                            row: (i32::from(start_mv.row) + r) as i16,
+                            col: (i32::from(start_mv.col) + c) as i16,
+                        },
+                        FULLPEL_MV {
+                            row: (i32::from(start_mv.row) + r) as i16,
+                            col: (i32::from(start_mv.col) + c + 1) as i16,
+                        },
+                        FULLPEL_MV {
+                            row: (i32::from(start_mv.row) + r) as i16,
+                            col: (i32::from(start_mv.col) + c + 2) as i16,
+                        },
+                        FULLPEL_MV {
+                            row: (i32::from(start_mv.row) + r) as i16,
+                            col: (i32::from(start_mv.col) + c + 3) as i16,
+                        },
+                    ];
+                    let sads = eval_sdf4_mvs(mvs);
+                    for (i, &this_sad) in sads.iter().enumerate() {
+                        if this_sad < best_sad {
+                            let mv = mvs[i];
+                            let sad = this_sad.wrapping_add(eval_mv_cost(mv) as u32);
+                            if sad < best_sad {
+                                best_sad = sad;
+                                if let Some(sb) = second_best_mv.as_deref_mut() {
+                                    *sb = *best_mv;
+                                }
+                                *best_mv = mv;
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..(end_col - c) {
+                        let mv = FULLPEL_MV {
+                            row: (i32::from(start_mv.row) + r) as i16,
+                            col: (i32::from(start_mv.col) + c + i) as i16,
+                        };
+                        let this_sad = eval_sdf_mv(mv);
+                        if this_sad < best_sad {
+                            let sad = this_sad.wrapping_add(eval_mv_cost(mv) as u32);
+                            if sad < best_sad {
+                                best_sad = sad;
+                                if let Some(sb) = second_best_mv.as_deref_mut() {
+                                    *sb = *best_mv;
+                                }
+                                *best_mv = mv;
+                            }
+                        }
+                    }
+                }
+                c += col_step;
+            }
+            r += step;
+        }
+        best_sad as i32
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn full_pixel_exhaustive_core(
+        start_mv: FULLPEL_MV,
+        mv_limits: &FullMvLimits,
+        mesh_patterns: &[MESH_PATTERN],
+        fine_search_interval: bool,
+        has_second_pred: bool,
+        cost_list: Option<&mut [i32; 5]>,
+        best_mv: &mut FULLPEL_MV,
+        mv_stats: &mut FULLPEL_MV_STATS,
+        mut second_best_mv: Option<&mut FULLPEL_MV>,
+        mut eval_sdf_mv: impl FnMut(FULLPEL_MV) -> u32,
+        mut eval_sdf4_mvs: impl FnMut([FULLPEL_MV; 4]) -> [u32; 4],
+        mut eval_mv_cost: impl FnMut(FULLPEL_MV) -> i32,
+        mut eval_var_cost: impl FnMut(FULLPEL_MV) -> (i32, FULLPEL_MV_STATS),
+    ) -> i32 {
+        c_assert!(
+            !has_second_pred,
+            c"!ms_params->ms_buffers.second_pred && \"Mesh search does not support compound mode!\"",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            1635,
+            c"full_pixel_exhaustive"
+        );
+        *best_mv = start_mv;
+        let p0 = mesh_patterns[0];
+        let Some((range, interval)) = exhaustive_initial_range_interval(
+            p0.range,
+            p0.interval,
+            *best_mv,
+            fine_search_interval,
+        ) else {
+            return i32::MAX;
+        };
+        let mut bestsme = exhaustive_mesh_search_core(
+            *best_mv,
+            mv_limits,
+            range,
+            interval,
+            best_mv,
+            second_best_mv.as_deref_mut(),
+            &mut eval_sdf_mv,
+            &mut eval_sdf4_mvs,
+            &mut eval_mv_cost,
+        );
+        if interval > 1 && range > 7 {
+            for pat in &mesh_patterns[1..MAX_MESH_STEP as usize] {
+                bestsme = exhaustive_mesh_search_core(
+                    *best_mv,
+                    mv_limits,
+                    pat.range,
+                    pat.interval,
+                    best_mv,
+                    second_best_mv.as_deref_mut(),
+                    &mut eval_sdf_mv,
+                    &mut eval_sdf4_mvs,
+                    &mut eval_mv_cost,
+                );
+                if pat.interval == 1 {
+                    break;
+                }
+            }
+        }
+        if bestsme < i32::MAX {
+            let (v, st) = eval_var_cost(*best_mv);
+            bestsme = v;
+            *mv_stats = st;
+        }
+        if let Some(cl) = cost_list {
+            calc_int_sad_list_core(
+                *best_mv,
+                mv_limits,
+                cl,
+                false,
+                |mv| eval_sdf_mv(mv) as i32,
+                &mut eval_mv_cost,
+            );
+        }
+        bestsme
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn obmc_full_pixel_search_core(
+        start_mv: FULLPEL_MV,
+        fast_obmc_search: i32,
+        cfg: &search_site_config,
+        mv_limits: &FullMvLimits,
+        step_param: i32,
+        mut eval_osdf_off: impl FnMut(isize) -> u32,
+        mut eval_osdf_mv: impl FnMut(FULLPEL_MV) -> u32,
+        mut eval_obmc_var: impl FnMut(FULLPEL_MV) -> i32,
+        mut eval_mv_cost: impl FnMut(FULLPEL_MV) -> i32,
+    ) -> (i32, FULLPEL_MV) {
+        if fast_obmc_search == 0 {
+            let (mut bestsme, mut cur_best, mut n) = obmc_diamond_search_core(
+                start_mv,
+                cfg,
+                mv_limits,
+                step_param,
+                &mut eval_osdf_off,
+                &mut eval_mv_cost,
+            );
+            if bestsme < i32::MAX {
+                bestsme = eval_obmc_var(cur_best);
+            }
+            let further_steps = cfg.num_search_steps - 1 - step_param;
+            let mut num00 = 0;
+            while n < further_steps {
+                n += 1;
+                if num00 != 0 {
+                    num00 -= 1;
+                } else {
+                    let (mut thissme, tmp_mv, next_num00) = obmc_diamond_search_core(
+                        start_mv,
+                        cfg,
+                        mv_limits,
+                        step_param + n,
+                        &mut eval_osdf_off,
+                        &mut eval_mv_cost,
+                    );
+                    num00 = next_num00;
+                    if thissme < i32::MAX {
+                        thissme = eval_obmc_var(tmp_mv);
+                    }
+                    if thissme < bestsme {
+                        bestsme = thissme;
+                        cur_best = tmp_mv;
+                    }
+                }
+            }
+            (bestsme, cur_best)
+        } else {
+            let clamped = clamp_fullmv_val(start_mv, mv_limits);
+            let (mut thissme, found_mv) =
+                obmc_refining_search_core(clamped, mv_limits, &mut eval_osdf_mv, &mut eval_mv_cost);
+            if thissme < i32::MAX {
+                thissme = eval_obmc_var(found_mv);
+            }
+            (thissme, found_mv)
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn intrabc_hash_search_core(
+        bsize: BLOCK_SIZE,
+        mi_row: i32,
+        mi_col: i32,
+        mv_limits: &FullMvLimits,
+        mut count: i32,
+        prune_candidates: bool,
+        mut next_hash: impl FnMut() -> block_hash,
+        mut is_dv_valid: impl FnMut(MV) -> bool,
+        mut eval_var_cost: impl FnMut(FULLPEL_MV) -> i32,
+    ) -> (i32, Option<FULLPEL_MV>) {
+        if count <= 1 {
+            return (i32::MAX, None);
+        }
+        if prune_candidates {
+            count = count.min(64);
+        }
+        let _ = bsize;
+        let x_pos = mi_col * MI_SIZE;
+        let y_pos = mi_row * MI_SIZE;
+        let mut best_hash_cost = i32::MAX;
+        let mut best_mv = None;
+        for _ in 0..count {
+            let ref_block_hash = next_hash();
+            if ref_block_hash.hash_value2 != u32::MAX {
+                let dr = i32::from(ref_block_hash.y) - y_pos;
+                let dc = i32::from(ref_block_hash.x) - x_pos;
+                let dv = MV {
+                    row: (dr * 8) as i16,
+                    col: (dc * 8) as i16,
+                };
+                if is_dv_valid(dv) {
+                    let hash_mv = FULLPEL_MV {
+                        row: dr as i16,
+                        col: dc as i16,
+                    };
+                    if is_fullmv_in_range(mv_limits, hash_mv) {
+                        let ref_cost = eval_var_cost(hash_mv);
+                        if ref_cost < best_hash_cost {
+                            best_hash_cost = ref_cost;
+                            best_mv = Some(hash_mv);
+                        }
+                    }
+                }
+            }
+        }
+        (best_hash_cost, best_mv)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn int_pro_finalize_core(
+        mut mv: FULLPEL_MV,
+        best_sad_col: i32,
+        best_sad_row: i32,
+        is_screen: bool,
+        scroll_superblock: bool,
+        mut mv_limits: FullMvLimits,
+        ref_mv: MV,
+        mut eval_sdf: impl FnMut(FULLPEL_MV) -> u32,
+        mut eval_sdf4_around: impl FnMut(FULLPEL_MV) -> [u32; 4],
+    ) -> (u32, u32, FULLPEL_MV) {
+        if is_screen {
+            if best_sad_col < best_sad_row {
+                mv.row = 0;
+            } else {
+                mv.col = 0;
+            }
+        }
+        let mut this_mv = mv;
+        let mut best_sad = eval_sdf(this_mv);
+        if !is_screen && scroll_superblock {
+            if best_sad_col < best_sad_row && best_sad_col < best_sad as i32 {
+                mv.row = 0;
+                best_sad = best_sad_col as u32;
+            } else if best_sad_row < best_sad_col && best_sad_row < best_sad as i32 {
+                mv.col = 0;
+                best_sad = best_sad_row as u32;
+            }
+        }
+        let y_sad_zero = if mv.row != 0 || mv.col != 0 {
+            let tmp_sad = eval_sdf(kZeroFullMv);
+            if tmp_sad < best_sad {
+                mv = kZeroFullMv;
+                this_mv = kZeroFullMv;
+                best_sad = tmp_sad;
+            }
+            tmp_sad
+        } else {
+            best_sad
+        };
+        if !scroll_superblock {
+            const SEARCH_POS: [MV; 4] = [
+                MV { row: -1, col: 0 },
+                MV { row: 0, col: -1 },
+                MV { row: 0, col: 1 },
+                MV { row: 1, col: 0 },
+            ];
+            let this_sad = eval_sdf4_around(this_mv);
+            for (idx, &sad_v) in this_sad.iter().enumerate() {
+                if sad_v < best_sad {
+                    best_sad = sad_v;
+                    mv = FULLPEL_MV {
+                        row: (i32::from(SEARCH_POS[idx].row) + i32::from(this_mv.row)) as i16,
+                        col: (i32::from(SEARCH_POS[idx].col) + i32::from(this_mv.col)) as i16,
+                    };
+                }
+            }
+            this_mv.row =
+                (i32::from(this_mv.row) + if this_sad[0] < this_sad[3] { -1 } else { 1 }) as i16;
+            this_mv.col =
+                (i32::from(this_mv.col) + if this_sad[1] < this_sad[2] { -1 } else { 1 }) as i16;
+            let diag_sad = eval_sdf(this_mv);
+            if best_sad > diag_sad {
+                mv = this_mv;
+                best_sad = diag_sad;
+            }
+        }
+        set_mv_search_range(&mut mv_limits, ref_mv);
+        mv = clamp_fullmv_val(mv, &mv_limits);
+        (best_sad, y_sad_zero, mv)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn subpel_tree_pruned_core(
+        mut start_mv: MV,
+        allow_hp: i32,
+        forced_stop: i32,
+        iters_per_step: i32,
+        cost_list: Option<&[i32; 5]>,
+        mv_limits: &SubpelMvLimits,
+        pruned_more: bool,
+        mut besterr: u32,
+        mut distortion: i32,
+        mut sse1: u32,
+        mut check_repeated: impl FnMut(MV, i32) -> bool,
+        mut eval_cand: impl FnMut(MV) -> (i32, u32, u32),
+    ) -> (i32, MV, i32, u32) {
+        let mut cur_best_mv = start_mv;
+        if forced_stop == FULL_PEL as i32 {
+            return (besterr as i32, cur_best_mv, distortion, sse1);
+        }
+        let mut iter = 0;
+        if check_repeated(cur_best_mv, iter) {
+            return (i32::MAX, cur_best_mv, distortion, sse1);
+        }
+        iter += 1;
+
+        let mut check_fast = |cand: MV,
+                              besterr: &mut u32,
+                              cur_best_mv: &mut MV,
+                              distortion: &mut i32,
+                              sse1: &mut u32|
+         -> u32 {
+            if !is_subpelmv_in_range(mv_limits, cand) {
+                return i32::MAX as u32;
+            }
+            let (thismse, sse, cost) = eval_cand(cand);
+            if cost < *besterr {
+                *besterr = cost;
+                *cur_best_mv = cand;
+                *distortion = thismse;
+                *sse1 = sse;
+            }
+            cost
+        };
+
+        let mut hstep = init_subpel_hstep();
+        let cl_valid = cost_list.map_or(false, |cl| cl.iter().all(|&v| v != i32::MAX));
+        if cl_valid {
+            let cl = cost_list.unwrap();
+            if pruned_more {
+                if is_cost_list_wellbehaved(cl) {
+                    let (ir, ic) = get_cost_surf_min(cl, 1);
+                    if ir != 0 || ic != 0 {
+                        check_fast(
+                            MV {
+                                row: (i32::from(start_mv.row) + ir * hstep) as i16,
+                                col: (i32::from(start_mv.col) + ic * hstep) as i16,
+                            },
+                            &mut besterr,
+                            &mut cur_best_mv,
+                            &mut distortion,
+                            &mut sse1,
+                        );
+                    }
+                } else {
+                    let diag = first_level_search(start_mv, hstep, &mut |c| {
+                        check_fast(
+                            c,
+                            &mut besterr,
+                            &mut cur_best_mv,
+                            &mut distortion,
+                            &mut sse1,
+                        )
+                    });
+                    if iters_per_step > 1 {
+                        let snap = cur_best_mv;
+                        second_level_fast_search(start_mv, diag, snap, hstep, &mut |c| {
+                            check_fast(
+                                c,
+                                &mut besterr,
+                                &mut cur_best_mv,
+                                &mut distortion,
+                                &mut sse1,
+                            )
+                        });
+                    }
+                }
+            } else {
+                for cand in subpel_pruned_quadrant_mvs(start_mv, hstep, cl) {
+                    check_fast(
+                        cand,
+                        &mut besterr,
+                        &mut cur_best_mv,
+                        &mut distortion,
+                        &mut sse1,
+                    );
+                }
+            }
+        } else {
+            let diag = first_level_search(start_mv, hstep, &mut |c| {
+                check_fast(
+                    c,
+                    &mut besterr,
+                    &mut cur_best_mv,
+                    &mut distortion,
+                    &mut sse1,
+                )
+            });
+            if iters_per_step > 1 {
+                let snap = cur_best_mv;
+                second_level_fast_search(start_mv, diag, snap, hstep, &mut |c| {
+                    check_fast(
+                        c,
+                        &mut besterr,
+                        &mut cur_best_mv,
+                        &mut distortion,
+                        &mut sse1,
+                    )
+                });
+            }
+        }
+
+        if forced_stop < HALF_PEL as i32 {
+            if check_repeated(cur_best_mv, iter) {
+                return (i32::MAX, cur_best_mv, distortion, sse1);
+            }
+            iter += 1;
+            hstep >>= 1;
+            start_mv = cur_best_mv;
+            let diag = first_level_search(start_mv, hstep, &mut |c| {
+                check_fast(
+                    c,
+                    &mut besterr,
+                    &mut cur_best_mv,
+                    &mut distortion,
+                    &mut sse1,
+                )
+            });
+            if iters_per_step > 1 {
+                let snap = cur_best_mv;
+                second_level_fast_search(start_mv, diag, snap, hstep, &mut |c| {
+                    check_fast(
+                        c,
+                        &mut besterr,
+                        &mut cur_best_mv,
+                        &mut distortion,
+                        &mut sse1,
+                    )
+                });
+            }
+        }
+        if allow_hp != 0 && forced_stop == EIGHTH_PEL as i32 {
+            if check_repeated(cur_best_mv, iter) {
+                return (i32::MAX, cur_best_mv, distortion, sse1);
+            }
+            hstep >>= 1;
+            start_mv = cur_best_mv;
+            let diag = first_level_search(start_mv, hstep, &mut |c| {
+                check_fast(
+                    c,
+                    &mut besterr,
+                    &mut cur_best_mv,
+                    &mut distortion,
+                    &mut sse1,
+                )
+            });
+            if iters_per_step > 1 {
+                let snap = cur_best_mv;
+                second_level_fast_search(start_mv, diag, snap, hstep, &mut |c| {
+                    check_fast(
+                        c,
+                        &mut besterr,
+                        &mut cur_best_mv,
+                        &mut distortion,
+                        &mut sse1,
+                    )
+                });
+            }
+        }
+        (besterr as i32, cur_best_mv, distortion, sse1)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn subpel_tree_rounds_core(
+        start_mv: MV,
+        round: i32,
+        iters_per_step: i32,
+        mv_limits: &SubpelMvLimits,
+        mut besterr: u32,
+        mut distortion: i32,
+        mut sse1: u32,
+        line_no: u32,
+        func_name: &'static ::core::ffi::CStr,
+        mut check_repeated: impl FnMut(MV, i32) -> bool,
+        mut eval_cand: impl FnMut(MV) -> (i32, u32, u32),
+    ) -> (i32, MV, i32, u32) {
+        let mut cur_best_mv = start_mv;
+        if round == 0 {
+            return (besterr as i32, cur_best_mv, distortion, sse1);
+        }
+        let mut hstep = init_subpel_hstep();
+        for iter in 0..round {
+            let iter_center_mv = cur_best_mv;
+            if check_repeated(iter_center_mv, iter) {
+                return (i32::MAX, cur_best_mv, distortion, sse1);
+            }
+            let mut check_cand = |cand: MV,
+                                  besterr: &mut u32,
+                                  cur_best_mv: &mut MV,
+                                  distortion: &mut i32,
+                                  sse1: &mut u32|
+             -> (u32, bool) {
+                if !is_subpelmv_in_range(mv_limits, cand) {
+                    return (i32::MAX as u32, false);
+                }
+                let (thismse, sse, cost) = eval_cand(cand);
+                if cost < *besterr {
+                    *besterr = cost;
+                    *cur_best_mv = cand;
+                    *distortion = thismse;
+                    *sse1 = sse;
+                    (cost, true)
+                } else {
+                    (cost, false)
+                }
+            };
+            let diag_step = first_level_search(iter_center_mv, hstep, &mut |c| {
+                check_cand(
+                    c,
+                    &mut besterr,
+                    &mut cur_best_mv,
+                    &mut distortion,
+                    &mut sse1,
+                )
+                .0
+            });
+            if (iter_center_mv.row != cur_best_mv.row || iter_center_mv.col != cur_best_mv.col)
+                && iters_per_step > 1
+            {
+                let snap = cur_best_mv;
+                second_level_v2_search(
+                    iter_center_mv,
+                    diag_step,
+                    snap,
+                    line_no,
+                    func_name,
+                    &mut |c| {
+                        check_cand(
+                            c,
+                            &mut besterr,
+                            &mut cur_best_mv,
+                            &mut distortion,
+                            &mut sse1,
+                        )
+                        .1
+                    },
+                );
+            }
+            hstep >>= 1;
+        }
+        (besterr as i32, cur_best_mv, distortion, sse1)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn refine_warped_mv_core(
+        best_mv: &mut MV,
+        mut best_wm_params: WarpedMotionParams,
+        mut best_num_proj_ref: i32,
+        mv_limits: &SubpelMvLimits,
+        allow_hp: i32,
+        pts0_slice: &[i32],
+        pts_inref0_slice: &[i32],
+        search_method: WARP_SEARCH_METHOD,
+        num_iterations: i32,
+        mut bestmse: u32,
+        mut eval_proj: impl FnMut(
+            MV,
+            &mut [i32; 16],
+            &mut [i32; 16],
+        ) -> Option<(u32, WarpedMotionParams, i32)>,
+    ) -> (u32, WarpedMotionParams, i32) {
+        let info = &WARP_SEARCH_INFO[search_method as usize];
+        let mv_shift = i32::from(allow_hp == 0);
+        let copy_len = pts0_slice.len();
+        let mut pts = [0i32; 16];
+        let mut pts_inref = [0i32; 16];
+        let mut valid_neighbors = u8::MAX;
+        for _ in 0..num_iterations {
+            let mut best_idx = -1i32;
+            for idx in 0..info.num_neighbors as usize {
+                if (valid_neighbors & (1u8 << idx)) == 0 {
+                    continue;
+                }
+                let nb = info.neighbors[idx];
+                let this_mv = MV {
+                    row: (i32::from(best_mv.row) + i32::from(nb.row) * (1 << mv_shift)) as i16,
+                    col: (i32::from(best_mv.col) + i32::from(nb.col) * (1 << mv_shift)) as i16,
+                };
+                if is_subpelmv_in_range(mv_limits, this_mv) {
+                    pts[..copy_len].copy_from_slice(pts0_slice);
+                    pts_inref[..copy_len].copy_from_slice(pts_inref0_slice);
+                    if let Some((thismse, wm, nref)) = eval_proj(this_mv, &mut pts, &mut pts_inref)
+                    {
+                        if thismse < bestmse {
+                            best_idx = idx as i32;
+                            best_wm_params = wm;
+                            best_num_proj_ref = nref;
+                            bestmse = thismse;
+                        }
+                    }
+                }
+            }
+            if best_idx == -1 {
+                break;
+            }
+            let nb = info.neighbors[best_idx as usize];
+            best_mv.row = (i32::from(best_mv.row) + i32::from(nb.row) * (1 << mv_shift)) as i16;
+            best_mv.col = (i32::from(best_mv.col) + i32::from(nb.col) * (1 << mv_shift)) as i16;
+            valid_neighbors = info.neighbor_mask[best_idx as usize];
+        }
+        (bestmse, best_wm_params, best_num_proj_ref)
+    }
+
+    #[inline(always)]
+    pub(super) fn should_use_ds_sad(
+        use_ds_sad: i32,
+        bsize: BLOCK_SIZE,
+        is_key_frame: bool,
+        start_mv: FULLPEL_MV,
+        mv_limits: &FullMvLimits,
+        eval_even_odd: impl FnOnce(FULLPEL_MV) -> (u32, u32),
+    ) -> bool {
+        let bh = i32::from(block_size_high[bsize as usize]);
+        if use_ds_sad == 2 && bh >= 16 {
+            true
+        } else if use_ds_sad == 1 && bh >= 16 && !is_key_frame {
+            let clamped = clamp_fullmv_val(start_mv, mv_limits);
+            let (even_sad, odd_sad) = eval_even_odd(clamped);
+            (even_sad as i32 - odd_sad as i32).abs() * 4 < even_sad as i32
+        } else {
+            false
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn compute_fullpel_mv_limits(
+        mut mv_limits: FullMvLimits,
+        ref_mv: MV,
+        sharpness: i32,
+        mi_row: i32,
+        mi_col: i32,
+        bsize: BLOCK_SIZE,
+        width: i32,
+        height: i32,
+    ) -> FullMvLimits {
+        set_mv_search_range(&mut mv_limits, ref_mv);
+        if sharpness == 3 {
+            clamp_fullmv_limits_sharpness3(&mut mv_limits, mi_row, mi_col, bsize, width, height);
+        }
+        mv_limits
+    }
+
+    #[inline(always)]
+    pub(super) fn compute_subpel_mv_limits(
+        mv_limits: &FullMvLimits,
+        ref_mv: MV,
+        sharpness: i32,
+        mi_row: i32,
+        mi_col: i32,
+        bsize: BLOCK_SIZE,
+        width: i32,
+        height: i32,
+    ) -> SubpelMvLimits {
+        let mut subpel_limits = set_subpel_mv_search_range(mv_limits, ref_mv);
+        if sharpness == 3 {
+            clamp_subpel_limits_sharpness3(
+                &mut subpel_limits,
+                mi_row,
+                mi_col,
+                bsize,
+                width,
+                height,
+            );
+        }
+        subpel_limits
+    }
+
+    #[inline(always)]
+    pub(super) fn block_dims(bsize: BLOCK_SIZE) -> (i32, i32) {
+        (
+            i32::from(block_size_wide[bsize as usize]),
+            i32::from(block_size_high[bsize as usize]),
+        )
+    }
+
+    #[inline(always)]
+    pub(super) fn int_pro_norm_factors(bsize: BLOCK_SIZE, bw: i32) -> (i32, i32) {
+        (
+            i32::from(mi_size_high_log2[bsize as usize]) + 1,
+            3 + (bw >> 5),
+        )
+    }
+
+    // ---- Safe orchestration drivers for fullpel, subpel, OBMC, warped, int-pro, & IntraBC ----
+
+    use super::search_method_lookup;
+    use crate::av1::common::mv::core::{get_fullmv_from_mv, get_mv_from_fullmv};
+
+    pub(super) enum McompOp<'a> {
+        DsSadPair(FULLPEL_MV),
+        MvCostRaw(MV),
+        FullpelSadOff(isize),
+        FullpelSadMv(FULLPEL_MV, bool),
+        FullpelBatch(bool, [isize; 4]),
+        FullpelVar(FULLPEL_MV, bool),
+        RetryFullSadCheck(FULLPEL_MV),
+        ObmcSadOff(isize),
+        ObmcSadMv(FULLPEL_MV),
+        ObmcVarMv(FULLPEL_MV),
+        SubpelErr(MV, u8),
+        ObmcSubpelUp(MV),
+        ObmcSubpelOrig(MV),
+        ObmcSubpelInitOrig,
+        CheckLastMv(i32, MV),
+        HashNextBlock(u32),
+        HashIsDvValid(MV),
+        IntProRun {
+            left: i32,
+            right: i32,
+            top: i32,
+            bottom: i32,
+            bw: i32,
+            bh: i32,
+            row_norm: i32,
+            col_norm: i32,
+            bwl: i32,
+            bhl: i32,
+            is_screen: bool,
+        },
+        IntProSad4(FULLPEL_MV),
+        WarpBuildCost,
+        WarpProject {
+            mv: MV,
+            pts: &'a mut [i32],
+            pts_r: &'a mut [i32],
+            total_samples: i32,
+            bsize: BLOCK_SIZE,
+        },
+    }
+
+    pub(super) enum McompOut {
+        Bool(bool),
+        I32(i32),
+        U32(u32),
+        PairU32(u32, u32),
+        PairI32(i32, i32),
+        Batch([u32; 4]),
+        Subpel(i32, u32),
+        HashBlock(block_hash),
+        IntPro(FULLPEL_MV, i32, i32),
+        WarpProj(Option<(u32, WarpedMotionParams, i32)>),
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct FullpelCpiSnap {
+        pub(super) exhaustive_searches_thresh: i32,
+        pub(super) prune_mesh_search: PRUNE_MESH_SEARCH_LEVEL,
+        pub(super) obmc_full_pixel_search_level: i32,
+        pub(super) use_downsampled_sad: i32,
+        pub(super) sharpness: i32,
+        pub(super) width: i32,
+        pub(super) height: i32,
+        pub(super) is_kf: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct SubpelCpiSnap {
+        pub(super) allow_high_precision_mv: bool,
+        pub(super) subpel_force_stop: SUBPEL_FORCE_STOP,
+        pub(super) subpel_iters_per_step: i32,
+        pub(super) subpel_search_method: SUBPEL_SEARCH_METHOD,
+        pub(super) use_fullpel_costlist: i32,
+        pub(super) use_accurate_subpel_search: SUBPEL_SEARCH_TYPE,
+        pub(super) sharpness: i32,
+        pub(super) width: i32,
+        pub(super) height: i32,
+    }
+
+    pub(super) trait McompHost {
+        fn mop(&self, op: McompOp<'_>) -> McompOut;
+    }
+
+    #[inline(always)]
+    fn eval_mv_cost_core<H: McompHost>(
+        host: &H,
+        mcp: &MV_COST_PARAMS,
+        ref_mv: MV,
+        mv: MV,
+        full_mv: FULLPEL_MV,
+        mode: u8,
+    ) -> i32 {
+        let ct = mcp.mv_cost_type;
+        let lookup = |d: MV| match host.mop(McompOp::MvCostRaw(d)) {
+            McompOut::I32(v) => v,
+            _ => unreachable!(),
+        };
+        match mode {
+            0 => {
+                if i32::from(ct) == MV_COST_NONE as i32 {
+                    return 0;
+                }
+                let diff = MV {
+                    row: (i32::from(mv.row) - i32::from(ref_mv.row)) as i16,
+                    col: (i32::from(mv.col) - i32::from(ref_mv.col)) as i16,
+                };
+                mv_err_cost_from_raw(
+                    diff,
+                    (i32::from(ct) == MV_COST_ENTROPY as i32).then(|| lookup(diff)),
+                    mcp.error_per_bit,
+                    ct,
+                )
+            }
+            1 => {
+                let fr = mcp.full_ref_mv;
+                let diff = MV {
+                    row: ((i32::from(full_mv.row) - i32::from(fr.row)) * 8) as i16,
+                    col: ((i32::from(full_mv.col) - i32::from(fr.col)) * 8) as i16,
+                };
+                let raw = if i32::from(ct) == MV_COST_ENTROPY as i32 {
+                    lookup(diff)
+                } else {
+                    0
+                };
+                mvsad_err_cost_from_raw(diff, raw, mcp.sad_per_bit, ct)
+            }
+            _ => {
+                let raw = if i32::from(ct) == MV_COST_ENTROPY as i32 {
+                    lookup(MV {
+                        row: ((i32::from(mv.row) - i32::from(ref_mv.row)) * 8) as i16,
+                        col: ((i32::from(mv.col) - i32::from(ref_mv.col)) * 8) as i16,
+                    })
+                } else {
+                    0
+                };
+                estimate_obmc_mvcost_from_raw(raw, mcp.error_per_bit, ct)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn make_default_fullpel_ms_params_core<H: McompHost>(
+        host: &H,
+        ms_params: &mut FULLPEL_MOTION_SEARCH_PARAMS,
+        cpi: &FullpelCpiSnap,
+        x: &MACROBLOCK,
+        vfp: &aom_variance_fn_ptr_t,
+        vfp_ptr: *const aom_variance_fn_ptr_t,
+        ref_0_ptr: *const buf_2d,
+        src_ptr: *const buf_2d,
+        search_site_ptr: *const search_site_config,
+        mesh_ptrs: [*const MESH_PATTERN; 2],
+        ref_mv: MV,
+        ref_mv_ptr: *const MV,
+        mvc_ptrs: Option<(*const i32, [*const i32; 2])>,
+        bsize: BLOCK_SIZE,
+        start_mv: FULLPEL_MV,
+        search_method: SEARCH_METHODS,
+        fine_search_interval: i32,
+    ) {
+        ms_params.bsize = bsize;
+        ms_params.vfp = vfp_ptr;
+        ms_params.ms_buffers.ref_0 = ref_0_ptr;
+        ms_params.ms_buffers.src = src_ptr;
+        ms_params.ms_buffers.second_pred = ::core::ptr::null();
+        ms_params.ms_buffers.mask = ::core::ptr::null();
+        ms_params.ms_buffers.mask_stride = 0;
+        ms_params.ms_buffers.inv_mask = 0;
+        ms_params.ms_buffers.wsrc = x.obmc_buffer.wsrc;
+        ms_params.ms_buffers.obmc_mask = x.obmc_buffer.mask;
+        ms_params.search_method = search_method;
+        ms_params.search_sites = search_site_ptr;
+        ms_params.mesh_patterns = mesh_ptrs;
+        ms_params.force_mesh_thresh = cpi.exhaustive_searches_thresh;
+        ms_params.prune_mesh_search = i32::from(cpi.prune_mesh_search == PRUNE_MESH_SEARCH_LVL_2);
+        ms_params.mesh_search_mv_diff_threshold = 4;
+        ms_params.run_mesh_search = 0;
+        ms_params.fine_search_interval = fine_search_interval;
+        ms_params.is_intra_mode = 0;
+        ms_params.fast_obmc_search = cpi.obmc_full_pixel_search_level;
+        let mv_limits = compute_fullpel_mv_limits(
+            x.mv_limits,
+            ref_mv,
+            cpi.sharpness,
+            x.e_mbd.mi_row,
+            x.e_mbd.mi_col,
+            bsize,
+            cpi.width,
+            cpi.height,
+        );
+        ms_params.mv_limits = mv_limits;
+        ms_params.mv_cost_params.ref_mv = ref_mv_ptr;
+        ms_params.mv_cost_params.full_ref_mv = get_fullmv_from_mv(&ref_mv);
+        ms_params.mv_cost_params.mv_cost_type = MV_COST_ENTROPY as MV_COST_TYPE;
+        ms_params.mv_cost_params.error_per_bit = x.errorperbit;
+        ms_params.mv_cost_params.sad_per_bit = x.sadperbit;
+        if let Some((mj, mc)) = mvc_ptrs {
+            ms_params.mv_cost_params.mvjcost = mj;
+            ms_params.mv_cost_params.mvcost = mc;
+        }
+        ms_params.sdf = vfp.sdf;
+        ms_params.sdx4df = vfp.sdx4df;
+        ms_params.sdx3df = vfp.sdx3df;
+        if should_use_ds_sad(
+            cpi.use_downsampled_sad,
+            bsize,
+            cpi.is_kf,
+            start_mv,
+            &mv_limits,
+            |clamped| {
+                c_assert!(
+                    vfp.sdsf.is_some(),
+                    c"ms_params->vfp->sdsf != NULL",
+                    c"upstream/aom/av1/encoder/mcomp.c",
+                    152,
+                    c"av1_make_default_fullpel_ms_params"
+                );
+                match host.mop(McompOp::DsSadPair(clamped)) {
+                    McompOut::PairU32(a, b) => (a, b),
+                    _ => unreachable!(),
+                }
+            },
+        ) {
+            c_assert!(
+                vfp.sdsf.is_some() && vfp.sdsx4df.is_some(),
+                c"ms_params->vfp->sdsf != NULL",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                132,
+                c"av1_make_default_fullpel_ms_params"
+            );
+            ms_params.sdf = vfp.sdsf;
+            ms_params.sdx4df = vfp.sdsx4df;
+            ms_params.sdx3df = vfp.sdsx4df;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn make_default_subpel_ms_params_core(
+        ms_params: &mut SUBPEL_MOTION_SEARCH_PARAMS,
+        cpi: &SubpelCpiSnap,
+        x: &MACROBLOCK,
+        vfp_ptr: *const aom_variance_fn_ptr_t,
+        ref_0_ptr: *const buf_2d,
+        src_ptr: *const buf_2d,
+        ref_mv: MV,
+        ref_mv_ptr: *const MV,
+        cost_list: *const i32,
+        mvc_ptrs: Option<(*const i32, [*const i32; 2])>,
+        bsize: BLOCK_SIZE,
+    ) {
+        ms_params.allow_hp = i32::from(cpi.allow_high_precision_mv);
+        ms_params.forced_stop = cpi.subpel_force_stop;
+        ms_params.iters_per_step = cpi.subpel_iters_per_step;
+        let use_cl =
+            u32::from(cpi.subpel_search_method) != SUBPEL_TREE && cpi.use_fullpel_costlist != 0;
+        ms_params.cost_list = if use_cl {
+            cost_list
+        } else {
+            ::core::ptr::null()
+        };
+        ms_params.mv_limits = compute_subpel_mv_limits(
+            &x.mv_limits,
+            ref_mv,
+            cpi.sharpness,
+            x.e_mbd.mi_row,
+            x.e_mbd.mi_col,
+            bsize,
+            cpi.width,
+            cpi.height,
+        );
+        ms_params.mv_cost_params.ref_mv = ref_mv_ptr;
+        ms_params.mv_cost_params.full_ref_mv = get_fullmv_from_mv(&ref_mv);
+        ms_params.mv_cost_params.mv_cost_type = MV_COST_ENTROPY as MV_COST_TYPE;
+        ms_params.mv_cost_params.error_per_bit = x.errorperbit;
+        ms_params.mv_cost_params.sad_per_bit = x.sadperbit;
+        if let Some((mj, mc)) = mvc_ptrs {
+            ms_params.mv_cost_params.mvjcost = mj;
+            ms_params.mv_cost_params.mvcost = mc;
+        }
+        ms_params.var_params.vfp = vfp_ptr;
+        ms_params.var_params.subpel_search_type = cpi.use_accurate_subpel_search;
+        let (w, h) = block_dims(bsize);
+        ms_params.var_params.w = w;
+        ms_params.var_params.h = h;
+        ms_params.var_params.ms_buffers.ref_0 = ref_0_ptr;
+        ms_params.var_params.ms_buffers.src = src_ptr;
+        ms_params.var_params.ms_buffers.second_pred = ::core::ptr::null();
+        ms_params.var_params.ms_buffers.mask = ::core::ptr::null();
+        ms_params.var_params.ms_buffers.mask_stride = 0;
+        ms_params.var_params.ms_buffers.inv_mask = 0;
+        ms_params.var_params.ms_buffers.wsrc = x.obmc_buffer.wsrc;
+        ms_params.var_params.ms_buffers.obmc_mask = x.obmc_buffer.mask;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn full_pixel_search_driver<H: McompHost>(
+        host: &H,
+        start_mv: FULLPEL_MV,
+        ms_params: &FULLPEL_MOTION_SEARCH_PARAMS,
+        cfg: &search_site_config,
+        ref_stride: i32,
+        ref_mv: MV,
+        is_ds_sad: bool,
+        mesh_pats: &[MESH_PATTERN],
+        step_param: i32,
+        mut cost_list: Option<&mut [i32; 5]>,
+        best_mv: &mut FULLPEL_MV,
+        best_mv_stats: &mut FULLPEL_MV_STATS,
+        mut second_best_mv: Option<&mut FULLPEL_MV>,
+    ) -> Result<i32, ()> {
+        *best_mv = FULLPEL_MV {
+            row: (INVALID_MV as u32 & 0xffff) as i16,
+            col: ((INVALID_MV as u32) >> 16) as i16,
+        };
+        if let Some(sb) = second_best_mv.as_deref_mut() {
+            *sb = *best_mv;
+        }
+        if let Some(cl) = cost_list.as_deref_mut() {
+            *cl = [i32::MAX; 5];
+        }
+        c_assert!(
+            ref_stride == cfg.stride,
+            c"ms_params->ms_buffers.ref->stride == ms_params->search_sites->stride",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            1793,
+            c"av1_full_pixel_search"
+        );
+        let mv_lim = &ms_params.mv_limits;
+        let mcp = &ms_params.mv_cost_params;
+        let is_comp = !ms_params.ms_buffers.second_pred.is_null();
+        let eval_var = |mv: FULLPEL_MV, allow_comp: bool| -> (i32, FULLPEL_MV_STATS) {
+            let (dist, sse) = match host.mop(McompOp::FullpelVar(mv, allow_comp)) {
+                McompOut::PairU32(d, s) => (d, s),
+                _ => unreachable!(),
+            };
+            let ec = eval_mv_cost_core(host, mcp, ref_mv, get_mv_from_fullmv(&mv), kZeroFullMv, 0);
+            (
+                dist as i32 + ec,
+                FULLPEL_MV_STATS {
+                    err_cost: ec,
+                    distortion: dist,
+                    sse,
+                },
+            )
+        };
+        let mut var = if let Some((step, do_init)) =
+            pattern_search_step_for_method(ms_params.search_method, step_param)
+        {
+            let (found, has_sad) = pattern_search_core(
+                start_mv,
+                cfg,
+                mv_lim,
+                step,
+                do_init,
+                cost_list.as_deref_mut(),
+                |off| match host.mop(McompOp::FullpelSadOff(off)) {
+                    McompOut::U32(v) => v as i32,
+                    _ => unreachable!(),
+                },
+                |offs| match host.mop(McompOp::FullpelBatch(false, offs)) {
+                    McompOut::Batch(b) => b,
+                    _ => unreachable!(),
+                },
+                |offs| match host.mop(McompOp::FullpelBatch(true, offs)) {
+                    McompOut::Batch(b) => b,
+                    _ => unreachable!(),
+                },
+                |mv| eval_mv_cost_core(host, mcp, ref_mv, MV { row: 0, col: 0 }, mv, 1),
+            );
+            *best_mv = found;
+            if let Some(c) = cost_list.as_deref_mut() {
+                calc_int_sad_list_core(
+                    found,
+                    mv_lim,
+                    c,
+                    has_sad,
+                    |mv| match host.mop(McompOp::FullpelSadMv(mv, false)) {
+                        McompOut::U32(v) => v as i32,
+                        _ => unreachable!(),
+                    },
+                    |mv| eval_mv_cost_core(host, mcp, ref_mv, MV { row: 0, col: 0 }, mv, 1),
+                );
+            }
+            let (v, st) = eval_var(found, false);
+            *best_mv_stats = st;
+            v
+        } else if matches!(i32::from(ms_params.search_method), 0..=3) {
+            let sec_in = second_best_mv.as_deref().copied().unwrap_or(kZeroFullMv);
+            let (v, bmv, st, sec_out) = diamond_search_driver_core(
+                start_mv,
+                cfg,
+                mv_lim,
+                step_param,
+                is_comp,
+                sec_in,
+                cost_list.as_deref_mut(),
+                |mv| match host.mop(McompOp::FullpelSadMv(mv, is_comp)) {
+                    McompOut::U32(x) => x,
+                    _ => unreachable!(),
+                },
+                |off| match host.mop(McompOp::FullpelSadOff(off)) {
+                    McompOut::U32(x) => x,
+                    _ => unreachable!(),
+                },
+                |offs| match host.mop(McompOp::FullpelBatch(true, offs)) {
+                    McompOut::Batch(b) => b,
+                    _ => unreachable!(),
+                },
+                |mv| match host.mop(McompOp::FullpelSadMv(mv, false)) {
+                    McompOut::U32(x) => x as i32,
+                    _ => unreachable!(),
+                },
+                |mv| eval_mv_cost_core(host, mcp, ref_mv, MV { row: 0, col: 0 }, mv, 1),
+                |mv| eval_var(mv, true),
+            );
+            *best_mv = bmv;
+            *best_mv_stats = st;
+            if let Some(sb) = second_best_mv.as_deref_mut() {
+                *sb = sec_out;
+            }
+            v
+        } else {
+            c_assert!(
+                false,
+                c"0 && \"Invalid search method.\"",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                1823,
+                c"av1_full_pixel_search"
+            );
+            0
+        };
+        let run_mesh = should_run_mesh_search(
+            ms_params.run_mesh_search != 0,
+            ms_params.search_method,
+            is_comp,
+            ms_params.force_mesh_thresh,
+            ms_params.bsize,
+            var,
+            ms_params.is_intra_mode != 0,
+            ms_params.prune_mesh_search != 0,
+            ms_params.mesh_search_mv_diff_threshold,
+            start_mv,
+            *best_mv,
+        );
+        if is_ds_sad {
+            let (sad, skip_sad) = match host.mop(McompOp::RetryFullSadCheck(*best_mv)) {
+                McompOut::PairI32(a, b) => (a, b),
+                _ => unreachable!(),
+            };
+            if should_retry_full_sad(ms_params.bsize, sad, skip_sad) {
+                return Err(());
+            }
+        }
+        if run_mesh {
+            let (mut tmp_mv, mut tmp_st) = (
+                kZeroFullMv,
+                FULLPEL_MV_STATS {
+                    err_cost: 0,
+                    distortion: 0,
+                    sse: 0,
+                },
+            );
+            let var_ex = full_pixel_exhaustive_core(
+                *best_mv,
+                mv_lim,
+                mesh_pats,
+                ms_params.fine_search_interval != 0,
+                is_comp,
+                cost_list,
+                &mut tmp_mv,
+                &mut tmp_st,
+                second_best_mv,
+                |mv| match host.mop(McompOp::FullpelSadMv(mv, false)) {
+                    McompOut::U32(x) => x,
+                    _ => unreachable!(),
+                },
+                |mvs| match host.mop(McompOp::FullpelBatch(
+                    true,
+                    [
+                        offset_from_fullmv(mvs[0], ref_stride) as isize,
+                        offset_from_fullmv(mvs[1], ref_stride) as isize,
+                        offset_from_fullmv(mvs[2], ref_stride) as isize,
+                        offset_from_fullmv(mvs[3], ref_stride) as isize,
+                    ],
+                )) {
+                    McompOut::Batch(b) => b,
+                    _ => unreachable!(),
+                },
+                |mv| eval_mv_cost_core(host, mcp, ref_mv, MV { row: 0, col: 0 }, mv, 1),
+                |mv| eval_var(mv, false),
+            );
+            if var_ex < var {
+                var = var_ex;
+                *best_mv_stats = tmp_st;
+                *best_mv = tmp_mv;
+            }
+        }
+        Ok(var)
+    }
+
+    pub(super) fn refining_search_8p_driver<H: McompHost>(
+        host: &H,
+        start_mv: FULLPEL_MV,
+        ms_params: &FULLPEL_MOTION_SEARCH_PARAMS,
+        ref_mv: MV,
+        best_mv: &mut FULLPEL_MV,
+    ) -> i32 {
+        let (best_sad, mv) = refining_search_8p_core(
+            start_mv,
+            &ms_params.mv_limits,
+            |c| match host.mop(McompOp::FullpelSadMv(c, true)) {
+                McompOut::U32(v) => v,
+                _ => unreachable!(),
+            },
+            |c| {
+                eval_mv_cost_core(
+                    host,
+                    &ms_params.mv_cost_params,
+                    ref_mv,
+                    MV { row: 0, col: 0 },
+                    c,
+                    1,
+                )
+            },
+        );
+        *best_mv = mv;
+        best_sad
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn intrabc_hash_driver<H: McompHost>(
+        host: &H,
+        ms_params: &FULLPEL_MOTION_SEARCH_PARAMS,
+        ref_mv: MV,
+        mi_row: i32,
+        mi_col: i32,
+        count: i32,
+        h2: u32,
+        prune: bool,
+        best_mv: &mut FULLPEL_MV,
+    ) -> i32 {
+        let (best_cost, found) = intrabc_hash_search_core(
+            ms_params.bsize,
+            mi_row,
+            mi_col,
+            &ms_params.mv_limits,
+            count,
+            prune,
+            || match host.mop(McompOp::HashNextBlock(h2)) {
+                McompOut::HashBlock(b) => b,
+                _ => unreachable!(),
+            },
+            |dv| matches!(host.mop(McompOp::HashIsDvValid(dv)), McompOut::Bool(true)),
+            |mv| {
+                let (dist, _) = match host.mop(McompOp::FullpelVar(mv, false)) {
+                    McompOut::PairU32(d, s) => (d, s),
+                    _ => unreachable!(),
+                };
+                dist as i32
+                    + eval_mv_cost_core(
+                        host,
+                        &ms_params.mv_cost_params,
+                        ref_mv,
+                        get_mv_from_fullmv(&mv),
+                        kZeroFullMv,
+                        0,
+                    )
+            },
+        );
+        if let Some(mv) = found {
+            *best_mv = mv;
+        }
+        best_cost
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn int_pro_driver<H: McompHost>(
+        host: &H,
+        bsize: BLOCK_SIZE,
+        mi_row: i32,
+        mi_col: i32,
+        width: i32,
+        height: i32,
+        border: i32,
+        sb_size: BLOCK_SIZE,
+        is_screen: bool,
+        mv_limits: FullMvLimits,
+        ref_mv: MV,
+        me_col: i32,
+        me_row: i32,
+        is_var_part: bool,
+        use_larger: bool,
+        bd: i32,
+        best_int_mv: &mut int_mv,
+        y_sad_zero: &mut u32,
+    ) -> u32 {
+        if bd != 8 {
+            best_int_mv.as_fullmv = kZeroFullMv;
+            return match host.mop(McompOp::FullpelSadMv(kZeroFullMv, false)) {
+                McompOut::U32(v) => v,
+                _ => unreachable!(),
+            };
+        }
+        let (bw, bh) = block_dims(bsize);
+        let scroll_sb = use_larger && bsize == sb_size;
+        let (left, right, top, bottom) = int_pro_search_bounds(
+            mi_row,
+            mi_col,
+            bw,
+            bh,
+            width,
+            height,
+            border,
+            me_col,
+            me_row,
+            scroll_sb,
+            is_var_part,
+        );
+        let (row_norm, col_norm) = int_pro_norm_factors(bsize, bw);
+        let (init_mv, sad_c, sad_r) = match host.mop(McompOp::IntProRun {
+            left,
+            right,
+            top,
+            bottom,
+            bw,
+            bh,
+            row_norm,
+            col_norm,
+            bwl: i32::from(mi_size_wide_log2[bsize as usize]),
+            bhl: i32::from(mi_size_high_log2[bsize as usize]),
+            is_screen,
+        }) {
+            McompOut::IntPro(mv, sc, sr) => (mv, sc, sr),
+            _ => unreachable!(),
+        };
+        let (best_sad, y0, final_mv) = int_pro_finalize_core(
+            init_mv,
+            sad_c,
+            sad_r,
+            is_screen,
+            scroll_sb,
+            mv_limits,
+            ref_mv,
+            |mv| match host.mop(McompOp::FullpelSadMv(mv, false)) {
+                McompOut::U32(v) => v,
+                _ => unreachable!(),
+            },
+            |mv| match host.mop(McompOp::IntProSad4(mv)) {
+                McompOut::Batch(b) => b,
+                _ => unreachable!(),
+            },
+        );
+        *y_sad_zero = y0;
+        best_int_mv.as_mv = get_mv_from_fullmv(&final_mv);
+        best_sad
+    }
+
+    pub(super) fn obmc_full_pixel_driver<H: McompHost>(
+        host: &H,
+        start_mv: FULLPEL_MV,
+        ms_params: &FULLPEL_MOTION_SEARCH_PARAMS,
+        cfg: &search_site_config,
+        ref_mv: MV,
+        step_param: i32,
+        best_mv: &mut FULLPEL_MV,
+    ) -> i32 {
+        let mcp = &ms_params.mv_cost_params;
+        let (res, found) = obmc_full_pixel_search_core(
+            start_mv,
+            ms_params.fast_obmc_search,
+            cfg,
+            &ms_params.mv_limits,
+            step_param,
+            |off| match host.mop(McompOp::ObmcSadOff(off)) {
+                McompOut::U32(v) => v,
+                _ => unreachable!(),
+            },
+            |mv| match host.mop(McompOp::ObmcSadMv(mv)) {
+                McompOut::U32(v) => v,
+                _ => unreachable!(),
+            },
+            |mv| {
+                let v = match host.mop(McompOp::ObmcVarMv(mv)) {
+                    McompOut::U32(x) => x,
+                    _ => unreachable!(),
+                };
+                v.wrapping_add(eval_mv_cost_core(
+                    host,
+                    mcp,
+                    ref_mv,
+                    get_mv_from_fullmv(&mv),
+                    kZeroFullMv,
+                    0,
+                ) as u32) as i32
+            },
+            |mv| eval_mv_cost_core(host, mcp, ref_mv, MV { row: 0, col: 0 }, mv, 1),
+        );
+        *best_mv = found;
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn subpel_search_driver<H: McompHost>(
+        host: &H,
+        ms_params: &SUBPEL_MOTION_SEARCH_PARAMS,
+        ref_mv: MV,
+        start_mv: MV,
+        start_mv_stats: Option<&FULLPEL_MV_STATS>,
+        cost_list: Option<&[i32; 5]>,
+        has_last_list: bool,
+        is_scaled: bool,
+        mode: u8, // 0=full, 1=pruned, 2=pruned_more, 3=obmc
+        bestmv: &mut MV,
+        distortion: &mut i32,
+        sse1: &mut u32,
+    ) -> i32 {
+        let mcp = &ms_params.mv_cost_params;
+        let use_up = if mode == 3 {
+            i32::from(ms_params.var_params.subpel_search_type) != USE_2_TAPS_ORIG as i32
+        } else {
+            i32::from(ms_params.var_params.subpel_search_type) > USE_2_TAPS as i32
+        };
+        let (init_err, init_dist, init_sse) = if mode == 3 {
+            let (d, s) = match host.mop(if use_up {
+                McompOp::ObmcSubpelUp(start_mv)
+            } else {
+                McompOp::ObmcSubpelInitOrig
+            }) {
+                McompOut::Subpel(a, b) => (a, b),
+                _ => unreachable!(),
+            };
+            (
+                (d as u32).wrapping_add(eval_mv_cost_core(
+                    host,
+                    mcp,
+                    ref_mv,
+                    start_mv,
+                    kZeroFullMv,
+                    0,
+                ) as u32),
+                d,
+                s,
+            )
+        } else if let (Some(st), false) = (start_mv_stats, is_scaled) {
+            (
+                st.distortion.wrapping_add(st.err_cost as u32),
+                st.distortion as i32,
+                st.sse,
+            )
+        } else {
+            let kind = if mode == 0 {
+                if use_up {
+                    1
+                } else {
+                    2
+                }
+            } else if is_scaled {
+                1
+            } else {
+                2
+            };
+            let (d, s) = match host.mop(McompOp::SubpelErr(start_mv, kind)) {
+                McompOut::Subpel(a, b) => (a, b),
+                _ => unreachable!(),
+            };
+            (
+                (d as u32).wrapping_add(eval_mv_cost_core(
+                    host,
+                    mcp,
+                    ref_mv,
+                    start_mv,
+                    kZeroFullMv,
+                    0,
+                ) as u32),
+                d,
+                s,
+            )
+        };
+        let check_rep = |cur: MV, iter: i32| -> bool {
+            has_last_list
+                && matches!(
+                    host.mop(McompOp::CheckLastMv(iter, cur)),
+                    McompOut::Bool(true)
+                )
+        };
+        let (res, bmv, dist, sse) = if mode == 1 || mode == 2 {
+            subpel_tree_pruned_core(
+                start_mv,
+                ms_params.allow_hp,
+                i32::from(ms_params.forced_stop),
+                ms_params.iters_per_step,
+                cost_list,
+                &ms_params.mv_limits,
+                mode == 2,
+                init_err,
+                init_dist,
+                init_sse,
+                check_rep,
+                |cand| {
+                    let (mse, s) = match host.mop(McompOp::SubpelErr(cand, u8::from(is_scaled))) {
+                        McompOut::Subpel(a, b) => (a, b),
+                        _ => unreachable!(),
+                    };
+                    (
+                        mse,
+                        s,
+                        (eval_mv_cost_core(host, mcp, ref_mv, cand, kZeroFullMv, 0) as u32)
+                            .wrapping_add(mse as u32),
+                    )
+                },
+            )
+        } else {
+            let round = subpel_rounds(i32::from(ms_params.forced_stop), ms_params.allow_hp);
+            let (line_no, fname) = if mode == 3 {
+                (3866, c"obmc_second_level_check_v2")
+            } else {
+                (2854, c"second_level_check_v2")
+            };
+            subpel_tree_rounds_core(
+                start_mv,
+                round,
+                ms_params.iters_per_step,
+                &ms_params.mv_limits,
+                init_err,
+                init_dist,
+                init_sse,
+                line_no,
+                fname,
+                |cur, iter| {
+                    if mode == 3 {
+                        false
+                    } else {
+                        check_rep(cur, iter)
+                    }
+                },
+                |cand| {
+                    if mode == 3 {
+                        let (mse, s, mc_v) = if use_up {
+                            let (m, s) = match host.mop(McompOp::ObmcSubpelUp(cand)) {
+                                McompOut::Subpel(a, b) => (a, b),
+                                _ => unreachable!(),
+                            };
+                            (
+                                m,
+                                s,
+                                eval_mv_cost_core(host, mcp, ref_mv, cand, kZeroFullMv, 0) as u32,
+                            )
+                        } else {
+                            let (m, s) = match host.mop(McompOp::ObmcSubpelOrig(cand)) {
+                                McompOut::Subpel(a, b) => (a, b),
+                                _ => unreachable!(),
+                            };
+                            (
+                                m,
+                                s,
+                                eval_mv_cost_core(host, mcp, ref_mv, cand, kZeroFullMv, 2) as u32,
+                            )
+                        };
+                        (mse, s, mc_v.wrapping_add(mse as u32))
+                    } else {
+                        let (mse, s) = match host
+                            .mop(McompOp::SubpelErr(cand, u8::from(use_up || is_scaled)))
+                        {
+                            McompOut::Subpel(a, b) => (a, b),
+                            _ => unreachable!(),
+                        };
+                        (
+                            mse,
+                            s,
+                            (eval_mv_cost_core(host, mcp, ref_mv, cand, kZeroFullMv, 0) as u32)
+                                .wrapping_add(mse as u32),
+                        )
+                    }
+                },
+            )
+        };
+        *bestmv = bmv;
+        *distortion = dist;
+        *sse1 = sse;
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn refine_warped_mv_driver<H: McompHost>(
+        host: &H,
+        mut best_mv: MV,
+        wm_params: WarpedMotionParams,
+        num_proj_ref: i32,
+        ms_params: &SUBPEL_MOTION_SEARCH_PARAMS,
+        ref_mv: MV,
+        bsize: BLOCK_SIZE,
+        pts0: &[i32],
+        pts_inref0: &[i32],
+        total_samples: i32,
+        search_method: WARP_SEARCH_METHOD,
+        num_iterations: i32,
+    ) -> (u32, MV, WarpedMotionParams, i32) {
+        c_assert!(
+            is_subpelmv_in_range(&ms_params.mv_limits, best_mv),
+            c"av1_is_subpelmv_in_range(mv_limits, *best_mv)",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            3553,
+            c"av1_refine_warped_mv"
+        );
+        let init_var = match host.mop(McompOp::WarpBuildCost) {
+            McompOut::U32(v) => v,
+            _ => unreachable!(),
+        };
+        let init_mse = init_var.wrapping_add(eval_mv_cost_core(
+            host,
+            &ms_params.mv_cost_params,
+            ref_mv,
+            best_mv,
+            kZeroFullMv,
+            0,
+        ) as u32);
+        let (bestmse, wm, nref) = refine_warped_mv_core(
+            &mut best_mv,
+            wm_params,
+            num_proj_ref,
+            &ms_params.mv_limits,
+            ms_params.allow_hp,
+            pts0,
+            pts_inref0,
+            search_method,
+            num_iterations,
+            init_mse,
+            |this_mv, pts, pts_r| match host.mop(McompOp::WarpProject {
+                mv: this_mv,
+                pts,
+                pts_r,
+                total_samples,
+                bsize,
+            }) {
+                McompOut::WarpProj(Some((var, w, nr))) => Some((
+                    var.wrapping_add(eval_mv_cost_core(
+                        host,
+                        &ms_params.mv_cost_params,
+                        ref_mv,
+                        this_mv,
+                        kZeroFullMv,
+                        0,
+                    ) as u32),
+                    w,
+                    nr,
+                )),
+                _ => None,
+            },
+        );
+        (bestmse, best_mv, wm, nref)
+    }
+
+    pub(super) fn get_mvpred_sse_driver<H: McompHost>(
+        host: &H,
+        mcp: &MV_COST_PARAMS,
+        ref_mv: MV,
+        best_mv: FULLPEL_MV,
+    ) -> i32 {
+        let sse = match host.mop(McompOp::FullpelVar(best_mv, false)) {
+            McompOut::PairU32(_, s) => s,
+            _ => unreachable!(),
+        };
+        sse.wrapping_add(eval_mv_cost_core(
+            host,
+            mcp,
+            ref_mv,
+            get_mv_from_fullmv(&best_mv),
+            kZeroFullMv,
+            0,
+        ) as u32) as i32
+    }
+
+    #[inline(always)]
+    pub(super) fn search_site_slot(search_method: SEARCH_METHODS) -> usize {
+        search_method_lookup[search_method as usize] as usize
+    }
 }
 
 #[inline]
 fn convert_to_byteptr_u16(p: *mut u16) -> *mut u8 {
     ((p as usize) >> 1) as *mut u8
+}
+
+mod raw_host {
+    use ::core::marker::PhantomData;
+    use ::core::mem::{size_of, MaybeUninit};
+    use ::core::ptr;
+
+    use super::*;
+
+    /// Private motion-search FFI host. Only constructed via `pub(super) unsafe fn`
+    /// constructors inside `unsafe` public shims.
+    pub(super) struct RawMcompHost<'a> {
+        mcp: *const MV_COST_PARAMS,
+        fp: *const FULLPEL_MOTION_SEARCH_PARAMS,
+        vp: *const SUBPEL_SEARCH_VAR_PARAMS,
+        xd: *mut MACROBLOCKD,
+        cm: *const AV1_COMMON,
+        src_2d: *const buf_2d,
+        ref_2d: *const buf_2d,
+        vfp: *const aom_variance_fn_ptr_t,
+        hash_it: *mut VectorIterator,
+        last_list: *mut int_mv,
+        last_list_len: usize,
+        hash_bsize: BLOCK_SIZE,
+        hash_mib_log2: i32,
+        err: *mut aom_internal_error_info,
+        is_scaled: bool,
+        _marker: PhantomData<&'a mut ()>,
+    }
+
+    impl<'a> RawMcompHost<'a> {
+        fn empty() -> Self {
+            Self {
+                mcp: ptr::null(),
+                fp: ptr::null(),
+                vp: ptr::null(),
+                xd: ptr::null_mut(),
+                cm: ptr::null(),
+                src_2d: ptr::null(),
+                ref_2d: ptr::null(),
+                vfp: ptr::null(),
+                hash_it: ptr::null_mut(),
+                last_list: ptr::null_mut(),
+                last_list_len: 0,
+                hash_bsize: BLOCK_4X4,
+                hash_mib_log2: 0,
+                err: ptr::null_mut(),
+                is_scaled: false,
+                _marker: PhantomData,
+            }
+        }
+
+        // SAFETY: caller guarantees `fp` points to a valid `FULLPEL_MOTION_SEARCH_PARAMS` for `'a`.
+        pub(super) unsafe fn for_fullpel(fp: *const FULLPEL_MOTION_SEARCH_PARAMS) -> Self {
+            let mut h = Self::empty();
+            h.fp = fp;
+            h.mcp = &raw const (*fp).mv_cost_params;
+            h
+        }
+
+        // SAFETY: caller guarantees `xd`, `cm`, `ms_params`, and optional `last_list`
+        // (covering `last_list_len` entries when non-null) are valid for `'a`.
+        pub(super) unsafe fn for_subpel(
+            xd: *mut MACROBLOCKD,
+            cm: *const AV1_COMMON,
+            ms_params: *const SUBPEL_MOTION_SEARCH_PARAMS,
+            last_list: *mut int_mv,
+            last_list_len: usize,
+            check_scale: bool,
+        ) -> Self {
+            let mut h = Self::empty();
+            h.xd = xd;
+            h.cm = cm;
+            h.vp = &raw const (*ms_params).var_params;
+            h.mcp = &raw const (*ms_params).mv_cost_params;
+            h.last_list = last_list;
+            h.last_list_len = if last_list.is_null() {
+                0
+            } else {
+                last_list_len
+            };
+            if check_scale {
+                let sf = if (**(*xd).mi).use_intrabc() != 0 {
+                    &raw const (*cm).sf_identity
+                } else {
+                    (*xd).block_ref_scale_factors[0]
+                };
+                h.is_scaled = av1_is_scaled(sf) != 0;
+            }
+            h
+        }
+
+        // SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`,
+        // and optional `start_mv_stats`/`last_list` are valid.
+        #[allow(clippy::too_many_arguments)]
+        pub(super) unsafe fn run_subpel(
+            xd: *mut MACROBLOCKD,
+            cm: *const AV1_COMMON,
+            ms_params: *const SUBPEL_MOTION_SEARCH_PARAMS,
+            start_mv: MV,
+            start_mv_stats: *const FULLPEL_MV_STATS,
+            bestmv: *mut MV,
+            distortion: *mut i32,
+            sse1: *mut u32,
+            last_list: *mut int_mv,
+            mode: u8,
+        ) -> i32 {
+            let is_obmc = mode == 3;
+            let h = Self::for_subpel(
+                xd,
+                cm,
+                ms_params,
+                if is_obmc {
+                    ::core::ptr::null_mut()
+                } else {
+                    last_list
+                },
+                if is_obmc { 0 } else { 3 },
+                !is_obmc,
+            );
+            let cl = (mode == 1 || mode == 2) && !(*ms_params).cost_list.is_null();
+            core::subpel_search_driver(
+                &h,
+                &*ms_params,
+                *(*ms_params).mv_cost_params.ref_mv,
+                start_mv,
+                (!is_obmc && !start_mv_stats.is_null()).then(|| &*start_mv_stats),
+                cl.then(|| &*(*ms_params).cost_list.cast::<[i32; 5]>()),
+                !is_obmc && !last_list.is_null(),
+                h.is_scaled,
+                mode,
+                &mut *bestmv,
+                &mut *distortion,
+                &mut *sse1,
+            )
+        }
+
+        // SAFETY: caller guarantees all non-null pointers in `init` are valid for `'a`.
+        pub(super) unsafe fn for_misc(init: MiscInit) -> Self {
+            let mut h = Self::empty();
+            match init {
+                MiscInit::DsSad(s, r, v, bs) => {
+                    h.src_2d = s;
+                    h.ref_2d = r;
+                    h.vfp = v;
+                    h.hash_bsize = bs;
+                }
+                MiscInit::Hash(fp, mcp, xd, cm, it, bs, mib) => {
+                    h.fp = fp;
+                    h.mcp = mcp;
+                    h.xd = xd;
+                    h.cm = cm;
+                    h.hash_it = it;
+                    h.hash_bsize = bs;
+                    h.hash_mib_log2 = mib;
+                }
+                MiscInit::IntPro(s, r, v, bs, err) => {
+                    h.src_2d = s;
+                    h.ref_2d = r;
+                    h.vfp = v;
+                    h.hash_bsize = bs;
+                    h.err = err;
+                }
+                MiscInit::Warp(mcp, xd, cm, s, v, bs) => {
+                    h.mcp = mcp;
+                    h.xd = xd;
+                    h.cm = cm;
+                    h.src_2d = s;
+                    h.vfp = v;
+                    h.hash_bsize = bs;
+                }
+                MiscInit::MvPred(mcp, s, r, v) => {
+                    h.mcp = mcp;
+                    h.src_2d = s;
+                    h.ref_2d = r;
+                    h.vfp = v;
+                }
+            }
+            h
+        }
+    }
+
+    pub(super) enum MiscInit {
+        DsSad(
+            *const buf_2d,
+            *const buf_2d,
+            *const aom_variance_fn_ptr_t,
+            BLOCK_SIZE,
+        ),
+        Hash(
+            *const FULLPEL_MOTION_SEARCH_PARAMS,
+            *const MV_COST_PARAMS,
+            *mut MACROBLOCKD,
+            *const AV1_COMMON,
+            *mut VectorIterator,
+            BLOCK_SIZE,
+            i32,
+        ),
+        IntPro(
+            *const buf_2d,
+            *const buf_2d,
+            *const aom_variance_fn_ptr_t,
+            BLOCK_SIZE,
+            *mut aom_internal_error_info,
+        ),
+        Warp(
+            *const MV_COST_PARAMS,
+            *mut MACROBLOCKD,
+            *const AV1_COMMON,
+            *const buf_2d,
+            *const aom_variance_fn_ptr_t,
+            BLOCK_SIZE,
+        ),
+        MvPred(
+            *const MV_COST_PARAMS,
+            *const buf_2d,
+            *const buf_2d,
+            *const aom_variance_fn_ptr_t,
+        ),
+    }
+
+    impl core::McompHost for RawMcompHost<'_> {
+        fn mop(&self, op: core::McompOp<'_>) -> core::McompOut {
+            match op {
+                core::McompOp::DsSadPair(_) | core::McompOp::MvCostRaw(_) => {
+                    // SAFETY: `self.ref_2d`/`self.src_2d`/`self.vfp` or `self.mcp` are valid.
+                    unsafe {
+                        match op {
+                            core::McompOp::DsSadPair(mv) => {
+                                let (r0, s0, f) = (
+                                    self.ref_2d,
+                                    self.src_2d,
+                                    (*self.vfp).sdsf.expect("non-null"),
+                                );
+                                let (rs, ss, sb, ba) = (
+                                    (*r0).stride,
+                                    (*s0).stride,
+                                    (*s0).buf,
+                                    get_buf_from_fullmv(r0, &mv),
+                                );
+                                core::McompOut::PairU32(
+                                    f(sb, ss, ba, rs),
+                                    f(sb.offset(ss as isize), ss, ba.offset(rs as isize), rs),
+                                )
+                            }
+                            core::McompOp::MvCostRaw(d) => {
+                                let mvc = (&raw const (*self.mcp).mvcost).cast::<*const i32>();
+                                core::McompOut::I32(
+                                    *(*self.mcp).mvjcost.add(mv_joint(d) as usize)
+                                        + *(*mvc.add(0)).offset(d.row as isize)
+                                        + *(*mvc.add(1)).offset(d.col as isize),
+                                )
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+                core::McompOp::FullpelSadOff(off) => {
+                    // SAFETY: `self.fp` and its `ms_buffers`/`vfp` are valid for `off`.
+                    let sad = unsafe {
+                        let mb = &raw const (*self.fp).ms_buffers;
+                        let (s, r) = ((*mb).src, (*mb).ref_0);
+                        let p = (*r).buf.offset(off);
+                        if !(*mb).mask.is_null() {
+                            (*(*self.fp).vfp).msdf.expect("non-null")(
+                                (*s).buf,
+                                (*s).stride,
+                                p,
+                                (*r).stride,
+                                (*mb).second_pred,
+                                (*mb).mask,
+                                (*mb).mask_stride,
+                                (*mb).inv_mask,
+                            )
+                        } else if !(*mb).second_pred.is_null() {
+                            (*(*self.fp).vfp).sdaf.expect("non-null")(
+                                (*s).buf,
+                                (*s).stride,
+                                p,
+                                (*r).stride,
+                                (*mb).second_pred,
+                            )
+                        } else {
+                            (*self.fp).sdf.expect("non-null")((*s).buf, (*s).stride, p, (*r).stride)
+                        }
+                    };
+                    core::McompOut::U32(sad)
+                }
+                core::McompOp::FullpelSadMv(mv, allow_comp) => {
+                    // SAFETY: `self.fp` (or `src_2d`/`ref_2d`/`vfp`) is valid for `mv`.
+                    let sad = unsafe {
+                        let (s, r) = if !self.fp.is_null() {
+                            ((*self.fp).ms_buffers.src, (*self.fp).ms_buffers.ref_0)
+                        } else {
+                            (self.src_2d, self.ref_2d)
+                        };
+                        let p = get_buf_from_fullmv(r, &mv);
+                        if allow_comp && !self.fp.is_null() && !(*self.fp).ms_buffers.mask.is_null()
+                        {
+                            let mb = &raw const (*self.fp).ms_buffers;
+                            (*(*self.fp).vfp).msdf.expect("non-null")(
+                                (*s).buf,
+                                (*s).stride,
+                                p,
+                                (*r).stride,
+                                (*mb).second_pred,
+                                (*mb).mask,
+                                (*mb).mask_stride,
+                                (*mb).inv_mask,
+                            )
+                        } else if allow_comp
+                            && !self.fp.is_null()
+                            && !(*self.fp).ms_buffers.second_pred.is_null()
+                        {
+                            c_assert!(
+                                (*(*self.fp).vfp).sdaf.is_some(),
+                                c"vfp->sdaf != NULL",
+                                c"upstream/aom/av1/encoder/mcomp.c",
+                                730,
+                                c"get_mvpred_compound_sad"
+                            );
+                            (*(*self.fp).vfp).sdaf.expect("non-null")(
+                                (*s).buf,
+                                (*s).stride,
+                                p,
+                                (*r).stride,
+                                (*self.fp).ms_buffers.second_pred,
+                            )
+                        } else {
+                            (if !self.fp.is_null() {
+                                (*self.fp).sdf
+                            } else {
+                                (*self.vfp).sdf
+                            })
+                            .expect("non-null")(
+                                (*s).buf, (*s).stride, p, (*r).stride
+                            )
+                        }
+                    };
+                    core::McompOut::U32(sad)
+                }
+                core::McompOp::FullpelBatch(is_x4, offs) => {
+                    let mut sads = [0u32; 4];
+                    // SAFETY: `self.fp` and the 4 reference offsets are valid for batch SAD.
+                    unsafe {
+                        let (s, r) = ((*self.fp).ms_buffers.src, (*self.fp).ms_buffers.ref_0);
+                        let rb = (*r).buf;
+                        let ptrs = [
+                            rb.offset(offs[0]).cast_const(),
+                            rb.offset(offs[1]).cast_const(),
+                            rb.offset(offs[2]).cast_const(),
+                            rb.offset(offs[3]).cast_const(),
+                        ];
+                        (if is_x4 {
+                            (*self.fp).sdx4df
+                        } else {
+                            (*self.fp).sdx3df
+                        })
+                        .expect("non-null")(
+                            (*s).buf,
+                            (*s).stride,
+                            ptrs.as_ptr(),
+                            (*r).stride,
+                            sads.as_mut_ptr(),
+                        );
+                    }
+                    core::McompOut::Batch(sads)
+                }
+                core::McompOp::FullpelVar(_, _) | core::McompOp::RetryFullSadCheck(_) => {
+                    // SAFETY: `self.fp` (or `vfp`/`src_2d`/`ref_2d`) is valid for variance/SAD.
+                    unsafe {
+                        match op {
+                            core::McompOp::FullpelVar(mv, allow_comp) => {
+                                let mut sse = 0u32;
+                                let (vfp, s, r) = if !self.fp.is_null() {
+                                    (
+                                        (*self.fp).vfp,
+                                        (*self.fp).ms_buffers.src,
+                                        (*self.fp).ms_buffers.ref_0,
+                                    )
+                                } else {
+                                    (self.vfp, self.src_2d, self.ref_2d)
+                                };
+                                let ra = get_buf_from_fullmv(r, &mv);
+                                let dist = if allow_comp
+                                    && !self.fp.is_null()
+                                    && !(*self.fp).ms_buffers.mask.is_null()
+                                {
+                                    let mb = &raw const (*self.fp).ms_buffers;
+                                    (*vfp).msvf.expect("non-null")(
+                                        ra,
+                                        (*r).stride,
+                                        0,
+                                        0,
+                                        (*s).buf,
+                                        (*s).stride,
+                                        (*mb).second_pred,
+                                        (*mb).mask,
+                                        (*mb).mask_stride,
+                                        (*mb).inv_mask,
+                                        &raw mut sse,
+                                    )
+                                } else if allow_comp
+                                    && !self.fp.is_null()
+                                    && !(*self.fp).ms_buffers.second_pred.is_null()
+                                {
+                                    (*vfp).svaf.expect("non-null")(
+                                        ra,
+                                        (*r).stride,
+                                        0,
+                                        0,
+                                        (*s).buf,
+                                        (*s).stride,
+                                        &raw mut sse,
+                                        (*self.fp).ms_buffers.second_pred,
+                                    )
+                                } else {
+                                    (*vfp).vf.expect("non-null")(
+                                        (*s).buf,
+                                        (*s).stride,
+                                        ra,
+                                        (*r).stride,
+                                        &raw mut sse,
+                                    )
+                                };
+                                core::McompOut::PairU32(dist, sse)
+                            }
+                            core::McompOp::RetryFullSadCheck(mv) => {
+                                let (vfp, s, r) = (
+                                    (*self.fp).vfp,
+                                    (*self.fp).ms_buffers.src,
+                                    (*self.fp).ms_buffers.ref_0,
+                                );
+                                let ba = get_buf_from_fullmv(r, &mv);
+                                core::McompOut::PairI32(
+                                    (*vfp).sdf.expect("non-null")(
+                                        (*s).buf,
+                                        (*s).stride,
+                                        ba,
+                                        (*r).stride,
+                                    ) as i32,
+                                    (*vfp).sdsf.expect("non-null")(
+                                        (*s).buf,
+                                        (*s).stride,
+                                        ba,
+                                        (*r).stride,
+                                    ) as i32,
+                                )
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+                core::McompOp::ObmcSadOff(_)
+                | core::McompOp::ObmcSadMv(_)
+                | core::McompOp::ObmcVarMv(_) => {
+                    // SAFETY: `self.fp` has valid OBMC variance/SAD pointers and buffers.
+                    let val = unsafe {
+                        let (mb, r) = (
+                            &raw const (*self.fp).ms_buffers,
+                            (*self.fp).ms_buffers.ref_0,
+                        );
+                        match op {
+                            core::McompOp::ObmcSadOff(off) => {
+                                (*(*self.fp).vfp).osdf.expect("non-null")(
+                                    (*r).buf.offset(off),
+                                    (*r).stride,
+                                    (*mb).wsrc,
+                                    (*mb).obmc_mask,
+                                )
+                            }
+                            core::McompOp::ObmcSadMv(mv) => {
+                                (*(*self.fp).vfp).osdf.expect("non-null")(
+                                    get_buf_from_fullmv(r, &mv),
+                                    (*r).stride,
+                                    (*mb).wsrc,
+                                    (*mb).obmc_mask,
+                                )
+                            }
+                            core::McompOp::ObmcVarMv(mv) => {
+                                let mut u = 0u32;
+                                (*(*self.fp).vfp).ovf.expect("non-null")(
+                                    get_buf_from_fullmv(r, &mv),
+                                    (*r).stride,
+                                    (*mb).wsrc,
+                                    (*mb).obmc_mask,
+                                    &raw mut u,
+                                )
+                            }
+                            _ => unreachable!(),
+                        }
+                    };
+                    core::McompOut::U32(val)
+                }
+                core::McompOp::SubpelErr(mv, kind) => {
+                    let (sx, sy) = (
+                        core::get_subpel_part(i32::from(mv.col)),
+                        core::get_subpel_part(i32::from(mv.row)),
+                    );
+                    let mut sse = 0u32;
+                    // SAFETY: `self.vp`, `self.xd`, and `self.cm` satisfy `RawMcompHost` invariant.
+                    let err = unsafe {
+                        let (vp, mb) = (self.vp, &raw const (*self.vp).ms_buffers);
+                        let (s, r, vfp) = ((*mb).src, (*mb).ref_0, (*vp).vfp);
+                        let (sb, ss, rs, r0) = (
+                            (*s).buf,
+                            (*s).stride,
+                            (*r).stride,
+                            (*r).buf
+                                .offset(core::offset_from_mv(mv, (*r).stride) as isize),
+                        );
+                        let (sec, mask, ms, inv, w, h, hbd) = (
+                            (*mb).second_pred,
+                            (*mb).mask,
+                            (*mb).mask_stride,
+                            (*mb).inv_mask,
+                            (*vp).w,
+                            (*vp).h,
+                            is_cur_buf_hbd(self.xd) != 0,
+                        );
+                        match kind {
+                            0 => {
+                                if sec.is_null() {
+                                    (*vfp).svf.expect("non-null")(
+                                        r0,
+                                        rs,
+                                        sx,
+                                        sy,
+                                        sb,
+                                        ss,
+                                        &raw mut sse,
+                                    )
+                                } else if !mask.is_null() {
+                                    (*vfp).msvf.expect("non-null")(
+                                        r0,
+                                        rs,
+                                        sx,
+                                        sy,
+                                        sb,
+                                        ss,
+                                        sec,
+                                        mask,
+                                        ms,
+                                        inv,
+                                        &raw mut sse,
+                                    )
+                                } else {
+                                    (*vfp).svaf.expect("non-null")(
+                                        r0,
+                                        rs,
+                                        sx,
+                                        sy,
+                                        sb,
+                                        ss,
+                                        &raw mut sse,
+                                        sec,
+                                    )
+                                }
+                            }
+                            1 => {
+                                let (st, mr, mc, vf) = (
+                                    i32::from((*vp).subpel_search_type),
+                                    (*self.xd).mi_row,
+                                    (*self.xd).mi_col,
+                                    (*vfp).vf.expect("non-null"),
+                                );
+                                let p = if hbd {
+                                    convert_to_byteptr_u16(
+                                        (*self.xd).tmp_upsample_pred.cast::<u16>(),
+                                    )
+                                } else {
+                                    (*self.xd).tmp_upsample_pred
+                                };
+                                if hbd {
+                                    let bd = (*self.xd).bd;
+                                    if !sec.is_null() && !mask.is_null() {
+                                        aom_highbd_comp_mask_upsampled_pred(
+                                            self.xd, self.cm, mr, mc, &mv, p, sec, w, h, sx, sy,
+                                            r0, rs, mask, ms, inv, bd, st,
+                                        );
+                                    } else if !sec.is_null() {
+                                        aom_highbd_comp_avg_upsampled_pred_c(
+                                            self.xd, self.cm, mr, mc, &mv, p, sec, w, h, sx, sy,
+                                            r0, rs, bd, st,
+                                        );
+                                    } else {
+                                        aom_highbd_upsampled_pred_c(
+                                            self.xd, self.cm, mr, mc, &mv, p, w, h, sx, sy, r0, rs,
+                                            bd, st,
+                                        );
+                                    }
+                                } else if !sec.is_null() && !mask.is_null() {
+                                    aom_comp_mask_upsampled_pred(
+                                        self.xd, self.cm, mr, mc, &mv, p, sec, w, h, sx, sy, r0,
+                                        rs, mask, ms, inv, st,
+                                    );
+                                } else if !sec.is_null() {
+                                    aom_comp_avg_upsampled_pred_c(
+                                        self.xd, self.cm, mr, mc, &mv, p, sec, w, h, sx, sy, r0,
+                                        rs, st,
+                                    );
+                                } else {
+                                    aom_upsampled_pred_c(
+                                        self.xd, self.cm, mr, mc, &mv, p, w, h, sx, sy, r0, rs, st,
+                                    );
+                                }
+                                vf(p, w, sb, ss, &raw mut sse)
+                            }
+                            _ => {
+                                let vf = (*vfp).vf.expect("non-null");
+                                if sec.is_null() {
+                                    vf(r0, rs, sb, ss, &raw mut sse)
+                                } else if hbd {
+                                    let mut buf = MaybeUninit::<
+                                        crate::platform::Aligned16<[u16; 16384]>,
+                                    >::uninit();
+                                    let p8 = convert_to_byteptr_u16(buf.as_mut_ptr().cast::<u16>());
+                                    if !mask.is_null() {
+                                        aom_highbd_comp_mask_pred_c(
+                                            p8, sec, w, h, r0, rs, mask, ms, inv,
+                                        );
+                                    } else {
+                                        aom_highbd_comp_avg_pred_c(p8, sec, w, h, r0, rs);
+                                    }
+                                    vf(p8, w, sb, ss, &raw mut sse)
+                                } else {
+                                    let mut buf = MaybeUninit::<
+                                        crate::platform::Aligned16<[u8; 16384]>,
+                                    >::uninit();
+                                    let p = buf.as_mut_ptr().cast::<u8>();
+                                    if !mask.is_null() {
+                                        aom_comp_mask_pred_c(p, sec, w, h, r0, rs, mask, ms, inv);
+                                    } else {
+                                        aom_comp_avg_pred_c(p, sec, w, h, r0, rs);
+                                    }
+                                    vf(p, w, sb, ss, &raw mut sse)
+                                }
+                            }
+                        }
+                    };
+                    core::McompOut::Subpel(err as i32, sse)
+                }
+                core::McompOp::ObmcSubpelUp(_)
+                | core::McompOp::ObmcSubpelOrig(_)
+                | core::McompOp::ObmcSubpelInitOrig => {
+                    let mut sse = 0u32;
+                    // SAFETY: `self.vp`, `self.xd`, and `self.cm` are valid for OBMC subpel evaluation.
+                    let err = unsafe {
+                        let (vp, mb) = (self.vp, &raw const (*self.vp).ms_buffers);
+                        let r = (*mb).ref_0;
+                        match op {
+                            core::McompOp::ObmcSubpelUp(cand) => {
+                                let (st, w, h) =
+                                    (i32::from((*vp).subpel_search_type), (*vp).w, (*vp).h);
+                                let (r0, sx, sy) = (
+                                    (*r).buf
+                                        .offset(core::offset_from_mv(cand, (*r).stride) as isize),
+                                    core::get_subpel_part(i32::from(cand.col)),
+                                    core::get_subpel_part(i32::from(cand.row)),
+                                );
+                                let p = if is_cur_buf_hbd(self.xd) != 0 {
+                                    let p8 = convert_to_byteptr_u16(
+                                        (*self.xd).tmp_upsample_pred.cast::<u16>(),
+                                    );
+                                    aom_highbd_upsampled_pred_c(
+                                        self.xd,
+                                        self.cm,
+                                        (*self.xd).mi_row,
+                                        (*self.xd).mi_col,
+                                        &cand,
+                                        p8,
+                                        w,
+                                        h,
+                                        sx,
+                                        sy,
+                                        r0,
+                                        (*r).stride,
+                                        (*self.xd).bd,
+                                        st,
+                                    );
+                                    p8
+                                } else {
+                                    let p = (*self.xd).tmp_upsample_pred;
+                                    aom_upsampled_pred_c(
+                                        self.xd,
+                                        self.cm,
+                                        (*self.xd).mi_row,
+                                        (*self.xd).mi_col,
+                                        &cand,
+                                        p,
+                                        w,
+                                        h,
+                                        sx,
+                                        sy,
+                                        r0,
+                                        (*r).stride,
+                                        st,
+                                    );
+                                    p
+                                };
+                                (*(*vp).vfp).ovf.expect("non-null")(
+                                    p,
+                                    w,
+                                    (*mb).wsrc,
+                                    (*mb).obmc_mask,
+                                    &raw mut sse,
+                                ) as i32
+                            }
+                            core::McompOp::ObmcSubpelOrig(cand) => {
+                                (*(*vp).vfp).osvf.expect("non-null")(
+                                    (*r).buf
+                                        .offset(core::offset_from_mv(cand, (*r).stride) as isize),
+                                    (*r).stride,
+                                    core::get_subpel_part(i32::from(cand.col)),
+                                    core::get_subpel_part(i32::from(cand.row)),
+                                    (*mb).wsrc,
+                                    (*mb).obmc_mask,
+                                    &raw mut sse,
+                                ) as i32
+                            }
+                            core::McompOp::ObmcSubpelInitOrig => {
+                                (*(*vp).vfp).ovf.expect("non-null")(
+                                    (*r).buf,
+                                    (*r).stride,
+                                    (*mb).wsrc,
+                                    (*mb).obmc_mask,
+                                    &raw mut sse,
+                                ) as i32
+                            }
+                            _ => unreachable!(),
+                        }
+                    };
+                    core::McompOut::Subpel(err, sse)
+                }
+                core::McompOp::CheckLastMv(iter, cur) => {
+                    let idx = usize::try_from(iter).expect("negative subpel iter");
+                    assert!(
+                        !self.last_list.is_null() && idx < self.last_list_len,
+                        "last_mv_search_list OOB"
+                    );
+                    // SAFETY: `idx < self.last_list_len` verified above for non-null `self.last_list`.
+                    let repeated = unsafe {
+                        let slot = self.last_list.add(idx);
+                        let prev = (*slot).as_mv;
+                        if prev.row == cur.row && prev.col == cur.col {
+                            true
+                        } else {
+                            (*slot).as_mv = cur;
+                            false
+                        }
+                    };
+                    core::McompOut::Bool(repeated)
+                }
+                core::McompOp::HashNextBlock(_) | core::McompOp::HashIsDvValid(_) => {
+                    // SAFETY: `self.hash_it`, `self.cm`, and `self.xd` satisfy `RawMcompHost` invariant.
+                    unsafe {
+                        match op {
+                            core::McompOp::HashNextBlock(h2) => {
+                                let mut bh = *aom_iterator_get(self.hash_it).cast::<block_hash>();
+                                aom_iterator_increment(self.hash_it);
+                                if bh.hash_value2 != h2 {
+                                    bh.hash_value2 = u32::MAX;
+                                }
+                                core::McompOut::HashBlock(bh)
+                            }
+                            core::McompOp::HashIsDvValid(dv) => core::McompOut::Bool(
+                                av1_is_dv_valid(
+                                    dv,
+                                    self.cm,
+                                    self.xd,
+                                    (*self.xd).mi_row,
+                                    (*self.xd).mi_col,
+                                    self.hash_bsize,
+                                    self.hash_mib_log2,
+                                ) != 0,
+                            ),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+                core::McompOp::IntProRun {
+                    left,
+                    right,
+                    top,
+                    bottom,
+                    bw,
+                    bh,
+                    row_norm,
+                    col_norm,
+                    bwl,
+                    bhl,
+                    is_screen,
+                } => {
+                    let (w_ref, h_ref) = (left + right + bw, top + bottom + bh);
+                    assert!(w_ref > 0 && h_ref > 0 && bw > 0 && bh > 0, "int_pro dims");
+                    let hb = aom_malloc((w_ref as usize) * size_of::<i16>()) as *mut i16;
+                    let vb = aom_malloc((h_ref as usize) * size_of::<i16>()) as *mut i16;
+                    let sh = aom_malloc((bw as usize) * size_of::<i16>()) as *mut i16;
+                    let sv = aom_malloc((bh as usize) * size_of::<i16>()) as *mut i16;
+                    let (mut sc, mut sr) = (0, 0);
+                    // SAFETY: `hb`/`vb`/`sh`/`sv` are checked for null, freed before return,
+                    // and `src_2d`/`ref_2d` cover the integral-projection search window.
+                    let (row, col) = unsafe {
+                        if hb.is_null() || vb.is_null() || sh.is_null() || sv.is_null() {
+                            aom_free(hb.cast());
+                            aom_free(vb.cast());
+                            aom_free(sh.cast());
+                            aom_free(sv.cast());
+                            aom_internal_error(
+                                self.err,
+                                AOM_CODEC_MEM_ERROR,
+                                c"Failed to allocate hbuf, vbuf, src_hbuf, or src_vbuf".as_ptr(),
+                            );
+                        }
+                        let (sb, ss, pb, rs) = (
+                            (*self.src_2d).buf,
+                            (*self.src_2d).stride,
+                            (*self.ref_2d).buf,
+                            (*self.ref_2d).stride,
+                        );
+                        aom_int_pro_row_c(hb, pb.offset(-(left as isize)), rs, w_ref, bh, row_norm);
+                        aom_int_pro_col_c(
+                            vb,
+                            pb.offset(-((top * rs) as isize)),
+                            rs,
+                            bw,
+                            h_ref,
+                            col_norm,
+                        );
+                        aom_int_pro_row_c(sh, sb, ss, bw, bh, row_norm);
+                        aom_int_pro_col_c(sv, sb, ss, bw, bh, col_norm);
+                        let col = av1_vector_match(
+                            hb,
+                            sh,
+                            bwl,
+                            left,
+                            right,
+                            i32::from(is_screen),
+                            &raw mut sc,
+                        ) as i16;
+                        let row = av1_vector_match(
+                            vb,
+                            sv,
+                            bhl,
+                            top,
+                            bottom,
+                            i32::from(is_screen),
+                            &raw mut sr,
+                        ) as i16;
+                        aom_free(hb.cast());
+                        aom_free(vb.cast());
+                        aom_free(sh.cast());
+                        aom_free(sv.cast());
+                        (row, col)
+                    };
+                    core::McompOut::IntPro(FULLPEL_MV { row, col }, sc, sr)
+                }
+                core::McompOp::IntProSad4(mv) => {
+                    let mut out = [0u32; 4];
+                    // SAFETY: `self.ref_2d`, `self.src_2d`, and `self.vfp` are valid for 4-neighbor SAD.
+                    unsafe {
+                        let (rb, rs) =
+                            (get_buf_from_fullmv(self.ref_2d, &mv), (*self.ref_2d).stride);
+                        let pos = [
+                            rb.offset(-(rs as isize)),
+                            rb.offset(-1),
+                            rb.offset(1),
+                            rb.offset(rs as isize),
+                        ];
+                        (*self.vfp).sdx4df.expect("non-null")(
+                            (*self.src_2d).buf,
+                            (*self.src_2d).stride,
+                            pos.as_ptr(),
+                            rs,
+                            out.as_mut_ptr(),
+                        );
+                    }
+                    core::McompOut::Batch(out)
+                }
+                core::McompOp::WarpBuildCost | core::McompOp::WarpProject { .. } => {
+                    if let core::McompOp::WarpProject {
+                        pts,
+                        pts_r,
+                        total_samples,
+                        ..
+                    } = &op
+                    {
+                        assert!(
+                            *total_samples >= 0
+                                && pts.len() >= (*total_samples as usize) * 2
+                                && pts_r.len() >= (*total_samples as usize) * 2,
+                            "warp pts OOB"
+                        );
+                    }
+                    // SAFETY: `self.cm`, `self.xd`, `self.vfp`, and `self.src_2d` are valid; `pts`/`pts_r` checked above.
+                    unsafe {
+                        match op {
+                            core::McompOp::WarpBuildCost => {
+                                let mut sse = 0u32;
+                                av1_enc_build_inter_predictor(
+                                    self.cm,
+                                    self.xd,
+                                    (*self.xd).mi_row,
+                                    (*self.xd).mi_col,
+                                    ptr::null(),
+                                    self.hash_bsize,
+                                    AOM_PLANE_Y,
+                                    AOM_PLANE_Y,
+                                );
+                                core::McompOut::U32((*self.vfp).vf.expect("non-null")(
+                                    (*self.xd).plane[0].dst.buf,
+                                    (*self.xd).plane[0].dst.stride,
+                                    (*self.src_2d).buf,
+                                    (*self.src_2d).stride,
+                                    &raw mut sse,
+                                ))
+                            }
+                            core::McompOp::WarpProject {
+                                mut mv,
+                                pts,
+                                pts_r,
+                                total_samples,
+                                bsize,
+                            } => {
+                                let mbmi = *(*self.xd).mi;
+                                if total_samples > 1 {
+                                    (*mbmi).num_proj_ref = av1_selectSamples(
+                                        &raw mut mv,
+                                        pts.as_mut_ptr(),
+                                        pts_r.as_mut_ptr(),
+                                        total_samples,
+                                        bsize,
+                                    );
+                                }
+                                if av1_find_projection(
+                                    i32::from((*mbmi).num_proj_ref),
+                                    pts.as_mut_ptr(),
+                                    pts_r.as_mut_ptr(),
+                                    bsize,
+                                    i32::from(mv.row),
+                                    i32::from(mv.col),
+                                    &raw mut (*mbmi).wm_params,
+                                    (*self.xd).mi_row,
+                                    (*self.xd).mi_col,
+                                ) == 0
+                                {
+                                    let mut sse = 0u32;
+                                    av1_enc_build_inter_predictor(
+                                        self.cm,
+                                        self.xd,
+                                        (*self.xd).mi_row,
+                                        (*self.xd).mi_col,
+                                        ptr::null(),
+                                        bsize,
+                                        AOM_PLANE_Y,
+                                        AOM_PLANE_Y,
+                                    );
+                                    let var = (*self.vfp).vf.expect("non-null")(
+                                        (*self.xd).plane[0].dst.buf,
+                                        (*self.xd).plane[0].dst.stride,
+                                        (*self.src_2d).buf,
+                                        (*self.src_2d).stride,
+                                        &raw mut sse,
+                                    );
+                                    core::McompOut::WarpProj(Some((
+                                        var,
+                                        (*mbmi).wm_params,
+                                        i32::from((*mbmi).num_proj_ref),
+                                    )))
+                                } else {
+                                    core::McompOut::WarpProj(None)
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // SAFETY: caller guarantees `ms_buffers` is valid for writes.
@@ -1798,10 +4651,10 @@ pub(crate) unsafe extern "C-unwind" fn av1_set_ms_compound_refs(
     mask_stride: i32,
     invert_mask: i32,
 ) {
-    *(&raw mut (*ms_buffers).second_pred) = second_pred;
-    *(&raw mut (*ms_buffers).mask) = mask;
-    *(&raw mut (*ms_buffers).mask_stride) = mask_stride;
-    *(&raw mut (*ms_buffers).inv_mask) = invert_mask;
+    (*ms_buffers).second_pred = second_pred;
+    (*ms_buffers).mask = mask;
+    (*ms_buffers).mask_stride = mask_stride;
+    (*ms_buffers).inv_mask = invert_mask;
 }
 
 // SAFETY: caller guarantees `mv_limits` points to an initialized `FullMvLimits`.
@@ -1813,8 +4666,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_is_fullmv_in_range(
     i32::from(core::is_fullmv_in_range(&*mv_limits, mv))
 }
 
-// SAFETY: caller guarantees `subpel_limits` is valid for writes and `mv_limits`
-// and `ref_mv` point to initialized structures.
+// SAFETY: caller guarantees `subpel_limits` is valid for writes and `mv_limits` and `ref_mv` are initialized.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_set_subpel_mv_search_range(
     subpel_limits: *mut SubpelMvLimits,
@@ -1833,36 +4685,27 @@ pub(crate) unsafe extern "C-unwind" fn av1_is_subpelmv_in_range(
     i32::from(core::is_subpelmv_in_range(&*mv_limits, mv))
 }
 
-// SAFETY: caller guarantees `buf` and `mv` are valid and the computed offset
-// stays within the allocation of `(*buf).buf`.
+// SAFETY: caller guarantees `buf` and `mv` are valid and the computed offset stays within `(*buf).buf`.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_buf_from_fullmv(
     buf: *const buf_2d,
     mv: *const FULLPEL_MV,
 ) -> *const u8 {
-    let base = *(&raw const (*buf).buf);
-    let stride = *(&raw const (*buf).stride);
-    base.offset(core::offset_from_fullmv(*mv, stride) as isize)
-}
-
-// SAFETY: caller guarantees `buf` is valid and `mv` lies within the reference frame.
-#[inline]
-unsafe fn get_buf_from_mv(buf: *const buf_2d, mv: MV) -> *const u8 {
-    let base = *(&raw const (*buf).buf);
-    let stride = *(&raw const (*buf).stride);
-    base.offset(core::offset_from_mv(mv, stride) as isize)
+    (*buf)
+        .buf
+        .offset(core::offset_from_fullmv(*mv, (*buf).stride) as isize)
 }
 
 // SAFETY: caller guarantees `obmc_buffer` is valid for writes.
 pub unsafe extern "C-unwind" fn av1_init_obmc_buffer(obmc_buffer: *mut OBMCBuffer) {
-    *(&raw mut (*obmc_buffer).wsrc) = ::core::ptr::null_mut();
-    *(&raw mut (*obmc_buffer).mask) = ::core::ptr::null_mut();
-    *(&raw mut (*obmc_buffer).above_pred) = ::core::ptr::null_mut();
-    *(&raw mut (*obmc_buffer).left_pred) = ::core::ptr::null_mut();
+    (*obmc_buffer).wsrc = ::core::ptr::null_mut();
+    (*obmc_buffer).mask = ::core::ptr::null_mut();
+    (*obmc_buffer).above_pred = ::core::ptr::null_mut();
+    (*obmc_buffer).left_pred = ::core::ptr::null_mut();
 }
 
-// SAFETY: caller guarantees `ms_params` is valid for writes, `cpi`, `x`, `ref_mv`,
-// and `search_sites` are valid initialized encoder structures.
+// SAFETY: caller guarantees `ms_params` is valid for writes and `cpi`, `x`, `ref_mv`, `search_sites` are initialized.
+// Reads `cpi` strictly via disjoint raw leaf projections so concurrent workers never create whole-struct `&*cpi`.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
     ms_params: *mut FULLPEL_MOTION_SEARCH_PARAMS,
@@ -1875,126 +4718,55 @@ pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
     search_method: SEARCH_METHODS,
     fine_search_interval: i32,
 ) {
-    let mv_sf = &raw const (*cpi).sf.mv_sf;
-    let ppi = *(&raw const (*cpi).ppi);
-    let gf_idx = *(&raw const (*cpi).gf_frame_index) as usize;
-    let is_key_frame = u32::from(*(&raw const (*ppi).gf_group.update_type[gf_idx])) == KF_UPDATE;
+    let (ppi, mv_sf) = ((*cpi).ppi, &raw const (*cpi).sf.mv_sf);
     let vfp = &raw const (*ppi).fn_ptr[bsize as usize];
-
-    *(&raw mut (*ms_params).bsize) = bsize;
-    *(&raw mut (*ms_params).vfp) = vfp;
-    let ms_bufs = &raw mut (*ms_params).ms_buffers;
-    *(&raw mut (*ms_bufs).ref_0) = &raw const (*x).e_mbd.plane[0].pre[0];
-    *(&raw mut (*ms_bufs).src) = &raw const (*x).plane[0].src;
-    av1_set_ms_compound_refs(ms_bufs, ::core::ptr::null(), ::core::ptr::null(), 0, 0);
-    *(&raw mut (*ms_bufs).wsrc) = *(&raw const (*x).obmc_buffer.wsrc);
-    *(&raw mut (*ms_bufs).obmc_mask) = *(&raw const (*x).obmc_buffer.mask);
-
-    *(&raw mut (*ms_params).search_method) = search_method;
-    *(&raw mut (*ms_params).search_sites) =
-        search_sites.add(search_method_lookup[search_method as usize] as usize);
-    *(&raw mut (*ms_params).mesh_patterns[0]) =
-        (&raw const (*mv_sf).mesh_patterns).cast::<MESH_PATTERN>();
-    *(&raw mut (*ms_params).mesh_patterns[1]) =
-        (&raw const (*mv_sf).intrabc_mesh_patterns).cast::<MESH_PATTERN>();
-    *(&raw mut (*ms_params).force_mesh_thresh) = *(&raw const (*mv_sf).exhaustive_searches_thresh);
-    *(&raw mut (*ms_params).prune_mesh_search) =
-        i32::from(*(&raw const (*mv_sf).prune_mesh_search) == PRUNE_MESH_SEARCH_LVL_2);
-    *(&raw mut (*ms_params).mesh_search_mv_diff_threshold) = 4;
-    *(&raw mut (*ms_params).run_mesh_search) = 0;
-    *(&raw mut (*ms_params).fine_search_interval) = fine_search_interval;
-    *(&raw mut (*ms_params).is_intra_mode) = 0;
-    *(&raw mut (*ms_params).fast_obmc_search) = *(&raw const (*mv_sf).obmc_full_pixel_search_level);
-
-    let mut mv_limits = *(&raw const (*x).mv_limits);
-    core::set_mv_search_range(&mut mv_limits, *ref_mv);
-    if *(&raw const (*cpi).oxcf.algo_cfg.sharpness) == 3 {
-        core::clamp_fullmv_limits_sharpness3(
-            &mut mv_limits,
-            *(&raw const (*x).e_mbd.mi_row),
-            *(&raw const (*x).e_mbd.mi_col),
-            bsize,
-            *(&raw const (*cpi).common.width),
-            *(&raw const (*cpi).common.height),
-        );
-    }
-    *(&raw mut (*ms_params).mv_limits) = mv_limits;
-
-    let mv_cost_params = &raw mut (*ms_params).mv_cost_params;
-    *(&raw mut (*mv_cost_params).ref_mv) = ref_mv;
-    *(&raw mut (*mv_cost_params).full_ref_mv) = get_fullmv_from_mv(ref_mv);
-    *(&raw mut (*mv_cost_params).mv_cost_type) = MV_COST_ENTROPY as MV_COST_TYPE;
-    *(&raw mut (*mv_cost_params).error_per_bit) = *(&raw const (*x).errorperbit);
-    *(&raw mut (*mv_cost_params).sad_per_bit) = *(&raw const (*x).sadperbit);
-    let mv_costs = *(&raw const (*x).mv_costs);
-    if !mv_costs.is_null() {
-        let stack = *(&raw const (*mv_costs).mv_cost_stack);
-        *(&raw mut (*mv_cost_params).mvjcost) =
-            (&raw const (*mv_costs).nmv_joint_cost).cast::<i32>();
-        *(&raw mut (*mv_cost_params).mvcost[0]) = *stack.add(0);
-        *(&raw mut (*mv_cost_params).mvcost[1]) = *stack.add(1);
-    }
-
-    *(&raw mut (*ms_params).sdf) = *(&raw const (*vfp).sdf);
-    *(&raw mut (*ms_params).sdx4df) = *(&raw const (*vfp).sdx4df);
-    *(&raw mut (*ms_params).sdx3df) = *(&raw const (*vfp).sdx3df);
-
-    let use_ds_sad = *(&raw const (*mv_sf).use_downsampled_sad);
-    let bh = i32::from(block_size_high[bsize as usize]);
-    if use_ds_sad == 2 && bh >= 16 {
-        c_assert!(
-            (*(&raw const (*vfp).sdsf)).is_some(),
-            c"ms_params->vfp->sdsf != NULL",
-            c"upstream/aom/av1/encoder/mcomp.c",
-            132,
-            c"av1_make_default_fullpel_ms_params"
-        );
-        *(&raw mut (*ms_params).sdf) = *(&raw const (*vfp).sdsf);
-        c_assert!(
-            (*(&raw const (*vfp).sdsx4df)).is_some(),
-            c"ms_params->vfp->sdsx4df != NULL",
-            c"upstream/aom/av1/encoder/mcomp.c",
-            134,
-            c"av1_make_default_fullpel_ms_params"
-        );
-        *(&raw mut (*ms_params).sdx4df) = *(&raw const (*vfp).sdsx4df);
-        *(&raw mut (*ms_params).sdx3df) = *(&raw const (*vfp).sdsx4df);
-    } else if use_ds_sad == 1 && bh >= 16 && !is_key_frame {
-        let clamped = core::clamp_fullmv_val(start_mv, &mv_limits);
-        let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-        let ref_stride = *(&raw const (*ref_0).stride);
-        let best_address = get_buf_from_fullmv(ref_0, &clamped);
-        let src = *(&raw const (*ms_params).ms_buffers.src);
-        let src_buf = *(&raw const (*src).buf);
-        let src_stride = *(&raw const (*src).stride);
-        c_assert!(
-            (*(&raw const (*vfp).sdsf)).is_some(),
-            c"ms_params->vfp->sdsf != NULL",
-            c"upstream/aom/av1/encoder/mcomp.c",
-            152,
-            c"av1_make_default_fullpel_ms_params"
-        );
-        let sdsf = (*(&raw const (*vfp).sdsf)).expect("non-null function pointer");
-        let even_sad = sdsf(src_buf, src_stride, best_address, ref_stride);
-        let odd_sad = sdsf(
-            src_buf.offset(src_stride as isize),
-            src_stride,
-            best_address.offset(ref_stride as isize),
-            ref_stride,
-        );
-        if (even_sad as i32 - odd_sad as i32).abs() * 4 < even_sad as i32 {
-            *(&raw mut (*ms_params).sdf) = *(&raw const (*vfp).sdsf);
-            c_assert!(
-                (*(&raw const (*vfp).sdsx4df)).is_some(),
-                c"ms_params->vfp->sdsx4df != NULL",
-                c"upstream/aom/av1/encoder/mcomp.c",
-                166,
-                c"av1_make_default_fullpel_ms_params"
-            );
-            *(&raw mut (*ms_params).sdx4df) = *(&raw const (*vfp).sdsx4df);
-            *(&raw mut (*ms_params).sdx3df) = *(&raw const (*vfp).sdsx4df);
-        }
-    }
+    let (r0, s0, mvc) = (
+        &raw const (*x).e_mbd.plane[0].pre[0],
+        &raw const (*x).plane[0].src,
+        (*x).mv_costs,
+    );
+    let mvc_ptrs = (!mvc.is_null()).then(|| {
+        (
+            (&raw const (*mvc).nmv_joint_cost).cast(),
+            [
+                (*(*mvc).mv_cost_stack.add(0)).cast_const(),
+                (*(*mvc).mv_cost_stack.add(1)).cast_const(),
+            ],
+        )
+    });
+    let snap = core::FullpelCpiSnap {
+        exhaustive_searches_thresh: (*mv_sf).exhaustive_searches_thresh,
+        prune_mesh_search: (*mv_sf).prune_mesh_search,
+        obmc_full_pixel_search_level: (*mv_sf).obmc_full_pixel_search_level,
+        use_downsampled_sad: (*mv_sf).use_downsampled_sad,
+        sharpness: (*cpi).oxcf.algo_cfg.sharpness,
+        width: (*cpi).common.width,
+        height: (*cpi).common.height,
+        is_kf: u32::from((*ppi).gf_group.update_type[(*cpi).gf_frame_index as usize]) == KF_UPDATE,
+    };
+    let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::DsSad(s0, r0, vfp, bsize));
+    core::make_default_fullpel_ms_params_core(
+        &h,
+        &mut *ms_params,
+        &snap,
+        &*x,
+        &*vfp,
+        vfp,
+        r0,
+        s0,
+        search_sites.add(core::search_site_slot(search_method)),
+        [
+            (&raw const (*mv_sf).mesh_patterns).cast(),
+            (&raw const (*mv_sf).intrabc_mesh_patterns).cast(),
+        ],
+        *ref_mv,
+        ref_mv,
+        mvc_ptrs,
+        bsize,
+        start_mv,
+        search_method,
+        fine_search_interval,
+    );
 }
 
 // SAFETY: caller guarantees `ms_params` is valid for writes and `dv_costs` is initialized.
@@ -2002,15 +4774,13 @@ pub unsafe extern "C-unwind" fn av1_set_ms_to_intra_mode(
     ms_params: *mut FULLPEL_MOTION_SEARCH_PARAMS,
     dv_costs: *const IntraBCMVCosts,
 ) {
-    *(&raw mut (*ms_params).is_intra_mode) = 1;
-    let mcp = &raw mut (*ms_params).mv_cost_params;
-    *(&raw mut (*mcp).mvjcost) = (&raw const (*dv_costs).joint_mv).cast::<i32>();
-    *(&raw mut (*mcp).mvcost[0]) = *(&raw const (*dv_costs).dv_costs[0]);
-    *(&raw mut (*mcp).mvcost[1]) = *(&raw const (*dv_costs).dv_costs[1]);
+    (*ms_params).is_intra_mode = 1;
+    (*ms_params).mv_cost_params.mvjcost = (&raw const (*dv_costs).joint_mv).cast();
+    (*ms_params).mv_cost_params.mvcost = [(*dv_costs).dv_costs[0], (*dv_costs).dv_costs[1]];
 }
 
-// SAFETY: caller guarantees `ms_params` is valid for writes and `cpi`, `x`, and
-// `ref_mv` are valid initialized encoder structures.
+// SAFETY: caller guarantees `ms_params` is valid for writes and `cpi`, `x`, `ref_mv` are initialized.
+// Reads `cpi` strictly via disjoint raw leaf projections so concurrent workers never create whole-struct `&*cpi`.
 pub unsafe extern "C-unwind" fn av1_make_default_subpel_ms_params(
     ms_params: *mut SUBPEL_MOTION_SEARCH_PARAMS,
     cpi: *const AV1_COMP,
@@ -2019,60 +4789,40 @@ pub unsafe extern "C-unwind" fn av1_make_default_subpel_ms_params(
     ref_mv: *const MV,
     cost_list: *const i32,
 ) {
-    let cm = &raw const (*cpi).common;
-    *(&raw mut (*ms_params).allow_hp) =
-        i32::from(*(&raw const (*cm).features.allow_high_precision_mv));
-    *(&raw mut (*ms_params).forced_stop) = *(&raw const (*cpi).sf.mv_sf.subpel_force_stop);
-    *(&raw mut (*ms_params).iters_per_step) = *(&raw const (*cpi).sf.mv_sf.subpel_iters_per_step);
-    let use_cost_list = u32::from(*(&raw const (*cpi).sf.mv_sf.subpel_search_method))
-        != SUBPEL_TREE
-        && *(&raw const (*cpi).sf.mv_sf.use_fullpel_costlist) != 0;
-    *(&raw mut (*ms_params).cost_list) = if use_cost_list {
-        cost_list
-    } else {
-        ::core::ptr::null()
+    let mvc = (*x).mv_costs;
+    let mvc_ptrs = (!mvc.is_null()).then(|| {
+        (
+            (&raw const (*mvc).nmv_joint_cost).cast(),
+            [
+                (*(*mvc).mv_cost_stack.add(0)).cast_const(),
+                (*(*mvc).mv_cost_stack.add(1)).cast_const(),
+            ],
+        )
+    });
+    let snap = core::SubpelCpiSnap {
+        allow_high_precision_mv: (*cpi).common.features.allow_high_precision_mv,
+        subpel_force_stop: (*cpi).sf.mv_sf.subpel_force_stop,
+        subpel_iters_per_step: (*cpi).sf.mv_sf.subpel_iters_per_step,
+        subpel_search_method: (*cpi).sf.mv_sf.subpel_search_method,
+        use_fullpel_costlist: (*cpi).sf.mv_sf.use_fullpel_costlist,
+        use_accurate_subpel_search: (*cpi).sf.mv_sf.use_accurate_subpel_search,
+        sharpness: (*cpi).oxcf.algo_cfg.sharpness,
+        width: (*cpi).common.width,
+        height: (*cpi).common.height,
     };
-
-    let mut subpel_limits =
-        core::set_subpel_mv_search_range(&*(&raw const (*x).mv_limits), *ref_mv);
-    if *(&raw const (*cpi).oxcf.algo_cfg.sharpness) == 3 {
-        core::clamp_subpel_limits_sharpness3(
-            &mut subpel_limits,
-            *(&raw const (*x).e_mbd.mi_row),
-            *(&raw const (*x).e_mbd.mi_col),
-            bsize,
-            *(&raw const (*cm).width),
-            *(&raw const (*cm).height),
-        );
-    }
-    *(&raw mut (*ms_params).mv_limits) = subpel_limits;
-
-    let mcp = &raw mut (*ms_params).mv_cost_params;
-    *(&raw mut (*mcp).ref_mv) = ref_mv;
-    *(&raw mut (*mcp).full_ref_mv) = get_fullmv_from_mv(ref_mv);
-    *(&raw mut (*mcp).mv_cost_type) = MV_COST_ENTROPY as MV_COST_TYPE;
-    *(&raw mut (*mcp).error_per_bit) = *(&raw const (*x).errorperbit);
-    *(&raw mut (*mcp).sad_per_bit) = *(&raw const (*x).sadperbit);
-    let mv_costs = *(&raw const (*x).mv_costs);
-    if !mv_costs.is_null() {
-        let stack = *(&raw const (*mv_costs).mv_cost_stack);
-        *(&raw mut (*mcp).mvjcost) = (&raw const (*mv_costs).nmv_joint_cost).cast::<i32>();
-        *(&raw mut (*mcp).mvcost[0]) = *stack.add(0);
-        *(&raw mut (*mcp).mvcost[1]) = *stack.add(1);
-    }
-
-    let ppi = *(&raw const (*cpi).ppi);
-    *(&raw mut (*ms_params).var_params.vfp) = &raw const (*ppi).fn_ptr[bsize as usize];
-    *(&raw mut (*ms_params).var_params.subpel_search_type) =
-        *(&raw const (*cpi).sf.mv_sf.use_accurate_subpel_search);
-    *(&raw mut (*ms_params).var_params.w) = i32::from(block_size_wide[bsize as usize]);
-    *(&raw mut (*ms_params).var_params.h) = i32::from(block_size_high[bsize as usize]);
-    let ms_bufs = &raw mut (*ms_params).var_params.ms_buffers;
-    *(&raw mut (*ms_bufs).ref_0) = &raw const (*x).e_mbd.plane[0].pre[0];
-    *(&raw mut (*ms_bufs).src) = &raw const (*x).plane[0].src;
-    av1_set_ms_compound_refs(ms_bufs, ::core::ptr::null(), ::core::ptr::null(), 0, 0);
-    *(&raw mut (*ms_bufs).wsrc) = *(&raw const (*x).obmc_buffer.wsrc);
-    *(&raw mut (*ms_bufs).obmc_mask) = *(&raw const (*x).obmc_buffer.mask);
+    core::make_default_subpel_ms_params_core(
+        &mut *ms_params,
+        &snap,
+        &*x,
+        &raw const (*(*cpi).ppi).fn_ptr[bsize as usize],
+        &raw const (*x).e_mbd.plane[0].pre[0],
+        &raw const (*x).plane[0].src,
+        *ref_mv,
+        ref_mv,
+        cost_list,
+        mvc_ptrs,
+        bsize,
+    );
 }
 
 // SAFETY: caller guarantees `mv_limits` is valid for reads/writes and `mv` is initialized.
@@ -2087,17 +4837,7 @@ pub extern "C-unwind" fn av1_init_search_range(size: i32) -> i32 {
     core::init_search_range(size)
 }
 
-// SAFETY: caller guarantees `joint_cost` has `MV_JOINTS` readable entries and
-// `comp_cost[0..2]` point to centered MV cost tables spanning `[-MV_MAX..=MV_MAX]`.
-#[inline]
-unsafe fn raw_mv_cost(mv: MV, joint_cost: *const i32, comp_cost: *const *const i32) -> i32 {
-    *joint_cost.add(mv_joint(mv) as usize)
-        + *(*comp_cost.add(0)).offset(mv.row as isize)
-        + *(*comp_cost.add(1)).offset(mv.col as isize)
-}
-
-// SAFETY: caller guarantees `mv`, `ref_mv`, `mvjcost`, and `mvcost[0..2]` are
-// valid for MV cost lookup.
+// SAFETY: caller guarantees `mv`, `ref_mv`, `mvjcost`, and `mvcost[0..2]` are valid.
 pub unsafe extern "C-unwind" fn av1_mv_bit_cost(
     mv: *const MV,
     ref_mv: *const MV,
@@ -2105,88 +4845,16 @@ pub unsafe extern "C-unwind" fn av1_mv_bit_cost(
     mvcost: *const *mut i32,
     weight: i32,
 ) -> i32 {
-    let diff = MV {
+    let d = MV {
         row: (i32::from((*mv).row) - i32::from((*ref_mv).row)) as i16,
         col: (i32::from((*mv).col) - i32::from((*ref_mv).col)) as i16,
     };
-    (raw_mv_cost(diff, mvjcost, mvcost.cast::<*const i32>()) * weight + (1 << 7 >> 1)) >> 7
-}
-
-// SAFETY: caller guarantees `mv_cost_params` is initialized with valid `ref_mv`
-// and cost tables when `mv_cost_type == MV_COST_ENTROPY`.
-#[inline]
-unsafe fn mv_err_cost_(mv: MV, mv_cost_params: *const MV_COST_PARAMS) -> i32 {
-    let cost_type = *(&raw const (*mv_cost_params).mv_cost_type);
-    if i32::from(cost_type) == MV_COST_NONE as i32 {
-        return 0;
-    }
-    let ref_mv = *(*(&raw const (*mv_cost_params).ref_mv));
-    let diff = MV {
-        row: (i32::from(mv.row) - i32::from(ref_mv.row)) as i16,
-        col: (i32::from(mv.col) - i32::from(ref_mv.col)) as i16,
-    };
-    let raw = if i32::from(cost_type) == MV_COST_ENTROPY as i32 {
-        let mvj = *(&raw const (*mv_cost_params).mvjcost);
-        let mvc = (&raw const (*mv_cost_params).mvcost).cast::<*const i32>();
-        Some(raw_mv_cost(diff, mvj, mvc))
-    } else {
-        None
-    };
-    core::mv_err_cost_from_raw(
-        diff,
-        raw,
-        *(&raw const (*mv_cost_params).error_per_bit),
-        cost_type,
-    )
-}
-
-// SAFETY: caller guarantees `mv_cost_params` is initialized with valid cost
-// tables when `mv_cost_type == MV_COST_ENTROPY`.
-#[inline]
-unsafe fn mvsad_err_cost_(mv: FULLPEL_MV, mv_cost_params: *const MV_COST_PARAMS) -> i32 {
-    let cost_type = *(&raw const (*mv_cost_params).mv_cost_type);
-    let full_ref = *(&raw const (*mv_cost_params).full_ref_mv);
-    let diff = MV {
-        row: ((i32::from(mv.row) - i32::from(full_ref.row)) * 8) as i16,
-        col: ((i32::from(mv.col) - i32::from(full_ref.col)) * 8) as i16,
-    };
-    let raw = if i32::from(cost_type) == MV_COST_ENTROPY as i32 {
-        let mvj = *(&raw const (*mv_cost_params).mvjcost);
-        let mvc = (&raw const (*mv_cost_params).mvcost).cast::<*const i32>();
-        raw_mv_cost(diff, mvj, mvc)
-    } else {
-        0
-    };
-    core::mvsad_err_cost_from_raw(
-        diff,
-        raw,
-        *(&raw const (*mv_cost_params).sad_per_bit),
-        cost_type,
-    )
-}
-
-// SAFETY: caller guarantees `mv_cost_params` is initialized with valid `ref_mv`
-// and cost tables when `mv_cost_type == MV_COST_ENTROPY`.
-#[inline]
-unsafe fn estimate_obmc_mvcost(this_mv: MV, mv_cost_params: *const MV_COST_PARAMS) -> i32 {
-    let cost_type = *(&raw const (*mv_cost_params).mv_cost_type);
-    let raw = if i32::from(cost_type) == MV_COST_ENTROPY as i32 {
-        let ref_mv = *(*(&raw const (*mv_cost_params).ref_mv));
-        let diff_mv = MV {
-            row: ((i32::from(this_mv.row) - i32::from(ref_mv.row)) * 8) as i16,
-            col: ((i32::from(this_mv.col) - i32::from(ref_mv.col)) * 8) as i16,
-        };
-        let mvj = *(&raw const (*mv_cost_params).mvjcost);
-        let mvc = (&raw const (*mv_cost_params).mvcost).cast::<*const i32>();
-        raw_mv_cost(diff_mv, mvj, mvc)
-    } else {
-        0
-    };
-    core::estimate_obmc_mvcost_from_raw(
-        raw,
-        *(&raw const (*mv_cost_params).error_per_bit),
-        cost_type,
-    )
+    ((*mvjcost.add(mv_joint(d) as usize)
+        + *(*mvcost.add(0)).offset(d.row as isize)
+        + *(*mvcost.add(1)).offset(d.col as isize))
+        * weight
+        + 64)
+        >> 7
 }
 
 // SAFETY: caller guarantees `cfg` is valid for writes (it may be uninitialized).
@@ -2197,12 +4865,10 @@ unsafe extern "C-unwind" fn init_dsmotion_compensation(
 ) {
     cfg.write(core::build_dsmotion_compensation(stride, level));
 }
-
 // SAFETY: caller guarantees `cfg` is valid for writes (it may be uninitialized).
 pub unsafe extern "C-unwind" fn av1_init_motion_fpf(cfg: *mut search_site_config, stride: i32) {
     cfg.write(core::build_motion_fpf(stride));
 }
-
 // SAFETY: caller guarantees `cfg` is valid for writes (it may be uninitialized).
 unsafe extern "C-unwind" fn init_motion_compensation_nstep(
     cfg: *mut search_site_config,
@@ -2211,7 +4877,6 @@ unsafe extern "C-unwind" fn init_motion_compensation_nstep(
 ) {
     cfg.write(core::build_motion_compensation_nstep(stride, level));
 }
-
 // SAFETY: caller guarantees `cfg` is valid for writes (it may be uninitialized).
 unsafe extern "C-unwind" fn init_motion_compensation_bigdia(
     cfg: *mut search_site_config,
@@ -2220,7 +4885,6 @@ unsafe extern "C-unwind" fn init_motion_compensation_bigdia(
 ) {
     cfg.write(core::build_motion_compensation_bigdia(stride));
 }
-
 // SAFETY: caller guarantees `cfg` is valid for writes (it may be uninitialized).
 unsafe extern "C-unwind" fn init_motion_compensation_hex(
     cfg: *mut search_site_config,
@@ -2230,610 +4894,23 @@ unsafe extern "C-unwind" fn init_motion_compensation_hex(
     cfg.write(core::build_motion_compensation_hex(stride));
 }
 
-// SAFETY: caller guarantees `ms_params` has valid `vfp`, `ms_buffers`, and
-// `mv_cost_params`, and `mv_stats` is valid for writes.
-#[inline]
-unsafe fn get_mvpred_var_cost(
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    this_mv: FULLPEL_MV,
-    mv_stats: *mut FULLPEL_MV_STATS,
-) -> i32 {
-    let vfp = *(&raw const (*ms_params).vfp);
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let mut sse = 0u32;
-    let dist = (*(&raw const (*vfp).vf)).expect("non-null function pointer")(
-        *(&raw const (*src).buf),
-        *(&raw const (*src).stride),
-        get_buf_from_fullmv(ref_0, &this_mv),
-        *(&raw const (*ref_0).stride),
-        &raw mut sse,
-    );
-    let sub_this_mv = get_mv_from_fullmv(&this_mv);
-    let err_cost = mv_err_cost_(sub_this_mv, &raw const (*ms_params).mv_cost_params);
-    *mv_stats = FULLPEL_MV_STATS {
-        err_cost,
-        distortion: dist,
-        sse,
-    };
-    dist as i32 + err_cost
-}
-
-// SAFETY: caller guarantees `ms_params` has valid `vfp`, `ms_buffers`, and
-// `mv_cost_params`, and `mv_stats` is valid for writes.
-#[inline]
-unsafe fn get_mvpred_compound_var_cost(
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    this_mv: FULLPEL_MV,
-    mv_stats: *mut FULLPEL_MV_STATS,
-) -> i32 {
-    let vfp = *(&raw const (*ms_params).vfp);
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let src_buf = *(&raw const (*src).buf);
-    let src_stride = *(&raw const (*src).stride);
-    let ref_stride = *(&raw const (*ref_0).stride);
-    let ref_addr = get_buf_from_fullmv(ref_0, &this_mv);
-    let mask = *(&raw const (*ms_params).ms_buffers.mask);
-    let second_pred = *(&raw const (*ms_params).ms_buffers.second_pred);
-    let mut sse = 0u32;
-    let dist = if !mask.is_null() {
-        (*(&raw const (*vfp).msvf)).expect("non-null function pointer")(
-            ref_addr,
-            ref_stride,
-            0,
-            0,
-            src_buf,
-            src_stride,
-            second_pred,
-            mask,
-            *(&raw const (*ms_params).ms_buffers.mask_stride),
-            *(&raw const (*ms_params).ms_buffers.inv_mask),
-            &raw mut sse,
-        )
-    } else if !second_pred.is_null() {
-        (*(&raw const (*vfp).svaf)).expect("non-null function pointer")(
-            ref_addr,
-            ref_stride,
-            0,
-            0,
-            src_buf,
-            src_stride,
-            &raw mut sse,
-            second_pred,
-        )
-    } else {
-        (*(&raw const (*vfp).vf)).expect("non-null function pointer")(
-            src_buf,
-            src_stride,
-            ref_addr,
-            ref_stride,
-            &raw mut sse,
-        )
-    };
-    let sub_this_mv = get_mv_from_fullmv(&this_mv);
-    let err_cost = mv_err_cost_(sub_this_mv, &raw const (*ms_params).mv_cost_params);
-    *mv_stats = FULLPEL_MV_STATS {
-        err_cost,
-        distortion: dist,
-        sse,
-    };
-    dist as i32 + err_cost
-}
-
-// SAFETY: caller guarantees `ms_params` has valid `vfp`/`sdf` and `ms_buffers`
-// and `ref_address` points to a readable block at `ref_stride`.
-#[inline]
-unsafe fn get_mvpred_compound_sad(
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    ref_address: *const u8,
-) -> i32 {
-    let vfp = *(&raw const (*ms_params).vfp);
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let src_buf = *(&raw const (*src).buf);
-    let src_stride = *(&raw const (*src).stride);
-    let ref_stride = *(&raw const (*ref_0).stride);
-    let mask = *(&raw const (*ms_params).ms_buffers.mask);
-    let second_pred = *(&raw const (*ms_params).ms_buffers.second_pred);
-    if !mask.is_null() {
-        (*(&raw const (*vfp).msdf)).expect("non-null function pointer")(
-            src_buf,
-            src_stride,
-            ref_address,
-            ref_stride,
-            second_pred,
-            mask,
-            *(&raw const (*ms_params).ms_buffers.mask_stride),
-            *(&raw const (*ms_params).ms_buffers.inv_mask),
-        ) as i32
-    } else if !second_pred.is_null() {
-        c_assert!(
-            (*(&raw const (*vfp).sdaf)).is_some(),
-            c"vfp->sdaf != NULL",
-            c"upstream/aom/av1/encoder/mcomp.c",
-            730,
-            c"get_mvpred_compound_sad"
-        );
-        (*(&raw const (*vfp).sdaf)).expect("non-null function pointer")(
-            src_buf,
-            src_stride,
-            ref_address,
-            ref_stride,
-            second_pred,
-        ) as i32
-    } else {
-        (*(&raw const (*ms_params).sdf)).expect("non-null function pointer")(
-            src_buf,
-            src_stride,
-            ref_address,
-            ref_stride,
-        ) as i32
-    }
-}
-
-// SAFETY: caller guarantees `ms_params` is valid and `cost_list` points to 5
-// writable `i32` entries (initialized when `costlist_has_sad` is true).
-unsafe fn calc_int_sad_list(
-    best_mv: FULLPEL_MV,
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    cost_list: &mut [i32; 5],
-    costlist_has_sad: bool,
-) {
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    c_assert!(
-        core::is_fullmv_in_range(mv_limits, best_mv),
-        c"av1_is_fullmv_in_range(&ms_params->mv_limits, best_mv)",
-        c"upstream/aom/av1/encoder/mcomp.c",
-        791,
-        c"calc_int_sad_list"
-    );
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let src_buf = *(&raw const (*src).buf);
-    let src_stride = *(&raw const (*src).stride);
-    let ref_stride = *(&raw const (*ref_0).stride);
-    let sdf = (*(&raw const (*ms_params).sdf)).expect("non-null function pointer");
-    let br = i32::from(best_mv.row);
-    let bc = i32::from(best_mv.col);
-
-    if !costlist_has_sad {
-        cost_list[0] = sdf(
-            src_buf,
-            src_stride,
-            get_buf_from_fullmv(ref_0, &best_mv),
-            ref_stride,
-        ) as i32;
-        let all_in = core::check_bounds(mv_limits, br, bc, 1);
-        for (i, &nb) in core::CARDINAL_NEIGHBORS.iter().enumerate() {
-            let mv = FULLPEL_MV {
-                row: (br + i32::from(nb.row)) as i16,
-                col: (bc + i32::from(nb.col)) as i16,
-            };
-            if all_in || core::is_fullmv_in_range(mv_limits, mv) {
-                cost_list[i + 1] = sdf(
-                    src_buf,
-                    src_stride,
-                    get_buf_from_fullmv(ref_0, &mv),
-                    ref_stride,
-                ) as i32;
-            } else {
-                cost_list[i + 1] = i32::MAX;
-            }
-        }
-    }
-
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    cost_list[0] += mvsad_err_cost_(best_mv, mcp);
-    for (idx, &nb) in core::CARDINAL_NEIGHBORS.iter().enumerate() {
-        if cost_list[idx + 1] != i32::MAX {
-            let mv = FULLPEL_MV {
-                row: (br + i32::from(nb.row)) as i16,
-                col: (bc + i32::from(nb.col)) as i16,
-            };
-            cost_list[idx + 1] += mvsad_err_cost_(mv, mcp);
-        }
-    }
-}
-
-// SAFETY: caller guarantees `ms_params` has valid buffers, search sites, and
-// function pointers, and `best_mv` / `best_mv_stats` / optional `cost_list` are valid.
-unsafe fn run_pattern_search(
-    start_mv: FULLPEL_MV,
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    search_step: i32,
-    do_init_search: bool,
-    cost_list: *mut i32,
-    best_mv: *mut FULLPEL_MV,
-    best_mv_stats: *mut FULLPEL_MV_STATS,
-) -> i32 {
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let src_buf = *(&raw const (*src).buf);
-    let src_stride = *(&raw const (*src).stride);
-    let ref_base = *(&raw const (*ref_0).buf);
-    let ref_stride = *(&raw const (*ref_0).stride);
-    let cfg = &*(*(&raw const (*ms_params).search_sites));
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let sdf = (*(&raw const (*ms_params).sdf)).expect("non-null function pointer");
-    let sdx3df = *(&raw const (*ms_params).sdx3df);
-    let sdx4df = *(&raw const (*ms_params).sdx4df);
-
-    let mut cl_opt = if cost_list.is_null() {
-        None
-    } else {
-        Some(&mut *cost_list.cast::<[i32; 5]>())
-    };
-    let (found_mv, costlist_has_sad) = core::pattern_search_core(
-        start_mv,
-        cfg,
-        mv_limits,
-        search_step,
-        do_init_search,
-        cl_opt.as_deref_mut(),
-        |off| sdf(src_buf, src_stride, ref_base.offset(off), ref_stride) as i32,
-        |offs| {
-            let ptrs = [
-                ref_base.offset(offs[0]).cast_const(),
-                ref_base.offset(offs[1]).cast_const(),
-                ref_base.offset(offs[2]).cast_const(),
-                ref_base.offset(offs[3]).cast_const(),
-            ];
-            let mut sads = [0u32; 4];
-            sdx3df.expect("non-null function pointer")(
-                src_buf,
-                src_stride,
-                ptrs.as_ptr(),
-                ref_stride,
-                sads.as_mut_ptr(),
-            );
-            sads
-        },
-        |offs| {
-            let ptrs = [
-                ref_base.offset(offs[0]).cast_const(),
-                ref_base.offset(offs[1]).cast_const(),
-                ref_base.offset(offs[2]).cast_const(),
-                ref_base.offset(offs[3]).cast_const(),
-            ];
-            let mut sads = [0u32; 4];
-            sdx4df.expect("non-null function pointer")(
-                src_buf,
-                src_stride,
-                ptrs.as_ptr(),
-                ref_stride,
-                sads.as_mut_ptr(),
-            );
-            sads
-        },
-        |mv| mvsad_err_cost_(mv, mcp),
-    );
-    *best_mv = found_mv;
-    if let Some(cl) = cl_opt {
-        calc_int_sad_list(found_mv, ms_params, cl, costlist_has_sad);
-    }
-    get_mvpred_var_cost(ms_params, found_mv, best_mv_stats)
-}
-
-// SAFETY: caller guarantees `ms_params` and output pointers are valid for diamond search.
-unsafe fn run_full_pixel_diamond(
-    start_mv: FULLPEL_MV,
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    step_param: i32,
-    cost_list: *mut i32,
-    best_mv: *mut FULLPEL_MV,
-    best_mv_stats: *mut FULLPEL_MV_STATS,
-    second_best_mv: *mut FULLPEL_MV,
-) -> i32 {
-    let cfg = &*(*(&raw const (*ms_params).search_sites));
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let src_buf = *(&raw const (*src).buf);
-    let src_stride = *(&raw const (*src).stride);
-    let ref_base = *(&raw const (*ref_0).buf);
-    let ref_stride = *(&raw const (*ref_0).stride);
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let is_compound = !(*(&raw const (*ms_params).ms_buffers.second_pred)).is_null();
-    let sdf = *(&raw const (*ms_params).sdf);
-    let sdx4df = *(&raw const (*ms_params).sdx4df);
-
-    let start_mv = core::clamp_fullmv_val(start_mv, mv_limits);
-    let start_addr = get_buf_from_fullmv(ref_0, &start_mv);
-    let start_mv_sad = (mvsad_err_cost_(start_mv, mcp) as u32).wrapping_add(if is_compound {
-        get_mvpred_compound_sad(ms_params, start_addr) as u32
-    } else {
-        sdf.expect("non-null function pointer")(src_buf, src_stride, start_addr, ref_stride)
-    });
-
-    let mut sec = if second_best_mv.is_null() {
-        FULLPEL_MV { row: 0, col: 0 }
-    } else {
-        *second_best_mv
-    };
-
-    let run_dia = |s_step: i32, cur_sec: FULLPEL_MV| -> (FULLPEL_MV, FULLPEL_MV, i32) {
-        let (_, bmv, smv, num00) = core::diamond_search_sad_core(
-            start_mv,
-            start_mv_sad,
-            cfg,
-            mv_limits,
-            s_step,
-            is_compound,
-            cur_sec,
-            |off| {
-                let ptr = ref_base.offset(off);
-                if is_compound {
-                    get_mvpred_compound_sad(ms_params, ptr) as u32
-                } else {
-                    sdf.expect("non-null function pointer")(src_buf, src_stride, ptr, ref_stride)
-                }
-            },
-            |offs| {
-                let ptrs = [
-                    ref_base.offset(offs[0]).cast_const(),
-                    ref_base.offset(offs[1]).cast_const(),
-                    ref_base.offset(offs[2]).cast_const(),
-                    ref_base.offset(offs[3]).cast_const(),
-                ];
-                let mut sads = [0u32; 4];
-                sdx4df.expect("non-null function pointer")(
-                    src_buf,
-                    src_stride,
-                    ptrs.as_ptr(),
-                    ref_stride,
-                    sads.as_mut_ptr(),
-                );
-                sads
-            },
-            |mv| mvsad_err_cost_(mv, mcp),
-        );
-        (bmv, smv, num00)
-    };
-
-    let (mut cur_best_mv, new_sec, mut n) = run_dia(step_param, sec);
-    sec = new_sec;
-    let mut bestsme = get_mvpred_compound_var_cost(ms_params, cur_best_mv, best_mv_stats);
-    let further_steps = cfg.num_search_steps - 1 - step_param;
-    while n < further_steps {
-        n += 1;
-        let (tmp_mv, new_sec, num00) = run_dia(step_param + n, sec);
-        sec = new_sec;
-        let mut tmp_stats = FULLPEL_MV_STATS {
-            err_cost: 0,
-            distortion: 0,
-            sse: 0,
-        };
-        let thissme = get_mvpred_compound_var_cost(ms_params, tmp_mv, &raw mut tmp_stats);
-        if thissme < bestsme {
-            bestsme = thissme;
-            cur_best_mv = tmp_mv;
-            *best_mv_stats = tmp_stats;
-        }
-        if num00 != 0 {
-            n += num00;
-        }
-    }
-    *best_mv = cur_best_mv;
-    if !second_best_mv.is_null() {
-        *second_best_mv = sec;
-    }
-    if !cost_list.is_null() {
-        calc_int_sad_list(
-            cur_best_mv,
-            ms_params,
-            &mut *cost_list.cast::<[i32; 5]>(),
-            false,
-        );
-    }
-    bestsme
-}
-
-// SAFETY: caller guarantees `ms_params` and output pointers are valid for mesh search.
-unsafe fn exhaustive_mesh_search(
-    start_mv: FULLPEL_MV,
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    range: i32,
-    step: i32,
-    best_mv: *mut FULLPEL_MV,
-    second_best_mv: *mut FULLPEL_MV,
-) -> i32 {
-    c_assert!(
-        step >= 1,
-        c"step >= 1",
-        c"upstream/aom/av1/encoder/mcomp.c",
-        1556,
-        c"exhaustive_mesh_search"
-    );
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let src_buf = *(&raw const (*src).buf);
-    let src_stride = *(&raw const (*src).stride);
-    let ref_stride = *(&raw const (*ref_0).stride);
-    let sdf = (*(&raw const (*ms_params).sdf)).expect("non-null function pointer");
-    let sdx4df = *(&raw const (*ms_params).sdx4df);
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-
-    let start_mv = core::clamp_fullmv_val(start_mv, mv_limits);
-    *best_mv = start_mv;
-    let mut best_sad = sdf(
-        src_buf,
-        src_stride,
-        get_buf_from_fullmv(ref_0, &start_mv),
-        ref_stride,
-    )
-    .wrapping_add(mvsad_err_cost_(start_mv, mcp) as u32);
-
-    let (start_row, end_row, start_col, end_col) =
-        core::exhaustive_mesh_bounds(start_mv, mv_limits, range);
-    let col_step = if step > 1 { step } else { 4 };
-
-    let update = |this_sad: u32, mv: FULLPEL_MV, best_sad: &mut u32| {
-        if this_sad < *best_sad {
-            let sad = this_sad.wrapping_add(mvsad_err_cost_(mv, mcp) as u32);
-            if sad < *best_sad {
-                *best_sad = sad;
-                if !second_best_mv.is_null() {
-                    *second_best_mv = *best_mv;
-                }
-                *best_mv = mv;
-            }
-        }
-    };
-
-    let mut r = start_row;
-    while r <= end_row {
-        let mut c = start_col;
-        while c <= end_col {
-            if step > 1 {
-                let mv = FULLPEL_MV {
-                    row: (i32::from(start_mv.row) + r) as i16,
-                    col: (i32::from(start_mv.col) + c) as i16,
-                };
-                let sad = sdf(
-                    src_buf,
-                    src_stride,
-                    get_buf_from_fullmv(ref_0, &mv),
-                    ref_stride,
-                );
-                update(sad, mv, &mut best_sad);
-            } else if c + 3 <= end_col {
-                let mut addrs = [::core::ptr::null::<u8>(); 4];
-                for i in 0..4i32 {
-                    let mv = FULLPEL_MV {
-                        row: (i32::from(start_mv.row) + r) as i16,
-                        col: (i32::from(start_mv.col) + c + i) as i16,
-                    };
-                    addrs[i as usize] = get_buf_from_fullmv(ref_0, &mv);
-                }
-                let mut sads = [0u32; 4];
-                sdx4df.expect("non-null function pointer")(
-                    src_buf,
-                    src_stride,
-                    addrs.as_ptr(),
-                    ref_stride,
-                    sads.as_mut_ptr(),
-                );
-                for (i, &sad) in sads.iter().enumerate() {
-                    if sad < best_sad {
-                        let mv = FULLPEL_MV {
-                            row: (i32::from(start_mv.row) + r) as i16,
-                            col: (i32::from(start_mv.col) + c + i as i32) as i16,
-                        };
-                        update(sad, mv, &mut best_sad);
-                    }
-                }
-            } else {
-                // Preserve exact upstream `< end_col - c` loop bound.
-                for i in 0..(end_col - c) {
-                    let mv = FULLPEL_MV {
-                        row: (i32::from(start_mv.row) + r) as i16,
-                        col: (i32::from(start_mv.col) + c + i) as i16,
-                    };
-                    let sad = sdf(
-                        src_buf,
-                        src_stride,
-                        get_buf_from_fullmv(ref_0, &mv),
-                        ref_stride,
-                    );
-                    update(sad, mv, &mut best_sad);
-                }
-            }
-            c += col_step;
-        }
-        r += step;
-    }
-    best_sad as i32
-}
-
-// SAFETY: caller guarantees `ms_params`, `mesh_patterns`, and output pointers are valid.
-unsafe fn full_pixel_exhaustive(
-    start_mv: FULLPEL_MV,
-    ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
-    mesh_patterns: *const MESH_PATTERN,
-    cost_list: *mut i32,
-    best_mv: *mut FULLPEL_MV,
-    mv_stats: *mut FULLPEL_MV_STATS,
-    second_best_mv: *mut FULLPEL_MV,
-) -> i32 {
-    c_assert!(
-        (*(&raw const (*ms_params).ms_buffers.second_pred)).is_null(),
-        c"!ms_params->ms_buffers.second_pred && \"Mesh search does not support compound mode!\"",
-        c"upstream/aom/av1/encoder/mcomp.c",
-        1635,
-        c"full_pixel_exhaustive"
-    );
-    *best_mv = start_mv;
-    let p0 = *mesh_patterns.add(0);
-    let Some((range, interval)) = core::exhaustive_initial_range_interval(
-        p0.range,
-        p0.interval,
-        *best_mv,
-        *(&raw const (*ms_params).fine_search_interval) != 0,
-    ) else {
-        return i32::MAX;
-    };
-    let mut bestsme = exhaustive_mesh_search(
-        *best_mv,
-        ms_params,
-        range,
-        interval,
-        best_mv,
-        second_best_mv,
-    );
-    if interval > 1 && range > 7 {
-        for i in 1..MAX_MESH_STEP as usize {
-            let pat = *mesh_patterns.add(i);
-            bestsme = exhaustive_mesh_search(
-                *best_mv,
-                ms_params,
-                pat.range,
-                pat.interval,
-                best_mv,
-                second_best_mv,
-            );
-            if pat.interval == 1 {
-                break;
-            }
-        }
-    }
-    if bestsme < i32::MAX {
-        bestsme = get_mvpred_var_cost(ms_params, *best_mv, mv_stats);
-    }
-    if !cost_list.is_null() {
-        calc_int_sad_list(
-            *best_mv,
-            ms_params,
-            &mut *cost_list.cast::<[i32; 5]>(),
-            false,
-        );
-    }
-    bestsme
-}
-
 // SAFETY: caller guarantees `ms_params` is valid and `best_mv` is valid for writes.
 pub unsafe extern "C-unwind" fn av1_refining_search_8p_c(
     ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
     start_mv: FULLPEL_MV,
     best_mv: *mut FULLPEL_MV,
 ) -> i32 {
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let (best_sad, mv) = core::refining_search_8p_core(
+    let h = raw_host::RawMcompHost::for_fullpel(ms_params);
+    core::refining_search_8p_driver(
+        &h,
         start_mv,
-        mv_limits,
-        |cand| get_mvpred_compound_sad(ms_params, get_buf_from_fullmv(ref_0, &cand)) as u32,
-        |cand| mvsad_err_cost_(cand, mcp),
-    );
-    *best_mv = mv;
-    best_sad
+        &*ms_params,
+        *(*ms_params).mv_cost_params.ref_mv,
+        &mut *best_mv,
+    )
 }
 
-// SAFETY: caller guarantees `ms_params`, `best_mv`, `best_mv_stats`, and
-// optional `cost_list` / `second_best_mv` point to valid encoder structures.
+// SAFETY: caller guarantees `ms_params`, `best_mv`, `best_mv_stats`, and optional `cost_list`/`second_best_mv` are valid.
 pub unsafe extern "C-unwind" fn av1_full_pixel_search(
     start_mv: FULLPEL_MV,
     ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
@@ -2843,135 +4920,42 @@ pub unsafe extern "C-unwind" fn av1_full_pixel_search(
     best_mv_stats: *mut FULLPEL_MV_STATS,
     second_best_mv: *mut FULLPEL_MV,
 ) -> i32 {
-    let bsize = *(&raw const (*ms_params).bsize);
-    let search_method = *(&raw const (*ms_params).search_method);
-    let is_intra_mode = *(&raw const (*ms_params).is_intra_mode);
-    best_mv.cast::<int_mv>().write(int_mv {
-        as_int: INVALID_MV as u32,
-    });
-    if !second_best_mv.is_null() {
-        second_best_mv.cast::<int_mv>().write(int_mv {
-            as_int: INVALID_MV as u32,
-        });
-    }
-    if !cost_list.is_null() {
-        *cost_list.cast::<[i32; 5]>() = [i32::MAX; 5];
-    }
-    let ref_0 = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let search_sites = *(&raw const (*ms_params).search_sites);
-    c_assert!(
-        *(&raw const (*ref_0).stride) == *(&raw const (*search_sites).stride),
-        c"ms_params->ms_buffers.ref->stride == ms_params->search_sites->stride",
-        c"upstream/aom/av1/encoder/mcomp.c",
-        1793,
-        c"av1_full_pixel_search"
-    );
-
-    let mut var = if let Some((step, do_init)) =
-        core::pattern_search_step_for_method(search_method, step_param)
-    {
-        run_pattern_search(
+    let mut cur = *ms_params;
+    let mut cur_ptr = ms_params;
+    loop {
+        let vfp = (*cur_ptr).vfp;
+        let h = raw_host::RawMcompHost::for_fullpel(cur_ptr);
+        let pats = ::core::slice::from_raw_parts(
+            (*cur_ptr).mesh_patterns[(*cur_ptr).is_intra_mode as usize],
+            MAX_MESH_STEP as usize,
+        );
+        match core::full_pixel_search_driver(
+            &h,
             start_mv,
-            ms_params,
-            step,
-            do_init,
-            cost_list,
-            best_mv,
-            best_mv_stats,
-        )
-    } else if matches!(i32::from(search_method), 0..=3) {
-        run_full_pixel_diamond(
-            start_mv,
-            ms_params,
+            &*cur_ptr,
+            &*(*cur_ptr).search_sites,
+            (*(*cur_ptr).ms_buffers.ref_0).stride,
+            *(*cur_ptr).mv_cost_params.ref_mv,
+            (*cur_ptr).sdf != (*vfp).sdf,
+            pats,
             step_param,
-            cost_list,
-            best_mv,
-            best_mv_stats,
-            second_best_mv,
-        )
-    } else {
-        c_assert!(
-            false,
-            c"0 && \"Invalid search method.\"",
-            c"upstream/aom/av1/encoder/mcomp.c",
-            1823,
-            c"av1_full_pixel_search"
-        );
-        0
-    };
-
-    let run_mesh = core::should_run_mesh_search(
-        *(&raw const (*ms_params).run_mesh_search) != 0,
-        search_method,
-        !(*(&raw const (*ms_params).ms_buffers.second_pred)).is_null(),
-        *(&raw const (*ms_params).force_mesh_thresh),
-        bsize,
-        var,
-        is_intra_mode != 0,
-        *(&raw const (*ms_params).prune_mesh_search) != 0,
-        *(&raw const (*ms_params).mesh_search_mv_diff_threshold),
-        start_mv,
-        *best_mv,
-    );
-
-    let vfp = *(&raw const (*ms_params).vfp);
-    if *(&raw const (*ms_params).sdf) != *(&raw const (*vfp).sdf) {
-        let src = *(&raw const (*ms_params).ms_buffers.src);
-        let src_buf = *(&raw const (*src).buf);
-        let src_stride = *(&raw const (*src).stride);
-        let ref_stride = *(&raw const (*ref_0).stride);
-        let best_addr = get_buf_from_fullmv(ref_0, best_mv);
-        let sad = (*(&raw const (*vfp).sdf)).expect("non-null function pointer")(
-            src_buf, src_stride, best_addr, ref_stride,
-        ) as i32;
-        let skip_sad = (*(&raw const (*vfp).sdsf)).expect("non-null function pointer")(
-            src_buf, src_stride, best_addr, ref_stride,
-        ) as i32;
-        if core::should_retry_full_sad(bsize, sad, skip_sad) {
-            let mut new_ms_params = *ms_params;
-            new_ms_params.sdf = *(&raw const (*vfp).sdf);
-            new_ms_params.sdx4df = *(&raw const (*vfp).sdx4df);
-            new_ms_params.sdx3df = *(&raw const (*vfp).sdx3df);
-            return av1_full_pixel_search(
-                start_mv,
-                &raw const new_ms_params,
-                step_param,
-                cost_list,
-                best_mv,
-                best_mv_stats,
-                second_best_mv,
-            );
+            (!cost_list.is_null()).then(|| &mut *cost_list.cast::<[i32; 5]>()),
+            &mut *best_mv,
+            &mut *best_mv_stats,
+            (!second_best_mv.is_null()).then(|| &mut *second_best_mv),
+        ) {
+            Ok(v) => return v,
+            Err(()) => {
+                cur.sdf = (*vfp).sdf;
+                cur.sdx4df = (*vfp).sdx4df;
+                cur.sdx3df = (*vfp).sdx3df;
+                cur_ptr = &raw const cur;
+            }
         }
     }
-
-    if run_mesh {
-        let mut tmp_mv_ex = FULLPEL_MV { row: 0, col: 0 };
-        let mut tmp_mv_stats = FULLPEL_MV_STATS {
-            err_cost: 0,
-            distortion: 0,
-            sse: 0,
-        };
-        let mesh_patterns = *(&raw const (*ms_params).mesh_patterns[is_intra_mode as usize]);
-        let var_ex = full_pixel_exhaustive(
-            *best_mv,
-            ms_params,
-            mesh_patterns,
-            cost_list,
-            &raw mut tmp_mv_ex,
-            &raw mut tmp_mv_stats,
-            second_best_mv,
-        );
-        if var_ex < var {
-            var = var_ex;
-            *best_mv_stats = tmp_mv_stats;
-            *best_mv = tmp_mv_ex;
-        }
-    }
-    var
 }
 
-// SAFETY: caller guarantees `cpi`, `xd`, `ms_params`, `intrabc_hash_info`, and
-// `best_mv` point to valid encoder structures.
+// SAFETY: caller guarantees `cpi`, `xd`, `ms_params`, `intrabc_hash_info`, and `best_mv` are valid.
 pub unsafe extern "C-unwind" fn av1_intrabc_hash_search(
     cpi: *const AV1_COMP,
     xd: *const MACROBLOCKD,
@@ -2979,81 +4963,52 @@ pub unsafe extern "C-unwind" fn av1_intrabc_hash_search(
     intrabc_hash_info: *mut IntraBCHashInfo,
     best_mv: *mut FULLPEL_MV,
 ) -> i32 {
-    if av1_use_hash_me(cpi) == 0 {
+    let (bw, bh) = core::block_dims((*ms_params).bsize);
+    if av1_use_hash_me(cpi) == 0 || bw != bh {
         return i32::MAX;
     }
-    let bsize = *(&raw const (*ms_params).bsize);
-    let bw = i32::from(block_size_wide[bsize as usize]);
-    let bh = i32::from(block_size_high[bsize as usize]);
-    if bw != bh {
-        return i32::MAX;
-    }
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let src = *(&raw const (*ms_params).ms_buffers.src);
-    let mi_row = *(&raw const (*xd).mi_row);
-    let mi_col = *(&raw const (*xd).mi_col);
-    let x_pos = mi_col * MI_SIZE;
-    let y_pos = mi_row * MI_SIZE;
-    let mut hash_value1 = 0u32;
-    let mut hash_value2 = 0u32;
-    let ref_frame_hash = &raw mut (*intrabc_hash_info).intrabc_hash_table;
+    let (mut h1, mut h2, src, rfh) = (
+        0u32,
+        0u32,
+        (*ms_params).ms_buffers.src,
+        &raw mut (*intrabc_hash_info).intrabc_hash_table,
+    );
     av1_get_block_hash_value(
         intrabc_hash_info,
-        *(&raw const (*src).buf),
-        *(&raw const (*src).stride),
+        (*src).buf,
+        (*src).stride,
         bw,
-        &raw mut hash_value1,
-        &raw mut hash_value2,
+        &raw mut h1,
+        &raw mut h2,
         is_cur_buf_hbd(xd),
     );
-    let mut count = av1_hash_table_count(ref_frame_hash, hash_value1) as i32;
-    if count <= 1 {
-        return i32::MAX;
-    }
-    if *(&raw const (*cpi).sf.mv_sf.prune_intrabc_candidate_block_hash_search) != 0 {
-        count = count.min(64);
-    }
-    let cm = &raw const (*cpi).common;
-    let seq_params = *(&raw const (*cm).seq_params);
-    let mib_size_log2 = *(&raw const (*seq_params).mib_size_log2);
-    let mut best_hash_cost = i32::MAX;
-    let mut iterator = av1_hash_get_first_iterator(ref_frame_hash, hash_value1);
-    for _ in 0..count {
-        let ref_block_hash = *aom_iterator_get(&raw mut iterator).cast::<block_hash>();
-        if hash_value2 == ref_block_hash.hash_value2 {
-            let dr = i32::from(ref_block_hash.y) - y_pos;
-            let dc = i32::from(ref_block_hash.x) - x_pos;
-            let dv = MV {
-                row: (dr * 8) as i16,
-                col: (dc * 8) as i16,
-            };
-            if av1_is_dv_valid(dv, cm, xd, mi_row, mi_col, bsize, mib_size_log2) != 0 {
-                let hash_mv = FULLPEL_MV {
-                    row: dr as i16,
-                    col: dc as i16,
-                };
-                if core::is_fullmv_in_range(mv_limits, hash_mv) {
-                    let mut mv_stats = FULLPEL_MV_STATS {
-                        err_cost: 0,
-                        distortion: 0,
-                        sse: 0,
-                    };
-                    let ref_cost = get_mvpred_var_cost(ms_params, hash_mv, &raw mut mv_stats);
-                    if ref_cost < best_hash_cost {
-                        best_hash_cost = ref_cost;
-                        *best_mv = hash_mv;
-                    }
-                }
-            }
-        }
-        aom_iterator_increment(&raw mut iterator);
-    }
-    best_hash_cost
+    let (count, mut it) = (
+        av1_hash_table_count(rfh, h1) as i32,
+        av1_hash_get_first_iterator(rfh, h1),
+    );
+    let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::Hash(
+        ms_params,
+        &raw const (*ms_params).mv_cost_params,
+        xd.cast_mut(),
+        &raw const (*cpi).common,
+        &raw mut it,
+        (*ms_params).bsize,
+        (*(*cpi).common.seq_params).mib_size_log2,
+    ));
+    core::intrabc_hash_driver(
+        &h,
+        &*ms_params,
+        *(*ms_params).mv_cost_params.ref_mv,
+        (*xd).mi_row,
+        (*xd).mi_col,
+        count,
+        h2,
+        (*cpi).sf.mv_sf.prune_intrabc_candidate_block_hash_search != 0,
+        &mut *best_mv,
+    )
 }
 
-// SAFETY: caller guarantees `ref_0` points to at least
-// `(search_size_top + search_size_bottom) + (4 << bwl)` readable `i16` values,
-// `src` points to `4 << bwl` readable `i16` values, and `sad` is valid for writes.
+// SAFETY: caller guarantees `ref_0`, `src`, and `sad` are valid for the search bounds and `bwl`.
 pub unsafe extern "C-unwind" fn av1_vector_match(
     ref_0: *const i16,
     src: *const i16,
@@ -3063,18 +5018,17 @@ pub unsafe extern "C-unwind" fn av1_vector_match(
     full_search: i32,
     sad: *mut i32,
 ) -> i32 {
-    let (best_offset, best_sad) = core::vector_match_core(
+    let (off, best_sad) = core::vector_match_core(
         search_size_top,
         search_size_bottom,
         full_search != 0,
         |pos| aom_vector_var_c(ref_0.offset(pos as isize), src, bwl),
     );
     *sad = best_sad;
-    best_offset
+    off
 }
 
-// SAFETY: caller guarantees `cpi`, `x`, `ref_mv`, and `y_sad_zero` are valid
-// for integral-projection motion estimation on `bsize`.
+// SAFETY: caller guarantees `cpi`, `x`, `ref_mv`, and `y_sad_zero` are valid for `bsize`.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_int_pro_motion_estimation(
     cpi: *const AV1_COMP,
@@ -3089,789 +5043,80 @@ pub unsafe extern "C-unwind" fn av1_int_pro_motion_estimation(
     is_var_part: i32,
     use_larger_search: i32,
 ) -> u32 {
-    let cm = &raw const (*cpi).common;
-    let xd = &raw mut (*x).e_mbd;
-    let mi = *(*(&raw const (*xd).mi));
-    let bw = i32::from(block_size_wide[bsize as usize]);
-    let bh = i32::from(block_size_high[bsize as usize]);
-    let is_screen = *(&raw const (*cpi).oxcf.tune_cfg.content) == AOM_CONTENT_SCREEN;
-    let seq_params = *(&raw const (*cm).seq_params);
-    let scroll_superblock = use_larger_search != 0 && bsize == *(&raw const (*seq_params).sb_size);
-    let (left, right, top, bottom) = core::int_pro_search_bounds(
-        mi_row,
-        mi_col,
-        bw,
-        bh,
-        *(&raw const (*cm).width),
-        *(&raw const (*cm).height),
-        *(&raw const (*cpi).oxcf.border_in_pixels),
-        me_search_size_col,
-        me_search_size_row,
-        scroll_superblock,
-        is_var_part != 0,
-    );
-
-    let src_stride = *(&raw const (*x).plane[0].src.stride);
-    let src_buf = *(&raw const (*x).plane[0].src.buf);
-    let best_int_mv = &raw mut (*mi).mv[0];
-    let row_norm_factor = i32::from(mi_size_high_log2[bsize as usize]) + 1;
-    let col_norm_factor = 3 + (bw >> 5);
-    let scaled_ref_frame =
-        av1_get_scaled_ref_frame(cpi, i32::from(*(&raw const (*mi).ref_frame[0])));
-    let mut backup_yv12 = [buf_2d {
-        buf: ::core::ptr::null_mut(),
-        buf0: ::core::ptr::null_mut(),
-        width: 0,
-        height: 0,
-        stride: 0,
-    }; 3];
-    if !scaled_ref_frame.is_null() {
-        for i in 0..MAX_MB_PLANE as usize {
-            backup_yv12[i] = *(&raw const (*xd).plane[i].pre[0]);
-        }
+    let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
+    let mi = *(*xd).mi;
+    let scaled_ref = av1_get_scaled_ref_frame(cpi, i32::from((*mi).ref_frame[0]));
+    let backup = [
+        (*xd).plane[0].pre[0],
+        (*xd).plane[1].pre[0],
+        (*xd).plane[2].pre[0],
+    ];
+    if !scaled_ref.is_null() {
         av1_setup_pre_planes(
             xd,
             0,
-            scaled_ref_frame,
+            scaled_ref,
             mi_row,
             mi_col,
             ::core::ptr::null(),
             MAX_MB_PLANE,
         );
     }
-
-    let ref_stride = *(&raw const (*xd).plane[0].pre[0].stride);
-    let pre_buf = *(&raw const (*xd).plane[0].pre[0].buf);
-    let ppi = *(&raw const (*cpi).ppi);
-    let sdf = (*(&raw const (*ppi).fn_ptr[bsize as usize].sdf)).expect("non-null function pointer");
-    if *(&raw const (*xd).bd) != 8 {
-        (*best_int_mv).as_fullmv = kZeroFullMv;
-        let best_sad = sdf(src_buf, src_stride, pre_buf, ref_stride);
-        if !scaled_ref_frame.is_null() {
-            for i in 0..MAX_MB_PLANE as usize {
-                *(&raw mut (*xd).plane[i].pre[0]) = backup_yv12[i];
-            }
-        }
-        return best_sad;
-    }
-
-    let width_ref_buf = left + right + bw;
-    let height_ref_buf = top + bottom + bh;
-    let hbuf = aom_malloc((width_ref_buf as usize) * ::core::mem::size_of::<i16>()).cast::<i16>();
-    let vbuf = aom_malloc((height_ref_buf as usize) * ::core::mem::size_of::<i16>()).cast::<i16>();
-    let src_hbuf = aom_malloc((bw as usize) * ::core::mem::size_of::<i16>()).cast::<i16>();
-    let src_vbuf = aom_malloc((bh as usize) * ::core::mem::size_of::<i16>()).cast::<i16>();
-    if hbuf.is_null() || vbuf.is_null() || src_hbuf.is_null() || src_vbuf.is_null() {
-        aom_free(hbuf.cast());
-        aom_free(vbuf.cast());
-        aom_free(src_hbuf.cast());
-        aom_free(src_vbuf.cast());
-        aom_internal_error(
-            *(&raw const (*xd).error_info),
-            AOM_CODEC_MEM_ERROR,
-            c"Failed to allocate hbuf, vbuf, src_hbuf, or src_vbuf".as_ptr(),
-        );
-    }
-
-    aom_int_pro_row_c(
-        hbuf,
-        pre_buf.offset(-(left as isize)),
-        ref_stride,
-        width_ref_buf,
-        bh,
-        row_norm_factor,
+    let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::IntPro(
+        &raw const (*x).plane[0].src,
+        &raw const (*xd).plane[0].pre[0],
+        &raw const (*(*cpi).ppi).fn_ptr[bsize as usize],
+        bsize,
+        (*xd).error_info,
+    ));
+    let sad = core::int_pro_driver(
+        &h,
+        bsize,
+        mi_row,
+        mi_col,
+        (*cm).width,
+        (*cm).height,
+        (*cpi).oxcf.border_in_pixels,
+        (*(*cm).seq_params).sb_size,
+        (*cpi).oxcf.tune_cfg.content == AOM_CONTENT_SCREEN,
+        (*x).mv_limits,
+        *ref_mv,
+        me_search_size_col,
+        me_search_size_row,
+        is_var_part != 0,
+        use_larger_search != 0,
+        (*xd).bd,
+        &mut (*mi).mv[0],
+        &mut *y_sad_zero,
     );
-    aom_int_pro_col_c(
-        vbuf,
-        pre_buf.offset(-((top * ref_stride) as isize)),
-        ref_stride,
-        bw,
-        height_ref_buf,
-        col_norm_factor,
-    );
-    aom_int_pro_row_c(src_hbuf, src_buf, src_stride, bw, bh, row_norm_factor);
-    aom_int_pro_col_c(src_vbuf, src_buf, src_stride, bw, bh, col_norm_factor);
-
-    let mut best_sad_col = 0;
-    let mut best_sad_row = 0;
-    (*best_int_mv).as_fullmv.col = av1_vector_match(
-        hbuf,
-        src_hbuf,
-        i32::from(mi_size_wide_log2[bsize as usize]),
-        left,
-        right,
-        i32::from(is_screen),
-        &raw mut best_sad_col,
-    ) as i16;
-    (*best_int_mv).as_fullmv.row = av1_vector_match(
-        vbuf,
-        src_vbuf,
-        i32::from(mi_size_high_log2[bsize as usize]),
-        top,
-        bottom,
-        i32::from(is_screen),
-        &raw mut best_sad_row,
-    ) as i16;
-
-    if is_screen {
-        if best_sad_col < best_sad_row {
-            (*best_int_mv).as_fullmv.row = 0;
-        } else {
-            (*best_int_mv).as_fullmv.col = 0;
+    if !scaled_ref.is_null() {
+        for i in 0..3 {
+            (*xd).plane[i].pre[0] = backup[i];
         }
     }
-    let mut this_mv = (*best_int_mv).as_fullmv;
-    let pre0 = &raw const (*xd).plane[0].pre[0];
-    let mut ref_buf = get_buf_from_fullmv(pre0, &this_mv);
-    let mut best_sad = sdf(src_buf, src_stride, ref_buf, ref_stride);
-    if !is_screen && scroll_superblock {
-        if best_sad_col < best_sad_row && best_sad_col < best_sad as i32 {
-            (*best_int_mv).as_fullmv.row = 0;
-            best_sad = best_sad_col as u32;
-        } else if best_sad_row < best_sad_col && best_sad_row < best_sad as i32 {
-            (*best_int_mv).as_fullmv.col = 0;
-            best_sad = best_sad_row as u32;
-        }
-    }
-    if (*best_int_mv).as_int != 0 {
-        let tmp_sad = sdf(src_buf, src_stride, pre_buf, ref_stride);
-        *y_sad_zero = tmp_sad;
-        if tmp_sad < best_sad {
-            (*best_int_mv).as_fullmv = kZeroFullMv;
-            this_mv = kZeroFullMv;
-            ref_buf = pre_buf;
-            best_sad = tmp_sad;
-        }
-    } else {
-        *y_sad_zero = best_sad;
-    }
-
-    if !scroll_superblock {
-        const SEARCH_POS: [MV; 4] = [
-            MV { row: -1, col: 0 },
-            MV { row: 0, col: -1 },
-            MV { row: 0, col: 1 },
-            MV { row: 1, col: 0 },
-        ];
-        let pos = [
-            ref_buf.offset(-(ref_stride as isize)),
-            ref_buf.offset(-1),
-            ref_buf.offset(1),
-            ref_buf.offset(ref_stride as isize),
-        ];
-        let mut this_sad = [0u32; 4];
-        (*(&raw const (*ppi).fn_ptr[bsize as usize].sdx4df)).expect("non-null function pointer")(
-            src_buf,
-            src_stride,
-            pos.as_ptr(),
-            ref_stride,
-            this_sad.as_mut_ptr(),
-        );
-        for (idx, &sad_v) in this_sad.iter().enumerate() {
-            if sad_v < best_sad {
-                best_sad = sad_v;
-                (*best_int_mv).as_fullmv = FULLPEL_MV {
-                    row: (i32::from(SEARCH_POS[idx].row) + i32::from(this_mv.row)) as i16,
-                    col: (i32::from(SEARCH_POS[idx].col) + i32::from(this_mv.col)) as i16,
-                };
-            }
-        }
-        this_mv.row =
-            (i32::from(this_mv.row) + if this_sad[0] < this_sad[3] { -1 } else { 1 }) as i16;
-        this_mv.col =
-            (i32::from(this_mv.col) + if this_sad[1] < this_sad[2] { -1 } else { 1 }) as i16;
-        let diag_sad = sdf(
-            src_buf,
-            src_stride,
-            get_buf_from_fullmv(pre0, &this_mv),
-            ref_stride,
-        );
-        if best_sad > diag_sad {
-            (*best_int_mv).as_fullmv = this_mv;
-            best_sad = diag_sad;
-        }
-    }
-
-    let mut mv_limits = *(&raw const (*x).mv_limits);
-    core::set_mv_search_range(&mut mv_limits, *ref_mv);
-    clamp_fullmv(&raw mut (*best_int_mv).as_fullmv, &raw const mv_limits);
-    convert_fullmv_to_mv(best_int_mv);
-    if !scaled_ref_frame.is_null() {
-        for i in 0..MAX_MB_PLANE as usize {
-            *(&raw mut (*xd).plane[i].pre[0]) = backup_yv12[i];
-        }
-    }
-    aom_free(hbuf.cast());
-    aom_free(vbuf.cast());
-    aom_free(src_hbuf.cast());
-    aom_free(src_vbuf.cast());
-    best_sad
+    sad
 }
 
-// SAFETY: caller guarantees `ms_params` has valid OBMC variance/SAD pointers
-// and buffers, and `best_mv` is valid for writes.
+// SAFETY: caller guarantees `ms_params` has valid OBMC variance/SAD pointers and buffers, and `best_mv` is writable.
 pub unsafe extern "C-unwind" fn av1_obmc_full_pixel_search(
     start_mv: FULLPEL_MV,
     ms_params: *const FULLPEL_MOTION_SEARCH_PARAMS,
     step_param: i32,
     best_mv: *mut FULLPEL_MV,
 ) -> i32 {
-    let vfp = *(&raw const (*ms_params).vfp);
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let wsrc = *(&raw const (*ms_params).ms_buffers.wsrc);
-    let mask = *(&raw const (*ms_params).ms_buffers.obmc_mask);
-    let ref_buf = *(&raw const (*ms_params).ms_buffers.ref_0);
-    let ref_base = *(&raw const (*ref_buf).buf);
-    let ref_stride = *(&raw const (*ref_buf).stride);
-    let osdf = (*(&raw const (*vfp).osdf)).expect("non-null function pointer");
-    let ovf = (*(&raw const (*vfp).ovf)).expect("non-null function pointer");
-
-    let eval_obmc_var = |mv: FULLPEL_MV| -> i32 {
-        let mut unused = 0u32;
-        let sub_mv = get_mv_from_fullmv(&mv);
-        ovf(
-            get_buf_from_fullmv(ref_buf, &mv),
-            ref_stride,
-            wsrc,
-            mask,
-            &raw mut unused,
-        )
-        .wrapping_add(mv_err_cost_(sub_mv, mcp) as u32) as i32
-    };
-
-    if *(&raw const (*ms_params).fast_obmc_search) == 0 {
-        let cfg = &*(*(&raw const (*ms_params).search_sites));
-        let (mut bestsme, mut cur_best, mut n) = core::obmc_diamond_search_core(
-            start_mv,
-            cfg,
-            mv_limits,
-            step_param,
-            |off| osdf(ref_base.offset(off), ref_stride, wsrc, mask),
-            |mv| mvsad_err_cost_(mv, mcp),
-        );
-        if bestsme < i32::MAX {
-            bestsme = eval_obmc_var(cur_best);
-        }
-        let further_steps = cfg.num_search_steps - 1 - step_param;
-        let mut num00 = 0;
-        while n < further_steps {
-            n += 1;
-            if num00 != 0 {
-                num00 -= 1;
-            } else {
-                let (mut thissme, tmp_mv, next_num00) = core::obmc_diamond_search_core(
-                    start_mv,
-                    cfg,
-                    mv_limits,
-                    step_param + n,
-                    |off| osdf(ref_base.offset(off), ref_stride, wsrc, mask),
-                    |mv| mvsad_err_cost_(mv, mcp),
-                );
-                num00 = next_num00;
-                if thissme < i32::MAX {
-                    thissme = eval_obmc_var(tmp_mv);
-                }
-                if thissme < bestsme {
-                    bestsme = thissme;
-                    cur_best = tmp_mv;
-                }
-            }
-        }
-        *best_mv = cur_best;
-        bestsme
-    } else {
-        let clamped = core::clamp_fullmv_val(start_mv, mv_limits);
-        let (mut thissme, found_mv) = core::obmc_refining_search_core(
-            clamped,
-            mv_limits,
-            |mv| osdf(get_buf_from_fullmv(ref_buf, &mv), ref_stride, wsrc, mask),
-            |mv| mvsad_err_cost_(mv, mcp),
-        );
-        *best_mv = found_mv;
-        if thissme < i32::MAX {
-            thissme = eval_obmc_var(found_mv);
-        }
-        thissme
-    }
+    let h = raw_host::RawMcompHost::for_fullpel(ms_params);
+    core::obmc_full_pixel_driver(
+        &h,
+        start_mv,
+        &*ms_params,
+        &*(*ms_params).search_sites,
+        *(*ms_params).mv_cost_params.ref_mv,
+        step_param,
+        &mut *best_mv,
+    )
 }
 
-// SAFETY: caller guarantees `var_params` has valid `vfp` and `ms_buffers`, and `sse` is writable.
-#[inline]
-unsafe fn estimated_pref_error(
-    this_mv: MV,
-    var_params: *const SUBPEL_SEARCH_VAR_PARAMS,
-    sse: *mut u32,
-) -> i32 {
-    let vfp = *(&raw const (*var_params).vfp);
-    let ms_buffers = &raw const (*var_params).ms_buffers;
-    let src_buf_2d = *(&raw const (*ms_buffers).src);
-    let ref_buf_2d = *(&raw const (*ms_buffers).ref_0);
-    let src = *(&raw const (*src_buf_2d).buf);
-    let src_stride = *(&raw const (*src_buf_2d).stride);
-    let ref_0 = get_buf_from_mv(ref_buf_2d, this_mv);
-    let ref_stride = *(&raw const (*ref_buf_2d).stride);
-    let second_pred = *(&raw const (*ms_buffers).second_pred);
-    let mask = *(&raw const (*ms_buffers).mask);
-    let subpel_x_q3 = core::get_subpel_part(i32::from(this_mv.col));
-    let subpel_y_q3 = core::get_subpel_part(i32::from(this_mv.row));
-    if second_pred.is_null() {
-        (*(&raw const (*vfp).svf)).expect("non-null function pointer")(
-            ref_0,
-            ref_stride,
-            subpel_x_q3,
-            subpel_y_q3,
-            src,
-            src_stride,
-            sse,
-        ) as i32
-    } else if !mask.is_null() {
-        (*(&raw const (*vfp).msvf)).expect("non-null function pointer")(
-            ref_0,
-            ref_stride,
-            subpel_x_q3,
-            subpel_y_q3,
-            src,
-            src_stride,
-            second_pred,
-            mask,
-            *(&raw const (*ms_buffers).mask_stride),
-            *(&raw const (*ms_buffers).inv_mask),
-            sse,
-        ) as i32
-    } else {
-        (*(&raw const (*vfp).svaf)).expect("non-null function pointer")(
-            ref_0,
-            ref_stride,
-            subpel_x_q3,
-            subpel_y_q3,
-            src,
-            src_stride,
-            sse,
-            second_pred,
-        ) as i32
-    }
-}
-
-// SAFETY: caller guarantees `xd`, `cm`, `var_params`, and `sse` are valid for
-// upsampled subpel prediction error evaluation.
-unsafe fn upsampled_pref_error(
-    xd: *mut MACROBLOCKD,
-    cm: *const AV1_COMMON,
-    this_mv: MV,
-    var_params: *const SUBPEL_SEARCH_VAR_PARAMS,
-    sse: *mut u32,
-) -> i32 {
-    let vfp = *(&raw const (*var_params).vfp);
-    let subpel_search_type = i32::from(*(&raw const (*var_params).subpel_search_type));
-    let ms_buffers = &raw const (*var_params).ms_buffers;
-    let src_buf_2d = *(&raw const (*ms_buffers).src);
-    let ref_buf_2d = *(&raw const (*ms_buffers).ref_0);
-    let src = *(&raw const (*src_buf_2d).buf);
-    let src_stride = *(&raw const (*src_buf_2d).stride);
-    let ref_0 = get_buf_from_mv(ref_buf_2d, this_mv);
-    let ref_stride = *(&raw const (*ref_buf_2d).stride);
-    let second_pred = *(&raw const (*ms_buffers).second_pred);
-    let mask = *(&raw const (*ms_buffers).mask);
-    let mask_stride = *(&raw const (*ms_buffers).mask_stride);
-    let invert_mask = *(&raw const (*ms_buffers).inv_mask);
-    let w = *(&raw const (*var_params).w);
-    let h = *(&raw const (*var_params).h);
-    let mi_row = *(&raw const (*xd).mi_row);
-    let mi_col = *(&raw const (*xd).mi_col);
-    let subpel_x_q3 = core::get_subpel_part(i32::from(this_mv.col));
-    let subpel_y_q3 = core::get_subpel_part(i32::from(this_mv.row));
-    let vf = (*(&raw const (*vfp).vf)).expect("non-null function pointer");
-
-    if is_cur_buf_hbd(xd) != 0 {
-        let pred16 = (*(&raw const (*xd).tmp_upsample_pred)).cast::<u16>();
-        let pred8 = convert_to_byteptr_u16(pred16);
-        let bd = *(&raw const (*xd).bd);
-        if !second_pred.is_null() {
-            if !mask.is_null() {
-                aom_highbd_comp_mask_upsampled_pred(
-                    xd,
-                    cm,
-                    mi_row,
-                    mi_col,
-                    &this_mv,
-                    pred8,
-                    second_pred,
-                    w,
-                    h,
-                    subpel_x_q3,
-                    subpel_y_q3,
-                    ref_0,
-                    ref_stride,
-                    mask,
-                    mask_stride,
-                    invert_mask,
-                    bd,
-                    subpel_search_type,
-                );
-            } else {
-                aom_highbd_comp_avg_upsampled_pred_c(
-                    xd,
-                    cm,
-                    mi_row,
-                    mi_col,
-                    &this_mv,
-                    pred8,
-                    second_pred,
-                    w,
-                    h,
-                    subpel_x_q3,
-                    subpel_y_q3,
-                    ref_0,
-                    ref_stride,
-                    bd,
-                    subpel_search_type,
-                );
-            }
-        } else {
-            aom_highbd_upsampled_pred_c(
-                xd,
-                cm,
-                mi_row,
-                mi_col,
-                &this_mv,
-                pred8,
-                w,
-                h,
-                subpel_x_q3,
-                subpel_y_q3,
-                ref_0,
-                ref_stride,
-                bd,
-                subpel_search_type,
-            );
-        }
-        vf(pred8, w, src, src_stride, sse) as i32
-    } else {
-        let pred = *(&raw const (*xd).tmp_upsample_pred);
-        if !second_pred.is_null() {
-            if !mask.is_null() {
-                aom_comp_mask_upsampled_pred(
-                    xd,
-                    cm,
-                    mi_row,
-                    mi_col,
-                    &this_mv,
-                    pred,
-                    second_pred,
-                    w,
-                    h,
-                    subpel_x_q3,
-                    subpel_y_q3,
-                    ref_0,
-                    ref_stride,
-                    mask,
-                    mask_stride,
-                    invert_mask,
-                    subpel_search_type,
-                );
-            } else {
-                aom_comp_avg_upsampled_pred_c(
-                    xd,
-                    cm,
-                    mi_row,
-                    mi_col,
-                    &this_mv,
-                    pred,
-                    second_pred,
-                    w,
-                    h,
-                    subpel_x_q3,
-                    subpel_y_q3,
-                    ref_0,
-                    ref_stride,
-                    subpel_search_type,
-                );
-            }
-        } else {
-            aom_upsampled_pred_c(
-                xd,
-                cm,
-                mi_row,
-                mi_col,
-                &this_mv,
-                pred,
-                w,
-                h,
-                subpel_x_q3,
-                subpel_y_q3,
-                ref_0,
-                ref_stride,
-                subpel_search_type,
-            );
-        }
-        vf(pred, w, src, src_stride, sse) as i32
-    }
-}
-
-// SAFETY: caller guarantees `xd`, `var_params`, `mv_cost_params`, `sse1`, and
-// `distortion` are valid for subpel center error evaluation.
-unsafe fn setup_center_error(
-    xd: *const MACROBLOCKD,
-    bestmv: MV,
-    var_params: *const SUBPEL_SEARCH_VAR_PARAMS,
-    mv_cost_params: *const MV_COST_PARAMS,
-    sse1: *mut u32,
-    distortion: *mut i32,
-) -> u32 {
-    let vfp = *(&raw const (*var_params).vfp);
-    let w = *(&raw const (*var_params).w);
-    let h = *(&raw const (*var_params).h);
-    let ms_buffers = &raw const (*var_params).ms_buffers;
-    let src_2d = *(&raw const (*ms_buffers).src);
-    let ref_2d = *(&raw const (*ms_buffers).ref_0);
-    let src = *(&raw const (*src_2d).buf);
-    let src_stride = *(&raw const (*src_2d).stride);
-    let y = get_buf_from_mv(ref_2d, bestmv);
-    let y_stride = *(&raw const (*ref_2d).stride);
-    let second_pred = *(&raw const (*ms_buffers).second_pred);
-    let mask = *(&raw const (*ms_buffers).mask);
-    let mask_stride = *(&raw const (*ms_buffers).mask_stride);
-    let invert_mask = *(&raw const (*ms_buffers).inv_mask);
-    let vf = (*(&raw const (*vfp).vf)).expect("non-null function pointer");
-
-    let besterr = if !second_pred.is_null() {
-        if is_cur_buf_hbd(xd) != 0 {
-            let mut comp_pred16 = MaybeUninit::<crate::platform::Aligned16<[u16; 16384]>>::uninit();
-            let comp_pred = convert_to_byteptr_u16(comp_pred16.as_mut_ptr().cast::<u16>());
-            if !mask.is_null() {
-                aom_highbd_comp_mask_pred_c(
-                    comp_pred,
-                    second_pred,
-                    w,
-                    h,
-                    y,
-                    y_stride,
-                    mask,
-                    mask_stride,
-                    invert_mask,
-                );
-            } else {
-                aom_highbd_comp_avg_pred_c(comp_pred, second_pred, w, h, y, y_stride);
-            }
-            vf(comp_pred, w, src, src_stride, sse1)
-        } else {
-            let mut comp_pred = MaybeUninit::<crate::platform::Aligned16<[u8; 16384]>>::uninit();
-            let comp_ptr = comp_pred.as_mut_ptr().cast::<u8>();
-            if !mask.is_null() {
-                aom_comp_mask_pred_c(
-                    comp_ptr,
-                    second_pred,
-                    w,
-                    h,
-                    y,
-                    y_stride,
-                    mask,
-                    mask_stride,
-                    invert_mask,
-                );
-            } else {
-                aom_comp_avg_pred_c(comp_ptr, second_pred, w, h, y, y_stride);
-            }
-            vf(comp_ptr, w, src, src_stride, sse1)
-        }
-    } else {
-        vf(y, y_stride, src, src_stride, sse1)
-    };
-    *distortion = besterr as i32;
-    besterr.wrapping_add(mv_err_cost_(bestmv, mv_cost_params) as u32)
-}
-
-// SAFETY: caller guarantees `last_mv_search_list`, if non-null, points to at
-// least `iter + 1` initialized `int_mv` entries.
-#[inline]
-unsafe fn check_repeated_mv_and_update(
-    last_mv_search_list: *mut int_mv,
-    current_mv: MV,
-    iter: i32,
-) -> bool {
-    if !last_mv_search_list.is_null() {
-        let slot = last_mv_search_list.offset(iter as isize);
-        let prev = (*slot).as_mv;
-        if prev.row == current_mv.row && prev.col == current_mv.col {
-            return true;
-        }
-        (*slot).as_mv = current_mv;
-    }
-    false
-}
-
-// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`,
-// `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid.
-#[allow(clippy::too_many_arguments)]
-unsafe fn find_best_sub_pixel_tree_pruned_impl(
-    xd: *mut MACROBLOCKD,
-    cm: *const AV1_COMMON,
-    ms_params: *const SUBPEL_MOTION_SEARCH_PARAMS,
-    mut start_mv: MV,
-    start_mv_stats: *const FULLPEL_MV_STATS,
-    bestmv: *mut MV,
-    distortion: *mut i32,
-    sse1: *mut u32,
-    last_mv_search_list: *mut int_mv,
-    pruned_more: bool,
-) -> i32 {
-    let allow_hp = *(&raw const (*ms_params).allow_hp);
-    let forced_stop = i32::from(*(&raw const (*ms_params).forced_stop));
-    let iters_per_step = *(&raw const (*ms_params).iters_per_step);
-    let cost_list = *(&raw const (*ms_params).cost_list);
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let var_params = &raw const (*ms_params).var_params;
-
-    let mut cur_best_mv = start_mv;
-    let mbmi = *(*(&raw const (*xd).mi));
-    let sf = if (*mbmi).use_intrabc() != 0 {
-        &raw const (*cm).sf_identity
-    } else {
-        *(&raw const (*xd).block_ref_scale_factors[0])
-    };
-    let is_scaled = av1_is_scaled(sf) != 0;
-
-    let mut besterr = if !start_mv_stats.is_null() && !is_scaled {
-        let st = *start_mv_stats;
-        *distortion = st.distortion as i32;
-        *sse1 = st.sse;
-        st.distortion.wrapping_add(st.err_cost as u32)
-    } else if is_scaled {
-        let err = upsampled_pref_error(xd, cm, cur_best_mv, var_params, sse1) as u32;
-        *distortion = err as i32;
-        err.wrapping_add(mv_err_cost_(cur_best_mv, mcp) as u32)
-    } else {
-        setup_center_error(xd, cur_best_mv, var_params, mcp, sse1, distortion)
-    };
-
-    if forced_stop == FULL_PEL as i32 {
-        *bestmv = cur_best_mv;
-        return besterr as i32;
-    }
-
-    let mut iter = 0;
-    if check_repeated_mv_and_update(last_mv_search_list, cur_best_mv, iter) {
-        *bestmv = cur_best_mv;
-        return i32::MAX;
-    }
-    iter += 1;
-
-    let check_fast = |cand: MV, besterr: &mut u32, cur_best_mv: &mut MV| -> u32 {
-        if !core::is_subpelmv_in_range(mv_limits, cand) {
-            return i32::MAX as u32;
-        }
-        let mut sse = 0u32;
-        let thismse = if is_scaled {
-            upsampled_pref_error(xd, cm, cand, var_params, &raw mut sse)
-        } else {
-            estimated_pref_error(cand, var_params, &raw mut sse)
-        };
-        let cost = (mv_err_cost_(cand, mcp) as u32).wrapping_add(thismse as u32);
-        if cost < *besterr {
-            *besterr = cost;
-            *cur_best_mv = cand;
-            *distortion = thismse;
-            *sse1 = sse;
-        }
-        cost
-    };
-
-    let mut hstep = core::init_subpel_hstep();
-    let cl_valid = !cost_list.is_null() && {
-        let cl = &*cost_list.cast::<[i32; 5]>();
-        cl.iter().all(|&v| v != i32::MAX)
-    };
-    if cl_valid {
-        let cl = &*cost_list.cast::<[i32; 5]>();
-        if pruned_more {
-            if core::is_cost_list_wellbehaved(cl) {
-                let (ir, ic) = core::get_cost_surf_min(cl, 1);
-                if ir != 0 || ic != 0 {
-                    check_fast(
-                        MV {
-                            row: (i32::from(start_mv.row) + ir * hstep) as i16,
-                            col: (i32::from(start_mv.col) + ic * hstep) as i16,
-                        },
-                        &mut besterr,
-                        &mut cur_best_mv,
-                    );
-                }
-            } else {
-                let diag = core::first_level_search(start_mv, hstep, &mut |c| {
-                    check_fast(c, &mut besterr, &mut cur_best_mv)
-                });
-                if iters_per_step > 1 {
-                    let best_snapshot = cur_best_mv;
-                    core::second_level_fast_search(
-                        start_mv,
-                        diag,
-                        best_snapshot,
-                        hstep,
-                        &mut |c| check_fast(c, &mut besterr, &mut cur_best_mv),
-                    );
-                }
-            }
-        } else {
-            for cand in core::subpel_pruned_quadrant_mvs(start_mv, hstep, cl) {
-                check_fast(cand, &mut besterr, &mut cur_best_mv);
-            }
-        }
-    } else {
-        let diag = core::first_level_search(start_mv, hstep, &mut |c| {
-            check_fast(c, &mut besterr, &mut cur_best_mv)
-        });
-        if iters_per_step > 1 {
-            let best_snapshot = cur_best_mv;
-            core::second_level_fast_search(start_mv, diag, best_snapshot, hstep, &mut |c| {
-                check_fast(c, &mut besterr, &mut cur_best_mv)
-            });
-        }
-    }
-
-    if forced_stop < HALF_PEL as i32 {
-        if check_repeated_mv_and_update(last_mv_search_list, cur_best_mv, iter) {
-            *bestmv = cur_best_mv;
-            return i32::MAX;
-        }
-        iter += 1;
-        hstep >>= 1;
-        start_mv = cur_best_mv;
-        let diag = core::first_level_search(start_mv, hstep, &mut |c| {
-            check_fast(c, &mut besterr, &mut cur_best_mv)
-        });
-        if iters_per_step > 1 {
-            let best_snapshot = cur_best_mv;
-            core::second_level_fast_search(start_mv, diag, best_snapshot, hstep, &mut |c| {
-                check_fast(c, &mut besterr, &mut cur_best_mv)
-            });
-        }
-    }
-    if allow_hp != 0 && forced_stop == EIGHTH_PEL as i32 {
-        if check_repeated_mv_and_update(last_mv_search_list, cur_best_mv, iter) {
-            *bestmv = cur_best_mv;
-            return i32::MAX;
-        }
-        hstep >>= 1;
-        start_mv = cur_best_mv;
-        let diag = core::first_level_search(start_mv, hstep, &mut |c| {
-            check_fast(c, &mut besterr, &mut cur_best_mv)
-        });
-        if iters_per_step > 1 {
-            let best_snapshot = cur_best_mv;
-            core::second_level_fast_search(start_mv, diag, best_snapshot, hstep, &mut |c| {
-                check_fast(c, &mut besterr, &mut cur_best_mv)
-            });
-        }
-    }
-
-    *bestmv = cur_best_mv;
-    besterr as i32
-}
-
-// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`,
-// `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid.
+// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid.
 pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned_more(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -3883,7 +5128,7 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned_more(
     sse1: *mut u32,
     last_mv_search_list: *mut int_mv,
 ) -> i32 {
-    find_best_sub_pixel_tree_pruned_impl(
+    raw_host::RawMcompHost::run_subpel(
         xd,
         cm,
         ms_params,
@@ -3893,12 +5138,11 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned_more(
         distortion,
         sse1,
         last_mv_search_list,
-        true,
+        2,
     )
 }
 
-// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`,
-// `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid.
+// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid.
 pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -3910,7 +5154,7 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned(
     sse1: *mut u32,
     last_mv_search_list: *mut int_mv,
 ) -> i32 {
-    find_best_sub_pixel_tree_pruned_impl(
+    raw_host::RawMcompHost::run_subpel(
         xd,
         cm,
         ms_params,
@@ -3920,12 +5164,11 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree_pruned(
         distortion,
         sse1,
         last_mv_search_list,
-        false,
+        1,
     )
 }
 
-// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`,
-// `sse1`, and optional `start_mv_stats` / `last_mv_search_list` are valid.
+// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, `sse1`, and optional stats/list are valid.
 pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -3937,92 +5180,18 @@ pub unsafe extern "C-unwind" fn av1_find_best_sub_pixel_tree(
     sse1: *mut u32,
     last_mv_search_list: *mut int_mv,
 ) -> i32 {
-    let allow_hp = *(&raw const (*ms_params).allow_hp);
-    let forced_stop = i32::from(*(&raw const (*ms_params).forced_stop));
-    let iters_per_step = *(&raw const (*ms_params).iters_per_step);
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let var_params = &raw const (*ms_params).var_params;
-    let subpel_search_type = i32::from(*(&raw const (*var_params).subpel_search_type));
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let round = core::subpel_rounds(forced_stop, allow_hp);
-
-    let mut cur_best_mv = start_mv;
-    let mbmi = *(*(&raw const (*xd).mi));
-    let sf = if (*mbmi).use_intrabc() != 0 {
-        &raw const (*cm).sf_identity
-    } else {
-        *(&raw const (*xd).block_ref_scale_factors[0])
-    };
-    let is_scaled = av1_is_scaled(sf) != 0;
-    let use_upsampled = subpel_search_type > USE_2_TAPS as i32;
-
-    let mut besterr = if !start_mv_stats.is_null() && !is_scaled {
-        let st = *start_mv_stats;
-        *distortion = st.distortion as i32;
-        *sse1 = st.sse;
-        st.distortion.wrapping_add(st.err_cost as u32)
-    } else if use_upsampled {
-        let err = upsampled_pref_error(xd, cm, cur_best_mv, var_params, sse1) as u32;
-        *distortion = err as i32;
-        err.wrapping_add(mv_err_cost_(cur_best_mv, mcp) as u32)
-    } else {
-        setup_center_error(xd, cur_best_mv, var_params, mcp, sse1, distortion)
-    };
-
-    if round == 0 {
-        *bestmv = cur_best_mv;
-        return besterr as i32;
-    }
-
-    let mut hstep = core::init_subpel_hstep();
-    for iter in 0..round {
-        let iter_center_mv = cur_best_mv;
-        if check_repeated_mv_and_update(last_mv_search_list, iter_center_mv, iter) {
-            *bestmv = cur_best_mv;
-            return i32::MAX;
-        }
-        let check_cand = |cand: MV, besterr: &mut u32, cur_best_mv: &mut MV| -> (u32, bool) {
-            if !core::is_subpelmv_in_range(mv_limits, cand) {
-                return (i32::MAX as u32, false);
-            }
-            let mut sse = 0u32;
-            let thismse = if use_upsampled || is_scaled {
-                upsampled_pref_error(xd, cm, cand, var_params, &raw mut sse)
-            } else {
-                estimated_pref_error(cand, var_params, &raw mut sse)
-            };
-            let cost = (mv_err_cost_(cand, mcp) as u32).wrapping_add(thismse as u32);
-            if cost < *besterr {
-                *besterr = cost;
-                *cur_best_mv = cand;
-                *distortion = thismse;
-                *sse1 = sse;
-                (cost, true)
-            } else {
-                (cost, false)
-            }
-        };
-        let diag_step = core::first_level_search(iter_center_mv, hstep, &mut |c| {
-            check_cand(c, &mut besterr, &mut cur_best_mv).0
-        });
-        if (iter_center_mv.row != cur_best_mv.row || iter_center_mv.col != cur_best_mv.col)
-            && iters_per_step > 1
-        {
-            let best_snapshot = cur_best_mv;
-            core::second_level_v2_search(
-                iter_center_mv,
-                diag_step,
-                best_snapshot,
-                2854,
-                c"second_level_check_v2",
-                &mut |c| check_cand(c, &mut besterr, &mut cur_best_mv).1,
-            );
-        }
-        hstep >>= 1;
-    }
-
-    *bestmv = cur_best_mv;
-    besterr as i32
+    raw_host::RawMcompHost::run_subpel(
+        xd,
+        cm,
+        ms_params,
+        start_mv,
+        start_mv_stats,
+        bestmv,
+        distortion,
+        sse1,
+        last_mv_search_list,
+        0,
+    )
 }
 
 // SAFETY: caller guarantees `ms_params`, `bestmv`, `distortion`, and `sse1` are valid.
@@ -4037,13 +5206,11 @@ pub unsafe extern "C-unwind" fn av1_return_max_sub_pixel_mv(
     sse1: *mut u32,
     _last_mv_search_list: *mut int_mv,
 ) -> i32 {
-    let allow_hp = *(&raw const (*ms_params).allow_hp);
-    let mv_limits = *(&raw const (*ms_params).mv_limits);
     *bestmv = MV {
-        row: mv_limits.row_max as i16,
-        col: mv_limits.col_max as i16,
+        row: (*ms_params).mv_limits.row_max as i16,
+        col: (*ms_params).mv_limits.col_max as i16,
     };
-    lower_mv_precision(bestmv, allow_hp, 0);
+    lower_mv_precision(bestmv, (*ms_params).allow_hp, 0);
     *distortion = 0;
     *sse1 = 0;
     0
@@ -4061,20 +5228,17 @@ pub unsafe extern "C-unwind" fn av1_return_min_sub_pixel_mv(
     sse1: *mut u32,
     _last_mv_search_list: *mut int_mv,
 ) -> i32 {
-    let allow_hp = *(&raw const (*ms_params).allow_hp);
-    let mv_limits = *(&raw const (*ms_params).mv_limits);
     *bestmv = MV {
-        row: mv_limits.row_min as i16,
-        col: mv_limits.col_min as i16,
+        row: (*ms_params).mv_limits.row_min as i16,
+        col: (*ms_params).mv_limits.col_min as i16,
     };
-    lower_mv_precision(bestmv, allow_hp, 0);
+    lower_mv_precision(bestmv, (*ms_params).allow_hp, 0);
     *distortion = 0;
     *sse1 = 0;
     0
 }
 
-// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `pts0`, and `pts_inref0`
-// (`total_samples * 2` entries each, `<= 16`) are valid for warped MV refinement.
+// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `pts0`, and `pts_inref0` (`total_samples * 2 <= 16`) are valid.
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_refine_warped_mv(
     xd: *mut MACROBLOCKD,
@@ -4087,120 +5251,36 @@ pub unsafe extern "C-unwind" fn av1_refine_warped_mv(
     search_method: WARP_SEARCH_METHOD,
     num_iterations: i32,
 ) -> u32 {
-    let mbmi = *(*(&raw const (*xd).mi));
-    let info = &core::WARP_SEARCH_INFO[search_method as usize];
-    let best_mv = &raw mut (*mbmi).mv[0].as_mv;
-    let mut best_wm_params = *(&raw const (*mbmi).wm_params);
-    let mut best_num_proj_ref = i32::from(*(&raw const (*mbmi).num_proj_ref));
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let mv_shift = i32::from(*(&raw const (*ms_params).allow_hp) == 0);
-    c_assert!(
-        core::is_subpelmv_in_range(mv_limits, *best_mv),
-        c"av1_is_subpelmv_in_range(mv_limits, *best_mv)",
-        c"upstream/aom/av1/encoder/mcomp.c",
-        3553,
-        c"av1_refine_warped_mv"
+    let (mbmi, len) = (*(*xd).mi, (total_samples * 2) as usize);
+    let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::Warp(
+        &raw const (*ms_params).mv_cost_params,
+        xd,
+        cm,
+        (*ms_params).var_params.ms_buffers.src,
+        (*ms_params).var_params.vfp,
+        bsize,
+    ));
+    let (bestmse, bmv, wm, nref) = core::refine_warped_mv_driver(
+        &h,
+        (*mbmi).mv[0].as_mv,
+        (*mbmi).wm_params,
+        i32::from((*mbmi).num_proj_ref),
+        &*ms_params,
+        *(*ms_params).mv_cost_params.ref_mv,
+        bsize,
+        ::core::slice::from_raw_parts(pts0, len),
+        ::core::slice::from_raw_parts(pts_inref0, len),
+        total_samples,
+        search_method,
+        num_iterations,
     );
-
-    let mi_row = *(&raw const (*xd).mi_row);
-    let mi_col = *(&raw const (*xd).mi_col);
-    let src_2d = *(&raw const (*ms_params).var_params.ms_buffers.src);
-    let src = *(&raw const (*src_2d).buf);
-    let src_stride = *(&raw const (*src_2d).stride);
-    let vfp = *(&raw const (*ms_params).var_params.vfp);
-    let vf = (*(&raw const (*vfp).vf)).expect("non-null function pointer");
-    let mcp = &raw const (*ms_params).mv_cost_params;
-
-    let compute_cost = |mv: MV| -> u32 {
-        let mut sse = 0u32;
-        av1_enc_build_inter_predictor(
-            cm,
-            xd,
-            mi_row,
-            mi_col,
-            ::core::ptr::null(),
-            bsize,
-            AOM_PLANE_Y,
-            AOM_PLANE_Y,
-        );
-        let mse = vf(
-            *(&raw const (*xd).plane[0].dst.buf),
-            *(&raw const (*xd).plane[0].dst.stride),
-            src,
-            src_stride,
-            &raw mut sse,
-        );
-        mse.wrapping_add(mv_err_cost_(mv, mcp) as u32)
-    };
-
-    let mut bestmse = compute_cost(*best_mv);
-    let mut pts = [0i32; 16];
-    let mut pts_inref = [0i32; 16];
-    let copy_len = (total_samples * 2) as usize;
-    let pts0_slice = ::core::slice::from_raw_parts(pts0, copy_len);
-    let pts_inref0_slice = ::core::slice::from_raw_parts(pts_inref0, copy_len);
-    let mut valid_neighbors = u8::MAX;
-
-    for _ in 0..num_iterations {
-        let mut best_idx = -1i32;
-        for idx in 0..info.num_neighbors as usize {
-            if (valid_neighbors & (1u8 << idx)) == 0 {
-                continue;
-            }
-            let nb = info.neighbors[idx];
-            let mut this_mv = MV {
-                row: (i32::from((*best_mv).row) + i32::from(nb.row) * (1 << mv_shift)) as i16,
-                col: (i32::from((*best_mv).col) + i32::from(nb.col) * (1 << mv_shift)) as i16,
-            };
-            if core::is_subpelmv_in_range(mv_limits, this_mv) {
-                pts[..copy_len].copy_from_slice(pts0_slice);
-                pts_inref[..copy_len].copy_from_slice(pts_inref0_slice);
-                if total_samples > 1 {
-                    *(&raw mut (*mbmi).num_proj_ref) = av1_selectSamples(
-                        &raw mut this_mv,
-                        pts.as_mut_ptr(),
-                        pts_inref.as_mut_ptr(),
-                        total_samples,
-                        bsize,
-                    );
-                }
-                if av1_find_projection(
-                    i32::from(*(&raw const (*mbmi).num_proj_ref)),
-                    pts.as_mut_ptr(),
-                    pts_inref.as_mut_ptr(),
-                    bsize,
-                    i32::from(this_mv.row),
-                    i32::from(this_mv.col),
-                    &raw mut (*mbmi).wm_params,
-                    mi_row,
-                    mi_col,
-                ) == 0
-                {
-                    let thismse = compute_cost(this_mv);
-                    if thismse < bestmse {
-                        best_idx = idx as i32;
-                        best_wm_params = *(&raw const (*mbmi).wm_params);
-                        best_num_proj_ref = i32::from(*(&raw const (*mbmi).num_proj_ref));
-                        bestmse = thismse;
-                    }
-                }
-            }
-        }
-        if best_idx == -1 {
-            break;
-        }
-        let nb = info.neighbors[best_idx as usize];
-        (*best_mv).row = (i32::from((*best_mv).row) + i32::from(nb.row) * (1 << mv_shift)) as i16;
-        (*best_mv).col = (i32::from((*best_mv).col) + i32::from(nb.col) * (1 << mv_shift)) as i16;
-        valid_neighbors = info.neighbor_mask[best_idx as usize];
-    }
-    *(&raw mut (*mbmi).wm_params) = best_wm_params;
-    *(&raw mut (*mbmi).num_proj_ref) = best_num_proj_ref as u8;
+    (*mbmi).mv[0].as_mv = bmv;
+    (*mbmi).wm_params = wm;
+    (*mbmi).num_proj_ref = nref as u8;
     bestmse
 }
 
-// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`,
-// and `sse1` are valid for OBMC subpel motion search.
+// SAFETY: caller guarantees `xd`, `cm`, `ms_params`, `bestmv`, `distortion`, and `sse1` are valid for OBMC subpel search.
 pub unsafe extern "C-unwind" fn av1_find_best_obmc_sub_pixel_tree_up(
     xd: *mut MACROBLOCKD,
     cm: *const AV1_COMMON,
@@ -4212,147 +5292,18 @@ pub unsafe extern "C-unwind" fn av1_find_best_obmc_sub_pixel_tree_up(
     sse1: *mut u32,
     _last_mv_search_list: *mut int_mv,
 ) -> i32 {
-    let allow_hp = *(&raw const (*ms_params).allow_hp);
-    let forced_stop = i32::from(*(&raw const (*ms_params).forced_stop));
-    let iters_per_step = *(&raw const (*ms_params).iters_per_step);
-    let mcp = &raw const (*ms_params).mv_cost_params;
-    let var_params = &raw const (*ms_params).var_params;
-    let subpel_search_type = i32::from(*(&raw const (*var_params).subpel_search_type));
-    let mv_limits = &*(&raw const (*ms_params).mv_limits);
-    let round = core::subpel_rounds(forced_stop, allow_hp);
-    let use_upsampled = subpel_search_type != USE_2_TAPS_ORIG as i32;
-
-    let vfp = *(&raw const (*var_params).vfp);
-    let w = *(&raw const (*var_params).w);
-    let h = *(&raw const (*var_params).h);
-    let wsrc = *(&raw const (*var_params).ms_buffers.wsrc);
-    let mask = *(&raw const (*var_params).ms_buffers.obmc_mask);
-    let ref_2d = *(&raw const (*var_params).ms_buffers.ref_0);
-    let ref_stride = *(&raw const (*ref_2d).stride);
-    let mi_row = *(&raw const (*xd).mi_row);
-    let mi_col = *(&raw const (*xd).mi_col);
-    let is_hbd = is_cur_buf_hbd(xd) != 0;
-    let bd = *(&raw const (*xd).bd);
-
-    let eval_upsampled = |cand: MV, sse: *mut u32| -> i32 {
-        let ref_0 = get_buf_from_mv(ref_2d, cand);
-        let sub_x = core::get_subpel_part(i32::from(cand.col));
-        let sub_y = core::get_subpel_part(i32::from(cand.row));
-        let ovf = (*(&raw const (*vfp).ovf)).expect("non-null function pointer");
-        if is_hbd {
-            let pred8 =
-                convert_to_byteptr_u16((*(&raw const (*xd).tmp_upsample_pred)).cast::<u16>());
-            aom_highbd_upsampled_pred_c(
-                xd,
-                cm,
-                mi_row,
-                mi_col,
-                &cand,
-                pred8,
-                w,
-                h,
-                sub_x,
-                sub_y,
-                ref_0,
-                ref_stride,
-                bd,
-                subpel_search_type,
-            );
-            ovf(pred8, w, wsrc, mask, sse) as i32
-        } else {
-            let pred = *(&raw const (*xd).tmp_upsample_pred);
-            aom_upsampled_pred_c(
-                xd,
-                cm,
-                mi_row,
-                mi_col,
-                &cand,
-                pred,
-                w,
-                h,
-                sub_x,
-                sub_y,
-                ref_0,
-                ref_stride,
-                subpel_search_type,
-            );
-            ovf(pred, w, wsrc, mask, sse) as i32
-        }
-    };
-
-    let mut cur_best_mv = start_mv;
-    let mut besterr = if use_upsampled {
-        let err = eval_upsampled(cur_best_mv, sse1) as u32;
-        *distortion = err as i32;
-        err.wrapping_add(mv_err_cost_(cur_best_mv, mcp) as u32)
-    } else {
-        let ovf = (*(&raw const (*vfp).ovf)).expect("non-null function pointer");
-        let err = ovf(*(&raw const (*ref_2d).buf), ref_stride, wsrc, mask, sse1);
-        *distortion = err as i32;
-        err.wrapping_add(mv_err_cost_(cur_best_mv, mcp) as u32)
-    };
-
-    let check_cand = |cand: MV, besterr: &mut u32, cur_best_mv: &mut MV| -> (u32, bool) {
-        if !core::is_subpelmv_in_range(mv_limits, cand) {
-            return (i32::MAX as u32, false);
-        }
-        let mut sse = 0u32;
-        let (thismse, mv_cost_v) = if use_upsampled {
-            (
-                eval_upsampled(cand, &raw mut sse),
-                mv_err_cost_(cand, mcp) as u32,
-            )
-        } else {
-            let ref_0 = get_buf_from_mv(ref_2d, cand);
-            let sub_x = core::get_subpel_part(i32::from(cand.col));
-            let sub_y = core::get_subpel_part(i32::from(cand.row));
-            let mse = (*(&raw const (*vfp).osvf)).expect("non-null function pointer")(
-                ref_0,
-                ref_stride,
-                sub_x,
-                sub_y,
-                wsrc,
-                mask,
-                &raw mut sse,
-            ) as i32;
-            (mse, estimate_obmc_mvcost(cand, mcp) as u32)
-        };
-        let cost = mv_cost_v.wrapping_add(thismse as u32);
-        if cost < *besterr {
-            *besterr = cost;
-            *cur_best_mv = cand;
-            *distortion = thismse;
-            *sse1 = sse;
-            (cost, true)
-        } else {
-            (cost, false)
-        }
-    };
-
-    let mut hstep = core::init_subpel_hstep();
-    for _ in 0..round {
-        let iter_center_mv = cur_best_mv;
-        let diag_step = core::first_level_search(iter_center_mv, hstep, &mut |c| {
-            check_cand(c, &mut besterr, &mut cur_best_mv).0
-        });
-        if (iter_center_mv.row != cur_best_mv.row || iter_center_mv.col != cur_best_mv.col)
-            && iters_per_step > 1
-        {
-            let best_snapshot = cur_best_mv;
-            core::second_level_v2_search(
-                iter_center_mv,
-                diag_step,
-                best_snapshot,
-                3866,
-                c"obmc_second_level_check_v2",
-                &mut |c| check_cand(c, &mut besterr, &mut cur_best_mv).1,
-            );
-        }
-        hstep >>= 1;
-    }
-
-    *bestmv = cur_best_mv;
-    besterr as i32
+    raw_host::RawMcompHost::run_subpel(
+        xd,
+        cm,
+        ms_params,
+        start_mv,
+        ::core::ptr::null(),
+        bestmv,
+        distortion,
+        sse1,
+        ::core::ptr::null_mut(),
+        3,
+    )
 }
 
 // SAFETY: caller guarantees `mv_cost_params`, `vfp`, `src`, and `pre` are valid.
@@ -4363,20 +5314,12 @@ pub unsafe extern "C-unwind" fn av1_get_mvpred_sse(
     src: *const buf_2d,
     pre: *const buf_2d,
 ) -> i32 {
-    let mv = get_mv_from_fullmv(&best_mv);
-    let mut sse = 0u32;
-    let _var = (*(&raw const (*vfp).vf)).expect("non-null function pointer")(
-        *(&raw const (*src).buf),
-        *(&raw const (*src).stride),
-        get_buf_from_fullmv(pre, &best_mv),
-        *(&raw const (*pre).stride),
-        &raw mut sse,
-    );
-    sse.wrapping_add(mv_err_cost_(mv, mv_cost_params) as u32) as i32
+    let h =
+        raw_host::RawMcompHost::for_misc(raw_host::MiscInit::MvPred(mv_cost_params, src, pre, vfp));
+    core::get_mvpred_sse_driver(&h, &*mv_cost_params, *(*mv_cost_params).ref_mv, best_mv)
 }
 
-// SAFETY: caller guarantees `ss_cfg_buf` points to an array of
-// `NUM_DISTINCT_SEARCH_METHODS` writable `search_site_config` entries.
+// SAFETY: caller guarantees `ss_cfg_buf` points to `NUM_DISTINCT_SEARCH_METHODS` writable entries.
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_refresh_search_site_config(
     ss_cfg_buf: *mut search_site_config,
@@ -4387,7 +5330,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_refresh_search_site_config(
         u32::from(search_method) == NSTEP_8PT || u32::from(search_method) == CLAMPED_DIAMOND,
     );
     search_method = search_method_lookup[search_method as usize];
-    av1_init_motion_compensation[search_method as usize].expect("non-null function pointer")(
+    av1_init_motion_compensation[search_method as usize].expect("non-null")(
         ss_cfg_buf.add(search_method as usize),
         ref_stride,
         level,
@@ -4403,10 +5346,9 @@ pub(crate) unsafe extern "C-unwind" fn av1_set_mv_col_limits(
     mi_width: i32,
     border: i32,
 ) {
-    let (col_min, col_max) =
-        core::set_mv_col_limits(*(&raw const (*mi_params).mi_cols), mi_col, mi_width, border);
-    *(&raw mut (*mv_limits).col_min) = col_min;
-    *(&raw mut (*mv_limits).col_max) = col_max;
+    let (cmin, cmax) = core::set_mv_col_limits((*mi_params).mi_cols, mi_col, mi_width, border);
+    (*mv_limits).col_min = cmin;
+    (*mv_limits).col_max = cmax;
 }
 
 // SAFETY: caller guarantees `mi_params` is initialized and `mv_limits` is valid for writes.
@@ -4433,14 +5375,9 @@ pub(crate) unsafe extern "C-unwind" fn av1_set_mv_row_limits(
     mi_height: i32,
     border: i32,
 ) {
-    let (row_min, row_max) = core::set_mv_row_limits(
-        *(&raw const (*mi_params).mi_rows),
-        mi_row,
-        mi_height,
-        border,
-    );
-    *(&raw mut (*mv_limits).row_min) = row_min;
-    *(&raw mut (*mv_limits).row_max) = row_max;
+    let (rmin, rmax) = core::set_mv_row_limits((*mi_params).mi_rows, mi_row, mi_height, border);
+    (*mv_limits).row_min = rmin;
+    (*mv_limits).row_max = rmax;
 }
 
 #[cfg(test)]
@@ -4571,5 +5508,97 @@ mod tests {
 
         let diag = core::get_best_diag_step(4, 10, 20, 30, 15);
         assert_eq!((diag.row, diag.col), (4, -4));
+    }
+
+    #[test]
+    fn raw_mcomp_host_bounds_and_concurrent_ms_params_are_sound() {
+        use super::core::McompHost;
+
+        struct SyncCpi(*const AV1_COMP);
+        unsafe impl Send for SyncCpi {}
+        unsafe impl Sync for SyncCpi {}
+
+        let ppi =
+            Box::into_raw(Box::new(MaybeUninit::<AV1_PRIMARY>::zeroed())).cast::<AV1_PRIMARY>();
+        let cpi = Box::into_raw(Box::new(MaybeUninit::<AV1_COMP>::zeroed())).cast::<AV1_COMP>();
+        // SAFETY: `ppi` and `cpi` are exclusively owned here for the test.
+        unsafe {
+            (*cpi).ppi = ppi;
+            (*cpi).common.width = 128;
+            (*cpi).common.height = 128;
+            (*cpi).common.features.allow_high_precision_mv = true;
+            (*cpi).sf.mv_sf.subpel_iters_per_step = 2;
+
+            // Bounds-checked `CheckLastMv`: iter 0 succeeds, iter 3 panics.
+            let mut last_list = [int_mv { as_int: 0 }; 3];
+            let ms_sub = MaybeUninit::<SUBPEL_MOTION_SEARCH_PARAMS>::zeroed().assume_init();
+            let h = raw_host::RawMcompHost::for_subpel(
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                &raw const ms_sub,
+                last_list.as_mut_ptr(),
+                3,
+                false,
+            );
+            let mv1 = MV { row: 4, col: -4 };
+            assert!(matches!(
+                h.mop(core::McompOp::CheckLastMv(0, mv1)),
+                core::McompOut::Bool(false)
+            ));
+            assert!(matches!(
+                h.mop(core::McompOp::CheckLastMv(0, mv1)),
+                core::McompOut::Bool(true)
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                h.mop(core::McompOp::CheckLastMv(3, mv1));
+            }))
+            .is_err());
+
+            // Concurrent `av1_make_default_fullpel_ms_params` + `av1_make_default_subpel_ms_params`
+            // sharing one `*const AV1_COMP` across two worker threads (Rule B).
+            let shared = SyncCpi(cpi);
+            std::thread::scope(|s| {
+                let p = &shared;
+                let t1 = s.spawn(move || {
+                    let mut x = Box::new(MaybeUninit::<MACROBLOCK>::zeroed().assume_init());
+                    let sites = [MaybeUninit::<search_site_config>::zeroed().assume_init(); 6];
+                    let mut out =
+                        MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed().assume_init();
+                    let ref_mv = MV { row: 0, col: 0 };
+                    av1_make_default_fullpel_ms_params(
+                        &raw mut out,
+                        p.0,
+                        &raw mut *x,
+                        BLOCK_16X16,
+                        &raw const ref_mv,
+                        FULLPEL_MV { row: 0, col: 0 },
+                        sites.as_ptr(),
+                        DIAMOND as SEARCH_METHODS,
+                        0,
+                    );
+                    out.bsize
+                });
+                let t2 = s.spawn(move || {
+                    let x = Box::new(MaybeUninit::<MACROBLOCK>::zeroed().assume_init());
+                    let mut out =
+                        MaybeUninit::<SUBPEL_MOTION_SEARCH_PARAMS>::zeroed().assume_init();
+                    let ref_mv = MV { row: 0, col: 0 };
+                    av1_make_default_subpel_ms_params(
+                        &raw mut out,
+                        p.0,
+                        &raw const *x,
+                        BLOCK_16X16,
+                        &raw const ref_mv,
+                        ::core::ptr::null(),
+                    );
+                    out.allow_hp
+                });
+                assert_eq!(t1.join().unwrap(), BLOCK_16X16);
+                assert_eq!(t2.join().unwrap(), 1);
+            });
+
+            drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
+            drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
+        }
     }
 }

@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 138272 121361
+lines 148159 116233
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -144,7 +144,7 @@ module libaom/av1/encoder/encoder.rs 135 0
 module libaom/av1/encoder/encoder_alloc.rs 9 0
 module libaom/av1/encoder/encoder_utils.rs 22 0
 module libaom/av1/encoder/encodetxb.rs 12 0
-module libaom/av1/encoder/ethread.rs 69 0
+module libaom/av1/encoder/ethread.rs 58 0
 module libaom/av1/encoder/extend.rs 2 0
 module libaom/av1/encoder/firstpass.rs 25 0
 module libaom/av1/encoder/global_motion.rs 5 0
@@ -158,7 +158,7 @@ module libaom/av1/encoder/intra_mode_search.rs 15 0
 module libaom/av1/encoder/intra_mode_search_utils.rs 4 0
 module libaom/av1/encoder/level.rs 6 0
 module libaom/av1/encoder/lookahead.rs 8 0
-module libaom/av1/encoder/mcomp.rs 52 0
+module libaom/av1/encoder/mcomp.rs 51 0
 module libaom/av1/encoder/ml.rs 4 0
 module libaom/av1/encoder/model_rd.rs 6 0
 module libaom/av1/encoder/motion_search_facade.rs 9 0
@@ -168,7 +168,7 @@ module libaom/av1/encoder/nonrd_pickmode.rs 15 0
 module libaom/av1/encoder/palette.rs 16 0
 module libaom/av1/encoder/partition_search.rs 37 0
 module libaom/av1/encoder/partition_strategy.rs 25 0
-module libaom/av1/encoder/pass2_strategy.rs 38 0
+module libaom/av1/encoder/pass2_strategy.rs 34 0
 module libaom/av1/encoder/pickcdef.rs 12 0
 module libaom/av1/encoder/picklpf.rs 4 0
 module libaom/av1/encoder/pickrst.rs 19 0
@@ -185,7 +185,7 @@ module libaom/av1/encoder/superres_scale.rs 7 0
 module libaom/av1/encoder/svc_layercontext.rs 18 0
 module libaom/av1/encoder/temporal_filter.rs 25 0
 module libaom/av1/encoder/tokenize.rs 5 0
-module libaom/av1/encoder/tpl_model.rs 26 0
+module libaom/av1/encoder/tpl_model.rs 23 0
 module libaom/av1/encoder/tx_search.rs 33 0
 module libaom/av1/encoder/txb_rdopt.rs 6 0
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 0
