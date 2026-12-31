@@ -39,6 +39,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use core::arch::x86_64::*;
 
@@ -72,21 +73,99 @@ fn fill_sum_epi32(mut l0: __m128i) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn subtract_average_sse2_simd_1(
-    num_pel_log2: i32,
-    round_offset_epi32: __m128i,
-    sum_out: &mut __m128i,
-    avg_epi16_out: &mut __m128i,
+fn subtract_average_sse2_body(
+    (width, height, round_offset, num_pel_log2): (i32, i32, i32, i32),
+    _op0: impl Fn(isize) -> i64,
+    _op1: impl Fn(isize) -> __m128i,
+    _op2: impl Fn(isize, i64),
+    _op3: impl Fn(isize, __m128i),
 ) {
-    let mut sum: __m128i = *sum_out;
+    let zeros: __m128i = _mm_setzero_si128();
+    let round_offset_epi32: __m128i = _mm_set1_epi32(round_offset);
+    let mut src: isize = 0_isize;
+    let mut end: isize = src + (((height * CFL_BUF_LINE_I128) as isize) * 16_isize);
+    let step: i32 = CFL_BUF_LINE_I128 * (1 + (width == 8) as i32 + 3 * (width == 4) as i32);
+    let mut sum: __m128i = zeros;
+    loop {
+        let mut l0: __m128i;
+        if width == 4 {
+            l0 = _mm_add_epi16(
+                _mm_cvtsi64_si128(_op0(src)),
+                _mm_cvtsi64_si128(_op0(src + ((CFL_BUF_LINE_I128 as isize) * 16_isize))),
+            );
+            let mut l1: __m128i = _mm_add_epi16(
+                _mm_cvtsi64_si128(_op0(src + (((2 * CFL_BUF_LINE_I128) as isize) * 16_isize))),
+                _mm_cvtsi64_si128(_op0(src + (((3 * CFL_BUF_LINE_I128) as isize) * 16_isize))),
+            );
+            sum = _mm_add_epi32(
+                sum,
+                _mm_add_epi32(_mm_unpacklo_epi16(l0, zeros), _mm_unpacklo_epi16(l1, zeros)),
+            );
+        } else {
+            if width == 8 {
+                l0 = _mm_add_epi16(
+                    _op1(src),
+                    _op1(src + ((CFL_BUF_LINE_I128 as isize) * 16_isize)),
+                );
+            } else {
+                l0 = _mm_add_epi16(_op1(src), _op1(src + 16_isize));
+            }
+            sum = _mm_add_epi32(
+                sum,
+                _mm_add_epi32(_mm_unpacklo_epi16(l0, zeros), _mm_unpackhi_epi16(l0, zeros)),
+            );
+            if width == 32 {
+                l0 = _mm_add_epi16(_op1(src + 32_isize), _op1(src + 48_isize));
+                sum = _mm_add_epi32(
+                    sum,
+                    _mm_add_epi32(_mm_unpacklo_epi16(l0, zeros), _mm_unpackhi_epi16(l0, zeros)),
+                );
+            }
+        }
+        src = src + ((step as isize) * 16_isize);
+        if !(src < end) {
+            break;
+        }
+    }
     sum = fill_sum_epi32(sum);
     let mut avg_epi16: __m128i = _mm_srl_epi32(
         _mm_add_epi32(sum, round_offset_epi32),
         _mm_cvtsi32_si128(num_pel_log2),
     );
     avg_epi16 = _mm_packs_epi32(avg_epi16, avg_epi16);
-    *sum_out = sum;
-    *avg_epi16_out = avg_epi16;
+    src = 0_isize;
+    let mut dst: isize = 0_isize;
+    loop {
+        if width == 4 {
+            _op2(
+                dst,
+                _mm_cvtsi128_si64(_mm_sub_epi16(_mm_cvtsi64_si128(_op0(src)), avg_epi16)),
+            );
+        } else {
+            _op3(dst, _mm_sub_epi16(_op1(src), avg_epi16));
+            if width > 8 {
+                _op3(
+                    dst + 16_isize,
+                    _mm_sub_epi16(_op1(src + 16_isize), avg_epi16),
+                );
+                if width == 32 {
+                    _op3(
+                        dst + 32_isize,
+                        _mm_sub_epi16(_op1(src + 32_isize), avg_epi16),
+                    );
+                    _op3(
+                        dst + 48_isize,
+                        _mm_sub_epi16(_op1(src + 48_isize), avg_epi16),
+                    );
+                }
+            }
+        }
+        src = src + ((CFL_BUF_LINE_I128 as isize) * 16_isize);
+        dst = dst + ((CFL_BUF_LINE_I128 as isize) * 16_isize);
+        if !(src < end) {
+            break;
+        }
+    }
 }
 
 #[inline]
@@ -100,88 +179,13 @@ unsafe fn subtract_average_sse2(
     num_pel_log2: i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src_ptr`, `dst_ptr`) are valid for the region and alignment accessed by `subtract_average_sse2`.
-    let zeros: __m128i = _mm_setzero_si128();
-    let round_offset_epi32: __m128i = _mm_set1_epi32(round_offset);
-    let mut src: *const __m128i = src_ptr as *mut __m128i as *const __m128i;
-    let mut end: *const __m128i = src.offset((height * CFL_BUF_LINE_I128) as isize);
-    let step: i32 = CFL_BUF_LINE_I128 * (1 + (width == 8) as i32 + 3 * (width == 4) as i32);
-    let mut sum: __m128i = zeros;
-    loop {
-        let mut l0: __m128i = _mm_setzero_si128();
-        if width == 4 {
-            l0 = _mm_add_epi16(
-                _mm_loadl_epi64(src),
-                _mm_loadl_epi64(src.offset(CFL_BUF_LINE_I128 as isize)),
-            );
-            let mut l1: __m128i = _mm_add_epi16(
-                _mm_loadl_epi64(src.offset((2 * CFL_BUF_LINE_I128) as isize)),
-                _mm_loadl_epi64(src.offset((3 * CFL_BUF_LINE_I128) as isize)),
-            );
-            sum = _mm_add_epi32(
-                sum,
-                _mm_add_epi32(_mm_unpacklo_epi16(l0, zeros), _mm_unpacklo_epi16(l1, zeros)),
-            );
-        } else {
-            if width == 8 {
-                l0 = _mm_add_epi16(
-                    _mm_loadu_si128(src),
-                    _mm_loadu_si128(src.offset(CFL_BUF_LINE_I128 as isize)),
-                );
-            } else {
-                l0 = _mm_add_epi16(_mm_loadu_si128(src), _mm_loadu_si128(src.offset(1)));
-            }
-            sum = _mm_add_epi32(
-                sum,
-                _mm_add_epi32(_mm_unpacklo_epi16(l0, zeros), _mm_unpackhi_epi16(l0, zeros)),
-            );
-            if width == 32 {
-                l0 = _mm_add_epi16(
-                    _mm_loadu_si128(src.offset(2)),
-                    _mm_loadu_si128(src.offset(3)),
-                );
-                sum = _mm_add_epi32(
-                    sum,
-                    _mm_add_epi32(_mm_unpacklo_epi16(l0, zeros), _mm_unpackhi_epi16(l0, zeros)),
-                );
-            }
-        }
-        src = src.offset(step as isize);
-        if !(src < end) {
-            break;
-        }
-    }
-    let mut avg_epi16: __m128i = _mm_setzero_si128();
-    subtract_average_sse2_simd_1(num_pel_log2, round_offset_epi32, &mut sum, &mut avg_epi16);
-    src = src_ptr as *mut __m128i as *const __m128i;
-    let mut dst: *mut __m128i = dst_ptr as *mut __m128i;
-    loop {
-        if width == 4 {
-            _mm_storel_epi64(dst, _mm_sub_epi16(_mm_loadl_epi64(src), avg_epi16));
-        } else {
-            _mm_storeu_si128(dst, _mm_sub_epi16(_mm_loadu_si128(src), avg_epi16));
-            if width > 8 {
-                _mm_storeu_si128(
-                    dst.offset(1),
-                    _mm_sub_epi16(_mm_loadu_si128(src.offset(1)), avg_epi16),
-                );
-                if width == 32 {
-                    _mm_storeu_si128(
-                        dst.offset(2),
-                        _mm_sub_epi16(_mm_loadu_si128(src.offset(2)), avg_epi16),
-                    );
-                    _mm_storeu_si128(
-                        dst.offset(3),
-                        _mm_sub_epi16(_mm_loadu_si128(src.offset(3)), avg_epi16),
-                    );
-                }
-            }
-        }
-        src = src.offset(CFL_BUF_LINE_I128 as isize);
-        dst = dst.offset(CFL_BUF_LINE_I128 as isize);
-        if !(src < end) {
-            break;
-        }
-    }
+    subtract_average_sse2_body(
+        (width, height, round_offset, num_pel_log2),
+        _rdu_b(src_ptr),
+        _rdu_b(src_ptr),
+        _wru_b(dst_ptr),
+        _wru_b(dst_ptr),
+    );
 }
 
 #[target_feature(enable = "sse2")]
@@ -268,11 +272,9 @@ pub unsafe extern "C-unwind" fn cfl_subtract_average_32x32_sse2(src: *const u16,
     subtract_average_sse2(src, dst, 32, 32, 512, 10);
 }
 
+#[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_sse2(
-    tx_size: u8,
-) -> cfl_subtract_average_fn {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and all invariants of `cfl_get_subtract_average_fn_sse2` hold.
+fn cfl_get_subtract_average_fn_sse2_body(tx_size: u8) -> cfl_subtract_average_fn {
     let mut sub_avg: [cfl_subtract_average_fn; (TX_SIZES_ALL) as usize] = [
         Some(cfl_subtract_average_4x4_sse2),
         Some(cfl_subtract_average_8x8_sse2),
@@ -295,4 +297,12 @@ pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_sse2(
         None,
     ];
     return sub_avg[(tx_size as i32 % TX_SIZES_ALL) as usize];
+}
+
+#[target_feature(enable = "sse2")]
+pub unsafe extern "C-unwind" fn cfl_get_subtract_average_fn_sse2(
+    tx_size: u8,
+) -> cfl_subtract_average_fn {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and all invariants of `cfl_get_subtract_average_fn_sse2` hold.
+    return cfl_get_subtract_average_fn_sse2_body(tx_size);
 }

@@ -359,6 +359,16 @@ mod env {
                             && *v >= 0
                             && *h >= 0
                     );
+                    let (bp, cap) = if *dst_src {
+                        (self.src, CDEF_INBUF_SIZE as usize)
+                    } else {
+                        (self.linebuf[*p], self.line_cap[*p])
+                    };
+                    assert!(!bp.is_null());
+                    check_rect_bounds(*doff, *ds, *v, *h, cap);
+                    if *v == 0 || *h == 0 {
+                        return 0;
+                    }
                     let v_end = i64::from(*voff)
                         .checked_add(i64::from(*v))
                         .expect("plane_dst voff + v overflow");
@@ -369,20 +379,11 @@ mod env {
                         v_end <= self.plane_h[*p] && h_end <= self.plane_w[*p],
                         "CopySb plane_dst rect OOB"
                     );
-                    if *v > 0 && *h > 0 {
-                        let _ = (v_end - 1)
-                            .checked_mul(i64::from(self.planes[*p].dst_stride))
-                            .and_then(|o| o.checked_add(h_end))
-                            .and_then(|o| isize::try_from(o).ok())
-                            .expect("plane_dst offset overflow");
-                    }
-                    let (bp, cap) = if *dst_src {
-                        (self.src, CDEF_INBUF_SIZE as usize)
-                    } else {
-                        (self.linebuf[*p], self.line_cap[*p])
-                    };
-                    assert!(!bp.is_null());
-                    check_rect_bounds(*doff, *ds, *v, *h, cap);
+                    let _ = (v_end - 1)
+                        .checked_mul(i64::from(self.planes[*p].dst_stride))
+                        .and_then(|o| o.checked_add(h_end))
+                        .and_then(|o| isize::try_from(o).ok())
+                        .expect("plane_dst offset overflow");
                 }
                 RowOp::SetLinePtrs {
                     plane: p,
@@ -414,23 +415,27 @@ mod env {
                     let ((dptr, dc), (sptr, sc)) = (self.resolve_buf(*dst), self.resolve_buf(*src));
                     check_rect_bounds(*doff, *ds, *v, *h, dc);
                     check_rect_bounds(*soff, *ss, *v, *h, sc);
-                    if *v > 0 && *h > 0 {
-                        let elem = core::mem::size_of::<u16>() as u128;
-                        let d_start = (dptr.addr() as u128) + (*doff as u128) * elem;
-                        let d_end =
-                            d_start + (((*v as u128 - 1) * (*ds as u128)) + (*h as u128)) * elem;
-                        let s_start = (sptr.addr() as u128) + (*soff as u128) * elem;
-                        let s_end =
-                            s_start + (((*v as u128 - 1) * (*ss as u128)) + (*h as u128)) * elem;
-                        assert!(
-                            d_end <= s_start || s_end <= d_start,
-                            "CopyRect src and dst overlap"
-                        );
+                    if *v == 0 || *h == 0 {
+                        return 0;
                     }
+                    let elem = core::mem::size_of::<u16>() as u128;
+                    let d_start = (dptr.addr() as u128) + (*doff as u128) * elem;
+                    let d_end =
+                        d_start + (((*v as u128 - 1) * (*ds as u128)) + (*h as u128)) * elem;
+                    let s_start = (sptr.addr() as u128) + (*soff as u128) * elem;
+                    let s_end =
+                        s_start + (((*v as u128 - 1) * (*ss as u128)) + (*h as u128)) * elem;
+                    assert!(
+                        d_end <= s_start || s_end <= d_start,
+                        "CopyRect src and dst overlap"
+                    );
                 }
                 RowOp::FillSrc { off, v, h } => {
                     assert!(!self.src.is_null());
                     check_rect_bounds(*off, CDEF_BSTRIDE, *v, *h, CDEF_INBUF_SIZE as usize);
+                    if *v == 0 || *h == 0 {
+                        return 0;
+                    }
                 }
                 RowOp::FilterPlane { plane: p, fb } => {
                     assert!(
@@ -448,6 +453,9 @@ mod env {
                         (0..=max_str).contains(&fb.level)
                             && (0..=max_str).contains(&fb.sec_strength)
                     );
+                    if fb.cdef_count == 0 {
+                        return 0;
+                    }
                     let (bw_l2, bh_l2) = (3 - fb.xdec, 3 - fb.ydec);
                     let (bw, bh) = (1i64 << bw_l2, 1i64 << bh_l2);
                     let _ = i64::from(pi.dst_stride)
@@ -482,7 +490,12 @@ mod env {
                     }
                 }
                 RowOp::SbList { fbr, fbc, .. } | RowOp::ReadStrength { fbr, fbc } => {
-                    assert!(*fbr >= 0 && *fbc >= 0 && !self.mi_grid_base.is_null());
+                    assert!(
+                        *fbr >= 0
+                            && *fbc >= 0
+                            && self.mi_stride >= 0
+                            && !self.mi_grid_base.is_null()
+                    );
                     let mr = i64::from(*fbr)
                         .checked_mul(i64::from(MI_SIZE_64X64))
                         .expect("fbr overflow");
@@ -1099,11 +1112,13 @@ mod core_impl {
         );
         let (mut count, mut r) = (0i32, 0);
         while r < maxr {
+            let r_lim = (maxr - r).min(bh);
             let mut c = 0;
             while c < maxc {
+                let c_lim = (maxc - c).min(bw);
                 let mut all_skip = true;
-                'chk: for dr in 0..bh {
-                    for dc in 0..bw {
+                'chk: for dr in 0..r_lim {
+                    for dc in 0..c_lim {
                         if !is_skip(mi_row + r + dr, mi_col + c + dc) {
                             all_skip = false;
                             break 'chk;
@@ -1905,6 +1920,184 @@ mod tests {
         let _ = e.exec(env::RowOp::FilterPlane {
             plane: 0,
             fb: &mut fb,
+        });
+    }
+
+    #[test]
+    fn cdef_row_env_empty_ops_with_huge_offsets_are_noops() {
+        // Probe B2: empty CopyRect (v==0/h==0), FillSrc (v==0/h==0), CopySb (v==0/h==0),
+        // and FilterPlane (cdef_count==0) must return early before any pointer arithmetic.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        seq.monochrome = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.mi_params.mi_rows = 4;
+        cm.mi_params.mi_cols = 4;
+        let mut dst = [0u8; 16 * 16];
+        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        xd.plane[0].dst.buf = dst.as_mut_ptr();
+        xd.plane[0].dst.stride = 16;
+        let mut src = vec![0u16; CDEF_INBUF_SIZE as usize];
+        let e = unsafe {
+            env::CdefRowEnv::new(
+                &raw const cm,
+                &raw const xd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                src.as_mut_ptr(),
+                core::ptr::null_mut(),
+                None,
+            )
+        };
+        assert_eq!(
+            e.exec(env::RowOp::CopyRect {
+                dst: env::BufKind::Src,
+                doff: 1_000_000,
+                ds: CDEF_BSTRIDE,
+                src: env::BufKind::Src,
+                soff: 1_000_000,
+                ss: CDEF_BSTRIDE,
+                v: 0,
+                h: 4,
+            }),
+            0
+        );
+        assert_eq!(
+            e.exec(env::RowOp::CopyRect {
+                dst: env::BufKind::Src,
+                doff: 1_000_000,
+                ds: CDEF_BSTRIDE,
+                src: env::BufKind::Src,
+                soff: 1_000_000,
+                ss: CDEF_BSTRIDE,
+                v: 4,
+                h: 0,
+            }),
+            0
+        );
+        assert_eq!(
+            e.exec(env::RowOp::FillSrc {
+                off: 1_000_000,
+                v: 0,
+                h: 4,
+            }),
+            0
+        );
+        assert_eq!(
+            e.exec(env::RowOp::FillSrc {
+                off: 1_000_000,
+                v: 4,
+                h: 0,
+            }),
+            0
+        );
+        assert_eq!(
+            e.exec(env::RowOp::CopySb {
+                dst_src: true,
+                plane: 0,
+                doff: 1_000_000,
+                ds: CDEF_BSTRIDE,
+                voff: 1_000_000,
+                hoff: 1_000_000,
+                v: 0,
+                h: 4,
+            }),
+            0
+        );
+        assert_eq!(
+            e.exec(env::RowOp::CopySb {
+                dst_src: true,
+                plane: 0,
+                doff: 1_000_000,
+                ds: CDEF_BSTRIDE,
+                voff: 1_000_000,
+                hoff: 1_000_000,
+                v: 4,
+                h: 0,
+            }),
+            0
+        );
+        let mut fb = core_impl::empty_fb_info();
+        fb.cdef_count = 0;
+        fb.roffset = 1_000_000;
+        fb.coffset = 1_000_000;
+        assert_eq!(
+            e.exec(env::RowOp::FilterPlane {
+                plane: 0,
+                fb: &mut fb,
+            }),
+            0
+        );
+    }
+
+    #[test]
+    fn cdef_row_env_sb_list_odd_grid_does_not_read_oob() {
+        // Probe B2 (`SbList` on odd 3x3 grid): must not read row 3 or col 3 past the 3x3 slice.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        seq.monochrome = 1;
+        let mut skip_mi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        skip_mi.skip_txfm = 1;
+        let mut active_mi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        active_mi.skip_txfm = 0;
+        let mut grid = [&raw mut skip_mi; 9];
+        grid[8] = &raw mut active_mi; // (r=2, c=2) in a 3x3 grid
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.mi_params.mi_rows = 3;
+        cm.mi_params.mi_cols = 3;
+        cm.mi_params.mi_stride = 3;
+        cm.mi_params.mi_grid_base = grid.as_mut_ptr();
+        let xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        let e = unsafe {
+            env::CdefRowEnv::new(
+                &raw const cm,
+                &raw const xd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                None,
+            )
+        };
+        let mut fb = core_impl::empty_fb_info();
+        let count = e.exec(env::RowOp::SbList {
+            fbr: 0,
+            fbc: 0,
+            fb: &mut fb,
+        });
+        assert_eq!(count, 1);
+        assert_eq!((fb.dlist[0].by, fb.dlist[0].bx), (1, 1));
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_row_env_rejects_negative_empty_copy_rect_offset() {
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        seq.monochrome = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        let xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        let mut src = vec![0u16; CDEF_INBUF_SIZE as usize];
+        let e = unsafe {
+            env::CdefRowEnv::new(
+                &raw const cm,
+                &raw const xd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                src.as_mut_ptr(),
+                core::ptr::null_mut(),
+                None,
+            )
+        };
+        let _ = e.exec(env::RowOp::CopyRect {
+            dst: env::BufKind::Src,
+            doff: -1,
+            ds: CDEF_BSTRIDE,
+            src: env::BufKind::Src,
+            soff: 0,
+            ss: CDEF_BSTRIDE,
+            v: 0,
+            h: 4,
         });
     }
 }

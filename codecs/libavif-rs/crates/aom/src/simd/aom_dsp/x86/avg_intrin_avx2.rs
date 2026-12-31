@@ -40,6 +40,7 @@
 #![allow(unused_variables, dead_code, clippy::all)]
 
 use crate::simd::aom_dsp__x86__bitdepth_conversion_avx2::*;
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use core::arch::x86_64::*;
 
 #[repr(C, align(16))]
@@ -132,6 +133,97 @@ fn hadamard_col8x2_avx2_core(in_: &mut [__m256i; 8], iter: i32) {
     }
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_hadamard_lp_8x8_dual_avx2_body(
+    src_stride: isize,
+    _op0: impl Fn(isize) -> __m256i,
+    _op1: impl Fn(isize, __m256i),
+) {
+    let mut src_diff: isize = 0;
+    let mut coeff: isize = 0;
+    let mut src: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    src[0] = _op0(src_diff * 2_isize);
+    src[1] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src[2] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src[3] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src[4] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src[5] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src[6] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src[7] = _op0((src_diff + (src_stride)) * 2_isize);
+    hadamard_col8x2_avx2_core(&mut src, 0);
+    hadamard_col8x2_avx2_core(&mut src, 1);
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x20>(src[0], src[1]),
+    );
+    coeff = coeff + 16_isize;
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x20>(src[2], src[3]),
+    );
+    coeff = coeff + 16_isize;
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x20>(src[4], src[5]),
+    );
+    coeff = coeff + 16_isize;
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x20>(src[6], src[7]),
+    );
+    coeff = coeff + 16_isize;
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x31>(src[0], src[1]),
+    );
+    coeff = coeff + 16_isize;
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x31>(src[2], src[3]),
+    );
+    coeff = coeff + 16_isize;
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x31>(src[4], src[5]),
+    );
+    coeff = coeff + 16_isize;
+    _op1(
+        coeff * 2_isize,
+        _mm256_permute2x128_si256::<0x31>(src[6], src[7]),
+    );
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_avx2(
     mut src_diff: *const i16,
@@ -139,89 +231,61 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_8x8_dual_avx2(
     mut coeff: *mut i16,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_8x8_dual_avx2`.
-    let mut src: [__m256i; 8] = [_mm256_setzero_si256(); 8];
-    src[0] = _mm256_loadu_si256(src_diff as *const __m256i);
-    src[1] = _mm256_loadu_si256({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m256i);
-    src[2] = _mm256_loadu_si256({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m256i);
-    src[3] = _mm256_loadu_si256({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m256i);
-    src[4] = _mm256_loadu_si256({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m256i);
-    src[5] = _mm256_loadu_si256({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m256i);
-    src[6] = _mm256_loadu_si256({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m256i);
-    src[7] = _mm256_loadu_si256(src_diff.offset(src_stride) as *const __m256i);
-    hadamard_col8x2_avx2_core(&mut src, 0);
-    hadamard_col8x2_avx2_core(&mut src, 1);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x20>(src[0], src[1]),
-    );
-    coeff = coeff.offset(16);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x20>(src[2], src[3]),
-    );
-    coeff = coeff.offset(16);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x20>(src[4], src[5]),
-    );
-    coeff = coeff.offset(16);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x20>(src[6], src[7]),
-    );
-    coeff = coeff.offset(16);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x31>(src[0], src[1]),
-    );
-    coeff = coeff.offset(16);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x31>(src[2], src[3]),
-    );
-    coeff = coeff.offset(16);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x31>(src[4], src[5]),
-    );
-    coeff = coeff.offset(16);
-    _mm256_storeu_si256(
-        coeff as *mut __m256i,
-        _mm256_permute2x128_si256::<0x31>(src[6], src[7]),
-    );
+    aom_hadamard_lp_8x8_dual_avx2_body(src_stride, _rdu_b(src_diff), _wru_b(coeff));
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn hadamard_16x16_avx2_simd_1(_in256: [__m256i; 4], _esc256: &mut [__m256i; 4]) {
-    let [coeff0, coeff1, coeff2, coeff3] = _in256;
-    let mut b0: __m256i = _mm256_add_epi16(coeff0, coeff1);
-    let mut b1: __m256i = _mm256_sub_epi16(coeff0, coeff1);
-    let mut b2: __m256i = _mm256_add_epi16(coeff2, coeff3);
-    let mut b3: __m256i = _mm256_sub_epi16(coeff2, coeff3);
-    b0 = _mm256_srai_epi16::<{ 1 }>(b0);
-    b1 = _mm256_srai_epi16::<{ 1 }>(b1);
-    b2 = _mm256_srai_epi16::<{ 1 }>(b2);
-    b3 = _mm256_srai_epi16::<{ 1 }>(b3);
-    *_esc256 = [b0, b1, b2, b3];
+fn hadamard_16x16_avx2_body<_F0: Fn(isize) -> __m256i, _F1: Fn(isize, __m256i)>(
+    (_op1, _op3): (_F0, _F1),
+    (src_stride, is_final): (isize, i32),
+    _op0: impl Fn(isize, isize, isize),
+    _op2: impl Fn(__m256i, isize),
+) {
+    let mut coeff: isize = 0;
+    let mut t_coeff: isize = 0_isize;
+    let mut coeff16: isize = coeff * 4_isize;
+    let mut idx: i32 = 0;
+    {
+        idx = 0;
+        while idx < 2 {
+            let mut src_ptr: isize = (idx * 8) as isize * src_stride;
+            _op0(src_ptr, src_stride, t_coeff + ((idx * 64 * 2) as isize));
+            idx += 1;
+        }
+    }
+    {
+        idx = 0;
+        while idx < 64 {
+            let coeff0: __m256i = _op1(t_coeff * 2_isize);
+            let coeff1: __m256i = _op1((t_coeff + 64_isize) * 2_isize);
+            let coeff2: __m256i = _op1((t_coeff + 128_isize) * 2_isize);
+            let coeff3: __m256i = _op1((t_coeff + 192_isize) * 2_isize);
+            let mut b0: __m256i = _mm256_add_epi16(coeff0, coeff1);
+            let mut b1: __m256i = _mm256_sub_epi16(coeff0, coeff1);
+            let mut b2: __m256i = _mm256_add_epi16(coeff2, coeff3);
+            let mut b3: __m256i = _mm256_sub_epi16(coeff2, coeff3);
+            b0 = _mm256_srai_epi16::<{ 1 }>(b0);
+            b1 = _mm256_srai_epi16::<{ 1 }>(b1);
+            b2 = _mm256_srai_epi16::<{ 1 }>(b2);
+            b3 = _mm256_srai_epi16::<{ 1 }>(b3);
+            if is_final != 0 {
+                _op2(_mm256_add_epi16(b0, b2), coeff);
+                _op2(_mm256_add_epi16(b1, b3), coeff + 64_isize);
+                _op2(_mm256_sub_epi16(b0, b2), coeff + 128_isize);
+                _op2(_mm256_sub_epi16(b1, b3), coeff + 192_isize);
+                coeff = coeff + 16_isize;
+            } else {
+                _op3(coeff16, _mm256_add_epi16(b0, b2));
+                _op3(coeff16 + 128_isize, _mm256_add_epi16(b1, b3));
+                _op3(coeff16 + 256_isize, _mm256_sub_epi16(b0, b2));
+                _op3(coeff16 + 384_isize, _mm256_sub_epi16(b1, b3));
+                coeff16 = coeff16 + 32_isize;
+            }
+            t_coeff = t_coeff + 16_isize;
+            idx += 16;
+        }
+    }
 }
 
 #[inline]
@@ -234,54 +298,15 @@ unsafe fn hadamard_16x16_avx2(
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `hadamard_16x16_avx2`.
     let mut temp_coeff: Aligned32<[i16; (16 * 16) as usize]> = Aligned32([0; (16 * 16) as usize]);
-    let mut t_coeff: *mut i16 = temp_coeff.0.as_mut_ptr();
-    let mut coeff16: *mut i16 = coeff as *mut i16;
-    let mut idx: i32 = 0;
-    {
-        idx = 0;
-        while idx < 2 {
-            let mut src_ptr: *const i16 = src_diff.offset((idx * 8) as isize * src_stride);
-            aom_hadamard_lp_8x8_dual_avx2(
-                src_ptr,
-                src_stride,
-                t_coeff.offset((idx * 64 * 2) as isize),
-            );
-            idx += 1;
-        }
-    }
-    {
-        idx = 0;
-        while idx < 64 {
-            let coeff0: __m256i = _mm256_loadu_si256(t_coeff as *const __m256i);
-            let coeff1: __m256i = _mm256_loadu_si256(t_coeff.offset(64) as *const __m256i);
-            let coeff2: __m256i = _mm256_loadu_si256(t_coeff.offset(128) as *const __m256i);
-            let coeff3: __m256i = _mm256_loadu_si256(t_coeff.offset(192) as *const __m256i);
-            let mut _esc256 = [_mm256_setzero_si256(); 4];
-            hadamard_16x16_avx2_simd_1([coeff0, coeff1, coeff2, coeff3], &mut _esc256);
-            let [mut b0, mut b1, mut b2, mut b3] = _esc256;
-            if is_final != 0 {
-                store_tran_low(_mm256_add_epi16(b0, b2), coeff);
-                store_tran_low(_mm256_add_epi16(b1, b3), coeff.offset(64));
-                store_tran_low(_mm256_sub_epi16(b0, b2), coeff.offset(128));
-                store_tran_low(_mm256_sub_epi16(b1, b3), coeff.offset(192));
-                coeff = coeff.offset(16);
-            } else {
-                _mm256_storeu_si256(coeff16 as *mut __m256i, _mm256_add_epi16(b0, b2));
-                _mm256_storeu_si256(coeff16.offset(64) as *mut __m256i, _mm256_add_epi16(b1, b3));
-                _mm256_storeu_si256(
-                    coeff16.offset(128) as *mut __m256i,
-                    _mm256_sub_epi16(b0, b2),
-                );
-                _mm256_storeu_si256(
-                    coeff16.offset(192) as *mut __m256i,
-                    _mm256_sub_epi16(b1, b3),
-                );
-                coeff16 = coeff16.offset(16);
-            }
-            t_coeff = t_coeff.offset(16);
-            idx += 16;
-        }
-    }
+    let _p_temp_coeff = temp_coeff.0.as_mut_ptr();
+    hadamard_16x16_avx2_body(
+        (_rdu_b(_p_temp_coeff.cast_const()), _wru_b(coeff)),
+        (src_stride, is_final),
+        |o0, a1, o2| unsafe {
+            aom_hadamard_lp_8x8_dual_avx2(src_diff.offset(o0), a1, _p_temp_coeff.offset(o2))
+        },
+        |a0, o1| unsafe { store_tran_low(a0, coeff.offset(o1)) },
+    );
 }
 
 #[target_feature(enable = "avx2")]
@@ -294,6 +319,40 @@ pub unsafe extern "C-unwind" fn aom_hadamard_16x16_avx2(
     hadamard_16x16_avx2(src_diff, src_stride, coeff, 1);
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_hadamard_lp_16x16_avx2_body<_F0: Fn(isize) -> __m256i, _F1: Fn(isize, __m256i)>(
+    (_op1, _op2, src_stride): (_F0, _F1, isize),
+    _op0: impl Fn(isize, isize, isize),
+) {
+    let mut coeff: isize = 0;
+    let mut t_coeff: isize = coeff;
+    for idx in 0..2 {
+        let mut src_ptr: isize = (idx * 8) as isize * src_stride;
+        _op0(src_ptr, src_stride, t_coeff + ((idx * 64 * 2) as isize));
+    }
+    for idx in (0..64).step_by(16) {
+        let coeff0: __m256i = _op1(t_coeff * 2_isize);
+        let coeff1: __m256i = _op1((t_coeff + 64_isize) * 2_isize);
+        let coeff2: __m256i = _op1((t_coeff + 128_isize) * 2_isize);
+        let coeff3: __m256i = _op1((t_coeff + 192_isize) * 2_isize);
+        let mut b0: __m256i = _mm256_add_epi16(coeff0, coeff1);
+        let mut b1: __m256i = _mm256_sub_epi16(coeff0, coeff1);
+        let mut b2: __m256i = _mm256_add_epi16(coeff2, coeff3);
+        let mut b3: __m256i = _mm256_sub_epi16(coeff2, coeff3);
+        b0 = _mm256_srai_epi16::<{ 1 }>(b0);
+        b1 = _mm256_srai_epi16::<{ 1 }>(b1);
+        b2 = _mm256_srai_epi16::<{ 1 }>(b2);
+        b3 = _mm256_srai_epi16::<{ 1 }>(b3);
+        _op2(coeff * 2_isize, _mm256_add_epi16(b0, b2));
+        _op2((coeff + 64_isize) * 2_isize, _mm256_add_epi16(b1, b3));
+        _op2((coeff + 128_isize) * 2_isize, _mm256_sub_epi16(b0, b2));
+        _op2((coeff + 192_isize) * 2_isize, _mm256_sub_epi16(b1, b3));
+        coeff = coeff + 16_isize;
+        t_coeff = t_coeff + 16_isize;
+    }
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_avx2(
     src_diff: *const i16,
@@ -301,63 +360,105 @@ pub unsafe extern "C-unwind" fn aom_hadamard_lp_16x16_avx2(
     mut coeff: *mut i16,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_lp_16x16_avx2`.
-    let mut t_coeff: *mut i16 = coeff;
-    for idx in 0..2 {
-        let mut src_ptr: *const i16 = src_diff.offset((idx * 8) as isize * src_stride);
-        aom_hadamard_lp_8x8_dual_avx2(src_ptr, src_stride, t_coeff.offset((idx * 64 * 2) as isize));
-    }
-    for idx in (0..64).step_by(16) {
-        let coeff0: __m256i = _mm256_loadu_si256(t_coeff as *const __m256i);
-        let coeff1: __m256i = _mm256_loadu_si256(t_coeff.offset(64) as *const __m256i);
-        let coeff2: __m256i = _mm256_loadu_si256(t_coeff.offset(128) as *const __m256i);
-        let coeff3: __m256i = _mm256_loadu_si256(t_coeff.offset(192) as *const __m256i);
-        let mut _esc256 = [_mm256_setzero_si256(); 4];
-        hadamard_16x16_avx2_simd_1([coeff0, coeff1, coeff2, coeff3], &mut _esc256);
-        let [mut b0, mut b1, mut b2, mut b3] = _esc256;
-        _mm256_storeu_si256(coeff as *mut __m256i, _mm256_add_epi16(b0, b2));
-        _mm256_storeu_si256(coeff.offset(64) as *mut __m256i, _mm256_add_epi16(b1, b3));
-        _mm256_storeu_si256(coeff.offset(128) as *mut __m256i, _mm256_sub_epi16(b0, b2));
-        _mm256_storeu_si256(coeff.offset(192) as *mut __m256i, _mm256_sub_epi16(b1, b3));
-        coeff = coeff.offset(16);
-        t_coeff = t_coeff.offset(16);
-    }
+    aom_hadamard_lp_16x16_avx2_body(
+        (_rdu_b(coeff.cast_const()), _wru_b(coeff), src_stride),
+        |o0, a1, o2| unsafe {
+            aom_hadamard_lp_8x8_dual_avx2(src_diff.offset(o0), a1, coeff.offset(o2))
+        },
+    );
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn aom_hadamard_32x32_avx2_simd_1(_in256: [__m256i; 5], _rw256: &mut [__m256i; 20]) {
-    let [coeff0, coeff1, coeff2, coeff3, zero] = _in256;
-    let [mut b0, mut b0_hi, mut b0_lo, mut b1, mut b1_hi, mut b1_lo, mut b2, mut b2_hi, mut b2_lo, mut b3, mut b3_hi, mut b3_lo, mut coeff0_hi, mut coeff0_lo, mut coeff1_hi, mut coeff1_lo, mut coeff2_hi, mut coeff2_lo, mut coeff3_hi, mut coeff3_lo] =
-        *_rw256;
-    // Sign extend 16 bit to 32 bit.
-    sign_extend_16bit_to_32bit_avx2_core(coeff0, zero, &mut coeff0_lo, &mut coeff0_hi);
-    sign_extend_16bit_to_32bit_avx2_core(coeff1, zero, &mut coeff1_lo, &mut coeff1_hi);
-    sign_extend_16bit_to_32bit_avx2_core(coeff2, zero, &mut coeff2_lo, &mut coeff2_hi);
-    sign_extend_16bit_to_32bit_avx2_core(coeff3, zero, &mut coeff3_lo, &mut coeff3_hi);
-    b0_lo = _mm256_add_epi32(coeff0_lo, coeff1_lo);
-    b0_hi = _mm256_add_epi32(coeff0_hi, coeff1_hi);
-    b1_lo = _mm256_sub_epi32(coeff0_lo, coeff1_lo);
-    b1_hi = _mm256_sub_epi32(coeff0_hi, coeff1_hi);
-    b2_lo = _mm256_add_epi32(coeff2_lo, coeff3_lo);
-    b2_hi = _mm256_add_epi32(coeff2_hi, coeff3_hi);
-    b3_lo = _mm256_sub_epi32(coeff2_lo, coeff3_lo);
-    b3_hi = _mm256_sub_epi32(coeff2_hi, coeff3_hi);
-    b0_lo = _mm256_srai_epi32::<{ 2 }>(b0_lo);
-    b1_lo = _mm256_srai_epi32::<{ 2 }>(b1_lo);
-    b2_lo = _mm256_srai_epi32::<{ 2 }>(b2_lo);
-    b3_lo = _mm256_srai_epi32::<{ 2 }>(b3_lo);
-    b0_hi = _mm256_srai_epi32::<{ 2 }>(b0_hi);
-    b1_hi = _mm256_srai_epi32::<{ 2 }>(b1_hi);
-    b2_hi = _mm256_srai_epi32::<{ 2 }>(b2_hi);
-    b3_hi = _mm256_srai_epi32::<{ 2 }>(b3_hi);
-    b0 = _mm256_packs_epi32(b0_lo, b0_hi);
-    b1 = _mm256_packs_epi32(b1_lo, b1_hi);
-    b2 = _mm256_packs_epi32(b2_lo, b2_hi);
-    b3 = _mm256_packs_epi32(b3_lo, b3_hi);
-    *_rw256 = [
-        b0, b0_hi, b0_lo, b1, b1_hi, b1_lo, b2, b2_hi, b2_lo, b3, b3_hi, b3_lo, coeff0_hi,
-        coeff0_lo, coeff1_hi, coeff1_lo, coeff2_hi, coeff2_lo, coeff3_hi, coeff3_lo,
-    ];
+fn aom_hadamard_32x32_avx2_body<_F0: Fn(isize) -> __m256i>(
+    (_op1, src_stride): (_F0, isize),
+    _op0: impl Fn(isize, isize, isize, i32),
+    _op2: impl Fn(__m256i, isize),
+) {
+    let mut coeff: isize = 0;
+    // For high bitdepths, it is unnecessary to store_tran_low
+    // (mult/unpack/store), then load_tran_low (load/pack) the same memory in the
+    // next stage.  Output to an intermediate buffer first, then store_tran_low()
+    // in the final stage.
+    let mut t_coeff: isize = 0_isize;
+    let mut idx: i32 = 0;
+    let mut coeff0_lo: __m256i = _mm256_setzero_si256();
+    let mut coeff1_lo: __m256i = _mm256_setzero_si256();
+    let mut coeff2_lo: __m256i = _mm256_setzero_si256();
+    let mut coeff3_lo: __m256i = _mm256_setzero_si256();
+    let mut b0_lo: __m256i;
+    let mut b1_lo: __m256i;
+    let mut b2_lo: __m256i;
+    let mut b3_lo: __m256i;
+    let mut coeff0_hi: __m256i = _mm256_setzero_si256();
+    let mut coeff1_hi: __m256i = _mm256_setzero_si256();
+    let mut coeff2_hi: __m256i = _mm256_setzero_si256();
+    let mut coeff3_hi: __m256i = _mm256_setzero_si256();
+    let mut b0_hi: __m256i;
+    let mut b1_hi: __m256i;
+    let mut b2_hi: __m256i;
+    let mut b3_hi: __m256i;
+    let mut b0: __m256i;
+    let mut b1: __m256i;
+    let mut b2: __m256i;
+    let mut b3: __m256i;
+    let zero: __m256i = _mm256_setzero_si256();
+    {
+        idx = 0;
+        while idx < 4 {
+            // src_diff: 9 bit, dynamic range [-255, 255]
+            let mut src_ptr: isize =
+                (((idx >> 1) * 16) as isize * src_stride) + (((idx & 0x01) * 16) as isize);
+            _op0(
+                src_ptr,
+                src_stride,
+                (t_coeff + ((idx * 256) as isize)) * 2_isize,
+                0,
+            );
+            idx += 1;
+        }
+    }
+    {
+        idx = 0;
+        while idx < 256 {
+            let coeff0: __m256i = _op1(t_coeff * 2_isize);
+            let coeff1: __m256i = _op1((t_coeff + 256_isize) * 2_isize);
+            let coeff2: __m256i = _op1((t_coeff + 512_isize) * 2_isize);
+            let coeff3: __m256i = _op1((t_coeff + 768_isize) * 2_isize);
+            // Sign extend 16 bit to 32 bit.
+            sign_extend_16bit_to_32bit_avx2_core(coeff0, zero, &mut coeff0_lo, &mut coeff0_hi);
+            sign_extend_16bit_to_32bit_avx2_core(coeff1, zero, &mut coeff1_lo, &mut coeff1_hi);
+            sign_extend_16bit_to_32bit_avx2_core(coeff2, zero, &mut coeff2_lo, &mut coeff2_hi);
+            sign_extend_16bit_to_32bit_avx2_core(coeff3, zero, &mut coeff3_lo, &mut coeff3_hi);
+            b0_lo = _mm256_add_epi32(coeff0_lo, coeff1_lo);
+            b0_hi = _mm256_add_epi32(coeff0_hi, coeff1_hi);
+            b1_lo = _mm256_sub_epi32(coeff0_lo, coeff1_lo);
+            b1_hi = _mm256_sub_epi32(coeff0_hi, coeff1_hi);
+            b2_lo = _mm256_add_epi32(coeff2_lo, coeff3_lo);
+            b2_hi = _mm256_add_epi32(coeff2_hi, coeff3_hi);
+            b3_lo = _mm256_sub_epi32(coeff2_lo, coeff3_lo);
+            b3_hi = _mm256_sub_epi32(coeff2_hi, coeff3_hi);
+            b0_lo = _mm256_srai_epi32::<{ 2 }>(b0_lo);
+            b1_lo = _mm256_srai_epi32::<{ 2 }>(b1_lo);
+            b2_lo = _mm256_srai_epi32::<{ 2 }>(b2_lo);
+            b3_lo = _mm256_srai_epi32::<{ 2 }>(b3_lo);
+            b0_hi = _mm256_srai_epi32::<{ 2 }>(b0_hi);
+            b1_hi = _mm256_srai_epi32::<{ 2 }>(b1_hi);
+            b2_hi = _mm256_srai_epi32::<{ 2 }>(b2_hi);
+            b3_hi = _mm256_srai_epi32::<{ 2 }>(b3_hi);
+            b0 = _mm256_packs_epi32(b0_lo, b0_hi);
+            b1 = _mm256_packs_epi32(b1_lo, b1_hi);
+            b2 = _mm256_packs_epi32(b2_lo, b2_hi);
+            b3 = _mm256_packs_epi32(b3_lo, b3_hi);
+            _op2(_mm256_add_epi16(b0, b2), coeff);
+            _op2(_mm256_add_epi16(b1, b3), coeff + 256_isize);
+            _op2(_mm256_sub_epi16(b0, b2), coeff + 512_isize);
+            _op2(_mm256_sub_epi16(b1, b3), coeff + 768_isize);
+            coeff = coeff + 16_isize;
+            t_coeff = t_coeff + 16_isize;
+            idx += 16;
+        }
+    }
 }
 
 #[target_feature(enable = "avx2")]
@@ -367,75 +468,20 @@ pub unsafe extern "C-unwind" fn aom_hadamard_32x32_avx2(
     mut coeff: *mut i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_hadamard_32x32_avx2`.
-    // For high bitdepths, it is unnecessary to store_tran_low
-    // (mult/unpack/store), then load_tran_low (load/pack) the same memory in the
-    // next stage.  Output to an intermediate buffer first, then store_tran_low()
-    // in the final stage.
     let mut temp_coeff: Aligned32<[i16; (32 * 32) as usize]> = Aligned32([0; (32 * 32) as usize]);
-    let mut t_coeff: *mut i16 = temp_coeff.0.as_mut_ptr();
-    let mut idx: i32 = 0;
-    let mut coeff0_lo: __m256i = _mm256_setzero_si256();
-    let mut coeff1_lo: __m256i = _mm256_setzero_si256();
-    let mut coeff2_lo: __m256i = _mm256_setzero_si256();
-    let mut coeff3_lo: __m256i = _mm256_setzero_si256();
-    let mut b0_lo: __m256i = _mm256_setzero_si256();
-    let mut b1_lo: __m256i = _mm256_setzero_si256();
-    let mut b2_lo: __m256i = _mm256_setzero_si256();
-    let mut b3_lo: __m256i = _mm256_setzero_si256();
-    let mut coeff0_hi: __m256i = _mm256_setzero_si256();
-    let mut coeff1_hi: __m256i = _mm256_setzero_si256();
-    let mut coeff2_hi: __m256i = _mm256_setzero_si256();
-    let mut coeff3_hi: __m256i = _mm256_setzero_si256();
-    let mut b0_hi: __m256i = _mm256_setzero_si256();
-    let mut b1_hi: __m256i = _mm256_setzero_si256();
-    let mut b2_hi: __m256i = _mm256_setzero_si256();
-    let mut b3_hi: __m256i = _mm256_setzero_si256();
-    let mut b0: __m256i = _mm256_setzero_si256();
-    let mut b1: __m256i = _mm256_setzero_si256();
-    let mut b2: __m256i = _mm256_setzero_si256();
-    let mut b3: __m256i = _mm256_setzero_si256();
-    let zero: __m256i = _mm256_setzero_si256();
-    {
-        idx = 0;
-        while idx < 4 {
-            // src_diff: 9 bit, dynamic range [-255, 255]
-            let mut src_ptr: *const i16 = src_diff
-                .offset(((idx >> 1) * 16) as isize * src_stride)
-                .offset(((idx & 0x01) * 16) as isize);
+    let _p_temp_coeff = temp_coeff.0.as_mut_ptr();
+    aom_hadamard_32x32_avx2_body(
+        (_rdu_b(_p_temp_coeff.cast_const()), src_stride),
+        |o0, a1, o2, a3| unsafe {
             hadamard_16x16_avx2(
-                src_ptr,
-                src_stride,
-                t_coeff.offset((idx * 256) as isize) as *mut i32,
-                0,
-            );
-            idx += 1;
-        }
-    }
-    {
-        idx = 0;
-        while idx < 256 {
-            let coeff0: __m256i = _mm256_loadu_si256(t_coeff as *const __m256i);
-            let coeff1: __m256i = _mm256_loadu_si256(t_coeff.offset(256) as *const __m256i);
-            let coeff2: __m256i = _mm256_loadu_si256(t_coeff.offset(512) as *const __m256i);
-            let coeff3: __m256i = _mm256_loadu_si256(t_coeff.offset(768) as *const __m256i);
-            let mut _rw256 = [
-                b0, b0_hi, b0_lo, b1, b1_hi, b1_lo, b2, b2_hi, b2_lo, b3, b3_hi, b3_lo, coeff0_hi,
-                coeff0_lo, coeff1_hi, coeff1_lo, coeff2_hi, coeff2_lo, coeff3_hi, coeff3_lo,
-            ];
-            aom_hadamard_32x32_avx2_simd_1([coeff0, coeff1, coeff2, coeff3, zero], &mut _rw256);
-            [
-                b0, b0_hi, b0_lo, b1, b1_hi, b1_lo, b2, b2_hi, b2_lo, b3, b3_hi, b3_lo, coeff0_hi,
-                coeff0_lo, coeff1_hi, coeff1_lo, coeff2_hi, coeff2_lo, coeff3_hi, coeff3_lo,
-            ] = _rw256;
-            store_tran_low(_mm256_add_epi16(b0, b2), coeff);
-            store_tran_low(_mm256_add_epi16(b1, b3), coeff.offset(256));
-            store_tran_low(_mm256_sub_epi16(b0, b2), coeff.offset(512));
-            store_tran_low(_mm256_sub_epi16(b1, b3), coeff.offset(768));
-            coeff = coeff.offset(16);
-            t_coeff = t_coeff.offset(16);
-            idx += 16;
-        }
-    }
+                src_diff.offset(o0),
+                a1,
+                _p_temp_coeff.byte_offset(o2) as *mut _,
+                a3,
+            )
+        },
+        |a0, o1| unsafe { store_tran_low(a0, coeff.offset(o1)) },
+    );
 }
 
 #[inline]
@@ -512,7 +558,53 @@ fn highbd_hadamard_col8_avx2_core(in_: &mut [__m256i; 8], iter: i32) {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn aom_highbd_hadamard_8x8_avx2_simd_1(src16: &[__m128i; 8], src32: &mut [__m256i; 8]) {
+fn aom_highbd_hadamard_8x8_avx2_body(
+    src_stride: isize,
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, __m256i),
+) {
+    let mut src_diff: isize = 0;
+    let mut coeff: isize = 0;
+    let mut src16: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut src32: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    src16[0] = _op0(src_diff * 2_isize);
+    src16[1] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src16[2] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src16[3] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src16[4] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src16[5] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src16[6] = _op0(
+        {
+            src_diff = src_diff + (src_stride);
+            src_diff
+        } * 2_isize,
+    );
+    src16[7] = _op0((src_diff + (src_stride)) * 2_isize);
     src32[0] = _mm256_cvtepi16_epi32(src16[0]);
     src32[1] = _mm256_cvtepi16_epi32(src16[1]);
     src32[2] = _mm256_cvtepi16_epi32(src16[2]);
@@ -521,8 +613,23 @@ fn aom_highbd_hadamard_8x8_avx2_simd_1(src16: &[__m128i; 8], src32: &mut [__m256
     src32[5] = _mm256_cvtepi16_epi32(src16[5]);
     src32[6] = _mm256_cvtepi16_epi32(src16[6]);
     src32[7] = _mm256_cvtepi16_epi32(src16[7]);
-    highbd_hadamard_col8_avx2_core(src32, 0);
-    highbd_hadamard_col8_avx2_core(src32, 1);
+    highbd_hadamard_col8_avx2_core(&mut src32, 0);
+    highbd_hadamard_col8_avx2_core(&mut src32, 1);
+    _op1(coeff * 4_isize, src32[0]);
+    coeff = coeff + 8_isize;
+    _op1(coeff * 4_isize, src32[1]);
+    coeff = coeff + 8_isize;
+    _op1(coeff * 4_isize, src32[2]);
+    coeff = coeff + 8_isize;
+    _op1(coeff * 4_isize, src32[3]);
+    coeff = coeff + 8_isize;
+    _op1(coeff * 4_isize, src32[4]);
+    coeff = coeff + 8_isize;
+    _op1(coeff * 4_isize, src32[5]);
+    coeff = coeff + 8_isize;
+    _op1(coeff * 4_isize, src32[6]);
+    coeff = coeff + 8_isize;
+    _op1(coeff * 4_isize, src32[7]);
 }
 
 #[target_feature(enable = "avx2")]
@@ -532,69 +639,55 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_8x8_avx2(
     mut coeff: *mut i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_highbd_hadamard_8x8_avx2`.
-    let mut src16: [__m128i; 8] = [_mm_setzero_si128(); 8];
-    let mut src32: [__m256i; 8] = [_mm256_setzero_si256(); 8];
-    src16[0] = _mm_loadu_si128(src_diff as *const __m128i);
-    src16[1] = _mm_loadu_si128({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m128i);
-    src16[2] = _mm_loadu_si128({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m128i);
-    src16[3] = _mm_loadu_si128({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m128i);
-    src16[4] = _mm_loadu_si128({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m128i);
-    src16[5] = _mm_loadu_si128({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m128i);
-    src16[6] = _mm_loadu_si128({
-        src_diff = src_diff.offset(src_stride);
-        src_diff
-    } as *const __m128i);
-    src16[7] = _mm_loadu_si128(src_diff.offset(src_stride) as *const __m128i);
-    aom_highbd_hadamard_8x8_avx2_simd_1(&src16, &mut src32);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[0]);
-    coeff = coeff.offset(8);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[1]);
-    coeff = coeff.offset(8);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[2]);
-    coeff = coeff.offset(8);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[3]);
-    coeff = coeff.offset(8);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[4]);
-    coeff = coeff.offset(8);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[5]);
-    coeff = coeff.offset(8);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[6]);
-    coeff = coeff.offset(8);
-    _mm256_storeu_si256(coeff as *mut __m256i, src32[7]);
+    aom_highbd_hadamard_8x8_avx2_body(src_stride, _rdu_b(src_diff), _wru_b(coeff));
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn aom_highbd_hadamard_16x16_avx2_simd_1(_rw256: &mut [__m256i; 4]) {
-    let [mut coeff0, mut coeff1, mut coeff2, mut coeff3] = *_rw256;
-    let mut b0: __m256i = _mm256_add_epi32(coeff0, coeff1);
-    let mut b1: __m256i = _mm256_sub_epi32(coeff0, coeff1);
-    let mut b2: __m256i = _mm256_add_epi32(coeff2, coeff3);
-    let mut b3: __m256i = _mm256_sub_epi32(coeff2, coeff3);
-    b0 = _mm256_srai_epi32::<{ 1 }>(b0);
-    b1 = _mm256_srai_epi32::<{ 1 }>(b1);
-    b2 = _mm256_srai_epi32::<{ 1 }>(b2);
-    b3 = _mm256_srai_epi32::<{ 1 }>(b3);
-    coeff0 = _mm256_add_epi32(b0, b2);
-    coeff1 = _mm256_add_epi32(b1, b3);
-    coeff2 = _mm256_sub_epi32(b0, b2);
-    coeff3 = _mm256_sub_epi32(b1, b3);
-    *_rw256 = [coeff0, coeff1, coeff2, coeff3];
+fn aom_highbd_hadamard_16x16_avx2_body<_F0: Fn(isize) -> __m256i, _F1: Fn(isize, __m256i)>(
+    (_op1, _op2, src_stride): (_F0, _F1, isize),
+    _op0: impl Fn(isize, isize, isize),
+) {
+    let mut coeff: isize = 0;
+    let mut idx: i32 = 0;
+    let mut t_coeff: isize = coeff;
+    {
+        idx = 0;
+        while idx < 4 {
+            let mut src_ptr: isize =
+                (((idx >> 1) * 8) as isize * src_stride) + (((idx & 0x01) * 8) as isize);
+            _op0(src_ptr, src_stride, t_coeff + ((idx * 64) as isize));
+            idx += 1;
+        }
+    }
+    {
+        idx = 0;
+        while idx < 64 {
+            let mut coeff0: __m256i = _op1(t_coeff * 4_isize);
+            let mut coeff1: __m256i = _op1((t_coeff + 64_isize) * 4_isize);
+            let mut coeff2: __m256i = _op1((t_coeff + 128_isize) * 4_isize);
+            let mut coeff3: __m256i = _op1((t_coeff + 192_isize) * 4_isize);
+            let mut b0: __m256i = _mm256_add_epi32(coeff0, coeff1);
+            let mut b1: __m256i = _mm256_sub_epi32(coeff0, coeff1);
+            let mut b2: __m256i = _mm256_add_epi32(coeff2, coeff3);
+            let mut b3: __m256i = _mm256_sub_epi32(coeff2, coeff3);
+            b0 = _mm256_srai_epi32::<{ 1 }>(b0);
+            b1 = _mm256_srai_epi32::<{ 1 }>(b1);
+            b2 = _mm256_srai_epi32::<{ 1 }>(b2);
+            b3 = _mm256_srai_epi32::<{ 1 }>(b3);
+            coeff0 = _mm256_add_epi32(b0, b2);
+            coeff1 = _mm256_add_epi32(b1, b3);
+            coeff2 = _mm256_sub_epi32(b0, b2);
+            coeff3 = _mm256_sub_epi32(b1, b3);
+            _op2(coeff * 4_isize, coeff0);
+            _op2((coeff + 64_isize) * 4_isize, coeff1);
+            _op2((coeff + 128_isize) * 4_isize, coeff2);
+            _op2((coeff + 192_isize) * 4_isize, coeff3);
+            coeff = coeff + 8_isize;
+            t_coeff = t_coeff + 8_isize;
+            idx += 8;
+        }
+    }
 }
 
 #[target_feature(enable = "avx2")]
@@ -604,56 +697,60 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_16x16_avx2(
     mut coeff: *mut i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_highbd_hadamard_16x16_avx2`.
+    aom_highbd_hadamard_16x16_avx2_body(
+        (_rdu_b(coeff.cast_const()), _wru_b(coeff), src_stride),
+        |o0, a1, o2| unsafe {
+            aom_highbd_hadamard_8x8_avx2(src_diff.offset(o0), a1, coeff.offset(o2))
+        },
+    );
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn aom_highbd_hadamard_32x32_avx2_body<_F0: Fn(isize) -> __m256i, _F1: Fn(isize, __m256i)>(
+    (_op1, _op2, src_stride): (_F0, _F1, isize),
+    _op0: impl Fn(isize, isize, isize),
+) {
+    let mut coeff: isize = 0;
     let mut idx: i32 = 0;
-    let mut t_coeff: *mut i32 = coeff;
+    let mut t_coeff: isize = coeff;
     {
         idx = 0;
         while idx < 4 {
-            let mut src_ptr: *const i16 = src_diff
-                .offset(((idx >> 1) * 8) as isize * src_stride)
-                .offset(((idx & 0x01) * 8) as isize);
-            aom_highbd_hadamard_8x8_avx2(src_ptr, src_stride, t_coeff.offset((idx * 64) as isize));
+            let mut src_ptr: isize =
+                (((idx >> 1) * 16) as isize * src_stride) + (((idx & 0x01) * 16) as isize);
+            _op0(src_ptr, src_stride, t_coeff + ((idx * 256) as isize));
             idx += 1;
         }
     }
     {
         idx = 0;
-        while idx < 64 {
-            let mut coeff0: __m256i = _mm256_loadu_si256(t_coeff as *const __m256i);
-            let mut coeff1: __m256i = _mm256_loadu_si256(t_coeff.offset(64) as *const __m256i);
-            let mut coeff2: __m256i = _mm256_loadu_si256(t_coeff.offset(128) as *const __m256i);
-            let mut coeff3: __m256i = _mm256_loadu_si256(t_coeff.offset(192) as *const __m256i);
-            let mut _rw256 = [coeff0, coeff1, coeff2, coeff3];
-            aom_highbd_hadamard_16x16_avx2_simd_1(&mut _rw256);
-            [coeff0, coeff1, coeff2, coeff3] = _rw256;
-            _mm256_storeu_si256(coeff as *mut __m256i, coeff0);
-            _mm256_storeu_si256(coeff.offset(64) as *mut __m256i, coeff1);
-            _mm256_storeu_si256(coeff.offset(128) as *mut __m256i, coeff2);
-            _mm256_storeu_si256(coeff.offset(192) as *mut __m256i, coeff3);
-            coeff = coeff.offset(8);
-            t_coeff = t_coeff.offset(8);
+        while idx < 256 {
+            let mut coeff0: __m256i = _op1(t_coeff * 4_isize);
+            let mut coeff1: __m256i = _op1((t_coeff + 256_isize) * 4_isize);
+            let mut coeff2: __m256i = _op1((t_coeff + 512_isize) * 4_isize);
+            let mut coeff3: __m256i = _op1((t_coeff + 768_isize) * 4_isize);
+            let mut b0: __m256i = _mm256_add_epi32(coeff0, coeff1);
+            let mut b1: __m256i = _mm256_sub_epi32(coeff0, coeff1);
+            let mut b2: __m256i = _mm256_add_epi32(coeff2, coeff3);
+            let mut b3: __m256i = _mm256_sub_epi32(coeff2, coeff3);
+            b0 = _mm256_srai_epi32::<{ 2 }>(b0);
+            b1 = _mm256_srai_epi32::<{ 2 }>(b1);
+            b2 = _mm256_srai_epi32::<{ 2 }>(b2);
+            b3 = _mm256_srai_epi32::<{ 2 }>(b3);
+            coeff0 = _mm256_add_epi32(b0, b2);
+            coeff1 = _mm256_add_epi32(b1, b3);
+            coeff2 = _mm256_sub_epi32(b0, b2);
+            coeff3 = _mm256_sub_epi32(b1, b3);
+            _op2(coeff * 4_isize, coeff0);
+            _op2((coeff + 256_isize) * 4_isize, coeff1);
+            _op2((coeff + 512_isize) * 4_isize, coeff2);
+            _op2((coeff + 768_isize) * 4_isize, coeff3);
+            coeff = coeff + 8_isize;
+            t_coeff = t_coeff + 8_isize;
             idx += 8;
         }
     }
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn aom_highbd_hadamard_32x32_avx2_simd_1(_rw256: &mut [__m256i; 4]) {
-    let [mut coeff0, mut coeff1, mut coeff2, mut coeff3] = *_rw256;
-    let mut b0: __m256i = _mm256_add_epi32(coeff0, coeff1);
-    let mut b1: __m256i = _mm256_sub_epi32(coeff0, coeff1);
-    let mut b2: __m256i = _mm256_add_epi32(coeff2, coeff3);
-    let mut b3: __m256i = _mm256_sub_epi32(coeff2, coeff3);
-    b0 = _mm256_srai_epi32::<{ 2 }>(b0);
-    b1 = _mm256_srai_epi32::<{ 2 }>(b1);
-    b2 = _mm256_srai_epi32::<{ 2 }>(b2);
-    b3 = _mm256_srai_epi32::<{ 2 }>(b3);
-    coeff0 = _mm256_add_epi32(b0, b2);
-    coeff1 = _mm256_add_epi32(b1, b3);
-    coeff2 = _mm256_sub_epi32(b0, b2);
-    coeff3 = _mm256_sub_epi32(b1, b3);
-    *_rw256 = [coeff0, coeff1, coeff2, coeff3];
 }
 
 #[target_feature(enable = "avx2")]
@@ -663,41 +760,12 @@ pub unsafe extern "C-unwind" fn aom_highbd_hadamard_32x32_avx2(
     mut coeff: *mut i32,
 ) {
     // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`) are valid for the region and alignment accessed by `aom_highbd_hadamard_32x32_avx2`.
-    let mut idx: i32 = 0;
-    let mut t_coeff: *mut i32 = coeff;
-    {
-        idx = 0;
-        while idx < 4 {
-            let mut src_ptr: *const i16 = src_diff
-                .offset(((idx >> 1) * 16) as isize * src_stride)
-                .offset(((idx & 0x01) * 16) as isize);
-            aom_highbd_hadamard_16x16_avx2(
-                src_ptr,
-                src_stride,
-                t_coeff.offset((idx * 256) as isize),
-            );
-            idx += 1;
-        }
-    }
-    {
-        idx = 0;
-        while idx < 256 {
-            let mut coeff0: __m256i = _mm256_loadu_si256(t_coeff as *const __m256i);
-            let mut coeff1: __m256i = _mm256_loadu_si256(t_coeff.offset(256) as *const __m256i);
-            let mut coeff2: __m256i = _mm256_loadu_si256(t_coeff.offset(512) as *const __m256i);
-            let mut coeff3: __m256i = _mm256_loadu_si256(t_coeff.offset(768) as *const __m256i);
-            let mut _rw256 = [coeff0, coeff1, coeff2, coeff3];
-            aom_highbd_hadamard_32x32_avx2_simd_1(&mut _rw256);
-            [coeff0, coeff1, coeff2, coeff3] = _rw256;
-            _mm256_storeu_si256(coeff as *mut __m256i, coeff0);
-            _mm256_storeu_si256(coeff.offset(256) as *mut __m256i, coeff1);
-            _mm256_storeu_si256(coeff.offset(512) as *mut __m256i, coeff2);
-            _mm256_storeu_si256(coeff.offset(768) as *mut __m256i, coeff3);
-            coeff = coeff.offset(8);
-            t_coeff = t_coeff.offset(8);
-            idx += 8;
-        }
-    }
+    aom_highbd_hadamard_32x32_avx2_body(
+        (_rdu_b(coeff.cast_const()), _wru_b(coeff), src_stride),
+        |o0, a1, o2| unsafe {
+            aom_highbd_hadamard_16x16_avx2(src_diff.offset(o0), a1, coeff.offset(o2))
+        },
+    );
 }
 
 // CONFIG_AV1_HIGHBITDEPTH

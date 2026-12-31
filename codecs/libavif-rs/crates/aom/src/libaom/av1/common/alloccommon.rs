@@ -296,8 +296,9 @@ mod env {
         state: Option<CdefAllocState>,
         old_mi_rows: i32,
         old_num_workers: i32,
-        worker_cap: usize,
-        row_sync_cap: usize,
+        owns_workers: bool,
+        worker_cap: Option<usize>,
+        row_sync_cap: Option<usize>,
         _marker: PhantomData<&'a mut AV1_COMMON>,
     }
 
@@ -305,21 +306,27 @@ mod env {
         fn check_slot(&self, s: CdefSlot) {
             match s {
                 CdefSlot::Line(p) => assert!(p < 3),
-                CdefSlot::Src(Some(i)) => assert!(i < self.worker_cap),
+                CdefSlot::Src(Some(i)) => {
+                    assert!(self.owns_workers && self.worker_cap.is_some_and(|c| i < c));
+                }
                 CdefSlot::Col(w, p) => {
                     assert!(p < 3);
                     if let Some(i) = w {
-                        assert!(i < self.worker_cap);
+                        assert!(self.owns_workers && self.worker_cap.is_some_and(|c| i < c));
                     }
                 }
+                CdefSlot::Workers => assert!(self.owns_workers),
                 _ => {}
             }
         }
 
         // SAFETY: caller guarantees `cm`, `cw`, and `cs` are non-null, aligned,
-        // exclusively owned for `'a`, and contain only null or libaom-allocated
-        // CDEF buffers/sync objects; whenever `*cw` is non-null, it points to at
-        // least `(*cm).cdef_info.allocated_num_workers.max(0)` `AV1CdefWorkerData`
+        // and valid for `'a` (`cm` and `cs` exclusively owned; `cw` exclusively
+        // owned when `owns_workers` is `true`, otherwise externally shared and
+        // never read/mutated/freed by this env), containing only null or
+        // libaom-allocated CDEF buffers/sync objects; whenever `owns_workers` is
+        // `true` and `*cw` is non-null, `*cw` points to at least
+        // `(*cm).cdef_info.allocated_num_workers.max(0)` `AV1CdefWorkerData`
         // entries; whenever `(*cs).cdef_row_mt` is non-null, it points to at least
         // `(*cm).cdef_info.allocated_mi_rows.max(0)` `AV1CdefRowSync` entries; when
         // `with_seq`, `seq_params` and `error` are non-null/valid.
@@ -329,6 +336,7 @@ mod env {
             cw: *mut *mut AV1CdefWorkerData,
             cs: *mut AV1CdefSync,
             with_seq: bool,
+            owns_workers: bool,
         ) -> Self {
             assert!(!cm.is_null() && !cw.is_null() && !cs.is_null());
             let (r, hw) = (&*cm, !(*cw).is_null());
@@ -336,11 +344,15 @@ mod env {
                 r.cdef_info.allocated_mi_rows,
                 r.cdef_info.allocated_num_workers,
             );
-            let wcap = if hw && onw > 0 { onw as usize } else { 0 };
-            let rcap = if !(*cs).cdef_row_mt.is_null() && omr > 0 {
-                omr as usize
+            let worker_cap = if owns_workers && hw {
+                Some(onw.max(0) as usize)
             } else {
-                0
+                None
+            };
+            let row_sync_cap = if !(*cs).cdef_row_mt.is_null() {
+                Some(omr.max(0) as usize)
+            } else {
+                None
             };
             let state = with_seq.then(|| {
                 assert!(!r.seq_params.is_null() && !r.error.is_null());
@@ -368,8 +380,9 @@ mod env {
                 state,
                 old_mi_rows: omr,
                 old_num_workers: onw,
-                worker_cap: wcap,
-                row_sync_cap: rcap,
+                owns_workers,
+                worker_cap,
+                row_sync_cap,
                 _marker: PhantomData,
             }
         }
@@ -378,22 +391,26 @@ mod env {
             self.state.expect("CdefEnv constructed without seq state")
         }
         pub(super) fn free_meta(&self) -> (i32, i32, bool) {
-            (self.old_mi_rows, self.old_num_workers, self.worker_cap > 0)
+            (
+                self.old_mi_rows,
+                self.old_num_workers,
+                self.worker_cap.is_some_and(|c| c > 0),
+            )
         }
         pub(super) fn row_sync_cap(&self) -> usize {
-            self.row_sync_cap
+            self.row_sync_cap.unwrap_or(0)
         }
 
         pub(super) fn exec(&mut self, op: CdefOp) -> bool {
-            let mut cap_upd: Option<(bool, usize)> = None;
+            let mut cap_upd: Option<(bool, Option<usize>)> = None;
             let alloc_spec: Option<(CdefSlot, AllocKind, OomSpec)> = match &op {
                 CdefOp::Free(s) => {
                     self.check_slot(*s);
                     if matches!(s, CdefSlot::Workers) {
-                        cap_upd = Some((true, 0));
+                        cap_upd = Some((true, None));
                     }
                     if matches!(s, CdefSlot::RowSync) {
-                        cap_upd = Some((false, 0));
+                        cap_upd = Some((false, None));
                     }
                     None
                 }
@@ -417,8 +434,9 @@ mod env {
                 }
                 CdefOp::AllocWorkers(n) => {
                     assert!(self.state.is_some(), "alloc requires seq/error state");
+                    assert!(self.owns_workers, "AllocWorkers requires worker ownership");
                     assert!(i32::try_from(*n).is_ok(), "worker count overflow");
-                    cap_upd = Some((true, *n));
+                    cap_upd = Some((true, Some(*n)));
                     Some((
                         CdefSlot::Workers,
                         AllocKind::C(*n, size_of::<AV1CdefWorkerData>()),
@@ -428,7 +446,7 @@ mod env {
                 CdefOp::AllocRowSync(n) => {
                     assert!(self.state.is_some(), "alloc requires seq/error state");
                     assert!(i32::try_from(*n).is_ok(), "row sync count overflow");
-                    cap_upd = Some((false, *n));
+                    cap_upd = Some((false, Some(*n)));
                     Some((
                         CdefSlot::RowSync,
                         AllocKind::C(*n, size_of::<AV1CdefRowSync>()),
@@ -436,30 +454,35 @@ mod env {
                     ))
                 }
                 CdefOp::FreeRowSyncSlot(r) => {
-                    assert!(*r < self.row_sync_cap);
+                    assert!(self.row_sync_cap.is_some_and(|c| *r < c));
                     None
                 }
                 CdefOp::InitRowSyncSlot(r) => {
-                    assert!(self.state.is_some() && *r < self.row_sync_cap);
+                    assert!(self.state.is_some() && self.row_sync_cap.is_some_and(|c| *r < c));
                     None
                 }
                 CdefOp::CommitSizes(s, nw) => {
                     assert!(s.num_mi_rows >= 0 && *nw >= 0);
-                    assert!(
-                        self.worker_cap == 0 || (*nw as usize) <= self.worker_cap,
-                        "CommitSizes worker count exceeds live allocation"
-                    );
-                    assert!(
-                        self.row_sync_cap == 0 || (s.num_mi_rows as usize) <= self.row_sync_cap,
-                        "CommitSizes row count exceeds live allocation"
-                    );
+                    if let Some(cap) = self.worker_cap {
+                        assert!(
+                            (*nw as usize) <= cap,
+                            "CommitSizes worker count exceeds live allocation"
+                        );
+                    }
+                    if let Some(cap) = self.row_sync_cap {
+                        assert!(
+                            (s.num_mi_rows as usize) <= cap,
+                            "CommitSizes row count exceeds live allocation"
+                        );
+                    }
                     None
                 }
             };
-            // SAFETY: all slot/worker/row bounds, element sizes, and `error` non-null
-            // invariants were established above; freed pointers are nulled immediately,
-            // allocated pointers are stored before any subsequent fallible allocation,
-            // and `worker_cap`/`row_sync_cap` grow only when the returned pointer is non-null.
+            // SAFETY: all slot/worker/row bounds, ownership, element sizes, and `error`
+            // non-null invariants were established above; freed pointers are nulled
+            // immediately, allocated pointers are stored before any subsequent fallible
+            // allocation, and `worker_cap`/`row_sync_cap` become `Some(n)` only when the
+            // returned pointer is non-null.
             let ok = unsafe {
                 let (ci, err, cw, cs) = (
                     &mut (*self.cm).cdef_info,
@@ -486,7 +509,7 @@ mod env {
                     }
                     let allocated = was_null && !(*p).is_null();
                     if allocated {
-                        if let Some((is_w, n)) = cap_upd {
+                        if let Some((is_w, Some(n))) = cap_upd {
                             if is_w {
                                 ci.allocated_num_workers = n as i32;
                             } else {
@@ -570,11 +593,11 @@ mod env {
                 }
             };
             if ok {
-                if let Some((is_w, n)) = cap_upd {
+                if let Some((is_w, cap)) = cap_upd {
                     if is_w {
-                        self.worker_cap = n;
+                        self.worker_cap = cap;
                     } else {
-                        self.row_sync_cap = n;
+                        self.row_sync_cap = cap;
                     }
                 }
             }
@@ -1080,7 +1103,7 @@ pub unsafe extern "C-unwind" fn av1_free_cdef_buffers(
     cw: *mut *mut AV1CdefWorkerData,
     cs: *mut AV1CdefSync,
 ) {
-    core_impl::free_cdef_buffers(&mut env::CdefEnv::new(cm, cw, cs, false));
+    core_impl::free_cdef_buffers(&mut env::CdefEnv::new(cm, cw, cs, false, true));
 }
 
 // SAFETY: caller guarantees `cm` (including `cm.seq_params` and `cm.error`),
@@ -1093,7 +1116,12 @@ pub unsafe extern "C-unwind" fn av1_alloc_cdef_buffers(
     nw: i32,
     init: i32,
 ) {
-    core_impl::alloc_cdef_buffers(&mut env::CdefEnv::new(cm, cw, cs, true), nw, init != 0);
+    let init_worker = init != 0;
+    core_impl::alloc_cdef_buffers(
+        &mut env::CdefEnv::new(cm, cw, cs, true, init_worker),
+        nw,
+        init_worker,
+    );
 }
 
 // SAFETY: caller guarantees `cm` (including `cm.seq_params` and `cm.error`)
@@ -1300,8 +1328,15 @@ mod tests {
     #[test]
     #[should_panic]
     fn cdef_env_rejects_null() {
-        let _ =
-            unsafe { env::CdefEnv::new(ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), false) };
+        let _ = unsafe {
+            env::CdefEnv::new(
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                false,
+                true,
+            )
+        };
     }
 
     #[test]
@@ -1342,7 +1377,8 @@ mod tests {
         let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
         let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
         let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
-        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, false) };
+        let mut e =
+            unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, false, true) };
         let _ = e.exec(env::CdefOp::AllocLinebuf(0, 16));
     }
 
@@ -1359,7 +1395,7 @@ mod tests {
         cm.error = &raw mut err;
         let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
         let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
-        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true, true) };
         assert!(e.exec(env::CdefOp::AllocWorkers(2)));
         assert!(e.exec(env::CdefOp::AllocSrc(Some(1), 64)));
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1383,7 +1419,7 @@ mod tests {
         cm.error = &raw mut err;
         let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
         let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
-        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true, true) };
         assert!(e.exec(env::CdefOp::AllocWorkers(2)));
         let sizes = CdefBufferSizes {
             num_mi_rows: 1,
@@ -1401,9 +1437,132 @@ mod tests {
     }
 
     #[test]
+    fn cdef_fpmt_shared_worker_growth_sequence() {
+        // Probe B1 (FPMT regression): primary `cm0` owns & grows shared `cw` (2 -> 4)
+        // while secondary `cm1` shares `cw` (`init_worker = 0`).
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        seq.enable_cdef = 1;
+        seq.monochrome = 1;
+        let mut err0: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        let mut err1: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err0.setjmp = 1;
+        err1.setjmp = 1;
+        let mut cm0: AV1_COMMON = unsafe { core::mem::zeroed() };
+        let mut cm1: AV1_COMMON = unsafe { core::mem::zeroed() };
+        for (cm, err) in [(&mut cm0, &raw mut err0), (&mut cm1, &raw mut err1)] {
+            cm.seq_params = &raw mut seq;
+            cm.error = err;
+            cm.mi_params.mi_rows = 16;
+            cm.mi_params.mi_cols = 16;
+        }
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs0: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut cs1: AV1CdefSync = unsafe { core::mem::zeroed() };
+        unsafe {
+            av1_alloc_cdef_buffers(&raw mut cm0, &raw mut cw, &raw mut cs0, 2, 1);
+            av1_alloc_cdef_buffers(&raw mut cm1, &raw mut cw, &raw mut cs1, 2, 0);
+            av1_alloc_cdef_buffers(&raw mut cm0, &raw mut cw, &raw mut cs0, 4, 1);
+            av1_alloc_cdef_buffers(&raw mut cm1, &raw mut cw, &raw mut cs1, 4, 0);
+            assert!(!cw.is_null());
+            assert_eq!(cm0.cdef_info.allocated_num_workers, 4);
+            assert_eq!(cm1.cdef_info.allocated_num_workers, 4);
+            av1_free_cdef_buffers(&raw mut cm0, &raw mut cw, &raw mut cs0);
+            assert!(cw.is_null());
+            let mut null_cw: *mut AV1CdefWorkerData = ptr::null_mut();
+            av1_free_cdef_buffers(&raw mut cm1, &raw mut null_cw, &raw mut cs1);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_env_alloc_workers_zero_blocks_commit_and_slot_access() {
+        // Probe B1 (`Some(0)` cap): `AllocWorkers(0)` creates a live 0-element
+        // allocation; `CommitSizes(.., 1000)` and `Free(Src(Some(500)))` must panic.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.error = &raw mut err;
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true, true) };
+        assert!(e.exec(env::CdefOp::AllocWorkers(0)));
+        assert!(!cw.is_null());
+        let sizes = CdefBufferSizes {
+            num_mi_rows: 0,
+            srcbuf_size: 0,
+            linebuf_size: [0; 3],
+            colbuf_size: [0; 3],
+        };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = e.exec(env::CdefOp::CommitSizes(sizes, 1000));
+        }))
+        .is_err());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = e.exec(env::CdefOp::Free(env::CdefSlot::Src(Some(500))));
+        }));
+        e.exec(env::CdefOp::Free(env::CdefSlot::Workers));
+        if let Err(err) = res {
+            std::panic::resume_unwind(err);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_env_alloc_row_sync_zero_blocks_commit_and_slot_access() {
+        // Probe B1 (`row_sync_cap == Some(0)`): `AllocRowSync(0)` creates a live
+        // 0-element allocation; `CommitSizes(num_mi_rows=1000)` and `FreeRowSyncSlot(500)` must panic.
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.error = &raw mut err;
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true, true) };
+        assert!(e.exec(env::CdefOp::AllocRowSync(0)));
+        assert!(!cs.cdef_row_mt.is_null());
+        let sizes = CdefBufferSizes {
+            num_mi_rows: 1000,
+            srcbuf_size: 0,
+            linebuf_size: [0; 3],
+            colbuf_size: [0; 3],
+        };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = e.exec(env::CdefOp::CommitSizes(sizes, 0));
+        }))
+        .is_err());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = e.exec(env::CdefOp::FreeRowSyncSlot(500));
+        }));
+        e.exec(env::CdefOp::Free(env::CdefSlot::RowSync));
+        if let Err(err) = res {
+            std::panic::resume_unwind(err);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cdef_env_non_owning_workers_rejects_alloc_workers() {
+        let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut cm: AV1_COMMON = unsafe { core::mem::zeroed() };
+        cm.seq_params = &raw mut seq;
+        cm.error = &raw mut err;
+        let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
+        let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
+        let mut e =
+            unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true, false) };
+        let _ = e.exec(env::CdefOp::AllocWorkers(2));
+    }
+
+    #[test]
     #[should_panic]
     fn cdef_env_oom_leaves_worker_cap_zero() {
-        // Probe A7: failed AllocWorkers (OOM) must leave worker_cap == 0 so
+        // Probe A7: failed AllocWorkers (OOM) must leave worker_cap == None so
         // subsequent Free(Src(Some(3))) panics cleanly instead of dereferencing null.
         let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
         let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
@@ -1413,7 +1572,7 @@ mod tests {
         cm.error = &raw mut err;
         let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
         let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
-        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true, true) };
         let jmp = (&raw mut err.jmp).cast();
         let jumped = crate::jump::scope(jmp, || {
             let _ = e.exec(env::CdefOp::AllocWorkers(1_000_000_000));
@@ -1428,7 +1587,7 @@ mod tests {
     #[should_panic]
     fn cdef_env_oom_no_setjmp_leaves_worker_cap_zero() {
         // Probe A7 (release, setjmp == 0): non-unwinding OOM returns false and
-        // leaves worker_cap == 0 so Free(Src(Some(3))) panics instead of SIGSEGV.
+        // leaves worker_cap == None so Free(Src(Some(3))) panics instead of SIGSEGV.
         let mut seq: SequenceHeader = unsafe { core::mem::zeroed() };
         let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
         err.setjmp = 0;
@@ -1437,7 +1596,7 @@ mod tests {
         cm.error = &raw mut err;
         let mut cw: *mut AV1CdefWorkerData = ptr::null_mut();
         let mut cs: AV1CdefSync = unsafe { core::mem::zeroed() };
-        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true) };
+        let mut e = unsafe { env::CdefEnv::new(&raw mut cm, &raw mut cw, &raw mut cs, true, true) };
         assert!(!e.exec(env::CdefOp::AllocWorkers(1_000_000_000)));
         assert!(cw.is_null());
         let _ = e.exec(env::CdefOp::Free(env::CdefSlot::Src(Some(3))));

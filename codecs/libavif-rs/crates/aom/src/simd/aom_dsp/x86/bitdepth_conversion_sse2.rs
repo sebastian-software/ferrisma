@@ -36,6 +36,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use core::arch::x86_64::*;
 
 // Load 8 16 bit values. If the source is 32 bits then pack down with
@@ -62,24 +63,28 @@ fn unpack_trans_core(a: __m128i, a_1: &mut __m128i, a_2: &mut __m128i) {
 #[target_feature(enable = "sse2")]
 pub unsafe fn unpack_trans(a: __m128i, a_1: *mut __m128i, a_2: *mut __m128i) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `a_1` (valid `__m128i`), `a_2` (valid `__m128i`).
-    let mut a_1_v = _mm_setzero_si128();
-    let mut a_2_v = _mm_setzero_si128();
+    let [mut a_1_v, mut a_2_v] = [_mm_setzero_si128(); 2];
     unpack_trans_core(a, &mut a_1_v, &mut a_2_v);
-    *a_1 = a_1_v;
-    *a_2 = a_2_v;
+    (*a_1, *a_2) = (a_1_v, a_2_v);
 }
 
 // Store 8 16 bit values. If the destination is 32 bits then sign extend the
 // values by multiplying by 1.
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn store_tran_low(a: __m128i, b: *mut i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_tran_low`.
+fn store_tran_low_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     let mut a_1: __m128i = _mm_setzero_si128();
     let mut a_2: __m128i = _mm_setzero_si128();
     unpack_trans_core(a, &mut a_1, &mut a_2);
-    _mm_store_si128(b as *mut __m128i, a_1);
-    _mm_store_si128(b.offset(4) as *mut __m128i, a_2);
+    _op0(0_isize, a_1);
+    _op0(4_isize * 4_isize, a_2);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn store_tran_low(a: __m128i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_tran_low`.
+    store_tran_low_body(a, _wra_b(b));
 }
 
 // Stores the second result at an offset of 8 (instead of 4) to match the output
@@ -87,11 +92,17 @@ pub unsafe fn store_tran_low(a: __m128i, b: *mut i32) {
 // store_tran_low().
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn store_tran_low_offset_4(a: __m128i, b: *mut i32) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_tran_low_offset_4`.
+fn store_tran_low_offset_4_body(a: __m128i, _op0: impl Fn(isize, __m128i)) {
     let mut a_1: __m128i = _mm_setzero_si128();
     let mut a_2: __m128i = _mm_setzero_si128();
     unpack_trans_core(a, &mut a_1, &mut a_2);
-    _mm_store_si128(b as *mut __m128i, a_1);
-    _mm_store_si128(b.offset(8) as *mut __m128i, a_2);
+    _op0(0_isize, a_1);
+    _op0(8_isize * 4_isize, a_2);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn store_tran_low_offset_4(a: __m128i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_tran_low_offset_4`.
+    store_tran_low_offset_4_body(a, _wra_b(b));
 }
