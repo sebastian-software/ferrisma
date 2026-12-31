@@ -2676,7 +2676,7 @@ mod raw_intra {
             unsafe { ::core::slice::from_raw_parts_mut(self.dst.offset(off).cast(), self.bw) }
         }
 
-        #[inline]
+        #[inline(always)]
         pub(super) fn dispatch_dir(
             &mut self,
             call: DirCall,
@@ -2774,8 +2774,8 @@ mod raw_intra {
             }
             let (bw, bh, st) = (self.bw as i32, self.bh as i32, self.stride);
             let (ab, lf) = (
-                above[core::EDGE_OFFSET..].as_ptr(),
-                left[core::EDGE_OFFSET..].as_ptr(),
+                above.as_ptr().wrapping_add(core::EDGE_OFFSET),
+                left.as_ptr().wrapping_add(core::EDGE_OFFSET),
             );
             let d = self.dst;
             let (d16, a16, l16) = (d.cast::<u16>(), ab.cast::<u16>(), lf.cast::<u16>());
@@ -3054,6 +3054,42 @@ mod raw_intra {
         }
     }
 
+    /// Filters the first `n_px` samples of an edge with `strength`, starting at the corner, or
+    /// upsamples them if there is no strength.
+    ///
+    /// This runs for most directional predictions the encoder tries. Every caller has a fixed
+    /// operation, so inlining leaves its checks and one RTCD call, without a list of operations.
+    #[inline(always)]
+    fn run_edge_op<T: core::ReconPixel>(
+        edge: &mut [T; core::NEIGHBOR_BUF_LEN],
+        n_px: i32,
+        strength: Option<i32>,
+        bd: i32,
+    ) {
+        let start = core::EDGE_OFFSET - usize::from(strength.is_some());
+        let max = match strength {
+            Some(s) => {
+                assert!((0..=3).contains(&s), "invalid edge filter strength");
+                core::NEIGHBOR_BUF_LEN - start
+            }
+            None => 16,
+        };
+        assert!(n_px >= 0 && n_px as usize <= max);
+        // The kernels also touch samples in front of `p`, so it is derived from the whole array.
+        let p = edge.as_mut_ptr().wrapping_add(start);
+        // SAFETY: `p` points into `edge` with `EDGE_OFFSET` samples (or one less) in front of it.
+        // Filtering touches `n_px` samples, which fit per the check above; upsampling at most 16
+        // samples stays within `-2..=2 * 16 - 2`. `T` is `u16` exactly when `T::IS_HIGHBD`.
+        unsafe {
+            match (strength, T::IS_HIGHBD) {
+                (Some(s), true) => av1_highbd_filter_intra_edge.unwrap()(p.cast(), n_px, s),
+                (Some(s), false) => av1_filter_intra_edge.unwrap()(p.cast(), n_px, s),
+                (None, true) => av1_highbd_upsample_intra_edge.unwrap()(p.cast(), n_px, bd),
+                (None, false) => av1_upsample_intra_edge.unwrap()(p.cast(), n_px),
+            }
+        }
+    }
+
     #[inline]
     pub(super) fn apply_edge_filters_and_upsample<T: core::ReconPixel>(
         above: &mut [T; core::NEIGHBOR_BUF_LEN],
@@ -3061,93 +3097,17 @@ mod raw_intra {
         plan: &core::EdgeFilterPlan,
         bd: i32,
     ) {
-        if plan.above_filter.is_none()
-            && plan.left_filter.is_none()
-            && plan.upsample_above_n_px.is_none()
-            && plan.upsample_left_n_px.is_none()
-        {
-            return;
+        if let Some((n_px, strength)) = plan.above_filter {
+            run_edge_op(above, n_px, Some(strength), bd);
         }
-        if let Some((n_px, _)) = plan.above_filter {
-            assert!(n_px >= 0 && core::EDGE_OFFSET - 1 + n_px as usize <= core::NEIGHBOR_BUF_LEN);
-        }
-        if let Some((n_px, _)) = plan.left_filter {
-            assert!(n_px >= 0 && core::EDGE_OFFSET - 1 + n_px as usize <= core::NEIGHBOR_BUF_LEN);
+        if let Some((n_px, strength)) = plan.left_filter {
+            run_edge_op(left, n_px, Some(strength), bd);
         }
         if let Some(n_px) = plan.upsample_above_n_px {
-            assert!((0..=16).contains(&n_px));
+            run_edge_op(above, n_px, None, bd);
         }
         if let Some(n_px) = plan.upsample_left_n_px {
-            assert!((0..=16).contains(&n_px));
-        }
-        let (ab_f, lf_f) = (
-            above[core::EDGE_OFFSET - 1..].as_mut_ptr(),
-            left[core::EDGE_OFFSET - 1..].as_mut_ptr(),
-        );
-        let (ab_u, lf_u) = (
-            above[core::EDGE_OFFSET..].as_mut_ptr(),
-            left[core::EDGE_OFFSET..].as_mut_ptr(),
-        );
-        enum EdgeOp {
-            FltHbd(
-                unsafe extern "C-unwind" fn(*mut u16, i32, i32),
-                *mut u16,
-                i32,
-                i32,
-            ),
-            FltLbd(
-                unsafe extern "C-unwind" fn(*mut u8, i32, i32),
-                *mut u8,
-                i32,
-                i32,
-            ),
-            UpHbd(
-                unsafe extern "C-unwind" fn(*mut u16, i32, i32),
-                *mut u16,
-                i32,
-            ),
-            UpLbd(unsafe extern "C-unwind" fn(*mut u8, i32), *mut u8, i32),
-        }
-        let hbd = T::IS_HIGHBD;
-        let mk_flt = |p: *mut T, (n, s): (i32, i32)| {
-            if hbd {
-                EdgeOp::FltHbd(
-                    av1_highbd_filter_intra_edge.expect("non-null"),
-                    p.cast(),
-                    n,
-                    s,
-                )
-            } else {
-                EdgeOp::FltLbd(av1_filter_intra_edge.expect("non-null"), p.cast(), n, s)
-            }
-        };
-        let mk_up = |p: *mut T, n: i32| {
-            if hbd {
-                EdgeOp::UpHbd(
-                    av1_highbd_upsample_intra_edge.expect("non-null"),
-                    p.cast(),
-                    n,
-                )
-            } else {
-                EdgeOp::UpLbd(av1_upsample_intra_edge.expect("non-null"), p.cast(), n)
-            }
-        };
-        let ops = [
-            plan.above_filter.map(|a| mk_flt(ab_f, a)),
-            plan.left_filter.map(|l| mk_flt(lf_f, l)),
-            plan.upsample_above_n_px.map(|n| mk_up(ab_u, n)),
-            plan.upsample_left_n_px.map(|n| mk_up(lf_u, n)),
-        ];
-        for op in ops.into_iter().flatten() {
-            // SAFETY: `above` and `left` are valid `[T; NEIGHBOR_BUF_LEN]` arrays and all `n_px` were bounds-checked above.
-            unsafe {
-                match op {
-                    EdgeOp::FltHbd(f, p, n, s) => f(p, n, s),
-                    EdgeOp::FltLbd(f, p, n, s) => f(p, n, s),
-                    EdgeOp::UpHbd(f, p, n) => f(p, n, bd),
-                    EdgeOp::UpLbd(f, p, n) => f(p, n),
-                }
-            }
+            run_edge_op(left, n_px, None, bd);
         }
     }
 
@@ -4666,6 +4626,54 @@ mod tests {
             ),
             1
         );
+    }
+
+    /// The edge kernels read and write in front of the first sample they get, so their pointer
+    /// has to cover the whole neighbor buffer. Miri checks that.
+    #[test]
+    fn edge_operations_reach_in_front_of_the_edge() {
+        const O: usize = core::EDGE_OFFSET;
+        fn check<T: core::ReconPixel + PartialEq + ::core::fmt::Debug>(bd: i32) {
+            let ramp: [T; core::NEIGHBOR_BUF_LEN] =
+                ::core::array::from_fn(|i| T::from_i32((i * i % 200) as i32));
+            let plan = core::EdgeFilterPlan {
+                filter_corner: false,
+                above_filter: Some((9, 2)),
+                left_filter: Some((5, 3)),
+                upsample_above_n_px: Some(8),
+                upsample_left_n_px: Some(4),
+                upsample_above: 1,
+                upsample_left: 1,
+                dx: 1,
+                dy: 1,
+            };
+            let expect = |(sz, strength): (usize, i32), n: usize| {
+                let mut edge = ramp;
+                core::filter_intra_edge(&mut edge[O - 1..O - 1 + sz], strength);
+                let mut out = [MaybeUninit::<T>::uninit(); 2 * 16 + 1];
+                let src = edge[O - 1..O + n].to_vec();
+                upsample_intra_edge_safe(&src, &mut out[..2 * n + 1], n as i32, bd);
+                // SAFETY: the upsampling filter initialized the first `2 * n + 1` samples.
+                let up = out[..2 * n + 1].iter().map(|v| unsafe { v.assume_init() });
+                up.collect::<Vec<T>>()
+            };
+            let (mut above, mut left) = (ramp, ramp);
+            raw_intra::apply_edge_filters_and_upsample(&mut above, &mut left, &plan, bd);
+            assert_eq!(above[O - 2..O - 1 + 2 * 8], expect((9, 2), 8)[..]);
+            assert_eq!(left[O - 2..O - 1 + 2 * 4], expect((5, 3), 4)[..]);
+        }
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        check::<u8>(8);
+        check::<u16>(10);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid edge filter strength")]
+    fn edge_operations_reject_invalid_strength() {
+        let mut plan = core::compute_edge_filter_plan(8, 8, 45, 1, 8, 8, true, false, true, 0);
+        plan.above_filter = Some((9, 4));
+        let (mut above, mut left) = ([0u8; core::NEIGHBOR_BUF_LEN], [0u8; core::NEIGHBOR_BUF_LEN]);
+        raw_intra::apply_edge_filters_and_upsample(&mut above, &mut left, &plan, 8);
     }
 
     #[test]

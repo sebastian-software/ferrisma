@@ -25,10 +25,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 81.48 % |
-| Function-body lines | 277,922 |
-| Safe function-body lines | 226,476 |
-| `unsafe` function-body lines | 51,446 |
-| `unsafe` regions | 4,062 |
+| Function-body lines | 277,815 |
+| Safe function-body lines | 226,378 |
+| `unsafe` function-body lines | 51,437 |
+| `unsafe` regions | 4,066 |
 | Regions without a `SAFETY:` comment | 0 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 47 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 1,430 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 2,627 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 2,631 | 0 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -1073,6 +1073,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_txfm.rs` | `fn set_flip_cfg` | translated C | caller guarantees `cfg` is a valid, writable pointer to `TXFM_2D_FLIP_CFG`. |
 | `libaom/av1/common/blockd.rs` | `fn $name` | translated C | caller guarantees `mbmi` points to an initialized `MB_MODE_INFO`. |
 | `libaom/av1/common/blockd.rs` | `fn $name` | translated C | caller guarantees `mi` is null or points to an initialized `MB_MODE_INFO`. |
+| `libaom/av1/common/blockd.rs` | `fn new` | translated C | caller guarantees `xd` is initialized and `xd.tx_type_map` is writable at every cell that `for_each_txk_cell(r, c, ts)` visits, at stride `xd.tx_type_map_stride`. |
+| `libaom/av1/common/blockd.rs` | `unsafe` block in `fill` | translated C | `for_each_txk_cell` visits only cells of this block, relative to `origin`, and `TxkCells::new` guarantees that each of them is writable. |
+| `libaom/av1/common/blockd.rs` | `fn new` | translated C | caller guarantees `xd` and `*xd.mi` are initialized and, if `tx_type_source` gives a cell for this block, that `xd.tx_type_map` is readable at that cell. |
+| `libaom/av1/common/blockd.rs` | `unsafe` block in `tx_type` | translated C | `TxTypeLookup::new` guarantees that the cell `tx_type_source` gives for these private, unchanged fields is readable. |
 | `libaom/av1/common/blockd.rs` | `fn new` | translated C | caller guarantees pointers in `op` satisfy the selected entry point's preconditions. |
 | `libaom/av1/common/blockd.rs` | `unsafe` block in `step` | translated C | `BlockdCall::new` guarantees pointers in `self.0` satisfy the selected op's preconditions; bounds/indices were validated above and `&mut self` prevents aliasing `&mut` borrows. |
 | `libaom/av1/common/blockd.rs` | `fn av1_set_entropy_contexts` | translated C | caller guarantees `xd` and `pd` point to initialized structs, `p` is in `0..MAX_MB_PLANE`, and `pd.{above,left}_entropy_context` shifted by `aoff`/`loff` have `tx_size_{wide,high}_unit[ts]` non-overlapping writable entries. |
@@ -1294,7 +1298,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `row_mut` | translated C | `r < self.bh` and `DstRows::new` guarantees `bw` writable elements per row. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `dispatch_dir` | translated C | `!d.is_null()`, predictor/transform dimensions fit within `(self.bw, self.bh)` per `DstRows::new`, `ab`/`lf` point into `[T; NEIGHBOR_BUF_LEN]` at `EDGE_OFFSET`, `dx`/`dy` and indices were validated above, and RTCD statics are initialized. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `load_raw_or_fill_val` | translated C | `r0` covers the neighbor spans established by `IntraRef`, and `left_dst` was bounds-checked against `left_data`. |
-| `libaom/av1/common/reconintra.rs` | `unsafe` block in `apply_edge_filters_and_upsample` | translated C | `above` and `left` are valid `[T; NEIGHBOR_BUF_LEN]` arrays and all `n_px` were bounds-checked above. |
+| `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_edge_op` | translated C | `p` points into `edge` with `EDGE_OFFSET` samples (or one less) in front of it. Filtering touches `n_px` samples, which fit per the check above; upsampling at most 16 samples stays within `-2..=2 * 16 - 2`. `T` is `u16` exactly when `T::IS_HIGHBD`. |
 | `libaom/av1/common/reconintra.rs` | `fn new` | translated C | caller guarantees all raw pointers in `op` satisfy `av1_predict_intra_block` or `av1_predict_intra_block_facade`. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_block` | translated C | non-null `xd`, `*xd.mi`, neighbor pointers, and palette map bounds were validated above. |
 | `libaom/av1/common/reconintra.rs` | `unsafe` block in `run_block` | translated C | `pm_ptr` is non-null and covers `len` elements at `pm_off` per `EntryEnv::new`. |
@@ -4175,7 +4179,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 20 | 0 | 239 | 29 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 11 | 0 | 1,142 | 125 | translated C |
 | `libaom/av1/common/av1_txfm.rs` | 3 | 0 | 90 | 11 | translated C |
-| `libaom/av1/common/blockd.rs` | 21 | 0 | 787 | 134 | translated C |
+| `libaom/av1/common/blockd.rs` | 25 | 0 | 725 | 125 | translated C |
 | `libaom/av1/common/cdef.rs` | 12 | 0 | 594 | 352 | translated C |
 | `libaom/av1/common/cdef_block.rs` | 13 | 0 | 263 | 135 | translated C |
 | `libaom/av1/common/cfl.rs` | 16 | 0 | 406 | 158 | translated C |
@@ -4185,12 +4189,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/frame_buffers.rs` | 5 | 0 | 31 | 62 | translated C |
 | `libaom/av1/common/idct.rs` | 4 | 0 | 134 | 38 | translated C |
 | `libaom/av1/common/mv.rs` | 7 | 0 | 104 | 8 | translated C |
-| `libaom/av1/common/mvref_common.rs` | 21 | 0 | 1,939 | 267 | translated C |
+| `libaom/av1/common/mvref_common.rs` | 21 | 0 | 1,940 | 267 | translated C |
 | `libaom/av1/common/obmc.rs` | 2 | 0 | 67 | 18 | translated C |
 | `libaom/av1/common/pred_common.rs` | 37 | 0 | 474 | 37 | translated C |
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
-| `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,660 | 160 | translated C |
+| `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,623 | 160 | translated C |
 | `libaom/av1/common/resize.rs` | 17 | 0 | 1,354 | 225 | translated C |
 | `libaom/av1/common/restoration.rs` | 26 | 0 | 1,595 | 384 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |

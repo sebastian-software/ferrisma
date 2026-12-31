@@ -115,7 +115,7 @@ mod env {
         pub(super) fn step(&mut self, s: VarStep) -> VarOut<'_> {
             match s {
                 VarStep::P8 => assert_eq!(BD, 0),
-                VarStep::P16 => assert_ne!(BD, 0),
+                VarStep::P16 => assert_ne!(BD, 0, "16-bit planes need a high bit depth"),
                 VarStep::Wr(_) => assert!(!self.4.is_null() && self.4.is_aligned()),
             }
             // SAFETY: `VarMse::new` guarantees `a`/`b` cover `W x H` for `BD` and `sse` is writable;
@@ -3897,7 +3897,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "mismatched MiscNeed for MiscOp")]
     fn misc_call_rejects_mismatched_write_variant() {
         let buf = [0u8; 16];
         // SAFETY: valid 4x4 `Stat8` buffer for `MiscCall::new`.
@@ -3906,7 +3906,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "16-bit planes need a high bit depth")]
     fn var_mse_rejects_wrong_bitdepth_step() {
         let a = [0u8; 16];
         let b = [0u8; 16];

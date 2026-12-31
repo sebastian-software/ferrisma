@@ -225,15 +225,15 @@ mod env {
     use core::mem::MaybeUninit;
     use core::slice::from_raw_parts_mut as slm;
 
-    use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit};
     use crate::av1::common::restoration::{set_default_sgrproj, set_default_wiener};
     use crate::av1::common::scale::av1_is_scaled;
     use crate::types::*;
 
     use super::{
-        allowed_motion_mode_fields, for_each_txk_cell, mbmi_is_inter, motion_variation_eligible,
-        reset_entropy_ctx_core, reset_entropy_plane_dims, reset_loop_filter_delta_fields,
-        set_entropy_contexts, tx_type_core, tx_unit_dims, vartx_max_txsize_fields,
+        allowed_motion_mode_fields, for_each_txk_cell, intra_mode_to_tx_type_vals, mbmi_is_inter,
+        motion_variation_eligible, reset_entropy_ctx_core, reset_entropy_plane_dims,
+        reset_loop_filter_delta_fields, set_entropy_contexts, tx_type_source, tx_unit_dims,
+        validate_tx_type_flags, vartx_max_txsize_fields, TxTypeSource,
     };
 
     pub(super) enum BlockdOp {
@@ -250,8 +250,6 @@ mod env {
         ResetEnt(*mut MACROBLOCKD, BLOCK_SIZE, i32),
         ResetLf(*mut MACROBLOCKD, i32),
         ResetLr(*mut MACROBLOCKD, i32),
-        UpdateTxk(*mut MACROBLOCKD, i32, i32, TX_SIZE, TX_TYPE),
-        TxType(*const MACROBLOCKD, PLANE_TYPE, i32, i32, TX_SIZE, i32),
         VartxMax(*const MACROBLOCKD, BLOCK_SIZE, i32),
         MotionMode(
             *const WarpedMotionParams,
@@ -263,19 +261,11 @@ mod env {
 
     pub(super) enum BlockdRes {
         Unit,
-        TxType(TX_TYPE),
         I32(i32),
         MotionMode(MOTION_MODE),
     }
 
     impl BlockdRes {
-        #[inline(always)]
-        pub(super) fn tx_type(self) -> TX_TYPE {
-            match self {
-                Self::TxType(t) => t,
-                _ => unreachable!(),
-            }
-        }
         #[inline(always)]
         pub(super) fn i32(self) -> i32 {
             match self {
@@ -298,9 +288,6 @@ mod env {
         Clear(usize),
         Lf,
         Lr(usize),
-        TxkWr(usize, usize),
-        TtInit,
-        TtRd,
         VtLl,
         MmInit,
         MmGm,
@@ -323,8 +310,6 @@ mod env {
             &'a mut [MaybeUninit<ENTROPY_CONTEXT>],
         ),
         Lf(&'a mut i8, &'a mut [i8; 4]),
-        TtInit(bool, bool, i32, i32, PREDICTION_MODE, UV_PREDICTION_MODE),
-        Tt(TX_TYPE),
         Mm(
             bool,
             i32,
@@ -334,6 +319,111 @@ mod env {
             u8,
         ),
         Wm(TransformationType),
+    }
+
+    /// The cells of `tx_type_map` that belong to one transform block.
+    ///
+    /// The encoder fills them for every transform block it codes, so all validation is the
+    /// contract of `new`, and `fill` takes no position that could leave the block.
+    pub(super) struct TxkCells {
+        origin: *mut u8,
+        stride: isize,
+        tx_size: TX_SIZE,
+    }
+
+    impl TxkCells {
+        // SAFETY: caller guarantees `xd` is initialized and `xd.tx_type_map` is writable at every
+        // cell that `for_each_txk_cell(r, c, ts)` visits, at stride `xd.tx_type_map_stride`.
+        #[inline(always)]
+        pub(super) unsafe fn new(xd: *const MACROBLOCKD, r: i32, c: i32, ts: TX_SIZE) -> Self {
+            let stride = (*xd).tx_type_map_stride as isize;
+            Self {
+                origin: (*xd).tx_type_map.offset(r as isize * stride + c as isize),
+                stride,
+                tx_size: ts,
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn fill(self, tt: TX_TYPE) {
+            for_each_txk_cell(0, 0, self.tx_size, |r, c| {
+                let off = r as isize * self.stride + c as isize;
+                // SAFETY: `for_each_txk_cell` visits only cells of this block, relative to
+                // `origin`, and `TxkCells::new` guarantees that each of them is writable.
+                unsafe { self.origin.offset(off).write(tt as u8) }
+            });
+        }
+    }
+
+    /// The fields that select the transform type of one transform block.
+    pub(super) struct TxTypeLookup {
+        map: *const u8,
+        stride: isize,
+        lossless: bool,
+        inter: bool,
+        ss: (i32, i32),
+        modes: (PREDICTION_MODE, UV_PREDICTION_MODE),
+        pt: PLANE_TYPE,
+        r: i32,
+        c: i32,
+        ts: TX_SIZE,
+    }
+
+    impl TxTypeLookup {
+        // SAFETY: caller guarantees `xd` and `*xd.mi` are initialized and, if `tx_type_source`
+        // gives a cell for this block, that `xd.tx_type_map` is readable at that cell.
+        #[inline(always)]
+        pub(super) unsafe fn new(
+            xd: *const MACROBLOCKD,
+            pt: PLANE_TYPE,
+            r: i32,
+            c: i32,
+            ts: TX_SIZE,
+        ) -> Self {
+            let (m, pl) = (&**(*xd).mi, &raw const (*xd).plane[pt as usize]);
+            Self {
+                map: (*xd).tx_type_map,
+                stride: (*xd).tx_type_map_stride as isize,
+                lossless: (*xd).lossless[m.segment_id() as usize] != 0,
+                inter: mbmi_is_inter(m),
+                ss: ((*pl).subsampling_x, (*pl).subsampling_y),
+                modes: (m.mode, m.uv_mode),
+                pt,
+                r,
+                c,
+                ts,
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn tx_type(self, reduced: i32) -> TX_TYPE {
+            let (sx, sy) = self.ss;
+            let src = tx_type_source(
+                self.lossless,
+                self.inter,
+                self.pt,
+                self.r,
+                self.c,
+                self.ts,
+                sx,
+                sy,
+            );
+            let tt = match src {
+                TxTypeSource::Dct => return DCT_DCT as TX_TYPE,
+                TxTypeSource::Intra => intra_mode_to_tx_type_vals(
+                    self.modes.0,
+                    self.modes.1,
+                    PLANE_TYPE_UV as PLANE_TYPE,
+                ),
+                // SAFETY: `TxTypeLookup::new` guarantees that the cell `tx_type_source` gives for
+                // these private, unchanged fields is readable.
+                TxTypeSource::Cell(y, x) => unsafe {
+                    *self.map.offset(y * self.stride + x) as TX_TYPE
+                },
+            };
+            let clamp = u32::from(self.pt) != PLANE_TYPE_Y;
+            validate_tx_type_flags(self.inter, self.ts, reduced, tt, clamp)
+        }
     }
 
     pub(super) struct BlockdCall<'a>(BlockdOp, PhantomData<&'a ()>);
@@ -361,9 +451,6 @@ mod env {
                 Clear(*mut MACROBLOCKD, BLOCK_SIZE, i32, usize),
                 Lf(*mut MACROBLOCKD),
                 Lr(*mut MACROBLOCKD, usize),
-                TxkWr(*mut MACROBLOCKD, usize, usize, TX_TYPE),
-                TtInit(*const MACROBLOCKD, usize),
-                TtRd(*const MACROBLOCKD, PLANE_TYPE, i32, i32),
                 VtLl(*const MACROBLOCKD),
                 MmInit(*const MACROBLOCKD, *const MB_MODE_INFO),
                 MmGm(*const WarpedMotionParams, *const MB_MODE_INFO),
@@ -390,42 +477,12 @@ mod env {
                 }
                 (BlockdOp::ResetLr(xd, np), Step::Lr(p)) => {
                     let max_p = usize::try_from(*np).expect("negative num_planes");
-                    assert!(!xd.is_null() && p < max_p && p < MAX_MB_PLANE as usize);
+                    assert!(!xd.is_null());
+                    assert!(
+                        p < max_p && p < MAX_MB_PLANE as usize,
+                        "restoration plane out of range"
+                    );
                     R::Lr(*xd, p)
-                }
-                (BlockdOp::UpdateTxk(xd, br, bc, ts, tt), Step::TxkWr(r, c)) => {
-                    let br_u = usize::try_from(*br).expect("negative blk_row");
-                    let bc_u = usize::try_from(*bc).expect("negative blk_col");
-                    let (txw, txh) = tx_unit_dims(*ts);
-                    let is_64 = txw == tx_size_wide_unit[TX_64X64 as usize] as usize
-                        || txh == tx_size_high_unit[TX_64X64 as usize] as usize;
-                    let tx_unit = tx_size_wide_unit[TX_16X16 as usize] as usize;
-                    assert!(
-                        !xd.is_null()
-                            && ((r == br_u && c == bc_u)
-                                || (is_64
-                                    && r >= br_u
-                                    && c >= bc_u
-                                    && r - br_u < txh
-                                    && c - bc_u < txw
-                                    && (r - br_u) % tx_unit == 0
-                                    && (c - bc_u) % tx_unit == 0)),
-                        "txk cell out of bounds"
-                    );
-                    R::TxkWr(*xd, r, c, *tt)
-                }
-                (BlockdOp::TxType(xd, pt, ..), Step::TtInit) => {
-                    assert!(!xd.is_null() && (*pt as usize) < MAX_MB_PLANE as usize);
-                    R::TtInit(*xd, *pt as usize)
-                }
-                (BlockdOp::TxType(xd, pt, r, c, ..), Step::TtRd) => {
-                    assert!(
-                        !xd.is_null()
-                            && (*pt as usize) < MAX_MB_PLANE as usize
-                            && *r >= 0
-                            && *c >= 0
-                    );
-                    R::TtRd(*xd, *pt, *r, *c)
                 }
                 (BlockdOp::VartxMax(xd, ..), Step::VtLl) => {
                     assert!(!xd.is_null());
@@ -446,39 +503,6 @@ mod env {
                 _ => panic!("mismatched BlockdCall Step"),
             };
             #[inline(always)]
-            fn checked_txk_off(stride: i32, r: usize, c: usize) -> isize {
-                let st = isize::try_from(stride)
-                    .ok()
-                    .filter(|&v| v >= 0)
-                    .expect("invalid tx_type_map_stride");
-                isize::try_from(r)
-                    .ok()
-                    .and_then(|rv| rv.checked_mul(st))
-                    .and_then(|v| v.checked_add(isize::try_from(c).ok()?))
-                    .expect("txk offset overflow")
-            }
-            #[inline(always)]
-            fn checked_tt_off(
-                pt: PLANE_TYPE,
-                r: i32,
-                c: i32,
-                sx: i32,
-                sy: i32,
-                stride: i32,
-                inter: bool,
-            ) -> isize {
-                let (y, x) = if u32::from(pt) == PLANE_TYPE_Y {
-                    (r, c)
-                } else {
-                    assert!(inter && (0..2).contains(&sx) && (0..2).contains(&sy));
-                    (
-                        r.checked_shl(sy as u32).expect("txk y overflow"),
-                        c.checked_shl(sx as u32).expect("txk x overflow"),
-                    )
-                };
-                checked_txk_off(stride, y as usize, x as usize)
-            }
-            #[inline(always)]
             fn checked_clear_dims(
                 bs: BLOCK_SIZE,
                 np: i32,
@@ -487,7 +511,10 @@ mod env {
                 sx: i32,
                 sy: i32,
             ) -> (usize, usize) {
-                assert!(i < (1 + (np - 1) * i32::from(cr)) as usize);
+                assert!(
+                    i < (1 + (np - 1) * i32::from(cr)) as usize,
+                    "plane is not active"
+                );
                 reset_entropy_plane_dims(bs, sx, sy)
             }
             // SAFETY: `BlockdCall::new` guarantees pointers in `self.0` satisfy the selected op's preconditions;
@@ -543,38 +570,6 @@ mod env {
                             Out::None,
                         )
                             .1
-                    }
-                    R::TxkWr(xd, r, c, tt) => {
-                        assert!(!(*xd).tx_type_map.is_null());
-                        (*xd)
-                            .tx_type_map
-                            .offset(checked_txk_off((*xd).tx_type_map_stride, r, c))
-                            .write(tt as u8);
-                        Out::None
-                    }
-                    R::TtInit(xd, pt) => {
-                        let (m, pl) = (&**(*xd).mi, &(*xd).plane[pt]);
-                        Out::TtInit(
-                            (*xd).lossless[m.segment_id() as usize] != 0,
-                            mbmi_is_inter(m),
-                            pl.subsampling_x,
-                            pl.subsampling_y,
-                            m.mode,
-                            m.uv_mode,
-                        )
-                    }
-                    R::TtRd(xd, pt, r, c) => {
-                        let (m, pl) = (&**(*xd).mi, &(*xd).plane[pt as usize]);
-                        assert!(!(*xd).tx_type_map.is_null());
-                        Out::Tt(*(*xd).tx_type_map.offset(checked_tt_off(
-                            pt,
-                            r,
-                            c,
-                            pl.subsampling_x,
-                            pl.subsampling_y,
-                            (*xd).tx_type_map_stride,
-                            mbmi_is_inter(m),
-                        )) as TX_TYPE)
                     }
                     R::VtLl(xd) => {
                         Out::Bool((*xd).lossless[(**(*xd).mi).segment_id() as usize] != 0)
@@ -635,37 +630,6 @@ mod env {
                         self.step(Step::Lr(p));
                     }
                     BlockdRes::Unit
-                }
-                BlockdOp::UpdateTxk(_, br, bc, ts, _) => {
-                    for_each_txk_cell(br as usize, bc as usize, ts, |r, c| {
-                        self.step(Step::TxkWr(r, c));
-                    });
-                    BlockdRes::Unit
-                }
-                BlockdOp::TxType(_, pt, r, c, ts, red) => {
-                    let Out::TtInit(ll, inter, sx, sy, mode, uv_mode) = self.step(Step::TtInit)
-                    else {
-                        unreachable!()
-                    };
-                    BlockdRes::TxType(tx_type_core(
-                        ll,
-                        inter,
-                        pt,
-                        r,
-                        c,
-                        ts,
-                        red,
-                        sx,
-                        sy,
-                        mode,
-                        uv_mode,
-                        |_, _| {
-                            let Out::Tt(t) = self.step(Step::TtRd) else {
-                                unreachable!()
-                            };
-                            t
-                        },
-                    ))
                 }
                 BlockdOp::VartxMax(_, bs, p) => {
                     let Out::Bool(ll) = self.step(Step::VtLl) else {
@@ -1177,36 +1141,37 @@ fn validate_tx_type_flags(
     tt
 }
 
+/// Where the transform type of a transform block comes from.
+enum TxTypeSource {
+    /// Always `DCT_DCT`.
+    Dct,
+    /// The `(row, column)` cell of the transform type map.
+    Cell(isize, isize),
+    /// The chroma intra prediction mode.
+    Intra,
+}
+
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn tx_type_core(
+fn tx_type_source(
     lossless: bool,
     inter: bool,
     pt: PLANE_TYPE,
     r: i32,
     c: i32,
     ts: TX_SIZE,
-    red: i32,
     sx: i32,
     sy: i32,
-    mode: PREDICTION_MODE,
-    uv_mode: UV_PREDICTION_MODE,
-    read_map: impl FnOnce(isize, isize) -> TX_TYPE,
-) -> TX_TYPE {
+) -> TxTypeSource {
     if lossless || (txsize_sqr_up_map[ts as usize] as i32) > TX_32X32 as i32 {
-        return DCT_DCT as TX_TYPE;
-    }
-    let (tt, cl) = if u32::from(pt) == PLANE_TYPE_Y {
-        (read_map(r as isize, c as isize), false)
+        TxTypeSource::Dct
+    } else if u32::from(pt) == PLANE_TYPE_Y {
+        TxTypeSource::Cell(r as isize, c as isize)
     } else if inter {
-        (read_map((r << sy) as isize, (c << sx) as isize), true)
+        TxTypeSource::Cell((r << sy) as isize, (c << sx) as isize)
     } else {
-        (
-            intra_mode_to_tx_type_vals(mode, uv_mode, PLANE_TYPE_UV as PLANE_TYPE),
-            true,
-        )
-    };
-    validate_tx_type_flags(inter, ts, red, tt, cl)
+        TxTypeSource::Intra
+    }
 }
 
 // SAFETY: caller guarantees `xd` and `*xd.mi` point to initialized structs and
@@ -1220,7 +1185,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_get_tx_type(
     ts: TX_SIZE,
     red: i32,
 ) -> TX_TYPE {
-    BC::new(BO::TxType(xd, pt, r, c, ts, red)).exec().tx_type()
+    env::TxTypeLookup::new(xd, pt, r, c, ts).tx_type(red)
 }
 
 #[inline]
@@ -1916,7 +1881,7 @@ pub(crate) unsafe extern "C-unwind" fn update_txk_array(
     tx_size: TX_SIZE,
     tx_type: TX_TYPE,
 ) {
-    BC::new(BO::UpdateTxk(xd, blk_row, blk_col, tx_size, tx_type)).exec();
+    env::TxkCells::new(xd, blk_row, blk_col, tx_size).fill(tx_type);
 }
 
 #[cfg(test)]
@@ -2076,32 +2041,45 @@ mod tests {
             )
         };
         assert_eq!(tt, ADST_DCT as TX_TYPE);
-    }
 
-    #[test]
-    #[should_panic]
-    fn blockd_call_rejects_oob_txk_write() {
-        let mut map = [0u8; 16];
-        let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        let uv = PLANE_TYPE_UV as PLANE_TYPE;
+        xd.plane[1].subsampling_x = 1;
+        xd.plane[1].subsampling_y = 0;
+        // 4:2:2 chroma cell `(2, 1)` of an inter block reads luma cell `(2, 2)`.
+        map[2 * 4 + 2] = IDTX as u8;
         xd.tx_type_map = map.as_mut_ptr();
-        xd.tx_type_map_stride = 4;
-        // SAFETY: valid `UpdateTxk` op for cell `(0, 0)` of `TX_8X8`.
-        let mut call = unsafe {
-            BC::new(BO::UpdateTxk(
-                &raw mut xd,
-                0,
-                0,
-                TX_8X8 as TX_SIZE,
-                IDTX as TX_TYPE,
-            ))
+        // SAFETY: `xd` and `*xd.mi` are initialized and the map covers `(2, 2)`.
+        let tt = unsafe { av1_get_tx_type(&raw const xd, uv, 2, 1, TX_8X8 as TX_SIZE, 0) };
+        assert_eq!(tt, IDTX as TX_TYPE);
+
+        // An intra chroma block and a 64-wide transform never read the map.
+        xd.tx_type_map = core::ptr::null_mut();
+        // SAFETY: `mi` is live and exclusively owned; the map is not needed for these lookups.
+        let (intra, tx64) = unsafe {
+            (*mi_ptr).ref_frame = [INTRA_FRAME as i8, NONE_FRAME as i8];
+            (*mi_ptr).uv_mode = UV_V_PRED as UV_PREDICTION_MODE;
+            (
+                av1_get_tx_type(&raw const xd, uv, 9, 9, TX_8X8 as TX_SIZE, 0),
+                av1_get_tx_type(&raw const xd, 0, 9, 9, TX_64X64 as TX_SIZE, 0),
+            )
         };
-        let _ = call.step(env::Step::TxkWr(4096, 0));
+        assert_eq!(intra, ADST_DCT as TX_TYPE);
+        assert_eq!(tx64, DCT_DCT as TX_TYPE);
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "plane is not active")]
     fn blockd_call_rejects_oob_clear_plane() {
         let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
+        let (mut above, mut left) = (
+            [[0 as ENTROPY_CONTEXT; 8]; 3],
+            [[0 as ENTROPY_CONTEXT; 8]; 3],
+        );
+        // Every plane has valid contexts, so only the check for active planes can panic.
+        for (p, (a, l)) in xd.plane.iter_mut().zip(above.iter_mut().zip(&mut left)) {
+            p.above_entropy_context = a.as_mut_ptr();
+            p.left_entropy_context = l.as_mut_ptr();
+        }
         xd.is_chroma_ref = false;
         // SAFETY: valid `ResetEnt` op for 1 active plane (`is_chroma_ref == false`).
         let mut call = unsafe { BC::new(BO::ResetEnt(&raw mut xd, BLOCK_8X8, 3)) };
@@ -2109,7 +2087,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "restoration plane out of range")]
     fn blockd_call_rejects_oob_lr_plane() {
         let mut xd: MACROBLOCKD = unsafe { core::mem::zeroed() };
         // SAFETY: valid `ResetLr` op for `np = 1`.

@@ -2365,7 +2365,8 @@ mod env {
         h: usize,
     ) -> (isize, usize) {
         let (xh, yh, st) = ((xm + 1) >> 1, (ym + 1) >> 1, (mi_cols + 1) >> 1);
-        assert!(xh > 0 && yh > 0 && h < yh as usize && r >= 0 && c >= 0 && st >= 0);
+        assert!(xh > 0 && yh > 0 && r >= 0 && c >= 0 && st >= 0);
+        assert!(h < yh as usize, "copy_mvs row out of bounds");
         let row = isize::try_from(r >> 1)
             .ok()
             .and_then(|v| v.checked_add(isize::try_from(h).ok()?))
@@ -2527,7 +2528,10 @@ mod env {
             Self(op)
         }
 
-        #[inline(always)]
+        // Each unoptimized copy costs about 9 KiB of stack; inlining every call site
+        // overflows the 512 KiB default stack of macOS worker threads in debug builds.
+        #[cfg_attr(debug_assertions, inline(never))]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         pub(super) fn step(&mut self, cmd: RawCmd<'_>) -> RawRes {
             use ::core::slice::from_raw_parts_mut as slm;
             enum R<'a> {
@@ -2577,10 +2581,7 @@ mod env {
                     R::CopyFill(*cm, *r, *c, *xm, *ym, h, e)
                 }
                 (MvOp::SetRefs(cm, ..), RawCmd::SetRefs) => R::SetRefs(*cm),
-                (MvOp::SetRefs(cm, ..), RawCmd::RefBuf(i)) => {
-                    assert!(i < 8);
-                    R::RefBuf(*cm, i)
-                }
+                (MvOp::SetRefs(cm, ..), RawCmd::RefBuf(i)) => R::RefBuf(*cm, i),
                 (MvOp::SetRefs(_, d, ..), RawCmd::WriteRefs(v)) => {
                     assert!(!d.is_null());
                     R::WriteRefs(*d, v)
@@ -2639,8 +2640,11 @@ mod env {
                     assert!(
                         !s.is_null()
                             && !w.is_null()
-                            && i < MAX_REF_MV_STACK_SIZE as usize
                             && (0..MODE_CTX_SLOTS).contains(&i32::from(*rf))
+                    );
+                    assert!(
+                        i < MAX_REF_MV_STACK_SIZE as usize,
+                        "ref mv stack slot out of bounds"
                     );
                     R::WrSlot(*s, *w, *rf as isize, i, tm, cmv, wt)
                 }
@@ -3599,7 +3603,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "copy_mvs row out of bounds")]
     fn mv_call_rejects_oob_copy_fill() {
         let mut mvs_buf = [MaybeUninit::<MV_REF>::uninit(); 16];
         let mut cur_frame: RefCntBuffer = unsafe { ::core::mem::zeroed() };
@@ -3618,7 +3622,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "ref mv stack slot out of bounds")]
     fn mv_call_rejects_oob_wr_slot() {
         let cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
         let xd: MACROBLOCKD = unsafe { ::core::mem::zeroed() };
@@ -3646,7 +3650,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "neighbor mi offset out of bounds")]
     fn mv_call_rejects_oob_fm_cand() {
         let mut cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
         cm.mi_params.mi_rows = 8;
@@ -3685,7 +3689,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "index out of bounds: the len is 8")]
     fn mv_call_rejects_oob_ref_buf() {
         let mut cm: AV1_COMMON = unsafe { ::core::mem::zeroed() };
         let mut remapped = [0i32; 7];
