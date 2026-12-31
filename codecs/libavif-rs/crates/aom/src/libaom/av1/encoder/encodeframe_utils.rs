@@ -2822,6 +2822,11 @@ mod env {
         match op {
             UOp::CbStart => out = UOut::CbStart(set_rdmult(cpi, x, -1), (*x).rb),
             UOp::TplInfo(idx, ready) => {
+                assert!(
+                    !ppi.is_null()
+                        && !(*ppi).tpl_data.tpl_frame.is_null()
+                        && (0..MAX_TPL_FRAME_IDX).contains(&idx)
+                );
                 let t = &raw mut (*ppi).tpl_data;
                 let ok = if ready {
                     av1_tpl_stats_ready(t, idx) != 0
@@ -2879,7 +2884,16 @@ mod env {
                 out = UOut::TplBlock((*s).inter_cost, (*s).intra_cost, (*s).mv);
             }
             UOp::UpdStatePrep(mr, mc, bs, dry) => {
+                assert!(!td.is_null() && (bs as usize) < BLOCK_SIZES_ALL as usize);
                 let (mp, xd) = (&raw const (*cm).mi_params, &raw mut (*td).mb.e_mbd);
+                assert!(
+                    mr >= 0
+                        && mc >= 0
+                        && mr < (*mp).mi_rows
+                        && mc < (*mp).mi_cols
+                        && !(*xd).mi.is_null()
+                        && !(*(*xd).mi).is_null()
+                );
                 if e.ctx.is_null() {
                     aom_internal_error(
                         (*cm).error,
@@ -2904,10 +2918,17 @@ mod env {
                     av1_num_planes(cm) as usize,
                 );
                 if dry == 0 {
+                    let gidx = get_mi_grid_idx(mp, mr, mc);
+                    assert!(
+                        !(*mp).tx_type_map.is_null()
+                            && !(*xd).tx_type_map.is_null()
+                            && gidx >= 0
+                            && bh > 0
+                            && bw > 0
+                            && gidx + (bh - 1) * mis + bw <= (*mp).mi_grid_size
+                    );
                     let (dst, ss) = (
-                        (*mp)
-                            .tx_type_map
-                            .offset(get_mi_grid_idx(mp, mr, mc) as isize),
+                        (*mp).tx_type_map.offset(gidx as isize),
                         (*xd).tx_type_map_stride,
                     );
                     for r in 0..bh {
@@ -2923,7 +2944,17 @@ mod env {
                 out = UOut::UpdPre(bw, bh, is_inter_block(mi) != 0);
             }
             UOp::UpdStateSegId(mr, mc, bs) => {
-                let (mp, ma) = (&raw const (*cm).mi_params, *(*td).mb.e_mbd.mi);
+                assert!(!td.is_null() && (bs as usize) < BLOCK_SIZES_ALL as usize);
+                let mp = &raw const (*cm).mi_params;
+                assert!(
+                    mr >= 0
+                        && mc >= 0
+                        && mr < (*mp).mi_rows
+                        && mc < (*mp).mi_cols
+                        && !(*td).mb.e_mbd.mi.is_null()
+                        && !(*(*td).mb.e_mbd.mi).is_null()
+                );
+                let ma = *(*td).mb.e_mbd.mi;
                 let m = if (*cm).seg.update_map != 0 {
                     (*cpi).enc_seg.map
                 } else {
@@ -2936,6 +2967,13 @@ mod env {
                 });
             }
             UOp::UpdStateCyclicRefresh(mr, mc, bs, dry) => {
+                assert!(
+                    !td.is_null()
+                        && !e.ctx.is_null()
+                        && (bs as usize) < BLOCK_SIZES_ALL as usize
+                        && !(*td).mb.e_mbd.mi.is_null()
+                        && !(*(*td).mb.e_mbd.mi).is_null()
+                );
                 if i32::from((**(*td).mb.e_mbd.mi).segment_id()) != AM_SEGMENT_ID_INACTIVE {
                     av1_cyclic_refresh_update_segment(
                         cpi,
@@ -2951,11 +2989,18 @@ mod env {
                 }
             }
             UOp::UpdStateCflAndSegCosts(mr, mc, bs, dry) => {
+                assert!(
+                    !td.is_null()
+                        && (bs as usize) < BLOCK_SIZES_ALL as usize
+                        && !(*td).mb.e_mbd.mi.is_null()
+                        && !(*(*td).mb.e_mbd.mi).is_null()
+                );
                 let (xd, ma) = (&raw mut (*td).mb.e_mbd, *(*td).mb.e_mbd.mi);
                 if (*ma).uv_mode as i32 == UV_CFL_PRED as i32 && is_cfl_allowed(xd) == 0 {
                     (*ma).uv_mode = UV_DC_PRED as UV_PREDICTION_MODE;
                 }
                 if dry == 0 && (*ma).skip_txfm == 0 {
+                    assert!(!(*cpi).cyclic_refresh.is_null());
                     let mut cn = 0;
                     let sp = av1_get_spatial_seg_pred(
                         cm,
@@ -2981,6 +3026,7 @@ mod env {
                 }
             }
             UOp::UpdStateZeroMv(mr, bw, bh, is_inter) => {
+                assert!(!td.is_null() && !e.ctx.is_null());
                 let mi = &raw const (*e.ctx).mic;
                 let mv = (*mi).mv[0].as_mv;
                 if core::should_accumulate_zeromv(is_inter, (*mi).ref_frame[0], mv.row, mv.col) {
@@ -2989,12 +3035,29 @@ mod env {
                 }
             }
             UOp::UpdStateMiGridAndQuant(bw, bh, do_q) => {
-                let (xd, mis) = (&raw mut (*td).mb.e_mbd, (*cm).mi_params.mi_stride);
+                assert!(!td.is_null());
+                let (xd, mp) = (&raw mut (*td).mb.e_mbd, &raw const (*cm).mi_params);
+                let mis = (*mp).mi_stride;
+                assert!(
+                    !(*xd).mi.is_null()
+                        && !(*(*xd).mi).is_null()
+                        && !(*mp).mi_grid_base.is_null()
+                        && bw >= 0
+                        && bh >= 0
+                );
                 let ma = *(*xd).mi;
                 let (cols, rows) = (
                     core::clamp_mi_extent((*xd).mb_to_right_edge, bw),
                     core::clamp_mi_extent((*xd).mb_to_bottom_edge, bh),
                 );
+                if rows > 0 && cols > 0 {
+                    let base_off = (*xd).mi.offset_from((*mp).mi_grid_base);
+                    assert!(
+                        base_off >= 0
+                            && base_off + ((rows - 1) * mis + cols) as isize
+                                <= (*mp).mi_grid_size as isize
+                    );
+                }
                 for y in 0..rows {
                     for xi in 0..cols {
                         *(*xd).mi.offset((xi + y * mis) as isize) = ma;
@@ -3010,6 +3073,12 @@ mod env {
                 }
             }
             UOp::UpdStateInterpCounts => {
+                assert!(
+                    !td.is_null()
+                        && !(*td).counts.is_null()
+                        && !(*td).mb.e_mbd.mi.is_null()
+                        && !(*(*td).mb.e_mbd.mi).is_null()
+                );
                 let (xd, ma) = (&raw mut (*td).mb.e_mbd, *(*td).mb.e_mbd.mi);
                 for dir in 0..2 {
                     core::update_filter_type_count_step(
@@ -3021,6 +3090,15 @@ mod env {
             }
             UOp::UpdStateCopyMvs(mr, mc, bw, bh) => {
                 let mp = &raw const (*cm).mi_params;
+                assert!(
+                    !e.ctx.is_null()
+                        && mr >= 0
+                        && mc >= 0
+                        && mr < (*mp).mi_rows
+                        && mc < (*mp).mi_cols
+                        && bw >= 0
+                        && bh >= 0
+                );
                 av1_copy_frame_mvs(
                     cm,
                     &raw const (*e.ctx).mic,
@@ -3069,21 +3147,47 @@ mod env {
                 );
             }
             UOp::SrcVf(bs, mr, mc) => {
+                assert!(
+                    (bs as usize) < BLOCK_SIZES_ALL as usize
+                        && !(*cpi).source.is_null()
+                        && !(*cpi).last_source.is_null()
+                        && !ppi.is_null()
+                        && mr >= 0
+                        && mc >= 0
+                );
                 let (src, lsrc) = ((*cpi).source, (*cpi).last_source);
                 let (ys, lys) = (
                     (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                     (*lsrc).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                 );
+                let (bw, bh) = (
+                    i32::from(block_size_wide[bs as usize]),
+                    i32::from(block_size_high[bs as usize]),
+                );
+                let (ro, co) = (mr << 2, mc << 2);
+                assert!(
+                    !(*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
+                        && !(*lsrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
+                        && ys >= bw
+                        && lys >= bw
+                        && ro + bh
+                            <= (*src).c2rust_unnamed_0.c2rust_unnamed.y_height + (*src).border
+                        && co + bw <= (*src).c2rust_unnamed.c2rust_unnamed.y_width + (*src).border
+                        && ro + bh
+                            <= (*lsrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*lsrc).border
+                        && co + bw
+                            <= (*lsrc).c2rust_unnamed.c2rust_unnamed.y_width + (*lsrc).border
+                );
                 let sy = (*src)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((ys * (mr << 2) + (mc << 2)) as isize);
+                    .offset((ys * ro + co) as isize);
                 let lsy = (*lsrc)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((lys * (mr << 2) + (mc << 2)) as isize);
+                    .offset((lys * ro + co) as isize);
                 let mut sse = 0u32;
                 let v = (*ppi).fn_ptr[bs as usize].vf.expect("non-null")(
                     sy,
@@ -3096,16 +3200,40 @@ mod env {
             }
             UOp::SrcNeighbors(mr, mc, ha, hl) => {
                 let mp = &raw const (*cm).mi_params;
-                let mi = (*mp)
-                    .mi_grid_base
-                    .offset(get_mi_grid_idx(mp, mr, mc) as isize);
-                let rd = |p: *mut MB_MODE_INFO| ((*p).mode, (*p).mv[0].as_mv);
+                assert!(
+                    !(*mp).mi_grid_base.is_null()
+                        && mr >= 0
+                        && mc >= 0
+                        && mr < (*mp).mi_rows
+                        && mc < (*mp).mi_cols
+                );
+                let gidx = get_mi_grid_idx(mp, mr, mc);
+                assert!(gidx >= 0 && gidx < (*mp).mi_grid_size);
+                let mi = (*mp).mi_grid_base.offset(gidx as isize);
+                let rd = |p: *mut MB_MODE_INFO| {
+                    assert!(!p.is_null());
+                    ((*p).mode, (*p).mv[0].as_mv)
+                };
                 out = UOut::Neighbors(
-                    ha.then(|| rd(*mi.offset(-((*mp).mi_stride as isize)))),
-                    hl.then(|| rd(*mi.offset(-1))),
+                    ha.then(|| {
+                        assert!(gidx >= (*mp).mi_stride);
+                        rd(*mi.offset(-((*mp).mi_stride as isize)))
+                    }),
+                    hl.then(|| {
+                        assert!(gidx >= 1);
+                        rd(*mi.offset(-1))
+                    }),
                 );
             }
             UOp::SrcMotionSad(bs, mr, mc, idx) => {
+                assert!(
+                    (bs as usize) < BLOCK_SIZES_ALL as usize
+                        && !(*cpi).source.is_null()
+                        && !(*cpi).last_source.is_null()
+                        && !ppi.is_null()
+                        && mr >= 0
+                        && mc >= 0
+                );
                 let (src, lsrc, fp) = (
                     (*cpi).source,
                     (*cpi).last_source,
@@ -3115,17 +3243,38 @@ mod env {
                     (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                     (*lsrc).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                 );
+                let (bw, bh) = (
+                    i32::from(block_size_wide[bs as usize]),
+                    i32::from(block_size_high[bs as usize]),
+                );
+                let (ro, co) = (mr << 2, mc << 2);
+                assert!(
+                    !(*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
+                        && !(*lsrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
+                        && ys >= bw
+                        && lys >= bw
+                        && ro + bh
+                            <= (*src).c2rust_unnamed_0.c2rust_unnamed.y_height + (*src).border
+                        && co + bw <= (*src).c2rust_unnamed.c2rust_unnamed.y_width + (*src).border
+                        && ro + bh + 1
+                            <= (*lsrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*lsrc).border
+                        && co + bw + 1
+                            <= (*lsrc).c2rust_unnamed.c2rust_unnamed.y_width + (*lsrc).border
+                        && ro + (*lsrc).border >= 1
+                        && co + (*lsrc).border >= 1
+                );
                 let sy = (*src)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((ys * (mr << 2) + (mc << 2)) as isize);
+                    .offset((ys * ro + co) as isize);
                 let lsy = (*lsrc)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((lys * (mr << 2) + (mc << 2)) as isize);
+                    .offset((lys * ro + co) as isize);
                 let bsad = if !(*cpi).src_sad_blk_64x64.is_null() {
+                    assert!(idx < (*cpi).src_sad_blk_alloc_size as usize);
                     *(*cpi).src_sad_blk_64x64.add(idx) as u32
                 } else {
                     (*fp).sdf.expect("non-null")(sy, ys, lsy, lys)
@@ -3165,13 +3314,15 @@ mod env {
                     (*src).c2rust_unnamed_3.strides[uv] as isize,
                     (*lsrc).c2rust_unnamed_3.strides[uv] as isize,
                 );
+                let (src_bw, src_bh) = ((*src).border >> sx, (*src).border >> sy);
+                let (lsrc_bw, lsrc_bh) = ((*lsrc).border >> sx, (*lsrc).border >> sy);
                 let (sh_lim, sw_lim) = (
-                    (*src).c2rust_unnamed_0.heights[uv] + (*src).border,
-                    (*src).c2rust_unnamed.widths[uv] + (*src).border,
+                    (*src).c2rust_unnamed_0.heights[uv] + src_bh,
+                    (*src).c2rust_unnamed.widths[uv] + src_bw,
                 );
                 let (lh_lim, lw_lim) = (
-                    (*lsrc).c2rust_unnamed_0.heights[uv] + (*lsrc).border,
-                    (*lsrc).c2rust_unnamed.widths[uv] + (*lsrc).border,
+                    (*lsrc).c2rust_unnamed_0.heights[uv] + lsrc_bh,
+                    (*lsrc).c2rust_unnamed.widths[uv] + lsrc_bw,
                 );
                 assert!(
                     ro >= 0

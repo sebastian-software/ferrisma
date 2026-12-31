@@ -1319,22 +1319,6 @@ mod core {
         (outcome.refresh_frame, outcome.gf_update_override)
     }
 
-    #[inline]
-    pub(super) fn calc_refresh_idx_from(
-        pairs: &[RefFrameMapPair; 8],
-        g: &GF_GROUP,
-        gf_index: i32,
-        enable_refresh_skip: bool,
-    ) -> i32 {
-        let idx = gf_index as usize;
-        calc_refresh_idx_for_intnl_arf(
-            pairs,
-            &g.skip_frame_refresh[idx],
-            enable_refresh_skip,
-            g.display_idx[idx],
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn get_refresh_frame_flags_from(
         cpi: &AV1_COMP,
@@ -2635,19 +2619,17 @@ mod env {
                 R::SetGfUpdateType(ut) => (*p).gf_group.update_type[gu] = ut,
                 R::PeekLastSource(i) => st.last_source = av1_lookahead_peek(la, i, stg),
                 R::BindFrameInput(svc) => {
+                    assert!(!st.source.is_null());
                     st.frame_input.source = &raw mut (*st.source).img;
-                    if svc {
-                        av1_svc_set_last_source(
-                            c,
-                            &raw mut st.frame_input,
-                            &raw mut (*st.last_source).img,
-                        );
+                    let last_img = if st.last_source.is_null() {
+                        ptr::null_mut()
                     } else {
-                        st.frame_input.last_source = if st.last_source.is_null() {
-                            ptr::null_mut()
-                        } else {
-                            &raw mut (*st.last_source).img
-                        };
+                        &raw mut (*st.last_source).img
+                    };
+                    if svc {
+                        av1_svc_set_last_source(c, &raw mut st.frame_input, last_img);
+                    } else {
+                        st.frame_input.last_source = last_img;
                     }
                     st.frame_input.ts_duration = (*st.source).ts_end - (*st.source).ts_start;
                     (*c).unfiltered_source = st.frame_input.source;
@@ -2705,6 +2687,7 @@ mod env {
                     (*c).unscaled_source = st.saved_source_buf;
                 }
                 R::CopySourceLastTl0IfDimsMatch => {
+                    assert!(!(*c).unscaled_source.is_null());
                     let (s, d) = ((*c).unscaled_source, &raw mut (*c).svc.source_last_TL0);
                     if (*s).c2rust_unnamed.c2rust_unnamed.y_width
                         == (*d).c2rust_unnamed.c2rust_unnamed.y_width
@@ -2922,6 +2905,7 @@ mod env {
                         ))
                     }
                     Q::CopySourceMetadata => {
+                        assert!(!st.saved_source_buf.is_null() && !st.frame_input.source.is_null());
                         let m = (*st.saved_source_buf).metadata;
                         Out::Bool(
                             !m.is_null()
@@ -3010,11 +2994,15 @@ pub unsafe extern "C-unwind" fn av1_calc_refresh_idx_for_intnl_arf(
     gf_index: i32,
 ) -> i32 {
     let skip = is_one_pass_rt_params(cpi) == 0;
-    core::calc_refresh_idx_from(
+    let g = &raw const (*(*cpi).ppi).gf_group;
+    let idx = gf_index as usize;
+    let skip_ref = (*g).skip_frame_refresh[idx];
+    let disp_idx = (*g).display_idx[idx];
+    core::calc_refresh_idx_for_intnl_arf(
         &*(ref_frame_map_pairs as *const [RefFrameMapPair; 8]),
-        &(*(*cpi).ppi).gf_group,
-        gf_index,
+        &skip_ref,
         skip,
+        disp_idx,
     )
 }
 

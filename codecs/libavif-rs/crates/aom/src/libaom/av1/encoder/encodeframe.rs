@@ -58,7 +58,7 @@ use crate::av1::encoder::encodeframe_utils::{
     av1_set_fixed_partitioning, av1_source_content_sb, enforce_max_ref_frames,
 };
 use crate::av1::encoder::encoder::{
-    av1_use_hash_me, get_frame_update_type, has_no_stats_stage, is_frame_tpl_eligible,
+    get_frame_update_type, has_no_stats_stage, is_frame_tpl_eligible,
     is_stat_consumption_stage_twopass, is_stat_generation_stage,
 };
 use crate::av1::encoder::encodetxb::av1_get_cb_coeff_buffer;
@@ -2375,6 +2375,22 @@ mod core {
         }
     }
 
+    #[inline]
+    pub(super) fn should_build_intrabc_hash_table(
+        stat_gen: bool,
+        allow_screen_content_tools: bool,
+        allow_intrabc: bool,
+        intra_only: bool,
+        use_nonrd_pick_mode: i32,
+        rt_use_intrabc: i32,
+    ) -> bool {
+        !stat_gen
+            && allow_screen_content_tools
+            && allow_intrabc
+            && intra_only
+            && (use_nonrd_pick_mode == 0 || rt_use_intrabc != 0)
+    }
+
     fn build_hash_table(env: &mut FrameEnv<'_>, min_alloc_size: i32, max_sb_size: i32) {
         let FrameOut::I32Pair(pw, ph) = env.op(FrameOp::HashAllocAndInit) else {
             unreachable!()
@@ -2437,9 +2453,14 @@ mod core {
             {
                 cm.features.allow_warped_motion = false;
             }
-            let do_hash = !f.stat_gen
-                && f.use_hash_me
-                && (cpi.sf.rt_sf.use_nonrd_pick_mode == 0 || cpi.sf.rt_sf.rt_use_intrabc != 0);
+            let do_hash = should_build_intrabc_hash_table(
+                f.stat_gen,
+                cm.features.allow_screen_content_tools,
+                cm.features.allow_intrabc,
+                f.intra_only,
+                cpi.sf.rt_sf.use_nonrd_pick_mode,
+                cpi.sf.rt_sf.rt_use_intrabc,
+            );
             let mut max_sb = 1_i32 << (f.sp.mib_size_log2 + MI_SIZE_LOG2);
             if cpi.sf.mv_sf.hash_max_8x8_intrabc_blocks != 0 {
                 max_sb = max_sb.min(8);
@@ -2924,7 +2945,6 @@ mod env {
         pub stat_gen: bool,
         pub stat_2p: bool,
         pub intra_only: bool,
-        pub use_hash_me: bool,
         pub num_planes: i32,
         pub warped_prob: i32,
         pub ut_idx: usize,
@@ -3097,18 +3117,42 @@ mod env {
             }
             RowOp::TileFinish => (*tile).abs_sum_level = (*td).abs_sum_level,
             RowOp::SetTokStart(sbr, off) => {
+                assert!(
+                    (0..MAX_TILE_ROWS as i32).contains(&e.tile_row)
+                        && (0..MAX_TILE_COLS as i32).contains(&e.tile_col)
+                );
                 let tk = &raw const (*cpi).token_info;
-                e.tok = (*tk).tile_tok[e.tile_row as usize][e.tile_col as usize].offset(off);
+                let root = (*tk).tile_tok[0][0];
+                let base = (*tk).tile_tok[e.tile_row as usize][e.tile_col as usize];
+                assert!(
+                    !root.is_null()
+                        && !base.is_null()
+                        && off >= 0
+                        && base.offset_from(root) >= 0
+                        && (base.offset_from(root) + off) <= (*tk).tokens_allocated as isize
+                );
+                e.tok = base.offset(off);
                 let tp = (*tk).tplist[e.tile_row as usize][e.tile_col as usize];
                 if !tp.is_null() {
+                    let sb_rows = av1_get_sb_rows_in_tile(cm, ti);
+                    assert!(sbr >= 0 && sbr < sb_rows);
                     (*tp.offset(sbr as isize)).start = e.tok;
                 }
                 out = RowOut::Bool(!tp.is_null());
             }
             RowOp::SetTokEnd(sbr) => {
-                let ent = (*cpi).token_info.tplist[e.tile_row as usize][e.tile_col as usize]
-                    .offset(sbr as isize);
-                (*ent).count = e.tok.offset_from((*ent).start) as u32;
+                assert!(
+                    (0..MAX_TILE_ROWS as i32).contains(&e.tile_row)
+                        && (0..MAX_TILE_COLS as i32).contains(&e.tile_col)
+                );
+                let tp = (*cpi).token_info.tplist[e.tile_row as usize][e.tile_col as usize];
+                let sb_rows = av1_get_sb_rows_in_tile(cm, ti);
+                assert!(!tp.is_null() && sbr >= 0 && sbr < sb_rows);
+                let ent = tp.offset(sbr as isize);
+                assert!(!e.tok.is_null() && !(*ent).start.is_null());
+                let diff = e.tok.offset_from((*ent).start);
+                assert!(diff >= 0 && diff <= (*cpi).token_info.tokens_allocated as isize);
+                (*ent).count = diff as u32;
                 out = RowOut::U32((*ent).count);
             }
             RowOp::ZeroLeftCtx => {
@@ -3129,14 +3173,30 @@ mod env {
                 }
                 out = RowOut::Bool(ex);
             }
-            RowOp::CopyRowCtx0 => *(*xd).tile_ctx = *(*x).row_ctx,
-            RowOp::AvgRowCtx(tr) => av1_avg_cdf_symbols(
-                (*xd).tile_ctx,
-                (*x).row_ctx.offset(tr as isize),
-                AVG_CDF_WEIGHT_LEFT,
-                AVG_CDF_WEIGHT_TOP_RIGHT,
-            ),
-            RowOp::SaveRowCtx(c) => *(*x).row_ctx.offset(c as isize) = *(*xd).tile_ctx,
+            RowOp::CopyRowCtx0 => {
+                let sb_cols = av1_get_sb_cols_in_tile(cm, ti);
+                assert!(!(*xd).tile_ctx.is_null() && !(*x).row_ctx.is_null() && sb_cols > 0);
+                *(*xd).tile_ctx = *(*x).row_ctx;
+            }
+            RowOp::AvgRowCtx(tr) => {
+                let sb_cols = av1_get_sb_cols_in_tile(cm, ti);
+                assert!(
+                    !(*xd).tile_ctx.is_null() && !(*x).row_ctx.is_null() && tr >= 0 && tr < sb_cols
+                );
+                av1_avg_cdf_symbols(
+                    (*xd).tile_ctx,
+                    (*x).row_ctx.offset(tr as isize),
+                    AVG_CDF_WEIGHT_LEFT,
+                    AVG_CDF_WEIGHT_TOP_RIGHT,
+                );
+            }
+            RowOp::SaveRowCtx(c) => {
+                let sb_cols = av1_get_sb_cols_in_tile(cm, ti);
+                assert!(
+                    !(*xd).tile_ctx.is_null() && !(*x).row_ctx.is_null() && c >= 0 && c < sb_cols
+                );
+                *(*x).row_ctx.offset(c as isize) = *(*xd).tile_ctx;
+            }
             RowOp::SyncWrite(r, c, cols) => (*cpi)
                 .mt_info
                 .enc_row_mt
@@ -3266,11 +3326,18 @@ mod env {
                 );
             }
             RowOp::SetCellDeltaLf(r, c, dlf, lfc) => {
-                let cell = (*cm).mi_params.mi_alloc.offset(get_mi_grid_idx(
-                    &raw const (*cm).mi_params,
-                    r,
-                    c,
-                ) as isize);
+                let mp = &raw const (*cm).mi_params;
+                assert!(
+                    !(*mp).mi_alloc.is_null()
+                        && r >= 0
+                        && c >= 0
+                        && r < (*mp).mi_rows
+                        && c < (*mp).mi_cols
+                        && lfc <= FRAME_LF_COUNT as usize
+                );
+                let idx = get_mi_grid_idx(mp, r, c);
+                assert!(idx >= 0 && idx < (*mp).mi_alloc_size);
+                let cell = (*mp).mi_alloc.offset(idx as isize);
                 (*cell).delta_lf_from_base = dlf;
                 (&mut (*cell).delta_lf)[..lfc].fill(dlf);
             }
@@ -3279,11 +3346,16 @@ mod env {
             }
             RowOp::QueryDeltaQ(k, r, c) => {
                 out = RowOut::I32(match k {
-                    DeltaQKind::Ducky(i) => *(*cpi)
-                        .ducky_encode_info
-                        .frame_info
-                        .superblock_encode_qindex
-                        .offset(i),
+                    DeltaQKind::Ducky(i) => {
+                        let q_ptr = (*cpi).ducky_encode_info.frame_info.superblock_encode_qindex;
+                        let sp = (*cm).seq_params;
+                        let sb_rows =
+                            ((*cm).mi_params.mi_rows + (*sp).mib_size - 1) >> (*sp).mib_size_log2;
+                        let sb_cols =
+                            ((*cm).mi_params.mi_cols + (*sp).mib_size - 1) >> (*sp).mib_size_log2;
+                        assert!(!q_ptr.is_null() && i >= 0 && i < (sb_rows * sb_cols) as isize);
+                        *q_ptr.offset(i)
+                    }
                     DeltaQKind::Perceptual => {
                         let en = if DELTA_Q_PERCEPTUAL_MODULATION == 1 {
                             av1_block_wavelet_energy_level(cpi, x, sb)
@@ -3355,9 +3427,13 @@ mod env {
                 av1_choose_var_based_partitioning(cpi, ti, td, x, r, c);
             }
             RowOp::SetCdefStrength(mr, mc, r, c) => {
-                let cell = *mi_at(mr, mc).offset(
-                    (r * MI_SIZE_64X64 * (*cm).mi_params.mi_stride + c * MI_SIZE_64X64) as isize,
-                );
+                let mp = &raw const (*cm).mi_params;
+                assert!(!(*mp).mi_grid_base.is_null() && mr >= 0 && mc >= 0 && r >= 0 && c >= 0);
+                let gidx = get_mi_grid_idx(mp, mr, mc)
+                    + r * MI_SIZE_64X64 * (*mp).mi_stride
+                    + c * MI_SIZE_64X64;
+                assert!(gidx >= 0 && gidx < (*mp).mi_grid_size);
+                let cell = *(*mp).mi_grid_base.offset(gidx as isize);
                 if !cell.is_null() {
                     (*cell).set_cdef_strength(1);
                 }
@@ -3485,6 +3561,16 @@ mod env {
             }
             RowOp::InterModeDataFit => av1_inter_mode_data_fit(tile, (*x).rdmult),
             RowOp::ReadSad64(idx, nc, is_128) => {
+                let len = (*cpi).src_sad_blk_alloc_size as isize;
+                assert!(!(*cpi).src_sad_blk_64x64.is_null() && idx >= 0 && nc >= 0);
+                if is_128 {
+                    assert!(idx
+                        .checked_add(nc)
+                        .and_then(|v| v.checked_add(1))
+                        .is_some_and(|m| m < len));
+                } else {
+                    assert!(idx < len);
+                }
                 let d = (*cpi).src_sad_blk_64x64.offset(idx);
                 out = RowOut::U64(if is_128 {
                     (*d).wrapping_add(*d.offset(1))
@@ -3569,7 +3655,14 @@ mod env {
             }
             FrameOp::AllocMbData => av1_alloc_mb_data(cpi, x.cast()),
             FrameOp::EncodeSingleTile(r, c) => {
-                let d = (*cpi).tile_data.offset((r * (*cm).tiles.cols + c) as isize);
+                let tc = (*cm).tiles.cols;
+                assert!(
+                    !(*cpi).tile_data.is_null()
+                        && (0..(*cm).tiles.rows).contains(&r)
+                        && (0..tc).contains(&c)
+                        && (r * tc + c) < (*cpi).allocated_tiles
+                );
+                let d = (*cpi).tile_data.offset((r * tc + c) as isize);
                 ((*xd).tile_ctx, (*x).tile_pb_ctx) = (&raw mut (*d).tctx, &raw mut (*d).tctx);
                 av1_init_rtc_counters(x);
                 av1_encode_tile(cpi, td, r, c);
@@ -3669,9 +3762,15 @@ mod env {
                 }));
             }
             FrameOp::ReadTemporalMv(rh, ch, dist, hp, int) => {
-                let rm = (*cm)
-                    .tpl_mvs
-                    .offset((rh * ((*cm).mi_params.mi_stride >> 1) + ch) as isize);
+                let idx = rh * ((*cm).mi_params.mi_stride >> 1) + ch;
+                assert!(
+                    !(*cm).tpl_mvs.is_null()
+                        && rh >= 0
+                        && ch >= 0
+                        && idx >= 0
+                        && idx < (*cm).tpl_mvs_mem_size
+                );
+                let rm = (*cm).tpl_mvs.offset(idx as isize);
                 out = FrameOut::OptMv(((*rm).mfmv0.as_int != INVALID_MV as u32).then(|| {
                     let mut mv = int_mv { as_int: 0 };
                     av1_get_mv_projection(
@@ -3731,9 +3830,23 @@ mod env {
                     );
                 }
                 av1_generate_block_2x2_hash_value((*cpi).source, b0);
+                e.hash_dims = (pw, ph);
                 out = FrameOut::I32Pair(pw, ph);
             }
             FrameOp::HashStep(sz, add, si, pw, ph) => {
+                assert!(
+                    si < 2
+                        && !e.hash_bufs[0].is_null()
+                        && !e.hash_bufs[1].is_null()
+                        && !(*cpi).source.is_null()
+                        && pw == e.hash_dims.0
+                        && ph == e.hash_dims.1
+                        && pw > 0
+                        && ph > 0
+                        && sz >= 4
+                        && sz <= 128
+                        && (sz as u32).is_power_of_two()
+                );
                 let hi = &raw mut (*x).intrabc_hash_info;
                 av1_generate_block_hash_value(
                     hi,
@@ -3757,6 +3870,7 @@ mod env {
                     aom_free(b.cast());
                 }
                 e.hash_bufs = [ptr::null_mut(); 2];
+                e.hash_dims = (0, 0);
                 if err {
                     aom_internal_error(
                         (*cm).error,
@@ -4060,6 +4174,7 @@ mod env {
         pre_tok: *mut TokenExtra,
         tplist: *mut TokenList,
         hash_bufs: [*mut u32; 2],
+        hash_dims: (i32, i32),
         _m: PhantomData<&'a ()>,
     }
 
@@ -4074,6 +4189,7 @@ mod env {
                 pre_tok: ptr::null_mut(),
                 tplist: ptr::null_mut(),
                 hash_bufs: [ptr::null_mut(); 2],
+                hash_dims: (0, 0),
                 _m: PhantomData,
             }
         }
@@ -4106,7 +4222,6 @@ mod env {
                     stat_gen: is_stat_generation_stage(c) != 0,
                     stat_2p: is_stat_consumption_stage_twopass(c) != 0,
                     intra_only: frame_is_intra_only(cm) != 0,
-                    use_hash_me: av1_use_hash_me(c) != 0,
                     num_planes: av1_num_planes(cm),
                     warped_prob: (*p).frame_probs.warped_probs[ut_idx],
                     ut_idx,
@@ -4383,5 +4498,158 @@ mod tests {
             FORCE_ZMV_SKIP_128X128_BLK_DIFF as u32
         );
         assert!(thresh[BLOCK_4X4 as usize] <= 64);
+    }
+
+    #[test]
+    fn should_build_intrabc_hash_table_respects_disabled_intrabc() {
+        // N1 regression: `do_hash` must reflect `allow_intrabc` AFTER superres
+        // and `enable_intrabc = 0` clear it.
+        assert!(should_build_intrabc_hash_table(
+            false, true, true, true, 0, 0
+        ));
+        assert!(!should_build_intrabc_hash_table(
+            false, true, false, true, 0, 0
+        ));
+        assert!(!should_build_intrabc_hash_table(
+            false, false, true, true, 0, 0
+        ));
+        assert!(!should_build_intrabc_hash_table(
+            false, true, true, false, 0, 0
+        ));
+        assert!(!should_build_intrabc_hash_table(
+            true, true, true, true, 0, 0
+        ));
+        assert!(!should_build_intrabc_hash_table(
+            false, true, true, true, 1, 0
+        ));
+        assert!(should_build_intrabc_hash_table(
+            false, true, true, true, 1, 1
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn save_row_ctx_rejects_out_of_bounds_index() {
+        // B5 Rule A Miri regression: out-of-bounds `SaveRowCtx(3)` on a 1-SB
+        // tile with a 1-entry `row_ctx` must panic cleanly without UB.
+        // SAFETY: All structs are zero-initialized and live for the duration of
+        // the `RowEnv` call (and dropped automatically on unwind).
+        unsafe {
+            let mut seq: SequenceHeader = ::core::mem::zeroed();
+            seq.mib_size_log2 = 4; // 64x64 SB = 16 MI units
+            seq.sb_size = BLOCK_64X64;
+
+            let mut tile_ctx: FRAME_CONTEXT = ::core::mem::zeroed();
+            let mut row_ctx = [::core::mem::zeroed::<FRAME_CONTEXT>(); 1];
+
+            let mut tile: TileDataEnc = ::core::mem::zeroed();
+            tile.tile_info.mi_col_start = 0;
+            tile.tile_info.mi_col_end = 16; // 1 SB column
+
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.common.seq_params = &raw mut seq;
+            cpi.common.tiles.cols = 1;
+            cpi.common.tiles.rows = 1;
+            cpi.tile_data = &raw mut tile;
+            cpi.allocated_tiles = 1;
+
+            let mut td: Box<ThreadData> = Box::new(::core::mem::zeroed());
+            td.mb.row_ctx = row_ctx.as_mut_ptr();
+            td.mb.e_mbd.tile_ctx = &raw mut tile_ctx;
+
+            let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
+            env.op(super::env::RowOp::SaveRowCtx(3));
+        }
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn screen_content_intra_with_intrabc_disabled_skips_hash_table() {
+        // End-to-end N1 regression: encoding a screen-content intra frame with
+        // `AV1E_SET_ENABLE_INTRABC = 0` must NOT build `intrabc_hash_table`
+        // (leaving `crc_initialized == 0` and `p_lookup_table.is_null()`), while
+        // `AV1E_SET_ENABLE_INTRABC = 1` does initialize it (`crc_initialized == 1`).
+        use crate::aom::aom_codec::aom_codec_control;
+        use crate::aom::aom_encoder::{enc_config_default, enc_encode, enc_open};
+        use crate::aom::aom_image::{aom_img_alloc_with_cb, aom_img_free};
+
+        let run_case = |enable_intrabc: i32| -> (i32, bool) {
+            let mut raw_cfg = enc_config_default(AOM_USAGE_ALL_INTRA).expect("default cfg");
+            raw_cfg.0.g_w = 64;
+            raw_cfg.0.g_h = 64;
+            raw_cfg.0.g_threads = 1;
+            raw_cfg.0.g_lag_in_frames = 0;
+
+            let mut ctx = enc_open(&raw_cfg.0, 0).expect("open encoder");
+            // SAFETY: Standard libaom encoder control/image/encode sequence on a
+            // valid 64x64 I420 frame.
+            unsafe {
+                assert_eq!(
+                    aom_codec_control(
+                        &raw mut ctx.ctx,
+                        AV1E_SET_TUNE_CONTENT as i32,
+                        AOM_CONTENT_SCREEN as i32
+                    ),
+                    AOM_CODEC_OK
+                );
+                assert_eq!(
+                    aom_codec_control(
+                        &raw mut ctx.ctx,
+                        AV1E_SET_ENABLE_INTRABC as i32,
+                        enable_intrabc
+                    ),
+                    AOM_CODEC_OK
+                );
+                assert_eq!(
+                    aom_codec_control(&raw mut ctx.ctx, AOME_SET_CPUUSED as i32, 6_i32),
+                    AOM_CODEC_OK
+                );
+
+                let img = aom_img_alloc_with_cb(
+                    ::core::ptr::null_mut(),
+                    AOM_IMG_FMT_I420,
+                    64,
+                    64,
+                    1,
+                    None,
+                    ::core::ptr::null_mut(),
+                );
+                assert!(!img.is_null());
+                // Fill with sharp screen-like step pattern.
+                for r in 0..64 {
+                    let row = (*img).planes[0].offset((r * (*img).stride[0]) as isize);
+                    for c in 0..64 {
+                        *row.offset(c as isize) = if (r / 8 + c / 8) % 2 == 0 { 20 } else { 235 };
+                    }
+                }
+                enc_encode(&mut ctx, Some(&*img), 0, 1, 0).expect("encode frame");
+
+                let priv_ctx =
+                    ctx.ctx.priv_0 as *const crate::av1::av1_cx_iface::aom_codec_alg_priv;
+                let cpi = (*(*priv_ctx).ppi).cpi;
+                let hi = &(*cpi).td.mb.intrabc_hash_info;
+                let res = (
+                    hi.crc_initialized,
+                    hi.intrabc_hash_table.p_lookup_table.is_null(),
+                );
+
+                aom_img_free(img);
+                res
+            }
+        };
+
+        let (crc_off, table_null_off) = run_case(0);
+        assert_eq!(
+            crc_off, 0,
+            "hash table must not be initialized when enable_intrabc=0"
+        );
+        assert!(table_null_off);
+
+        let (crc_on, table_null_on) = run_case(1);
+        assert_eq!(
+            crc_on, 1,
+            "hash table should initialize when screen-content intrabc is enabled"
+        );
+        assert!(table_null_on, "hash table is cleaned up after frame encode");
     }
 }

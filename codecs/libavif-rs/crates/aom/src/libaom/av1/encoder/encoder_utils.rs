@@ -2217,6 +2217,7 @@ mod env {
                 out = Out::ScaledFbState(force, info.y_w, info.y_h);
             }
             Op::ReallocNewFb(force) => {
+                assert!(!e.cur_new_fb.is_null());
                 let (fb, sp) = (e.cur_new_fb, (*cm).seq_params);
                 if aom_realloc_frame_buffer(
                     &raw mut (*fb).buf,
@@ -2243,6 +2244,7 @@ mod env {
                 out = Out::Dims4(i.y_w, i.y_h, i.uv_w, i.uv_h);
             }
             Op::ResizeNewFb(opt, flt, ph, bd, np) => {
+                assert!(!e.cur_new_fb.is_null() && !e.cur_ref_yv12.is_null());
                 let dst = &raw mut (*e.cur_new_fb).buf;
                 if opt {
                     av1_resize_and_extend_frame_c(e.cur_ref_yv12, dst, flt, ph, np);
@@ -2254,7 +2256,7 @@ mod env {
                 }
             }
             Op::CommitScaledFb(slot) => {
-                assert!(slot < INTER_REFS_PER_FRAME as usize);
+                assert!(slot < INTER_REFS_PER_FRAME as usize && !e.cur_new_fb.is_null());
                 (*c).scaled_ref_buf[slot] = e.cur_new_fb;
                 alloc_frame_mvs(cm, e.cur_new_fb);
             }

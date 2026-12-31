@@ -2287,12 +2287,20 @@ mod env {
             }
             Op::ReadArgsInterIntraMode => {
                 let r = (*mbmi).ref_frame[0] as usize;
-                assert!(r < REF_FRAMES as usize);
+                assert!(
+                    !args.is_null()
+                        && !(*args).inter_intra_mode.is_null()
+                        && r < REF_FRAMES as usize
+                );
                 out = Out::InterIntraMode(*(*args).inter_intra_mode.add(r));
             }
             Op::WriteArgsInterIntraMode(m) => {
                 let r = (*mbmi).ref_frame[0] as usize;
-                assert!(r < REF_FRAMES as usize);
+                assert!(
+                    !args.is_null()
+                        && !(*args).inter_intra_mode.is_null()
+                        && r < REF_FRAMES as usize
+                );
                 *(*args).inter_intra_mode.add(r) = m;
             }
             Op::BuildIntraForInterIntra(bs) => av1_build_intra_predictors_for_interintra(
@@ -2624,6 +2632,7 @@ mod env {
                 ]);
             }
             Op::FillDistWtdSegMask => {
+                assert!(!(*xd).seg_mask.is_null());
                 let (mut fwd, mut bck, mut udw) = (0, 0, 0);
                 av1_dist_wtd_comp_weight_assign(
                     cm,
@@ -2636,6 +2645,7 @@ mod env {
                 ptr::write_bytes((*xd).seg_mask, (fwd * 4) as u8, 2 * MAX_SB_SQUARE as usize);
             }
             Op::FillConstSegMask(v) => {
+                assert!(!(*xd).seg_mask.is_null());
                 ptr::write_bytes((*xd).seg_mask, v, 2 * MAX_SB_SQUARE as usize)
             }
             Op::BuildSingleInterPreds(bs) => {

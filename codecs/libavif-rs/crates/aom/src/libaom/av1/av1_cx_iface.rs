@@ -2247,12 +2247,17 @@ mod core {
         write_c_string(dst, &buf);
     }
 
-    pub(super) fn copy_gop_info(gop_info: &mut aom_gop_info_t, gf_group: &GF_GROUP) {
-        gop_info.gop_size = gf_group.size;
-        for i in 0..(gf_group.size.max(0) as usize) {
+    pub(super) fn copy_gop_info(
+        gop_info: &mut aom_gop_info_t,
+        gf_size: i32,
+        display_idx: &[i32; 250],
+        layer_depth: &[i32; 250],
+    ) {
+        gop_info.gop_size = gf_size;
+        for i in 0..(gf_size.max(0) as usize).min(250) {
             gop_info.coding_index[i] = i as i32;
-            gop_info.display_index[i] = gf_group.display_idx[i];
-            gop_info.layer_depth[i] = gf_group.layer_depth[i];
+            gop_info.display_index[i] = display_idx[i];
+            gop_info.layer_depth[i] = layer_depth[i];
         }
     }
 
@@ -3657,19 +3662,8 @@ mod core {
         AOM_CODEC_OK
     }
 
-    pub(super) fn encoder_destroy(mut env: super::env::CxEnv<'_>) -> aom_codec_err_t {
-        let has_ppi = env.with_ctx(|c| !c.ppi.is_null());
-        env.op(super::env::CxOp::FreeCxAndExtraStrings);
-        if has_ppi {
-            for i in 0..(MAX_PARALLEL_FRAMES - 1) as usize {
-                env.op(super::env::CxOp::FreeParallelCxData(i));
-            }
-            for i in 0..MAX_PARALLEL_FRAMES as usize {
-                env.op(super::env::CxOp::DestroyParallelComp(i));
-            }
-            env.op(super::env::CxOp::DestroyLapAndPrimary);
-        }
-        env.finish_destroy();
+    pub(super) fn encoder_destroy(env: super::env::CxEnv<'_>) -> aom_codec_err_t {
+        env.destroy();
         AOM_CODEC_OK
     }
 
@@ -3982,7 +3976,7 @@ mod core {
         env: &mut super::env::CxEnv<'_>,
         gop: &mut aom_gop_info_t,
     ) -> aom_codec_err_t {
-        env.with_ppi(|_, p| copy_gop_info(gop, p.gf_group));
+        env.with_ppi(|_, p| copy_gop_info(gop, p.gf_size, p.gf_display_idx, p.gf_layer_depth));
         AOM_CODEC_OK
     }
 
@@ -4671,11 +4665,6 @@ mod env {
         InitEnc(u32, aom_rc_mode),
         InitPrimaryAndStats(i32, i32),
         CreateComp(usize, bool, i32),
-        FreeCxAndExtraStrings,
-        FreeParallelCxData(usize),
-        DestroyParallelComp(usize),
-        DestroyLapAndPrimary,
-        FreeStatsAndCtx,
         ComputeNumFp(bool),
         WritePpiDetailAndLink(&'b [c_char; 200]),
         CheckCbrUpdateAllowed,
@@ -4743,7 +4732,9 @@ mod env {
 
     pub(super) struct PpiFields<'a> {
         pub seq_params: &'a SequenceHeader,
-        pub gf_group: &'a GF_GROUP,
+        pub gf_size: i32,
+        pub gf_display_idx: &'a [i32; 250],
+        pub gf_layer_depth: &'a [i32; 250],
         pub rtc_ref: &'a mut RTC_REF,
         pub num_fp_contexts: &'a mut i32,
         pub number_spatial_layers: &'a mut u32,
@@ -4806,8 +4797,61 @@ mod env {
         }
 
         #[inline]
-        pub(super) fn finish_destroy(mut self) {
-            self.op(CxOp::FreeStatsAndCtx);
+        pub(super) fn destroy(self) {
+            // SAFETY: `self` is consumed by value so no subsequent `CxEnv` method can
+            // observe freed or dangling pointers; `CxEnv::new` guaranteed `self.ctx` is
+            // valid and exclusively owned.
+            unsafe {
+                let ctx = self.ctx;
+                if ctx.is_null() {
+                    return;
+                }
+                free((*ctx).cx_data.cast());
+                (*ctx).cx_data = ::core::ptr::null_mut();
+                (*ctx).cx_data_sz = 0;
+                for (def, p) in core::extra_cfg_string_slots(&(*ctx).extra_cfg) {
+                    if p != def {
+                        aom_free(p as *mut c_void);
+                    }
+                }
+                core::clear_extra_cfg_strings(&mut (*ctx).extra_cfg);
+                let ppi = (*ctx).ppi;
+                if !ppi.is_null() {
+                    for i in 0..(MAX_PARALLEL_FRAMES - 1) as usize {
+                        let sl = &raw mut (*ppi).parallel_frames_data[i];
+                        if !(*sl).cx_data.is_null() {
+                            free((*sl).cx_data.cast());
+                            (*sl).cx_data = ::core::ptr::null_mut();
+                            (*sl).cx_data_sz = 0;
+                        }
+                    }
+                    for i in 0..MAX_PARALLEL_FRAMES as usize {
+                        av1_destroy_context_and_bufferpool(
+                            (*ppi).parallel_cpi[i],
+                            &raw mut (*ctx).buffer_pool,
+                        );
+                        (*ppi).parallel_cpi[i] = ::core::ptr::null_mut();
+                    }
+                    (*ppi).cpi = ::core::ptr::null_mut();
+                    if !(*ppi).cpi_lap.is_null() {
+                        av1_destroy_context_and_bufferpool(
+                            (*ppi).cpi_lap,
+                            &raw mut (*ctx).buffer_pool_lap,
+                        );
+                        (*ppi).cpi_lap = ::core::ptr::null_mut();
+                    }
+                    av1_remove_primary_compressor(ppi);
+                    (*ctx).ppi = ::core::ptr::null_mut();
+                }
+                let sbc = &raw mut (*ctx).stats_buf_context;
+                aom_free((*sbc).total_left_stats.cast());
+                (*sbc).total_left_stats = ::core::ptr::null_mut();
+                aom_free((*sbc).total_stats.cast());
+                (*sbc).total_stats = ::core::ptr::null_mut();
+                aom_free((*ctx).frame_stats_buffer.cast());
+                (*ctx).frame_stats_buffer = ::core::ptr::null_mut();
+                aom_free(ctx.cast());
+            }
         }
 
         #[inline(always)]
@@ -4824,8 +4868,9 @@ mod env {
 
         #[inline(always)]
         pub(super) fn with_ctx<R>(&mut self, f: impl FnOnce(&mut aom_codec_alg_priv) -> R) -> R {
-            // SAFETY: `ctx` is exclusively owned by the caller thread for `'a` and does not
-            // overlap `(*ctx).ppi`; the borrow ends before any raw-pointer call.
+            assert!(!self.ctx.is_null());
+            // SAFETY: `ctx` is non-null, exclusively owned by the caller thread for `'a`, and
+            // does not overlap `(*ctx).ppi`; the borrow ends before any raw-pointer call.
             unsafe { f(&mut *self.ctx) }
         }
 
@@ -4834,9 +4879,17 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut aom_codec_alg_priv, &mut AV1_COMP) -> R,
         ) -> R {
-            // SAFETY: `ctx` and `(*(*ctx).ppi).cpi` are distinct exclusively owned heap structs,
-            // both disjoint from `(*(*ctx).ppi).error.detail`; borrows end on return.
-            unsafe { f(&mut *self.ctx, &mut *(*(*self.ctx).ppi).cpi) }
+            assert!(!self.ctx.is_null());
+            // SAFETY: `ctx` and `(*(*ctx).ppi).cpi` are asserted non-null, distinct exclusively
+            // owned heap structs, both disjoint from `(*(*ctx).ppi).error.detail`; borrows end
+            // on return.
+            unsafe {
+                let ppi = (*self.ctx).ppi;
+                assert!(!ppi.is_null());
+                let cpi = (*ppi).cpi;
+                assert!(!cpi.is_null());
+                f(&mut *self.ctx, &mut *cpi)
+            }
         }
 
         #[inline(always)]
@@ -4844,15 +4897,21 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut aom_codec_alg_priv, PpiFields<'_>) -> R,
         ) -> R {
+            assert!(!self.ctx.is_null());
             // SAFETY: `ctx` and disjoint non-`error` fields of `(*ctx).ppi` are exclusively
             // accessed on the encoder API thread; `(*ppi).error` is never borrowed here so
-            // `(*ctx).base.err_detail` provenance remains valid.
+            // `(*ctx).base.err_detail` provenance remains valid, and `gf_group` is projected
+            // only to disjoint leaf arrays (`display_idx`, `layer_depth`) via raw pointers.
             unsafe {
                 let p = (*self.ctx).ppi;
+                assert!(!p.is_null());
                 let lap = (*p).cpi_lap;
+                let g = &raw const (*p).gf_group;
                 let fields = PpiFields {
                     seq_params: &(*p).seq_params,
-                    gf_group: &(*p).gf_group,
+                    gf_size: (*g).size,
+                    gf_display_idx: &*(&raw const (*g).display_idx),
+                    gf_layer_depth: &*(&raw const (*g).layer_depth),
                     rtc_ref: &mut (*p).rtc_ref,
                     num_fp_contexts: &mut (*p).num_fp_contexts,
                     number_spatial_layers: &mut (*p).number_spatial_layers,
@@ -4896,9 +4955,13 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
         ) -> aom_codec_err_t {
-            // SAFETY: `(*self.ctx).ppi` is initialized; `f` uses only `Copy` locals across longjmp.
+            assert!(!self.ctx.is_null());
+            // SAFETY: `(*self.ctx).ppi` is asserted non-null and initialized; `f` uses only
+            // `Copy` locals across longjmp.
             unsafe {
-                let err = &raw mut (*(*self.ctx).ppi).error;
+                let ppi = (*self.ctx).ppi;
+                assert!(!ppi.is_null());
+                let err = &raw mut (*ppi).error;
                 trap_err(self, err, f)
             }
         }
@@ -4909,14 +4972,21 @@ mod env {
             t: CpiTarget,
             f: impl FnOnce(&mut CxEnv<'_>) -> aom_codec_err_t,
         ) -> aom_codec_err_t {
-            // SAFETY: target compressor and its `common.error` are live; `f` uses only `Copy` locals.
+            assert!(!self.ctx.is_null());
+            // SAFETY: target compressor and its `common.error` are asserted non-null and live;
+            // `f` uses only `Copy` locals.
             unsafe {
                 let ppi = (*self.ctx).ppi;
+                assert!(!ppi.is_null());
                 let c = match t {
                     CpiTarget::Main => (*ppi).cpi,
-                    CpiTarget::Parallel(i) => (*ppi).parallel_cpi[i],
+                    CpiTarget::Parallel(i) => {
+                        assert!(i < MAX_PARALLEL_FRAMES as usize);
+                        (*ppi).parallel_cpi[i]
+                    }
                     CpiTarget::Lap => (*ppi).cpi_lap,
                 };
+                assert!(!c.is_null() && !(*c).common.error.is_null());
                 trap_err(self, (*c).common.error, f)
             }
         }
@@ -4962,13 +5032,18 @@ mod env {
     unsafe fn dispatch_cx(env: &mut CxEnv<'_>, op: CxOp<'_>) -> CxOut {
         assert!(!env.ctx.is_null());
         let (ctx, ppi) = (env.ctx, (*env.ctx).ppi);
-        let cpi_of = |t: CpiTarget| match t {
-            CpiTarget::Main => (*ppi).cpi,
-            CpiTarget::Parallel(i) => {
-                assert!(i < MAX_PARALLEL_FRAMES as usize);
-                (*ppi).parallel_cpi[i]
-            }
-            CpiTarget::Lap => (*ppi).cpi_lap,
+        let cpi_of = |t: CpiTarget| {
+            assert!(!ppi.is_null());
+            let c = match t {
+                CpiTarget::Main => (*ppi).cpi,
+                CpiTarget::Parallel(i) => {
+                    assert!(i < MAX_PARALLEL_FRAMES as usize);
+                    (*ppi).parallel_cpi[i]
+                }
+                CpiTarget::Lap => (*ppi).cpi_lap,
+            };
+            assert!(!c.is_null());
+            c
         };
         let mut out = CxOut::Unit;
         match op {
@@ -5070,60 +5145,10 @@ mod env {
                         (*(*ppi).twopass.stats_buf_ctx).stats_in_start;
                     if idx == 0 {
                         (*ppi).cpi = (*ppi).parallel_cpi[0];
+                        env.cur_cpi = (*ppi).cpi;
                     }
                 }
                 out = CxOut::Err(r);
-            }
-            CxOp::FreeCxAndExtraStrings => {
-                free((*ctx).cx_data.cast());
-                (*ctx).cx_data = ::core::ptr::null_mut();
-                (*ctx).cx_data_sz = 0;
-                for (def, p) in core::extra_cfg_string_slots(&(*ctx).extra_cfg) {
-                    if p != def {
-                        aom_free(p as *mut c_void);
-                    }
-                }
-                core::clear_extra_cfg_strings(&mut (*ctx).extra_cfg);
-            }
-            CxOp::FreeParallelCxData(i) => {
-                assert!(i < (MAX_PARALLEL_FRAMES - 1) as usize);
-                let sl = &raw mut (*ppi).parallel_frames_data[i];
-                if !(*sl).cx_data.is_null() {
-                    free((*sl).cx_data.cast());
-                    (*sl).cx_data = ::core::ptr::null_mut();
-                    (*sl).cx_data_sz = 0;
-                }
-            }
-            CxOp::DestroyParallelComp(i) => {
-                assert!(i < MAX_PARALLEL_FRAMES as usize);
-                av1_destroy_context_and_bufferpool(
-                    (*ppi).parallel_cpi[i],
-                    &raw mut (*ctx).buffer_pool,
-                );
-                (*ppi).parallel_cpi[i] = ::core::ptr::null_mut();
-            }
-            CxOp::DestroyLapAndPrimary => {
-                (*ppi).cpi = ::core::ptr::null_mut();
-                if !(*ppi).cpi_lap.is_null() {
-                    av1_destroy_context_and_bufferpool(
-                        (*ppi).cpi_lap,
-                        &raw mut (*ctx).buffer_pool_lap,
-                    );
-                    (*ppi).cpi_lap = ::core::ptr::null_mut();
-                }
-                av1_remove_primary_compressor(ppi);
-                (*ctx).ppi = ::core::ptr::null_mut();
-            }
-            CxOp::FreeStatsAndCtx => {
-                let sbc = &raw mut (*ctx).stats_buf_context;
-                aom_free((*sbc).total_left_stats.cast());
-                (*sbc).total_left_stats = ::core::ptr::null_mut();
-                aom_free((*sbc).total_stats.cast());
-                (*sbc).total_stats = ::core::ptr::null_mut();
-                aom_free((*ctx).frame_stats_buffer.cast());
-                (*ctx).frame_stats_buffer = ::core::ptr::null_mut();
-                aom_free(ctx.cast());
-                env.ctx = ::core::ptr::null_mut();
             }
             CxOp::ComputeNumFp(p0) => {
                 out = CxOut::I32(av1_compute_num_fp_contexts(
@@ -5325,6 +5350,7 @@ mod env {
                 out = CxOut::Err(av1_check_initial_width(cpi_of(t), hbd, sx, sy))
             }
             CxOp::ReceiveRaw(fl, sd, ts, te) => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
                 out = CxOut::Err(if av1_receive_raw_frame(c, fl, sd, ts, te) != 0 {
                     copy_err_to_ctx(ctx, (*c).common.error)
@@ -5333,7 +5359,12 @@ mod env {
                 });
             }
             CxOp::WorkerPrepQuery(pend) => {
-                assert!(pend <= (*ctx).cx_data_sz && (pend == 0 || !(*ctx).cx_data.is_null()));
+                assert!(
+                    !ppi.is_null()
+                        && !(*ppi).cpi.is_null()
+                        && pend <= (*ctx).cx_data_sz
+                        && (pend == 0 || !(*ctx).cx_data.is_null())
+                );
                 let (c, lap) = ((*ppi).cpi, (*ppi).cpi_lap);
                 (env.cur_cpi, env.cpi_data.cx_data, env.cpi_data.cx_data_sz) = (
                     c,
@@ -5360,7 +5391,7 @@ mod env {
                 );
             }
             CxOp::TeardownWorkers(nfp) => {
-                assert!((0..=MAX_PARALLEL_FRAMES).contains(&nfp));
+                assert!(!ppi.is_null() && (0..=MAX_PARALLEL_FRAMES).contains(&nfp));
                 av1_terminate_workers(ppi);
                 free_thread_data(ppi);
                 let mt = &raw mut (*ppi).p_mt_info;
@@ -5369,26 +5400,34 @@ mod env {
                 ((*mt).tile_thr_data, (*mt).workers, (*mt).num_workers) =
                     (::core::ptr::null_mut(), ::core::ptr::null_mut(), 0);
                 for j in 0..nfp as usize {
-                    aom_free((*(*ppi).parallel_cpi[j]).td.tctx.cast());
-                    (*(*ppi).parallel_cpi[j]).td.tctx = ::core::ptr::null_mut();
+                    let pc = (*ppi).parallel_cpi[j];
+                    if !pc.is_null() {
+                        aom_free((*pc).td.tctx.cast());
+                        (*pc).td.tctx = ::core::ptr::null_mut();
+                    }
                 }
             }
             CxOp::CreateAndInitWorkers(nw, fp_f) => {
+                assert!(!ppi.is_null());
                 av1_create_workers(ppi, nw);
                 av1_init_tile_thread_data(ppi, fp_f);
             }
             CxOp::CheckEncWorkers => {
+                assert!(!ppi.is_null());
                 out = CxOut::EncWorkerCheck(
                     (*ppi).p_mt_info.prev_num_enc_workers,
                     av1_get_num_mod_workers_for_alloc(&raw mut (*ppi).p_mt_info, MOD_ENC),
                 );
             }
             CxOp::ReinitTileThreadData(nfp, fp_f) => {
-                assert!((0..=MAX_PARALLEL_FRAMES).contains(&nfp));
+                assert!(!ppi.is_null() && (0..=MAX_PARALLEL_FRAMES).contains(&nfp));
                 free_thread_data(ppi);
                 for j in 0..nfp as usize {
-                    aom_free((*(*ppi).parallel_cpi[j]).td.tctx.cast());
-                    (*(*ppi).parallel_cpi[j]).td.tctx = ::core::ptr::null_mut();
+                    let pc = (*ppi).parallel_cpi[j];
+                    if !pc.is_null() {
+                        aom_free((*pc).td.tctx.cast());
+                        (*pc).td.tctx = ::core::ptr::null_mut();
+                    }
                 }
                 av1_init_tile_thread_data(ppi, fp_f);
             }
@@ -5407,6 +5446,7 @@ mod env {
                 }
             }
             CxOp::RunLapFrame => {
+                assert!(!ppi.is_null() && !(*ppi).cpi_lap.is_null());
                 let lap = (*ppi).cpi_lap;
                 if (*(*lap).ppi).b_freeze_internal_state != 0 {
                     av1_save_all_coding_context(lap);
@@ -5422,6 +5462,7 @@ mod env {
                 }
             }
             CxOp::MaybeRecomputeNumFpEndGop => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
                 if is_stat_consumption_stage(c) != 0
                     && (*ppi).gf_group.size > 0
@@ -5431,6 +5472,7 @@ mod env {
                 }
             }
             CxOp::EncodeOneStep => {
+                assert!(!ppi.is_null() && !env.cur_cpi.is_null());
                 let mut c = env.cur_cpi;
                 (
                     (*c).do_frame_data_update,
@@ -5493,7 +5535,9 @@ mod env {
             CxOp::WriteTemporalDelimiter(mv_off, len_sz) => {
                 let cap = (*ctx).cx_data_sz;
                 assert!(
-                    !(*ctx).cx_data.is_null()
+                    !ppi.is_null()
+                        && !env.cur_cpi.is_null()
+                        && !(*ctx).cx_data.is_null()
                         && env
                             .cpi_data
                             .frame_size
@@ -7869,6 +7913,56 @@ mod tests {
 
             aom_free(priv_ctx.cast());
             aom_free(ppi.cast());
+        }
+    }
+
+    #[test]
+    fn cx_env_destroy_handles_null_ppi_without_ub() {
+        // B5 Rule A Miri regression: teardown consumes `CxEnv` by value so no
+        // post-destroy call can observe freed/dangling `ctx`/`ppi`/`cur_cpi`.
+        // SAFETY: `priv_ctx` is allocated via `aom_calloc` with default extra_cfg
+        // string pointers and consumed by `CxEnv::destroy`.
+        unsafe {
+            let priv_ctx = aom_calloc(1, ::core::mem::size_of::<aom_codec_alg_priv>())
+                as *mut aom_codec_alg_priv;
+            assert!(!priv_ctx.is_null());
+            (*priv_ctx).extra_cfg = core::DEFAULT_EXTRA_CFG;
+            let env = super::env::CxEnv::new(priv_ctx, ::core::ptr::null(), ::core::ptr::null());
+            assert_eq!(core::encoder_destroy(env), AOM_CODEC_OK);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cx_env_with_cpi_panics_on_null_cpi() {
+        // B5 Rule A Miri regression: `with_cpi` must never form a null `&mut AV1_COMP`.
+        // SAFETY: Stack/Box structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            let mut priv_ctx: Box<aom_codec_alg_priv> = Box::new(::core::mem::zeroed());
+            priv_ctx.ppi = &raw mut *ppi;
+            let mut env = super::env::CxEnv::new(
+                &raw mut *priv_ctx,
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.with_cpi(|_, _| {});
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cx_env_with_ppi_panics_on_null_ppi() {
+        // B5 Rule A Miri regression: `with_ppi` must never dereference a null `ppi`.
+        // SAFETY: Box struct is zero-initialized and dropped on unwind.
+        unsafe {
+            let mut priv_ctx: Box<aom_codec_alg_priv> = Box::new(::core::mem::zeroed());
+            let mut env = super::env::CxEnv::new(
+                &raw mut *priv_ctx,
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.with_ppi(|_, _| {});
         }
     }
 }
