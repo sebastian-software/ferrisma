@@ -5062,12 +5062,14 @@ mod env {
                 out = CxOut::F64((*s.buf.cast::<FIRSTPASS_STATS>().add((n - 1) as usize)).count);
             }
             CxOp::ChangeConfigSeq => {
+                assert!(!ppi.is_null());
                 let mut chg = false;
                 av1_change_config_seq(ppi, &raw mut (*ctx).oxcf, &raw mut chg);
                 out = CxOut::SeqCfg(chg, (*ppi).num_fp_contexts, !(*ppi).cpi_lap.is_null());
             }
             CxOp::ChangeConfig(t, chg) => av1_change_config(cpi_of(t), &raw mut (*ctx).oxcf, chg),
             CxOp::CheckFpmt(uc) => {
+                assert!(!ppi.is_null() && (!uc || !(*ppi).cpi.is_null()));
                 av1_check_fpmt_config(
                     ppi,
                     if uc {
@@ -5118,7 +5120,7 @@ mod env {
                 out = CxOut::ErrAndI32(AOM_CODEC_OK, (*p).num_fp_contexts);
             }
             CxOp::CreateComp(idx, lap, lag) => {
-                assert!(idx < MAX_PARALLEL_FRAMES as usize);
+                assert!(!ppi.is_null() && idx < MAX_PARALLEL_FRAMES as usize);
                 let (dst, bp, stg) = if lap {
                     (
                         &raw mut (*ppi).cpi_lap,
@@ -5151,6 +5153,14 @@ mod env {
                 out = CxOut::Err(r);
             }
             CxOp::ComputeNumFp(p0) => {
+                assert!(
+                    !ppi.is_null()
+                        && if p0 {
+                            !(*ppi).parallel_cpi[0].is_null()
+                        } else {
+                            !(*ppi).cpi.is_null()
+                        }
+                );
                 out = CxOut::I32(av1_compute_num_fp_contexts(
                     ppi,
                     if p0 {
@@ -5161,6 +5171,7 @@ mod env {
                 ))
             }
             CxOp::WritePpiDetailAndLink(b) => {
+                assert!(!ppi.is_null());
                 ::core::ptr::copy_nonoverlapping(
                     b.as_ptr(),
                     (&raw mut (*ppi).error.detail).cast(),
@@ -5169,6 +5180,7 @@ mod env {
                 (*ctx).base.err_detail = (&raw const (*ppi).error.detail).cast();
             }
             CxOp::CheckCbrUpdateAllowed => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
                 out = CxOut::Bool(
                     is_one_pass_rt_params(c) != 0
@@ -5179,12 +5191,14 @@ mod env {
                 );
             }
             CxOp::FinishCbrBitrateUpdate => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
                 set_primary_rc_buffer_sizes(&raw mut (*c).oxcf, ppi);
                 av1_new_framerate(c, (*c).framerate);
                 check_reset_rc_flag(c);
             }
             CxOp::SetInternalSize(locked, h, v) => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
                 let ox = if locked {
                     &raw mut (*c).oxcf
@@ -5196,6 +5210,7 @@ mod env {
                 );
             }
             CxOp::ApplyPpiSvcCounts(nsl, ntl, chg) => {
+                assert!(!ppi.is_null() && (!chg || !(*ppi).cpi.is_null()));
                 ((*ppi).number_spatial_layers, (*ppi).number_temporal_layers) = (nsl, ntl);
                 if chg {
                     (*ppi).seq_params.operating_points_cnt_minus_1 = (nsl * ntl - 1) as i32;
@@ -5205,6 +5220,7 @@ mod env {
                 out = CxOut::Bool((*ppi).seq_params_locked != 0);
             }
             CxOp::AllocAndPopulateSvc(params, nsl, ntl, nl) => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
                 out = CxOut::OptI64(av1_alloc_layer_context(c, nl).then(|| {
                     (*ppi).use_svc = 1;
@@ -5217,19 +5233,24 @@ mod env {
                 }));
             }
             CxOp::UpdateSvcLocked(bw) => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
+                assert!(!(*c).common.error.is_null());
                 set_primary_rc_buffer_sizes(&raw mut (*c).oxcf, ppi);
                 av1_update_layer_context_change_config(c, bw);
                 (*(*c).common.error).setjmp = 0;
                 check_reset_rc_flag(c);
             }
             CxOp::InitSvcUnlocked(cnt) => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let c = (*ppi).cpi;
+                assert!(!(*c).common.error.is_null());
                 (*ppi).seq_params.operating_points_cnt_minus_1 = cnt;
                 av1_init_layer_context(c);
                 (*(*c).common.error).setjmp = 0;
             }
             CxOp::ValidateImgMeta => {
+                assert!(!env.img.is_null());
                 if let Err(msg) =
                     core::validate_img_metadata(&(*ctx).cfg, &(*ctx).extra_cfg, &*env.img)
                 {
@@ -5244,6 +5265,7 @@ mod env {
                 );
             }
             CxOp::ValidateHbdPlane(pl, mv) => {
+                assert!(!env.img.is_null() && (0..3).contains(&pl));
                 let base = (*env.img).planes[pl as usize];
                 if base.is_null() {
                     return CxOut::Err(AOM_CODEC_INVALID_PARAM);
@@ -5268,7 +5290,7 @@ mod env {
                 out = CxOut::Err(AOM_CODEC_OK);
             }
             CxOp::EnsureOneCxBuf(slot, sz) => {
-                assert!(slot < MAX_PARALLEL_FRAMES as usize);
+                assert!(slot < MAX_PARALLEL_FRAMES as usize && (slot == 0 || !ppi.is_null()));
                 let (p, s) = if slot == 0 {
                     (&raw mut (*ctx).cx_data, &raw mut (*ctx).cx_data_sz)
                 } else {
@@ -5290,6 +5312,7 @@ mod env {
                 out = CxOut::Bool(!(*p).is_null());
             }
             CxOp::ApplyFlagsAndCheckKf(fl) => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let (c, lap) = ((*ppi).cpi, (*ppi).cpi_lap);
                 if (*ppi).use_svc != 0 && (*c).svc.use_flexible_mode == 0 && fl == 0 {
                     av1_set_svc_fixed_mode(c);
@@ -5304,9 +5327,11 @@ mod env {
                 );
             }
             CxOp::PpiError(code, msg) => {
+                assert!(!ppi.is_null());
                 aom_internal_error_static(&raw mut (*ppi).error, code, msg)
             }
             CxOp::ImageToYuv(sd) => {
+                assert!(!env.img.is_null());
                 let r = image2yuvconfig(env.img, sd);
                 if (*ctx).cfg.monochrome != 0 {
                     sd.c2rust_unnamed_4.c2rust_unnamed.v_buffer = ::core::ptr::null_mut();
@@ -5317,6 +5342,7 @@ mod env {
                 out = CxOut::Err(r);
             }
             CxOp::SelectSbAndResize(w, h, nsl) => {
+                assert!(!ppi.is_null() && !(*ppi).cpi.is_null());
                 let ox = &raw mut (*(*ppi).cpi).oxcf;
                 out = CxOut::SbAndRsz(
                     av1_select_sb_size(ox, w, h, nsl),
@@ -5337,9 +5363,16 @@ mod env {
                 kf_zero,
                 alloc_pyr,
             } => {
+                assert!(
+                    !ppi.is_null()
+                        && !(*ppi).cpi.is_null()
+                        && (0..=MAX_PARALLEL_FRAMES).contains(&(*ppi).num_fp_contexts)
+                );
                 (*(*ppi).cpi).oxcf.border_in_pixels = bdr;
                 for i in 0..(*ppi).num_fp_contexts as usize {
-                    (*(*ppi).parallel_cpi[i]).oxcf.border_in_pixels = bdr;
+                    let pc = (*ppi).parallel_cpi[i];
+                    assert!(!pc.is_null());
+                    (*pc).oxcf.border_in_pixels = bdr;
                 }
                 (*ppi).lookahead = av1_lookahead_init(
                     w, h, sx, sy, hbd, lag, sbdr, byte_align, num_lap, kf_zero, alloc_pyr,
@@ -5568,6 +5601,7 @@ mod env {
                 env.cpi_data.frame_size = env.cpi_data.frame_size.wrapping_add(mv_off);
             }
             CxOp::ConvertToAnnexb => {
+                assert!(!ppi.is_null());
                 if av1_convert_sect5obus_to_annexb(
                     env.cpi_data.cx_data,
                     env.cpi_data.cx_data_sz,
@@ -5584,7 +5618,11 @@ mod env {
                 } else {
                     (env.cpi_data.cx_data, env.cpi_data.cx_data_sz)
                 };
-                assert!(!dst.is_null() && sz.checked_add(len_sz).is_some_and(|n| n <= cap));
+                assert!(
+                    !ppi.is_null()
+                        && !dst.is_null()
+                        && sz.checked_add(len_sz).is_some_and(|n| n <= cap)
+                );
                 ::core::ptr::copy(dst, dst.add(len_sz), sz);
                 if av1_write_uleb_obu_size(sz, dst, len_sz) != AOM_CODEC_OK as i32 {
                     aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
@@ -7963,6 +8001,40 @@ mod tests {
                 ::core::ptr::null(),
             );
             env.with_ppi(|_, _| {});
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cx_op_validate_img_meta_panics_on_null_img() {
+        // B5 Rule A Miri regression: `ValidateImgMeta` must panic cleanly when
+        // `CxEnv::new` was given a null `img`.
+        // SAFETY: Box struct is zero-initialized and dropped on unwind.
+        unsafe {
+            let mut priv_ctx: Box<aom_codec_alg_priv> = Box::new(::core::mem::zeroed());
+            let mut env = super::env::CxEnv::new(
+                &raw mut *priv_ctx,
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::CxOp::ValidateImgMeta);
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn cx_op_check_cbr_update_allowed_panics_on_null_ppi() {
+        // B5 Rule A Miri regression: `CheckCbrUpdateAllowed` must panic cleanly
+        // when `ctx.ppi` is null instead of dereferencing a null pointer.
+        // SAFETY: Box struct is zero-initialized and dropped on unwind.
+        unsafe {
+            let mut priv_ctx: Box<aom_codec_alg_priv> = Box::new(::core::mem::zeroed());
+            let mut env = super::env::CxEnv::new(
+                &raw mut *priv_ctx,
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::CxOp::CheckCbrUpdateAllowed);
         }
     }
 }

@@ -24,10 +24,10 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 42.03 % |
-| Function-body lines | 269,658 |
+| Safe share of function-body lines | 42.00 % |
+| Function-body lines | 269,849 |
 | Safe function-body lines | 113,356 |
-| `unsafe` function-body lines | 156,302 |
+| `unsafe` function-body lines | 156,493 |
 | `unsafe` regions | 5,399 |
 | Regions without a `SAFETY:` comment | 2,491 |
 | Modules | 324 |
@@ -3012,7 +3012,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_scale/generic/yv12config.rs` | 5 | 0 | 188 | 205 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 16 | 0 | 61 | 255 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 8 | 0 | 162 | 164 | translated C |
-| `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,069 | translated C |
+| `libaom/av1/av1_cx_iface.rs` | 44 | 0 | 3,489 | 1,107 | translated C |
 | `libaom/av1/av1_dx_iface.rs` | 68 | 68 | 3 | 1,850 | translated C |
 | `libaom/av1/av1_iface_common.rs` | 2 | 0 | 126 | 14 | translated C |
 | `libaom/av1/common/alloccommon.rs` | 19 | 0 | 49 | 557 | translated C |
@@ -3068,8 +3068,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/cost.rs` | 1 | 0 | 50 | 16 | translated C |
 | `libaom/av1/encoder/dwt.rs` | 2 | 0 | 108 | 24 | translated C |
 | `libaom/av1/encoder/encode_strategy.rs` | 11 | 0 | 1,712 | 427 | translated C |
-| `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 2,190 | 1,127 | translated C |
-| `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 1,843 | 1,103 | translated C |
+| `libaom/av1/encoder/encodeframe.rs` | 20 | 0 | 2,190 | 1,166 | translated C |
+| `libaom/av1/encoder/encodeframe_utils.rs` | 35 | 0 | 1,843 | 1,217 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 23 | 0 | 369 | 728 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 8 | 0 | 366 | 59 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 135 | 0 | 6,448 | 2,196 | translated C |

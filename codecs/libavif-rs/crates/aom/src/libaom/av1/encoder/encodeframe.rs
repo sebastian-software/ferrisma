@@ -3205,6 +3205,8 @@ mod env {
                 &raw mut (*tile).row_mt_sync, r, c, cols
             ),
             RowOp::SbPrep(r, c) => {
+                let mp = &raw const (*cm).mi_params;
+                assert!(r >= 0 && c >= 0 && r < (*mp).mi_rows && c < (*mp).mi_cols);
                 av1_set_cost_upd_freq(cpi, td, ti, r, c);
                 (*x).cb_coef_buff = av1_get_cb_coeff_buffer(cpi, r, c);
                 let seg = &raw const (*cm).seg;
@@ -3217,7 +3219,7 @@ mod env {
                     segfeature_active(
                         seg,
                         if !m.is_null() {
-                            get_segment_id(&raw const (*cm).mi_params, m, sb, r, c)
+                            get_segment_id(mp, m, sb, r, c)
                         } else {
                             0
                         },
@@ -3621,6 +3623,8 @@ mod env {
                 assert!(
                     (0..(*cm).tiles.rows).contains(&r)
                         && (0..tc).contains(&c)
+                        && (0..MAX_TILE_ROWS as i32).contains(&r)
+                        && (0..MAX_TILE_COLS as i32).contains(&c)
                         && (r * tc + c) < (*cpi).allocated_tiles
                         && !(*cpi).tile_data.is_null()
                 );
@@ -3637,6 +3641,30 @@ mod env {
                     (*d).tctx,
                 ) = (kZeroMv, 0, u8::from(allow_cdf), *(*cm).fc);
                 let sbr = if is_token_info_allocated(tk) {
+                    let tok_root = (*tk).tile_tok[0][0];
+                    let tp_root = (*tk).tplist[0][0];
+                    let mib_l2 = (*(*cm).seq_params).mib_size_log2;
+                    let sb_rows_frame = ((*cm).mi_params.mi_rows + (1 << mib_l2) - 1) >> mib_l2;
+                    let tp_cap = (sb_rows_frame as isize) * 64 * 64;
+                    assert!(
+                        !tok_root.is_null()
+                            && !tp_root.is_null()
+                            && !e.pre_tok.is_null()
+                            && !e.tplist.is_null()
+                            && tpc >= 0
+                    );
+                    let tok_off = e.pre_tok.offset_from(tok_root);
+                    let tp_off = e.tplist.offset_from(tp_root);
+                    assert!(
+                        tok_off >= 0
+                            && tok_off
+                                .checked_add(ttok as isize)
+                                .is_some_and(|n| n <= (*tk).tokens_allocated as isize)
+                            && tp_off >= 0
+                            && tp_off
+                                .checked_add(tpc as isize)
+                                .is_some_and(|n| n <= tp_cap)
+                    );
                     e.pre_tok = e.pre_tok.offset(ttok as isize);
                     (*tk).tile_tok[r as usize][c as usize] = e.pre_tok;
                     e.tplist = e.tplist.offset(tpc as isize);
@@ -3695,6 +3723,7 @@ mod env {
                 );
             }
             FrameOp::ReadTplMeta => {
+                assert!(!ppi.is_null());
                 let (fi, tpl) = ((*cpi).gf_frame_index as i32, &raw mut (*ppi).tpl_data);
                 out = FrameOut::OptTplMeta((av1_tpl_stats_ready(tpl, fi) != 0).then(|| {
                     let tf = (*tpl).tpl_frame.offset(fi as isize);
@@ -3709,6 +3738,11 @@ mod env {
             }
             FrameOp::ReadTplCur(pos, hp, int) => {
                 let fi = (*cpi).gf_frame_index as usize;
+                assert!(
+                    !ppi.is_null()
+                        && !(*ppi).tpl_data.tpl_frame.is_null()
+                        && fi < MAX_TPL_FRAME_IDX as usize
+                );
                 let tf = (*ppi).tpl_data.tpl_frame.add(fi);
                 assert!(
                     !(*tf).tpl_stats_ptr.is_null()
@@ -3729,6 +3763,11 @@ mod env {
             }
             FrameOp::ReadTplNbMv(pos, ri, hp, int) => {
                 let fi = (*cpi).gf_frame_index as usize;
+                assert!(
+                    !ppi.is_null()
+                        && !(*ppi).tpl_data.tpl_frame.is_null()
+                        && fi < MAX_TPL_FRAME_IDX as usize
+                );
                 let tf = (*ppi).tpl_data.tpl_frame.add(fi);
                 assert!(
                     !(*tf).tpl_stats_ptr.is_null()
@@ -4559,6 +4598,21 @@ mod tests {
 
             let mut env = super::env::RowEnv::new(&raw mut *cpi, &raw mut *td, 0, 0);
             env.op(super::env::RowOp::SaveRowCtx(3));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn read_tpl_cur_panics_on_null_tpl_frame() {
+        // B5 Rule A Miri regression: `ReadTplCur` must panic cleanly when
+        // `ppi.tpl_data.tpl_frame` is null instead of offsetting a null pointer.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.ppi = &raw mut *ppi;
+            let mut env = super::env::FrameEnv::new(&raw mut *cpi);
+            env.op(super::env::FrameOp::ReadTplCur(0, 0, 0));
         }
     }
 

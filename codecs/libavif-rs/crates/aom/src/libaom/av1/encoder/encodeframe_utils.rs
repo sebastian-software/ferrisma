@@ -2822,15 +2822,13 @@ mod env {
         match op {
             UOp::CbStart => out = UOut::CbStart(set_rdmult(cpi, x, -1), (*x).rb),
             UOp::TplInfo(idx, ready) => {
-                assert!(
-                    !ppi.is_null()
-                        && !(*ppi).tpl_data.tpl_frame.is_null()
-                        && (0..MAX_TPL_FRAME_IDX).contains(&idx)
-                );
+                assert!(!ppi.is_null());
                 let t = &raw mut (*ppi).tpl_data;
+                let in_range = (0..MAX_TPL_FRAME_IDX).contains(&idx);
                 let ok = if ready {
-                    av1_tpl_stats_ready(t, idx) != 0
+                    in_range && !(*t).tpl_frame.is_null() && av1_tpl_stats_ready(t, idx) != 0
                 } else {
+                    assert!(in_range && !(*t).tpl_frame.is_null());
                     (*(*t).tpl_frame.offset(idx as isize)).is_valid != 0
                 };
                 out = UOut::OptTpl(ok.then(|| {
@@ -2967,14 +2965,20 @@ mod env {
                 });
             }
             UOp::UpdStateCyclicRefresh(mr, mc, bs, dry) => {
+                let mp = &raw const (*cm).mi_params;
                 assert!(
                     !td.is_null()
                         && !e.ctx.is_null()
                         && (bs as usize) < BLOCK_SIZES_ALL as usize
+                        && mr >= 0
+                        && mc >= 0
+                        && mr < (*mp).mi_rows
+                        && mc < (*mp).mi_cols
                         && !(*td).mb.e_mbd.mi.is_null()
                         && !(*(*td).mb.e_mbd.mi).is_null()
                 );
                 if i32::from((**(*td).mb.e_mbd.mi).segment_id()) != AM_SEGMENT_ID_INACTIVE {
+                    assert!(!(*cpi).cyclic_refresh.is_null());
                     av1_cyclic_refresh_update_segment(
                         cpi,
                         &raw mut (*td).mb,
@@ -2989,9 +2993,14 @@ mod env {
                 }
             }
             UOp::UpdStateCflAndSegCosts(mr, mc, bs, dry) => {
+                let mp = &raw const (*cm).mi_params;
                 assert!(
                     !td.is_null()
                         && (bs as usize) < BLOCK_SIZES_ALL as usize
+                        && mr >= 0
+                        && mc >= 0
+                        && mr < (*mp).mi_rows
+                        && mc < (*mp).mi_cols
                         && !(*td).mb.e_mbd.mi.is_null()
                         && !(*(*td).mb.e_mbd.mi).is_null()
                 );
@@ -3010,7 +3019,7 @@ mod env {
                     );
                     let pm = (*cm).last_frame_seg_map;
                     let ps = if !pm.is_null() {
-                        get_segment_id(&raw const (*cm).mi_params, pm, bs, mr, mc)
+                        get_segment_id(mp, pm, bs, mr, mc)
                     } else {
                         0
                     };
@@ -3152,8 +3161,6 @@ mod env {
                         && !(*cpi).source.is_null()
                         && !(*cpi).last_source.is_null()
                         && !ppi.is_null()
-                        && mr >= 0
-                        && mc >= 0
                 );
                 let (src, lsrc) = ((*cpi).source, (*cpi).last_source);
                 let (ys, lys) = (
@@ -3161,33 +3168,77 @@ mod env {
                     (*lsrc).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                 );
                 let (bw, bh) = (
-                    i32::from(block_size_wide[bs as usize]),
-                    i32::from(block_size_high[bs as usize]),
+                    usize::from(block_size_wide[bs as usize]),
+                    usize::from(block_size_high[bs as usize]),
                 );
-                let (ro, co) = (mr << 2, mc << 2);
+                let ro = usize::try_from(mr)
+                    .ok()
+                    .and_then(|v| v.checked_mul(4))
+                    .expect("SrcVf: mi_row out of range");
+                let co = usize::try_from(mc)
+                    .ok()
+                    .and_then(|v| v.checked_mul(4))
+                    .expect("SrcVf: mi_col out of range");
+                let src_h = usize::try_from(
+                    (*src)
+                        .c2rust_unnamed_0
+                        .c2rust_unnamed
+                        .y_height
+                        .checked_add((*src).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let src_w = usize::try_from(
+                    (*src)
+                        .c2rust_unnamed
+                        .c2rust_unnamed
+                        .y_width
+                        .checked_add((*src).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let lsrc_h = usize::try_from(
+                    (*lsrc)
+                        .c2rust_unnamed_0
+                        .c2rust_unnamed
+                        .y_height
+                        .checked_add((*lsrc).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let lsrc_w = usize::try_from(
+                    (*lsrc)
+                        .c2rust_unnamed
+                        .c2rust_unnamed
+                        .y_width
+                        .checked_add((*lsrc).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
                 assert!(
                     !(*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
                         && !(*lsrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
-                        && ys >= bw
-                        && lys >= bw
-                        && ro + bh
-                            <= (*src).c2rust_unnamed_0.c2rust_unnamed.y_height + (*src).border
-                        && co + bw <= (*src).c2rust_unnamed.c2rust_unnamed.y_width + (*src).border
-                        && ro + bh
-                            <= (*lsrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*lsrc).border
-                        && co + bw
-                            <= (*lsrc).c2rust_unnamed.c2rust_unnamed.y_width + (*lsrc).border
+                        && ys >= 0
+                        && lys >= 0
+                        && (ys as usize) >= bw
+                        && (lys as usize) >= bw
+                        && ro
+                            .checked_add(bh)
+                            .is_some_and(|e| e <= src_h && e <= lsrc_h)
+                        && co
+                            .checked_add(bw)
+                            .is_some_and(|e| e <= src_w && e <= lsrc_w)
                 );
                 let sy = (*src)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((ys * ro + co) as isize);
+                    .add((ys as usize) * ro + co);
                 let lsy = (*lsrc)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((lys * ro + co) as isize);
+                    .add((lys as usize) * ro + co);
                 let mut sse = 0u32;
                 let v = (*ppi).fn_ptr[bs as usize].vf.expect("non-null")(
                     sy,
@@ -3231,8 +3282,6 @@ mod env {
                         && !(*cpi).source.is_null()
                         && !(*cpi).last_source.is_null()
                         && !ppi.is_null()
-                        && mr >= 0
-                        && mc >= 0
                 );
                 let (src, lsrc, fp) = (
                     (*cpi).source,
@@ -3244,35 +3293,78 @@ mod env {
                     (*lsrc).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                 );
                 let (bw, bh) = (
-                    i32::from(block_size_wide[bs as usize]),
-                    i32::from(block_size_high[bs as usize]),
+                    usize::from(block_size_wide[bs as usize]),
+                    usize::from(block_size_high[bs as usize]),
                 );
-                let (ro, co) = (mr << 2, mc << 2);
+                let ro = usize::try_from(mr)
+                    .ok()
+                    .and_then(|v| v.checked_mul(4))
+                    .expect("SrcMotionSad: mi_row out of range");
+                let co = usize::try_from(mc)
+                    .ok()
+                    .and_then(|v| v.checked_mul(4))
+                    .expect("SrcMotionSad: mi_col out of range");
+                let src_h = usize::try_from(
+                    (*src)
+                        .c2rust_unnamed_0
+                        .c2rust_unnamed
+                        .y_height
+                        .checked_add((*src).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let src_w = usize::try_from(
+                    (*src)
+                        .c2rust_unnamed
+                        .c2rust_unnamed
+                        .y_width
+                        .checked_add((*src).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let lsrc_h = usize::try_from(
+                    (*lsrc)
+                        .c2rust_unnamed_0
+                        .c2rust_unnamed
+                        .y_height
+                        .checked_add((*lsrc).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let lsrc_w = usize::try_from(
+                    (*lsrc)
+                        .c2rust_unnamed
+                        .c2rust_unnamed
+                        .y_width
+                        .checked_add((*lsrc).border)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let lbdr = usize::try_from((*lsrc).border).unwrap_or(0);
                 assert!(
                     !(*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
                         && !(*lsrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer.is_null()
-                        && ys >= bw
-                        && lys >= bw
-                        && ro + bh
-                            <= (*src).c2rust_unnamed_0.c2rust_unnamed.y_height + (*src).border
-                        && co + bw <= (*src).c2rust_unnamed.c2rust_unnamed.y_width + (*src).border
-                        && ro + bh + 1
-                            <= (*lsrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*lsrc).border
-                        && co + bw + 1
-                            <= (*lsrc).c2rust_unnamed.c2rust_unnamed.y_width + (*lsrc).border
-                        && ro + (*lsrc).border >= 1
-                        && co + (*lsrc).border >= 1
+                        && ys >= 0
+                        && lys >= 0
+                        && (ys as usize) >= bw
+                        && (lys as usize) >= bw
+                        && ro.checked_add(bh).is_some_and(|e| e <= src_h)
+                        && co.checked_add(bw).is_some_and(|e| e <= src_w)
+                        && ro.checked_add(bh + 1).is_some_and(|e| e <= lsrc_h)
+                        && co.checked_add(bw + 1).is_some_and(|e| e <= lsrc_w)
+                        && ro.saturating_add(lbdr) >= 1
+                        && co.saturating_add(lbdr) >= 1
                 );
                 let sy = (*src)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((ys * ro + co) as isize);
+                    .add((ys as usize) * ro + co);
                 let lsy = (*lsrc)
                     .c2rust_unnamed_4
                     .c2rust_unnamed
                     .y_buffer
-                    .offset((lys * ro + co) as isize);
+                    .add((lys as usize) * ro + co);
                 let bsad = if !(*cpi).src_sad_blk_64x64.is_null() {
                     assert!(idx < (*cpi).src_sad_blk_alloc_size as usize);
                     *(*cpi).src_sad_blk_64x64.add(idx) as u32
@@ -3307,39 +3399,61 @@ mod env {
                 } else {
                     ((*sp).subsampling_x, (*sp).subsampling_y)
                 };
-                let (ro, co) = (mi_row << (2 - sy), mi_col << (2 - sx));
-                let ph = i32::from(block_size_high[bs as usize]) >> sy;
-                let pw = (i32::from(block_size_wide[bs as usize]) >> sx) as usize;
+                assert!((0..=2).contains(&sx) && (0..=2).contains(&sy));
+                let ro = usize::try_from(mi_row)
+                    .ok()
+                    .and_then(|v| v.checked_shl((2 - sy) as u32))
+                    .expect("SrcBlendPlane: mi_row out of range");
+                let co = usize::try_from(mi_col)
+                    .ok()
+                    .and_then(|v| v.checked_shl((2 - sx) as u32))
+                    .expect("SrcBlendPlane: mi_col out of range");
+                let ph = usize::from(block_size_high[bs as usize]) >> sy;
+                let pw = usize::from(block_size_wide[bs as usize]) >> sx;
                 let (ss, lss) = (
                     (*src).c2rust_unnamed_3.strides[uv] as isize,
                     (*lsrc).c2rust_unnamed_3.strides[uv] as isize,
                 );
                 let (src_bw, src_bh) = ((*src).border >> sx, (*src).border >> sy);
                 let (lsrc_bw, lsrc_bh) = ((*lsrc).border >> sx, (*lsrc).border >> sy);
-                let (sh_lim, sw_lim) = (
-                    (*src).c2rust_unnamed_0.heights[uv] + src_bh,
-                    (*src).c2rust_unnamed.widths[uv] + src_bw,
-                );
-                let (lh_lim, lw_lim) = (
-                    (*lsrc).c2rust_unnamed_0.heights[uv] + lsrc_bh,
-                    (*lsrc).c2rust_unnamed.widths[uv] + lsrc_bw,
-                );
+                let sh_lim = usize::try_from(
+                    (*src).c2rust_unnamed_0.heights[uv]
+                        .checked_add(src_bh)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let sw_lim = usize::try_from(
+                    (*src).c2rust_unnamed.widths[uv]
+                        .checked_add(src_bw)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let lh_lim = usize::try_from(
+                    (*lsrc).c2rust_unnamed_0.heights[uv]
+                        .checked_add(lsrc_bh)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
+                let lw_lim = usize::try_from(
+                    (*lsrc).c2rust_unnamed.widths[uv]
+                        .checked_add(lsrc_bw)
+                        .unwrap_or(-1),
+                )
+                .unwrap_or(0);
                 assert!(
-                    ro >= 0
-                        && co >= 0
-                        && ph >= 0
-                        && ss >= pw as isize
+                    ss >= pw as isize
                         && lss >= pw as isize
-                        && ro + ph <= sh_lim
-                        && ro + ph <= lh_lim
-                        && co + pw as i32 <= sw_lim
-                        && co + pw as i32 <= lw_lim
+                        && ro
+                            .checked_add(ph)
+                            .is_some_and(|e| e <= sh_lim && e <= lh_lim)
+                        && co
+                            .checked_add(pw)
+                            .is_some_and(|e| e <= sw_lim && e <= lw_lim)
                         && !(*src).c2rust_unnamed_4.buffers[pl].is_null()
                         && !(*lsrc).c2rust_unnamed_4.buffers[pl].is_null()
                 );
-                let sb = (*src).c2rust_unnamed_4.buffers[pl].offset(ss * ro as isize + co as isize);
-                let lb =
-                    (*lsrc).c2rust_unnamed_4.buffers[pl].offset(lss * ro as isize + co as isize);
+                let sb = (*src).c2rust_unnamed_4.buffers[pl].add((ss as usize) * ro + co);
+                let lb = (*lsrc).c2rust_unnamed_4.buffers[pl].add((lss as usize) * ro + co);
                 for i in 0..ph as isize {
                     core::blend_row_avg_u8(
                         ::core::slice::from_raw_parts_mut(sb.offset(i * ss), pw),
@@ -4270,5 +4384,141 @@ mod tests {
 
         assert_eq!(cfl_u_cdf_index(0), None); // (0+1)*11>>5 == 0 == CFL_SIGN_ZERO
         assert_eq!(cfl_v_cdf_index(0), Some(0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn src_vf_rejects_wrapping_mi_row() {
+        // B5 Rule A Miri regression: `mr = 0x3FFF_FFF0` wraps `mr << 2` in i32
+        // to `-64`; checked unsigned arithmetic must reject it cleanly.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            let mut src: Box<YV12_BUFFER_CONFIG> = Box::new(::core::mem::zeroed());
+            let mut lsrc: Box<YV12_BUFFER_CONFIG> = Box::new(::core::mem::zeroed());
+            let mut buf = [0_u8; 64 * 64];
+            src.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+            src.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+            src.c2rust_unnamed_3.c2rust_unnamed.y_stride = 64;
+            src.c2rust_unnamed_4.c2rust_unnamed.y_buffer = buf.as_mut_ptr();
+            lsrc.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+            lsrc.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+            lsrc.c2rust_unnamed_3.c2rust_unnamed.y_stride = 64;
+            lsrc.c2rust_unnamed_4.c2rust_unnamed.y_buffer = buf.as_mut_ptr();
+
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.ppi = &raw mut *ppi;
+            cpi.source = &raw mut *src;
+            cpi.last_source = &raw mut *lsrc;
+
+            let mut env = super::env::UtilsEnv::new(
+                &raw mut *cpi,
+                ::core::ptr::null(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::UOp::SrcVf(BLOCK_16X16, 0x3FFF_FFF0, 0));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn upd_state_cyclic_refresh_rejects_negative_mi_row() {
+        // B5 Rule A Miri regression: negative `mr` must panic before reaching
+        // `av1_cyclic_refresh_update_segment`.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.common.mi_params.mi_rows = 16;
+            cpi.common.mi_params.mi_cols = 16;
+            let mut td: Box<ThreadData> = Box::new(::core::mem::zeroed());
+            let mut mi_val: MB_MODE_INFO = ::core::mem::zeroed();
+            let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mi_val;
+            td.mb.e_mbd.mi = &raw mut mi_ptr;
+            let ctx: Box<PICK_MODE_CONTEXT> = Box::new(::core::mem::zeroed());
+
+            let mut env = super::env::UtilsEnv::new(
+                &raw mut *cpi,
+                ::core::ptr::null(),
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                &raw const *ctx,
+            );
+            env.op(super::env::UOp::UpdStateCyclicRefresh(
+                -5,
+                0,
+                BLOCK_16X16,
+                0,
+            ));
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn upd_state_cfl_and_seg_costs_rejects_negative_mi_row() {
+        // B5 Rule A Miri regression: negative `mr` must panic before calling
+        // `get_segment_id`.
+        // SAFETY: All structs are zero-initialized and dropped on unwind.
+        unsafe {
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.common.mi_params.mi_rows = 16;
+            cpi.common.mi_params.mi_cols = 16;
+            let mut td: Box<ThreadData> = Box::new(::core::mem::zeroed());
+            let mut mi_val: MB_MODE_INFO = ::core::mem::zeroed();
+            let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mi_val;
+            td.mb.e_mbd.mi = &raw mut mi_ptr;
+
+            let mut env = super::env::UtilsEnv::new(
+                &raw mut *cpi,
+                ::core::ptr::null(),
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            env.op(super::env::UOp::UpdStateCflAndSegCosts(
+                -5,
+                0,
+                BLOCK_16X16,
+                0,
+            ));
+        }
+    }
+
+    #[test]
+    fn tpl_info_out_of_range_gf_index_returns_none() {
+        // C-parity regression: `TplInfo(100, true)` and `av1_get_tpl_stats_sb`
+        // with `gf_frame_index = 100 >= MAX_TPL_FRAME_IDX` must return not-ready
+        // (`OptTpl(None)`) without panicking.
+        // SAFETY: All structs are zero-initialized and live for the test.
+        unsafe {
+            let mut seq: SequenceHeader = ::core::mem::zeroed();
+            let mut ppi: Box<AV1_PRIMARY> = Box::new(::core::mem::zeroed());
+            let mut cpi: Box<AV1_COMP> = Box::new(::core::mem::zeroed());
+            cpi.ppi = &raw mut *ppi;
+            cpi.common.seq_params = &raw mut seq;
+            cpi.gf_frame_index = 100;
+
+            let mut env = super::env::UtilsEnv::new(
+                &raw mut *cpi,
+                ::core::ptr::null(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+            );
+            assert!(matches!(
+                env.op(super::env::UOp::TplInfo(100, true)),
+                super::env::UOut::OptTpl(None)
+            ));
+
+            let mut sb_enc: SuperBlockEnc = ::core::mem::zeroed();
+            sb_enc.tpl_data_count = 7;
+            super::av1_get_tpl_stats_sb(&raw mut *cpi, BLOCK_64X64, 0, 0, &raw mut sb_enc);
+            assert_eq!(sb_enc.tpl_data_count, 0);
+        }
     }
 }
