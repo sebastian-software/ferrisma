@@ -2335,6 +2335,7 @@ unsafe fn exec_ms_op(st: *mut MsRawCtx, op: core::MsOp<'_>) -> core::MsRes {
         O::PrepSimple(mr, mc, bs, rf, np_) => {
             let (cm_m, yv) = (&raw mut (*(*st).cpi_mut).common, ref_yv(m, rf as _));
             set_ms_off((*st).cpi_mut, x, mr, mc, bs);
+            let mb = *(*xd).mi;
             core::setup_simple_ms_mbmi(&mut *mb, bs, rf);
             pre_pl(xd, 0, yv, mr, mc, ref_sf(cm_m, rf as _), np_);
             set_ref_ptrs(cm_m, xd, rf as _, NONE_FRAME as _);
@@ -2910,5 +2911,95 @@ mod tests {
             "expected >= 10 packets, got {packets_seen}"
         );
         assert!(total_bytes > 0);
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn simple_motion_search_lag35_cpu2_bitstream_regression() {
+        use crate::{
+            EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame, Packet, PixelFormat,
+            RateControlMode, Usage,
+        };
+
+        let (w, h) = (64usize, 64usize);
+        let mut cfg = EncodeConfig::default_for(Usage::GoodQuality).unwrap();
+        cfg.set_size(w as u32, h as u32)
+            .set_threads(1)
+            .set_limit(12)
+            .set_lag_in_frames(35)
+            .set_end_usage(RateControlMode::Q);
+        let mut enc = Encoder::open(&cfg).unwrap();
+        enc.set_control(EncoderControl::CpuUsed(2)).unwrap();
+        enc.set_control(EncoderControl::CqLevel(32)).unwrap();
+
+        let mut packets_seen = 0usize;
+        let mut total_bytes = 0usize;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut feed = |bytes: &[u8]| {
+            for &b in bytes {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+
+        let mut y = vec![0u8; w * h];
+        let mut u = vec![128u8; (w / 2) * (h / 2)];
+        let mut v = vec![128u8; (w / 2) * (h / 2)];
+        for f in 0..12u32 {
+            let dx = (f as usize) * 3;
+            let dy = (f as usize) * 2;
+            for row in 0..h {
+                for col in 0..w {
+                    let sx = (col + dx) & 63;
+                    let sy = (row + dy) & 63;
+                    let checker = if ((sx >> 3) ^ (sy >> 3)) & 1 != 0 {
+                        200u8
+                    } else {
+                        48u8
+                    };
+                    y[row * w + col] = checker.wrapping_add(((sx * 3 + sy * 5) & 31) as u8);
+                }
+            }
+            for row in 0..(h / 2) {
+                for col in 0..(w / 2) {
+                    u[row * (w / 2) + col] = 96u8.wrapping_add(((col + row + dx) & 63) as u8);
+                    v[row * (w / 2) + col] = 144u8.wrapping_add(((col * 2 + dy) & 63) as u8);
+                }
+            }
+            let frame = Frame::from_u8(
+                w as u32,
+                h as u32,
+                PixelFormat::I420,
+                [&y, &u, &v],
+                [w, w / 2, w / 2],
+            )
+            .unwrap();
+            let mut pkts = enc.encode(&frame, f as i64, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    packets_seen += 1;
+                    total_bytes += fp.data.len();
+                    feed(&fp.data);
+                }
+            }
+        }
+        loop {
+            let mut got = false;
+            let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = pkts.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    packets_seen += 1;
+                    total_bytes += fp.data.len();
+                    feed(&fp.data);
+                    got = true;
+                }
+            }
+            if !got {
+                break;
+            }
+        }
+        assert_eq!(packets_seen, 12);
+        assert_eq!(total_bytes, 2103);
+        assert_eq!(hash, 0x32fd_25c9_19af_87f4);
     }
 }

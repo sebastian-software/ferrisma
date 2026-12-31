@@ -2218,10 +2218,10 @@ mod env {
                     && out_stride >= 0,
                 "cnn invalid layer dims",
             );
-            let (in_ch, out_ch, w_len, out_span, out_w, out_h) =
+            let (in_ch, out_ch, w_len, _raw_out_span, out_w, out_h) =
                 safe::layer_buffer_dims(in_width, in_height, cfg, out_stride);
             let in_span = checked_plane_span(in_width, in_height, in_stride);
-            let _ = checked_plane_span(out_w, out_h, out_stride);
+            let out_span = checked_plane_span(out_w, out_h, out_stride);
             let mut storage: [&[f32]; 256] = [&[]; 256];
             for (k, slot) in storage.iter_mut().take(in_ch).enumerate() {
                 if in_span > 0 {
@@ -2280,12 +2280,13 @@ mod env {
                 out_stride,
                 nw,
             );
+            let ops_ptr = ops.as_mut_ptr();
             for th in 0..active {
                 check(!workers.is_null(), "cnn null workers");
                 self.exec(LowOp::WorkerLaunch(
                     workers,
                     th,
-                    ops.as_mut_ptr().wrapping_add(th),
+                    ops_ptr.wrapping_add(th),
                     th as i32 == nw - 1,
                 ));
             }

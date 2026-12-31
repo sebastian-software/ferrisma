@@ -1636,7 +1636,10 @@ mod env {
 
         #[inline(always)]
         fn exec(&mut self, op: Op<'_>) -> Res {
-            exec_fp(self.ptrs, &mut self.st, op)
+            // SAFETY: `self.ptrs` was established by `FpEnv::new`, and every safe
+            // `FpEnv::run_*` method validates variant, non-nullness, capacities, and
+            // overflow-safe bounds before calling `exec`.
+            unsafe { exec_fp(self.ptrs, &mut self.st, op) }
         }
 
         #[inline(always)]
@@ -2181,528 +2184,526 @@ mod env {
     }
 }
 
-#[inline(always)]
-fn exec_fp(p: env::Ptrs, s: &mut env::State, op: env::Op<'_>) -> env::Res {
-    use crate::aom::aom_codec::aom_internal_error as int_err;
-    use crate::aom::aom_encoder::aom_codec_pkt_list_add as pkt_add;
-    use crate::aom_dsp::aom_convolve::{
+mod fp_ffi {
+    pub(super) use ::core::ptr::{null as np, null_mut as nm};
+    pub(super) use ::core::slice::{from_raw_parts as rp, from_raw_parts_mut as rpm};
+
+    pub(super) use crate::aom::aom_codec::aom_internal_error as int_err;
+    pub(super) use crate::aom::aom_encoder::aom_codec_pkt_list_add as pkt_add;
+    pub(super) use crate::aom_dsp::aom_convolve::{
         aom_convolve_copy_c as cp8, aom_highbd_convolve_copy_c as cp16,
     };
-    use crate::aom_dsp::variance::aom_get_mb_ss_c as mb_ss;
-    use crate::av1::common::av1_common_int::{
+    pub(super) use crate::aom_dsp::variance::aom_get_mb_ss_c as mb_ss;
+    pub(super) use crate::av1::common::av1_common_int::{
         assign_frame_buffer_p as set_fb, av1_num_planes as npl, frame_is_intra_only as is_io,
         get_ref_frame_map_idx as midx, get_ref_scale_factors_const as rsf, set_mi_offsets as mio,
         set_mi_row_col as mirc, set_plane_n4 as pln4,
     };
-    use crate::av1::common::blockd::{av1_setup_block_planes as blk_pl, is_cur_buf_hbd as hbd};
-    use crate::av1::common::reconinter::{
+    pub(super) use crate::av1::common::blockd::{
+        av1_setup_block_planes as blk_pl, is_cur_buf_hbd as hbd,
+    };
+    pub(super) use crate::av1::common::reconinter::{
         av1_setup_dst_planes as dst_pl, av1_setup_pre_planes as pre_pl,
     };
-    use crate::av1::common::scale::av1_is_scaled as is_sc;
-    use crate::av1::encoder::av1_quantize::av1_set_quantizer as set_q;
-    use crate::av1::encoder::dwt::av1_haar_ac_sad_mxn_uint8_input as haar;
-    use crate::av1::encoder::encodeframe::{
+    pub(super) use crate::av1::common::scale::av1_is_scaled as is_sc;
+    pub(super) use crate::av1::encoder::av1_quantize::av1_set_quantizer as set_q;
+    pub(super) use crate::av1::encoder::dwt::av1_haar_ac_sad_mxn_uint8_input as haar;
+    pub(super) use crate::av1::encoder::encodeframe::{
         av1_init_tile_data as init_td, av1_setup_src_planes as src_pl,
     };
-    use crate::av1::encoder::encodeframe_utils::{
+    pub(super) use crate::av1::encoder::encodeframe_utils::{
         av1_alloc_src_diff_buf as alloc_sd, av1_dealloc_src_diff_buf as free_sd,
     };
-    use crate::av1::encoder::encodemb::{
+    pub(super) use crate::av1::encoder::encodemb::{
         av1_encode_intra_block_plane as enc_in, av1_encode_sby_pass1 as enc_s1,
         av1_foreach_transformed_block_in_plane as txb_fe,
     };
-    use crate::av1::encoder::encoder::{
+    pub(super) use crate::av1::encoder::encoder::{
         av1_set_screen_content_options as set_sc, get_ref_frame_yv12_buf as ryv12,
         set_pixels_to_frame_edge as px_e,
     };
-    use crate::av1::encoder::encoder_utils::av1_scale_references as sc_refs;
-    use crate::av1::encoder::ethread::{
+    pub(super) use crate::av1::encoder::encoder_utils::av1_scale_references as sc_refs;
+    pub(super) use crate::av1::encoder::ethread::{
         av1_fp_encode_tiles_row_mt as fp_mt, av1_row_mt_sync_read as mt_r,
         av1_row_mt_sync_read_dummy as mt_rd, av1_row_mt_sync_write as mt_w,
         av1_row_mt_sync_write_dummy as mt_wd,
     };
-    use crate::av1::encoder::mcomp::{
+    pub(super) use crate::av1::encoder::mcomp::{
         av1_full_pixel_search as full_ps, av1_get_mvpred_sse as mvp_sse,
         av1_make_default_fullpel_ms_params as mk_fms, av1_refresh_search_site_config as ref_ss,
         av1_set_mv_col_limits as mv_cl, av1_set_mv_row_limits as mv_rl,
     };
-    use crate::av1::encoder::rd::av1_get_scaled_ref_frame as sc_rf;
-    use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor as bld_ip;
-    use crate::av1::encoder::speed_features::av1_set_speed_features_framesize_independent as set_sf;
-    use crate::platform::{sync_op, SyncOp};
-    use ::core::ptr::{null as np, null_mut as nm};
-    use ::core::slice::{from_raw_parts as rp, from_raw_parts_mut as rpm};
-    use env::{Op as O, Res as R};
+    pub(super) use crate::av1::encoder::rd::av1_get_scaled_ref_frame as sc_rf;
+    pub(super) use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor as bld_ip;
+    pub(super) use crate::av1::encoder::speed_features::av1_set_speed_features_framesize_independent as set_sf;
+    pub(super) use crate::platform::{sync_op, SyncOp};
+}
 
+// SAFETY: caller guarantees `p` pointers satisfy the exact preconditions of
+// `op` as established by `FpEnv::new` and validated by `FpEnv::run_*` callers.
+// All `cpi`/`cm`/`xd` and self-referential `FIRSTPASS_INFO` accesses use
+// disjoint raw projections.
+#[inline(always)]
+unsafe fn exec_fp(p: env::Ptrs, s: &mut env::State, op: env::Op<'_>) -> env::Res {
+    use env::{Op as O, Res as R};
+    use fp_ffi::*;
     let (c, t, e, f, fms) = (p.c, p.t, p.e, p.f, s.fms.as_mut_ptr());
     let (mut s1, mut s2, mut bm, mut out) = (0u32, 0u32, kZeroFullMv, R::Unit);
-    let mut b0 = FULLPEL_MV_STATS {
-        err_cost: 0,
-        distortion: 0,
-        sse: 0,
-    };
     let (ns, dr, py) = (NSTEP as _, DRY_RUN_NORMAL as _, AOM_PLANE_Y);
-    let az = core::all_zero_firstpass_stats();
-    // SAFETY: `p` pointers were established by `FpEnv::new` and every safe
-    // `FpEnv::run_*` method validates variant, non-nullness, capacities, and
-    // overflow-safe bounds before calling `exec_fp`. All `cpi`/`cm`/`xd` and
-    // self-referential `FIRSTPASS_INFO` accesses use disjoint raw projections.
-    unsafe {
-        match op {
-            O::CpiFn(g) => g(c),
-            O::CpiCfg(g) => {
-                let (m, q) = (&raw mut (*c).common, (*c).ppi);
-                let (tp, x) = (&raw mut (*q).twopass, &raw mut (*c).td.mb);
-                let sc = (*tp).stats_buf_ctx;
-                (s.cm, s.mp, s.ppi, s.tp) = (m, &raw const (*m).mi_params, q, tp);
-                (s.sc, s.x, s.xd) = (sc, x, &raw mut (*x).e_mbd);
-                let r = (&(*c).oxcf, &(*m).mi_params, &*(*m).seq_params, &(*m).tiles);
-                let i = (
-                    (*c).initial_mbs,
-                    (*m).width,
-                    (*m).height,
-                    (*c).ref_frame_flags,
-                    (*m).current_frame.frame_number,
-                    npl(m),
-                    (*c).allocated_tiles,
-                );
-                let fl = (
-                    !(*sc).total_stats.is_null(),
-                    (*q).lap_enabled != 0,
-                    !(*q).output_pkt_list.is_null(),
-                    (*c).use_ducky_encode != 0,
-                    (*(*m).error).setjmp != 0,
-                    is_io(m) != 0,
-                    !(*c).source.is_null(),
-                );
-                g(r, i, fl);
+    match op {
+        O::CpiFn(g) => g(c),
+        O::CpiCfg(g) => {
+            let (m, q) = (&raw mut (*c).common, (*c).ppi);
+            let (tp, x) = (&raw mut (*q).twopass, &raw mut (*c).td.mb);
+            let sc = (*tp).stats_buf_ctx;
+            (s.cm, s.mp, s.ppi, s.tp) = (m, &raw const (*m).mi_params, q, tp);
+            (s.sc, s.x, s.xd) = (sc, x, &raw mut (*x).e_mbd);
+            let r = (&(*c).oxcf, &(*m).mi_params, &*(*m).seq_params, &(*m).tiles);
+            let i = (
+                (*c).initial_mbs,
+                (*m).width,
+                (*m).height,
+                (*c).ref_frame_flags,
+                (*m).current_frame.frame_number,
+                npl(m),
+                (*c).allocated_tiles,
+            );
+            let fl = (
+                !(*sc).total_stats.is_null(),
+                (*q).lap_enabled != 0,
+                !(*q).output_pkt_list.is_null(),
+                (*c).use_ducky_encode != 0,
+                (*(*m).error).setjmp != 0,
+                is_io(m) != 0,
+                !(*c).source.is_null(),
+            );
+            g(r, i, fl);
+        }
+        O::TpPkt(tot) => {
+            let mut pk = core::make_stats_pkt(if tot {
+                (*s.sc).total_stats
+            } else {
+                (*s.sc).stats_in_end
+            });
+            pkt_add((*s.ppi).output_pkt_list, &raw mut pk);
+        }
+        O::TpWr(v) => (*s.sc).stats_in_end.write(v),
+        O::TpPush => {
+            av1_firstpass_info_push(&raw mut (*s.tp).firstpass_info, (*s.sc).stats_in_end);
+        }
+        O::TpAcc(v) => av1_accumulate_stats((*s.sc).total_stats, &raw const v),
+        O::TpAdv => {
+            (*s.sc).stats_in_end = (*s.sc).stats_in_end.add(1);
+            out = R::Bool((*s.sc).stats_in_end >= (*s.sc).stats_in_buf_end);
+        }
+        O::TpReset => (*s.sc).stats_in_end = (*s.sc).stats_in_start,
+        O::TpShift => {
+            let (si, st) = ((*c).twopass_frame.stats_in, (*s.sc).stats_in_start);
+            let n = (*s.sc).stats_in_end.offset_from(si);
+            if n > 0 {
+                ptr::copy(si, st, n as usize);
             }
-            O::TpPkt(tot) => {
-                let mut pk = core::make_stats_pkt(if tot {
-                    (*s.sc).total_stats
+            ((*c).twopass_frame.stats_in, (*s.sc).stats_in_end) = (st, st.offset(n));
+        }
+        O::FdFree => av1_free_firstpass_data(&raw mut (*c).firstpass_data),
+        O::FdNull => {
+            (
+                (*c).firstpass_data.raw_motion_err_list,
+                (*c).firstpass_data.mb_stats,
+            ) = (nm(), nm())
+        }
+        O::FdAlloc(n, sz, st) => {
+            let q = aom_calloc(n, sz);
+            if st {
+                (*c).firstpass_data.mb_stats = q.cast();
+            } else {
+                (*c).firstpass_data.raw_motion_err_list = q.cast();
+            }
+            out = R::Bool(!q.is_null());
+        }
+        O::IntErr(m) => int_err((*s.cm).error, AOM_CODEC_MEM_ERROR, m),
+        O::WithStM(n, g) => g(rpm((*c).firstpass_data.mb_stats, n)),
+        O::WithSt(n, g) => g(rp((*c).firstpass_data.mb_stats, n)),
+        O::WithEl(n, g) => g(rp((*c).firstpass_data.raw_motion_err_list, n)),
+        O::SetRff(a) => (*c).ref_frame_flags = a,
+        O::SetSc => {
+            (*s.xd).cur_buf = (*c).source;
+            set_sc(c, &raw mut (*s.cm).features);
+        }
+        O::SetSf => {
+            set_sf(c, (*c).oxcf.speed);
+            out = R::I32((*c).is_screen_content_type);
+        }
+        O::SetBs(b) => (*c).fp_block_size = b,
+        O::InitTd => {
+            init_td(c);
+            s.fr = [np(); 3];
+            out = R::Bool((*c).mt_info.num_workers > 1);
+        }
+        O::SrLag(v) => {
+            if let Some(a) = v {
+                (*s.tp).sr_update_lag = a;
+            }
+            out = R::I32((*s.tp).sr_update_lag);
+        }
+        O::EndFp(u, a) => ((*s.cm).current_frame.frame_number, (*c).ref_frame_flags) = (u, a),
+        O::FpScale => {
+            sc_refs(c, EIGHTTAP_REGULAR, 0, 0);
+            let g = |rf| {
+                if is_sc(rsf(s.cm, rf as _)) != 0 {
+                    sc_rf(c, rf) as _
                 } else {
-                    (*s.sc).stats_in_end
-                });
-                pkt_add((*s.ppi).output_pkt_list, &raw mut pk);
-            }
-            O::TpWr(v) => (*s.sc).stats_in_end.write(v),
-            O::TpPush => {
-                av1_firstpass_info_push(&raw mut (*s.tp).firstpass_info, (*s.sc).stats_in_end);
-            }
-            O::TpAcc(v) => av1_accumulate_stats((*s.sc).total_stats, &raw const v),
-            O::TpAdv => {
-                (*s.sc).stats_in_end = (*s.sc).stats_in_end.add(1);
-                out = R::Bool((*s.sc).stats_in_end >= (*s.sc).stats_in_buf_end);
-            }
-            O::TpReset => (*s.sc).stats_in_end = (*s.sc).stats_in_start,
-            O::TpShift => {
-                let (si, st) = ((*c).twopass_frame.stats_in, (*s.sc).stats_in_start);
-                let n = (*s.sc).stats_in_end.offset_from(si);
-                if n > 0 {
-                    ptr::copy(si, st, n as usize);
+                    ryv12(s.cm, rf as _)
                 }
-                ((*c).twopass_frame.stats_in, (*s.sc).stats_in_end) = (st, st.offset(n));
+            };
+            s.fr = [g(LAST_FRAME), g(GOLDEN_FRAME), g(LAST2_FRAME)];
+            out = R::Pair(
+                i32::from(!s.fr[0].is_null()),
+                i32::from(!s.fr[1].is_null()) | (i32::from(!s.fr[2].is_null()) << 1),
+            );
+        }
+        O::FpFrame(b, qi, k, io, q) => {
+            let (sp, tf) = ((*s.cm).seq_params, &raw mut (*(*s.cm).cur_frame).buf);
+            mio(s.mp, s.xd, 0, 0);
+            ((**(*s.xd).mi).bsize, (*c).rc.frames_to_key) = (b, i32::MAX);
+            set_q(s.cm, q.0, q.1, qi, q.2, q.3, q.4, q.5);
+            blk_pl(s.xd, (*sp).subsampling_x, (*sp).subsampling_y, k);
+            src_pl(s.x, (*c).source, 0, 0, k, b);
+            dst_pl(
+                (&raw mut (*s.xd).plane).cast(),
+                (*sp).sb_size,
+                tf,
+                0,
+                0,
+                0,
+                k,
+            );
+            if !io {
+                pre_pl(s.xd, 0, s.fr[0], 0, 0, np(), k);
             }
-            O::FdFree => av1_free_firstpass_data(&raw mut (*c).firstpass_data),
-            O::FdNull => {
-                (
-                    (*c).firstpass_data.raw_motion_err_list,
-                    (*c).firstpass_data.mb_stats,
-                ) = (nm(), nm())
+            mio(s.mp, s.xd, 0, 0);
+            (*s.xd).cfl.store_y = 0;
+            out = R::Bool(!tf.is_null());
+        }
+        O::WithFc(g) => g(&mut *(*s.cm).fc, (*s.cm).quant_params.base_qindex),
+        O::FpMtSet(mt) => {
+            let m = &raw mut (*c).mt_info.enc_row_mt;
+            ((*m).sync_read_ptr, (*m).sync_write_ptr) = if mt {
+                (Some(mt_r as _), Some(mt_w as _))
+            } else {
+                (Some(mt_rd as _), Some(mt_wd as _))
+            };
+            if mt {
+                fp_mt(c);
+            } else {
+                alloc_sd(s.cm, s.x);
             }
-            O::FdAlloc(n, sz, st) => {
-                let q = aom_calloc(n, sz);
-                if st {
-                    (*c).firstpass_data.mb_stats = q.cast();
+        }
+        O::FpTRng(i) => {
+            let ti = &(*(*c).tile_data.offset(i)).tile_info;
+            out = R::Pair(ti.mi_row_start, ti.mi_row_end);
+        }
+        O::FpStRow(i, r, b) => {
+            av1_first_pass_row(c, &raw mut (*c).td, (*c).tile_data.offset(i), r, b)
+        }
+        O::FpFreeSd(k) => free_sd(s.x, k),
+        O::FpCpRef(d, sr) => {
+            let (di, si, rm) = (
+                midx(s.cm, d as _),
+                midx(s.cm, sr as _),
+                (&raw mut (*s.cm).ref_frame_map).cast::<*mut RefCntBuffer>(),
+            );
+            if di != INVALID_IDX {
+                set_fb(rm.offset(di as _), *rm.offset(si as _));
+            }
+        }
+        O::FpExt(k) => {
+            aom_extend_frame_borders_c(&raw mut (*(*s.cm).cur_frame).buf, k);
+            let rm = (&raw mut (*s.cm).ref_frame_map).cast::<*mut RefCntBuffer>();
+            set_fb(
+                rm.offset(midx(s.cm, LAST_FRAME as _) as _),
+                (*s.cm).cur_frame,
+            );
+        }
+        O::RowCfg(g) => {
+            let (m, x, ti) = (
+                &raw mut (*c).common,
+                &raw mut (*t).mb,
+                &raw const (*e).tile_info,
+            );
+            (s.cm, s.mp, s.x, s.xd, s.ti) =
+                (m, &raw const (*m).mi_params, x, &raw mut (*x).e_mbd, ti);
+            let gr = |rf| {
+                let q = sc_rf(c, rf) as *const YV12_BUFFER_CONFIG;
+                if q.is_null() {
+                    ryv12(m, rf as _)
                 } else {
-                    (*c).firstpass_data.raw_motion_err_list = q.cast();
+                    q
                 }
-                out = R::Bool(!q.is_null());
+            };
+            let (tf, lf, gf, l2) = (
+                &(*(*m).cur_frame).buf,
+                gr(LAST_FRAME),
+                gr(GOLDEN_FRAME),
+                gr(LAST2_FRAME),
+            );
+            (s.refs, s.tb) = ([gf, l2], tf.c2rust_unnamed_4.buffers);
+            s.lb = if lf.is_null() {
+                [nm(); 3]
+            } else {
+                (*lf).c2rust_unnamed_4.buffers
+            };
+            let d = (
+                tf.c2rust_unnamed.widths,
+                tf.c2rust_unnamed_0.heights,
+                tf.c2rust_unnamed_3.strides,
+                (*(*c).source).c2rust_unnamed_3.strides[0],
+            );
+            let fl = (
+                (*m).current_frame.frame_number,
+                is_io(m) != 0,
+                !l2.is_null(),
+                !gf.is_null(),
+            );
+            let a = (
+                npl(m),
+                hbd(s.xd),
+                (*s.xd).bd,
+                (*c).sf.fp_sf.reduce_mv_step_param,
+                (*m).width,
+                (*m).height,
+            );
+            let b = (
+                (*(*c).ppi).p_mt_info.num_workers > 1,
+                (*c).is_screen_content_type != 0 && (*m).features.allow_intrabc,
+                (*c).sf.fp_sf.disable_recon != 0,
+                (*c).do_border_pad,
+            );
+            let r = (
+                &(*m).mi_params,
+                &*ti,
+                &*(*m).seq_params,
+                &(*c).oxcf,
+                &(*c).sf.fp_sf,
+            );
+            g(r, d, fl, (a, b));
+        }
+        O::RowBind(off) => {
+            let er = &raw const (*c).mt_info.enc_row_mt;
+            (s.ms, s.el) = (
+                (*c).firstpass_data.mb_stats.offset(off),
+                (*c).firstpass_data.raw_motion_err_list.offset(off),
+            );
+            (s.sr, s.sw) = ((*er).sync_read_ptr, (*er).sync_write_ptr);
+        }
+        O::RowPrep((k, urt, rmi, fh, bdr)) => {
+            core::prepare_row_mb(&mut *s.x, &*(*t).firstpass_ctx, k, urt);
+            mv_rl(s.mp, &raw mut (*s.x).mv_limits, rmi, fh, bdr);
+            src_pl(s.x, (*c).source, rmi, (*s.ti).mi_col_start, k, p.b);
+            (*s.x).plane[0].src_diff.write_bytes(0, 256);
+        }
+        O::RowSync(u, col, n) => {
+            if u < 0 {
+                let mx = (*c).mt_info.enc_row_mt.mutex_;
+                sync_op(SyncOp::MutexLock(mx));
+                out = R::Bool((*c).mt_info.enc_row_mt.firstpass_mt_exit);
+                sync_op(SyncOp::MutexUnlock(mx));
+            } else if n < 0 {
+                s.sr.unwrap()(&raw mut (*e).row_mt_sync, u, col);
+            } else {
+                s.sw.unwrap()(&raw mut (*e).row_mt_sync, u, col, n);
             }
-            O::IntErr(m) => int_err((*s.cm).error, AOM_CODEC_MEM_ERROR, m),
-            O::WithStM(n, g) => g(rpm((*c).firstpass_data.mb_stats, n)),
-            O::WithSt(n, g) => g(rp((*c).firstpass_data.mb_stats, n)),
-            O::WithEl(n, g) => g(rp((*c).firstpass_data.raw_motion_err_list, n)),
-            O::SetRff(a) => (*c).ref_frame_flags = a,
-            O::SetSc => {
-                (*s.xd).cur_buf = (*c).source;
-                set_sc(c, &raw mut (*s.cm).features);
+        }
+        O::RowMv(m) => {
+            if let Some(v) = m {
+                (*e).firstpass_top_mv = v;
+            } else {
+                out = R::Mv((*e).firstpass_top_mv);
             }
-            O::SetSf => {
-                set_sf(c, (*c).oxcf.speed);
-                out = R::I32((*c).is_screen_content_type);
+        }
+        O::RowSt(col, v) => {
+            if let Some(st) = v {
+                *s.ms.offset(col as _) = st;
+            } else {
+                out = R::Stat(*s.ms.offset(col as _));
             }
-            O::SetBs(b) => (*c).fp_block_size = b,
-            O::InitTd => {
-                init_td(c);
-                s.fr = [np(); 3];
-                out = R::Bool((*c).mt_info.num_workers > 1);
+        }
+        O::RowInPrep((uc, bs, yo, uvo, k, qi, r0, c0, mr, mc, w, h, bp)) => {
+            mio(s.mp, s.xd, r0, c0);
+            for i in 0..k {
+                (*s.xd).plane[i].dst.buf = s.tb[i].offset(if i == 0 { yo } else { uvo } as _);
             }
-            O::SrLag(v) => {
-                if let Some(a) = v {
-                    (*s.tp).sr_update_lag = a;
+            ((*s.xd).left_available, (*s.xd).lossless[0]) = (uc != 0, i32::from(qi == 0));
+            let (sx, sy) = (
+                (*s.xd).plane[0].subsampling_x,
+                (*s.xd).plane[0].subsampling_y,
+            );
+            let (bw, bh, pw, ph, pbs) =
+                core::setup_intra_block_fields(&mut **(*s.xd).mi, bs, sx, sy);
+            mirc(s.xd, s.ti, r0, bh, c0, bw, mr, mc);
+            px_e(s.x, bw, bh, c0, r0, mc, mr, w, h, bp);
+            pln4(s.xd, bw, bh, k as _);
+            out = R::InPrep(pw, ph, pbs);
+        }
+        O::RowTxb(pbs, bp) => {
+            let mut a = intra_pred_block_pass1_args {
+                seq_params: (*s.cm).seq_params,
+                x: s.x,
+                do_border_pad: bp,
+            };
+            let cb = Some(first_pass_intra_pred_and_calc_diff as _);
+            txb_fe(s.xd, pbs, py, cb, (&raw mut a).cast());
+        }
+        O::RowCp(pw, ph, hb) => {
+            let (sp, dp) = (&(*s.x).plane[0].src, &(*s.xd).plane[0].dst);
+            let (sb, ss, db, ds) = (sp.buf, sp.stride as _, dp.buf, dp.stride as _);
+            if hb {
+                cp16(sp16(sb) as _, ss, sp16(db), ds, pw, ph);
+            } else {
+                cp8(sb, ss, db, ds, pw, ph);
+            }
+        }
+        O::RowRec(bs) => enc_in(c, s.x, bs, 0, dr, 0 as _),
+        O::RowMet(hb, dq, hi, fh, fw) => {
+            let sb = (*s.x).plane[0].src.buf;
+            let lv = if hb {
+                i32::from(*sp16(sb))
+            } else {
+                i32::from(*sb)
+            };
+            let wv = if dq {
+                haar(sb, (*s.x).plane[0].src.stride, hi, fh, fw)
+            } else {
+                0
+            };
+            out = R::Intra(mb_ss((*s.x).plane[0].src_diff) as i32, lv, wv);
+        }
+        O::RowInter((mc, fw, bdr, ry, sy, cnt, vf)) => {
+            let (uls, vf) = ((*c).unscaled_last_source, vf.unwrap());
+            (*s.xd).plane[0].pre[0].buf = s.lb[0].offset(ry as _);
+            mv_cl(s.mp, &raw mut (*s.x).mv_limits, mc, fw, bdr);
+            let (sb, ss, pb, ps) = (
+                (*s.x).plane[0].src.buf,
+                (*s.x).plane[0].src.stride,
+                (*s.xd).plane[0].pre[0].buf,
+                (*s.xd).plane[0].pre[0].stride,
+            );
+            let (ub, us) = (
+                (*uls).c2rust_unnamed_4.buffers[0].offset(sy as _),
+                (*uls).c2rust_unnamed_3.strides[0],
+            );
+            vf(sb, ss, pb, ps, &raw mut s1);
+            vf(sb, ss, ub, us, &raw mut s2);
+            *s.el.offset(cnt as _) = s2 as i32;
+            out = R::Pair(s1 as i32, s2 as i32);
+        }
+        O::RowSites(sm, rs) => {
+            if rs < 0 {
+                let sc = (&raw const (*c).mv_search_params.search_site_cfg[SS_CFG_FPF as usize])
+                    .cast::<search_site_config>();
+                s.ss = sc;
+                out = R::Pair((*s.xd).plane[0].pre[0].stride, (*sc).stride);
+            } else {
+                let cb = (&raw mut (*s.x).search_site_cfg_buf).cast::<search_site_config>();
+                if rs != (*cb.offset(sm as _)).stride {
+                    ref_ss(cb, sm, rs);
                 }
-                out = R::I32((*s.tp).sr_update_lag);
+                s.ss = cb.cast_const();
             }
-            O::EndFp(u, a) => ((*s.cm).current_frame.frame_number, (*c).ref_frame_flags) = (u, a),
-            O::FpScale => {
-                sc_refs(c, EIGHTTAP_REGULAR, 0, 0);
-                let g = |rf| {
-                    if is_sc(rsf(s.cm, rf as _)) != 0 {
-                        sc_rf(c, rf) as _
-                    } else {
-                        ryv12(s.cm, rf as _)
-                    }
-                };
-                s.fr = [g(LAST_FRAME), g(GOLDEN_FRAME), g(LAST2_FRAME)];
-                out = R::Pair(
-                    i32::from(!s.fr[0].is_null()),
-                    i32::from(!s.fr[1].is_null()) | (i32::from(!s.fr[2].is_null()) << 1),
-                );
+        }
+        O::RowSrch((bs, rmv, smv, fi, step)) => {
+            fms.write(::core::mem::zeroed());
+            mk_fms(fms, c, s.x, bs, &raw const rmv, smv, s.ss, ns, fi);
+            let mut b0 = ::core::mem::zeroed();
+            out = R::Srch(
+                full_ps(smv, fms, step, nm(), &raw mut bm, &raw mut b0, nm()),
+                bm,
+            );
+        }
+        O::RowSse(bs, bm, rmv) => {
+            (*fms).mv_cost_params.ref_mv = &raw const rmv;
+            let (mut vf, b) = ((*(*c).ppi).fn_ptr[bs as usize], &(*fms).ms_buffers);
+            out = R::I32(mvp_sse(
+                &raw mut (*fms).mv_cost_params,
+                bm,
+                &raw mut vf,
+                b.src,
+                b.ref_0,
+            ));
+        }
+        O::RowRef(l2, ry, vf) => {
+            pre_pl(s.xd, 0, s.refs[usize::from(l2)], 0, 0, np(), 1);
+            let pb = (*s.xd).plane[0].pre[0].buf.offset(ry as _);
+            (*s.xd).plane[0].pre[0].buf = pb;
+            let (sb, ss, ps) = (
+                (*s.x).plane[0].src.buf,
+                (*s.x).plane[0].src.stride,
+                (*s.xd).plane[0].pre[0].stride,
+            );
+            vf.unwrap()(sb, ss, pb, ps, &raw mut s1);
+            out = R::I32(s1 as i32);
+        }
+        O::RowPre(ry, ruv, k) => {
+            for i in 0..k {
+                (*s.xd).plane[i].pre[0].buf = s.lb[i].offset(if i == 0 { ry } else { ruv });
             }
-            O::FpFrame(b, qi, k, io, q) => {
-                let (sp, tf) = ((*s.cm).seq_params, &raw mut (*(*s.cm).cur_frame).buf);
-                mio(s.mp, s.xd, 0, 0);
-                ((**(*s.xd).mi).bsize, (*c).rc.frames_to_key) = (b, i32::MAX);
-                set_q(s.cm, q.0, q.1, qi, q.2, q.3, q.4, q.5);
-                blk_pl(s.xd, (*sp).subsampling_x, (*sp).subsampling_y, k);
-                src_pl(s.x, (*c).source, 0, 0, k, b);
-                dst_pl(
-                    (&raw mut (*s.xd).plane).cast(),
-                    (*sp).sb_size,
-                    tf,
-                    0,
-                    0,
-                    0,
-                    k,
-                );
-                if !io {
-                    pre_pl(s.xd, 0, s.fr[0], 0, 0, np(), k);
-                }
-                mio(s.mp, s.xd, 0, 0);
-                (*s.xd).cfl.store_y = 0;
-                out = R::Bool(!tf.is_null());
+        }
+        O::RowFin((mc, bs, mv, mr, rec)) => {
+            core::setup_inter_mbmi(&mut **(*s.xd).mi, mv);
+            if rec {
+                bld_ip(s.cm, s.xd, mr, mc, np(), bs, py, py);
+                enc_s1(c, s.x, bs);
             }
-            O::WithFc(g) => g(&mut *(*s.cm).fc, (*s.cm).quant_params.base_qindex),
-            O::FpMtSet(mt) => {
-                let m = &raw mut (*c).mt_info.enc_row_mt;
-                ((*m).sync_read_ptr, (*m).sync_write_ptr) = if mt {
-                    (Some(mt_r as _), Some(mt_w as _))
-                } else {
-                    (Some(mt_rd as _), Some(mt_wd as _))
-                };
-                if mt {
-                    fp_mt(c);
-                } else {
-                    alloc_sd(s.cm, s.x);
-                }
+        }
+        O::RowAdv(fw, uvw, k) => {
+            for i in 0..k {
+                let b = &raw mut (*s.x).plane[i].src.buf;
+                *b = (*b).offset(if i == 0 { fw } else { uvw });
             }
-            O::FpTRng(i) => {
-                let ti = &(*(*c).tile_data.offset(i)).tile_info;
-                out = R::Pair(ti.mi_row_start, ti.mi_row_end);
-            }
-            O::FpStRow(i, r, b) => {
-                av1_first_pass_row(c, &raw mut (*c).td, (*c).tile_data.offset(i), r, b)
-            }
-            O::FpFreeSd(k) => free_sd(s.x, k),
-            O::FpCpRef(d, sr) => {
-                let (di, si, rm) = (
-                    midx(s.cm, d as _),
-                    midx(s.cm, sr as _),
-                    (&raw mut (*s.cm).ref_frame_map).cast::<*mut RefCntBuffer>(),
-                );
-                if di != INVALID_IDX {
-                    set_fb(rm.offset(di as _), *rm.offset(si as _));
-                }
-            }
-            O::FpExt(k) => {
-                aom_extend_frame_borders_c(&raw mut (*(*s.cm).cur_frame).buf, k);
-                let rm = (&raw mut (*s.cm).ref_frame_map).cast::<*mut RefCntBuffer>();
-                set_fb(
-                    rm.offset(midx(s.cm, LAST_FRAME as _) as _),
-                    (*s.cm).cur_frame,
-                );
-            }
-            O::RowCfg(g) => {
-                let (m, x, ti) = (
-                    &raw mut (*c).common,
-                    &raw mut (*t).mb,
-                    &raw const (*e).tile_info,
-                );
-                (s.cm, s.mp, s.x, s.xd, s.ti) =
-                    (m, &raw const (*m).mi_params, x, &raw mut (*x).e_mbd, ti);
-                let gr = |rf| {
-                    let q = sc_rf(c, rf) as *const YV12_BUFFER_CONFIG;
-                    if q.is_null() {
-                        ryv12(m, rf as _)
-                    } else {
-                        q
-                    }
-                };
-                let (tf, lf, gf, l2) = (
-                    &(*(*m).cur_frame).buf,
-                    gr(LAST_FRAME),
-                    gr(GOLDEN_FRAME),
-                    gr(LAST2_FRAME),
-                );
-                (s.refs, s.tb) = ([gf, l2], tf.c2rust_unnamed_4.buffers);
-                s.lb = if lf.is_null() {
-                    [nm(); 3]
-                } else {
-                    (*lf).c2rust_unnamed_4.buffers
-                };
-                let d = (
-                    tf.c2rust_unnamed.widths,
-                    tf.c2rust_unnamed_0.heights,
-                    tf.c2rust_unnamed_3.strides,
-                    (*(*c).source).c2rust_unnamed_3.strides[0],
-                );
-                let fl = (
-                    (*m).current_frame.frame_number,
-                    is_io(m) != 0,
-                    !l2.is_null(),
-                    !gf.is_null(),
-                );
-                let a = (
-                    npl(m),
-                    hbd(s.xd),
-                    (*s.xd).bd,
-                    (*c).sf.fp_sf.reduce_mv_step_param,
-                    (*m).width,
-                    (*m).height,
-                );
-                let b = (
-                    (*(*c).ppi).p_mt_info.num_workers > 1,
-                    (*c).is_screen_content_type != 0 && (*m).features.allow_intrabc,
-                    (*c).sf.fp_sf.disable_recon != 0,
-                    (*c).do_border_pad,
-                );
-                let r = (
-                    &(*m).mi_params,
-                    &*ti,
-                    &*(*m).seq_params,
-                    &(*c).oxcf,
-                    &(*c).sf.fp_sf,
-                );
-                g(r, d, fl, (a, b));
-            }
-            O::RowBind(off) => {
-                let er = &raw const (*c).mt_info.enc_row_mt;
-                (s.ms, s.el) = (
-                    (*c).firstpass_data.mb_stats.offset(off),
-                    (*c).firstpass_data.raw_motion_err_list.offset(off),
-                );
-                (s.sr, s.sw) = ((*er).sync_read_ptr, (*er).sync_write_ptr);
-            }
-            O::RowPrep((k, urt, rmi, fh, bdr)) => {
-                core::prepare_row_mb(&mut *s.x, &*(*t).firstpass_ctx, k, urt);
-                mv_rl(s.mp, &raw mut (*s.x).mv_limits, rmi, fh, bdr);
-                src_pl(s.x, (*c).source, rmi, (*s.ti).mi_col_start, k, p.b);
-                (*s.x).plane[0].src_diff.write_bytes(0, 256);
-            }
-            O::RowSync(u, col, n) => {
-                if u < 0 {
-                    let mx = (*c).mt_info.enc_row_mt.mutex_;
-                    sync_op(SyncOp::MutexLock(mx));
-                    out = R::Bool((*c).mt_info.enc_row_mt.firstpass_mt_exit);
-                    sync_op(SyncOp::MutexUnlock(mx));
-                } else if n < 0 {
-                    s.sr.unwrap()(&raw mut (*e).row_mt_sync, u, col);
-                } else {
-                    s.sw.unwrap()(&raw mut (*e).row_mt_sync, u, col, n);
-                }
-            }
-            O::RowMv(m) => {
-                if let Some(v) = m {
-                    (*e).firstpass_top_mv = v;
-                } else {
-                    out = R::Mv((*e).firstpass_top_mv);
-                }
-            }
-            O::RowSt(col, v) => {
-                if let Some(st) = v {
-                    *s.ms.offset(col as _) = st;
-                } else {
-                    out = R::Stat(*s.ms.offset(col as _));
-                }
-            }
-            O::RowInPrep((uc, bs, yo, uvo, k, qi, r0, c0, mr, mc, w, h, bp)) => {
-                mio(s.mp, s.xd, r0, c0);
-                for i in 0..k {
-                    (*s.xd).plane[i].dst.buf = s.tb[i].offset(if i == 0 { yo } else { uvo } as _);
-                }
-                ((*s.xd).left_available, (*s.xd).lossless[0]) = (uc != 0, i32::from(qi == 0));
-                let (sx, sy) = (
-                    (*s.xd).plane[0].subsampling_x,
-                    (*s.xd).plane[0].subsampling_y,
-                );
-                let (bw, bh, pw, ph, pbs) =
-                    core::setup_intra_block_fields(&mut **(*s.xd).mi, bs, sx, sy);
-                mirc(s.xd, s.ti, r0, bh, c0, bw, mr, mc);
-                px_e(s.x, bw, bh, c0, r0, mc, mr, w, h, bp);
-                pln4(s.xd, bw, bh, k as _);
-                out = R::InPrep(pw, ph, pbs);
-            }
-            O::RowTxb(pbs, bp) => {
-                let mut a = intra_pred_block_pass1_args {
-                    seq_params: (*s.cm).seq_params,
-                    x: s.x,
-                    do_border_pad: bp,
-                };
-                let cb = Some(first_pass_intra_pred_and_calc_diff as _);
-                txb_fe(s.xd, pbs, py, cb, (&raw mut a).cast());
-            }
-            O::RowCp(pw, ph, hb) => {
-                let (sp, dp) = (&(*s.x).plane[0].src, &(*s.xd).plane[0].dst);
-                let (sb, ss, db, ds) = (sp.buf, sp.stride as _, dp.buf, dp.stride as _);
-                if hb {
-                    cp16(sp16(sb) as _, ss, sp16(db), ds, pw, ph);
-                } else {
-                    cp8(sb, ss, db, ds, pw, ph);
-                }
-            }
-            O::RowRec(bs) => enc_in(c, s.x, bs, 0, dr, 0 as _),
-            O::RowMet(hb, dq, hi, fh, fw) => {
-                let sb = (*s.x).plane[0].src.buf;
-                let lv = if hb {
-                    i32::from(*sp16(sb))
-                } else {
-                    i32::from(*sb)
-                };
-                let wv = if dq {
-                    haar(sb, (*s.x).plane[0].src.stride, hi, fh, fw)
-                } else {
-                    0
-                };
-                out = R::Intra(mb_ss((*s.x).plane[0].src_diff) as i32, lv, wv);
-            }
-            O::RowInter((mc, fw, bdr, ry, sy, cnt, vf)) => {
-                let (uls, vf) = ((*c).unscaled_last_source, vf.unwrap());
-                (*s.xd).plane[0].pre[0].buf = s.lb[0].offset(ry as _);
-                mv_cl(s.mp, &raw mut (*s.x).mv_limits, mc, fw, bdr);
-                let (sb, ss, pb, ps) = (
-                    (*s.x).plane[0].src.buf,
-                    (*s.x).plane[0].src.stride,
-                    (*s.xd).plane[0].pre[0].buf,
-                    (*s.xd).plane[0].pre[0].stride,
-                );
-                let (ub, us) = (
-                    (*uls).c2rust_unnamed_4.buffers[0].offset(sy as _),
-                    (*uls).c2rust_unnamed_3.strides[0],
-                );
-                vf(sb, ss, pb, ps, &raw mut s1);
-                vf(sb, ss, ub, us, &raw mut s2);
-                *s.el.offset(cnt as _) = s2 as i32;
-                out = R::Pair(s1 as i32, s2 as i32);
-            }
-            O::RowSites(sm, rs) => {
-                if rs < 0 {
-                    let sc = (&raw const (*c).mv_search_params.search_site_cfg
-                        [SS_CFG_FPF as usize])
-                        .cast::<search_site_config>();
-                    s.ss = sc;
-                    out = R::Pair((*s.xd).plane[0].pre[0].stride, (*sc).stride);
-                } else {
-                    let cb = (&raw mut (*s.x).search_site_cfg_buf).cast::<search_site_config>();
-                    if rs != (*cb.offset(sm as _)).stride {
-                        ref_ss(cb, sm, rs);
-                    }
-                    s.ss = cb.cast_const();
-                }
-            }
-            O::RowSrch((bs, rmv, smv, fi, step)) => {
-                fms.write(::core::mem::zeroed());
-                mk_fms(fms, c, s.x, bs, &raw const rmv, smv, s.ss, ns, fi);
-                out = R::Srch(
-                    full_ps(smv, fms, step, nm(), &raw mut bm, &raw mut b0, nm()),
-                    bm,
-                );
-            }
-            O::RowSse(bs, bm, rmv) => {
-                (*fms).mv_cost_params.ref_mv = &raw const rmv;
-                let (mut vf, b) = ((*(*c).ppi).fn_ptr[bs as usize], &(*fms).ms_buffers);
-                out = R::I32(mvp_sse(
-                    &raw mut (*fms).mv_cost_params,
-                    bm,
-                    &raw mut vf,
-                    b.src,
-                    b.ref_0,
-                ));
-            }
-            O::RowRef(l2, ry, vf) => {
-                pre_pl(s.xd, 0, s.refs[usize::from(l2)], 0, 0, np(), 1);
-                let pb = (*s.xd).plane[0].pre[0].buf.offset(ry as _);
-                (*s.xd).plane[0].pre[0].buf = pb;
-                let (sb, ss, ps) = (
-                    (*s.x).plane[0].src.buf,
-                    (*s.x).plane[0].src.stride,
-                    (*s.xd).plane[0].pre[0].stride,
-                );
-                vf.unwrap()(sb, ss, pb, ps, &raw mut s1);
-                out = R::I32(s1 as i32);
-            }
-            O::RowPre(ry, ruv, k) => {
-                for i in 0..k {
-                    (*s.xd).plane[i].pre[0].buf = s.lb[i].offset(if i == 0 { ry } else { ruv });
-                }
-            }
-            O::RowFin((mc, bs, mv, mr, rec)) => {
-                core::setup_inter_mbmi(&mut **(*s.xd).mi, mv);
-                if rec {
-                    bld_ip(s.cm, s.xd, mr, mc, np(), bs, py, py);
-                    enc_s1(c, s.x, bs);
-                }
-            }
-            O::RowAdv(fw, uvw, k) => {
-                for i in 0..k {
-                    let b = &raw mut (*s.x).plane[i].src.buf;
-                    *b = (*b).offset(if i == 0 { fw } else { uvw });
-                }
-            }
-            O::InfoInit(st, sz) => {
-                (&raw mut (*f).total_stats).write(az);
-                ((*f).start_index, (*f).cur_index, (*f).past_stats_count) = (0, 0, 0);
-                let (b, n, k) = if st {
-                    ((&raw mut (*f).static_stats_buf).cast(), 49, 0)
-                } else {
-                    (p.x, sz, sz)
-                };
-                (
-                    (*f).stats_buf,
-                    (*f).stats_buf_size,
-                    (*f).stats_count,
-                    (*f).future_stats_count,
-                ) = (b, n, k, k);
-            }
-            O::InfoAcc(i) => av1_accumulate_stats(&raw mut (*f).total_stats, p.x.offset(i)),
-            O::InfoRead => {
-                out = R::Info(
-                    (*f).start_index,
-                    (*f).cur_index,
-                    (*f).stats_count,
-                    (*f).past_stats_count,
-                    (*f).future_stats_count,
-                    (*f).stats_buf_size,
-                    !(*f).stats_buf.is_null(),
-                )
-            }
-            O::InfoCur(a, b, d) => {
-                (
-                    (*f).cur_index,
-                    (*f).future_stats_count,
-                    (*f).past_stats_count,
-                ) = (a, b, d)
-            }
-            O::InfoStart(a, b, d) => {
-                ((*f).start_index, (*f).stats_count, (*f).past_stats_count) = (a, b, d)
-            }
-            O::InfoPush(i) => {
-                let v = *p.i;
-                (*f).stats_buf.offset(i).write(v);
-                ((*f).stats_count, (*f).future_stats_count) =
-                    ((*f).stats_count + 1, (*f).future_stats_count + 1);
-                av1_accumulate_stats(&raw mut (*f).total_stats, &raw const v);
-            }
+        }
+        O::InfoInit(st, sz) => {
+            (&raw mut (*f).total_stats).write(core::all_zero_firstpass_stats());
+            ((*f).start_index, (*f).cur_index, (*f).past_stats_count) = (0, 0, 0);
+            let (b, n, k) = if st {
+                ((&raw mut (*f).static_stats_buf).cast(), 49, 0)
+            } else {
+                (p.x, sz, sz)
+            };
+            (
+                (*f).stats_buf,
+                (*f).stats_buf_size,
+                (*f).stats_count,
+                (*f).future_stats_count,
+            ) = (b, n, k, k);
+        }
+        O::InfoAcc(i) => av1_accumulate_stats(&raw mut (*f).total_stats, p.x.offset(i)),
+        O::InfoRead => {
+            out = R::Info(
+                (*f).start_index,
+                (*f).cur_index,
+                (*f).stats_count,
+                (*f).past_stats_count,
+                (*f).future_stats_count,
+                (*f).stats_buf_size,
+                !(*f).stats_buf.is_null(),
+            )
+        }
+        O::InfoCur(a, b, d) => {
+            (
+                (*f).cur_index,
+                (*f).future_stats_count,
+                (*f).past_stats_count,
+            ) = (a, b, d)
+        }
+        O::InfoStart(a, b, d) => {
+            ((*f).start_index, (*f).stats_count, (*f).past_stats_count) = (a, b, d)
+        }
+        O::InfoPush(i) => {
+            let v = *p.i;
+            (*f).stats_buf.offset(i).write(v);
+            ((*f).stats_count, (*f).future_stats_count) =
+                ((*f).stats_count + 1, (*f).future_stats_count + 1);
+            av1_accumulate_stats(&raw mut (*f).total_stats, &raw const v);
         }
     }
     out
