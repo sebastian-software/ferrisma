@@ -19,23 +19,26 @@
 // element read is written first).
 #![allow(unused_mut, clippy::all)]
 
-use crate::av1::encoder::types::NN_CONFIG;
-use core::arch::aarch64::*;
-
 use crate::av1::encoder::ml::av1_nn_output_prec_reduce;
+use crate::av1::encoder::types::NN_CONFIG;
+use crate::simd::av1__encoder__arm__txfm_neon::{array_mut, array_ref, load_f32x4, store_f32x4};
+use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
 // av1/encoder/ml.h
 const NN_MAX_NODES_PER_LAYER: usize = 128;
 
-#[inline(always)]
-unsafe fn nn_activate8(out_h: *mut float32x4_t, out_l: *mut float32x4_t, zero: *const float32x4_t) {
-    *out_h = vmaxq_f32(*out_h, *zero);
-    *out_l = vmaxq_f32(*out_l, *zero);
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_activate8(out_h: &mut float32x4_t, out_l: &mut float32x4_t, zero: float32x4_t) {
+    *out_h = vmaxq_f32(*out_h, zero);
+    *out_l = vmaxq_f32(*out_l, zero);
 }
 
-#[inline(always)]
-unsafe fn nn_activate4(x: *mut float32x4_t, zero: *const float32x4_t) {
-    *x = vmaxq_f32(*x, *zero);
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_activate4(x: &mut float32x4_t, zero: float32x4_t) {
+    *x = vmaxq_f32(*x, zero);
 }
 
 // #define CLAMP_0(x) (x = x > 0 ? x : 0)
@@ -46,93 +49,98 @@ macro_rules! clamp_0 {
     }};
 }
 
-#[inline(always)]
-unsafe fn nn_propagate_8to1(num_inputs: i32, inputs: *const f32, weights: *const f32,
-                            layer_bias: *const f32, output_nodes: *mut f32, output_layer: bool) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_8to1(
+    inputs: &[f32],
+    weights: &[f32],
+    bias: f32,
+    output_layer: bool,
+) -> f32 {
     let zero: float32x4_t = vdupq_n_f32(0.0);
     let mut vadd: float32x4_t = zero;
-    let mut total: f32 = *layer_bias;
+    let mut total: f32 = bias;
 
-    let mut in_ = 0;
-    while in_ < num_inputs {
-        let inputs_h: float32x4_t = vld1q_f32(inputs.offset((in_ + 4) as isize));
-        let inputs_l: float32x4_t = vld1q_f32(inputs.offset(in_ as isize));
-
-        let weights_h: float32x4_t = vld1q_f32(weights.offset((in_ + 4) as isize));
-        let weights_l: float32x4_t = vld1q_f32(weights.offset(in_ as isize));
+    let (in_chunks, _) = inputs.as_chunks::<8>();
+    let (w_chunks, _) = weights[..inputs.len()].as_chunks::<8>();
+    for (i8, w8) in in_chunks.iter().zip(w_chunks.iter()) {
+        let inputs_h: float32x4_t = load_f32x4(array_ref(i8, 4));
+        let inputs_l: float32x4_t = load_f32x4(array_ref(i8, 0));
+        let weights_h: float32x4_t = load_f32x4(array_ref(w8, 4));
+        let weights_l: float32x4_t = load_f32x4(array_ref(w8, 0));
 
         vadd = vmlaq_f32(vadd, inputs_h, weights_h);
         vadd = vmlaq_f32(vadd, inputs_l, weights_l);
-        in_ += 8;
     }
     total += vaddvq_f32(vadd);
 
     if !output_layer {
         clamp_0!(total);
     }
-    *output_nodes = total;
+    total
 }
 
-#[inline(always)]
-unsafe fn nn_propagate_xto1(num_inputs: i32, inputs: *const f32, weights: *const f32,
-                            layer_bias: *const f32, output_nodes: *mut f32) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_xto1(inputs: &[f32], weights: &[f32], bias: f32) -> f32 {
     let mut vadd: float32x4_t = vdupq_n_f32(0.0);
+    let mut total: f32 = bias;
 
-    let mut total: f32 = *layer_bias;
-    let mut j = num_inputs;
-    let mut in_ = 0;
-    while j > 7 {
-        let inputs_h: float32x4_t = vld1q_f32(inputs.offset((in_ + 4) as isize));
-        let inputs_l: float32x4_t = vld1q_f32(inputs.offset(in_ as isize));
-
-        let weights_h: float32x4_t = vld1q_f32(weights.offset((in_ + 4) as isize));
-        let weights_l: float32x4_t = vld1q_f32(weights.offset(in_ as isize));
+    let (in_chunks, in_rem) = inputs.as_chunks::<8>();
+    let (w_chunks, w_rem) = weights[..inputs.len()].as_chunks::<8>();
+    for (i8, w8) in in_chunks.iter().zip(w_chunks.iter()) {
+        let inputs_h: float32x4_t = load_f32x4(array_ref(i8, 4));
+        let inputs_l: float32x4_t = load_f32x4(array_ref(i8, 0));
+        let weights_h: float32x4_t = load_f32x4(array_ref(w8, 4));
+        let weights_l: float32x4_t = load_f32x4(array_ref(w8, 0));
 
         vadd = vmlaq_f32(vadd, inputs_h, weights_h);
         vadd = vmlaq_f32(vadd, inputs_l, weights_l);
-        in_ += 8;
-        j -= 8;
     }
 
     total += vaddvq_f32(vadd);
-    while in_ < num_inputs {
-        total += *weights.offset(in_ as isize) * *inputs.offset(in_ as isize);
-        in_ += 1;
+    for (&w, &inp) in w_rem.iter().zip(in_rem.iter()) {
+        total += w * inp;
     }
 
-    *output_nodes = clamp_0!(total);
+    clamp_0!(total)
 }
 
-#[inline(always)]
-unsafe fn nn_propagate_xsto1(num_inputs: i32, inputs: *const f32, weights: *const f32,
-                             layer_bias: *const f32, output_nodes: *mut f32) {
-    let mut total: f32 = *layer_bias;
-    let v_inputs: float32x4_t = vld1q_f32(inputs);
-    let v_weights: float32x4_t = vld1q_f32(weights);
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_xsto1(inputs: &[f32], weights: &[f32], bias: f32) -> f32 {
+    let mut total: f32 = bias;
+    let (in4, in_rem) = inputs.split_first_chunk::<4>().unwrap();
+    let (w4, w_rem) = weights[..inputs.len()].split_first_chunk::<4>().unwrap();
+    let v_inputs: float32x4_t = load_f32x4(in4);
+    let v_weights: float32x4_t = load_f32x4(w4);
     let vadd: float32x4_t = vmulq_f32(v_inputs, v_weights);
     total += vaddvq_f32(vadd);
-    let mut in_ = 4;
-    while in_ < num_inputs {
-        total += *weights.offset(in_ as isize) * *inputs.offset(in_ as isize);
-        in_ += 1;
+    for (&w, &inp) in w_rem.iter().zip(in_rem.iter()) {
+        total += w * inp;
     }
 
-    *output_nodes = clamp_0!(total);
+    clamp_0!(total)
 }
 
-#[inline(always)]
-unsafe fn nn_propagate_4to1(num_inputs: i32, inputs: *const f32, weights: *const f32,
-                            layer_bias: *const f32, output_nodes: *mut f32, output_layer: bool) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_4to1(
+    inputs: &[f32],
+    weights: &[f32],
+    bias: f32,
+    output_layer: bool,
+) -> f32 {
     let zero: float32x4_t = vdupq_n_f32(0.0);
     let mut vadd: float32x4_t = zero;
-    let mut total: f32 = *layer_bias;
+    let mut total: f32 = bias;
 
-    let mut in_ = 0;
-    while in_ < num_inputs {
-        let v_inputs: float32x4_t = vld1q_f32(inputs.offset(in_ as isize));
-        let v_weights: float32x4_t = vld1q_f32(weights.offset(in_ as isize));
+    let (in_chunks, _) = inputs.as_chunks::<4>();
+    let (w_chunks, _) = weights[..inputs.len()].as_chunks::<4>();
+    for (i4, w4) in in_chunks.iter().zip(w_chunks.iter()) {
+        let v_inputs: float32x4_t = load_f32x4(i4);
+        let v_weights: float32x4_t = load_f32x4(w4);
         vadd = vmlaq_f32(vadd, v_inputs, v_weights);
-        in_ += 4;
     }
 
     total += vaddvq_f32(vadd);
@@ -140,64 +148,90 @@ unsafe fn nn_propagate_4to1(num_inputs: i32, inputs: *const f32, weights: *const
     if !output_layer {
         clamp_0!(total);
     }
-    *output_nodes = total;
+    total
 }
 
-#[inline(always)]
-unsafe fn nn_propagate_4to4(num_inputs: i32, inputs: *const f32, weights: *const f32,
-                            layer_bias: *const f32, output_nodes: *mut f32, output_layer: bool) {
-    let mut outputs: float32x4_t = vld1q_f32(layer_bias);
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_4to4(
+    inputs: &[f32],
+    weights: &[f32],
+    layer_bias: &[f32; 4],
+    output_nodes: &mut [MaybeUninit<f32>; 4],
+    output_layer: bool,
+) {
+    let num_inputs = inputs.len();
+    let mut outputs: float32x4_t = load_f32x4(layer_bias);
     let zero: float32x4_t = vdupq_n_f32(0.0);
+
+    let (in_chunks, _) = inputs.as_chunks::<4>();
+    let (w0, _) = weights[..num_inputs].as_chunks::<4>();
+    let (w1, _) = weights[num_inputs..2 * num_inputs].as_chunks::<4>();
+    let (w2, _) = weights[2 * num_inputs..3 * num_inputs].as_chunks::<4>();
+    let (w3, _) = weights[3 * num_inputs..4 * num_inputs].as_chunks::<4>();
+    let n = in_chunks.len();
+    let w0 = &w0[..n];
+    let w1 = &w1[..n];
+    let w2 = &w2[..n];
+    let w3 = &w3[..n];
 
     let mut mul0: [float32x4_t; 2] = [zero, zero];
     let mut mul1: [float32x4_t; 2] = [zero, zero];
-    let mut in_ = 0;
-    while in_ < num_inputs {
-        let v_input: float32x4_t = vld1q_f32(inputs.offset(in_ as isize));
-
-        for i in 0..2 {
-            let weight0: float32x4_t =
-                vld1q_f32(weights.offset((in_ + 2 * i * num_inputs) as isize));
-            mul0[i as usize] = vmlaq_f32(mul0[i as usize], weight0, v_input);
-            let weight1: float32x4_t =
-                vld1q_f32(weights.offset((in_ + (2 * i + 1) * num_inputs) as isize));
-            mul1[i as usize] = vmlaq_f32(mul1[i as usize], weight1, v_input);
-        }
-        in_ += 4;
+    for idx in 0..n {
+        let v_input: float32x4_t = load_f32x4(&in_chunks[idx]);
+        mul0[0] = vmlaq_f32(mul0[0], load_f32x4(&w0[idx]), v_input);
+        mul1[0] = vmlaq_f32(mul1[0], load_f32x4(&w1[idx]), v_input);
+        mul0[1] = vmlaq_f32(mul0[1], load_f32x4(&w2[idx]), v_input);
+        mul1[1] = vmlaq_f32(mul1[1], load_f32x4(&w3[idx]), v_input);
     }
-    for i in 0..2 {
-        mul0[i] = vpaddq_f32(mul0[i], mul1[i]);
-    }
+    mul0[0] = vpaddq_f32(mul0[0], mul1[0]);
+    mul0[1] = vpaddq_f32(mul0[1], mul1[1]);
     let hh: float32x4_t = vpaddq_f32(mul0[0], mul0[1]);
 
     outputs = vaddq_f32(outputs, hh);
     if !output_layer {
-        nn_activate4(&mut outputs, &zero);
+        nn_activate4(&mut outputs, zero);
     }
-    vst1q_f32(output_nodes, outputs);
+    store_f32x4(output_nodes, outputs);
 }
 
-#[inline(always)]
-unsafe fn nn_propagate_4to8(num_inputs: i32, inputs: *const f32, weights: *const f32,
-                            layer_bias: *const f32, output_nodes: *mut f32, output_layer: bool) {
-    let mut out_h: float32x4_t = vld1q_f32(layer_bias.offset(4));
-    let mut out_l: float32x4_t = vld1q_f32(layer_bias);
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_4to8(
+    inputs: &[f32],
+    weights: &[f32],
+    layer_bias: &[f32; 8],
+    output_nodes: &mut [MaybeUninit<f32>; 8],
+    output_layer: bool,
+) {
+    let num_inputs = inputs.len();
+    let mut out_h: float32x4_t = load_f32x4(array_ref(layer_bias, 4));
+    let mut out_l: float32x4_t = load_f32x4(array_ref(layer_bias, 0));
     let zero: float32x4_t = vdupq_n_f32(0.0);
     let mut mul0: [float32x4_t; 4] = [zero, zero, zero, zero];
     let mut mul1: [float32x4_t; 4] = [zero, zero, zero, zero];
 
-    let mut in_ = 0;
-    while in_ < num_inputs {
-        let v_input: float32x4_t = vld1q_f32(inputs.offset(in_ as isize));
-        for i in 0..4 {
-            let weight0: float32x4_t =
-                vld1q_f32(weights.offset((in_ + 2 * i * num_inputs) as isize));
-            let weight1: float32x4_t =
-                vld1q_f32(weights.offset((in_ + (2 * i + 1) * num_inputs) as isize));
-            mul0[i as usize] = vmlaq_f32(mul0[i as usize], v_input, weight0);
-            mul1[i as usize] = vmlaq_f32(mul1[i as usize], v_input, weight1);
-        }
-        in_ += 4;
+    let (in_chunks, _) = inputs.as_chunks::<4>();
+    let n = in_chunks.len();
+    let w0 = &weights[..num_inputs].as_chunks::<4>().0[..n];
+    let w1 = &weights[num_inputs..2 * num_inputs].as_chunks::<4>().0[..n];
+    let w2 = &weights[2 * num_inputs..3 * num_inputs].as_chunks::<4>().0[..n];
+    let w3 = &weights[3 * num_inputs..4 * num_inputs].as_chunks::<4>().0[..n];
+    let w4 = &weights[4 * num_inputs..5 * num_inputs].as_chunks::<4>().0[..n];
+    let w5 = &weights[5 * num_inputs..6 * num_inputs].as_chunks::<4>().0[..n];
+    let w6 = &weights[6 * num_inputs..7 * num_inputs].as_chunks::<4>().0[..n];
+    let w7 = &weights[7 * num_inputs..8 * num_inputs].as_chunks::<4>().0[..n];
+
+    for idx in 0..n {
+        let v_input: float32x4_t = load_f32x4(&in_chunks[idx]);
+        mul0[0] = vmlaq_f32(mul0[0], v_input, load_f32x4(&w0[idx]));
+        mul1[0] = vmlaq_f32(mul1[0], v_input, load_f32x4(&w1[idx]));
+        mul0[1] = vmlaq_f32(mul0[1], v_input, load_f32x4(&w2[idx]));
+        mul1[1] = vmlaq_f32(mul1[1], v_input, load_f32x4(&w3[idx]));
+        mul0[2] = vmlaq_f32(mul0[2], v_input, load_f32x4(&w4[idx]));
+        mul1[2] = vmlaq_f32(mul1[2], v_input, load_f32x4(&w5[idx]));
+        mul0[3] = vmlaq_f32(mul0[3], v_input, load_f32x4(&w6[idx]));
+        mul1[3] = vmlaq_f32(mul1[3], v_input, load_f32x4(&w7[idx]));
     }
     for i in 0..4 {
         mul0[i] = vpaddq_f32(mul0[i], mul1[i]);
@@ -209,31 +243,45 @@ unsafe fn nn_propagate_4to8(num_inputs: i32, inputs: *const f32, weights: *const
     out_l = vaddq_f32(out_l, hh0);
 
     if !output_layer {
-        nn_activate8(&mut out_h, &mut out_l, &zero);
+        nn_activate8(&mut out_h, &mut out_l, zero);
     }
-    vst1q_f32(output_nodes.offset(4), out_h);
-    vst1q_f32(output_nodes, out_l);
+    store_f32x4(array_mut(output_nodes, 4), out_h);
+    store_f32x4(array_mut(output_nodes, 0), out_l);
 }
 
-#[inline(always)]
-unsafe fn nn_propagate_8to4(num_inputs: i32, inputs: *const f32, weights: *const f32,
-                            layer_bias: *const f32, output_nodes: *mut f32, output_layer: bool) {
-    let mut outputs: float32x4_t = vld1q_f32(layer_bias);
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_8to4(
+    inputs: &[f32],
+    weights: &[f32],
+    layer_bias: &[f32; 4],
+    output_nodes: &mut [MaybeUninit<f32>; 4],
+    output_layer: bool,
+) {
+    let num_inputs = inputs.len();
+    let mut outputs: float32x4_t = load_f32x4(layer_bias);
     let zero: float32x4_t = vdupq_n_f32(0.0);
     let mut add: [float32x4_t; 4] = [zero, zero, zero, zero];
-    let mut in_ = 0;
-    while in_ < num_inputs {
-        let inputs_l: float32x4_t = vld1q_f32(inputs.offset(in_ as isize));
-        let inputs_h: float32x4_t = vld1q_f32(inputs.offset((in_ + 4) as isize));
 
-        for i in 0..4 {
-            let weight_l: float32x4_t = vld1q_f32(weights.offset((in_ + i * num_inputs) as isize));
-            let weight_h: float32x4_t =
-                vld1q_f32(weights.offset((in_ + i * num_inputs + 4) as isize));
-            add[i as usize] = vmlaq_f32(add[i as usize], inputs_l, weight_l);
-            add[i as usize] = vmlaq_f32(add[i as usize], inputs_h, weight_h);
-        }
-        in_ += 8;
+    let (in_chunks, _) = inputs.as_chunks::<8>();
+    let n = in_chunks.len();
+    let w0 = &weights[..num_inputs].as_chunks::<8>().0[..n];
+    let w1 = &weights[num_inputs..2 * num_inputs].as_chunks::<8>().0[..n];
+    let w2 = &weights[2 * num_inputs..3 * num_inputs].as_chunks::<8>().0[..n];
+    let w3 = &weights[3 * num_inputs..4 * num_inputs].as_chunks::<8>().0[..n];
+
+    for idx in 0..n {
+        let i8 = &in_chunks[idx];
+        let inputs_l: float32x4_t = load_f32x4(array_ref(i8, 0));
+        let inputs_h: float32x4_t = load_f32x4(array_ref(i8, 4));
+        add[0] = vmlaq_f32(add[0], inputs_l, load_f32x4(array_ref(&w0[idx], 0)));
+        add[0] = vmlaq_f32(add[0], inputs_h, load_f32x4(array_ref(&w0[idx], 4)));
+        add[1] = vmlaq_f32(add[1], inputs_l, load_f32x4(array_ref(&w1[idx], 0)));
+        add[1] = vmlaq_f32(add[1], inputs_h, load_f32x4(array_ref(&w1[idx], 4)));
+        add[2] = vmlaq_f32(add[2], inputs_l, load_f32x4(array_ref(&w2[idx], 0)));
+        add[2] = vmlaq_f32(add[2], inputs_h, load_f32x4(array_ref(&w2[idx], 4)));
+        add[3] = vmlaq_f32(add[3], inputs_l, load_f32x4(array_ref(&w3[idx], 0)));
+        add[3] = vmlaq_f32(add[3], inputs_h, load_f32x4(array_ref(&w3[idx], 4)));
     }
     let hadd_h: float32x4_t = vpaddq_f32(add[2], add[3]);
     let hadd_l: float32x4_t = vpaddq_f32(add[0], add[1]);
@@ -241,104 +289,164 @@ unsafe fn nn_propagate_8to4(num_inputs: i32, inputs: *const f32, weights: *const
 
     outputs = vaddq_f32(outputs, haddhadd);
     if !output_layer {
-        nn_activate4(&mut outputs, &zero);
+        nn_activate4(&mut outputs, zero);
     }
-    vst1q_f32(output_nodes, outputs);
+    store_f32x4(output_nodes, outputs);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn nn_propagate_layer(
+    inputs: &[f32],
+    layer_weights: &[f32],
+    layer_bias: &[f32],
+    output_nodes: &mut [MaybeUninit<f32>],
+    output_layer: bool,
+) {
+    let num_inputs = inputs.len();
+    let num_outputs = output_nodes.len();
+
+    if num_inputs % 4 == 0 && num_outputs % 8 == 0 {
+        let (bias_chunks, _) = layer_bias.as_chunks::<8>();
+        let (out_chunks, _) = output_nodes.as_chunks_mut::<8>();
+        for (idx, (b8, o8)) in bias_chunks.iter().zip(out_chunks.iter_mut()).enumerate() {
+            nn_propagate_4to8(
+                inputs,
+                &layer_weights[idx * 8 * num_inputs..],
+                b8,
+                o8,
+                output_layer,
+            );
+        }
+    } else if num_inputs % 8 == 0 && num_outputs % 4 == 0 {
+        let (bias_chunks, _) = layer_bias.as_chunks::<4>();
+        let (out_chunks, _) = output_nodes.as_chunks_mut::<4>();
+        for (idx, (b4, o4)) in bias_chunks.iter().zip(out_chunks.iter_mut()).enumerate() {
+            nn_propagate_8to4(
+                inputs,
+                &layer_weights[idx * 4 * num_inputs..],
+                b4,
+                o4,
+                output_layer,
+            );
+        }
+    } else if num_inputs % 4 == 0 && num_outputs % 4 == 0 {
+        let (bias_chunks, _) = layer_bias.as_chunks::<4>();
+        let (out_chunks, _) = output_nodes.as_chunks_mut::<4>();
+        for (idx, (b4, o4)) in bias_chunks.iter().zip(out_chunks.iter_mut()).enumerate() {
+            nn_propagate_4to4(
+                inputs,
+                &layer_weights[idx * 4 * num_inputs..],
+                b4,
+                o4,
+                output_layer,
+            );
+        }
+    } else if num_inputs % 8 == 0 {
+        for out in 0..num_outputs {
+            output_nodes[out].write(nn_propagate_8to1(
+                inputs,
+                &layer_weights[out * num_inputs..],
+                layer_bias[out],
+                output_layer,
+            ));
+        }
+    } else if num_inputs % 4 == 0 {
+        for out in 0..num_outputs {
+            output_nodes[out].write(nn_propagate_4to1(
+                inputs,
+                &layer_weights[out * num_inputs..],
+                layer_bias[out],
+                output_layer,
+            ));
+        }
+    } else if num_inputs > 8 {
+        for out in 0..num_outputs {
+            output_nodes[out].write(nn_propagate_xto1(
+                inputs,
+                &layer_weights[out * num_inputs..],
+                layer_bias[out],
+            ));
+        }
+    } else if num_inputs >= 4 {
+        for out in 0..num_outputs {
+            output_nodes[out].write(nn_propagate_xsto1(
+                inputs,
+                &layer_weights[out * num_inputs..],
+                layer_bias[out],
+            ));
+        }
+    } else {
+        for node in 0..num_outputs {
+            let mut val: f32 = layer_bias[node];
+            let w_row = &layer_weights[node * num_inputs..(node + 1) * num_inputs];
+            for (&w, &inp) in w_row.iter().zip(inputs.iter()) {
+                val += w * inp;
+            }
+            // ReLU as activation function.
+            val = if val > 0.0f32 { val } else { 0.0f32 };
+            output_nodes[node].write(val);
+        }
+    }
 }
 
 // Calculate prediction based on the given input features and neural net config.
 // Assume there are no more than NN_MAX_NODES_PER_LAYER nodes in each hidden
 // layer.
-pub unsafe extern "C-unwind" fn av1_nn_predict_neon(mut input_nodes: *const f32,
-                                                    nn_config: *const NN_CONFIG, reduce_prec: i32,
-                                                    output: *mut f32) {
+// SAFETY: caller guarantees `nn_config` points to a valid `NN_CONFIG` with
+// `num_hidden_layers <= 10`, every hidden layer width `<= NN_MAX_NODES_PER_LAYER`,
+// non-null `weights[l]` and `bias[l]` covering the layer dimensions for
+// `0..=num_hidden_layers`, `input_nodes` pointing to `num_inputs` readable `f32`
+// values, and `output` pointing to `num_outputs` writable (possibly
+// uninitialized) `f32` values not aliasing `input_nodes`, `weights`, or `bias`.
+pub unsafe extern "C-unwind" fn av1_nn_predict_neon(
+    input_nodes: *const f32,
+    nn_config: *const NN_CONFIG,
+    reduce_prec: i32,
+    output: *mut f32,
+) {
+    let cfg = &*nn_config;
     let mut buf: [[f32; NN_MAX_NODES_PER_LAYER]; 2] = [[0.0; NN_MAX_NODES_PER_LAYER]; 2];
     let mut buf_index: usize = 0;
-    let mut num_inputs: i32 = (*nn_config).num_inputs;
-    // Hidden layers, except the final iteration is the output layer.
-    for layer in 0..=(*nn_config).num_hidden_layers {
-        let layer_weights: *const f32 = (*nn_config).weights[layer as usize];
-        let layer_bias: *const f32 = (*nn_config).bias[layer as usize];
-        let output_layer: bool = layer == (*nn_config).num_hidden_layers;
-        let output_nodes: *mut f32 =
-            if output_layer { output } else { buf[buf_index].as_mut_ptr() };
-        let num_outputs: i32 = if output_layer {
-            (*nn_config).num_outputs
-        } else {
-            (*nn_config).num_hidden_nodes[layer as usize]
-        };
+    let mut num_inputs: usize = cfg.num_inputs as usize;
+    let num_hidden = cfg.num_hidden_layers as usize;
 
-        if num_inputs % 4 == 0 && num_outputs % 8 == 0 {
-            let mut out = 0;
-            while out < num_outputs {
-                nn_propagate_4to8(num_inputs, input_nodes,
-                                  layer_weights.offset((out * num_inputs) as isize),
-                                  layer_bias.offset(out as isize), output_nodes.offset(out as isize),
-                                  output_layer);
-                out += 8;
-            }
-        } else if num_inputs % 8 == 0 && num_outputs % 4 == 0 {
-            let mut out = 0;
-            while out < num_outputs {
-                nn_propagate_8to4(num_inputs, input_nodes,
-                                  layer_weights.offset((out * num_inputs) as isize),
-                                  layer_bias.offset(out as isize), output_nodes.offset(out as isize),
-                                  output_layer);
-                out += 4;
-            }
-        } else if num_inputs % 4 == 0 && num_outputs % 4 == 0 {
-            let mut out = 0;
-            while out < num_outputs {
-                nn_propagate_4to4(num_inputs, input_nodes,
-                                  layer_weights.offset((out * num_inputs) as isize),
-                                  layer_bias.offset(out as isize), output_nodes.offset(out as isize),
-                                  output_layer);
-                out += 4;
-            }
-        } else if num_inputs % 8 == 0 {
-            for out in 0..num_outputs {
-                nn_propagate_8to1(num_inputs, input_nodes,
-                                  layer_weights.offset((out * num_inputs) as isize),
-                                  layer_bias.offset(out as isize), output_nodes.offset(out as isize),
-                                  output_layer);
-            }
-        } else if num_inputs % 4 == 0 {
-            for out in 0..num_outputs {
-                nn_propagate_4to1(num_inputs, input_nodes,
-                                  layer_weights.offset((out * num_inputs) as isize),
-                                  layer_bias.offset(out as isize), output_nodes.offset(out as isize),
-                                  output_layer);
-            }
-        } else if num_inputs > 8 {
-            for out in 0..num_outputs {
-                nn_propagate_xto1(num_inputs, input_nodes,
-                                  layer_weights.offset((out * num_inputs) as isize),
-                                  layer_bias.offset(out as isize), output_nodes.offset(out as isize));
-            }
-        } else if num_inputs >= 4 {
-            for out in 0..num_outputs {
-                nn_propagate_xsto1(num_inputs, input_nodes,
-                                   layer_weights.offset((out * num_inputs) as isize),
-                                   layer_bias.offset(out as isize),
-                                   output_nodes.offset(out as isize));
-            }
+    // Hidden layers, except the final iteration is the output layer.
+    for layer in 0..=num_hidden {
+        let output_layer = layer == num_hidden;
+        let num_outputs = if output_layer {
+            cfg.num_outputs as usize
         } else {
-            for node in 0..num_outputs {
-                let mut val: f32 = *layer_bias.offset(node as isize);
-                for i in 0..num_inputs {
-                    val += *layer_weights.offset((node * num_inputs + i) as isize)
-                        * *input_nodes.offset(i as isize);
-                }
-                // ReLU as activation function.
-                val = if val > 0.0f32 { val } else { 0.0f32 }; // Could use AOMMAX().
-                *output_nodes.offset(node as isize) = val;
-            }
-        }
-        input_nodes = output_nodes;
+            cfg.num_hidden_nodes[layer] as usize
+        };
+        let layer_weights =
+            core::slice::from_raw_parts(cfg.weights[layer], num_outputs * num_inputs);
+        let layer_bias = core::slice::from_raw_parts(cfg.bias[layer], num_outputs);
+        let [b0, b1] = &mut buf;
+        let (in_buf, out_buf): (&[f32], &mut [f32]) = if buf_index == 0 {
+            (&b1[..], &mut b0[..])
+        } else {
+            (&b0[..], &mut b1[..])
+        };
+        let inputs = if layer == 0 {
+            core::slice::from_raw_parts(input_nodes, num_inputs)
+        } else {
+            &in_buf[..num_inputs]
+        };
+        let out_ptr = if output_layer {
+            output
+        } else {
+            out_buf.as_mut_ptr()
+        };
+        let output_nodes =
+            core::slice::from_raw_parts_mut(out_ptr.cast::<MaybeUninit<f32>>(), num_outputs);
+
+        nn_propagate_layer(inputs, layer_weights, layer_bias, output_nodes, output_layer);
+
         num_inputs = num_outputs;
         buf_index = 1 - buf_index;
     }
     if reduce_prec != 0 {
-        av1_nn_output_prec_reduce(output, (*nn_config).num_outputs);
+        av1_nn_output_prec_reduce(output, cfg.num_outputs);
     }
 }
