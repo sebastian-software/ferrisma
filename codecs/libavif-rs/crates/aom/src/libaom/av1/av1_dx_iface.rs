@@ -298,12 +298,15 @@ unsafe extern "C-unwind" fn decoder_peek_si_internal(
     let mut bytes_read: usize = 0 as usize;
     let mut reduced_still_picture_hdr: u8 = 0 as u8;
     let mut status: aom_codec_err_t = aom_read_obu_header_and_size(
-        data,
-        data_sz,
-        (*si).is_annexb as i32,
-        &raw mut obu_header,
-        &raw mut payload_size,
-        &raw mut bytes_read,
+        if data.is_null() || data_sz == 0 {
+            &[]
+        } else {
+            core::slice::from_raw_parts(data, data_sz)
+        },
+        (*si).is_annexb != 0,
+        &mut obu_header,
+        &mut payload_size,
+        &mut bytes_read,
     );
     if status as u32 != AOM_CODEC_OK as i32 as u32 {
         return status;
@@ -315,12 +318,15 @@ unsafe extern "C-unwind" fn decoder_peek_si_internal(
         data = data.offset(bytes_read.wrapping_add(payload_size) as isize);
         data_sz = data_sz.wrapping_sub(bytes_read.wrapping_add(payload_size));
         status = aom_read_obu_header_and_size(
-            data,
-            data_sz,
-            (*si).is_annexb as i32,
-            &raw mut obu_header,
-            &raw mut payload_size,
-            &raw mut bytes_read,
+            if data.is_null() || data_sz == 0 {
+                &[]
+            } else {
+                core::slice::from_raw_parts(data, data_sz)
+            },
+            (*si).is_annexb != 0,
+            &mut obu_header,
+            &mut payload_size,
+            &mut bytes_read,
         );
         if status as u32 != AOM_CODEC_OK as i32 as u32 {
             return status;
@@ -402,12 +408,15 @@ unsafe extern "C-unwind" fn decoder_peek_si_internal(
             break;
         }
         status = aom_read_obu_header_and_size(
-            data,
-            data_sz,
-            (*si).is_annexb as i32,
-            &raw mut obu_header,
-            &raw mut payload_size,
-            &raw mut bytes_read,
+            if data.is_null() || data_sz == 0 {
+                &[]
+            } else {
+                core::slice::from_raw_parts(data, data_sz)
+            },
+            (*si).is_annexb != 0,
+            &mut obu_header,
+            &mut payload_size,
+            &mut bytes_read,
         );
         if status as u32 != AOM_CODEC_OK as i32 as u32 {
             return status;

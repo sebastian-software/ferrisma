@@ -10,13 +10,15 @@
  */
 
 // Ported from upstream/aom/av1/common/timing.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::types::*;
 
 pub const UNDEFINED_RATE: i32 = 1 << 21;
 pub const INVALID_RATE: i32 = 0;
-static main_kbps: [i32; 32] = [
+
+static MAIN_KBPS: [i32; 32] = [
     1500,
     3000,
     UNDEFINED_RATE,
@@ -50,7 +52,8 @@ static main_kbps: [i32; 32] = [
     UNDEFINED_RATE,
     UNDEFINED_RATE,
 ];
-static high_kbps: [i32; 32] = [
+
+static HIGH_KBPS: [i32; 32] = [
     INVALID_RATE,
     INVALID_RATE,
     INVALID_RATE,
@@ -84,46 +87,119 @@ static high_kbps: [i32; 32] = [
     UNDEFINED_RATE,
     UNDEFINED_RATE,
 ];
-static bitrate_profile_factor: [i32; 8] = [1, 2, 3, 0, 0, 0, 0, 0];
+
+static BITRATE_PROFILE_FACTOR: [i32; 8] = [1, 2, 3, 0, 0, 0, 0, 0];
+
 pub extern "C-unwind" fn av1_max_level_bitrate(
     seq_profile: BITSTREAM_PROFILE,
     seq_level_idx: i32,
     seq_tier: i32,
 ) -> i64 {
-    let mut bitrate: i64 = 0;
-    if seq_tier != 0 {
-        bitrate = (high_kbps[seq_level_idx as usize] * bitrate_profile_factor[seq_profile as usize])
-            as i64;
+    let kbps = if seq_tier != 0 {
+        HIGH_KBPS[seq_level_idx as usize]
     } else {
-        bitrate = (main_kbps[seq_level_idx as usize] * bitrate_profile_factor[seq_profile as usize])
-            as i64;
+        MAIN_KBPS[seq_level_idx as usize]
+    };
+    let bitrate = i64::from(kbps) * i64::from(BITRATE_PROFILE_FACTOR[seq_profile as usize]);
+    bitrate * 1000
+}
+
+pub fn av1_set_aom_dec_model_info(decoder_model: &mut aom_dec_model_info_t) {
+    decoder_model.encoder_decoder_buffer_delay_length = 16;
+    decoder_model.buffer_removal_time_length = 10;
+    decoder_model.frame_presentation_time_length = 10;
+}
+
+pub fn av1_set_dec_model_op_parameters(op_params: &mut aom_dec_model_op_parameters_t) {
+    op_params.decoder_model_param_present_flag = 1;
+    op_params.decoder_buffer_delay = 90000 >> 1;
+    op_params.encoder_buffer_delay = 90000 >> 1;
+    op_params.low_delay_mode_flag = 0;
+    op_params.display_model_param_present_flag = 1;
+    op_params.initial_display_delay = 8;
+}
+
+pub fn av1_set_resource_availability_parameters(op_params: &mut aom_dec_model_op_parameters_t) {
+    op_params.decoder_model_param_present_flag = 0;
+    op_params.decoder_buffer_delay = 70000;
+    op_params.encoder_buffer_delay = 20000;
+    op_params.low_delay_mode_flag = 0;
+    op_params.display_model_param_present_flag = 1;
+    op_params.initial_display_delay = 8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_level_bitrate_table() {
+        // Level 2.0 main tier: 1500 kbps * profile factor * 1000
+        assert_eq!(
+            av1_max_level_bitrate(PROFILE_0 as BITSTREAM_PROFILE, SEQ_LEVEL_2_0 as i32, 0),
+            1_500_000
+        );
+        assert_eq!(
+            av1_max_level_bitrate(PROFILE_1 as BITSTREAM_PROFILE, SEQ_LEVEL_2_0 as i32, 0),
+            3_000_000
+        );
+        assert_eq!(
+            av1_max_level_bitrate(PROFILE_2 as BITSTREAM_PROFILE, SEQ_LEVEL_2_0 as i32, 0),
+            4_500_000
+        );
+        // Level 2.0 high tier: INVALID_RATE (0)
+        assert_eq!(
+            av1_max_level_bitrate(PROFILE_0 as BITSTREAM_PROFILE, SEQ_LEVEL_2_0 as i32, 1),
+            0
+        );
+        // Level 4.0 high tier: 30000 kbps
+        assert_eq!(
+            av1_max_level_bitrate(PROFILE_0 as BITSTREAM_PROFILE, SEQ_LEVEL_4_0 as i32, 1),
+            30_000_000
+        );
+        assert_eq!(
+            av1_max_level_bitrate(PROFILE_1 as BITSTREAM_PROFILE, SEQ_LEVEL_4_0 as i32, 1),
+            60_000_000
+        );
     }
-    return bitrate * 1000 as i64;
-}
-pub unsafe extern "C-unwind" fn av1_set_aom_dec_model_info(
-    decoder_model: *mut aom_dec_model_info_t,
-) {
-    (*decoder_model).encoder_decoder_buffer_delay_length = 16;
-    (*decoder_model).buffer_removal_time_length = 10;
-    (*decoder_model).frame_presentation_time_length = 10;
-}
-pub unsafe extern "C-unwind" fn av1_set_dec_model_op_parameters(
-    op_params: *mut aom_dec_model_op_parameters_t,
-) {
-    (*op_params).decoder_model_param_present_flag = 1;
-    (*op_params).decoder_buffer_delay = (90000 >> 1) as u32;
-    (*op_params).encoder_buffer_delay = (90000 >> 1) as u32;
-    (*op_params).low_delay_mode_flag = 0;
-    (*op_params).display_model_param_present_flag = 1;
-    (*op_params).initial_display_delay = 8;
-}
-pub unsafe extern "C-unwind" fn av1_set_resource_availability_parameters(
-    op_params: *mut aom_dec_model_op_parameters_t,
-) {
-    (*op_params).decoder_model_param_present_flag = 0;
-    (*op_params).decoder_buffer_delay = 70000 as u32;
-    (*op_params).encoder_buffer_delay = 20000 as u32;
-    (*op_params).low_delay_mode_flag = 0;
-    (*op_params).display_model_param_present_flag = 1;
-    (*op_params).initial_display_delay = 8;
+
+    #[test]
+    fn decoder_model_defaults() {
+        let mut info = aom_dec_model_info_t {
+            num_units_in_decoding_tick: 0,
+            encoder_decoder_buffer_delay_length: 0,
+            buffer_removal_time_length: 0,
+            frame_presentation_time_length: 0,
+        };
+        av1_set_aom_dec_model_info(&mut info);
+        assert_eq!(info.encoder_decoder_buffer_delay_length, 16);
+        assert_eq!(info.buffer_removal_time_length, 10);
+        assert_eq!(info.frame_presentation_time_length, 10);
+
+        let mut op = aom_dec_model_op_parameters_t {
+            decoder_model_param_present_flag: 0,
+            bitrate: 0,
+            buffer_size: 0,
+            decoder_buffer_delay: 0,
+            encoder_buffer_delay: 0,
+            low_delay_mode_flag: 1,
+            display_model_param_present_flag: 0,
+            initial_display_delay: 0,
+        };
+        av1_set_dec_model_op_parameters(&mut op);
+        assert_eq!(op.decoder_model_param_present_flag, 1);
+        assert_eq!(op.decoder_buffer_delay, 45000);
+        assert_eq!(op.encoder_buffer_delay, 45000);
+        assert_eq!(op.low_delay_mode_flag, 0);
+        assert_eq!(op.display_model_param_present_flag, 1);
+        assert_eq!(op.initial_display_delay, 8);
+
+        av1_set_resource_availability_parameters(&mut op);
+        assert_eq!(op.decoder_model_param_present_flag, 0);
+        assert_eq!(op.decoder_buffer_delay, 70000);
+        assert_eq!(op.encoder_buffer_delay, 20000);
+        assert_eq!(op.low_delay_mode_flag, 0);
+        assert_eq!(op.display_model_param_present_flag, 1);
+        assert_eq!(op.initial_display_delay, 8);
+    }
 }

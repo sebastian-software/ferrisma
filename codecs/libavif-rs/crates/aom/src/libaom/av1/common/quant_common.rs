@@ -10,12 +10,11 @@
  */
 
 // Ported from upstream/aom/av1/common/quant_common.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::av1::common::blockd::av1_get_adjusted_tx_size;
 use crate::av1::common::common_data::tx_size_2d;
-use crate::av1::common::seg_common::{get_segdata, segfeature_active};
+use crate::av1::common::seg_common::{is_segfeature_active, segdata};
 use crate::platform::c_assert;
 use crate::types::*;
 
@@ -120,16 +119,16 @@ static ac_qlookup_12_QTX: [i16; 256] = [
     22334, 22766, 23214, 23662, 24126, 24590, 25070, 25551, 26047, 26559, 27071, 27599, 28143,
     28687, 29247,
 ];
-pub unsafe extern "C-unwind" fn av1_dc_quant_QTX(
+pub extern "C-unwind" fn av1_dc_quant_QTX(
     qindex: i32,
     delta: i32,
     bit_depth: aom_bit_depth_t,
 ) -> i16 {
-    let q_clamped: i32 = clamp(qindex + delta, 0, MAXQ) as i32;
-    match bit_depth as u32 {
-        8 => return dc_qlookup_QTX[q_clamped as usize],
-        10 => return dc_qlookup_10_QTX[q_clamped as usize],
-        12 => return dc_qlookup_12_QTX[q_clamped as usize],
+    let q_clamped = clamp(qindex + delta, 0, MAXQ) as usize;
+    match bit_depth {
+        8 => dc_qlookup_QTX[q_clamped],
+        10 => dc_qlookup_10_QTX[q_clamped],
+        12 => dc_qlookup_12_QTX[q_clamped],
         _ => {
             c_assert!(
                 false,
@@ -138,20 +137,21 @@ pub unsafe extern "C-unwind" fn av1_dc_quant_QTX(
                 205,
                 c"av1_dc_quant_QTX"
             );
-            return -1 as i16;
+            -1
         }
-    };
+    }
 }
-pub unsafe extern "C-unwind" fn av1_ac_quant_QTX(
+
+pub extern "C-unwind" fn av1_ac_quant_QTX(
     qindex: i32,
     delta: i32,
     bit_depth: aom_bit_depth_t,
 ) -> i16 {
-    let q_clamped: i32 = clamp(qindex + delta, 0, MAXQ) as i32;
-    match bit_depth as u32 {
-        8 => return ac_qlookup_QTX[q_clamped as usize],
-        10 => return ac_qlookup_10_QTX[q_clamped as usize],
-        12 => return ac_qlookup_12_QTX[q_clamped as usize],
+    let q_clamped = clamp(qindex + delta, 0, MAXQ) as usize;
+    match bit_depth {
+        8 => ac_qlookup_QTX[q_clamped],
+        10 => ac_qlookup_10_QTX[q_clamped],
+        12 => ac_qlookup_12_QTX[q_clamped],
         _ => {
             c_assert!(
                 false,
@@ -160,40 +160,76 @@ pub unsafe extern "C-unwind" fn av1_ac_quant_QTX(
                 217,
                 c"av1_ac_quant_QTX"
             );
-            return -1 as i16;
+            -1
         }
-    };
+    }
 }
+
+pub(crate) fn get_qindex(seg: &segmentation, segment_id: i32, base_qindex: i32) -> i32 {
+    if is_segfeature_active(seg, segment_id as u8, SEG_LVL_ALT_Q as SEG_LVL_FEATURES) {
+        let data = segdata(seg, segment_id, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
+        clamp(base_qindex + data, 0, MAXQ)
+    } else {
+        base_qindex
+    }
+}
+
+// SAFETY: caller guarantees `seg` points to an initialized `segmentation` and
+// `segment_id` is in `0..MAX_SEGMENTS`.
 pub unsafe extern "C-unwind" fn av1_get_qindex(
     seg: *const segmentation,
     segment_id: i32,
     base_qindex: i32,
 ) -> i32 {
-    if segfeature_active(
-        seg,
-        segment_id as u8,
-        SEG_LVL_ALT_Q as i32 as SEG_LVL_FEATURES,
-    ) != 0
-    {
-        let data: i32 =
-            get_segdata(seg, segment_id, SEG_LVL_ALT_Q as i32 as SEG_LVL_FEATURES) as i32;
-        let seg_qindex: i32 = base_qindex + data;
-        return clamp(seg_qindex, 0, MAXQ);
-    } else {
-        return base_qindex;
-    };
+    get_qindex(&*seg, segment_id, base_qindex)
 }
+
+pub(crate) fn use_qmatrix(
+    quant_params: &CommonQuantParams,
+    xd: &macroblockd,
+    segment_id: i32,
+) -> bool {
+    quant_params.using_qmatrix && xd.lossless[segment_id as usize] == 0
+}
+
+// SAFETY: caller guarantees `quant_params` points to an initialized
+// `CommonQuantParams` and, when `using_qmatrix` is true, `xd` points to an
+// initialized `macroblockd` and `segment_id` is in `0..MAX_SEGMENTS`.
 pub unsafe extern "C-unwind" fn av1_use_qmatrix(
     quant_params: *const CommonQuantParams,
     xd: *const macroblockd,
     segment_id: i32,
 ) -> bool {
-    return (*quant_params).using_qmatrix as i32 != 0 && (*xd).lossless[segment_id as usize] == 0;
+    let qp = &*quant_params;
+    if !qp.using_qmatrix {
+        return false;
+    }
+    use_qmatrix(qp, &*xd, segment_id)
 }
+
 #[inline]
-extern "C-unwind" fn is_2d_transform(tx_type: TX_TYPE) -> bool {
-    return (tx_type as i32) < IDTX as i32;
+fn is_2d_transform(tx_type: TX_TYPE) -> bool {
+    (tx_type as i32) < IDTX as i32
 }
+
+pub(crate) fn get_iqmatrix(
+    quant_params: &CommonQuantParams,
+    pd: &macroblockd_plane,
+    seg_id: usize,
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+) -> *const qm_val_t {
+    let qm_tx_size = av1_get_adjusted_tx_size(tx_size) as usize;
+    if is_2d_transform(tx_type) {
+        pd.seg_iqmatrix[seg_id][qm_tx_size]
+    } else {
+        quant_params.giqmatrix[(NUM_QM_LEVELS - 1) as usize][0][qm_tx_size]
+    }
+}
+
+// SAFETY: caller guarantees `quant_params` and `xd` point to initialized
+// structs, `plane` is in `0..MAX_MB_PLANE`, and `*xd.mi` points to a valid
+// `MB_MODE_INFO` whose `segment_id()` is in `0..MAX_SEGMENTS`.
 pub unsafe extern "C-unwind" fn av1_get_iqmatrix(
     quant_params: *const CommonQuantParams,
     xd: *const MACROBLOCKD,
@@ -201,17 +237,35 @@ pub unsafe extern "C-unwind" fn av1_get_iqmatrix(
     tx_size: TX_SIZE,
     tx_type: TX_TYPE,
 ) -> *const qm_val_t {
-    let pd: *const macroblockd_plane =
-        &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
-    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    let seg_id: i32 = (*mbmi).segment_id() as i32;
-    let qm_tx_size: TX_SIZE = av1_get_adjusted_tx_size(tx_size) as TX_SIZE;
-    return if is_2d_transform(tx_type) as i32 != 0 {
-        (*pd).seg_iqmatrix[seg_id as usize][qm_tx_size as usize] as *const qm_val_t
-    } else {
-        (*quant_params).giqmatrix[(NUM_QM_LEVELS - 1) as usize][0][qm_tx_size as usize]
-    };
+    let xd_ref = &*xd;
+    let mbmi = &*(*xd_ref.mi);
+    get_iqmatrix(
+        &*quant_params,
+        &xd_ref.plane[plane as usize],
+        mbmi.segment_id() as usize,
+        tx_size,
+        tx_type,
+    )
 }
+
+pub(crate) fn get_qmatrix(
+    quant_params: &CommonQuantParams,
+    pd: &macroblockd_plane,
+    seg_id: usize,
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+) -> *const qm_val_t {
+    let qm_tx_size = av1_get_adjusted_tx_size(tx_size) as usize;
+    if is_2d_transform(tx_type) {
+        pd.seg_qmatrix[seg_id][qm_tx_size]
+    } else {
+        quant_params.gqmatrix[(NUM_QM_LEVELS - 1) as usize][0][qm_tx_size]
+    }
+}
+
+// SAFETY: caller guarantees `quant_params` and `xd` point to initialized
+// structs, `plane` is in `0..MAX_MB_PLANE`, and `*xd.mi` points to a valid
+// `MB_MODE_INFO` whose `segment_id()` is in `0..MAX_SEGMENTS`.
 pub unsafe extern "C-unwind" fn av1_get_qmatrix(
     quant_params: *const CommonQuantParams,
     xd: *const MACROBLOCKD,
@@ -219,32 +273,32 @@ pub unsafe extern "C-unwind" fn av1_get_qmatrix(
     tx_size: TX_SIZE,
     tx_type: TX_TYPE,
 ) -> *const qm_val_t {
-    let pd: *const macroblockd_plane =
-        &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
-    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    let seg_id: i32 = (*mbmi).segment_id() as i32;
-    let qm_tx_size: TX_SIZE = av1_get_adjusted_tx_size(tx_size) as TX_SIZE;
-    return if is_2d_transform(tx_type) as i32 != 0 {
-        (*pd).seg_qmatrix[seg_id as usize][qm_tx_size as usize] as *const qm_val_t
-    } else {
-        (*quant_params).gqmatrix[(NUM_QM_LEVELS - 1) as usize][0][qm_tx_size as usize]
-    };
+    let xd_ref = &*xd;
+    let mbmi = &*(*xd_ref.mi);
+    get_qmatrix(
+        &*quant_params,
+        &xd_ref.plane[plane as usize],
+        mbmi.segment_id() as usize,
+        tx_size,
+        tx_type,
+    )
 }
-pub unsafe extern "C-unwind" fn av1_qm_init(quant_params: *mut CommonQuantParams, num_planes: i32) {
-    let mut q: i32 = 0;
-    while q < NUM_QM_LEVELS {
-        let mut c: i32 = 0;
-        while c < num_planes {
-            let mut current: i32 = 0;
-            let mut t: i32 = 0;
-            while t < TX_SIZES_ALL as i32 {
-                let size: i32 = tx_size_2d[t as usize];
-                let qm_tx_size: i32 = av1_get_adjusted_tx_size(t as TX_SIZE) as i32;
-                if q == NUM_QM_LEVELS - 1 {
-                    (*quant_params).gqmatrix[q as usize][c as usize][t as usize] =
-                        0 as *const qm_val_t;
-                    (*quant_params).giqmatrix[q as usize][c as usize][t as usize] =
-                        0 as *const qm_val_t;
+
+pub(crate) fn qm_init(quant_params: &mut CommonQuantParams, num_planes: i32) {
+    let num_levels = NUM_QM_LEVELS as usize;
+    let planes = num_planes as usize;
+    let tx_sizes = TX_SIZES_ALL as usize;
+
+    for q in 0..num_levels {
+        for c in 0..planes {
+            let mut current: usize = 0;
+            let is_chroma = usize::from(c >= 1);
+            for t in 0..tx_sizes {
+                let size = tx_size_2d[t] as usize;
+                let qm_tx_size = av1_get_adjusted_tx_size(t as TX_SIZE) as usize;
+                if q == num_levels - 1 {
+                    quant_params.gqmatrix[q][c][t] = core::ptr::null();
+                    quant_params.giqmatrix[q][c][t] = core::ptr::null();
                 } else if t != qm_tx_size {
                     c_assert!(
                         t > qm_tx_size,
@@ -253,10 +307,8 @@ pub unsafe extern "C-unwind" fn av1_qm_init(quant_params: *mut CommonQuantParams
                         289,
                         c"av1_qm_init"
                     );
-                    (*quant_params).gqmatrix[q as usize][c as usize][t as usize] =
-                        (*quant_params).gqmatrix[q as usize][c as usize][qm_tx_size as usize];
-                    (*quant_params).giqmatrix[q as usize][c as usize][t as usize] =
-                        (*quant_params).giqmatrix[q as usize][c as usize][qm_tx_size as usize];
+                    quant_params.gqmatrix[q][c][t] = quant_params.gqmatrix[q][c][qm_tx_size];
+                    quant_params.giqmatrix[q][c][t] = quant_params.giqmatrix[q][c][qm_tx_size];
                 } else {
                     c_assert!(
                         current + size <= 3344,
@@ -265,29 +317,100 @@ pub unsafe extern "C-unwind" fn av1_qm_init(quant_params: *mut CommonQuantParams
                         295,
                         c"av1_qm_init"
                     );
-                    (*quant_params).gqmatrix[q as usize][c as usize][t as usize] =
-                        &*(*(*core::ptr::addr_of!(wt_matrix_ref)
-                            .cast::<[[qm_val_t; 3344]; 2]>()
-                            .offset(q as isize))
-                        .as_ptr()
-                        .offset((c >= 1) as i32 as isize))
-                        .as_ptr()
-                        .offset(current as isize) as *const qm_val_t;
-                    (*quant_params).giqmatrix[q as usize][c as usize][t as usize] =
-                        &*(*(*core::ptr::addr_of!(iwt_matrix_ref)
-                            .cast::<[[qm_val_t; 3344]; 2]>()
-                            .offset(q as isize))
-                        .as_ptr()
-                        .offset((c >= 1) as i32 as isize))
-                        .as_ptr()
-                        .offset(current as isize) as *const qm_val_t;
+                    quant_params.gqmatrix[q][c][t] =
+                        wt_matrix_ref[q][is_chroma][current..].as_ptr();
+                    quant_params.giqmatrix[q][c][t] =
+                        iwt_matrix_ref[q][is_chroma][current..].as_ptr();
                     current += size;
                 }
-                t += 1;
             }
-            c += 1;
         }
-        q += 1;
+    }
+}
+
+// SAFETY: caller guarantees `quant_params` points to a valid writable
+// `CommonQuantParams` and `num_planes` is in `0..=MAX_MB_PLANE`.
+pub unsafe extern "C-unwind" fn av1_qm_init(quant_params: *mut CommonQuantParams, num_planes: i32) {
+    qm_init(&mut *quant_params, num_planes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::av1::common::seg_common::{enable_segfeature, set_segdata};
+
+    #[test]
+    fn dc_and_ac_quant_tables_and_clamping() {
+        assert_eq!(av1_dc_quant_QTX(0, 0, AOM_BITS_8), 4);
+        assert_eq!(av1_dc_quant_QTX(0, -10, AOM_BITS_8), 4);
+        assert_eq!(av1_dc_quant_QTX(255, 0, AOM_BITS_8), 1336);
+        assert_eq!(av1_dc_quant_QTX(250, 20, AOM_BITS_8), 1336);
+        assert_eq!(av1_dc_quant_QTX(0, 0, AOM_BITS_10), 4);
+        assert_eq!(av1_dc_quant_QTX(255, 0, AOM_BITS_10), 5347);
+        assert_eq!(av1_dc_quant_QTX(0, 0, AOM_BITS_12), 4);
+        assert_eq!(av1_dc_quant_QTX(255, 0, AOM_BITS_12), 21387);
+
+        assert_eq!(av1_ac_quant_QTX(0, 0, AOM_BITS_8), 4);
+        assert_eq!(av1_ac_quant_QTX(1, 0, AOM_BITS_8), 8);
+        assert_eq!(av1_ac_quant_QTX(255, 0, AOM_BITS_8), 1828);
+        assert_eq!(av1_ac_quant_QTX(255, 5, AOM_BITS_10), 7312);
+        assert_eq!(av1_ac_quant_QTX(255, 0, AOM_BITS_12), 29247);
+    }
+
+    #[test]
+    fn qindex_and_qmatrix_init() {
+        // SAFETY: `segmentation`, `CommonQuantParams`, and `macroblockd` are C-layout POD structs.
+        let mut seg: segmentation = unsafe { core::mem::zeroed() };
+        assert_eq!(get_qindex(&seg, 0, 120), 120);
+        seg.enabled = 1;
+        enable_segfeature(&mut seg, 1, SEG_LVL_ALT_Q as SEG_LVL_FEATURES);
+        set_segdata(&mut seg, 1, SEG_LVL_ALT_Q as SEG_LVL_FEATURES, -30);
+        assert_eq!(get_qindex(&seg, 1, 120), 90);
+        assert_eq!(get_qindex(&seg, 1, 10), 0);
+
+        let mut qp: CommonQuantParams = unsafe { core::mem::zeroed() };
+        let mut xd: macroblockd = unsafe { core::mem::zeroed() };
+        assert!(!use_qmatrix(&qp, &xd, 0));
+        qp.using_qmatrix = true;
+        assert!(use_qmatrix(&qp, &xd, 0));
+        xd.lossless[0] = 1;
+        assert!(!use_qmatrix(&qp, &xd, 0));
+
+        qm_init(&mut qp, 3);
+        // Flat level (NUM_QM_LEVELS - 1 = 15) has null pointers.
+        assert!(qp.gqmatrix[(NUM_QM_LEVELS - 1) as usize][0][TX_4X4 as usize].is_null());
+        assert!(qp.giqmatrix[(NUM_QM_LEVELS - 1) as usize][0][TX_4X4 as usize].is_null());
+        // Level 0 luma 4x4 starts at wt_matrix_ref[0][0][0] and iwt_matrix_ref[0][0][0]
+        // and preserves multi-element slice provenance for consumers reading the full matrix.
+        assert_eq!(qp.gqmatrix[0][0][TX_4X4 as usize], &wt_matrix_ref[0][0][0]);
+        assert_eq!(
+            qp.giqmatrix[0][0][TX_4X4 as usize],
+            &iwt_matrix_ref[0][0][0]
+        );
+        // SAFETY: `qm_init` stores slice pointers covering at least 16 elements for TX_4X4.
+        unsafe {
+            assert_eq!(
+                core::slice::from_raw_parts(qp.gqmatrix[0][0][TX_4X4 as usize], 16),
+                &wt_matrix_ref[0][0][..16]
+            );
+            assert_eq!(
+                core::slice::from_raw_parts(qp.giqmatrix[0][0][TX_4X4 as usize], 16),
+                &iwt_matrix_ref[0][0][..16]
+            );
+        }
+        // 64x64 / 64x32 / 32x64 alias 32x32; 64x16 aliases 32x16; 16x64 aliases 16x32.
+        assert_eq!(
+            qp.gqmatrix[0][0][TX_64X64 as usize],
+            qp.gqmatrix[0][0][TX_32X32 as usize]
+        );
+        assert_eq!(
+            qp.gqmatrix[0][1][TX_64X16 as usize],
+            qp.gqmatrix[0][1][TX_32X16 as usize]
+        );
+        assert_eq!(
+            qp.giqmatrix[0][2][TX_16X64 as usize],
+            qp.giqmatrix[0][2][TX_16X32 as usize]
+        );
     }
 }
 static iwt_matrix_ref: [[[qm_val_t; 3344]; 2]; 15] = [

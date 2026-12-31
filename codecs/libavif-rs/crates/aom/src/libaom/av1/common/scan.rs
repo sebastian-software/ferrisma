@@ -10,71 +10,72 @@
  */
 
 // Ported from upstream/aom/av1/common/scan.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::types::*;
 
-static default_scan_4x4: crate::platform::Aligned16<[i16; 16]> =
+const default_scan_4x4: crate::platform::Aligned16<[i16; 16]> =
     crate::platform::Aligned16([0, 4, 1, 2, 5, 8, 12, 9, 6, 3, 7, 10, 13, 14, 11, 15]);
-static mcol_scan_4x4: crate::platform::Aligned16<[i16; 16]> =
+const mcol_scan_4x4: crate::platform::Aligned16<[i16; 16]> =
     crate::platform::Aligned16([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
-static mrow_scan_4x4: crate::platform::Aligned16<[i16; 16]> =
+const mrow_scan_4x4: crate::platform::Aligned16<[i16; 16]> =
     crate::platform::Aligned16([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]);
-static default_scan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const default_scan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 8, 1, 16, 9, 2, 24, 17, 10, 3, 25, 18, 11, 4, 26, 19, 12, 5, 27, 20, 13, 6, 28, 21, 14, 7,
     29, 22, 15, 30, 23, 31,
 ]);
-static mcol_scan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const mcol_scan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31,
 ]);
-static mrow_scan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const mrow_scan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 8, 16, 24, 1, 9, 17, 25, 2, 10, 18, 26, 3, 11, 19, 27, 4, 12, 20, 28, 5, 13, 21, 29, 6, 14,
     22, 30, 7, 15, 23, 31,
 ]);
-static default_scan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const default_scan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 1, 4, 2, 5, 8, 3, 6, 9, 12, 7, 10, 13, 16, 11, 14, 17, 20, 15, 18, 21, 24, 19, 22, 25, 28,
     23, 26, 29, 27, 30, 31,
 ]);
-static mcol_scan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const mcol_scan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31,
 ]);
-static mrow_scan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const mrow_scan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7,
     11, 15, 19, 23, 27, 31,
 ]);
-static default_scan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const default_scan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 16, 1, 32, 17, 2, 48, 33, 18, 3, 49, 34, 19, 4, 50, 35, 20, 5, 51, 36, 21, 6, 52, 37, 22, 7,
     53, 38, 23, 8, 54, 39, 24, 9, 55, 40, 25, 10, 56, 41, 26, 11, 57, 42, 27, 12, 58, 43, 28, 13,
     59, 44, 29, 14, 60, 45, 30, 15, 61, 46, 31, 62, 47, 63,
 ]);
-static default_scan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const default_scan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 1, 4, 2, 5, 8, 3, 6, 9, 12, 7, 10, 13, 16, 11, 14, 17, 20, 15, 18, 21, 24, 19, 22, 25, 28,
     23, 26, 29, 32, 27, 30, 33, 36, 31, 34, 37, 40, 35, 38, 41, 44, 39, 42, 45, 48, 43, 46, 49, 52,
     47, 50, 53, 56, 51, 54, 57, 60, 55, 58, 61, 59, 62, 63,
 ]);
-static mrow_scan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const mrow_scan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 16, 32, 48, 1, 17, 33, 49, 2, 18, 34, 50, 3, 19, 35, 51, 4, 20, 36, 52, 5, 21, 37, 53, 6,
     22, 38, 54, 7, 23, 39, 55, 8, 24, 40, 56, 9, 25, 41, 57, 10, 26, 42, 58, 11, 27, 43, 59, 12,
     28, 44, 60, 13, 29, 45, 61, 14, 30, 46, 62, 15, 31, 47, 63,
 ]);
-static mrow_scan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const mrow_scan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 1, 5, 9, 13, 17, 21, 25, 29, 33,
     37, 41, 45, 49, 53, 57, 61, 2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 3, 7,
     11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63,
 ]);
-static mcol_scan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const mcol_scan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 ]);
-static mcol_scan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const mcol_scan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 ]);
-static default_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const default_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 32, 1, 64, 33, 2, 96, 65, 34, 3, 128, 97, 66, 35, 4, 160, 129, 98, 67, 36, 5, 192, 161, 130,
     99, 68, 37, 6, 224, 193, 162, 131, 100, 69, 38, 7, 225, 194, 163, 132, 101, 70, 39, 8, 226,
     195, 164, 133, 102, 71, 40, 9, 227, 196, 165, 134, 103, 72, 41, 10, 228, 197, 166, 135, 104,
@@ -89,7 +90,7 @@ static default_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platfo
     62, 31, 249, 218, 187, 156, 125, 94, 63, 250, 219, 188, 157, 126, 95, 251, 220, 189, 158, 127,
     252, 221, 190, 159, 253, 222, 191, 254, 223, 255,
 ]);
-static default_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const default_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 1, 8, 2, 9, 16, 3, 10, 17, 24, 4, 11, 18, 25, 32, 5, 12, 19, 26, 33, 40, 6, 13, 20, 27, 34,
     41, 48, 7, 14, 21, 28, 35, 42, 49, 56, 15, 22, 29, 36, 43, 50, 57, 64, 23, 30, 37, 44, 51, 58,
     65, 72, 31, 38, 45, 52, 59, 66, 73, 80, 39, 46, 53, 60, 67, 74, 81, 88, 47, 54, 61, 68, 75, 82,
@@ -104,7 +105,7 @@ static default_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platfo
     228, 235, 242, 249, 215, 222, 229, 236, 243, 250, 223, 230, 237, 244, 251, 231, 238, 245, 252,
     239, 246, 253, 247, 254, 255,
 ]);
-static mrow_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const mrow_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 32, 64, 96, 128, 160, 192, 224, 1, 33, 65, 97, 129, 161, 193, 225, 2, 34, 66, 98, 130, 162,
     194, 226, 3, 35, 67, 99, 131, 163, 195, 227, 4, 36, 68, 100, 132, 164, 196, 228, 5, 37, 69,
     101, 133, 165, 197, 229, 6, 38, 70, 102, 134, 166, 198, 230, 7, 39, 71, 103, 135, 167, 199,
@@ -119,7 +120,7 @@ static mrow_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform:
     60, 92, 124, 156, 188, 220, 252, 29, 61, 93, 125, 157, 189, 221, 253, 30, 62, 94, 126, 158,
     190, 222, 254, 31, 63, 95, 127, 159, 191, 223, 255,
 ]);
-static mrow_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const mrow_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168,
     176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 1, 9, 17, 25, 33, 41, 49, 57, 65, 73, 81, 89,
     97, 105, 113, 121, 129, 137, 145, 153, 161, 169, 177, 185, 193, 201, 209, 217, 225, 233, 241,
@@ -134,7 +135,7 @@ static mrow_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform:
     31, 39, 47, 55, 63, 71, 79, 87, 95, 103, 111, 119, 127, 135, 143, 151, 159, 167, 175, 183, 191,
     199, 207, 215, 223, 231, 239, 247, 255,
 ]);
-static mcol_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const mcol_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -149,7 +150,7 @@ static mcol_scan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform:
     231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
     250, 251, 252, 253, 254, 255,
 ]);
-static mcol_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const mcol_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -164,22 +165,22 @@ static mcol_scan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform:
     231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
     250, 251, 252, 253, 254, 255,
 ]);
-static default_scan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const default_scan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34,
     41, 48, 56, 49, 42, 35, 28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31,
     38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63,
 ]);
-static mcol_scan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const mcol_scan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 ]);
-static mrow_scan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const mrow_scan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 8, 16, 24, 32, 40, 48, 56, 1, 9, 17, 25, 33, 41, 49, 57, 2, 10, 18, 26, 34, 42, 50, 58, 3,
     11, 19, 27, 35, 43, 51, 59, 4, 12, 20, 28, 36, 44, 52, 60, 5, 13, 21, 29, 37, 45, 53, 61, 6,
     14, 22, 30, 38, 46, 54, 62, 7, 15, 23, 31, 39, 47, 55, 63,
 ]);
-static default_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const default_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 16, 1, 32, 17, 2, 48, 33, 18, 3, 64, 49, 34, 19, 4, 80, 65, 50, 35, 20, 5, 96, 81, 66, 51,
     36, 21, 6, 112, 97, 82, 67, 52, 37, 22, 7, 113, 98, 83, 68, 53, 38, 23, 8, 114, 99, 84, 69, 54,
     39, 24, 9, 115, 100, 85, 70, 55, 40, 25, 10, 116, 101, 86, 71, 56, 41, 26, 11, 117, 102, 87,
@@ -187,7 +188,7 @@ static default_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platfo
     105, 90, 75, 60, 45, 30, 15, 121, 106, 91, 76, 61, 46, 31, 122, 107, 92, 77, 62, 47, 123, 108,
     93, 78, 63, 124, 109, 94, 79, 125, 110, 95, 126, 111, 127,
 ]);
-static default_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const default_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 1, 8, 2, 9, 16, 3, 10, 17, 24, 4, 11, 18, 25, 32, 5, 12, 19, 26, 33, 40, 6, 13, 20, 27, 34,
     41, 48, 7, 14, 21, 28, 35, 42, 49, 56, 15, 22, 29, 36, 43, 50, 57, 64, 23, 30, 37, 44, 51, 58,
     65, 72, 31, 38, 45, 52, 59, 66, 73, 80, 39, 46, 53, 60, 67, 74, 81, 88, 47, 54, 61, 68, 75, 82,
@@ -195,7 +196,7 @@ static default_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platfo
     106, 113, 120, 79, 86, 93, 100, 107, 114, 121, 87, 94, 101, 108, 115, 122, 95, 102, 109, 116,
     123, 103, 110, 117, 124, 111, 118, 125, 119, 126, 127,
 ]);
-static mcol_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const mcol_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -203,7 +204,7 @@ static mcol_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform:
     98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
     117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
 ]);
-static mcol_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const mcol_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -211,7 +212,7 @@ static mcol_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform:
     98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
     117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
 ]);
-static mrow_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const mrow_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 16, 32, 48, 64, 80, 96, 112, 1, 17, 33, 49, 65, 81, 97, 113, 2, 18, 34, 50, 66, 82, 98, 114,
     3, 19, 35, 51, 67, 83, 99, 115, 4, 20, 36, 52, 68, 84, 100, 116, 5, 21, 37, 53, 69, 85, 101,
     117, 6, 22, 38, 54, 70, 86, 102, 118, 7, 23, 39, 55, 71, 87, 103, 119, 8, 24, 40, 56, 72, 88,
@@ -219,7 +220,7 @@ static mrow_scan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform:
     75, 91, 107, 123, 12, 28, 44, 60, 76, 92, 108, 124, 13, 29, 45, 61, 77, 93, 109, 125, 14, 30,
     46, 62, 78, 94, 110, 126, 15, 31, 47, 63, 79, 95, 111, 127,
 ]);
-static mrow_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const mrow_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 1, 9, 17, 25, 33, 41, 49, 57,
     65, 73, 81, 89, 97, 105, 113, 121, 2, 10, 18, 26, 34, 42, 50, 58, 66, 74, 82, 90, 98, 106, 114,
     122, 3, 11, 19, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99, 107, 115, 123, 4, 12, 20, 28, 36, 44,
@@ -227,7 +228,7 @@ static mrow_scan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform:
     109, 117, 125, 6, 14, 22, 30, 38, 46, 54, 62, 70, 78, 86, 94, 102, 110, 118, 126, 7, 15, 23,
     31, 39, 47, 55, 63, 71, 79, 87, 95, 103, 111, 119, 127,
 ]);
-static default_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const default_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 32, 1, 64, 33, 2, 96, 65, 34, 3, 128, 97, 66, 35, 4, 160, 129, 98, 67, 36, 5, 192, 161, 130,
     99, 68, 37, 6, 224, 193, 162, 131, 100, 69, 38, 7, 256, 225, 194, 163, 132, 101, 70, 39, 8,
     288, 257, 226, 195, 164, 133, 102, 71, 40, 9, 320, 289, 258, 227, 196, 165, 134, 103, 72, 41,
@@ -256,7 +257,7 @@ static default_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platf
     319, 506, 475, 444, 413, 382, 351, 507, 476, 445, 414, 383, 508, 477, 446, 415, 509, 478, 447,
     510, 479, 511,
 ]);
-static default_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const default_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 1, 16, 2, 17, 32, 3, 18, 33, 48, 4, 19, 34, 49, 64, 5, 20, 35, 50, 65, 80, 6, 21, 36, 51,
     66, 81, 96, 7, 22, 37, 52, 67, 82, 97, 112, 8, 23, 38, 53, 68, 83, 98, 113, 128, 9, 24, 39, 54,
     69, 84, 99, 114, 129, 144, 10, 25, 40, 55, 70, 85, 100, 115, 130, 145, 160, 11, 26, 41, 56, 71,
@@ -284,7 +285,7 @@ static default_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platf
     399, 414, 429, 444, 459, 474, 489, 504, 415, 430, 445, 460, 475, 490, 505, 431, 446, 461, 476,
     491, 506, 447, 462, 477, 492, 507, 463, 478, 493, 508, 479, 494, 509, 495, 510, 511,
 ]);
-static mcol_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const mcol_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -312,7 +313,7 @@ static mcol_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform
     478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496,
     497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511,
 ]);
-static mcol_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const mcol_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -340,7 +341,7 @@ static mcol_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform
     478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496,
     497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511,
 ]);
-static mrow_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const mrow_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 1, 33, 65, 97, 129,
     161, 193, 225, 257, 289, 321, 353, 385, 417, 449, 481, 2, 34, 66, 98, 130, 162, 194, 226, 258,
     290, 322, 354, 386, 418, 450, 482, 3, 35, 67, 99, 131, 163, 195, 227, 259, 291, 323, 355, 387,
@@ -369,7 +370,7 @@ static mrow_scan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform
     318, 350, 382, 414, 446, 478, 510, 31, 63, 95, 127, 159, 191, 223, 255, 287, 319, 351, 383,
     415, 447, 479, 511,
 ]);
-static mrow_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const mrow_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304,
     320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 1, 17, 33, 49, 65, 81, 97, 113,
     129, 145, 161, 177, 193, 209, 225, 241, 257, 273, 289, 305, 321, 337, 353, 369, 385, 401, 417,
@@ -398,7 +399,7 @@ static mrow_scan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform
     207, 223, 239, 255, 271, 287, 303, 319, 335, 351, 367, 383, 399, 415, 431, 447, 463, 479, 495,
     511,
 ]);
-static default_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const default_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 16, 1, 2, 17, 32, 48, 33, 18, 3, 4, 19, 34, 49, 64, 80, 65, 50, 35, 20, 5, 6, 21, 36, 51,
     66, 81, 96, 112, 97, 82, 67, 52, 37, 22, 7, 8, 23, 38, 53, 68, 83, 98, 113, 128, 144, 129, 114,
     99, 84, 69, 54, 39, 24, 9, 10, 25, 40, 55, 70, 85, 100, 115, 130, 145, 160, 176, 161, 146, 131,
@@ -413,7 +414,7 @@ static default_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platf
     174, 189, 204, 219, 234, 249, 250, 235, 220, 205, 190, 175, 191, 206, 221, 236, 251, 252, 237,
     222, 207, 223, 238, 253, 254, 239, 255,
 ]);
-static mcol_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const mcol_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -428,7 +429,7 @@ static mcol_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform
     231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
     250, 251, 252, 253, 254, 255,
 ]);
-static mrow_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const mrow_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 1, 17, 33, 49, 65, 81,
     97, 113, 129, 145, 161, 177, 193, 209, 225, 241, 2, 18, 34, 50, 66, 82, 98, 114, 130, 146, 162,
     178, 194, 210, 226, 242, 3, 19, 35, 51, 67, 83, 99, 115, 131, 147, 163, 179, 195, 211, 227,
@@ -443,7 +444,7 @@ static mrow_scan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform
     78, 94, 110, 126, 142, 158, 174, 190, 206, 222, 238, 254, 15, 31, 47, 63, 79, 95, 111, 127,
     143, 159, 175, 191, 207, 223, 239, 255,
 ]);
-static mcol_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
+const mcol_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -498,7 +499,7 @@ static mcol_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platfor
     991, 992, 993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007,
     1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023,
 ]);
-static mrow_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
+const mrow_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
     0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 512, 544, 576, 608,
     640, 672, 704, 736, 768, 800, 832, 864, 896, 928, 960, 992, 1, 33, 65, 97, 129, 161, 193, 225,
     257, 289, 321, 353, 385, 417, 449, 481, 513, 545, 577, 609, 641, 673, 705, 737, 769, 801, 833,
@@ -554,7 +555,7 @@ static mrow_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platfor
     191, 223, 255, 287, 319, 351, 383, 415, 447, 479, 511, 543, 575, 607, 639, 671, 703, 735, 767,
     799, 831, 863, 895, 927, 959, 991, 1023,
 ]);
-static default_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
+const default_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
     0, 32, 1, 2, 33, 64, 96, 65, 34, 3, 4, 35, 66, 97, 128, 160, 129, 98, 67, 36, 5, 6, 37, 68, 99,
     130, 161, 192, 224, 193, 162, 131, 100, 69, 38, 7, 8, 39, 70, 101, 132, 163, 194, 225, 256,
     288, 257, 226, 195, 164, 133, 102, 71, 40, 9, 10, 41, 72, 103, 134, 165, 196, 227, 258, 289,
@@ -610,69 +611,67 @@ static default_scan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::plat
     986, 1017, 1018, 987, 956, 925, 894, 863, 895, 926, 957, 988, 1019, 1020, 989, 958, 927, 959,
     990, 1021, 1022, 991, 1023,
 ]);
-static av1_default_iscan_4x4: crate::platform::Aligned16<[i16; 16]> =
+const av1_default_iscan_4x4: crate::platform::Aligned16<[i16; 16]> =
     crate::platform::Aligned16([0, 2, 3, 9, 1, 4, 8, 10, 5, 7, 11, 14, 6, 12, 13, 15]);
-static av1_mcol_iscan_4x4: crate::platform::Aligned16<[i16; 16]> =
+const av1_mcol_iscan_4x4: crate::platform::Aligned16<[i16; 16]> =
     crate::platform::Aligned16([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
-static av1_mrow_iscan_4x4: crate::platform::Aligned16<[i16; 16]> =
+const av1_mrow_iscan_4x4: crate::platform::Aligned16<[i16; 16]> =
     crate::platform::Aligned16([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]);
-static av1_default_iscan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const av1_default_iscan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 2, 5, 9, 13, 17, 21, 25, 1, 4, 8, 12, 16, 20, 24, 28, 3, 7, 11, 15, 19, 23, 27, 30, 6, 10,
     14, 18, 22, 26, 29, 31,
 ]);
-static av1_mcol_iscan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const av1_mcol_iscan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31,
 ]);
-static av1_mrow_iscan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const av1_mrow_iscan_4x8: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7,
     11, 15, 19, 23, 27, 31,
 ]);
-static av1_default_iscan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const av1_default_iscan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 1, 3, 6, 2, 4, 7, 10, 5, 8, 11, 14, 9, 12, 15, 18, 13, 16, 19, 22, 17, 20, 23, 26, 21, 24,
     27, 29, 25, 28, 30, 31,
 ]);
-static av1_mcol_iscan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const av1_mcol_iscan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31,
 ]);
-static av1_mrow_iscan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
+const av1_mrow_iscan_8x4: crate::platform::Aligned16<[i16; 32]> = crate::platform::Aligned16([
     0, 8, 16, 24, 1, 9, 17, 25, 2, 10, 18, 26, 3, 11, 19, 27, 4, 12, 20, 28, 5, 13, 21, 29, 6, 14,
     22, 30, 7, 15, 23, 31,
 ]);
-static av1_default_iscan_4x16: crate::platform::Aligned16<[i16; 64]> =
-    crate::platform::Aligned16([
-        0, 2, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57, 1, 4, 8, 12, 16, 20, 24, 28,
-        32, 36, 40, 44, 48, 52, 56, 60, 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59,
-        62, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 61, 63,
-    ]);
-static av1_default_iscan_16x4: crate::platform::Aligned16<[i16; 64]> =
-    crate::platform::Aligned16([
-        0, 1, 3, 6, 2, 4, 7, 10, 5, 8, 11, 14, 9, 12, 15, 18, 13, 16, 19, 22, 17, 20, 23, 26, 21,
-        24, 27, 30, 25, 28, 31, 34, 29, 32, 35, 38, 33, 36, 39, 42, 37, 40, 43, 46, 41, 44, 47, 50,
-        45, 48, 51, 54, 49, 52, 55, 58, 53, 56, 59, 61, 57, 60, 62, 63,
-    ]);
-static av1_mrow_iscan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const av1_default_iscan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+    0, 2, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57, 1, 4, 8, 12, 16, 20, 24, 28, 32,
+    36, 40, 44, 48, 52, 56, 60, 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 62, 6,
+    10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 61, 63,
+]);
+const av1_default_iscan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+    0, 1, 3, 6, 2, 4, 7, 10, 5, 8, 11, 14, 9, 12, 15, 18, 13, 16, 19, 22, 17, 20, 23, 26, 21, 24,
+    27, 30, 25, 28, 31, 34, 29, 32, 35, 38, 33, 36, 39, 42, 37, 40, 43, 46, 41, 44, 47, 50, 45, 48,
+    51, 54, 49, 52, 55, 58, 53, 56, 59, 61, 57, 60, 62, 63,
+]);
+const av1_mrow_iscan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 1, 5, 9, 13, 17, 21, 25, 29, 33,
     37, 41, 45, 49, 53, 57, 61, 2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 3, 7,
     11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63,
 ]);
-static av1_mrow_iscan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const av1_mrow_iscan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 16, 32, 48, 1, 17, 33, 49, 2, 18, 34, 50, 3, 19, 35, 51, 4, 20, 36, 52, 5, 21, 37, 53, 6,
     22, 38, 54, 7, 23, 39, 55, 8, 24, 40, 56, 9, 25, 41, 57, 10, 26, 42, 58, 11, 27, 43, 59, 12,
     28, 44, 60, 13, 29, 45, 61, 14, 30, 46, 62, 15, 31, 47, 63,
 ]);
-static av1_mcol_iscan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const av1_mcol_iscan_4x16: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 ]);
-static av1_mcol_iscan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const av1_mcol_iscan_16x4: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 ]);
-static av1_default_iscan_8x32: crate::platform::Aligned16<[i16; 256]> =
+const av1_default_iscan_8x32: crate::platform::Aligned16<[i16; 256]> =
     crate::platform::Aligned16([
         0, 2, 5, 9, 14, 20, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99, 107, 115, 123, 131, 139, 147,
         155, 163, 171, 179, 187, 195, 203, 211, 219, 227, 1, 4, 8, 13, 19, 26, 34, 42, 50, 58, 66,
@@ -688,7 +687,7 @@ static av1_default_iscan_8x32: crate::platform::Aligned16<[i16; 256]> =
         229, 236, 242, 247, 251, 254, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 108, 116, 124, 132,
         140, 148, 156, 164, 172, 180, 188, 196, 204, 212, 220, 228, 235, 241, 246, 250, 253, 255,
     ]);
-static av1_default_iscan_32x8: crate::platform::Aligned16<[i16; 256]> =
+const av1_default_iscan_32x8: crate::platform::Aligned16<[i16; 256]> =
     crate::platform::Aligned16([
         0, 1, 3, 6, 10, 15, 21, 28, 2, 4, 7, 11, 16, 22, 29, 36, 5, 8, 12, 17, 23, 30, 37, 44, 9,
         13, 18, 24, 31, 38, 45, 52, 14, 19, 25, 32, 39, 46, 53, 60, 20, 26, 33, 40, 47, 54, 61, 68,
@@ -704,7 +703,7 @@ static av1_default_iscan_32x8: crate::platform::Aligned16<[i16; 256]> =
         230, 236, 241, 203, 210, 217, 224, 231, 237, 242, 246, 211, 218, 225, 232, 238, 243, 247,
         250, 219, 226, 233, 239, 244, 248, 251, 253, 227, 234, 240, 245, 249, 252, 254, 255,
     ]);
-static av1_mrow_iscan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const av1_mrow_iscan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168,
     176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 1, 9, 17, 25, 33, 41, 49, 57, 65, 73, 81, 89,
     97, 105, 113, 121, 129, 137, 145, 153, 161, 169, 177, 185, 193, 201, 209, 217, 225, 233, 241,
@@ -719,7 +718,7 @@ static av1_mrow_iscan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::plat
     31, 39, 47, 55, 63, 71, 79, 87, 95, 103, 111, 119, 127, 135, 143, 151, 159, 167, 175, 183, 191,
     199, 207, 215, 223, 231, 239, 247, 255,
 ]);
-static av1_mrow_iscan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const av1_mrow_iscan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 32, 64, 96, 128, 160, 192, 224, 1, 33, 65, 97, 129, 161, 193, 225, 2, 34, 66, 98, 130, 162,
     194, 226, 3, 35, 67, 99, 131, 163, 195, 227, 4, 36, 68, 100, 132, 164, 196, 228, 5, 37, 69,
     101, 133, 165, 197, 229, 6, 38, 70, 102, 134, 166, 198, 230, 7, 39, 71, 103, 135, 167, 199,
@@ -734,7 +733,7 @@ static av1_mrow_iscan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::plat
     60, 92, 124, 156, 188, 220, 252, 29, 61, 93, 125, 157, 189, 221, 253, 30, 62, 94, 126, 158,
     190, 222, 254, 31, 63, 95, 127, 159, 191, 223, 255,
 ]);
-static av1_mcol_iscan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const av1_mcol_iscan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -749,7 +748,7 @@ static av1_mcol_iscan_8x32: crate::platform::Aligned16<[i16; 256]> = crate::plat
     231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
     250, 251, 252, 253, 254, 255,
 ]);
-static av1_mcol_iscan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const av1_mcol_iscan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -764,22 +763,22 @@ static av1_mcol_iscan_32x8: crate::platform::Aligned16<[i16; 256]> = crate::plat
     231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
     250, 251, 252, 253, 254, 255,
 ]);
-static av1_mcol_iscan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const av1_mcol_iscan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 ]);
-static av1_mrow_iscan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const av1_mrow_iscan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 8, 16, 24, 32, 40, 48, 56, 1, 9, 17, 25, 33, 41, 49, 57, 2, 10, 18, 26, 34, 42, 50, 58, 3,
     11, 19, 27, 35, 43, 51, 59, 4, 12, 20, 28, 36, 44, 52, 60, 5, 13, 21, 29, 37, 45, 53, 61, 6,
     14, 22, 30, 38, 46, 54, 62, 7, 15, 23, 31, 39, 47, 55, 63,
 ]);
-static av1_default_iscan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
+const av1_default_iscan_8x8: crate::platform::Aligned16<[i16; 64]> = crate::platform::Aligned16([
     0, 2, 3, 9, 10, 20, 21, 35, 1, 4, 8, 11, 19, 22, 34, 36, 5, 7, 12, 18, 23, 33, 37, 48, 6, 13,
     17, 24, 32, 38, 47, 49, 14, 16, 25, 31, 39, 46, 50, 57, 15, 26, 30, 40, 45, 51, 56, 58, 27, 29,
     41, 44, 52, 55, 59, 62, 28, 42, 43, 53, 54, 60, 61, 63,
 ]);
-static av1_default_iscan_8x16: crate::platform::Aligned16<[i16; 128]> =
+const av1_default_iscan_8x16: crate::platform::Aligned16<[i16; 128]> =
     crate::platform::Aligned16([
         0, 2, 5, 9, 14, 20, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99, 1, 4, 8, 13, 19, 26, 34, 42,
         50, 58, 66, 74, 82, 90, 98, 106, 3, 7, 12, 18, 25, 33, 41, 49, 57, 65, 73, 81, 89, 97, 105,
@@ -788,7 +787,7 @@ static av1_default_iscan_8x16: crate::platform::Aligned16<[i16; 128]> =
         102, 109, 115, 120, 124, 21, 29, 37, 45, 53, 61, 69, 77, 85, 93, 101, 108, 114, 119, 123,
         126, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 107, 113, 118, 122, 125, 127,
     ]);
-static av1_default_iscan_16x8: crate::platform::Aligned16<[i16; 128]> =
+const av1_default_iscan_16x8: crate::platform::Aligned16<[i16; 128]> =
     crate::platform::Aligned16([
         0, 1, 3, 6, 10, 15, 21, 28, 2, 4, 7, 11, 16, 22, 29, 36, 5, 8, 12, 17, 23, 30, 37, 44, 9,
         13, 18, 24, 31, 38, 45, 52, 14, 19, 25, 32, 39, 46, 53, 60, 20, 26, 33, 40, 47, 54, 61, 68,
@@ -797,7 +796,7 @@ static av1_default_iscan_16x8: crate::platform::Aligned16<[i16; 128]> =
         102, 108, 113, 75, 82, 89, 96, 103, 109, 114, 118, 83, 90, 97, 104, 110, 115, 119, 122, 91,
         98, 105, 111, 116, 120, 123, 125, 99, 106, 112, 117, 121, 124, 126, 127,
     ]);
-static av1_mcol_iscan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const av1_mcol_iscan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -805,7 +804,7 @@ static av1_mcol_iscan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::plat
     98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
     117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
 ]);
-static av1_mcol_iscan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const av1_mcol_iscan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -813,7 +812,7 @@ static av1_mcol_iscan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::plat
     98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
     117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
 ]);
-static av1_mrow_iscan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const av1_mrow_iscan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 1, 9, 17, 25, 33, 41, 49, 57,
     65, 73, 81, 89, 97, 105, 113, 121, 2, 10, 18, 26, 34, 42, 50, 58, 66, 74, 82, 90, 98, 106, 114,
     122, 3, 11, 19, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99, 107, 115, 123, 4, 12, 20, 28, 36, 44,
@@ -821,7 +820,7 @@ static av1_mrow_iscan_8x16: crate::platform::Aligned16<[i16; 128]> = crate::plat
     109, 117, 125, 6, 14, 22, 30, 38, 46, 54, 62, 70, 78, 86, 94, 102, 110, 118, 126, 7, 15, 23,
     31, 39, 47, 55, 63, 71, 79, 87, 95, 103, 111, 119, 127,
 ]);
-static av1_mrow_iscan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
+const av1_mrow_iscan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::platform::Aligned16([
     0, 16, 32, 48, 64, 80, 96, 112, 1, 17, 33, 49, 65, 81, 97, 113, 2, 18, 34, 50, 66, 82, 98, 114,
     3, 19, 35, 51, 67, 83, 99, 115, 4, 20, 36, 52, 68, 84, 100, 116, 5, 21, 37, 53, 69, 85, 101,
     117, 6, 22, 38, 54, 70, 86, 102, 118, 7, 23, 39, 55, 71, 87, 103, 119, 8, 24, 40, 56, 72, 88,
@@ -829,7 +828,7 @@ static av1_mrow_iscan_16x8: crate::platform::Aligned16<[i16; 128]> = crate::plat
     75, 91, 107, 123, 12, 28, 44, 60, 76, 92, 108, 124, 13, 29, 45, 61, 77, 93, 109, 125, 14, 30,
     46, 62, 78, 94, 110, 126, 15, 31, 47, 63, 79, 95, 111, 127,
 ]);
-static av1_default_iscan_16x32: crate::platform::Aligned16<[i16; 512]> =
+const av1_default_iscan_16x32: crate::platform::Aligned16<[i16; 512]> =
     crate::platform::Aligned16([
         0, 2, 5, 9, 14, 20, 27, 35, 44, 54, 65, 77, 90, 104, 119, 135, 151, 167, 183, 199, 215,
         231, 247, 263, 279, 295, 311, 327, 343, 359, 375, 391, 1, 4, 8, 13, 19, 26, 34, 43, 53, 64,
@@ -860,7 +859,7 @@ static av1_default_iscan_16x32: crate::platform::Aligned16<[i16; 512]> =
         280, 296, 312, 328, 344, 360, 376, 392, 407, 421, 434, 446, 457, 467, 476, 484, 491, 497,
         502, 506, 509, 511,
     ]);
-static av1_default_iscan_32x16: crate::platform::Aligned16<[i16; 512]> =
+const av1_default_iscan_32x16: crate::platform::Aligned16<[i16; 512]> =
     crate::platform::Aligned16([
         0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 66, 78, 91, 105, 120, 2, 4, 7, 11, 16, 22, 29, 37,
         46, 56, 67, 79, 92, 106, 121, 136, 5, 8, 12, 17, 23, 30, 38, 47, 57, 68, 80, 93, 107, 122,
@@ -891,7 +890,7 @@ static av1_default_iscan_32x16: crate::platform::Aligned16<[i16; 512]> =
         489, 495, 500, 504, 507, 509, 391, 406, 420, 433, 445, 456, 466, 475, 483, 490, 496, 501,
         505, 508, 510, 511,
     ]);
-static av1_mcol_iscan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const av1_mcol_iscan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -919,7 +918,7 @@ static av1_mcol_iscan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::pla
     478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496,
     497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511,
 ]);
-static av1_mcol_iscan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const av1_mcol_iscan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -947,7 +946,7 @@ static av1_mcol_iscan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::pla
     478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496,
     497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511,
 ]);
-static av1_mrow_iscan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const av1_mrow_iscan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304,
     320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 1, 17, 33, 49, 65, 81, 97, 113,
     129, 145, 161, 177, 193, 209, 225, 241, 257, 273, 289, 305, 321, 337, 353, 369, 385, 401, 417,
@@ -976,7 +975,7 @@ static av1_mrow_iscan_16x32: crate::platform::Aligned16<[i16; 512]> = crate::pla
     207, 223, 239, 255, 271, 287, 303, 319, 335, 351, 367, 383, 399, 415, 431, 447, 463, 479, 495,
     511,
 ]);
-static av1_mrow_iscan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
+const av1_mrow_iscan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::platform::Aligned16([
     0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 1, 33, 65, 97, 129,
     161, 193, 225, 257, 289, 321, 353, 385, 417, 449, 481, 2, 34, 66, 98, 130, 162, 194, 226, 258,
     290, 322, 354, 386, 418, 450, 482, 3, 35, 67, 99, 131, 163, 195, 227, 259, 291, 323, 355, 387,
@@ -1005,7 +1004,7 @@ static av1_mrow_iscan_32x16: crate::platform::Aligned16<[i16; 512]> = crate::pla
     318, 350, 382, 414, 446, 478, 510, 31, 63, 95, 127, 159, 191, 223, 255, 287, 319, 351, 383,
     415, 447, 479, 511,
 ]);
-static av1_mcol_iscan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const av1_mcol_iscan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
@@ -1020,7 +1019,7 @@ static av1_mcol_iscan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::pla
     231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
     250, 251, 252, 253, 254, 255,
 ]);
-static av1_mrow_iscan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
+const av1_mrow_iscan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::platform::Aligned16([
     0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 1, 17, 33, 49, 65, 81,
     97, 113, 129, 145, 161, 177, 193, 209, 225, 241, 2, 18, 34, 50, 66, 82, 98, 114, 130, 146, 162,
     178, 194, 210, 226, 242, 3, 19, 35, 51, 67, 83, 99, 115, 131, 147, 163, 179, 195, 211, 227,
@@ -1035,7 +1034,7 @@ static av1_mrow_iscan_16x16: crate::platform::Aligned16<[i16; 256]> = crate::pla
     78, 94, 110, 126, 142, 158, 174, 190, 206, 222, 238, 254, 15, 31, 47, 63, 79, 95, 111, 127,
     143, 159, 175, 191, 207, 223, 239, 255,
 ]);
-static av1_default_iscan_16x16: crate::platform::Aligned16<[i16; 256]> =
+const av1_default_iscan_16x16: crate::platform::Aligned16<[i16; 256]> =
     crate::platform::Aligned16([
         0, 2, 3, 9, 10, 20, 21, 35, 36, 54, 55, 77, 78, 104, 105, 135, 1, 4, 8, 11, 19, 22, 34, 37,
         53, 56, 76, 79, 103, 106, 134, 136, 5, 7, 12, 18, 23, 33, 38, 52, 57, 75, 80, 102, 107,
@@ -1051,126 +1050,118 @@ static av1_default_iscan_16x16: crate::platform::Aligned16<[i16; 256]> =
         237, 243, 248, 250, 119, 121, 149, 152, 176, 179, 199, 202, 218, 221, 233, 236, 244, 247,
         251, 254, 120, 150, 151, 177, 178, 200, 201, 219, 220, 234, 235, 245, 246, 252, 253, 255,
     ]);
-static av1_mcol_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> =
-    crate::platform::Aligned16([
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
-        71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
-        94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
-        113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
-        131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
-        149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166,
-        167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184,
-        185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202,
-        203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220,
-        221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
-        239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256,
-        257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274,
-        275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292,
-        293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310,
-        311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328,
-        329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346,
-        347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364,
-        365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382,
-        383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400,
-        401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418,
-        419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436,
-        437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454,
-        455, 456, 457, 458, 459, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472,
-        473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490,
-        491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508,
-        509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526,
-        527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544,
-        545, 546, 547, 548, 549, 550, 551, 552, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562,
-        563, 564, 565, 566, 567, 568, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580,
-        581, 582, 583, 584, 585, 586, 587, 588, 589, 590, 591, 592, 593, 594, 595, 596, 597, 598,
-        599, 600, 601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611, 612, 613, 614, 615, 616,
-        617, 618, 619, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 632, 633, 634,
-        635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652,
-        653, 654, 655, 656, 657, 658, 659, 660, 661, 662, 663, 664, 665, 666, 667, 668, 669, 670,
-        671, 672, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 683, 684, 685, 686, 687, 688,
-        689, 690, 691, 692, 693, 694, 695, 696, 697, 698, 699, 700, 701, 702, 703, 704, 705, 706,
-        707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724,
-        725, 726, 727, 728, 729, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739, 740, 741, 742,
-        743, 744, 745, 746, 747, 748, 749, 750, 751, 752, 753, 754, 755, 756, 757, 758, 759, 760,
-        761, 762, 763, 764, 765, 766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778,
-        779, 780, 781, 782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796,
-        797, 798, 799, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814,
-        815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832,
-        833, 834, 835, 836, 837, 838, 839, 840, 841, 842, 843, 844, 845, 846, 847, 848, 849, 850,
-        851, 852, 853, 854, 855, 856, 857, 858, 859, 860, 861, 862, 863, 864, 865, 866, 867, 868,
-        869, 870, 871, 872, 873, 874, 875, 876, 877, 878, 879, 880, 881, 882, 883, 884, 885, 886,
-        887, 888, 889, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899, 900, 901, 902, 903, 904,
-        905, 906, 907, 908, 909, 910, 911, 912, 913, 914, 915, 916, 917, 918, 919, 920, 921, 922,
-        923, 924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 935, 936, 937, 938, 939, 940,
-        941, 942, 943, 944, 945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957, 958,
-        959, 960, 961, 962, 963, 964, 965, 966, 967, 968, 969, 970, 971, 972, 973, 974, 975, 976,
-        977, 978, 979, 980, 981, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992, 993, 994,
-        995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010,
-        1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023,
-    ]);
-static av1_mrow_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> =
-    crate::platform::Aligned16([
-        0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 512, 544, 576,
-        608, 640, 672, 704, 736, 768, 800, 832, 864, 896, 928, 960, 992, 1, 33, 65, 97, 129, 161,
-        193, 225, 257, 289, 321, 353, 385, 417, 449, 481, 513, 545, 577, 609, 641, 673, 705, 737,
-        769, 801, 833, 865, 897, 929, 961, 993, 2, 34, 66, 98, 130, 162, 194, 226, 258, 290, 322,
-        354, 386, 418, 450, 482, 514, 546, 578, 610, 642, 674, 706, 738, 770, 802, 834, 866, 898,
-        930, 962, 994, 3, 35, 67, 99, 131, 163, 195, 227, 259, 291, 323, 355, 387, 419, 451, 483,
-        515, 547, 579, 611, 643, 675, 707, 739, 771, 803, 835, 867, 899, 931, 963, 995, 4, 36, 68,
-        100, 132, 164, 196, 228, 260, 292, 324, 356, 388, 420, 452, 484, 516, 548, 580, 612, 644,
-        676, 708, 740, 772, 804, 836, 868, 900, 932, 964, 996, 5, 37, 69, 101, 133, 165, 197, 229,
-        261, 293, 325, 357, 389, 421, 453, 485, 517, 549, 581, 613, 645, 677, 709, 741, 773, 805,
-        837, 869, 901, 933, 965, 997, 6, 38, 70, 102, 134, 166, 198, 230, 262, 294, 326, 358, 390,
-        422, 454, 486, 518, 550, 582, 614, 646, 678, 710, 742, 774, 806, 838, 870, 902, 934, 966,
-        998, 7, 39, 71, 103, 135, 167, 199, 231, 263, 295, 327, 359, 391, 423, 455, 487, 519, 551,
-        583, 615, 647, 679, 711, 743, 775, 807, 839, 871, 903, 935, 967, 999, 8, 40, 72, 104, 136,
-        168, 200, 232, 264, 296, 328, 360, 392, 424, 456, 488, 520, 552, 584, 616, 648, 680, 712,
-        744, 776, 808, 840, 872, 904, 936, 968, 1000, 9, 41, 73, 105, 137, 169, 201, 233, 265, 297,
-        329, 361, 393, 425, 457, 489, 521, 553, 585, 617, 649, 681, 713, 745, 777, 809, 841, 873,
-        905, 937, 969, 1001, 10, 42, 74, 106, 138, 170, 202, 234, 266, 298, 330, 362, 394, 426,
-        458, 490, 522, 554, 586, 618, 650, 682, 714, 746, 778, 810, 842, 874, 906, 938, 970, 1002,
-        11, 43, 75, 107, 139, 171, 203, 235, 267, 299, 331, 363, 395, 427, 459, 491, 523, 555, 587,
-        619, 651, 683, 715, 747, 779, 811, 843, 875, 907, 939, 971, 1003, 12, 44, 76, 108, 140,
-        172, 204, 236, 268, 300, 332, 364, 396, 428, 460, 492, 524, 556, 588, 620, 652, 684, 716,
-        748, 780, 812, 844, 876, 908, 940, 972, 1004, 13, 45, 77, 109, 141, 173, 205, 237, 269,
-        301, 333, 365, 397, 429, 461, 493, 525, 557, 589, 621, 653, 685, 717, 749, 781, 813, 845,
-        877, 909, 941, 973, 1005, 14, 46, 78, 110, 142, 174, 206, 238, 270, 302, 334, 366, 398,
-        430, 462, 494, 526, 558, 590, 622, 654, 686, 718, 750, 782, 814, 846, 878, 910, 942, 974,
-        1006, 15, 47, 79, 111, 143, 175, 207, 239, 271, 303, 335, 367, 399, 431, 463, 495, 527,
-        559, 591, 623, 655, 687, 719, 751, 783, 815, 847, 879, 911, 943, 975, 1007, 16, 48, 80,
-        112, 144, 176, 208, 240, 272, 304, 336, 368, 400, 432, 464, 496, 528, 560, 592, 624, 656,
-        688, 720, 752, 784, 816, 848, 880, 912, 944, 976, 1008, 17, 49, 81, 113, 145, 177, 209,
-        241, 273, 305, 337, 369, 401, 433, 465, 497, 529, 561, 593, 625, 657, 689, 721, 753, 785,
-        817, 849, 881, 913, 945, 977, 1009, 18, 50, 82, 114, 146, 178, 210, 242, 274, 306, 338,
-        370, 402, 434, 466, 498, 530, 562, 594, 626, 658, 690, 722, 754, 786, 818, 850, 882, 914,
-        946, 978, 1010, 19, 51, 83, 115, 147, 179, 211, 243, 275, 307, 339, 371, 403, 435, 467,
-        499, 531, 563, 595, 627, 659, 691, 723, 755, 787, 819, 851, 883, 915, 947, 979, 1011, 20,
-        52, 84, 116, 148, 180, 212, 244, 276, 308, 340, 372, 404, 436, 468, 500, 532, 564, 596,
-        628, 660, 692, 724, 756, 788, 820, 852, 884, 916, 948, 980, 1012, 21, 53, 85, 117, 149,
-        181, 213, 245, 277, 309, 341, 373, 405, 437, 469, 501, 533, 565, 597, 629, 661, 693, 725,
-        757, 789, 821, 853, 885, 917, 949, 981, 1013, 22, 54, 86, 118, 150, 182, 214, 246, 278,
-        310, 342, 374, 406, 438, 470, 502, 534, 566, 598, 630, 662, 694, 726, 758, 790, 822, 854,
-        886, 918, 950, 982, 1014, 23, 55, 87, 119, 151, 183, 215, 247, 279, 311, 343, 375, 407,
-        439, 471, 503, 535, 567, 599, 631, 663, 695, 727, 759, 791, 823, 855, 887, 919, 951, 983,
-        1015, 24, 56, 88, 120, 152, 184, 216, 248, 280, 312, 344, 376, 408, 440, 472, 504, 536,
-        568, 600, 632, 664, 696, 728, 760, 792, 824, 856, 888, 920, 952, 984, 1016, 25, 57, 89,
-        121, 153, 185, 217, 249, 281, 313, 345, 377, 409, 441, 473, 505, 537, 569, 601, 633, 665,
-        697, 729, 761, 793, 825, 857, 889, 921, 953, 985, 1017, 26, 58, 90, 122, 154, 186, 218,
-        250, 282, 314, 346, 378, 410, 442, 474, 506, 538, 570, 602, 634, 666, 698, 730, 762, 794,
-        826, 858, 890, 922, 954, 986, 1018, 27, 59, 91, 123, 155, 187, 219, 251, 283, 315, 347,
-        379, 411, 443, 475, 507, 539, 571, 603, 635, 667, 699, 731, 763, 795, 827, 859, 891, 923,
-        955, 987, 1019, 28, 60, 92, 124, 156, 188, 220, 252, 284, 316, 348, 380, 412, 444, 476,
-        508, 540, 572, 604, 636, 668, 700, 732, 764, 796, 828, 860, 892, 924, 956, 988, 1020, 29,
-        61, 93, 125, 157, 189, 221, 253, 285, 317, 349, 381, 413, 445, 477, 509, 541, 573, 605,
-        637, 669, 701, 733, 765, 797, 829, 861, 893, 925, 957, 989, 1021, 30, 62, 94, 126, 158,
-        190, 222, 254, 286, 318, 350, 382, 414, 446, 478, 510, 542, 574, 606, 638, 670, 702, 734,
-        766, 798, 830, 862, 894, 926, 958, 990, 1022, 31, 63, 95, 127, 159, 191, 223, 255, 287,
-        319, 351, 383, 415, 447, 479, 511, 543, 575, 607, 639, 671, 703, 735, 767, 799, 831, 863,
-        895, 927, 959, 991, 1023,
-    ]);
-static av1_default_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> =
+const av1_mcol_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+    74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
+    98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+    117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+    136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154,
+    155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+    174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192,
+    193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211,
+    212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230,
+    231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249,
+    250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268,
+    269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287,
+    288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306,
+    307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325,
+    326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344,
+    345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363,
+    364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382,
+    383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401,
+    402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420,
+    421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439,
+    440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 457, 458,
+    459, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477,
+    478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496,
+    497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515,
+    516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534,
+    535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 553,
+    554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564, 565, 566, 567, 568, 569, 570, 571, 572,
+    573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 583, 584, 585, 586, 587, 588, 589, 590, 591,
+    592, 593, 594, 595, 596, 597, 598, 599, 600, 601, 602, 603, 604, 605, 606, 607, 608, 609, 610,
+    611, 612, 613, 614, 615, 616, 617, 618, 619, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629,
+    630, 631, 632, 633, 634, 635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645, 646, 647, 648,
+    649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 659, 660, 661, 662, 663, 664, 665, 666, 667,
+    668, 669, 670, 671, 672, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 683, 684, 685, 686,
+    687, 688, 689, 690, 691, 692, 693, 694, 695, 696, 697, 698, 699, 700, 701, 702, 703, 704, 705,
+    706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724,
+    725, 726, 727, 728, 729, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739, 740, 741, 742, 743,
+    744, 745, 746, 747, 748, 749, 750, 751, 752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762,
+    763, 764, 765, 766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778, 779, 780, 781,
+    782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819,
+    820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 834, 835, 836, 837, 838,
+    839, 840, 841, 842, 843, 844, 845, 846, 847, 848, 849, 850, 851, 852, 853, 854, 855, 856, 857,
+    858, 859, 860, 861, 862, 863, 864, 865, 866, 867, 868, 869, 870, 871, 872, 873, 874, 875, 876,
+    877, 878, 879, 880, 881, 882, 883, 884, 885, 886, 887, 888, 889, 890, 891, 892, 893, 894, 895,
+    896, 897, 898, 899, 900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 913, 914,
+    915, 916, 917, 918, 919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 931, 932, 933,
+    934, 935, 936, 937, 938, 939, 940, 941, 942, 943, 944, 945, 946, 947, 948, 949, 950, 951, 952,
+    953, 954, 955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967, 968, 969, 970, 971,
+    972, 973, 974, 975, 976, 977, 978, 979, 980, 981, 982, 983, 984, 985, 986, 987, 988, 989, 990,
+    991, 992, 993, 994, 995, 996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007,
+    1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023,
+]);
+const av1_mrow_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> = crate::platform::Aligned16([
+    0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480, 512, 544, 576, 608,
+    640, 672, 704, 736, 768, 800, 832, 864, 896, 928, 960, 992, 1, 33, 65, 97, 129, 161, 193, 225,
+    257, 289, 321, 353, 385, 417, 449, 481, 513, 545, 577, 609, 641, 673, 705, 737, 769, 801, 833,
+    865, 897, 929, 961, 993, 2, 34, 66, 98, 130, 162, 194, 226, 258, 290, 322, 354, 386, 418, 450,
+    482, 514, 546, 578, 610, 642, 674, 706, 738, 770, 802, 834, 866, 898, 930, 962, 994, 3, 35, 67,
+    99, 131, 163, 195, 227, 259, 291, 323, 355, 387, 419, 451, 483, 515, 547, 579, 611, 643, 675,
+    707, 739, 771, 803, 835, 867, 899, 931, 963, 995, 4, 36, 68, 100, 132, 164, 196, 228, 260, 292,
+    324, 356, 388, 420, 452, 484, 516, 548, 580, 612, 644, 676, 708, 740, 772, 804, 836, 868, 900,
+    932, 964, 996, 5, 37, 69, 101, 133, 165, 197, 229, 261, 293, 325, 357, 389, 421, 453, 485, 517,
+    549, 581, 613, 645, 677, 709, 741, 773, 805, 837, 869, 901, 933, 965, 997, 6, 38, 70, 102, 134,
+    166, 198, 230, 262, 294, 326, 358, 390, 422, 454, 486, 518, 550, 582, 614, 646, 678, 710, 742,
+    774, 806, 838, 870, 902, 934, 966, 998, 7, 39, 71, 103, 135, 167, 199, 231, 263, 295, 327, 359,
+    391, 423, 455, 487, 519, 551, 583, 615, 647, 679, 711, 743, 775, 807, 839, 871, 903, 935, 967,
+    999, 8, 40, 72, 104, 136, 168, 200, 232, 264, 296, 328, 360, 392, 424, 456, 488, 520, 552, 584,
+    616, 648, 680, 712, 744, 776, 808, 840, 872, 904, 936, 968, 1000, 9, 41, 73, 105, 137, 169,
+    201, 233, 265, 297, 329, 361, 393, 425, 457, 489, 521, 553, 585, 617, 649, 681, 713, 745, 777,
+    809, 841, 873, 905, 937, 969, 1001, 10, 42, 74, 106, 138, 170, 202, 234, 266, 298, 330, 362,
+    394, 426, 458, 490, 522, 554, 586, 618, 650, 682, 714, 746, 778, 810, 842, 874, 906, 938, 970,
+    1002, 11, 43, 75, 107, 139, 171, 203, 235, 267, 299, 331, 363, 395, 427, 459, 491, 523, 555,
+    587, 619, 651, 683, 715, 747, 779, 811, 843, 875, 907, 939, 971, 1003, 12, 44, 76, 108, 140,
+    172, 204, 236, 268, 300, 332, 364, 396, 428, 460, 492, 524, 556, 588, 620, 652, 684, 716, 748,
+    780, 812, 844, 876, 908, 940, 972, 1004, 13, 45, 77, 109, 141, 173, 205, 237, 269, 301, 333,
+    365, 397, 429, 461, 493, 525, 557, 589, 621, 653, 685, 717, 749, 781, 813, 845, 877, 909, 941,
+    973, 1005, 14, 46, 78, 110, 142, 174, 206, 238, 270, 302, 334, 366, 398, 430, 462, 494, 526,
+    558, 590, 622, 654, 686, 718, 750, 782, 814, 846, 878, 910, 942, 974, 1006, 15, 47, 79, 111,
+    143, 175, 207, 239, 271, 303, 335, 367, 399, 431, 463, 495, 527, 559, 591, 623, 655, 687, 719,
+    751, 783, 815, 847, 879, 911, 943, 975, 1007, 16, 48, 80, 112, 144, 176, 208, 240, 272, 304,
+    336, 368, 400, 432, 464, 496, 528, 560, 592, 624, 656, 688, 720, 752, 784, 816, 848, 880, 912,
+    944, 976, 1008, 17, 49, 81, 113, 145, 177, 209, 241, 273, 305, 337, 369, 401, 433, 465, 497,
+    529, 561, 593, 625, 657, 689, 721, 753, 785, 817, 849, 881, 913, 945, 977, 1009, 18, 50, 82,
+    114, 146, 178, 210, 242, 274, 306, 338, 370, 402, 434, 466, 498, 530, 562, 594, 626, 658, 690,
+    722, 754, 786, 818, 850, 882, 914, 946, 978, 1010, 19, 51, 83, 115, 147, 179, 211, 243, 275,
+    307, 339, 371, 403, 435, 467, 499, 531, 563, 595, 627, 659, 691, 723, 755, 787, 819, 851, 883,
+    915, 947, 979, 1011, 20, 52, 84, 116, 148, 180, 212, 244, 276, 308, 340, 372, 404, 436, 468,
+    500, 532, 564, 596, 628, 660, 692, 724, 756, 788, 820, 852, 884, 916, 948, 980, 1012, 21, 53,
+    85, 117, 149, 181, 213, 245, 277, 309, 341, 373, 405, 437, 469, 501, 533, 565, 597, 629, 661,
+    693, 725, 757, 789, 821, 853, 885, 917, 949, 981, 1013, 22, 54, 86, 118, 150, 182, 214, 246,
+    278, 310, 342, 374, 406, 438, 470, 502, 534, 566, 598, 630, 662, 694, 726, 758, 790, 822, 854,
+    886, 918, 950, 982, 1014, 23, 55, 87, 119, 151, 183, 215, 247, 279, 311, 343, 375, 407, 439,
+    471, 503, 535, 567, 599, 631, 663, 695, 727, 759, 791, 823, 855, 887, 919, 951, 983, 1015, 24,
+    56, 88, 120, 152, 184, 216, 248, 280, 312, 344, 376, 408, 440, 472, 504, 536, 568, 600, 632,
+    664, 696, 728, 760, 792, 824, 856, 888, 920, 952, 984, 1016, 25, 57, 89, 121, 153, 185, 217,
+    249, 281, 313, 345, 377, 409, 441, 473, 505, 537, 569, 601, 633, 665, 697, 729, 761, 793, 825,
+    857, 889, 921, 953, 985, 1017, 26, 58, 90, 122, 154, 186, 218, 250, 282, 314, 346, 378, 410,
+    442, 474, 506, 538, 570, 602, 634, 666, 698, 730, 762, 794, 826, 858, 890, 922, 954, 986, 1018,
+    27, 59, 91, 123, 155, 187, 219, 251, 283, 315, 347, 379, 411, 443, 475, 507, 539, 571, 603,
+    635, 667, 699, 731, 763, 795, 827, 859, 891, 923, 955, 987, 1019, 28, 60, 92, 124, 156, 188,
+    220, 252, 284, 316, 348, 380, 412, 444, 476, 508, 540, 572, 604, 636, 668, 700, 732, 764, 796,
+    828, 860, 892, 924, 956, 988, 1020, 29, 61, 93, 125, 157, 189, 221, 253, 285, 317, 349, 381,
+    413, 445, 477, 509, 541, 573, 605, 637, 669, 701, 733, 765, 797, 829, 861, 893, 925, 957, 989,
+    1021, 30, 62, 94, 126, 158, 190, 222, 254, 286, 318, 350, 382, 414, 446, 478, 510, 542, 574,
+    606, 638, 670, 702, 734, 766, 798, 830, 862, 894, 926, 958, 990, 1022, 31, 63, 95, 127, 159,
+    191, 223, 255, 287, 319, 351, 383, 415, 447, 479, 511, 543, 575, 607, 639, 671, 703, 735, 767,
+    799, 831, 863, 895, 927, 959, 991, 1023,
+]);
+const av1_default_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> =
     crate::platform::Aligned16([
         0, 2, 3, 9, 10, 20, 21, 35, 36, 54, 55, 77, 78, 104, 105, 135, 136, 170, 171, 209, 210,
         252, 253, 299, 300, 350, 351, 405, 406, 464, 465, 527, 1, 4, 8, 11, 19, 22, 34, 37, 53, 56,
@@ -1229,2191 +1220,456 @@ static av1_default_iscan_32x32: crate::platform::Aligned16<[i16; 1024]> =
         1022, 496, 558, 559, 617, 618, 672, 673, 723, 724, 770, 771, 813, 814, 852, 853, 887, 888,
         918, 919, 945, 946, 968, 969, 987, 988, 1002, 1003, 1013, 1014, 1020, 1021, 1023,
     ]);
-pub static mut av1_scan_orders: [[SCAN_ORDER; 16]; 19] = [
+#[derive(Copy, Clone)]
+pub(crate) struct ScanOrderSlices {
+    pub scan: &'static [i16],
+    pub iscan: &'static [i16],
+}
+
+const fn make_scan_slices<const N: usize>(
+    scan: &'static crate::platform::Aligned16<[i16; N]>,
+    iscan: &'static crate::platform::Aligned16<[i16; N]>,
+) -> ScanOrderSlices {
+    ScanOrderSlices {
+        scan: &scan.0,
+        iscan: &iscan.0,
+    }
+}
+
+const AV1_SCAN_ORDER_SLICES: [[ScanOrderSlices; 16]; 19] = [
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x4.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&default_scan_4x4, &av1_default_iscan_4x4),
+        make_scan_slices(&mrow_scan_4x4, &av1_mrow_iscan_4x4),
+        make_scan_slices(&mcol_scan_4x4, &av1_mcol_iscan_4x4),
+        make_scan_slices(&mrow_scan_4x4, &av1_mrow_iscan_4x4),
+        make_scan_slices(&mcol_scan_4x4, &av1_mcol_iscan_4x4),
+        make_scan_slices(&mrow_scan_4x4, &av1_mrow_iscan_4x4),
+        make_scan_slices(&mcol_scan_4x4, &av1_mcol_iscan_4x4),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x8.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&default_scan_8x8, &av1_default_iscan_8x8),
+        make_scan_slices(&mrow_scan_8x8, &av1_mrow_iscan_8x8),
+        make_scan_slices(&mcol_scan_8x8, &av1_mcol_iscan_8x8),
+        make_scan_slices(&mrow_scan_8x8, &av1_mrow_iscan_8x8),
+        make_scan_slices(&mcol_scan_8x8, &av1_mcol_iscan_8x8),
+        make_scan_slices(&mrow_scan_8x8, &av1_mrow_iscan_8x8),
+        make_scan_slices(&mcol_scan_8x8, &av1_mcol_iscan_8x8),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x16.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&default_scan_16x16, &av1_default_iscan_16x16),
+        make_scan_slices(&mrow_scan_16x16, &av1_mrow_iscan_16x16),
+        make_scan_slices(&mcol_scan_16x16, &av1_mcol_iscan_16x16),
+        make_scan_slices(&mrow_scan_16x16, &av1_mrow_iscan_16x16),
+        make_scan_slices(&mcol_scan_16x16, &av1_mcol_iscan_16x16),
+        make_scan_slices(&mrow_scan_16x16, &av1_mrow_iscan_16x16),
+        make_scan_slices(&mcol_scan_16x16, &av1_mcol_iscan_16x16),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x8.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&default_scan_4x8, &av1_default_iscan_4x8),
+        make_scan_slices(&mrow_scan_4x8, &av1_mrow_iscan_4x8),
+        make_scan_slices(&mcol_scan_4x8, &av1_mcol_iscan_4x8),
+        make_scan_slices(&mrow_scan_4x8, &av1_mrow_iscan_4x8),
+        make_scan_slices(&mcol_scan_4x8, &av1_mcol_iscan_4x8),
+        make_scan_slices(&mrow_scan_4x8, &av1_mrow_iscan_4x8),
+        make_scan_slices(&mcol_scan_4x8, &av1_mcol_iscan_4x8),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x4.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&default_scan_8x4, &av1_default_iscan_8x4),
+        make_scan_slices(&mrow_scan_8x4, &av1_mrow_iscan_8x4),
+        make_scan_slices(&mcol_scan_8x4, &av1_mcol_iscan_8x4),
+        make_scan_slices(&mrow_scan_8x4, &av1_mrow_iscan_8x4),
+        make_scan_slices(&mcol_scan_8x4, &av1_mcol_iscan_8x4),
+        make_scan_slices(&mrow_scan_8x4, &av1_mrow_iscan_8x4),
+        make_scan_slices(&mcol_scan_8x4, &av1_mcol_iscan_8x4),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x16.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&default_scan_8x16, &av1_default_iscan_8x16),
+        make_scan_slices(&mrow_scan_8x16, &av1_mrow_iscan_8x16),
+        make_scan_slices(&mcol_scan_8x16, &av1_mcol_iscan_8x16),
+        make_scan_slices(&mrow_scan_8x16, &av1_mrow_iscan_8x16),
+        make_scan_slices(&mcol_scan_8x16, &av1_mcol_iscan_8x16),
+        make_scan_slices(&mrow_scan_8x16, &av1_mrow_iscan_8x16),
+        make_scan_slices(&mcol_scan_8x16, &av1_mcol_iscan_8x16),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x8.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&default_scan_16x8, &av1_default_iscan_16x8),
+        make_scan_slices(&mrow_scan_16x8, &av1_mrow_iscan_16x8),
+        make_scan_slices(&mcol_scan_16x8, &av1_mcol_iscan_16x8),
+        make_scan_slices(&mrow_scan_16x8, &av1_mrow_iscan_16x8),
+        make_scan_slices(&mcol_scan_16x8, &av1_mcol_iscan_16x8),
+        make_scan_slices(&mrow_scan_16x8, &av1_mrow_iscan_16x8),
+        make_scan_slices(&mcol_scan_16x8, &av1_mcol_iscan_16x8),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&mrow_scan_16x32, &av1_mrow_iscan_16x32),
+        make_scan_slices(&mcol_scan_16x32, &av1_mcol_iscan_16x32),
+        make_scan_slices(&mrow_scan_16x32, &av1_mrow_iscan_16x32),
+        make_scan_slices(&mcol_scan_16x32, &av1_mcol_iscan_16x32),
+        make_scan_slices(&mrow_scan_16x32, &av1_mrow_iscan_16x32),
+        make_scan_slices(&mcol_scan_16x32, &av1_mcol_iscan_16x32),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&mrow_scan_32x16, &av1_mrow_iscan_32x16),
+        make_scan_slices(&mcol_scan_32x16, &av1_mcol_iscan_32x16),
+        make_scan_slices(&mrow_scan_32x16, &av1_mrow_iscan_32x16),
+        make_scan_slices(&mcol_scan_32x16, &av1_mcol_iscan_32x16),
+        make_scan_slices(&mrow_scan_32x16, &av1_mrow_iscan_32x16),
+        make_scan_slices(&mcol_scan_32x16, &av1_mcol_iscan_32x16),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x32.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&default_scan_32x32, &av1_default_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
+        make_scan_slices(&mrow_scan_32x32, &av1_mrow_iscan_32x32),
+        make_scan_slices(&mcol_scan_32x32, &av1_mcol_iscan_32x32),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_4x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_4x16.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&default_scan_4x16, &av1_default_iscan_4x16),
+        make_scan_slices(&mrow_scan_4x16, &av1_mrow_iscan_4x16),
+        make_scan_slices(&mcol_scan_4x16, &av1_mcol_iscan_4x16),
+        make_scan_slices(&mrow_scan_4x16, &av1_mrow_iscan_4x16),
+        make_scan_slices(&mcol_scan_4x16, &av1_mcol_iscan_4x16),
+        make_scan_slices(&mrow_scan_4x16, &av1_mrow_iscan_4x16),
+        make_scan_slices(&mcol_scan_4x16, &av1_mcol_iscan_4x16),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x4.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x4.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&default_scan_16x4, &av1_default_iscan_16x4),
+        make_scan_slices(&mrow_scan_16x4, &av1_mrow_iscan_16x4),
+        make_scan_slices(&mcol_scan_16x4, &av1_mcol_iscan_16x4),
+        make_scan_slices(&mrow_scan_16x4, &av1_mrow_iscan_16x4),
+        make_scan_slices(&mcol_scan_16x4, &av1_mcol_iscan_16x4),
+        make_scan_slices(&mrow_scan_16x4, &av1_mrow_iscan_16x4),
+        make_scan_slices(&mcol_scan_16x4, &av1_mcol_iscan_16x4),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_8x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_8x32.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&default_scan_8x32, &av1_default_iscan_8x32),
+        make_scan_slices(&mrow_scan_8x32, &av1_mrow_iscan_8x32),
+        make_scan_slices(&mcol_scan_8x32, &av1_mcol_iscan_8x32),
+        make_scan_slices(&mrow_scan_8x32, &av1_mrow_iscan_8x32),
+        make_scan_slices(&mcol_scan_8x32, &av1_mcol_iscan_8x32),
+        make_scan_slices(&mrow_scan_8x32, &av1_mrow_iscan_8x32),
+        make_scan_slices(&mcol_scan_8x32, &av1_mcol_iscan_8x32),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x8.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x8.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&default_scan_32x8, &av1_default_iscan_32x8),
+        make_scan_slices(&mrow_scan_32x8, &av1_mrow_iscan_32x8),
+        make_scan_slices(&mcol_scan_32x8, &av1_mcol_iscan_32x8),
+        make_scan_slices(&mrow_scan_32x8, &av1_mrow_iscan_32x8),
+        make_scan_slices(&mcol_scan_32x8, &av1_mcol_iscan_32x8),
+        make_scan_slices(&mrow_scan_32x8, &av1_mrow_iscan_32x8),
+        make_scan_slices(&mcol_scan_32x8, &av1_mcol_iscan_32x8),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_16x32.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_16x32.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&default_scan_16x32, &av1_default_iscan_16x32),
+        make_scan_slices(&mrow_scan_16x32, &av1_mrow_iscan_16x32),
+        make_scan_slices(&mcol_scan_16x32, &av1_mcol_iscan_16x32),
+        make_scan_slices(&mrow_scan_16x32, &av1_mrow_iscan_16x32),
+        make_scan_slices(&mcol_scan_16x32, &av1_mcol_iscan_16x32),
+        make_scan_slices(&mrow_scan_16x32, &av1_mrow_iscan_16x32),
+        make_scan_slices(&mcol_scan_16x32, &av1_mcol_iscan_16x32),
     ],
     [
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(default_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_default_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mrow_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mrow_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
-        {
-            let init = SCAN_ORDER {
-                scan: core::ptr::addr_of!(mcol_scan_32x16.0).cast::<i16>(),
-                iscan: core::ptr::addr_of!(av1_mcol_iscan_32x16.0).cast::<i16>(),
-            };
-            init
-        },
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&default_scan_32x16, &av1_default_iscan_32x16),
+        make_scan_slices(&mrow_scan_32x16, &av1_mrow_iscan_32x16),
+        make_scan_slices(&mcol_scan_32x16, &av1_mcol_iscan_32x16),
+        make_scan_slices(&mrow_scan_32x16, &av1_mrow_iscan_32x16),
+        make_scan_slices(&mcol_scan_32x16, &av1_mcol_iscan_32x16),
+        make_scan_slices(&mrow_scan_32x16, &av1_mrow_iscan_32x16),
+        make_scan_slices(&mcol_scan_32x16, &av1_mcol_iscan_32x16),
     ],
 ];
 
+const fn build_raw_scan_orders() -> [[SCAN_ORDER; 16]; 19] {
+    let empty = SCAN_ORDER {
+        scan: core::ptr::null(),
+        iscan: core::ptr::null(),
+    };
+    let mut out = [[empty; 16]; 19];
+    let mut i = 0;
+    while i < 19 {
+        let mut j = 0;
+        while j < 16 {
+            let entry = AV1_SCAN_ORDER_SLICES[i][j];
+            out[i][j] = SCAN_ORDER {
+                scan: entry.scan.as_ptr(),
+                iscan: entry.iscan.as_ptr(),
+            };
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+const AV1_SCAN_ORDERS: [[SCAN_ORDER; 16]; 19] = build_raw_scan_orders();
+
+pub static mut av1_scan_orders: [[SCAN_ORDER; 16]; 19] = AV1_SCAN_ORDERS;
+
+#[cfg(test)]
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_default_scan(
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-) -> *const SCAN_ORDER {
-    return &*(*(&raw const av1_scan_orders)
-        .cast::<[SCAN_ORDER; 16]>()
-        .offset(tx_size as isize))
-    .as_ptr()
-    .offset(tx_type as isize) as *const SCAN_ORDER;
+pub(crate) fn get_scan_slices(tx_size: TX_SIZE, tx_type: TX_TYPE) -> ScanOrderSlices {
+    AV1_SCAN_ORDER_SLICES[tx_size as usize][tx_type as usize]
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_scan(
+pub(crate) extern "C-unwind" fn get_default_scan(
     tx_size: TX_SIZE,
     tx_type: TX_TYPE,
 ) -> *const SCAN_ORDER {
-    return get_default_scan(tx_size, tx_type);
+    let table: &'static [[SCAN_ORDER; 16]; 19] = &AV1_SCAN_ORDERS;
+    &table[tx_size as usize][tx_type as usize]
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn get_scan(tx_size: TX_SIZE, tx_type: TX_TYPE) -> *const SCAN_ORDER {
+    get_default_scan(tx_size, tx_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concrete_4x4_scan_orders() {
+        let diag = get_scan_slices(TX_4X4 as TX_SIZE, DCT_DCT as TX_TYPE);
+        assert_eq!(
+            diag.scan,
+            &[0, 4, 1, 2, 5, 8, 12, 9, 6, 3, 7, 10, 13, 14, 11, 15]
+        );
+        let h_adst = get_scan_slices(TX_4X4 as TX_SIZE, H_DCT as TX_TYPE);
+        assert_eq!(
+            h_adst.scan,
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        );
+        let v_adst = get_scan_slices(TX_4X4 as TX_SIZE, V_DCT as TX_TYPE);
+        assert_eq!(
+            v_adst.scan,
+            &[0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+        );
+    }
+
+    #[test]
+    fn all_scan_and_iscan_tables_are_bijections_and_aligned() {
+        for tx_size in 0..19 {
+            for tx_type in 0..16 {
+                let slices = get_scan_slices(tx_size as TX_SIZE, tx_type as TX_TYPE);
+                assert_eq!(slices.scan.len(), slices.iscan.len());
+                let n = slices.scan.len();
+                assert_eq!(slices.scan.as_ptr() as usize % 16, 0);
+                assert_eq!(slices.iscan.as_ptr() as usize % 16, 0);
+                for i in 0..n {
+                    let pos = slices.scan[i] as usize;
+                    assert!(pos < n);
+                    assert_eq!(slices.iscan[pos], i as i16);
+                    let inv = slices.iscan[i] as usize;
+                    assert!(inv < n);
+                    assert_eq!(slices.scan[inv], i as i16);
+                }
+                let raw = get_scan(tx_size as TX_SIZE, tx_type as TX_TYPE);
+                assert!(!raw.is_null());
+            }
+        }
+    }
 }
