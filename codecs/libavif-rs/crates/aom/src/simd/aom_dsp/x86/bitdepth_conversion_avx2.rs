@@ -41,6 +41,7 @@ use core::arch::x86_64::*;
 #[inline]
 #[target_feature(enable = "avx2")]
 pub unsafe fn load_tran_low(a: *const i32) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`a`) are valid for the region and alignment accessed by `load_tran_low`.
     let a_low: __m256i = _mm256_loadu_si256(a as *const __m256i);
     let a_high: __m256i = _mm256_loadu_si256(a.offset(8) as *const __m256i);
     return _mm256_packs_epi32(a_low, a_high);
@@ -48,12 +49,23 @@ pub unsafe fn load_tran_low(a: *const i32) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn store_tran_low(a: __m256i, b: *mut i32) {
+fn store_tran_low_simd_1(a: __m256i, a_1_out: &mut __m256i, a_2_out: &mut __m256i) {
     let one: __m256i = _mm256_set1_epi16(1);
     let a_hi: __m256i = _mm256_mulhi_epi16(a, one);
     let a_lo: __m256i = _mm256_mullo_epi16(a, one);
     let a_1: __m256i = _mm256_unpacklo_epi16(a_lo, a_hi);
     let a_2: __m256i = _mm256_unpackhi_epi16(a_lo, a_hi);
+    *a_1_out = a_1;
+    *a_2_out = a_2;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn store_tran_low(a: __m256i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_tran_low`.
+    let mut a_1: __m256i = _mm256_setzero_si256();
+    let mut a_2: __m256i = _mm256_setzero_si256();
+    store_tran_low_simd_1(a, &mut a_1, &mut a_2);
     _mm256_storeu_si256(b as *mut __m256i, a_1);
     _mm256_storeu_si256(b.offset(8) as *mut __m256i, a_2);
 }

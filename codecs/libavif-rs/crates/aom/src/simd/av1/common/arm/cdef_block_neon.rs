@@ -16,12 +16,17 @@
 // the C original advances past the last row after the final iteration.
 use core::arch::aarch64::*;
 use core::ffi::c_void;
+use core::mem::MaybeUninit;
 
 use crate::aom_dsp::aom_dsp_common::AOMMAX;
 use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::cdef_block::{cdef_dir, cdef_pri_taps, cdef_sec_taps};
 use crate::simd::aom_dsp__arm__mem_neon::*;
-use crate::simd::aom_dsp__arm__sum_neon::*;
+use crate::simd::av1__common__arm__cfl_neon::{
+    load_u16x4, load_u8x16, store_u16x4_uninit, store_u16x8_uninit,
+};
+use crate::simd::av1__common__arm__highbd_reconintra_neon::load_u16x8;
+use crate::simd::av1__common__arm__reconintra_neon::load_u8x8;
 
 // av1/common/cdef_block.h (MAX_SB_SIZE_LOG2 = 7 from av1/common/enums.h):
 // CDEF_BSTRIDE = ALIGN_POWER_OF_TWO((1 << MAX_SB_SIZE_LOG2) + 2 * CDEF_HBORDER, 3)
@@ -36,78 +41,148 @@ fn aom_clzll(n: u64) -> i32 {
     n.leading_zeros() as i32
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_copy_rect8_8bit_to_16bit_w8_row(dst_row: &mut [MaybeUninit<u16>; 8], src_row: &[u8; 8]) {
+    store_u16x8_uninit(dst_row, vmovl_u8(load_u8x8(src_row)));
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_copy_rect8_8bit_to_16bit_row(dst_row: &mut [MaybeUninit<u16>], src_row: &[u8]) {
+    let (src16, src_rem) = src_row.as_chunks::<16>();
+    let (dst8, dst_tail) = dst_row.as_chunks_mut::<8>();
+    let (dst16, dst8_rem) = dst8.as_chunks_mut::<2>();
+    for (s, [d_lo, d_hi]) in src16.iter().zip(dst16.iter_mut()) {
+        let row = load_u8x16(s);
+        store_u16x8_uninit(d_lo, vmovl_u8(vget_low_u8(row)));
+        store_u16x8_uninit(d_hi, vmovl_u8(vget_high_u8(row)));
+    }
+    let (src8, src_tail) = src_rem.as_chunks::<8>();
+    for (s, d) in src8.iter().zip(dst8_rem.iter_mut()) {
+        store_u16x8_uninit(d, vmovl_u8(load_u8x8(s)));
+    }
+    for (s, d) in src_tail.iter().zip(dst_tail.iter_mut()) {
+        d.write(u16::from(*s));
+    }
+}
+
+// SAFETY: caller guarantees `src` has `height` initialized readable rows of
+// `width` `u8` pixels at stride `sstride`, `dst` is aligned for `u16` and has
+// `height` writable (possibly uninitialized) rows of `width` `u16` elements at
+// stride `dstride`, and `src` does not overlap `dst`.
 pub unsafe extern "C-unwind" fn cdef_copy_rect8_8bit_to_16bit_neon(
-    mut dst: *mut u16,
+    dst: *mut u16,
     dstride: i32,
-    mut src: *const u8,
+    src: *const u8,
     sstride: i32,
     width: i32,
-    mut height: i32,
+    height: i32,
 ) {
-    loop {
-        let src_ptr = src;
-        let dst_ptr = dst;
+    let (w, ss, ds) = (width as usize, sstride as isize, dstride as isize);
+    if w == 8 {
+        let (mut s, mut d, mut rem) = (src, dst, height);
+        while rem > 0 {
+            cdef_copy_rect8_8bit_to_16bit_w8_row(
+                &mut *(d as *mut [MaybeUninit<u16>; 8]),
+                &*(s as *const [u8; 8]),
+            );
+            s = s.wrapping_offset(ss);
+            d = d.wrapping_offset(ds);
+            rem -= 1;
+        }
+        return;
+    }
+    for r in 0..height as usize {
+        let src_row = core::slice::from_raw_parts(src.offset(r as isize * ss), w);
+        let dst_row = core::slice::from_raw_parts_mut(dst.offset(r as isize * ds).cast(), w);
+        cdef_copy_rect8_8bit_to_16bit_row(dst_row, src_row);
+    }
+}
 
-        let mut w: i32 = 0;
-        while width - w >= 16 {
-            let row = vld1q_u8(src_ptr.offset(w as isize));
-            let row_u16 = uint8x16x2_t(row, vdupq_n_u8(0));
-            vst2q_u8(dst_ptr.offset(w as isize) as *mut u8, row_u16);
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_copy_rect8_16bit_to_16bit_w8_row(dst_row: &mut [MaybeUninit<u16>; 8], src_row: &[u16; 8]) {
+    store_u16x8_uninit(dst_row, load_u16x8(src_row));
+}
 
-            w += 16;
-        }
-        if width - w >= 8 {
-            let row = vld1_u8(src_ptr.offset(w as isize));
-            vst1q_u16(dst_ptr.offset(w as isize), vmovl_u8(row));
-            w += 8;
-        }
-        if width - w == 4 {
-            for i in w..w + 4 {
-                *dst_ptr.offset(i as isize) = *src_ptr.offset(i as isize) as u16;
-            }
-        }
-
-        src = src.wrapping_offset(sstride as isize);
-        dst = dst.wrapping_offset(dstride as isize);
-        height -= 1;
-        if height == 0 {
-            break;
-        }
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_copy_rect8_16bit_to_16bit_row(dst_row: &mut [MaybeUninit<u16>], src_row: &[u16]) {
+    let (src8, src_rem) = src_row.as_chunks::<8>();
+    let (dst8, dst_rem) = dst_row.as_chunks_mut::<8>();
+    for (s, d) in src8.iter().zip(dst8.iter_mut()) {
+        store_u16x8_uninit(d, load_u16x8(s));
+    }
+    let (src4, src_tail) = src_rem.as_chunks::<4>();
+    let (dst4, dst_tail) = dst_rem.as_chunks_mut::<4>();
+    for (s, d) in src4.iter().zip(dst4.iter_mut()) {
+        store_u16x4_uninit(d, load_u16x4(s));
+    }
+    for (s, d) in src_tail.iter().zip(dst_tail.iter_mut()) {
+        d.write(*s);
     }
 }
 
 // CONFIG_AV1_HIGHBITDEPTH
+// SAFETY: caller guarantees `src` is aligned for `u16` and has `height`
+// initialized readable rows of `width` `u16` pixels at stride `sstride`, `dst`
+// is aligned for `u16` and has `height` writable (possibly uninitialized) rows
+// of `width` `u16` elements at stride `dstride`, and `src` does not overlap
+// `dst`.
 pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_neon(
-    mut dst: *mut u16,
+    dst: *mut u16,
     dstride: i32,
-    mut src: *const u16,
+    src: *const u16,
     sstride: i32,
     width: i32,
-    mut height: i32,
+    height: i32,
 ) {
-    loop {
-        let src_ptr = src;
-        let dst_ptr = dst;
-
-        let mut w: i32 = 0;
-        while width - w >= 8 {
-            let row = vld1q_u16(src_ptr.offset(w as isize));
-            vst1q_u16(dst_ptr.offset(w as isize), row);
-
-            w += 8;
+    let (w, ss, ds) = (width as usize, sstride as isize, dstride as isize);
+    if w == 8 {
+        let (mut s, mut d, mut rem) = (src, dst, height);
+        while rem > 0 {
+            cdef_copy_rect8_16bit_to_16bit_w8_row(
+                &mut *(d as *mut [MaybeUninit<u16>; 8]),
+                &*(s as *const [u16; 8]),
+            );
+            s = s.wrapping_offset(ss);
+            d = d.wrapping_offset(ds);
+            rem -= 1;
         }
-        if width - w == 4 {
-            let row = vld1_u16(src_ptr.offset(w as isize));
-            vst1_u16(dst_ptr.offset(w as isize), row);
-        }
-
-        src = src.wrapping_offset(sstride as isize);
-        dst = dst.wrapping_offset(dstride as isize);
-        height -= 1;
-        if height == 0 {
-            break;
-        }
+        return;
     }
+    for r in 0..height as usize {
+        let src_row = core::slice::from_raw_parts(src.offset(r as isize * ss), w);
+        let dst_row = core::slice::from_raw_parts_mut(dst.offset(r as isize * ds).cast(), w);
+        cdef_copy_rect8_16bit_to_16bit_row(dst_row, src_row);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn hadd_4d_u32x4(costs: [uint32x4_t; 4]) -> uint32x4_t {
+    let res01 = vpaddq_u32(costs[0], costs[1]);
+    let res23 = vpaddq_u32(costs[2], costs[3]);
+    vpaddq_u32(res01, res23)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn hadd_4d_s16x8(lines: [int16x8_t; 4]) -> int32x4_t {
+    let a0 = vpaddq_s16(lines[0], lines[1]);
+    let a1 = vpaddq_s16(lines[2], lines[3]);
+    let b0 = vpaddq_s16(a0, a1);
+    vpaddlq_s16(b0)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn store_u32x4_to_array(v: uint32x4_t) -> [u32; 4] {
+    let u = vreinterpretq_u64_u32(v);
+    let lo = vgetq_lane_u64::<0>(u);
+    let hi = vgetq_lane_u64::<1>(u);
+    [lo as u32, (lo >> 32) as u32, hi as u32, (hi >> 32) as u32]
 }
 
 // partial A is a 16-bit vector of the form:
@@ -116,8 +191,9 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_neon(
 // This function computes (x1^2+y1^2)*C1 + (x2^2+y2^2)*C2 + ...
 // (x7^2+y2^7)*C7 + (x8^2+0^2)*C8 where the C1..C8 constants are in const1
 // and const2.
-#[inline(always)]
-unsafe fn fold_mul_and_sum_neon(
+#[inline]
+#[target_feature(enable = "neon")]
+fn fold_mul_and_sum_neon(
     partiala: int16x8_t,
     mut partialb: int16x8_t,
     const1: uint32x4_t,
@@ -146,38 +222,9 @@ unsafe fn fold_mul_and_sum_neon(
 
 // This function computes the cost along directions 4, 5, 6, 7. (4 is diagonal
 // down-right, 6 is vertical).
-//
-// For each direction the lines are shifted so that we can perform a
-// basic sum on each vector element. For example, direction 5 is "south by
-// southeast", so we need to add the pixels along each line i below:
-//
-// 0  1 2 3 4 5 6 7
-// 0  1 2 3 4 5 6 7
-// 8  0 1 2 3 4 5 6
-// 8  0 1 2 3 4 5 6
-// 9  8 0 1 2 3 4 5
-// 9  8 0 1 2 3 4 5
-// 10 9 8 0 1 2 3 4
-// 10 9 8 0 1 2 3 4
-//
-// For this to fit nicely in vectors, the lines need to be shifted like so:
-//        0 1 2 3 4 5 6 7
-//        0 1 2 3 4 5 6 7
-//      8 0 1 2 3 4 5 6
-//      8 0 1 2 3 4 5 6
-//    9 8 0 1 2 3 4 5
-//    9 8 0 1 2 3 4 5
-// 10 9 8 0 1 2 3 4
-// 10 9 8 0 1 2 3 4
-//
-// In this configuration we can now perform SIMD additions to get the cost
-// along direction 5. Since this won't fit into a single 128-bit vector, we use
-// two of them to compute each half of the new configuration, and pad the empty
-// spaces with zeros. Similar shifting is done for other directions, except
-// direction 6 which is straightforward as it's the vertical direction.
-#[inline(always)]
-unsafe fn compute_vert_directions_neon(lines: *const int16x8_t, cost: *mut u32) -> uint32x4_t {
-    let lines = core::slice::from_raw_parts(lines, 8);
+#[inline]
+#[target_feature(enable = "neon")]
+fn compute_vert_directions_neon(lines: &[int16x8_t; 8], cost: &mut [u32; 4]) -> uint32x4_t {
     let zero = vdupq_n_s16(0);
 
     // Partial sums for lines 0 and 1.
@@ -248,20 +295,21 @@ unsafe fn compute_vert_directions_neon(lines: *const int16x8_t, cost: *mut u32) 
     let mut partial6_s32 = vmull_s16(vget_low_s16(partial6), vget_low_s16(partial6));
     partial6_s32 = vmlal_s16(partial6_s32, vget_high_s16(partial6), vget_high_s16(partial6));
 
-    let mut costs: [uint32x4_t; 4] = [
+    let costs: [uint32x4_t; 4] = [
         fold_mul_and_sum_neon(partial4a, partial4b, const0, const1),
         fold_mul_and_sum_neon(partial5a, partial5b, const2, const3),
         vmulq_n_u32(vreinterpretq_u32_s32(partial6_s32), 105),
         fold_mul_and_sum_neon(partial7a, partial7b, const2, const3),
     ];
 
-    costs[0] = horizontal_add_4d_u32x4(costs.as_ptr());
-    vst1q_u32(cost, costs[0]);
-    costs[0]
+    let res = hadd_4d_u32x4(costs);
+    *cost = store_u32x4_to_array(res);
+    res
 }
 
-#[inline(always)]
-unsafe fn fold_mul_and_sum_pairwise_neon(
+#[inline]
+#[target_feature(enable = "neon")]
+fn fold_mul_and_sum_pairwise_neon(
     partiala: int16x8_t,
     partialb: int16x8_t,
     mut partialc: int16x8_t,
@@ -293,33 +341,9 @@ unsafe fn fold_mul_and_sum_pairwise_neon(
 
 // This function computes the cost along directions 0, 1, 2, 3. (0 means
 // 45-degree up-right, 2 is horizontal).
-//
-// For direction 1 and 3 ("east northeast" and "east southeast") the shifted
-// lines need three vectors instead of two. For direction 1 for example, we need
-// to compute the sums along the line i below:
-// 0 0 1 1 2 2 3  3
-// 1 1 2 2 3 3 4  4
-// 2 2 3 3 4 4 5  5
-// 3 3 4 4 5 5 6  6
-// 4 4 5 5 6 6 7  7
-// 5 5 6 6 7 7 8  8
-// 6 6 7 7 8 8 9  9
-// 7 7 8 8 9 9 10 10
-//
-// Which means we need the following configuration:
-// 0 0 1 1 2 2 3 3
-//     1 1 2 2 3 3 4 4
-//         2 2 3 3 4 4 5 5
-//             3 3 4 4 5 5 6 6
-//                 4 4 5 5 6 6 7 7
-//                     5 5 6 6 7 7 8 8
-//                         6 6 7 7 8 8 9 9
-//                             7 7 8 8 9 9 10 10
-//
-// Three vectors are needed to compute this, as well as some extra pairwise
-// additions.
-unsafe fn compute_horiz_directions_neon(lines: *const int16x8_t, cost: *mut u32) -> uint32x4_t {
-    let lines = core::slice::from_raw_parts(lines, 8);
+#[inline]
+#[target_feature(enable = "neon")]
+fn compute_horiz_directions_neon(lines: &[int16x8_t; 8], cost: &mut [u32; 4]) -> uint32x4_t {
     let zero = vdupq_n_s16(0);
 
     // Compute diagonal directions (1, 2, 3).
@@ -374,10 +398,8 @@ unsafe fn compute_horiz_directions_neon(lines: *const int16x8_t, cost: *mut u32)
     partial3c = vaddq_s16(partial3c, lines[7]);
 
     // Special case for direction 2 as it's just a sum along each line.
-    let lines03: [int16x8_t; 4] = [lines[0], lines[1], lines[2], lines[3]];
-    let lines47: [int16x8_t; 4] = [lines[4], lines[5], lines[6], lines[7]];
-    let partial2a = horizontal_add_4d_s16x8(lines03.as_ptr());
-    let partial2b = horizontal_add_4d_s16x8(lines47.as_ptr());
+    let partial2a = hadd_4d_s16x8([lines[0], lines[1], lines[2], lines[3]]);
+    let partial2b = hadd_4d_s16x8([lines[4], lines[5], lines[6], lines[7]]);
 
     let partial2a_u32 = vreinterpretq_u32_s32(vmulq_s32(partial2a, partial2a));
     let partial2b_u32 = vreinterpretq_u32_s32(vmulq_s32(partial2b, partial2b));
@@ -395,48 +417,48 @@ unsafe fn compute_horiz_directions_neon(lines: *const int16x8_t, cost: *mut u32)
         vcreate_u64((105u64) << 32 | 140),
     ));
 
-    let mut costs: [uint32x4_t; 4] = [
+    let costs: [uint32x4_t; 4] = [
         fold_mul_and_sum_neon(partial0a, partial0b, const0, const1),
         fold_mul_and_sum_pairwise_neon(partial1a, partial1b, partial1c, const2),
-        vaddq_u32(partial2a_u32, partial2b_u32),
+        vmulq_n_u32(vaddq_u32(partial2a_u32, partial2b_u32), 105),
         fold_mul_and_sum_pairwise_neon(partial3c, partial3b, partial3a, const2),
     ];
-    costs[2] = vmulq_n_u32(costs[2], 105);
 
-    costs[0] = horizontal_add_4d_u32x4(costs.as_ptr());
-    vst1q_u32(cost, costs[0]);
-    costs[0]
+    let res = hadd_4d_u32x4(costs);
+    *cost = store_u32x4_to_array(res);
+    res
 }
 
-pub unsafe extern "C-unwind" fn cdef_find_dir_neon(
-    img: *const u16,
-    stride: i32,
-    var: *mut i32,
-    coeff_shift: i32,
-) -> i32 {
-    let mut cost: [u32; 8] = [0; 8];
-    let best_cost: u32;
-    let best_dir: i32;
-    let mut lines: [int16x8_t; 8] = [vdupq_n_s16(0); 8];
-    for i in 0..8 {
-        let s = vld1q_u16(img.offset((i * stride) as isize));
-        lines[i as usize] = vreinterpretq_s16_u16(vsubq_u16(
-            vshlq_u16(s, vdupq_n_s16((-coeff_shift) as i16)),
-            vdupq_n_u16(128),
-        ));
-    }
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_find_dir_core(rows: [uint16x8_t; 8], coeff_shift: i32) -> (i32, i32) {
+    let shift = vdupq_n_s16((-coeff_shift) as i16);
+    let offset = vdupq_n_u16(128);
+    let lines: [int16x8_t; 8] = [
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[0], shift), offset)),
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[1], shift), offset)),
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[2], shift), offset)),
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[3], shift), offset)),
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[4], shift), offset)),
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[5], shift), offset)),
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[6], shift), offset)),
+        vreinterpretq_s16_u16(vsubq_u16(vshlq_u16(rows[7], shift), offset)),
+    ];
 
+    let mut cost_hi = [0u32; 4];
+    let mut cost_lo = [0u32; 4];
     // Compute "mostly vertical" directions.
-    let cost47 = compute_vert_directions_neon(lines.as_ptr(), cost.as_mut_ptr().add(4));
-
+    let cost47 = compute_vert_directions_neon(&lines, &mut cost_hi);
     // Compute "mostly horizontal" directions.
-    let cost03 = compute_horiz_directions_neon(lines.as_ptr(), cost.as_mut_ptr());
+    let cost03 = compute_horiz_directions_neon(&lines, &mut cost_lo);
+    let cost: [u32; 8] = [
+        cost_lo[0], cost_lo[1], cost_lo[2], cost_lo[3], cost_hi[0], cost_hi[1], cost_hi[2],
+        cost_hi[3],
+    ];
 
     // Find max cost as well as its index to get best_dir.
-    // The max cost needs to be propagated in the whole vector to find its
-    // position in the original cost vectors cost03 and cost47.
     let cost07 = vmaxq_u32(cost03, cost47);
-    best_cost = vmaxvq_u32(cost07);
+    let best_cost = vmaxvq_u32(cost07);
     let max_cost = vdupq_n_u32(best_cost);
     let costs = uint8x16x2_t(
         vreinterpretq_u8_u32(vceqq_u32(max_cost, cost03)),
@@ -447,17 +469,33 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_neon(
     // Get the lowest 8 bit of each 32-bit elements and reverse them.
     let tbl = vqtbl2_u8(costs, idx);
     let a: u64 = vget_lane_u64::<0>(vreinterpret_u64_u8(tbl));
-    best_dir = aom_clzll(a) >> 3;
+    let best_dir = aom_clzll(a) >> 3;
 
     // Difference between the optimal variance and the variance along the
     // orthogonal direction. Again, the sum(x^2) terms cancel out.
-    *var = best_cost.wrapping_sub(cost[((best_dir + 4) & 7) as usize]) as i32;
-    // We'd normally divide by 840, but dividing by 1024 is close enough
-    // for what we're going to do with this.
-    *var >>= 10;
+    let var = (best_cost.wrapping_sub(cost[((best_dir + 4) & 7) as usize]) as i32) >> 10;
+    (best_dir, var)
+}
+
+// SAFETY: caller guarantees `img` is aligned for `u16` and has 8 initialized
+// readable rows of 8 `u16` samples at stride `stride`, and `var` points to a
+// writable `i32`.
+pub unsafe extern "C-unwind" fn cdef_find_dir_neon(
+    img: *const u16,
+    stride: i32,
+    var: *mut i32,
+    coeff_shift: i32,
+) -> i32 {
+    let rows: [uint16x8_t; 8] =
+        core::array::from_fn(|i| vld1q_u16(img.offset(i as isize * stride as isize)));
+    let (best_dir, out_var) = cdef_find_dir_core(rows, coeff_shift);
+    *var = out_var;
     best_dir
 }
 
+// SAFETY: caller guarantees `img1` and `img2` each satisfy `cdef_find_dir_neon`
+// for 8x8 blocks at stride `stride`, and `var_out_1st`, `var_out_2nd`,
+// `out_dir_1st_8x8`, and `out_dir_2nd_8x8` are valid writable `i32` pointers.
 pub unsafe extern "C-unwind" fn cdef_find_dir_dual_neon(
     img1: *const u16,
     img2: *const u16,
@@ -468,1000 +506,460 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_dual_neon(
     out_dir_1st_8x8: *mut i32,
     out_dir_2nd_8x8: *mut i32,
 ) {
-    // The original calls the RTCD symbol cdef_find_dir, which the AArch64
-    // dispatch resolves to cdef_find_dir_neon whenever this function runs.
-    // Process first 8x8.
     *out_dir_1st_8x8 = cdef_find_dir_neon(img1, stride, var_out_1st, coeff_shift);
-
-    // Process second 8x8.
     *out_dir_2nd_8x8 = cdef_find_dir_neon(img2, stride, var_out_2nd, coeff_shift);
 }
 
 // sign(a-b) * min(abs(a-b), max(0, threshold - (abs(a-b) >> adjdamp)))
-#[inline(always)]
-unsafe fn constrain16(a: uint16x8_t, b: uint16x8_t, threshold: u32, adjdamp: i32) -> int16x8_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn constrain16(a: uint16x8_t, b: uint16x8_t, threshold: u32, adjdamp: i32) -> int16x8_t {
     let diff = vabdq_u16(a, b);
     let a_gt_b = vcgtq_u16(a, b);
-    let s = vqsubq_u16(vdupq_n_u16(threshold as u16), vshlq_u16(diff, vdupq_n_s16((-adjdamp) as i16)));
+    let s = vqsubq_u16(
+        vdupq_n_u16(threshold as u16),
+        vshlq_u16(diff, vdupq_n_s16((-adjdamp) as i16)),
+    );
     let clip = vreinterpretq_s16_u16(vminq_u16(diff, s));
     vbslq_s16(a_gt_b, clip, vnegq_s16(clip))
 }
 
-#[inline(always)]
-unsafe fn primary_filter(
+#[inline]
+#[target_feature(enable = "neon")]
+fn primary_filter(
     s: uint16x8_t,
-    tap: *const uint16x8_t,
-    pri_taps: *const i32,
+    tap: &[uint16x8_t; 4],
+    pri_taps: [i32; 2],
     pri_strength: i32,
     pri_damping: i32,
-    sum: *mut int16x8_t,
+    sum: &mut int16x8_t,
 ) {
     // Near taps
-    let mut n0 = constrain16(*tap.add(0), s, pri_strength as u32, pri_damping);
-    let n1 = constrain16(*tap.add(1), s, pri_strength as u32, pri_damping);
-    // sum += pri_taps[0] * (n0 + n1)
+    let mut n0 = constrain16(tap[0], s, pri_strength as u32, pri_damping);
+    let n1 = constrain16(tap[1], s, pri_strength as u32, pri_damping);
     n0 = vaddq_s16(n0, n1);
-    *sum = vmlaq_n_s16(*sum, n0, *pri_taps.add(0) as i16);
+    *sum = vmlaq_n_s16(*sum, n0, pri_taps[0] as i16);
 
     // Far taps
-    let mut f0 = constrain16(*tap.add(2), s, pri_strength as u32, pri_damping);
-    let f1 = constrain16(*tap.add(3), s, pri_strength as u32, pri_damping);
-    // sum += pri_taps[1] * (f0 + f1)
+    let mut f0 = constrain16(tap[2], s, pri_strength as u32, pri_damping);
+    let f1 = constrain16(tap[3], s, pri_strength as u32, pri_damping);
     f0 = vaddq_s16(f0, f1);
-    *sum = vmlaq_n_s16(*sum, f0, *pri_taps.add(1) as i16);
+    *sum = vmlaq_n_s16(*sum, f0, pri_taps[1] as i16);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn secondary_filter(
+    s: uint16x8_t,
+    tap: &[uint16x8_t; 8],
+    sec_taps: [i32; 2],
+    sec_strength: i32,
+    sec_damping: i32,
+    sum: &mut int16x8_t,
+) {
+    // Near taps
+    let mut s0 = constrain16(tap[0], s, sec_strength as u32, sec_damping);
+    let mut s1 = constrain16(tap[1], s, sec_strength as u32, sec_damping);
+    let mut s2 = constrain16(tap[2], s, sec_strength as u32, sec_damping);
+    let mut s3 = constrain16(tap[3], s, sec_strength as u32, sec_damping);
+
+    s0 = vaddq_s16(s0, s1);
+    s2 = vaddq_s16(s2, s3);
+    s0 = vaddq_s16(s0, s2);
+    *sum = vmlaq_n_s16(*sum, s0, sec_taps[0] as i16);
+
+    // Far taps
+    s0 = constrain16(tap[4], s, sec_strength as u32, sec_damping);
+    s1 = constrain16(tap[5], s, sec_strength as u32, sec_damping);
+    s2 = constrain16(tap[6], s, sec_strength as u32, sec_damping);
+    s3 = constrain16(tap[7], s, sec_strength as u32, sec_damping);
+
+    s0 = vaddq_s16(s0, s1);
+    s2 = vaddq_s16(s2, s3);
+    s0 = vaddq_s16(s0, s2);
+    *sum = vmlaq_n_s16(*sum, s0, sec_taps[1] as i16);
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_finalize_s16(s: uint16x8_t, mut sum: int16x8_t) -> int16x8_t {
+    // res = s + ((sum - (sum < 0) + 8) >> 4)
+    sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
+    vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn cdef_filter_8_0_step(
+    s: uint16x8_t,
+    pri_src: &[uint16x8_t; 4],
+    sec_src: &[uint16x8_t; 8],
+    pri_taps: [i32; 2],
+    sec_taps: [i32; 2],
+    pri_strength: i32,
+    sec_strength: i32,
+    pri_damping: i32,
+    sec_damping: i32,
+) -> uint8x8_t {
+    let cdef_large_value_mask = vdupq_n_u16(!CDEF_VERY_LARGE);
+    let mut sum = vdupq_n_s16(0);
+    let mut min = s;
+    let mut max = s;
+
+    primary_filter(s, pri_src, pri_taps, pri_strength, pri_damping, &mut sum);
+
+    let mut pri_max0 = vmaxq_u8(
+        vreinterpretq_u8_u16(pri_src[0]),
+        vreinterpretq_u8_u16(pri_src[1]),
+    );
+    let pri_max1 = vmaxq_u8(
+        vreinterpretq_u8_u16(pri_src[2]),
+        vreinterpretq_u8_u16(pri_src[3]),
+    );
+    pri_max0 = vmaxq_u8(pri_max0, pri_max1);
+    max = vmaxq_u16(
+        max,
+        vandq_u16(vreinterpretq_u16_u8(pri_max0), cdef_large_value_mask),
+    );
+
+    let mut pri_min0 = vminq_u16(pri_src[0], pri_src[1]);
+    let pri_min1 = vminq_u16(pri_src[2], pri_src[3]);
+    pri_min0 = vminq_u16(pri_min0, pri_min1);
+    min = vminq_u16(min, pri_min0);
+
+    secondary_filter(s, sec_src, sec_taps, sec_strength, sec_damping, &mut sum);
+
+    let mut sec_max0 = vmaxq_u8(
+        vreinterpretq_u8_u16(sec_src[0]),
+        vreinterpretq_u8_u16(sec_src[1]),
+    );
+    let sec_max1 = vmaxq_u8(
+        vreinterpretq_u8_u16(sec_src[2]),
+        vreinterpretq_u8_u16(sec_src[3]),
+    );
+    let mut sec_max2 = vmaxq_u8(
+        vreinterpretq_u8_u16(sec_src[4]),
+        vreinterpretq_u8_u16(sec_src[5]),
+    );
+    let sec_max3 = vmaxq_u8(
+        vreinterpretq_u8_u16(sec_src[6]),
+        vreinterpretq_u8_u16(sec_src[7]),
+    );
+    sec_max0 = vmaxq_u8(sec_max0, sec_max1);
+    sec_max2 = vmaxq_u8(sec_max2, sec_max3);
+    sec_max0 = vmaxq_u8(sec_max0, sec_max2);
+    max = vmaxq_u16(
+        max,
+        vandq_u16(vreinterpretq_u16_u8(sec_max0), cdef_large_value_mask),
+    );
+
+    let mut sec_min0 = vminq_u16(sec_src[0], sec_src[1]);
+    let sec_min1 = vminq_u16(sec_src[2], sec_src[3]);
+    let mut sec_min2 = vminq_u16(sec_src[4], sec_src[5]);
+    let sec_min3 = vminq_u16(sec_src[6], sec_src[7]);
+    sec_min0 = vminq_u16(sec_min0, sec_min1);
+    sec_min2 = vminq_u16(sec_min2, sec_min3);
+    sec_min0 = vminq_u16(sec_min0, sec_min2);
+    min = vminq_u16(min, sec_min0);
+
+    let mut res_s16 = cdef_finalize_s16(s, sum);
+    res_s16 = vminq_s16(
+        vmaxq_s16(res_s16, vreinterpretq_s16_u16(min)),
+        vreinterpretq_s16_u16(max),
+    );
+    vqmovun_s16(res_s16)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn cdef_filter_16_0_step(
+    s: uint16x8_t,
+    pri_src: &[uint16x8_t; 4],
+    sec_src: &[uint16x8_t; 8],
+    pri_taps: [i32; 2],
+    sec_taps: [i32; 2],
+    pri_strength: i32,
+    sec_strength: i32,
+    pri_damping: i32,
+    sec_damping: i32,
+) -> uint16x8_t {
+    let cdef_large_value_mask = vdupq_n_u16(!CDEF_VERY_LARGE);
+    let mut sum = vdupq_n_s16(0);
+    let mut min = s;
+    let mut max = s;
+
+    primary_filter(s, pri_src, pri_taps, pri_strength, pri_damping, &mut sum);
+
+    let mut pri_min0 = vminq_u16(pri_src[0], pri_src[1]);
+    let pri_min1 = vminq_u16(pri_src[2], pri_src[3]);
+    pri_min0 = vminq_u16(pri_min0, pri_min1);
+    min = vminq_u16(min, pri_min0);
+
+    let pm0 = vandq_u16(pri_src[0], cdef_large_value_mask);
+    let pm1 = vandq_u16(pri_src[1], cdef_large_value_mask);
+    let pm2 = vandq_u16(pri_src[2], cdef_large_value_mask);
+    let pm3 = vandq_u16(pri_src[3], cdef_large_value_mask);
+    max = vmaxq_u16(max, vmaxq_u16(vmaxq_u16(pm0, pm1), vmaxq_u16(pm2, pm3)));
+
+    secondary_filter(s, sec_src, sec_taps, sec_strength, sec_damping, &mut sum);
+
+    let mut sec_min0 = vminq_u16(sec_src[0], sec_src[1]);
+    let sec_min1 = vminq_u16(sec_src[2], sec_src[3]);
+    let mut sec_min2 = vminq_u16(sec_src[4], sec_src[5]);
+    let sec_min3 = vminq_u16(sec_src[6], sec_src[7]);
+    sec_min0 = vminq_u16(sec_min0, sec_min1);
+    sec_min2 = vminq_u16(sec_min2, sec_min3);
+    sec_min0 = vminq_u16(sec_min0, sec_min2);
+    min = vminq_u16(min, sec_min0);
+
+    let sm0 = vmaxq_u16(
+        vandq_u16(sec_src[0], cdef_large_value_mask),
+        vandq_u16(sec_src[1], cdef_large_value_mask),
+    );
+    let sm1 = vmaxq_u16(
+        vandq_u16(sec_src[2], cdef_large_value_mask),
+        vandq_u16(sec_src[3], cdef_large_value_mask),
+    );
+    let sm2 = vmaxq_u16(
+        vandq_u16(sec_src[4], cdef_large_value_mask),
+        vandq_u16(sec_src[5], cdef_large_value_mask),
+    );
+    let sm3 = vmaxq_u16(
+        vandq_u16(sec_src[6], cdef_large_value_mask),
+        vandq_u16(sec_src[7], cdef_large_value_mask),
+    );
+    max = vmaxq_u16(max, vmaxq_u16(vmaxq_u16(sm0, sm1), vmaxq_u16(sm2, sm3)));
+
+    let mut res = cdef_finalize_s16(s, sum);
+    res = vminq_s16(
+        vmaxq_s16(res, vreinterpretq_s16_u16(min)),
+        vreinterpretq_s16_u16(max),
+    );
+    vreinterpretq_u16_s16(res)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_filter_pri_step(
+    s: uint16x8_t,
+    pri_src: &[uint16x8_t; 4],
+    pri_taps: [i32; 2],
+    pri_strength: i32,
+    pri_damping: i32,
+) -> int16x8_t {
+    let mut sum = vdupq_n_s16(0);
+    primary_filter(s, pri_src, pri_taps, pri_strength, pri_damping, &mut sum);
+    cdef_finalize_s16(s, sum)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_filter_sec_step(
+    s: uint16x8_t,
+    sec_src: &[uint16x8_t; 8],
+    sec_taps: [i32; 2],
+    sec_strength: i32,
+    sec_damping: i32,
+) -> int16x8_t {
+    let mut sum = vdupq_n_s16(0);
+    secondary_filter(s, sec_src, sec_taps, sec_strength, sec_damping, &mut sum);
+    cdef_finalize_s16(s, sum)
+}
+
+struct CdefFilterCfg {
+    po: [isize; 2],
+    so: [isize; 4],
+    pri_taps: [i32; 2],
+    sec_taps: [i32; 2],
+    pri_strength: i32,
+    sec_strength: i32,
+    pri_damping: i32,
+    sec_damping: i32,
 }
 
 #[inline(always)]
-unsafe fn secondary_filter(
-    s: uint16x8_t,
-    tap: *const uint16x8_t,
-    sec_taps: *const i32,
+fn cdef_filter_cfg<const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
+    pri_strength: i32,
     sec_strength: i32,
+    dir: i32,
+    pri_damping: i32,
     sec_damping: i32,
-    sum: *mut int16x8_t,
-) {
-    // Near taps
-    let mut s0 = constrain16(*tap.add(0), s, sec_strength as u32, sec_damping);
-    let mut s1 = constrain16(*tap.add(1), s, sec_strength as u32, sec_damping);
-    let mut s2 = constrain16(*tap.add(2), s, sec_strength as u32, sec_damping);
-    let mut s3 = constrain16(*tap.add(3), s, sec_strength as u32, sec_damping);
-
-    // sum += sec_taps[0] * (p0 + p1 + p2 + p3)
-    s0 = vaddq_s16(s0, s1);
-    s2 = vaddq_s16(s2, s3);
-    s0 = vaddq_s16(s0, s2);
-    *sum = vmlaq_n_s16(*sum, s0, *sec_taps.add(0) as i16);
-
-    // Far taps
-    s0 = constrain16(*tap.add(4), s, sec_strength as u32, sec_damping);
-    s1 = constrain16(*tap.add(5), s, sec_strength as u32, sec_damping);
-    s2 = constrain16(*tap.add(6), s, sec_strength as u32, sec_damping);
-    s3 = constrain16(*tap.add(7), s, sec_strength as u32, sec_damping);
-
-    // sum += sec_taps[1] * (p0 + p1 + p2 + p3)
-    s0 = vaddq_s16(s0, s1);
-    s2 = vaddq_s16(s2, s3);
-    s0 = vaddq_s16(s0, s2);
-    *sum = vmlaq_n_s16(*sum, s0, *sec_taps.add(1) as i16);
+    coeff_shift: i32,
+) -> CdefFilterCfg {
+    let po = if ENABLE_PRI {
+        [cdef_dir(dir, 0) as isize, cdef_dir(dir, 1) as isize]
+    } else {
+        [0, 0]
+    };
+    let so = if ENABLE_SEC {
+        [
+            cdef_dir(dir + 2, 0) as isize,
+            cdef_dir(dir - 2, 0) as isize,
+            cdef_dir(dir + 2, 1) as isize,
+            cdef_dir(dir - 2, 1) as isize,
+        ]
+    } else {
+        [0; 4]
+    };
+    let pri_taps = if ENABLE_PRI {
+        cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize]
+    } else {
+        [0, 0]
+    };
+    let pri_damping = if ENABLE_PRI && pri_strength != 0 {
+        AOMMAX(0, pri_damping - get_msb(pri_strength as u32))
+    } else {
+        pri_damping
+    };
+    let sec_damping = if ENABLE_SEC && sec_strength != 0 {
+        AOMMAX(0, sec_damping - get_msb(sec_strength as u32))
+    } else {
+        sec_damping
+    };
+    CdefFilterCfg {
+        po,
+        so,
+        pri_taps,
+        sec_taps: cdef_sec_taps,
+        pri_strength,
+        sec_strength,
+        pri_damping,
+        sec_damping,
+    }
 }
 
-pub unsafe extern "C-unwind" fn cdef_filter_8_0_neon(
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_filter_dispatch_8<const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
+    s: uint16x8_t,
+    pri_src: &[uint16x8_t; 4],
+    sec_src: &[uint16x8_t; 8],
+    cfg: &CdefFilterCfg,
+) -> uint8x8_t {
+    match (ENABLE_PRI, ENABLE_SEC) {
+        (true, true) => cdef_filter_8_0_step(
+            s, pri_src, sec_src, cfg.pri_taps, cfg.sec_taps, cfg.pri_strength, cfg.sec_strength,
+            cfg.pri_damping, cfg.sec_damping,
+        ),
+        (true, false) => vqmovun_s16(cdef_filter_pri_step(
+            s, pri_src, cfg.pri_taps, cfg.pri_strength, cfg.pri_damping,
+        )),
+        (false, true) => vqmovun_s16(cdef_filter_sec_step(
+            s, sec_src, cfg.sec_taps, cfg.sec_strength, cfg.sec_damping,
+        )),
+        (false, false) => vqmovn_u16(s),
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn cdef_filter_dispatch_16<const ENABLE_PRI: bool, const ENABLE_SEC: bool>(
+    s: uint16x8_t,
+    pri_src: &[uint16x8_t; 4],
+    sec_src: &[uint16x8_t; 8],
+    cfg: &CdefFilterCfg,
+) -> uint16x8_t {
+    match (ENABLE_PRI, ENABLE_SEC) {
+        (true, true) => cdef_filter_16_0_step(
+            s, pri_src, sec_src, cfg.pri_taps, cfg.sec_taps, cfg.pri_strength, cfg.sec_strength,
+            cfg.pri_damping, cfg.sec_damping,
+        ),
+        (true, false) => vreinterpretq_u16_s16(cdef_filter_pri_step(
+            s, pri_src, cfg.pri_taps, cfg.pri_strength, cfg.pri_damping,
+        )),
+        (false, true) => vreinterpretq_u16_s16(cdef_filter_sec_step(
+            s, sec_src, cfg.sec_taps, cfg.sec_strength, cfg.sec_damping,
+        )),
+        (false, false) => s,
+    }
+}
+
+// SAFETY: caller guarantees `dest` is aligned for `u8` (when `!HIGHBD`) or
+// `u16` (when `HIGHBD`) and has `block_height` writable (possibly
+// uninitialized) rows of `block_width` (4 or 8) pixels at stride `dstride`
+// without aliasing `in_`, `in_` is aligned for `u16` and has `block_height`
+// initialized rows of `block_width` samples at stride `CDEF_BSTRIDE` (plus a
+// 2-pixel readable border on all four sides whenever `ENABLE_PRI ||
+// ENABLE_SEC`), and `dir` is in `0..8` whenever `ENABLE_PRI || ENABLE_SEC`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn cdef_filter_block_neon<
+    const HIGHBD: bool,
+    const ENABLE_PRI: bool,
+    const ENABLE_SEC: bool,
+    const W8: bool,
+>(
     dest: *mut c_void,
     dstride: i32,
     mut in_: *const u16,
     pri_strength: i32,
     sec_strength: i32,
     dir: i32,
-    mut pri_damping: i32,
-    mut sec_damping: i32,
+    pri_damping: i32,
+    sec_damping: i32,
     coeff_shift: i32,
-    block_width: i32,
     block_height: i32,
 ) {
-    let mut max: uint16x8_t;
-    let mut min: uint16x8_t;
-    let cdef_large_value_mask = vdupq_n_u16(!CDEF_VERY_LARGE);
-    let po1 = cdef_dir(dir, 0) as isize;
-    let po2 = cdef_dir(dir, 1) as isize;
-    let s1o1 = cdef_dir(dir + 2, 0) as isize;
-    let s1o2 = cdef_dir(dir + 2, 1) as isize;
-    let s2o1 = cdef_dir(dir - 2, 0) as isize;
-    let s2o2 = cdef_dir(dir - 2, 1) as isize;
-    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
-    let sec_taps = cdef_sec_taps.as_ptr();
+    let cfg = cdef_filter_cfg::<ENABLE_PRI, ENABLE_SEC>(
+        pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift,
+    );
+    let step_h: i32 = if W8 { 1 } else { 2 };
+    let (mut dst8, mut dst16, mut h, ds) = (dest as *mut u8, dest as *mut u16, block_height, dstride as isize);
 
-    if pri_strength != 0 {
-        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
-    }
-    if sec_strength != 0 {
-        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
-    }
-
-    if block_width == 8 {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = vld1q_u16(in_);
-            min = s;
-            max = s;
-
-            let mut pri_src: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            pri_src[0] = vld1q_u16(in_.offset(po1));
-            pri_src[1] = vld1q_u16(in_.offset(-po1));
-
-            // Primary far taps
-            pri_src[2] = vld1q_u16(in_.offset(po2));
-            pri_src[3] = vld1q_u16(in_.offset(-po2));
-
-            primary_filter(s, pri_src.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            // The source is 16 bits, however, we only really care about the lower
-            // 8 bits.  The upper 8 bits contain the "large" flag.  After the final
-            // primary max has been calculated, zero out the upper 8 bits.  Use this
-            // to find the "16 bit" max.
-            let mut pri_max0 = vmaxq_u8(vreinterpretq_u8_u16(pri_src[0]), vreinterpretq_u8_u16(pri_src[1]));
-            let pri_max1 = vmaxq_u8(vreinterpretq_u8_u16(pri_src[2]), vreinterpretq_u8_u16(pri_src[3]));
-            pri_max0 = vmaxq_u8(pri_max0, pri_max1);
-            max = vmaxq_u16(max, vandq_u16(vreinterpretq_u16_u8(pri_max0), cdef_large_value_mask));
-
-            let mut pri_min0 = vminq_u16(pri_src[0], pri_src[1]);
-            let pri_min1 = vminq_u16(pri_src[2], pri_src[3]);
-            pri_min0 = vminq_u16(pri_min0, pri_min1);
-            min = vminq_u16(min, pri_min0);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = vld1q_u16(in_.offset(s1o1));
-            sec_src[1] = vld1q_u16(in_.offset(-s1o1));
-            sec_src[2] = vld1q_u16(in_.offset(s2o1));
-            sec_src[3] = vld1q_u16(in_.offset(-s2o1));
-
-            // Secondary far taps
-            sec_src[4] = vld1q_u16(in_.offset(s1o2));
-            sec_src[5] = vld1q_u16(in_.offset(-s1o2));
-            sec_src[6] = vld1q_u16(in_.offset(s2o2));
-            sec_src[7] = vld1q_u16(in_.offset(-s2o2));
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            // The source is 16 bits, however, we only really care about the lower
-            // 8 bits.  The upper 8 bits contain the "large" flag.  After the final
-            // primary max has been calculated, zero out the upper 8 bits.  Use this
-            // to find the "16 bit" max.
-            let mut sec_max0 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[0]), vreinterpretq_u8_u16(sec_src[1]));
-            let sec_max1 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[2]), vreinterpretq_u8_u16(sec_src[3]));
-            let mut sec_max2 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[4]), vreinterpretq_u8_u16(sec_src[5]));
-            let sec_max3 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[6]), vreinterpretq_u8_u16(sec_src[7]));
-            sec_max0 = vmaxq_u8(sec_max0, sec_max1);
-            sec_max2 = vmaxq_u8(sec_max2, sec_max3);
-            sec_max0 = vmaxq_u8(sec_max0, sec_max2);
-            max = vmaxq_u16(max, vandq_u16(vreinterpretq_u16_u8(sec_max0), cdef_large_value_mask));
-
-            let mut sec_min0 = vminq_u16(sec_src[0], sec_src[1]);
-            let sec_min1 = vminq_u16(sec_src[2], sec_src[3]);
-            let mut sec_min2 = vminq_u16(sec_src[4], sec_src[5]);
-            let sec_min3 = vminq_u16(sec_src[6], sec_src[7]);
-            sec_min0 = vminq_u16(sec_min0, sec_min1);
-            sec_min2 = vminq_u16(sec_min2, sec_min3);
-            sec_min0 = vminq_u16(sec_min0, sec_min2);
-            min = vminq_u16(min, sec_min0);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let mut res_s16 = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            res_s16 = vminq_s16(vmaxq_s16(res_s16, vreinterpretq_s16_u16(min)), vreinterpretq_s16_u16(max));
-
-            let res_u8 = vqmovun_s16(res_s16);
-            vst1_u8(dst8, res_u8);
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
-            }
+    loop {
+        let load = |off: isize| -> uint16x8_t {
+            if W8 { vld1q_u16(in_.offset(off)) } else { load_unaligned_u16_4x2(in_.offset(off), CDEF_BSTRIDE) }
+        };
+        let s = load(0);
+        let pri = if ENABLE_PRI { [load(cfg.po[0]), load(-cfg.po[0]), load(cfg.po[1]), load(-cfg.po[1])] } else { [s; 4] };
+        let sec = if ENABLE_SEC {
+            [load(cfg.so[0]), load(-cfg.so[0]), load(cfg.so[1]), load(-cfg.so[1]),
+             load(cfg.so[2]), load(-cfg.so[2]), load(cfg.so[3]), load(-cfg.so[3])]
+        } else {
+            [s; 8]
+        };
+        if HIGHBD {
+            let out = cdef_filter_dispatch_16::<ENABLE_PRI, ENABLE_SEC>(s, &pri, &sec, &cfg);
+            if W8 { vst1q_u16(dst16, out); } else { store_u16x4_strided_x2(dst16, ds, out); }
+            dst16 = dst16.wrapping_offset(step_h as isize * ds);
+        } else {
+            let out = cdef_filter_dispatch_8::<ENABLE_PRI, ENABLE_SEC>(s, &pri, &sec, &cfg);
+            if W8 { vst1_u8(dst8, out); } else { store_u8x4_strided_x2(dst8, ds, out); }
+            dst8 = dst8.wrapping_offset(step_h as isize * ds);
         }
-    } else {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-            min = s;
-            max = s;
-
-            let mut pri_src: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            pri_src[0] = load_unaligned_u16_4x2(in_.offset(po1), CDEF_BSTRIDE);
-            pri_src[1] = load_unaligned_u16_4x2(in_.offset(-po1), CDEF_BSTRIDE);
-
-            // Primary far taps
-            pri_src[2] = load_unaligned_u16_4x2(in_.offset(po2), CDEF_BSTRIDE);
-            pri_src[3] = load_unaligned_u16_4x2(in_.offset(-po2), CDEF_BSTRIDE);
-
-            primary_filter(s, pri_src.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            // The source is 16 bits, however, we only really care about the lower
-            // 8 bits.  The upper 8 bits contain the "large" flag.  After the final
-            // primary max has been calculated, zero out the upper 8 bits.  Use this
-            // to find the "16 bit" max.
-            let mut pri_max0 = vmaxq_u8(vreinterpretq_u8_u16(pri_src[0]), vreinterpretq_u8_u16(pri_src[1]));
-            let pri_max1 = vmaxq_u8(vreinterpretq_u8_u16(pri_src[2]), vreinterpretq_u8_u16(pri_src[3]));
-            pri_max0 = vmaxq_u8(pri_max0, pri_max1);
-            max = vmaxq_u16(max, vandq_u16(vreinterpretq_u16_u8(pri_max0), cdef_large_value_mask));
-
-            let mut pri_min1 = vminq_u16(pri_src[0], pri_src[1]);
-            let pri_min2 = vminq_u16(pri_src[2], pri_src[3]);
-            pri_min1 = vminq_u16(pri_min1, pri_min2);
-            min = vminq_u16(min, pri_min1);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = load_unaligned_u16_4x2(in_.offset(s1o1), CDEF_BSTRIDE);
-            sec_src[1] = load_unaligned_u16_4x2(in_.offset(-s1o1), CDEF_BSTRIDE);
-            sec_src[2] = load_unaligned_u16_4x2(in_.offset(s2o1), CDEF_BSTRIDE);
-            sec_src[3] = load_unaligned_u16_4x2(in_.offset(-s2o1), CDEF_BSTRIDE);
-
-            // Secondary far taps
-            sec_src[4] = load_unaligned_u16_4x2(in_.offset(s1o2), CDEF_BSTRIDE);
-            sec_src[5] = load_unaligned_u16_4x2(in_.offset(-s1o2), CDEF_BSTRIDE);
-            sec_src[6] = load_unaligned_u16_4x2(in_.offset(s2o2), CDEF_BSTRIDE);
-            sec_src[7] = load_unaligned_u16_4x2(in_.offset(-s2o2), CDEF_BSTRIDE);
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            // The source is 16 bits, however, we only really care about the lower
-            // 8 bits.  The upper 8 bits contain the "large" flag.  After the final
-            // primary max has been calculated, zero out the upper 8 bits.  Use this
-            // to find the "16 bit" max.
-            let mut sec_max0 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[0]), vreinterpretq_u8_u16(sec_src[1]));
-            let sec_max1 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[2]), vreinterpretq_u8_u16(sec_src[3]));
-            let mut sec_max2 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[4]), vreinterpretq_u8_u16(sec_src[5]));
-            let sec_max3 = vmaxq_u8(vreinterpretq_u8_u16(sec_src[6]), vreinterpretq_u8_u16(sec_src[7]));
-            sec_max0 = vmaxq_u8(sec_max0, sec_max1);
-            sec_max2 = vmaxq_u8(sec_max2, sec_max3);
-            sec_max0 = vmaxq_u8(sec_max0, sec_max2);
-            max = vmaxq_u16(max, vandq_u16(vreinterpretq_u16_u8(sec_max0), cdef_large_value_mask));
-
-            let mut sec_min0 = vminq_u16(sec_src[0], sec_src[1]);
-            let sec_min1 = vminq_u16(sec_src[2], sec_src[3]);
-            let mut sec_min2 = vminq_u16(sec_src[4], sec_src[5]);
-            let sec_min3 = vminq_u16(sec_src[6], sec_src[7]);
-            sec_min0 = vminq_u16(sec_min0, sec_min1);
-            sec_min2 = vminq_u16(sec_min2, sec_min3);
-            sec_min0 = vminq_u16(sec_min0, sec_min2);
-            min = vminq_u16(min, sec_min0);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let mut res_s16 = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            res_s16 = vminq_s16(vmaxq_s16(res_s16, vreinterpretq_s16_u16(min)), vreinterpretq_s16_u16(max));
-
-            let res_u8 = vqmovun_s16(res_s16);
-            store_u8x4_strided_x2(dst8, dstride as isize, res_u8);
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
+        in_ = in_.wrapping_offset(step_h as isize * CDEF_BSTRIDE);
+        h -= step_h;
+        if h == 0 {
+            break;
         }
     }
 }
 
-pub unsafe extern "C-unwind" fn cdef_filter_8_1_neon(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
-    pri_strength: i32,
-    _sec_strength: i32,
-    dir: i32,
-    mut pri_damping: i32,
-    _sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    let po1 = cdef_dir(dir, 0) as isize;
-    let po2 = cdef_dir(dir, 1) as isize;
-    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
-
-    if pri_strength != 0 {
-        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
-    }
-
-    if block_width == 8 {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = vld1q_u16(in_);
-
-            let mut tap: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            tap[0] = vld1q_u16(in_.offset(po1));
-            tap[1] = vld1q_u16(in_.offset(-po1));
-
-            // Primary far taps
-            tap[2] = vld1q_u16(in_.offset(po2));
-            tap[3] = vld1q_u16(in_.offset(-po2));
-
-            primary_filter(s, tap.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res_s16 = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            let res_u8 = vqmovun_s16(res_s16);
-            vst1_u8(dst8, res_u8);
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
+macro_rules! cdef_filter_entry {
+    ($name:ident, $highbd:literal, $pri:literal, $sec:literal) => {
+        // SAFETY: caller guarantees `dest`, `in_`, and `dir` satisfy
+        // `cdef_filter_block_neon`.
+        pub unsafe extern "C-unwind" fn $name(
+            dest: *mut c_void, dstride: i32, in_: *const u16, pri_strength: i32,
+            sec_strength: i32, dir: i32, pri_damping: i32, sec_damping: i32,
+            coeff_shift: i32, block_width: i32, block_height: i32,
+        ) {
+            if block_width == 8 {
+                cdef_filter_block_neon::<$highbd, $pri, $sec, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
+            } else {
+                cdef_filter_block_neon::<$highbd, $pri, $sec, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
             }
         }
-    } else {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-
-            let mut pri_src: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            pri_src[0] = load_unaligned_u16_4x2(in_.offset(po1), CDEF_BSTRIDE);
-            pri_src[1] = load_unaligned_u16_4x2(in_.offset(-po1), CDEF_BSTRIDE);
-
-            // Primary far taps
-            pri_src[2] = load_unaligned_u16_4x2(in_.offset(po2), CDEF_BSTRIDE);
-            pri_src[3] = load_unaligned_u16_4x2(in_.offset(-po2), CDEF_BSTRIDE);
-
-            primary_filter(s, pri_src.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res_s16 = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            let res_u8 = vqmovun_s16(res_s16);
-            store_u8x4_strided_x2(dst8, dstride as isize, res_u8);
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
-        }
-    }
+    };
 }
 
-pub unsafe extern "C-unwind" fn cdef_filter_8_2_neon(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
-    _pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    _pri_damping: i32,
-    mut sec_damping: i32,
-    _coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    let s1o1 = cdef_dir(dir + 2, 0) as isize;
-    let s1o2 = cdef_dir(dir + 2, 1) as isize;
-    let s2o1 = cdef_dir(dir - 2, 0) as isize;
-    let s2o2 = cdef_dir(dir - 2, 1) as isize;
-    let sec_taps = cdef_sec_taps.as_ptr();
-
-    if sec_strength != 0 {
-        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
-    }
-
-    if block_width == 8 {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = vld1q_u16(in_);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = vld1q_u16(in_.offset(s1o1));
-            sec_src[1] = vld1q_u16(in_.offset(-s1o1));
-            sec_src[2] = vld1q_u16(in_.offset(s2o1));
-            sec_src[3] = vld1q_u16(in_.offset(-s2o1));
-
-            // Secondary far taps
-            sec_src[4] = vld1q_u16(in_.offset(s1o2));
-            sec_src[5] = vld1q_u16(in_.offset(-s1o2));
-            sec_src[6] = vld1q_u16(in_.offset(s2o2));
-            sec_src[7] = vld1q_u16(in_.offset(-s2o2));
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res_s16 = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            let res_u8 = vqmovun_s16(res_s16);
-            vst1_u8(dst8, res_u8);
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
-            }
-        }
-    } else {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = load_unaligned_u16_4x2(in_.offset(s1o1), CDEF_BSTRIDE);
-            sec_src[1] = load_unaligned_u16_4x2(in_.offset(-s1o1), CDEF_BSTRIDE);
-            sec_src[2] = load_unaligned_u16_4x2(in_.offset(s2o1), CDEF_BSTRIDE);
-            sec_src[3] = load_unaligned_u16_4x2(in_.offset(-s2o1), CDEF_BSTRIDE);
-
-            // Secondary far taps
-            sec_src[4] = load_unaligned_u16_4x2(in_.offset(s1o2), CDEF_BSTRIDE);
-            sec_src[5] = load_unaligned_u16_4x2(in_.offset(-s1o2), CDEF_BSTRIDE);
-            sec_src[6] = load_unaligned_u16_4x2(in_.offset(s2o2), CDEF_BSTRIDE);
-            sec_src[7] = load_unaligned_u16_4x2(in_.offset(-s2o2), CDEF_BSTRIDE);
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res_s16 = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            let res_u8 = vqmovun_s16(res_s16);
-            store_u8x4_strided_x2(dst8, dstride as isize, res_u8);
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
-        }
-    }
-}
-
-pub unsafe extern "C-unwind" fn cdef_filter_8_3_neon(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
-    _pri_strength: i32,
-    _sec_strength: i32,
-    _dir: i32,
-    _pri_damping: i32,
-    _sec_damping: i32,
-    _coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    if block_width == 8 {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let s = vld1q_u16(in_);
-            let res = vqmovn_u16(s);
-            vst1_u8(dst8, res);
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
-            }
-        }
-    } else {
-        let mut dst8 = dest as *mut u8;
-
-        let mut h = block_height;
-        loop {
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-            let res = vqmovn_u16(s);
-            store_u8x4_strided_x2(dst8, dstride as isize, res);
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst8 = dst8.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
-        }
-    }
-}
-
-pub unsafe extern "C-unwind" fn cdef_filter_16_0_neon(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
-    pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    mut pri_damping: i32,
-    mut sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    let mut max: uint16x8_t;
-    let mut min: uint16x8_t;
-    let cdef_large_value_mask = vdupq_n_u16(!CDEF_VERY_LARGE);
-    let po1 = cdef_dir(dir, 0) as isize;
-    let po2 = cdef_dir(dir, 1) as isize;
-    let s1o1 = cdef_dir(dir + 2, 0) as isize;
-    let s1o2 = cdef_dir(dir + 2, 1) as isize;
-    let s2o1 = cdef_dir(dir - 2, 0) as isize;
-    let s2o2 = cdef_dir(dir - 2, 1) as isize;
-    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
-    let sec_taps = cdef_sec_taps.as_ptr();
-
-    if pri_strength != 0 {
-        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
-    }
-    if sec_strength != 0 {
-        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
-    }
-
-    if block_width == 8 {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = vld1q_u16(in_);
-            min = s;
-            max = s;
-
-            let mut pri_src: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            pri_src[0] = vld1q_u16(in_.offset(po1));
-            pri_src[1] = vld1q_u16(in_.offset(-po1));
-
-            // Primary far taps
-            pri_src[2] = vld1q_u16(in_.offset(po2));
-            pri_src[3] = vld1q_u16(in_.offset(-po2));
-
-            primary_filter(s, pri_src.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            let mut pri_min0 = vminq_u16(pri_src[0], pri_src[1]);
-            let pri_min1 = vminq_u16(pri_src[2], pri_src[3]);
-            pri_min0 = vminq_u16(pri_min0, pri_min1);
-            min = vminq_u16(min, pri_min0);
-
-            /* Convert CDEF_VERY_LARGE to 0 before calculating max. */
-            pri_src[0] = vandq_u16(pri_src[0], cdef_large_value_mask);
-            pri_src[1] = vandq_u16(pri_src[1], cdef_large_value_mask);
-            pri_src[2] = vandq_u16(pri_src[2], cdef_large_value_mask);
-            pri_src[3] = vandq_u16(pri_src[3], cdef_large_value_mask);
-
-            let mut pri_max0 = vmaxq_u16(pri_src[0], pri_src[1]);
-            let pri_max1 = vmaxq_u16(pri_src[2], pri_src[3]);
-            pri_max0 = vmaxq_u16(pri_max0, pri_max1);
-            max = vmaxq_u16(max, pri_max0);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = vld1q_u16(in_.offset(s1o1));
-            sec_src[1] = vld1q_u16(in_.offset(-s1o1));
-            sec_src[2] = vld1q_u16(in_.offset(s2o1));
-            sec_src[3] = vld1q_u16(in_.offset(-s2o1));
-
-            // Secondary far taps
-            sec_src[4] = vld1q_u16(in_.offset(s1o2));
-            sec_src[5] = vld1q_u16(in_.offset(-s1o2));
-            sec_src[6] = vld1q_u16(in_.offset(s2o2));
-            sec_src[7] = vld1q_u16(in_.offset(-s2o2));
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            let mut sec_min0 = vminq_u16(sec_src[0], sec_src[1]);
-            let sec_min1 = vminq_u16(sec_src[2], sec_src[3]);
-            let mut sec_min2 = vminq_u16(sec_src[4], sec_src[5]);
-            let sec_min3 = vminq_u16(sec_src[6], sec_src[7]);
-            sec_min0 = vminq_u16(sec_min0, sec_min1);
-            sec_min2 = vminq_u16(sec_min2, sec_min3);
-            sec_min0 = vminq_u16(sec_min0, sec_min2);
-            min = vminq_u16(min, sec_min0);
-
-            /* Convert CDEF_VERY_LARGE to 0 before calculating max. */
-            sec_src[0] = vandq_u16(sec_src[0], cdef_large_value_mask);
-            sec_src[1] = vandq_u16(sec_src[1], cdef_large_value_mask);
-            sec_src[2] = vandq_u16(sec_src[2], cdef_large_value_mask);
-            sec_src[3] = vandq_u16(sec_src[3], cdef_large_value_mask);
-            sec_src[4] = vandq_u16(sec_src[4], cdef_large_value_mask);
-            sec_src[5] = vandq_u16(sec_src[5], cdef_large_value_mask);
-            sec_src[6] = vandq_u16(sec_src[6], cdef_large_value_mask);
-            sec_src[7] = vandq_u16(sec_src[7], cdef_large_value_mask);
-
-            let mut sec_max0 = vmaxq_u16(sec_src[0], sec_src[1]);
-            let sec_max1 = vmaxq_u16(sec_src[2], sec_src[3]);
-            let mut sec_max2 = vmaxq_u16(sec_src[4], sec_src[5]);
-            let sec_max3 = vmaxq_u16(sec_src[6], sec_src[7]);
-            sec_max0 = vmaxq_u16(sec_max0, sec_max1);
-            sec_max2 = vmaxq_u16(sec_max2, sec_max3);
-            sec_max0 = vmaxq_u16(sec_max0, sec_max2);
-            max = vmaxq_u16(max, sec_max0);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let mut res = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            res = vminq_s16(vmaxq_s16(res, vreinterpretq_s16_u16(min)), vreinterpretq_s16_u16(max));
-
-            vst1q_u16(dst16, vreinterpretq_u16_s16(res));
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
-            }
-        }
-    } else {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-            min = s;
-            max = s;
-
-            let mut pri_src: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            pri_src[0] = load_unaligned_u16_4x2(in_.offset(po1), CDEF_BSTRIDE);
-            pri_src[1] = load_unaligned_u16_4x2(in_.offset(-po1), CDEF_BSTRIDE);
-
-            // Primary far taps
-            pri_src[2] = load_unaligned_u16_4x2(in_.offset(po2), CDEF_BSTRIDE);
-            pri_src[3] = load_unaligned_u16_4x2(in_.offset(-po2), CDEF_BSTRIDE);
-
-            primary_filter(s, pri_src.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            let mut pri_min1 = vminq_u16(pri_src[0], pri_src[1]);
-            let pri_min2 = vminq_u16(pri_src[2], pri_src[3]);
-            pri_min1 = vminq_u16(pri_min1, pri_min2);
-            min = vminq_u16(min, pri_min1);
-
-            /* Convert CDEF_VERY_LARGE to 0 before calculating max. */
-            pri_src[0] = vandq_u16(pri_src[0], cdef_large_value_mask);
-            pri_src[1] = vandq_u16(pri_src[1], cdef_large_value_mask);
-            pri_src[2] = vandq_u16(pri_src[2], cdef_large_value_mask);
-            pri_src[3] = vandq_u16(pri_src[3], cdef_large_value_mask);
-            let mut pri_max0 = vmaxq_u16(pri_src[0], pri_src[1]);
-            let pri_max1 = vmaxq_u16(pri_src[2], pri_src[3]);
-            pri_max0 = vmaxq_u16(pri_max0, pri_max1);
-            max = vmaxq_u16(max, pri_max0);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = load_unaligned_u16_4x2(in_.offset(s1o1), CDEF_BSTRIDE);
-            sec_src[1] = load_unaligned_u16_4x2(in_.offset(-s1o1), CDEF_BSTRIDE);
-            sec_src[2] = load_unaligned_u16_4x2(in_.offset(s2o1), CDEF_BSTRIDE);
-            sec_src[3] = load_unaligned_u16_4x2(in_.offset(-s2o1), CDEF_BSTRIDE);
-
-            // Secondary far taps
-            sec_src[4] = load_unaligned_u16_4x2(in_.offset(s1o2), CDEF_BSTRIDE);
-            sec_src[5] = load_unaligned_u16_4x2(in_.offset(-s1o2), CDEF_BSTRIDE);
-            sec_src[6] = load_unaligned_u16_4x2(in_.offset(s2o2), CDEF_BSTRIDE);
-            sec_src[7] = load_unaligned_u16_4x2(in_.offset(-s2o2), CDEF_BSTRIDE);
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            let mut sec_min0 = vminq_u16(sec_src[0], sec_src[1]);
-            let sec_min1 = vminq_u16(sec_src[2], sec_src[3]);
-            let mut sec_min2 = vminq_u16(sec_src[4], sec_src[5]);
-            let sec_min3 = vminq_u16(sec_src[6], sec_src[7]);
-            sec_min0 = vminq_u16(sec_min0, sec_min1);
-            sec_min2 = vminq_u16(sec_min2, sec_min3);
-            sec_min0 = vminq_u16(sec_min0, sec_min2);
-            min = vminq_u16(min, sec_min0);
-
-            /* Convert CDEF_VERY_LARGE to 0 before calculating max. */
-            sec_src[0] = vandq_u16(sec_src[0], cdef_large_value_mask);
-            sec_src[1] = vandq_u16(sec_src[1], cdef_large_value_mask);
-            sec_src[2] = vandq_u16(sec_src[2], cdef_large_value_mask);
-            sec_src[3] = vandq_u16(sec_src[3], cdef_large_value_mask);
-            sec_src[4] = vandq_u16(sec_src[4], cdef_large_value_mask);
-            sec_src[5] = vandq_u16(sec_src[5], cdef_large_value_mask);
-            sec_src[6] = vandq_u16(sec_src[6], cdef_large_value_mask);
-            sec_src[7] = vandq_u16(sec_src[7], cdef_large_value_mask);
-
-            let mut sec_max0 = vmaxq_u16(sec_src[0], sec_src[1]);
-            let sec_max1 = vmaxq_u16(sec_src[2], sec_src[3]);
-            let mut sec_max2 = vmaxq_u16(sec_src[4], sec_src[5]);
-            let sec_max3 = vmaxq_u16(sec_src[6], sec_src[7]);
-            sec_max0 = vmaxq_u16(sec_max0, sec_max1);
-            sec_max2 = vmaxq_u16(sec_max2, sec_max3);
-            sec_max0 = vmaxq_u16(sec_max0, sec_max2);
-            max = vmaxq_u16(max, sec_max0);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let mut res = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            res = vminq_s16(vmaxq_s16(res, vreinterpretq_s16_u16(min)), vreinterpretq_s16_u16(max));
-
-            store_u16x4_strided_x2(dst16, dstride as isize, vreinterpretq_u16_s16(res));
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
-        }
-    }
-}
-
-pub unsafe extern "C-unwind" fn cdef_filter_16_1_neon(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
-    pri_strength: i32,
-    _sec_strength: i32,
-    dir: i32,
-    mut pri_damping: i32,
-    _sec_damping: i32,
-    coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    let po1 = cdef_dir(dir, 0) as isize;
-    let po2 = cdef_dir(dir, 1) as isize;
-    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
-
-    if pri_strength != 0 {
-        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
-    }
-
-    if block_width == 8 {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = vld1q_u16(in_);
-
-            let mut tap: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            tap[0] = vld1q_u16(in_.offset(po1));
-            tap[1] = vld1q_u16(in_.offset(-po1));
-
-            // Primary far taps
-            tap[2] = vld1q_u16(in_.offset(po2));
-            tap[3] = vld1q_u16(in_.offset(-po2));
-
-            primary_filter(s, tap.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            vst1q_u16(dst16, vreinterpretq_u16_s16(res));
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
-            }
-        }
-    } else {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-
-            let mut pri_src: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-
-            // Primary near taps
-            pri_src[0] = load_unaligned_u16_4x2(in_.offset(po1), CDEF_BSTRIDE);
-            pri_src[1] = load_unaligned_u16_4x2(in_.offset(-po1), CDEF_BSTRIDE);
-
-            // Primary far taps
-            pri_src[2] = load_unaligned_u16_4x2(in_.offset(po2), CDEF_BSTRIDE);
-            pri_src[3] = load_unaligned_u16_4x2(in_.offset(-po2), CDEF_BSTRIDE);
-
-            primary_filter(s, pri_src.as_ptr(), pri_taps, pri_strength, pri_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            store_u16x4_strided_x2(dst16, dstride as isize, vreinterpretq_u16_s16(res));
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
-        }
-    }
-}
-
-pub unsafe extern "C-unwind" fn cdef_filter_16_2_neon(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
-    _pri_strength: i32,
-    sec_strength: i32,
-    dir: i32,
-    _pri_damping: i32,
-    mut sec_damping: i32,
-    _coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    let s1o1 = cdef_dir(dir + 2, 0) as isize;
-    let s1o2 = cdef_dir(dir + 2, 1) as isize;
-    let s2o1 = cdef_dir(dir - 2, 0) as isize;
-    let s2o2 = cdef_dir(dir - 2, 1) as isize;
-    let sec_taps = cdef_sec_taps.as_ptr();
-
-    if sec_strength != 0 {
-        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
-    }
-
-    if block_width == 8 {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = vld1q_u16(in_);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = vld1q_u16(in_.offset(s1o1));
-            sec_src[1] = vld1q_u16(in_.offset(-s1o1));
-            sec_src[2] = vld1q_u16(in_.offset(s2o1));
-            sec_src[3] = vld1q_u16(in_.offset(-s2o1));
-
-            // Secondary far taps
-            sec_src[4] = vld1q_u16(in_.offset(s1o2));
-            sec_src[5] = vld1q_u16(in_.offset(-s1o2));
-            sec_src[6] = vld1q_u16(in_.offset(s2o2));
-            sec_src[7] = vld1q_u16(in_.offset(-s2o2));
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            vst1q_u16(dst16, vreinterpretq_u16_s16(res));
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
-            }
-        }
-    } else {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let mut sum = vdupq_n_s16(0);
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-
-            let mut sec_src: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-
-            // Secondary near taps
-            sec_src[0] = load_unaligned_u16_4x2(in_.offset(s1o1), CDEF_BSTRIDE);
-            sec_src[1] = load_unaligned_u16_4x2(in_.offset(-s1o1), CDEF_BSTRIDE);
-            sec_src[2] = load_unaligned_u16_4x2(in_.offset(s2o1), CDEF_BSTRIDE);
-            sec_src[3] = load_unaligned_u16_4x2(in_.offset(-s2o1), CDEF_BSTRIDE);
-
-            // Secondary far taps
-            sec_src[4] = load_unaligned_u16_4x2(in_.offset(s1o2), CDEF_BSTRIDE);
-            sec_src[5] = load_unaligned_u16_4x2(in_.offset(-s1o2), CDEF_BSTRIDE);
-            sec_src[6] = load_unaligned_u16_4x2(in_.offset(s2o2), CDEF_BSTRIDE);
-            sec_src[7] = load_unaligned_u16_4x2(in_.offset(-s2o2), CDEF_BSTRIDE);
-
-            secondary_filter(s, sec_src.as_ptr(), sec_taps, sec_strength, sec_damping, &mut sum);
-
-            // res = s + ((sum - (sum < 0) + 8) >> 4)
-            sum = vaddq_s16(sum, vreinterpretq_s16_u16(vcltq_s16(sum, vdupq_n_s16(0))));
-            let res = vrsraq_n_s16::<4>(vreinterpretq_s16_u16(s), sum);
-
-            store_u16x4_strided_x2(dst16, dstride as isize, vreinterpretq_u16_s16(res));
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
-        }
-    }
-}
-
-pub unsafe extern "C-unwind" fn cdef_filter_16_3_neon(
-    dest: *mut c_void,
-    dstride: i32,
-    mut in_: *const u16,
-    _pri_strength: i32,
-    _sec_strength: i32,
-    _dir: i32,
-    _pri_damping: i32,
-    _sec_damping: i32,
-    _coeff_shift: i32,
-    block_width: i32,
-    block_height: i32,
-) {
-    if block_width == 8 {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let s = vld1q_u16(in_);
-            vst1q_u16(dst16, s);
-
-            in_ = in_.wrapping_offset(CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(dstride as isize);
-            h -= 1;
-            if h == 0 {
-                break;
-            }
-        }
-    } else {
-        let mut dst16 = dest as *mut u16;
-
-        let mut h = block_height;
-        loop {
-            let s = load_unaligned_u16_4x2(in_, CDEF_BSTRIDE);
-            store_u16x4_strided_x2(dst16, dstride as isize, s);
-
-            in_ = in_.wrapping_offset(2 * CDEF_BSTRIDE);
-            dst16 = dst16.wrapping_offset(2 * dstride as isize);
-            h -= 2;
-            if h == 0 {
-                break;
-            }
-        }
-    }
-}
+cdef_filter_entry!(cdef_filter_8_0_neon, false, true, true);
+cdef_filter_entry!(cdef_filter_8_1_neon, false, true, false);
+cdef_filter_entry!(cdef_filter_8_2_neon, false, false, true);
+cdef_filter_entry!(cdef_filter_8_3_neon, false, false, false);
+cdef_filter_entry!(cdef_filter_16_0_neon, true, true, true);
+cdef_filter_entry!(cdef_filter_16_1_neon, true, true, false);
+cdef_filter_entry!(cdef_filter_16_2_neon, true, false, true);
+cdef_filter_entry!(cdef_filter_16_3_neon, true, false, false);

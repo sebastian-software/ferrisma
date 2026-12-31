@@ -12,30 +12,31 @@
 // Translated by hand from upstream/aom/av1/common/arm/av1_inv_txfm_neon.c and
 // the static items of av1_inv_txfm_neon.h (ADR 0056). Intrinsic sequences,
 // helper structure, and names follow the original; only the AOM_ARCH_AARCH64
-// branches are retained. C locals that the original leaves uninitialized
-// start zeroed here, except the 2D work buffers (`a`, `b`) which use
-// `MaybeUninit` via raw pointers. The original calls the RTCD function
-// av1_round_shift_array, which the arm64 original resolves to
-// av1_round_shift_array_neon; the port calls its RTCD pointer, which selects
-// the same kernel whenever this Neon kernel runs.
+// branches are retained. Value-based NEON intrinsics and all 1D/2D transform
+// cores run in safe Rust over fixed-size arrays; `unsafe` is confined to
+// raw-pointer boundary loads/stores and calls into external `unsafe fn`s
+// (`av1_inv_txfm_add_c`).
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::aom_dsp::aom_dsp_common::{AOMMAX, AOMMIN};
-use crate::av1::common::av1_txfm::{cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx};
-use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
-use crate::simd::av1__common__inv_txfm_tables::{av1_eob_to_eobxy_default, eob_fill, hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, tx_size_wide_log2_eob, vitx_1d_tab};
-use crate::types::{TxfmParam, tran_low_t};
-use core::arch::aarch64::*;
-
+use crate::aom_dsp::aom_dsp_common::AOMMIN;
 use crate::av1::common::av1_inv_txfm1d::{
-    av1_iadst16, av1_iadst4, av1_iadst8, av1_idct16, av1_idct32, av1_idct4, av1_idct64, av1_idct8,
-    av1_iidentity16_c, av1_iidentity4_c, av1_iidentity8_c,
+    iadst16, iadst4, iadst8, idct16, idct4, idct8, iidentity16, iidentity4, iidentity8,
 };
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1::common::av1_rtcd::av1_round_shift_array;
+use crate::av1::common::av1_txfm::{
+    cospi_slice, flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
+};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::simd::aom_dsp__arm__transpose_neon::transpose_arrays_s16_8x8;
+use crate::simd::av1__common__arm__av1_txfm_neon::{load_s32x4, round_shift_array_slice};
+use crate::simd::av1__common__inv_txfm_tables::{
+    av1_eob_to_eobxy_default, eob_fill, hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx,
+    tx_size_wide_log2_eob, vitx_1d_tab,
+};
+use crate::types::{TxfmParam, tran_low_t};
+use core::arch::aarch64::*;
 
 // ---------------------------------------------------------------------------
 // Header items used by the original translation unit: constants, types, and a
@@ -47,10 +48,24 @@ type TX_TYPE = u8;
 type TX_SIZE = u8;
 
 const TX_4X4: i32 = 0;
+const TX_8X8: i32 = 1;
+const TX_16X16: i32 = 2;
+const TX_32X32: i32 = 3;
+const TX_64X64: i32 = 4;
 const TX_4X8: i32 = 5;
 const TX_8X4: i32 = 6;
+const TX_8X16: i32 = 7;
+const TX_16X8: i32 = 8;
+const TX_16X32: i32 = 9;
+const TX_32X16: i32 = 10;
+const TX_32X64: i32 = 11;
+const TX_64X32: i32 = 12;
 const TX_4X16: i32 = 13;
 const TX_16X4: i32 = 14;
+const TX_8X32: i32 = 15;
+const TX_32X8: i32 = 16;
+const TX_16X64: i32 = 17;
+const TX_64X16: i32 = 18;
 const TX_SIZES: usize = 5;
 
 const DCT_DCT: i32 = 0;
@@ -97,14 +112,6 @@ fn clamp_value(value: i32, bit: i8) -> i32 {
     clamp64(value as i64, min_value, max_value) as i32
 }
 
-#[inline(always)]
-unsafe fn clamp_buf(buf: *mut i32, size: i32, bit: i8) {
-    for i in 0..size {
-        *buf.offset(i as isize) = clamp_value(*buf.offset(i as isize), bit);
-    }
-}
-
-
 // aom_dsp/aom_dsp_common.h
 #[inline(always)]
 fn clamp64(value: i64, low: i64, high: i64) -> i64 {
@@ -129,280 +136,188 @@ fn clip_pixel(val: i32) -> u8 {
 }
 
 // av1/common/arm/av1_inv_txfm_neon.h
-type transform_1d_neon = Option<unsafe extern "C-unwind" fn(*const i32, *mut i32, i8, *const i8)>;
-type transform_neon = Option<unsafe fn(*mut int16x8_t, *mut int16x8_t, i8)>;
+type transform_1d_neon = Option<fn(&[i32], &mut [i32], i8, &[i8])>;
 
 #[inline(always)]
-unsafe fn get_eobx_eoby_scan_default(
-    mut eobx: *mut i32,
-    mut eoby: *mut i32,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
-) {
+fn get_eobx_eoby_scan_default(tx_size: TX_SIZE, eob: i32) -> (i32, i32) {
     if eob == 1 {
-        *eobx = 0;
-        *eoby = 0;
-        return;
+        return (0, 0);
     }
 
     let tx_w_log2: i32 = tx_size_wide_log2_eob[tx_size as usize];
     let eob_row: i32 = (eob - 1) >> tx_w_log2;
     let eobxy: i32 = av1_eob_to_eobxy_default[tx_size as usize][eob_row as usize] as i32;
-    *eobx = eobxy & 0xFF;
-    *eoby = eobxy >> 8;
+    (eobxy & 0xFF, eobxy >> 8)
 }
 
 #[inline(always)]
-unsafe fn get_eobx_eoby_scan_v_identity(
-    mut eobx: *mut i32,
-    mut eoby: *mut i32,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
-) {
+fn get_eobx_eoby_scan_v_identity(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_row: i32 = tx_size_high[tx_size as usize];
     let eoby_max: i32 = AOMMIN(32, txfm_size_row) - 1;
-    *eobx = eob / (eoby_max + 1);
-    *eoby = if eob >= eoby_max { eoby_max } else { eob_fill[eob as usize] };
+    let eobx = eob / (eoby_max + 1);
+    let eoby = if eob >= eoby_max { eoby_max } else { eob_fill[eob as usize] };
+    (eobx, eoby)
 }
 
 #[inline(always)]
-unsafe fn get_eobx_eoby_scan_h_identity(
-    mut eobx: *mut i32,
-    mut eoby: *mut i32,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
-) {
+fn get_eobx_eoby_scan_h_identity(tx_size: TX_SIZE, mut eob: i32) -> (i32, i32) {
     eob -= 1;
     let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
     let eobx_max: i32 = AOMMIN(32, txfm_size_col) - 1;
-    *eobx = if eob >= eobx_max { eobx_max } else { eob_fill[eob as usize] };
+    let eobx = if eob >= eobx_max { eobx_max } else { eob_fill[eob as usize] };
     let temp_eoby: i32 = eob / (eobx_max + 1);
     debug_assert!(temp_eoby < 32);
-    *eoby = eob_fill[temp_eoby as usize];
+    let eoby = eob_fill[temp_eoby as usize];
+    (eobx, eoby)
 }
 
 // ---------------------------------------------------------------------------
 
-// 1D itx types
-const ITX_TYPES_1D: usize = 3;
-
-// 1D functions
-static lowbd_txfm_all_1d_arr: [[transform_1d_neon; ITX_TYPES_1D]; TX_SIZES] = [
-    [Some(av1_idct4), Some(av1_iadst4), Some(av1_iidentity4_c)],
-    [Some(av1_idct8), Some(av1_iadst8), Some(av1_iidentity8_c)],
-    [Some(av1_idct16), Some(av1_iadst16), Some(av1_iidentity16_c)],
-    [Some(av1_idct32), None, None],
-    [Some(av1_idct64), None, None],
-];
-
-
-#[inline(always)]
-unsafe fn lowbd_add_flip_buffer_8xn_neon(mut in_: *mut int16x8_t, mut output: *mut u8, mut stride: i32, mut flipud: i32, mut height: i32) {
-    let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
-    let step: i32 = if flipud != 0 { -1 } else { 1 };
-    let mut temp_output: int16x8_t = core::mem::zeroed();
-    let mut i: i32 = 0;
-    while i < height {
-        temp_output = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(output)));
-        temp_output = vaddq_s16(temp_output, (*in_.offset((j) as isize)));
-        vst1_u8(output, vqmovun_s16(temp_output));
-        output = output.offset(stride as isize);
-        i += 1;
-        j += step;
-    }
+#[inline]
+#[target_feature(enable = "neon")]
+fn transpose_s16_8x8(src: &[int16x8_t; 8], dst: &mut [int16x8_t; 8]) {
+    transpose_arrays_s16_8x8(src, dst);
 }
 
-#[inline(always)]
-unsafe fn lowbd_get_recon_16x16_neon(mut pred: uint8x16_t, mut res0: int16x8_t, mut res1: int16x8_t) -> uint8x16_t {
-    let mut temp_output: [int16x8_t; 2] = core::mem::zeroed();
-    let mut temp_output_8q: uint8x16_t = core::mem::zeroed();
-    temp_output[0] = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pred)));
-    temp_output[0] = vaddq_s16(temp_output[0], res0);
-    temp_output[1] = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pred)));
-    temp_output[1] = vaddq_s16(temp_output[1], res1);
-    temp_output_8q = vcombine_u8(vqmovun_s16(temp_output[0]), vqmovun_s16(temp_output[1]));
-    temp_output_8q
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_get_recon_16x16_neon(
+    pred: uint8x16_t,
+    res0: int16x8_t,
+    res1: int16x8_t,
+) -> uint8x16_t {
+    let mut temp_output0 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(pred)));
+    temp_output0 = vaddq_s16(temp_output0, res0);
+    let mut temp_output1 = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(pred)));
+    temp_output1 = vaddq_s16(temp_output1, res1);
+    vcombine_u8(vqmovun_s16(temp_output0), vqmovun_s16(temp_output1))
 }
 
-#[inline(always)]
-unsafe fn lowbd_add_flip_buffer_16xn_neon(mut in_: *mut int16x8_t, mut output: *mut u8, mut stride: i32, mut flipud: i32, mut height: i32) {
-    let mut temp_output_8q: uint8x16_t = core::mem::zeroed();
-    let mut j: i32 = if flipud != 0 { height - 1 } else { 0 };
-    let step: i32 = if flipud != 0 { -1 } else { 1 };
-    let mut i: i32 = 0;
-    while i < height {
-        temp_output_8q = vld1q_u8(output.offset((i * stride) as isize));
-        temp_output_8q = lowbd_get_recon_16x16_neon(temp_output_8q, (*in_.offset((j) as isize)), (*in_.offset((j + height) as isize)));
-        vst1q_u8(output.offset((i * stride) as isize), temp_output_8q);
-        i += 1;
-        j += step;
-    }
-}
-
-#[inline(always)]
-unsafe fn lowbd_inv_txfm2d_memset_neon(mut a: *mut int16x8_t, mut size: i32, mut value: i32) {
-    for i in 0..size {
-        *a.offset((i) as isize) = vdupq_n_s16((value as i16));
-    }
-}
-
-#[inline(always)]
-unsafe fn btf_16_lane_0_1_neon(mut in0: int16x8_t, mut in1: int16x8_t, mut c: int16x4_t, mut t0: *mut int16x8_t, mut t1: *mut int16x8_t) {
-    let mut s0: [int32x4_t; 2] = core::mem::zeroed();
-    let mut s1: [int32x4_t; 2] = core::mem::zeroed();
-    let mut v0: [int16x4_t; 2] = core::mem::zeroed();
-    let mut v1: [int16x4_t; 2] = core::mem::zeroed();
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 0);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 0);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 1);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 1);
+#[inline]
+#[target_feature(enable = "neon")]
+fn btf_16_lane_0_1_neon(in0: int16x8_t, in1: int16x8_t, c: int16x4_t) -> (int16x8_t, int16x8_t) {
+    let mut s0 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 0),
+        vmull_lane_s16(vget_high_s16(in0), c, 0),
+    ];
+    let mut s1 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 1),
+        vmull_lane_s16(vget_high_s16(in0), c, 1),
+    ];
 
     s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 1);
     s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 1);
     s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 0);
     s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 0);
 
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+    let t0 = vcombine_s16(vrshrn_n_s32(s0[0], INV_COS_BIT), vrshrn_n_s32(s0[1], INV_COS_BIT));
+    let t1 = vcombine_s16(vrshrn_n_s32(s1[0], INV_COS_BIT), vrshrn_n_s32(s1[1], INV_COS_BIT));
+    (t0, t1)
 }
 
-#[inline(always)]
-unsafe fn btf_16_lane_1_0_neon(mut in0: int16x8_t, mut in1: int16x8_t, mut c: int16x4_t, mut t0: *mut int16x8_t, mut t1: *mut int16x8_t) {
-    let mut s0: [int32x4_t; 2] = core::mem::zeroed();
-    let mut s1: [int32x4_t; 2] = core::mem::zeroed();
-    let mut v0: [int16x4_t; 2] = core::mem::zeroed();
-    let mut v1: [int16x4_t; 2] = core::mem::zeroed();
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 1);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 1);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 0);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 0);
+#[inline]
+#[target_feature(enable = "neon")]
+fn btf_16_lane_1_0_neon(in0: int16x8_t, in1: int16x8_t, c: int16x4_t) -> (int16x8_t, int16x8_t) {
+    let mut s0 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 1),
+        vmull_lane_s16(vget_high_s16(in0), c, 1),
+    ];
+    let mut s1 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 0),
+        vmull_lane_s16(vget_high_s16(in0), c, 0),
+    ];
 
     s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 0);
     s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 0);
     s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 1);
     s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 1);
 
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+    let t0 = vcombine_s16(vrshrn_n_s32(s0[0], INV_COS_BIT), vrshrn_n_s32(s0[1], INV_COS_BIT));
+    let t1 = vcombine_s16(vrshrn_n_s32(s1[0], INV_COS_BIT), vrshrn_n_s32(s1[1], INV_COS_BIT));
+    (t0, t1)
 }
 
-#[inline(always)]
-unsafe fn btf_16_lane_2_3_neon(mut in0: int16x8_t, mut in1: int16x8_t, mut c: int16x4_t, mut t0: *mut int16x8_t, mut t1: *mut int16x8_t) {
-    let mut s0: [int32x4_t; 2] = core::mem::zeroed();
-    let mut s1: [int32x4_t; 2] = core::mem::zeroed();
-    let mut v0: [int16x4_t; 2] = core::mem::zeroed();
-    let mut v1: [int16x4_t; 2] = core::mem::zeroed();
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 2);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 2);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 3);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 3);
+#[inline]
+#[target_feature(enable = "neon")]
+fn btf_16_lane_2_3_neon(in0: int16x8_t, in1: int16x8_t, c: int16x4_t) -> (int16x8_t, int16x8_t) {
+    let mut s0 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 2),
+        vmull_lane_s16(vget_high_s16(in0), c, 2),
+    ];
+    let mut s1 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 3),
+        vmull_lane_s16(vget_high_s16(in0), c, 3),
+    ];
 
     s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 3);
     s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 3);
     s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 2);
     s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 2);
 
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+    let t0 = vcombine_s16(vrshrn_n_s32(s0[0], INV_COS_BIT), vrshrn_n_s32(s0[1], INV_COS_BIT));
+    let t1 = vcombine_s16(vrshrn_n_s32(s1[0], INV_COS_BIT), vrshrn_n_s32(s1[1], INV_COS_BIT));
+    (t0, t1)
 }
 
-#[inline(always)]
-unsafe fn btf_16_neon(mut in0: int16x8_t, mut coef1: i16, mut coef2: i16, mut t0: *mut int16x8_t, mut t1: *mut int16x8_t) {
-    let mut s0_l: int32x4_t = core::mem::zeroed();
-    let mut s0_h: int32x4_t = core::mem::zeroed();
-    let mut s1_l: int32x4_t = core::mem::zeroed();
-    let mut s1_h: int32x4_t = core::mem::zeroed();
-    let mut v0: [int16x4_t; 2] = core::mem::zeroed();
-    let mut v1: [int16x4_t; 2] = core::mem::zeroed();
+#[inline]
+#[target_feature(enable = "neon")]
+fn btf_16_neon(in0: int16x8_t, coef1: i16, coef2: i16) -> (int16x8_t, int16x8_t) {
+    let s0_l = vmull_n_s16(vget_low_s16(in0), coef1);
+    let s0_h = vmull_n_s16(vget_high_s16(in0), coef1);
+    let s1_l = vmull_n_s16(vget_low_s16(in0), coef2);
+    let s1_h = vmull_n_s16(vget_high_s16(in0), coef2);
 
-    s0_l = vmull_n_s16(vget_low_s16(in0), coef1);
-    s0_h = vmull_n_s16(vget_high_s16(in0), coef1);
-    s1_l = vmull_n_s16(vget_low_s16(in0), coef2);
-    s1_h = vmull_n_s16(vget_high_s16(in0), coef2);
-
-    v0[0] = vrshrn_n_s32(s0_l, INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0_h, INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1_l, INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1_h, INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+    let t0 = vcombine_s16(vrshrn_n_s32(s0_l, INV_COS_BIT), vrshrn_n_s32(s0_h, INV_COS_BIT));
+    let t1 = vcombine_s16(vrshrn_n_s32(s1_l, INV_COS_BIT), vrshrn_n_s32(s1_h, INV_COS_BIT));
+    (t0, t1)
 }
 
-#[inline(always)]
-unsafe fn btf_16_lane_3_2_neon(mut in0: int16x8_t, mut in1: int16x8_t, mut c: int16x4_t, mut t0: *mut int16x8_t, mut t1: *mut int16x8_t) {
-    let mut s0: [int32x4_t; 2] = core::mem::zeroed();
-    let mut s1: [int32x4_t; 2] = core::mem::zeroed();
-    let mut v0: [int16x4_t; 2] = core::mem::zeroed();
-    let mut v1: [int16x4_t; 2] = core::mem::zeroed();
-
-    s0[0] = vmull_lane_s16(vget_low_s16(in0), c, 3);
-    s0[1] = vmull_lane_s16(vget_high_s16(in0), c, 3);
-    s1[0] = vmull_lane_s16(vget_low_s16(in0), c, 2);
-    s1[1] = vmull_lane_s16(vget_high_s16(in0), c, 2);
+#[inline]
+#[target_feature(enable = "neon")]
+fn btf_16_lane_3_2_neon(in0: int16x8_t, in1: int16x8_t, c: int16x4_t) -> (int16x8_t, int16x8_t) {
+    let mut s0 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 3),
+        vmull_lane_s16(vget_high_s16(in0), c, 3),
+    ];
+    let mut s1 = [
+        vmull_lane_s16(vget_low_s16(in0), c, 2),
+        vmull_lane_s16(vget_high_s16(in0), c, 2),
+    ];
 
     s0[0] = vmlal_lane_s16(s0[0], vget_low_s16(in1), c, 2);
     s0[1] = vmlal_lane_s16(s0[1], vget_high_s16(in1), c, 2);
     s1[0] = vmlsl_lane_s16(s1[0], vget_low_s16(in1), c, 3);
     s1[1] = vmlsl_lane_s16(s1[1], vget_high_s16(in1), c, 3);
 
-    v0[0] = vrshrn_n_s32(s0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(s0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(s1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(s1[1], INV_COS_BIT);
-
-    *t0 = vcombine_s16(v0[0], v0[1]);
-    *t1 = vcombine_s16(v1[0], v1[1]);
+    let t0 = vcombine_s16(vrshrn_n_s32(s0[0], INV_COS_BIT), vrshrn_n_s32(s0[1], INV_COS_BIT));
+    let t1 = vcombine_s16(vrshrn_n_s32(s1[0], INV_COS_BIT), vrshrn_n_s32(s1[1], INV_COS_BIT));
+    (t0, t1)
 }
 
-#[inline(always)]
-unsafe fn btf_16_half_neon(mut x: *mut int16x8_t, mut c: int16x4_t) {
-    let mut t0: [int32x4_t; 2] = core::mem::zeroed();
-    let mut t1: [int32x4_t; 2] = core::mem::zeroed();
-    let mut v0: [int16x4_t; 2] = core::mem::zeroed();
-    let mut v1: [int16x4_t; 2] = core::mem::zeroed();
-
+#[inline]
+#[target_feature(enable = "neon")]
+fn btf_16_half_neon(x0: int16x8_t, x1: int16x8_t, c: int16x4_t) -> (int16x8_t, int16x8_t) {
     // Don't add/sub before multiply, which will overflow in iadst8.
-    let x0_lo: int32x4_t = vmull_lane_s16(vget_low_s16((*x.add(0))), c, 0);
-    let x0_hi: int32x4_t = vmull_lane_s16(vget_high_s16((*x.add(0))), c, 0);
-    let x1_lo: int32x4_t = vmull_lane_s16(vget_low_s16((*x.add(1))), c, 0);
-    let x1_hi: int32x4_t = vmull_lane_s16(vget_high_s16((*x.add(1))), c, 0);
+    let x0_lo: int32x4_t = vmull_lane_s16(vget_low_s16(x0), c, 0);
+    let x0_hi: int32x4_t = vmull_lane_s16(vget_high_s16(x0), c, 0);
+    let x1_lo: int32x4_t = vmull_lane_s16(vget_low_s16(x1), c, 0);
+    let x1_hi: int32x4_t = vmull_lane_s16(vget_high_s16(x1), c, 0);
 
-    t0[0] = vaddq_s32(x0_lo, x1_lo);
-    t0[1] = vaddq_s32(x0_hi, x1_hi);
-    t1[0] = vsubq_s32(x0_lo, x1_lo);
-    t1[1] = vsubq_s32(x0_hi, x1_hi);
+    let t0_0 = vaddq_s32(x0_lo, x1_lo);
+    let t0_1 = vaddq_s32(x0_hi, x1_hi);
+    let t1_0 = vsubq_s32(x0_lo, x1_lo);
+    let t1_1 = vsubq_s32(x0_hi, x1_hi);
 
-    v0[0] = vrshrn_n_s32(t0[0], INV_COS_BIT);
-    v0[1] = vrshrn_n_s32(t0[1], INV_COS_BIT);
-    v1[0] = vrshrn_n_s32(t1[0], INV_COS_BIT);
-    v1[1] = vrshrn_n_s32(t1[1], INV_COS_BIT);
-
-    *x.add(0) = vcombine_s16(v0[0], v0[1]);
-    *x.add(1) = vcombine_s16(v1[0], v1[1]);
+    (
+        vcombine_s16(vrshrn_n_s32(t0_0, INV_COS_BIT), vrshrn_n_s32(t0_1, INV_COS_BIT)),
+        vcombine_s16(vrshrn_n_s32(t1_0, INV_COS_BIT), vrshrn_n_s32(t1_1, INV_COS_BIT)),
+    )
 }
 
-#[inline(always)]
-unsafe fn set_s16x4_neon(mut c0: i16, mut c1: i16, mut c2: i16, mut c3: i16) -> int16x4_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn set_s16x4_neon(c0: i16, c1: i16, c2: i16, c3: i16) -> int16x4_t {
     let mut val: int16x4_t = vdup_n_s16(c0);
     val = vset_lane_s16(c1, val, 1);
     val = vset_lane_s16(c2, val, 2);
@@ -410,39 +325,40 @@ unsafe fn set_s16x4_neon(mut c0: i16, mut c1: i16, mut c2: i16, mut c3: i16) -> 
     val
 }
 
-#[inline(always)]
-unsafe fn iadst8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn iadst8_neon(buf: &mut [int16x8_t; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
 
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(4) as i16) as i16), ((*cospi.add(60) as i16) as i16), ((*cospi.add(20) as i16) as i16), ((*cospi.add(44) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(36) as i16) as i16), ((*cospi.add(28) as i16) as i16), ((*cospi.add(52) as i16) as i16), ((*cospi.add(12) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+    let c0: int16x4_t = set_s16x4_neon(((cospi[4] as i16) as i16), ((cospi[60] as i16) as i16), ((cospi[20] as i16) as i16), ((cospi[44] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[36] as i16) as i16), ((cospi[28] as i16) as i16), ((cospi[52] as i16) as i16), ((cospi[12] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
-    let mut x: [int16x8_t; 8] = core::mem::zeroed();
-    let mut s0: int16x8_t = core::mem::zeroed();
-    let mut s1: int16x8_t = core::mem::zeroed();
-    let mut s2: int16x8_t = core::mem::zeroed();
-    let mut s3: int16x8_t = core::mem::zeroed();
-    let mut s4: int16x8_t = core::mem::zeroed();
-    let mut s5: int16x8_t = core::mem::zeroed();
-    let mut s6: int16x8_t = core::mem::zeroed();
-    let mut s7: int16x8_t = core::mem::zeroed();
+    let mut x: [int16x8_t; 8] = [vdupq_n_s16(0); 8];
+    let mut s0: int16x8_t = vdupq_n_s16(0);
+    let mut s1: int16x8_t = vdupq_n_s16(0);
+    let mut s2: int16x8_t = vdupq_n_s16(0);
+    let mut s3: int16x8_t = vdupq_n_s16(0);
+    let mut s4: int16x8_t = vdupq_n_s16(0);
+    let mut s5: int16x8_t = vdupq_n_s16(0);
+    let mut s6: int16x8_t = vdupq_n_s16(0);
+    let mut s7: int16x8_t = vdupq_n_s16(0);
 
     // Stage 1
-    x[0] = (*in_.add(7));
-    x[1] = (*in_.add(0));
-    x[2] = (*in_.add(5));
-    x[3] = (*in_.add(2));
-    x[4] = (*in_.add(3));
-    x[5] = (*in_.add(4));
-    x[6] = (*in_.add(1));
-    x[7] = (*in_.add(6));
+    x[0] = buf[7];
+    x[1] = buf[0];
+    x[2] = buf[5];
+    x[3] = buf[2];
+    x[4] = buf[3];
+    x[5] = buf[4];
+    x[6] = buf[1];
+    x[7] = buf[6];
 
     // Stage 2
-    btf_16_lane_0_1_neon(x[0], x[1], c0, &raw mut s0, &raw mut s1);
-    btf_16_lane_2_3_neon(x[2], x[3], c0, &raw mut s2, &raw mut s3);
-    btf_16_lane_0_1_neon(x[4], x[5], c1, &raw mut s4, &raw mut s5);
-    btf_16_lane_2_3_neon(x[6], x[7], c1, &raw mut s6, &raw mut s7);
+    (s0, s1) = btf_16_lane_0_1_neon(x[0], x[1], c0);
+    (s2, s3) = btf_16_lane_2_3_neon(x[2], x[3], c0);
+    (s4, s5) = btf_16_lane_0_1_neon(x[4], x[5], c1);
+    (s6, s7) = btf_16_lane_2_3_neon(x[6], x[7], c1);
 
     // Stage 3
     x[0] = vqaddq_s16(s0, s4);
@@ -459,8 +375,8 @@ unsafe fn iadst8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
     s1 = x[1];
     s2 = x[2];
     s3 = x[3];
-    btf_16_lane_2_3_neon(x[4], x[5], c2, &raw mut s4, &raw mut s5);
-    btf_16_lane_3_2_neon(x[7], x[6], c2, &raw mut s7, &raw mut s6);
+    (s4, s5) = btf_16_lane_2_3_neon(x[4], x[5], c2);
+    (s7, s6) = btf_16_lane_3_2_neon(x[7], x[6], c2);
 
     // Stage 5
     x[0] = vqaddq_s16(s0, s2);
@@ -473,37 +389,38 @@ unsafe fn iadst8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
     x[7] = vqsubq_s16(s5, s7);
 
     // stage 6
-    btf_16_half_neon(x.as_mut_ptr().add(2), c2);
-    btf_16_half_neon(x.as_mut_ptr().add(6), c2);
+    (x[2], x[3]) = btf_16_half_neon(x[2], x[3], c2);
+    (x[6], x[7]) = btf_16_half_neon(x[6], x[7], c2);
 
     // Stage 7
-    *out.add(0) = x[0];
-    *out.add(1) = vqnegq_s16(x[4]);
-    *out.add(2) = x[6];
-    *out.add(3) = vqnegq_s16(x[2]);
-    *out.add(4) = x[3];
-    *out.add(5) = vqnegq_s16(x[7]);
-    *out.add(6) = x[5];
-    *out.add(7) = vqnegq_s16(x[1]);
+    buf[0] = x[0];
+    buf[1] = vqnegq_s16(x[4]);
+    buf[2] = x[6];
+    buf[3] = vqnegq_s16(x[2]);
+    buf[4] = x[3];
+    buf[5] = vqnegq_s16(x[7]);
+    buf[6] = x[5];
+    buf[7] = vqnegq_s16(x[1]);
 }
 
-#[inline(always)]
-unsafe fn iadst8_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn iadst8_low1_neon(buf: &mut [int16x8_t; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let c2: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
-    let mut x: [int16x8_t; 8] = core::mem::zeroed();
-    let mut s0: int16x8_t = core::mem::zeroed();
-    let mut s1: int16x8_t = core::mem::zeroed();
-    let mut s4: int16x8_t = core::mem::zeroed();
-    let mut s5: int16x8_t = core::mem::zeroed();
+    let mut x: [int16x8_t; 8] = [vdupq_n_s16(0); 8];
+    let mut s0: int16x8_t = vdupq_n_s16(0);
+    let mut s1: int16x8_t = vdupq_n_s16(0);
+    let mut s4: int16x8_t = vdupq_n_s16(0);
+    let mut s5: int16x8_t = vdupq_n_s16(0);
 
     // Stage 1
-    x[1] = (*in_.add(0));
+    x[1] = buf[0];
 
     // Stage 2
 
-    btf_16_neon(x[1], (*cospi.add(60) as i16), -(*cospi.add(4) as i16), &raw mut s0, &raw mut s1);
+    (s0, s1) = btf_16_neon(x[1], (cospi[60] as i16), -(cospi[4] as i16));
 
     // Stage 3
     x[0] = s0;
@@ -514,7 +431,7 @@ unsafe fn iadst8_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
     // Stage 4
     s0 = x[0];
     s1 = x[1];
-    btf_16_lane_2_3_neon(x[4], x[5], c2, &raw mut s4, &raw mut s5);
+    (s4, s5) = btf_16_lane_2_3_neon(x[4], x[5], c2);
 
     // Stage 5
     x[0] = s0;
@@ -527,35 +444,36 @@ unsafe fn iadst8_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
     x[7] = s5;
 
     // stage 6
-    btf_16_half_neon(x.as_mut_ptr().add(2), c2);
-    btf_16_half_neon(x.as_mut_ptr().add(6), c2);
+    (x[2], x[3]) = btf_16_half_neon(x[2], x[3], c2);
+    (x[6], x[7]) = btf_16_half_neon(x[6], x[7], c2);
 
     // Stage 7
-    *out.add(0) = x[0];
-    *out.add(1) = vqnegq_s16(x[4]);
-    *out.add(2) = x[6];
-    *out.add(3) = vqnegq_s16(x[2]);
-    *out.add(4) = x[3];
-    *out.add(5) = vqnegq_s16(x[7]);
-    *out.add(6) = x[5];
-    *out.add(7) = vqnegq_s16(x[1]);
+    buf[0] = x[0];
+    buf[1] = vqnegq_s16(x[4]);
+    buf[2] = x[6];
+    buf[3] = vqnegq_s16(x[2]);
+    buf[4] = x[3];
+    buf[5] = vqnegq_s16(x[7]);
+    buf[6] = x[5];
+    buf[7] = vqnegq_s16(x[1]);
 }
 
-#[inline(always)]
-unsafe fn idct8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: [int16x8_t; 8] = core::mem::zeroed();
-    let mut step2: [int16x8_t; 8] = core::mem::zeroed();
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct8_neon(buf: &mut [int16x8_t; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: [int16x8_t; 8] = [vdupq_n_s16(0); 8];
+    let mut step2: [int16x8_t; 8] = [vdupq_n_s16(0); 8];
+    let c0: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
     // stage 2
-    btf_16_lane_0_1_neon((*in_.add(1)), (*in_.add(7)), c0, &raw mut step1[7], &raw mut step1[4]);
-    btf_16_lane_2_3_neon((*in_.add(5)), (*in_.add(3)), c0, &raw mut step1[6], &raw mut step1[5]);
+    (step1[7], step1[4]) = btf_16_lane_0_1_neon(buf[1], buf[7], c0);
+    (step1[6], step1[5]) = btf_16_lane_2_3_neon(buf[5], buf[3], c0);
 
     // stage 3
-    btf_16_lane_0_1_neon((*in_.add(0)), (*in_.add(4)), c1, &raw mut step2[0], &raw mut step2[1]);
-    btf_16_lane_2_3_neon((*in_.add(2)), (*in_.add(6)), c1, &raw mut step2[3], &raw mut step2[2]);
+    (step2[0], step2[1]) = btf_16_lane_0_1_neon(buf[0], buf[4], c1);
+    (step2[3], step2[2]) = btf_16_lane_2_3_neon(buf[2], buf[6], c1);
     step2[4] = vqaddq_s16(step1[4], step1[5]);
     step2[5] = vqsubq_s16(step1[4], step1[5]);
     step2[6] = vqsubq_s16(step1[7], step1[6]);
@@ -566,178 +484,177 @@ unsafe fn idct8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_b
     step1[1] = vqaddq_s16(step2[1], step2[2]);
     step1[2] = vqsubq_s16(step2[1], step2[2]);
     step1[3] = vqsubq_s16(step2[0], step2[3]);
-    btf_16_lane_0_1_neon(step2[6], step2[5], c1, &raw mut step1[6], &raw mut step1[5]);
+    (step1[6], step1[5]) = btf_16_lane_0_1_neon(step2[6], step2[5], c1);
 
     // stage 5
-    *out.add(0) = vqaddq_s16(step1[0], step2[7]);
-    *out.add(1) = vqaddq_s16(step1[1], step1[6]);
-    *out.add(2) = vqaddq_s16(step1[2], step1[5]);
-    *out.add(3) = vqaddq_s16(step1[3], step2[4]);
-    *out.add(4) = vqsubq_s16(step1[3], step2[4]);
-    *out.add(5) = vqsubq_s16(step1[2], step1[5]);
-    *out.add(6) = vqsubq_s16(step1[1], step1[6]);
-    *out.add(7) = vqsubq_s16(step1[0], step2[7]);
+    buf[0] = vqaddq_s16(step1[0], step2[7]);
+    buf[1] = vqaddq_s16(step1[1], step1[6]);
+    buf[2] = vqaddq_s16(step1[2], step1[5]);
+    buf[3] = vqaddq_s16(step1[3], step2[4]);
+    buf[4] = vqsubq_s16(step1[3], step2[4]);
+    buf[5] = vqsubq_s16(step1[2], step1[5]);
+    buf[6] = vqsubq_s16(step1[1], step1[6]);
+    buf[7] = vqsubq_s16(step1[0], step2[7]);
 }
 
-#[inline(always)]
-unsafe fn idct8_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: int16x8_t = core::mem::zeroed();
-    let mut t32: [int32x4_t; 2] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct8_low1_neon(buf: &mut [int16x8_t; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: int16x8_t = vdupq_n_s16(0);
+    let mut t32: [int32x4_t; 2] = [vdupq_n_s32(0); 2];
 
     // stage 1
     // stage 2
     // stage 3
-    t32[0] = vmull_n_s16(vget_low_s16((*in_.add(0))), ((*cospi.add(32) as i16) as i16));
-    t32[1] = vmull_n_s16(vget_high_s16((*in_.add(0))), ((*cospi.add(32) as i16) as i16));
+    t32[0] = vmull_n_s16(vget_low_s16(buf[0]), ((cospi[32] as i16) as i16));
+    t32[1] = vmull_n_s16(vget_high_s16(buf[0]), ((cospi[32] as i16) as i16));
 
     step1 = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
 
     // stage 4
     // stage 5
-    *out.add(0) = step1;
-    *out.add(1) = step1;
-    *out.add(2) = step1;
-    *out.add(3) = step1;
-    *out.add(4) = step1;
-    *out.add(5) = step1;
-    *out.add(6) = step1;
-    *out.add(7) = step1;
+    buf[0] = step1;
+    buf[1] = step1;
+    buf[2] = step1;
+    buf[3] = step1;
+    buf[4] = step1;
+    buf[5] = step1;
+    buf[6] = step1;
+    buf[7] = step1;
 }
 
-#[inline(always)]
-unsafe fn round_shift_array_16_neon(mut arr: *mut int16x8_t, mut size: i32, mut bit: i32) {
-    debug_assert!(size % 4 == 0);
+#[inline]
+#[target_feature(enable = "neon")]
+fn round_shift_array_16_neon(arr: &mut [int16x8_t], bit: i32) {
+    debug_assert!(arr.len() % 4 == 0);
     if bit == 0 {
         return;
     }
-    let dup_bits_n_16x8: int16x8_t = vdupq_n_s16(((-bit) as i16));
-    for i in 0..size {
-        *arr.offset((i) as isize) = vrshlq_s16((*arr.offset((i) as isize)), dup_bits_n_16x8);
+    let dup_bits_n_16x8: int16x8_t = vdupq_n_s16((-bit) as i16);
+    for elem in arr.iter_mut() {
+        *elem = vrshlq_s16(*elem, dup_bits_n_16x8);
     }
 }
 
 #[inline(always)]
-unsafe fn flip_buf_ud_neon(mut input: *mut int16x8_t, mut size: i32) {
-    let mut temp: [int16x8_t; 8] = core::mem::zeroed();
-    for i in 0..size {
-        temp[(i) as usize] = (*input.offset((size - 1 - i) as isize));
-    }
-    for i in 0..size {
-        *input.offset((i) as isize) = temp[(i) as usize];
-    }
+fn flip_buf_ud_8_neon(input: &mut [int16x8_t; 8]) {
+    input.reverse();
 }
 
-#[inline(always)]
-unsafe fn load_buffer_32bit_to_16bit_neon(mut input: *const i32, mut stride: i32, mut a: *mut int16x8_t, mut out_size: i32) {
-    for i in 0..out_size {
-        *a.offset((i) as isize) = vcombine_s16(vmovn_s32(vld1q_s32(input)), vmovn_s32(vld1q_s32(input.add(4))));
-        input = input.offset(stride as isize);
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_buffer_32bit_to_16bit_neon<const STRIDE: usize>(
+    input: &[i32],
+    strip_idx: usize,
+    a: &mut [int16x8_t],
+) {
+    let strip_idx = strip_idx.min(STRIDE / 8 - 1);
+    for (dst, col) in a.iter_mut().zip(input.chunks_exact(STRIDE)) {
+        let strip: &[i32; 8] = &col.as_chunks::<8>().0[strip_idx];
+        let (lanes, _) = strip.as_chunks::<4>();
+        *dst = vcombine_s16(
+            vmovn_s32(load_s32x4(&lanes[0])),
+            vmovn_s32(load_s32x4(&lanes[1])),
+        );
     }
 }
 
 static sqrt_2_list: [i16; TX_SIZES] = [5793, 2 * 4096, 2 * 5793, 4 * 4096, 4 * 5793];
 
-#[inline(always)]
-unsafe fn identity_txfm_round_neon(mut input: *mut int16x8_t, mut output: *mut int16x8_t, mut txw_idx: i32, mut size: i8, mut bit: i32) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn identity_txfm_round_neon(buf: &mut [int16x8_t], txw_idx: i32, bit: i32) {
     let dup_bits_n_32x4: int32x4_t = vdupq_n_s32(-bit);
     let scale: int16x4_t = vdup_n_s16(sqrt_2_list[txw_idx as usize]);
-    let mut low_i16: int16x4_t = core::mem::zeroed();
-    let mut high_i16: int16x4_t = core::mem::zeroed();
-    let mut low_i32: int32x4_t = core::mem::zeroed();
-    let mut high_i32: int32x4_t = core::mem::zeroed();
-    for i in 0..size as i32 {
-        let temp_out_low: int32x4_t = vmull_s16(vget_low_s16((*input.offset((i) as isize))), scale);
-        let temp_out_high: int32x4_t = vmull_s16(vget_high_s16((*input.offset((i) as isize))), scale);
-        low_i32 = vrshlq_s32(vrshrq_n_s32(temp_out_low, 12), dup_bits_n_32x4);
-        high_i32 = vrshlq_s32(vrshrq_n_s32(temp_out_high, 12), dup_bits_n_32x4);
-        low_i16 = vqmovn_s32(low_i32);
-        high_i16 = vqmovn_s32(high_i32);
-        *output.offset((i) as isize) = vcombine_s16(low_i16, high_i16);
+    for elem in buf.iter_mut() {
+        let temp_out_low: int32x4_t = vmull_s16(vget_low_s16(*elem), scale);
+        let temp_out_high: int32x4_t = vmull_s16(vget_high_s16(*elem), scale);
+        let low_i32 = vrshlq_s32(vrshrq_n_s32(temp_out_low, 12), dup_bits_n_32x4);
+        let high_i32 = vrshlq_s32(vrshrq_n_s32(temp_out_high, 12), dup_bits_n_32x4);
+        let low_i16 = vqmovn_s32(low_i32);
+        let high_i16 = vqmovn_s32(high_i32);
+        *elem = vcombine_s16(low_i16, high_i16);
     }
 }
 
-#[inline(always)]
-unsafe fn round_shift_for_rect(mut input: *mut int16x8_t, mut output: *mut int16x8_t, mut size: i32) {
-    let mut out_low: int32x4_t = core::mem::zeroed();
-    let mut out_high: int32x4_t = core::mem::zeroed();
-    let mut low: int16x4_t = core::mem::zeroed();
-    let mut high: int16x4_t = core::mem::zeroed();
-
-    for z in 0..size {
-        out_low = vmull_n_s16(vget_low_s16((*input.offset((z) as isize))), (NewInvSqrt2 as i16));
-        out_high = vmull_n_s16(vget_high_s16((*input.offset((z) as isize))), (NewInvSqrt2 as i16));
-
-        low = vqrshrn_n_s32(out_low, NewSqrt2Bits);
-        high = vqrshrn_n_s32(out_high, NewSqrt2Bits);
-
-        *output.offset((z) as isize) = vcombine_s16(low, high);
+#[inline]
+#[target_feature(enable = "neon")]
+fn round_shift_for_rect(buf: &mut [int16x8_t]) {
+    for elem in buf.iter_mut() {
+        let out_low = vmull_n_s16(vget_low_s16(*elem), NewInvSqrt2 as i16);
+        let out_high = vmull_n_s16(vget_high_s16(*elem), NewInvSqrt2 as i16);
+        let low = vqrshrn_n_s32(out_low, NewSqrt2Bits);
+        let high = vqrshrn_n_s32(out_high, NewSqrt2Bits);
+        *elem = vcombine_s16(low, high);
     }
 }
 
-#[inline(always)]
-unsafe fn idct16_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: int16x8_t = core::mem::zeroed();
-    let mut t32: [int32x4_t; 2] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct16_low1_neon(buf: &mut [int16x8_t; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: int16x8_t = vdupq_n_s16(0);
+    let mut t32: [int32x4_t; 2] = [vdupq_n_s32(0); 2];
 
     // stage 4
 
-    t32[0] = vmull_n_s16(vget_low_s16((*in_.add(0))), (*cospi.add(32) as i16));
-    t32[1] = vmull_n_s16(vget_high_s16((*in_.add(0))), (*cospi.add(32) as i16));
+    t32[0] = vmull_n_s16(vget_low_s16(buf[0]), (cospi[32] as i16));
+    t32[1] = vmull_n_s16(vget_high_s16(buf[0]), (cospi[32] as i16));
     step1 = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
 
     // stage 6
     // stage 7
-    *out.add(0) = step1;
-    *out.add(1) = step1;
-    *out.add(2) = step1;
-    *out.add(3) = step1;
-    *out.add(4) = step1;
-    *out.add(5) = step1;
-    *out.add(6) = step1;
-    *out.add(7) = step1;
-    *out.add(8) = step1;
-    *out.add(9) = step1;
-    *out.add(10) = step1;
-    *out.add(11) = step1;
-    *out.add(12) = step1;
-    *out.add(13) = step1;
-    *out.add(14) = step1;
-    *out.add(15) = step1;
+    buf[0] = step1;
+    buf[1] = step1;
+    buf[2] = step1;
+    buf[3] = step1;
+    buf[4] = step1;
+    buf[5] = step1;
+    buf[6] = step1;
+    buf[7] = step1;
+    buf[8] = step1;
+    buf[9] = step1;
+    buf[10] = step1;
+    buf[11] = step1;
+    buf[12] = step1;
+    buf[13] = step1;
+    buf[14] = step1;
+    buf[15] = step1;
 }
 
-#[inline(always)]
-unsafe fn idct16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: [int16x8_t; 16] = core::mem::zeroed();
-    let mut step2: [int16x8_t; 16] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct16_neon(buf: &mut [int16x8_t; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: [int16x8_t; 16] = [vdupq_n_s16(0); 16];
+    let mut step2: [int16x8_t; 16] = [vdupq_n_s16(0); 16];
 
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(4) as i16) as i16), ((*cospi.add(60) as i16) as i16), ((*cospi.add(36) as i16) as i16), ((*cospi.add(28) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(20) as i16) as i16), ((*cospi.add(44) as i16) as i16), ((*cospi.add(52) as i16) as i16), ((*cospi.add(12) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
-    let c4: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+    let c0: int16x4_t = set_s16x4_neon(((cospi[4] as i16) as i16), ((cospi[60] as i16) as i16), ((cospi[36] as i16) as i16), ((cospi[28] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[20] as i16) as i16), ((cospi[44] as i16) as i16), ((cospi[52] as i16) as i16), ((cospi[12] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
+    let c4: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
     // stage 2
 
-    btf_16_lane_0_1_neon((*in_.add(1)), (*in_.add(15)), c0, &raw mut step2[15], &raw mut step2[8]);
-    btf_16_lane_2_3_neon((*in_.add(9)), (*in_.add(7)), c0, &raw mut step2[14], &raw mut step2[9]);
-    btf_16_lane_0_1_neon((*in_.add(5)), (*in_.add(11)), c1, &raw mut step2[13], &raw mut step2[10]);
-    btf_16_lane_2_3_neon((*in_.add(13)), (*in_.add(3)), c1, &raw mut step2[12], &raw mut step2[11]);
+    (step2[15], step2[8]) = btf_16_lane_0_1_neon(buf[1], buf[15], c0);
+    (step2[14], step2[9]) = btf_16_lane_2_3_neon(buf[9], buf[7], c0);
+    (step2[13], step2[10]) = btf_16_lane_0_1_neon(buf[5], buf[11], c1);
+    (step2[12], step2[11]) = btf_16_lane_2_3_neon(buf[13], buf[3], c1);
 
-    step2[0] = (*in_.add(0));
-    step2[1] = (*in_.add(8));
-    step2[2] = (*in_.add(4));
-    step2[3] = (*in_.add(12));
-    step2[4] = (*in_.add(2));
-    step2[5] = (*in_.add(10));
-    step2[6] = (*in_.add(6));
-    step2[7] = (*in_.add(14));
+    step2[0] = buf[0];
+    step2[1] = buf[8];
+    step2[2] = buf[4];
+    step2[3] = buf[12];
+    step2[4] = buf[2];
+    step2[5] = buf[10];
+    step2[6] = buf[6];
+    step2[7] = buf[14];
 
     // stage 3
 
-    btf_16_lane_0_1_neon(step2[4], step2[7], c2, &raw mut step1[7], &raw mut step1[4]);
-    btf_16_lane_2_3_neon(step2[5], step2[6], c2, &raw mut step1[6], &raw mut step1[5]);
+    (step1[7], step1[4]) = btf_16_lane_0_1_neon(step2[4], step2[7], c2);
+    (step1[6], step1[5]) = btf_16_lane_2_3_neon(step2[5], step2[6], c2);
 
     step1[0] = step2[0];
     step1[1] = step2[1];
@@ -754,10 +671,10 @@ unsafe fn idct16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 4
 
-    btf_16_lane_0_1_neon(step1[0], step1[1], c3, &raw mut step2[0], &raw mut step2[1]);
-    btf_16_lane_2_3_neon(step1[2], step1[3], c3, &raw mut step2[3], &raw mut step2[2]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &raw mut step2[14], &raw mut step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c4, &raw mut step2[10], &raw mut step2[13]);
+    (step2[0], step2[1]) = btf_16_lane_0_1_neon(step1[0], step1[1], c3);
+    (step2[3], step2[2]) = btf_16_lane_2_3_neon(step1[2], step1[3], c3);
+    (step2[14], step2[9]) = btf_16_lane_2_3_neon(step1[14], step1[9], c3);
+    (step2[10], step2[13]) = btf_16_lane_3_2_neon(step1[10], step1[13], c4);
 
     step2[4] = vqaddq_s16(step1[4], step1[5]);
     step2[5] = vqsubq_s16(step1[4], step1[5]);
@@ -770,7 +687,7 @@ unsafe fn idct16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 5
 
-    btf_16_lane_0_1_neon(step2[6], step2[5], c3, &raw mut step1[6], &raw mut step1[5]);
+    (step1[6], step1[5]) = btf_16_lane_0_1_neon(step2[6], step2[5], c3);
 
     step1[0] = vqaddq_s16(step2[0], step2[3]);
     step1[1] = vqaddq_s16(step2[1], step2[2]);
@@ -789,8 +706,8 @@ unsafe fn idct16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 6
 
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &raw mut step2[13], &raw mut step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &raw mut step2[12], &raw mut step2[11]);
+    (step2[13], step2[10]) = btf_16_lane_0_1_neon(step1[13], step1[10], c3);
+    (step2[12], step2[11]) = btf_16_lane_0_1_neon(step1[12], step1[11], c3);
 
     step2[0] = vqaddq_s16(step1[0], step1[7]);
     step2[1] = vqaddq_s16(step1[1], step1[6]);
@@ -806,49 +723,50 @@ unsafe fn idct16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
     step2[15] = step1[15];
 
     // stage 7
-    *out.add(0) = vqaddq_s16(step2[0], step2[15]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[14]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[13]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[12]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[11]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[10]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[9]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[8]);
-    *out.add(8) = vqsubq_s16(step2[7], step2[8]);
-    *out.add(9) = vqsubq_s16(step2[6], step2[9]);
-    *out.add(10) = vqsubq_s16(step2[5], step2[10]);
-    *out.add(11) = vqsubq_s16(step2[4], step2[11]);
-    *out.add(12) = vqsubq_s16(step2[3], step2[12]);
-    *out.add(13) = vqsubq_s16(step2[2], step2[13]);
-    *out.add(14) = vqsubq_s16(step2[1], step2[14]);
-    *out.add(15) = vqsubq_s16(step2[0], step2[15]);
+    buf[0] = vqaddq_s16(step2[0], step2[15]);
+    buf[1] = vqaddq_s16(step2[1], step2[14]);
+    buf[2] = vqaddq_s16(step2[2], step2[13]);
+    buf[3] = vqaddq_s16(step2[3], step2[12]);
+    buf[4] = vqaddq_s16(step2[4], step2[11]);
+    buf[5] = vqaddq_s16(step2[5], step2[10]);
+    buf[6] = vqaddq_s16(step2[6], step2[9]);
+    buf[7] = vqaddq_s16(step2[7], step2[8]);
+    buf[8] = vqsubq_s16(step2[7], step2[8]);
+    buf[9] = vqsubq_s16(step2[6], step2[9]);
+    buf[10] = vqsubq_s16(step2[5], step2[10]);
+    buf[11] = vqsubq_s16(step2[4], step2[11]);
+    buf[12] = vqsubq_s16(step2[3], step2[12]);
+    buf[13] = vqsubq_s16(step2[2], step2[13]);
+    buf[14] = vqsubq_s16(step2[1], step2[14]);
+    buf[15] = vqsubq_s16(step2[0], step2[15]);
 }
 
-#[inline(always)]
-unsafe fn idct16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: [int16x8_t; 16] = core::mem::zeroed();
-    let mut step2: [int16x8_t; 16] = core::mem::zeroed();
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct16_low8_neon(buf: &mut [int16x8_t; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: [int16x8_t; 16] = [vdupq_n_s16(0); 16];
+    let mut step2: [int16x8_t; 16] = [vdupq_n_s16(0); 16];
+    let c0: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
 
     // stage 1
     // stage 2
 
-    step2[0] = (*in_.add(0));
-    step2[2] = (*in_.add(4));
-    step2[4] = (*in_.add(2));
-    step2[6] = (*in_.add(6));
+    step2[0] = buf[0];
+    step2[2] = buf[4];
+    step2[4] = buf[2];
+    step2[6] = buf[6];
 
-    btf_16_neon((*in_.add(1)), (*cospi.add(60) as i16), (*cospi.add(4) as i16), &raw mut step2[8], &raw mut step2[15]);
-    btf_16_neon((*in_.add(7)), -(*cospi.add(36) as i16), (*cospi.add(28) as i16), &raw mut step2[9], &raw mut step2[14]);
-    btf_16_neon((*in_.add(5)), (*cospi.add(44) as i16), (*cospi.add(20) as i16), &raw mut step2[10], &raw mut step2[13]);
-    btf_16_neon((*in_.add(3)), -(*cospi.add(52) as i16), (*cospi.add(12) as i16), &raw mut step2[11], &raw mut step2[12]);
+    (step2[8], step2[15]) = btf_16_neon(buf[1], (cospi[60] as i16), (cospi[4] as i16));
+    (step2[9], step2[14]) = btf_16_neon(buf[7], -(cospi[36] as i16), (cospi[28] as i16));
+    (step2[10], step2[13]) = btf_16_neon(buf[5], (cospi[44] as i16), (cospi[20] as i16));
+    (step2[11], step2[12]) = btf_16_neon(buf[3], -(cospi[52] as i16), (cospi[12] as i16));
 
     // stage 3
 
-    btf_16_neon(step2[4], (*cospi.add(56) as i16), (*cospi.add(8) as i16), &raw mut step1[4], &raw mut step1[7]);
-    btf_16_neon(step2[6], -(*cospi.add(40) as i16), (*cospi.add(24) as i16), &raw mut step1[5], &raw mut step1[6]);
+    (step1[4], step1[7]) = btf_16_neon(step2[4], (cospi[56] as i16), (cospi[8] as i16));
+    (step1[5], step1[6]) = btf_16_neon(step2[6], -(cospi[40] as i16), (cospi[24] as i16));
 
     step1[0] = step2[0];
     step1[2] = step2[2];
@@ -863,10 +781,10 @@ unsafe fn idct16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 4
 
-    btf_16_neon(step1[0], (*cospi.add(32) as i16), (*cospi.add(32) as i16), &raw mut step2[0], &raw mut step2[1]);
-    btf_16_neon(step1[2], (*cospi.add(48) as i16), (*cospi.add(16) as i16), &raw mut step2[2], &raw mut step2[3]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c0, &raw mut step2[14], &raw mut step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c1, &raw mut step2[10], &raw mut step2[13]);
+    (step2[0], step2[1]) = btf_16_neon(step1[0], (cospi[32] as i16), (cospi[32] as i16));
+    (step2[2], step2[3]) = btf_16_neon(step1[2], (cospi[48] as i16), (cospi[16] as i16));
+    (step2[14], step2[9]) = btf_16_lane_2_3_neon(step1[14], step1[9], c0);
+    (step2[10], step2[13]) = btf_16_lane_3_2_neon(step1[10], step1[13], c1);
 
     step2[4] = vqaddq_s16(step1[4], step1[5]);
     step2[5] = vqsubq_s16(step1[4], step1[5]);
@@ -879,7 +797,7 @@ unsafe fn idct16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 5
 
-    btf_16_lane_0_1_neon(step2[6], step2[5], c0, &raw mut step1[6], &raw mut step1[5]);
+    (step1[6], step1[5]) = btf_16_lane_0_1_neon(step2[6], step2[5], c0);
     step1[0] = vqaddq_s16(step2[0], step2[3]);
     step1[1] = vqaddq_s16(step2[1], step2[2]);
     step1[2] = vqsubq_s16(step2[1], step2[2]);
@@ -896,8 +814,8 @@ unsafe fn idct16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
     step1[15] = vqaddq_s16(step2[15], step2[12]);
 
     // stage 6
-    btf_16_lane_0_1_neon(step1[13], step1[10], c0, &raw mut step2[13], &raw mut step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c0, &raw mut step2[12], &raw mut step2[11]);
+    (step2[13], step2[10]) = btf_16_lane_0_1_neon(step1[13], step1[10], c0);
+    (step2[12], step2[11]) = btf_16_lane_0_1_neon(step1[12], step1[11], c0);
 
     step2[0] = vqaddq_s16(step1[0], step1[7]);
     step2[1] = vqaddq_s16(step1[1], step1[6]);
@@ -914,81 +832,82 @@ unsafe fn idct16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 7
 
-    *out.add(0) = vqaddq_s16(step2[0], step2[15]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[14]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[13]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[12]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[11]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[10]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[9]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[8]);
-    *out.add(8) = vqsubq_s16(step2[7], step2[8]);
-    *out.add(9) = vqsubq_s16(step2[6], step2[9]);
-    *out.add(10) = vqsubq_s16(step2[5], step2[10]);
-    *out.add(11) = vqsubq_s16(step2[4], step2[11]);
-    *out.add(12) = vqsubq_s16(step2[3], step2[12]);
-    *out.add(13) = vqsubq_s16(step2[2], step2[13]);
-    *out.add(14) = vqsubq_s16(step2[1], step2[14]);
-    *out.add(15) = vqsubq_s16(step2[0], step2[15]);
+    buf[0] = vqaddq_s16(step2[0], step2[15]);
+    buf[1] = vqaddq_s16(step2[1], step2[14]);
+    buf[2] = vqaddq_s16(step2[2], step2[13]);
+    buf[3] = vqaddq_s16(step2[3], step2[12]);
+    buf[4] = vqaddq_s16(step2[4], step2[11]);
+    buf[5] = vqaddq_s16(step2[5], step2[10]);
+    buf[6] = vqaddq_s16(step2[6], step2[9]);
+    buf[7] = vqaddq_s16(step2[7], step2[8]);
+    buf[8] = vqsubq_s16(step2[7], step2[8]);
+    buf[9] = vqsubq_s16(step2[6], step2[9]);
+    buf[10] = vqsubq_s16(step2[5], step2[10]);
+    buf[11] = vqsubq_s16(step2[4], step2[11]);
+    buf[12] = vqsubq_s16(step2[3], step2[12]);
+    buf[13] = vqsubq_s16(step2[2], step2[13]);
+    buf[14] = vqsubq_s16(step2[1], step2[14]);
+    buf[15] = vqsubq_s16(step2[0], step2[15]);
 }
 
-#[inline(always)]
-unsafe fn iadst16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn iadst16_neon(buf: &mut [int16x8_t; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
 
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(2) as i16) as i16), ((*cospi.add(62) as i16) as i16), ((*cospi.add(10) as i16) as i16), ((*cospi.add(54) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(18) as i16) as i16), ((*cospi.add(46) as i16) as i16), ((*cospi.add(26) as i16) as i16), ((*cospi.add(38) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(34) as i16) as i16), ((*cospi.add(30) as i16) as i16), ((*cospi.add(42) as i16) as i16), ((*cospi.add(22) as i16) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(50) as i16) as i16), ((*cospi.add(14) as i16) as i16), ((*cospi.add(58) as i16) as i16), ((*cospi.add(6) as i16) as i16));
-    let c4: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c5: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+    let c0: int16x4_t = set_s16x4_neon(((cospi[2] as i16) as i16), ((cospi[62] as i16) as i16), ((cospi[10] as i16) as i16), ((cospi[54] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[18] as i16) as i16), ((cospi[46] as i16) as i16), ((cospi[26] as i16) as i16), ((cospi[38] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((cospi[34] as i16) as i16), ((cospi[30] as i16) as i16), ((cospi[42] as i16) as i16), ((cospi[22] as i16) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((cospi[50] as i16) as i16), ((cospi[14] as i16) as i16), ((cospi[58] as i16) as i16), ((cospi[6] as i16) as i16));
+    let c4: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c5: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
-    let mut x: [int16x8_t; 16] = core::mem::zeroed();
-    let mut t: [int16x8_t; 14] = core::mem::zeroed();
-    let mut s0: int16x8_t = core::mem::zeroed();
-    let mut s1: int16x8_t = core::mem::zeroed();
-    let mut s2: int16x8_t = core::mem::zeroed();
-    let mut s3: int16x8_t = core::mem::zeroed();
-    let mut s4: int16x8_t = core::mem::zeroed();
-    let mut s5: int16x8_t = core::mem::zeroed();
-    let mut s6: int16x8_t = core::mem::zeroed();
-    let mut s7: int16x8_t = core::mem::zeroed();
-    let mut s8: int16x8_t = core::mem::zeroed();
-    let mut s9: int16x8_t = core::mem::zeroed();
-    let mut s10: int16x8_t = core::mem::zeroed();
-    let mut s11: int16x8_t = core::mem::zeroed();
-    let mut s12: int16x8_t = core::mem::zeroed();
-    let mut s13: int16x8_t = core::mem::zeroed();
-    let mut s14: int16x8_t = core::mem::zeroed();
-    let mut s15: int16x8_t = core::mem::zeroed();
+    let mut x: [int16x8_t; 16] = [vdupq_n_s16(0); 16];
+    let mut t: [int16x8_t; 14] = [vdupq_n_s16(0); 14];
+    let mut s0: int16x8_t = vdupq_n_s16(0);
+    let mut s1: int16x8_t = vdupq_n_s16(0);
+    let mut s2: int16x8_t = vdupq_n_s16(0);
+    let mut s3: int16x8_t = vdupq_n_s16(0);
+    let mut s4: int16x8_t = vdupq_n_s16(0);
+    let mut s5: int16x8_t = vdupq_n_s16(0);
+    let mut s6: int16x8_t = vdupq_n_s16(0);
+    let mut s7: int16x8_t = vdupq_n_s16(0);
+    let mut s8: int16x8_t = vdupq_n_s16(0);
+    let mut s9: int16x8_t = vdupq_n_s16(0);
+    let mut s10: int16x8_t = vdupq_n_s16(0);
+    let mut s11: int16x8_t = vdupq_n_s16(0);
+    let mut s12: int16x8_t = vdupq_n_s16(0);
+    let mut s13: int16x8_t = vdupq_n_s16(0);
+    let mut s14: int16x8_t = vdupq_n_s16(0);
+    let mut s15: int16x8_t = vdupq_n_s16(0);
 
     // Stage 1
-    x[0] = (*in_.add(15));
-    x[1] = (*in_.add(0));
-    x[2] = (*in_.add(13));
-    x[3] = (*in_.add(2));
-    x[4] = (*in_.add(11));
-    x[5] = (*in_.add(4));
-    x[6] = (*in_.add(9));
-    x[7] = (*in_.add(6));
-    x[8] = (*in_.add(7));
-    x[9] = (*in_.add(8));
-    x[10] = (*in_.add(5));
-    x[11] = (*in_.add(10));
-    x[12] = (*in_.add(3));
-    x[13] = (*in_.add(12));
-    x[14] = (*in_.add(1));
-    x[15] = (*in_.add(14));
+    x[0] = buf[15];
+    x[1] = buf[0];
+    x[2] = buf[13];
+    x[3] = buf[2];
+    x[4] = buf[11];
+    x[5] = buf[4];
+    x[6] = buf[9];
+    x[7] = buf[6];
+    x[8] = buf[7];
+    x[9] = buf[8];
+    x[10] = buf[5];
+    x[11] = buf[10];
+    x[12] = buf[3];
+    x[13] = buf[12];
+    x[14] = buf[1];
+    x[15] = buf[14];
 
     // Stage 2
-    btf_16_lane_0_1_neon(x[0], x[1], c0, &raw mut s0, &raw mut s1);
-    btf_16_lane_2_3_neon(x[2], x[3], c0, &raw mut s2, &raw mut s3);
-    btf_16_lane_0_1_neon(x[4], x[5], c1, &raw mut s4, &raw mut s5);
-    btf_16_lane_2_3_neon(x[6], x[7], c1, &raw mut s6, &raw mut s7);
-    btf_16_lane_0_1_neon(x[8], x[9], c2, &raw mut s8, &raw mut s9);
-    btf_16_lane_2_3_neon(x[10], x[11], c2, &raw mut s10, &raw mut s11);
-    btf_16_lane_0_1_neon(x[12], x[13], c3, &raw mut s12, &raw mut s13);
-    btf_16_lane_2_3_neon(x[14], x[15], c3, &raw mut s14, &raw mut s15);
+    (s0, s1) = btf_16_lane_0_1_neon(x[0], x[1], c0);
+    (s2, s3) = btf_16_lane_2_3_neon(x[2], x[3], c0);
+    (s4, s5) = btf_16_lane_0_1_neon(x[4], x[5], c1);
+    (s6, s7) = btf_16_lane_2_3_neon(x[6], x[7], c1);
+    (s8, s9) = btf_16_lane_0_1_neon(x[8], x[9], c2);
+    (s10, s11) = btf_16_lane_2_3_neon(x[10], x[11], c2);
+    (s12, s13) = btf_16_lane_0_1_neon(x[12], x[13], c3);
+    (s14, s15) = btf_16_lane_2_3_neon(x[14], x[15], c3);
 
     // Stage 3
     x[0] = vqaddq_s16(s0, s8);
@@ -1017,10 +936,10 @@ unsafe fn iadst16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos
     t[5] = x[5];
     t[6] = x[6];
     t[7] = x[7];
-    btf_16_lane_0_1_neon(x[8], x[9], c4, &raw mut s8, &raw mut s9);
-    btf_16_lane_2_3_neon(x[10], x[11], c4, &raw mut s10, &raw mut s11);
-    btf_16_lane_1_0_neon(x[13], x[12], c4, &raw mut s13, &raw mut s12);
-    btf_16_lane_3_2_neon(x[15], x[14], c4, &raw mut s15, &raw mut s14);
+    (s8, s9) = btf_16_lane_0_1_neon(x[8], x[9], c4);
+    (s10, s11) = btf_16_lane_2_3_neon(x[10], x[11], c4);
+    (s13, s12) = btf_16_lane_1_0_neon(x[13], x[12], c4);
+    (s15, s14) = btf_16_lane_3_2_neon(x[15], x[14], c4);
 
     // Stage 5
     x[0] = vqaddq_s16(t[0], t[4]);
@@ -1045,14 +964,14 @@ unsafe fn iadst16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos
     t[1] = x[1];
     t[2] = x[2];
     t[3] = x[3];
-    btf_16_lane_2_3_neon(x[4], x[5], c5, &raw mut s4, &raw mut s5);
-    btf_16_lane_3_2_neon(x[7], x[6], c5, &raw mut s7, &raw mut s6);
+    (s4, s5) = btf_16_lane_2_3_neon(x[4], x[5], c5);
+    (s7, s6) = btf_16_lane_3_2_neon(x[7], x[6], c5);
     t[8] = x[8];
     t[9] = x[9];
     t[10] = x[10];
     t[11] = x[11];
-    btf_16_lane_2_3_neon(x[12], x[13], c5, &raw mut s12, &raw mut s13);
-    btf_16_lane_3_2_neon(x[15], x[14], c5, &raw mut s15, &raw mut s14);
+    (s12, s13) = btf_16_lane_2_3_neon(x[12], x[13], c5);
+    (s15, s14) = btf_16_lane_3_2_neon(x[15], x[14], c5);
 
     // Stage 7
     x[0] = vqaddq_s16(t[0], t[2]);
@@ -1073,52 +992,53 @@ unsafe fn iadst16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos
     x[15] = vqsubq_s16(s13, s15);
 
     // Stage 8
-    btf_16_half_neon(x.as_mut_ptr().add(2), c5);
-    btf_16_half_neon(x.as_mut_ptr().add(6), c5);
-    btf_16_half_neon(x.as_mut_ptr().add(10), c5);
-    btf_16_half_neon(x.as_mut_ptr().add(14), c5);
+    (x[2], x[3]) = btf_16_half_neon(x[2], x[3], c5);
+    (x[6], x[7]) = btf_16_half_neon(x[6], x[7], c5);
+    (x[10], x[11]) = btf_16_half_neon(x[10], x[11], c5);
+    (x[14], x[15]) = btf_16_half_neon(x[14], x[15], c5);
 
     // Stage 9
-    *out.add(0) = x[0];
-    *out.add(1) = vqnegq_s16(x[8]);
-    *out.add(2) = x[12];
-    *out.add(3) = vqnegq_s16(x[4]);
-    *out.add(4) = x[6];
-    *out.add(5) = vqnegq_s16(x[14]);
-    *out.add(6) = x[10];
-    *out.add(7) = vqnegq_s16(x[2]);
-    *out.add(8) = x[3];
-    *out.add(9) = vqnegq_s16(x[11]);
-    *out.add(10) = x[15];
-    *out.add(11) = vqnegq_s16(x[7]);
-    *out.add(12) = x[5];
-    *out.add(13) = vqnegq_s16(x[13]);
-    *out.add(14) = x[9];
-    *out.add(15) = vqnegq_s16(x[1]);
+    buf[0] = x[0];
+    buf[1] = vqnegq_s16(x[8]);
+    buf[2] = x[12];
+    buf[3] = vqnegq_s16(x[4]);
+    buf[4] = x[6];
+    buf[5] = vqnegq_s16(x[14]);
+    buf[6] = x[10];
+    buf[7] = vqnegq_s16(x[2]);
+    buf[8] = x[3];
+    buf[9] = vqnegq_s16(x[11]);
+    buf[10] = x[15];
+    buf[11] = vqnegq_s16(x[7]);
+    buf[12] = x[5];
+    buf[13] = vqnegq_s16(x[13]);
+    buf[14] = x[9];
+    buf[15] = vqnegq_s16(x[1]);
 }
 
-#[inline(always)]
-unsafe fn iadst16_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn iadst16_low1_neon(buf: &mut [int16x8_t; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let c0: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
-    let mut x: [int16x8_t; 16] = core::mem::zeroed();
-    let mut t: [int16x8_t; 10] = core::mem::zeroed();
-    let mut s0: int16x8_t = core::mem::zeroed();
-    let mut s1: int16x8_t = core::mem::zeroed();
-    let mut s4: int16x8_t = core::mem::zeroed();
-    let mut s5: int16x8_t = core::mem::zeroed();
-    let mut s8: int16x8_t = core::mem::zeroed();
-    let mut s9: int16x8_t = core::mem::zeroed();
-    let mut s12: int16x8_t = core::mem::zeroed();
-    let mut s13: int16x8_t = core::mem::zeroed();
+    let mut x: [int16x8_t; 16] = [vdupq_n_s16(0); 16];
+    let mut t: [int16x8_t; 10] = [vdupq_n_s16(0); 10];
+    let mut s0: int16x8_t = vdupq_n_s16(0);
+    let mut s1: int16x8_t = vdupq_n_s16(0);
+    let mut s4: int16x8_t = vdupq_n_s16(0);
+    let mut s5: int16x8_t = vdupq_n_s16(0);
+    let mut s8: int16x8_t = vdupq_n_s16(0);
+    let mut s9: int16x8_t = vdupq_n_s16(0);
+    let mut s12: int16x8_t = vdupq_n_s16(0);
+    let mut s13: int16x8_t = vdupq_n_s16(0);
 
     // Stage 1
-    x[1] = (*in_.add(0));
+    x[1] = buf[0];
 
     // Stage 2
-    btf_16_neon(x[1], (*cospi.add(62) as i16), -(*cospi.add(2) as i16), &raw mut s0, &raw mut s1);
+    (s0, s1) = btf_16_neon(x[1], (cospi[62] as i16), -(cospi[2] as i16));
 
     // Stage 3
     x[0] = s0;
@@ -1129,7 +1049,7 @@ unsafe fn iadst16_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     // Stage 4
     t[0] = x[0];
     t[1] = x[1];
-    btf_16_lane_0_1_neon(x[8], x[9], c0, &raw mut s8, &raw mut s9);
+    (s8, s9) = btf_16_lane_0_1_neon(x[8], x[9], c0);
 
     // Stage 5
     x[0] = t[0];
@@ -1144,10 +1064,10 @@ unsafe fn iadst16_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     // stage 6
     t[0] = x[0];
     t[1] = x[1];
-    btf_16_lane_2_3_neon(x[4], x[5], c1, &raw mut s4, &raw mut s5);
+    (s4, s5) = btf_16_lane_2_3_neon(x[4], x[5], c1);
     t[8] = x[8];
     t[9] = x[9];
-    btf_16_lane_2_3_neon(x[12], x[13], c1, &raw mut s12, &raw mut s13);
+    (s12, s13) = btf_16_lane_2_3_neon(x[12], x[13], c1);
 
     // Stage 7
     x[0] = t[0];
@@ -1168,76 +1088,77 @@ unsafe fn iadst16_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     x[15] = s13;
 
     // Stage 8
-    btf_16_half_neon(x.as_mut_ptr().add(2), c1);
-    btf_16_half_neon(x.as_mut_ptr().add(6), c1);
-    btf_16_half_neon(x.as_mut_ptr().add(10), c1);
-    btf_16_half_neon(x.as_mut_ptr().add(14), c1);
+    (x[2], x[3]) = btf_16_half_neon(x[2], x[3], c1);
+    (x[6], x[7]) = btf_16_half_neon(x[6], x[7], c1);
+    (x[10], x[11]) = btf_16_half_neon(x[10], x[11], c1);
+    (x[14], x[15]) = btf_16_half_neon(x[14], x[15], c1);
 
     // Stage 9
-    *out.add(0) = x[0];
-    *out.add(1) = vqnegq_s16(x[8]);
-    *out.add(2) = x[12];
-    *out.add(3) = vqnegq_s16(x[4]);
-    *out.add(4) = x[6];
-    *out.add(5) = vqnegq_s16(x[14]);
-    *out.add(6) = x[10];
-    *out.add(7) = vqnegq_s16(x[2]);
-    *out.add(8) = x[3];
-    *out.add(9) = vqnegq_s16(x[11]);
-    *out.add(10) = x[15];
-    *out.add(11) = vqnegq_s16(x[7]);
-    *out.add(12) = x[5];
-    *out.add(13) = vqnegq_s16(x[13]);
-    *out.add(14) = x[9];
-    *out.add(15) = vqnegq_s16(x[1]);
+    buf[0] = x[0];
+    buf[1] = vqnegq_s16(x[8]);
+    buf[2] = x[12];
+    buf[3] = vqnegq_s16(x[4]);
+    buf[4] = x[6];
+    buf[5] = vqnegq_s16(x[14]);
+    buf[6] = x[10];
+    buf[7] = vqnegq_s16(x[2]);
+    buf[8] = x[3];
+    buf[9] = vqnegq_s16(x[11]);
+    buf[10] = x[15];
+    buf[11] = vqnegq_s16(x[7]);
+    buf[12] = x[5];
+    buf[13] = vqnegq_s16(x[13]);
+    buf[14] = x[9];
+    buf[15] = vqnegq_s16(x[1]);
 }
 
-#[inline(always)]
-unsafe fn iadst16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn iadst16_low8_neon(buf: &mut [int16x8_t; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
 
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+    let c0: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
-    let mut x: [int16x8_t; 16] = core::mem::zeroed();
-    let mut t: [int16x8_t; 14] = core::mem::zeroed();
-    let mut s0: int16x8_t = core::mem::zeroed();
-    let mut s1: int16x8_t = core::mem::zeroed();
-    let mut s2: int16x8_t = core::mem::zeroed();
-    let mut s3: int16x8_t = core::mem::zeroed();
-    let mut s4: int16x8_t = core::mem::zeroed();
-    let mut s5: int16x8_t = core::mem::zeroed();
-    let mut s6: int16x8_t = core::mem::zeroed();
-    let mut s7: int16x8_t = core::mem::zeroed();
-    let mut s8: int16x8_t = core::mem::zeroed();
-    let mut s9: int16x8_t = core::mem::zeroed();
-    let mut s10: int16x8_t = core::mem::zeroed();
-    let mut s11: int16x8_t = core::mem::zeroed();
-    let mut s12: int16x8_t = core::mem::zeroed();
-    let mut s13: int16x8_t = core::mem::zeroed();
-    let mut s14: int16x8_t = core::mem::zeroed();
-    let mut s15: int16x8_t = core::mem::zeroed();
+    let mut x: [int16x8_t; 16] = [vdupq_n_s16(0); 16];
+    let mut t: [int16x8_t; 14] = [vdupq_n_s16(0); 14];
+    let mut s0: int16x8_t = vdupq_n_s16(0);
+    let mut s1: int16x8_t = vdupq_n_s16(0);
+    let mut s2: int16x8_t = vdupq_n_s16(0);
+    let mut s3: int16x8_t = vdupq_n_s16(0);
+    let mut s4: int16x8_t = vdupq_n_s16(0);
+    let mut s5: int16x8_t = vdupq_n_s16(0);
+    let mut s6: int16x8_t = vdupq_n_s16(0);
+    let mut s7: int16x8_t = vdupq_n_s16(0);
+    let mut s8: int16x8_t = vdupq_n_s16(0);
+    let mut s9: int16x8_t = vdupq_n_s16(0);
+    let mut s10: int16x8_t = vdupq_n_s16(0);
+    let mut s11: int16x8_t = vdupq_n_s16(0);
+    let mut s12: int16x8_t = vdupq_n_s16(0);
+    let mut s13: int16x8_t = vdupq_n_s16(0);
+    let mut s14: int16x8_t = vdupq_n_s16(0);
+    let mut s15: int16x8_t = vdupq_n_s16(0);
 
     // Stage 1
-    x[1] = (*in_.add(0));
-    x[3] = (*in_.add(2));
-    x[5] = (*in_.add(4));
-    x[7] = (*in_.add(6));
-    x[8] = (*in_.add(7));
-    x[10] = (*in_.add(5));
-    x[12] = (*in_.add(3));
-    x[14] = (*in_.add(1));
+    x[1] = buf[0];
+    x[3] = buf[2];
+    x[5] = buf[4];
+    x[7] = buf[6];
+    x[8] = buf[7];
+    x[10] = buf[5];
+    x[12] = buf[3];
+    x[14] = buf[1];
 
     // Stage 2
-    btf_16_neon(x[1], (*cospi.add(62) as i16), -(*cospi.add(2) as i16), &raw mut s0, &raw mut s1);
-    btf_16_neon(x[3], (*cospi.add(54) as i16), -(*cospi.add(10) as i16), &raw mut s2, &raw mut s3);
-    btf_16_neon(x[5], (*cospi.add(46) as i16), -(*cospi.add(18) as i16), &raw mut s4, &raw mut s5);
-    btf_16_neon(x[7], (*cospi.add(38) as i16), -(*cospi.add(26) as i16), &raw mut s6, &raw mut s7);
+    (s0, s1) = btf_16_neon(x[1], (cospi[62] as i16), -(cospi[2] as i16));
+    (s2, s3) = btf_16_neon(x[3], (cospi[54] as i16), -(cospi[10] as i16));
+    (s4, s5) = btf_16_neon(x[5], (cospi[46] as i16), -(cospi[18] as i16));
+    (s6, s7) = btf_16_neon(x[7], (cospi[38] as i16), -(cospi[26] as i16));
 
-    btf_16_neon(x[8], (*cospi.add(34) as i16), (*cospi.add(30) as i16), &raw mut s8, &raw mut s9);
-    btf_16_neon(x[10], (*cospi.add(42) as i16), (*cospi.add(22) as i16), &raw mut s10, &raw mut s11);
-    btf_16_neon(x[12], (*cospi.add(50) as i16), (*cospi.add(14) as i16), &raw mut s12, &raw mut s13);
-    btf_16_neon(x[14], (*cospi.add(58) as i16), (*cospi.add(6) as i16), &raw mut s14, &raw mut s15);
+    (s8, s9) = btf_16_neon(x[8], (cospi[34] as i16), (cospi[30] as i16));
+    (s10, s11) = btf_16_neon(x[10], (cospi[42] as i16), (cospi[22] as i16));
+    (s12, s13) = btf_16_neon(x[12], (cospi[50] as i16), (cospi[14] as i16));
+    (s14, s15) = btf_16_neon(x[14], (cospi[58] as i16), (cospi[6] as i16));
 
     // Stage 3
     x[0] = vqaddq_s16(s0, s8);
@@ -1266,10 +1187,10 @@ unsafe fn iadst16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     t[5] = x[5];
     t[6] = x[6];
     t[7] = x[7];
-    btf_16_lane_0_1_neon(x[8], x[9], c0, &raw mut s8, &raw mut s9);
-    btf_16_lane_2_3_neon(x[10], x[11], c0, &raw mut s10, &raw mut s11);
-    btf_16_lane_1_0_neon(x[13], x[12], c0, &raw mut s13, &raw mut s12);
-    btf_16_lane_3_2_neon(x[15], x[14], c0, &raw mut s15, &raw mut s14);
+    (s8, s9) = btf_16_lane_0_1_neon(x[8], x[9], c0);
+    (s10, s11) = btf_16_lane_2_3_neon(x[10], x[11], c0);
+    (s13, s12) = btf_16_lane_1_0_neon(x[13], x[12], c0);
+    (s15, s14) = btf_16_lane_3_2_neon(x[15], x[14], c0);
 
     // Stage 5
     x[0] = vqaddq_s16(t[0], t[4]);
@@ -1294,14 +1215,14 @@ unsafe fn iadst16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     t[1] = x[1];
     t[2] = x[2];
     t[3] = x[3];
-    btf_16_lane_2_3_neon(x[4], x[5], c1, &raw mut s4, &raw mut s5);
-    btf_16_lane_3_2_neon(x[7], x[6], c1, &raw mut s7, &raw mut s6);
+    (s4, s5) = btf_16_lane_2_3_neon(x[4], x[5], c1);
+    (s7, s6) = btf_16_lane_3_2_neon(x[7], x[6], c1);
     t[8] = x[8];
     t[9] = x[9];
     t[10] = x[10];
     t[11] = x[11];
-    btf_16_lane_2_3_neon(x[12], x[13], c1, &raw mut s12, &raw mut s13);
-    btf_16_lane_3_2_neon(x[15], x[14], c1, &raw mut s15, &raw mut s14);
+    (s12, s13) = btf_16_lane_2_3_neon(x[12], x[13], c1);
+    (s15, s14) = btf_16_lane_3_2_neon(x[15], x[14], c1);
 
     // Stage 7
     x[0] = vqaddq_s16(t[0], t[2]);
@@ -1322,81 +1243,82 @@ unsafe fn iadst16_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     x[15] = vqsubq_s16(s13, s15);
 
     // Stage 8
-    btf_16_half_neon(x.as_mut_ptr().add(2), c1);
-    btf_16_half_neon(x.as_mut_ptr().add(6), c1);
-    btf_16_half_neon(x.as_mut_ptr().add(10), c1);
-    btf_16_half_neon(x.as_mut_ptr().add(14), c1);
+    (x[2], x[3]) = btf_16_half_neon(x[2], x[3], c1);
+    (x[6], x[7]) = btf_16_half_neon(x[6], x[7], c1);
+    (x[10], x[11]) = btf_16_half_neon(x[10], x[11], c1);
+    (x[14], x[15]) = btf_16_half_neon(x[14], x[15], c1);
 
     // Stage 9
-    *out.add(0) = x[0];
-    *out.add(1) = vqnegq_s16(x[8]);
-    *out.add(2) = x[12];
-    *out.add(3) = vqnegq_s16(x[4]);
-    *out.add(4) = x[6];
-    *out.add(5) = vqnegq_s16(x[14]);
-    *out.add(6) = x[10];
-    *out.add(7) = vqnegq_s16(x[2]);
-    *out.add(8) = x[3];
-    *out.add(9) = vqnegq_s16(x[11]);
-    *out.add(10) = x[15];
-    *out.add(11) = vqnegq_s16(x[7]);
-    *out.add(12) = x[5];
-    *out.add(13) = vqnegq_s16(x[13]);
-    *out.add(14) = x[9];
-    *out.add(15) = vqnegq_s16(x[1]);
+    buf[0] = x[0];
+    buf[1] = vqnegq_s16(x[8]);
+    buf[2] = x[12];
+    buf[3] = vqnegq_s16(x[4]);
+    buf[4] = x[6];
+    buf[5] = vqnegq_s16(x[14]);
+    buf[6] = x[10];
+    buf[7] = vqnegq_s16(x[2]);
+    buf[8] = x[3];
+    buf[9] = vqnegq_s16(x[11]);
+    buf[10] = x[15];
+    buf[11] = vqnegq_s16(x[7]);
+    buf[12] = x[5];
+    buf[13] = vqnegq_s16(x[13]);
+    buf[14] = x[9];
+    buf[15] = vqnegq_s16(x[1]);
 }
 
-#[inline(always)]
-unsafe fn idct32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: [int16x8_t; 32] = core::mem::zeroed();
-    let mut step2: [int16x8_t; 32] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct32_neon(buf: &mut [int16x8_t; 32], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: [int16x8_t; 32] = [vdupq_n_s16(0); 32];
+    let mut step2: [int16x8_t; 32] = [vdupq_n_s16(0); 32];
 
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(2) as i16) as i16), ((*cospi.add(62) as i16) as i16), ((*cospi.add(34) as i16) as i16), ((*cospi.add(30) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(18) as i16) as i16), ((*cospi.add(46) as i16) as i16), ((*cospi.add(50) as i16) as i16), ((*cospi.add(14) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(10) as i16) as i16), ((*cospi.add(54) as i16) as i16), ((*cospi.add(42) as i16) as i16), ((*cospi.add(22) as i16) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(26) as i16) as i16), ((*cospi.add(38) as i16) as i16), ((*cospi.add(58) as i16) as i16), ((*cospi.add(6) as i16) as i16));
-    let c4: int16x4_t = set_s16x4_neon(((*cospi.add(4) as i16) as i16), ((*cospi.add(60) as i16) as i16), ((*cospi.add(36) as i16) as i16), ((*cospi.add(28) as i16) as i16));
-    let c5: int16x4_t = set_s16x4_neon(((*cospi.add(20) as i16) as i16), ((*cospi.add(44) as i16) as i16), ((*cospi.add(52) as i16) as i16), ((*cospi.add(12) as i16) as i16));
-    let c6: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c7: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
-    let c8: int16x4_t = set_s16x4_neon(((-(*cospi.add(8) as i16)) as i16), ((-(*cospi.add(56) as i16)) as i16), ((-(*cospi.add(40) as i16)) as i16), ((-(*cospi.add(24) as i16)) as i16));
-    let c9: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+    let c0: int16x4_t = set_s16x4_neon(((cospi[2] as i16) as i16), ((cospi[62] as i16) as i16), ((cospi[34] as i16) as i16), ((cospi[30] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[18] as i16) as i16), ((cospi[46] as i16) as i16), ((cospi[50] as i16) as i16), ((cospi[14] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((cospi[10] as i16) as i16), ((cospi[54] as i16) as i16), ((cospi[42] as i16) as i16), ((cospi[22] as i16) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((cospi[26] as i16) as i16), ((cospi[38] as i16) as i16), ((cospi[58] as i16) as i16), ((cospi[6] as i16) as i16));
+    let c4: int16x4_t = set_s16x4_neon(((cospi[4] as i16) as i16), ((cospi[60] as i16) as i16), ((cospi[36] as i16) as i16), ((cospi[28] as i16) as i16));
+    let c5: int16x4_t = set_s16x4_neon(((cospi[20] as i16) as i16), ((cospi[44] as i16) as i16), ((cospi[52] as i16) as i16), ((cospi[12] as i16) as i16));
+    let c6: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c7: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
+    let c8: int16x4_t = set_s16x4_neon(((-(cospi[8] as i16)) as i16), ((-(cospi[56] as i16)) as i16), ((-(cospi[40] as i16)) as i16), ((-(cospi[24] as i16)) as i16));
+    let c9: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
 
     // stage 2
 
-    btf_16_lane_0_1_neon((*in_.add(1)), (*in_.add(31)), c0, &raw mut step2[31], &raw mut step2[16]);
-    btf_16_lane_2_3_neon((*in_.add(17)), (*in_.add(15)), c0, &raw mut step2[30], &raw mut step2[17]);
-    btf_16_lane_0_1_neon((*in_.add(9)), (*in_.add(23)), c1, &raw mut step2[29], &raw mut step2[18]);
-    btf_16_lane_2_3_neon((*in_.add(25)), (*in_.add(7)), c1, &raw mut step2[28], &raw mut step2[19]);
-    btf_16_lane_0_1_neon((*in_.add(5)), (*in_.add(27)), c2, &raw mut step2[27], &raw mut step2[20]);
-    btf_16_lane_2_3_neon((*in_.add(21)), (*in_.add(11)), c2, &raw mut step2[26], &raw mut step2[21]);
-    btf_16_lane_0_1_neon((*in_.add(13)), (*in_.add(19)), c3, &raw mut step2[25], &raw mut step2[22]);
-    btf_16_lane_2_3_neon((*in_.add(29)), (*in_.add(3)), c3, &raw mut step2[24], &raw mut step2[23]);
+    (step2[31], step2[16]) = btf_16_lane_0_1_neon(buf[1], buf[31], c0);
+    (step2[30], step2[17]) = btf_16_lane_2_3_neon(buf[17], buf[15], c0);
+    (step2[29], step2[18]) = btf_16_lane_0_1_neon(buf[9], buf[23], c1);
+    (step2[28], step2[19]) = btf_16_lane_2_3_neon(buf[25], buf[7], c1);
+    (step2[27], step2[20]) = btf_16_lane_0_1_neon(buf[5], buf[27], c2);
+    (step2[26], step2[21]) = btf_16_lane_2_3_neon(buf[21], buf[11], c2);
+    (step2[25], step2[22]) = btf_16_lane_0_1_neon(buf[13], buf[19], c3);
+    (step2[24], step2[23]) = btf_16_lane_2_3_neon(buf[29], buf[3], c3);
 
-    step2[0] = (*in_.add(0));
-    step2[1] = (*in_.add(16));
-    step2[2] = (*in_.add(8));
-    step2[3] = (*in_.add(24));
-    step2[4] = (*in_.add(4));
-    step2[5] = (*in_.add(20));
-    step2[6] = (*in_.add(12));
-    step2[7] = (*in_.add(28));
-    step2[8] = (*in_.add(2));
-    step2[9] = (*in_.add(18));
-    step2[10] = (*in_.add(10));
-    step2[11] = (*in_.add(26));
-    step2[12] = (*in_.add(6));
-    step2[13] = (*in_.add(22));
-    step2[14] = (*in_.add(14));
-    step2[15] = (*in_.add(30));
+    step2[0] = buf[0];
+    step2[1] = buf[16];
+    step2[2] = buf[8];
+    step2[3] = buf[24];
+    step2[4] = buf[4];
+    step2[5] = buf[20];
+    step2[6] = buf[12];
+    step2[7] = buf[28];
+    step2[8] = buf[2];
+    step2[9] = buf[18];
+    step2[10] = buf[10];
+    step2[11] = buf[26];
+    step2[12] = buf[6];
+    step2[13] = buf[22];
+    step2[14] = buf[14];
+    step2[15] = buf[30];
 
     // stage 3
 
-    btf_16_lane_0_1_neon(step2[8], step2[15], c4, &raw mut step1[15], &raw mut step1[8]);
-    btf_16_lane_2_3_neon(step2[9], step2[14], c4, &raw mut step1[14], &raw mut step1[9]);
-    btf_16_lane_0_1_neon(step2[10], step2[13], c5, &raw mut step1[13], &raw mut step1[10]);
-    btf_16_lane_2_3_neon(step2[11], step2[12], c5, &raw mut step1[12], &raw mut step1[11]);
+    (step1[15], step1[8]) = btf_16_lane_0_1_neon(step2[8], step2[15], c4);
+    (step1[14], step1[9]) = btf_16_lane_2_3_neon(step2[9], step2[14], c4);
+    (step1[13], step1[10]) = btf_16_lane_0_1_neon(step2[10], step2[13], c5);
+    (step1[12], step1[11]) = btf_16_lane_2_3_neon(step2[11], step2[12], c5);
 
     step1[0] = step2[0];
     step1[1] = step2[1];
@@ -1426,12 +1348,12 @@ unsafe fn idct32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 4
 
-    btf_16_lane_0_1_neon(step1[4], step1[7], c6, &raw mut step2[7], &raw mut step2[4]);
-    btf_16_lane_2_3_neon(step1[5], step1[6], c6, &raw mut step2[6], &raw mut step2[5]);
-    btf_16_lane_0_1_neon(step1[30], step1[17], c6, &raw mut step2[30], &raw mut step2[17]);
-    btf_16_lane_1_0_neon(step1[18], step1[29], c8, &raw mut step2[18], &raw mut step2[29]);
-    btf_16_lane_2_3_neon(step1[26], step1[21], c6, &raw mut step2[26], &raw mut step2[21]);
-    btf_16_lane_3_2_neon(step1[22], step1[25], c8, &raw mut step2[22], &raw mut step2[25]);
+    (step2[7], step2[4]) = btf_16_lane_0_1_neon(step1[4], step1[7], c6);
+    (step2[6], step2[5]) = btf_16_lane_2_3_neon(step1[5], step1[6], c6);
+    (step2[30], step2[17]) = btf_16_lane_0_1_neon(step1[30], step1[17], c6);
+    (step2[18], step2[29]) = btf_16_lane_1_0_neon(step1[18], step1[29], c8);
+    (step2[26], step2[21]) = btf_16_lane_2_3_neon(step1[26], step1[21], c6);
+    (step2[22], step2[25]) = btf_16_lane_3_2_neon(step1[22], step1[25], c8);
 
     step2[0] = step1[0];
     step2[1] = step1[1];
@@ -1456,10 +1378,10 @@ unsafe fn idct32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 5
 
-    btf_16_lane_0_1_neon(step2[0], step2[1], c7, &raw mut step1[0], &raw mut step1[1]);
-    btf_16_lane_2_3_neon(step2[2], step2[3], c7, &raw mut step1[3], &raw mut step1[2]);
-    btf_16_lane_2_3_neon(step2[14], step2[9], c7, &raw mut step1[14], &raw mut step1[9]);
-    btf_16_lane_3_2_neon(step2[10], step2[13], c9, &raw mut step1[10], &raw mut step1[13]);
+    (step1[0], step1[1]) = btf_16_lane_0_1_neon(step2[0], step2[1], c7);
+    (step1[3], step1[2]) = btf_16_lane_2_3_neon(step2[2], step2[3], c7);
+    (step1[14], step1[9]) = btf_16_lane_2_3_neon(step2[14], step2[9], c7);
+    (step1[10], step1[13]) = btf_16_lane_3_2_neon(step2[10], step2[13], c9);
 
     step1[4] = vqaddq_s16(step2[4], step2[5]);
     step1[5] = vqsubq_s16(step2[4], step2[5]);
@@ -1488,11 +1410,11 @@ unsafe fn idct32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 6
 
-    btf_16_lane_0_1_neon(step1[6], step1[5], c7, &raw mut step2[6], &raw mut step2[5]);
-    btf_16_lane_2_3_neon(step1[29], step1[18], c7, &raw mut step2[29], &raw mut step2[18]);
-    btf_16_lane_2_3_neon(step1[28], step1[19], c7, &raw mut step2[28], &raw mut step2[19]);
-    btf_16_lane_3_2_neon(step1[20], step1[27], c9, &raw mut step2[20], &raw mut step2[27]);
-    btf_16_lane_3_2_neon(step1[21], step1[26], c9, &raw mut step2[21], &raw mut step2[26]);
+    (step2[6], step2[5]) = btf_16_lane_0_1_neon(step1[6], step1[5], c7);
+    (step2[29], step2[18]) = btf_16_lane_2_3_neon(step1[29], step1[18], c7);
+    (step2[28], step2[19]) = btf_16_lane_2_3_neon(step1[28], step1[19], c7);
+    (step2[20], step2[27]) = btf_16_lane_3_2_neon(step1[20], step1[27], c9);
+    (step2[21], step2[26]) = btf_16_lane_3_2_neon(step1[21], step1[26], c9);
 
     step2[0] = vqaddq_s16(step1[0], step1[3]);
     step2[1] = vqaddq_s16(step1[1], step1[2]);
@@ -1519,8 +1441,8 @@ unsafe fn idct32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 7
 
-    btf_16_lane_0_1_neon(step2[13], step2[10], c7, &raw mut step1[13], &raw mut step1[10]);
-    btf_16_lane_0_1_neon(step2[12], step2[11], c7, &raw mut step1[12], &raw mut step1[11]);
+    (step1[13], step1[10]) = btf_16_lane_0_1_neon(step2[13], step2[10], c7);
+    (step1[12], step1[11]) = btf_16_lane_0_1_neon(step2[12], step2[11], c7);
 
     step1[0] = vqaddq_s16(step2[0], step2[7]);
     step1[1] = vqaddq_s16(step2[1], step2[6]);
@@ -1553,10 +1475,10 @@ unsafe fn idct32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 8
 
-    btf_16_lane_0_1_neon(step1[27], step1[20], c7, &raw mut step2[27], &raw mut step2[20]);
-    btf_16_lane_0_1_neon(step1[26], step1[21], c7, &raw mut step2[26], &raw mut step2[21]);
-    btf_16_lane_0_1_neon(step1[25], step1[22], c7, &raw mut step2[25], &raw mut step2[22]);
-    btf_16_lane_0_1_neon(step1[24], step1[23], c7, &raw mut step2[24], &raw mut step2[23]);
+    (step2[27], step2[20]) = btf_16_lane_0_1_neon(step1[27], step1[20], c7);
+    (step2[26], step2[21]) = btf_16_lane_0_1_neon(step1[26], step1[21], c7);
+    (step2[25], step2[22]) = btf_16_lane_0_1_neon(step1[25], step1[22], c7);
+    (step2[24], step2[23]) = btf_16_lane_0_1_neon(step1[24], step1[23], c7);
 
     step2[0] = vqaddq_s16(step1[0], step1[15]);
     step2[1] = vqaddq_s16(step1[1], step1[14]);
@@ -1585,45 +1507,46 @@ unsafe fn idct32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_
 
     // stage 9
 
-    *out.add(0) = vqaddq_s16(step2[0], step2[31]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[30]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[29]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[28]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[27]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[26]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[25]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[24]);
-    *out.add(8) = vqaddq_s16(step2[8], step2[23]);
-    *out.add(9) = vqaddq_s16(step2[9], step2[22]);
-    *out.add(10) = vqaddq_s16(step2[10], step2[21]);
-    *out.add(11) = vqaddq_s16(step2[11], step2[20]);
-    *out.add(12) = vqaddq_s16(step2[12], step2[19]);
-    *out.add(13) = vqaddq_s16(step2[13], step2[18]);
-    *out.add(14) = vqaddq_s16(step2[14], step2[17]);
-    *out.add(15) = vqaddq_s16(step2[15], step2[16]);
-    *out.add(16) = vqsubq_s16(step2[15], step2[16]);
-    *out.add(17) = vqsubq_s16(step2[14], step2[17]);
-    *out.add(18) = vqsubq_s16(step2[13], step2[18]);
-    *out.add(19) = vqsubq_s16(step2[12], step2[19]);
-    *out.add(20) = vqsubq_s16(step2[11], step2[20]);
-    *out.add(21) = vqsubq_s16(step2[10], step2[21]);
-    *out.add(22) = vqsubq_s16(step2[9], step2[22]);
-    *out.add(23) = vqsubq_s16(step2[8], step2[23]);
-    *out.add(24) = vqsubq_s16(step2[7], step2[24]);
-    *out.add(25) = vqsubq_s16(step2[6], step2[25]);
-    *out.add(26) = vqsubq_s16(step2[5], step2[26]);
-    *out.add(27) = vqsubq_s16(step2[4], step2[27]);
-    *out.add(28) = vqsubq_s16(step2[3], step2[28]);
-    *out.add(29) = vqsubq_s16(step2[2], step2[29]);
-    *out.add(30) = vqsubq_s16(step2[1], step2[30]);
-    *out.add(31) = vqsubq_s16(step2[0], step2[31]);
+    buf[0] = vqaddq_s16(step2[0], step2[31]);
+    buf[1] = vqaddq_s16(step2[1], step2[30]);
+    buf[2] = vqaddq_s16(step2[2], step2[29]);
+    buf[3] = vqaddq_s16(step2[3], step2[28]);
+    buf[4] = vqaddq_s16(step2[4], step2[27]);
+    buf[5] = vqaddq_s16(step2[5], step2[26]);
+    buf[6] = vqaddq_s16(step2[6], step2[25]);
+    buf[7] = vqaddq_s16(step2[7], step2[24]);
+    buf[8] = vqaddq_s16(step2[8], step2[23]);
+    buf[9] = vqaddq_s16(step2[9], step2[22]);
+    buf[10] = vqaddq_s16(step2[10], step2[21]);
+    buf[11] = vqaddq_s16(step2[11], step2[20]);
+    buf[12] = vqaddq_s16(step2[12], step2[19]);
+    buf[13] = vqaddq_s16(step2[13], step2[18]);
+    buf[14] = vqaddq_s16(step2[14], step2[17]);
+    buf[15] = vqaddq_s16(step2[15], step2[16]);
+    buf[16] = vqsubq_s16(step2[15], step2[16]);
+    buf[17] = vqsubq_s16(step2[14], step2[17]);
+    buf[18] = vqsubq_s16(step2[13], step2[18]);
+    buf[19] = vqsubq_s16(step2[12], step2[19]);
+    buf[20] = vqsubq_s16(step2[11], step2[20]);
+    buf[21] = vqsubq_s16(step2[10], step2[21]);
+    buf[22] = vqsubq_s16(step2[9], step2[22]);
+    buf[23] = vqsubq_s16(step2[8], step2[23]);
+    buf[24] = vqsubq_s16(step2[7], step2[24]);
+    buf[25] = vqsubq_s16(step2[6], step2[25]);
+    buf[26] = vqsubq_s16(step2[5], step2[26]);
+    buf[27] = vqsubq_s16(step2[4], step2[27]);
+    buf[28] = vqsubq_s16(step2[3], step2[28]);
+    buf[29] = vqsubq_s16(step2[2], step2[29]);
+    buf[30] = vqsubq_s16(step2[1], step2[30]);
+    buf[31] = vqsubq_s16(step2[0], step2[31]);
 }
 
-#[inline(always)]
-unsafe fn idct32_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: int16x8_t = core::mem::zeroed();
-    let mut t32: [int32x4_t; 2] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct32_low1_neon(buf: &mut [int16x8_t; 32], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: int16x8_t = vdupq_n_s16(0);
+    let mut t32: [int32x4_t; 2] = [vdupq_n_s32(0); 2];
 
     // stage 1
     // stage 2
@@ -1631,8 +1554,8 @@ unsafe fn idct32_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
     // stage 4
     // stage 5
 
-    t32[0] = vmull_n_s16(vget_low_s16((*in_.add(0))), (*cospi.add(32) as i16));
-    t32[1] = vmull_n_s16(vget_high_s16((*in_.add(0))), (*cospi.add(32) as i16));
+    t32[0] = vmull_n_s16(vget_low_s16(buf[0]), (cospi[32] as i16));
+    t32[1] = vmull_n_s16(vget_high_s16(buf[0]), (cospi[32] as i16));
     step1 = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
 
     // stage 6
@@ -1640,69 +1563,70 @@ unsafe fn idct32_low1_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
     // stage 8
     // stage 9
 
-    *out.add(0) = step1;
-    *out.add(1) = step1;
-    *out.add(2) = step1;
-    *out.add(3) = step1;
-    *out.add(4) = step1;
-    *out.add(5) = step1;
-    *out.add(6) = step1;
-    *out.add(7) = step1;
-    *out.add(8) = step1;
-    *out.add(9) = step1;
-    *out.add(10) = step1;
-    *out.add(11) = step1;
-    *out.add(12) = step1;
-    *out.add(13) = step1;
-    *out.add(14) = step1;
-    *out.add(15) = step1;
-    *out.add(16) = step1;
-    *out.add(17) = step1;
-    *out.add(18) = step1;
-    *out.add(19) = step1;
-    *out.add(20) = step1;
-    *out.add(21) = step1;
-    *out.add(22) = step1;
-    *out.add(23) = step1;
-    *out.add(24) = step1;
-    *out.add(25) = step1;
-    *out.add(26) = step1;
-    *out.add(27) = step1;
-    *out.add(28) = step1;
-    *out.add(29) = step1;
-    *out.add(30) = step1;
-    *out.add(31) = step1;
+    buf[0] = step1;
+    buf[1] = step1;
+    buf[2] = step1;
+    buf[3] = step1;
+    buf[4] = step1;
+    buf[5] = step1;
+    buf[6] = step1;
+    buf[7] = step1;
+    buf[8] = step1;
+    buf[9] = step1;
+    buf[10] = step1;
+    buf[11] = step1;
+    buf[12] = step1;
+    buf[13] = step1;
+    buf[14] = step1;
+    buf[15] = step1;
+    buf[16] = step1;
+    buf[17] = step1;
+    buf[18] = step1;
+    buf[19] = step1;
+    buf[20] = step1;
+    buf[21] = step1;
+    buf[22] = step1;
+    buf[23] = step1;
+    buf[24] = step1;
+    buf[25] = step1;
+    buf[26] = step1;
+    buf[27] = step1;
+    buf[28] = step1;
+    buf[29] = step1;
+    buf[30] = step1;
+    buf[31] = step1;
 }
 
-#[inline(always)]
-unsafe fn idct32_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: [int16x8_t; 32] = core::mem::zeroed();
-    let mut step2: [int16x8_t; 32] = core::mem::zeroed();
-    let mut t32: [int32x4_t; 16] = core::mem::zeroed();
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), (*cospi.add(48) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((-(*cospi.add(8) as i16)) as i16), ((-(*cospi.add(56) as i16)) as i16), ((-(*cospi.add(40) as i16)) as i16), ((-(*cospi.add(24) as i16)) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct32_low8_neon(buf: &mut [int16x8_t; 32], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: [int16x8_t; 32] = [vdupq_n_s16(0); 32];
+    let mut step2: [int16x8_t; 32] = [vdupq_n_s16(0); 32];
+    let mut t32: [int32x4_t; 16] = [vdupq_n_s32(0); 16];
+    let c0: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), (cospi[48] as i16));
+    let c2: int16x4_t = set_s16x4_neon(((-(cospi[8] as i16)) as i16), ((-(cospi[56] as i16)) as i16), ((-(cospi[40] as i16)) as i16), ((-(cospi[24] as i16)) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
     // stage 1
     // stage 2
 
-    step2[0] = (*in_.add(0));
-    step2[4] = (*in_.add(4));
-    step2[8] = (*in_.add(2));
-    step2[12] = (*in_.add(6));
+    step2[0] = buf[0];
+    step2[4] = buf[4];
+    step2[8] = buf[2];
+    step2[12] = buf[6];
 
-    btf_16_neon((*in_.add(1)), (*cospi.add(62) as i16), (*cospi.add(2) as i16), &raw mut step2[16], &raw mut step2[31]);
-    btf_16_neon((*in_.add(7)), -(*cospi.add(50) as i16), (*cospi.add(14) as i16), &raw mut step2[19], &raw mut step2[28]);
-    btf_16_neon((*in_.add(5)), (*cospi.add(54) as i16), (*cospi.add(10) as i16), &raw mut step2[20], &raw mut step2[27]);
-    btf_16_neon((*in_.add(3)), -(*cospi.add(58) as i16), (*cospi.add(6) as i16), &raw mut step2[23], &raw mut step2[24]);
+    (step2[16], step2[31]) = btf_16_neon(buf[1], (cospi[62] as i16), (cospi[2] as i16));
+    (step2[19], step2[28]) = btf_16_neon(buf[7], -(cospi[50] as i16), (cospi[14] as i16));
+    (step2[20], step2[27]) = btf_16_neon(buf[5], (cospi[54] as i16), (cospi[10] as i16));
+    (step2[23], step2[24]) = btf_16_neon(buf[3], -(cospi[58] as i16), (cospi[6] as i16));
 
     // stage 3
     step1[0] = step2[0];
     step1[4] = step2[4];
 
-    btf_16_neon(step2[8], (*cospi.add(60) as i16), (*cospi.add(4) as i16), &raw mut step1[8], &raw mut step1[15]);
-    btf_16_neon(step2[12], -(*cospi.add(52) as i16), (*cospi.add(12) as i16), &raw mut step1[11], &raw mut step1[12]);
+    (step1[8], step1[15]) = btf_16_neon(step2[8], (cospi[60] as i16), (cospi[4] as i16));
+    (step1[11], step1[12]) = btf_16_neon(step2[12], -(cospi[52] as i16), (cospi[12] as i16));
 
     step1[16] = step2[16];
     step1[17] = step2[16];
@@ -1723,11 +1647,11 @@ unsafe fn idct32_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 4
 
-    btf_16_neon(step1[4], (*cospi.add(56) as i16), (*cospi.add(8) as i16), &raw mut step2[4], &raw mut step2[7]);
-    btf_16_lane_0_1_neon(step1[30], step1[17], c0, &raw mut step2[30], &raw mut step2[17]);
-    btf_16_lane_1_0_neon(step1[18], step1[29], c2, &raw mut step2[18], &raw mut step2[29]);
-    btf_16_lane_2_3_neon(step1[26], step1[21], c0, &raw mut step2[26], &raw mut step2[21]);
-    btf_16_lane_3_2_neon(step1[22], step1[25], c2, &raw mut step2[22], &raw mut step2[25]);
+    (step2[4], step2[7]) = btf_16_neon(step1[4], (cospi[56] as i16), (cospi[8] as i16));
+    (step2[30], step2[17]) = btf_16_lane_0_1_neon(step1[30], step1[17], c0);
+    (step2[18], step2[29]) = btf_16_lane_1_0_neon(step1[18], step1[29], c2);
+    (step2[26], step2[21]) = btf_16_lane_2_3_neon(step1[26], step1[21], c0);
+    (step2[22], step2[25]) = btf_16_lane_3_2_neon(step1[22], step1[25], c2);
 
     step2[0] = step1[0];
     step2[8] = step1[8];
@@ -1749,12 +1673,12 @@ unsafe fn idct32_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 5
 
-    t32[0] = vmull_n_s16(vget_low_s16(step2[0]), (*cospi.add(32) as i16));
-    t32[1] = vmull_n_s16(vget_high_s16(step2[0]), (*cospi.add(32) as i16));
+    t32[0] = vmull_n_s16(vget_low_s16(step2[0]), (cospi[32] as i16));
+    t32[1] = vmull_n_s16(vget_high_s16(step2[0]), (cospi[32] as i16));
     step1[0] = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
 
-    btf_16_lane_2_3_neon(step2[14], step2[9], c1, &raw mut step1[14], &raw mut step1[9]);
-    btf_16_lane_3_2_neon(step2[10], step2[13], c3, &raw mut step1[10], &raw mut step1[13]);
+    (step1[14], step1[9]) = btf_16_lane_2_3_neon(step2[14], step2[9], c1);
+    (step1[10], step1[13]) = btf_16_lane_3_2_neon(step2[10], step2[13], c3);
 
     step1[4] = step2[4];
     step1[5] = step2[4];
@@ -1783,11 +1707,11 @@ unsafe fn idct32_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 6
 
-    btf_16_lane_0_1_neon(step1[6], step1[5], c1, &raw mut step2[6], &raw mut step2[5]);
-    btf_16_lane_2_3_neon(step1[29], step1[18], c1, &raw mut step2[29], &raw mut step2[18]);
-    btf_16_lane_2_3_neon(step1[28], step1[19], c1, &raw mut step2[28], &raw mut step2[19]);
-    btf_16_lane_3_2_neon(step1[20], step1[27], c3, &raw mut step2[20], &raw mut step2[27]);
-    btf_16_lane_3_2_neon(step1[21], step1[26], c3, &raw mut step2[21], &raw mut step2[26]);
+    (step2[6], step2[5]) = btf_16_lane_0_1_neon(step1[6], step1[5], c1);
+    (step2[29], step2[18]) = btf_16_lane_2_3_neon(step1[29], step1[18], c1);
+    (step2[28], step2[19]) = btf_16_lane_2_3_neon(step1[28], step1[19], c1);
+    (step2[20], step2[27]) = btf_16_lane_3_2_neon(step1[20], step1[27], c3);
+    (step2[21], step2[26]) = btf_16_lane_3_2_neon(step1[21], step1[26], c3);
 
     step2[0] = step1[0];
     step2[1] = step1[0];
@@ -1814,8 +1738,8 @@ unsafe fn idct32_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 7
 
-    btf_16_lane_0_1_neon(step2[13], step2[10], c1, &raw mut step1[13], &raw mut step1[10]);
-    btf_16_lane_0_1_neon(step2[12], step2[11], c1, &raw mut step1[12], &raw mut step1[11]);
+    (step1[13], step1[10]) = btf_16_lane_0_1_neon(step2[13], step2[10], c1);
+    (step1[12], step1[11]) = btf_16_lane_0_1_neon(step2[12], step2[11], c1);
 
     step1[0] = vqaddq_s16(step2[0], step2[7]);
     step1[1] = vqaddq_s16(step2[1], step2[6]);
@@ -1848,10 +1772,10 @@ unsafe fn idct32_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 8
 
-    btf_16_lane_0_1_neon(step1[27], step1[20], c1, &raw mut step2[27], &raw mut step2[20]);
-    btf_16_lane_0_1_neon(step1[26], step1[21], c1, &raw mut step2[26], &raw mut step2[21]);
-    btf_16_lane_0_1_neon(step1[25], step1[22], c1, &raw mut step2[25], &raw mut step2[22]);
-    btf_16_lane_0_1_neon(step1[24], step1[23], c1, &raw mut step2[24], &raw mut step2[23]);
+    (step2[27], step2[20]) = btf_16_lane_0_1_neon(step1[27], step1[20], c1);
+    (step2[26], step2[21]) = btf_16_lane_0_1_neon(step1[26], step1[21], c1);
+    (step2[25], step2[22]) = btf_16_lane_0_1_neon(step1[25], step1[22], c1);
+    (step2[24], step2[23]) = btf_16_lane_0_1_neon(step1[24], step1[23], c1);
 
     step2[0] = vqaddq_s16(step1[0], step1[15]);
     step2[1] = vqaddq_s16(step1[1], step1[14]);
@@ -1880,78 +1804,79 @@ unsafe fn idct32_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 9
 
-    *out.add(0) = vqaddq_s16(step2[0], step2[31]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[30]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[29]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[28]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[27]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[26]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[25]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[24]);
-    *out.add(8) = vqaddq_s16(step2[8], step2[23]);
-    *out.add(9) = vqaddq_s16(step2[9], step2[22]);
-    *out.add(10) = vqaddq_s16(step2[10], step2[21]);
-    *out.add(11) = vqaddq_s16(step2[11], step2[20]);
-    *out.add(12) = vqaddq_s16(step2[12], step2[19]);
-    *out.add(13) = vqaddq_s16(step2[13], step2[18]);
-    *out.add(14) = vqaddq_s16(step2[14], step2[17]);
-    *out.add(15) = vqaddq_s16(step2[15], step2[16]);
-    *out.add(16) = vqsubq_s16(step2[15], step2[16]);
-    *out.add(17) = vqsubq_s16(step2[14], step2[17]);
-    *out.add(18) = vqsubq_s16(step2[13], step2[18]);
-    *out.add(19) = vqsubq_s16(step2[12], step2[19]);
-    *out.add(20) = vqsubq_s16(step2[11], step2[20]);
-    *out.add(21) = vqsubq_s16(step2[10], step2[21]);
-    *out.add(22) = vqsubq_s16(step2[9], step2[22]);
-    *out.add(23) = vqsubq_s16(step2[8], step2[23]);
-    *out.add(24) = vqsubq_s16(step2[7], step2[24]);
-    *out.add(25) = vqsubq_s16(step2[6], step2[25]);
-    *out.add(26) = vqsubq_s16(step2[5], step2[26]);
-    *out.add(27) = vqsubq_s16(step2[4], step2[27]);
-    *out.add(28) = vqsubq_s16(step2[3], step2[28]);
-    *out.add(29) = vqsubq_s16(step2[2], step2[29]);
-    *out.add(30) = vqsubq_s16(step2[1], step2[30]);
-    *out.add(31) = vqsubq_s16(step2[0], step2[31]);
+    buf[0] = vqaddq_s16(step2[0], step2[31]);
+    buf[1] = vqaddq_s16(step2[1], step2[30]);
+    buf[2] = vqaddq_s16(step2[2], step2[29]);
+    buf[3] = vqaddq_s16(step2[3], step2[28]);
+    buf[4] = vqaddq_s16(step2[4], step2[27]);
+    buf[5] = vqaddq_s16(step2[5], step2[26]);
+    buf[6] = vqaddq_s16(step2[6], step2[25]);
+    buf[7] = vqaddq_s16(step2[7], step2[24]);
+    buf[8] = vqaddq_s16(step2[8], step2[23]);
+    buf[9] = vqaddq_s16(step2[9], step2[22]);
+    buf[10] = vqaddq_s16(step2[10], step2[21]);
+    buf[11] = vqaddq_s16(step2[11], step2[20]);
+    buf[12] = vqaddq_s16(step2[12], step2[19]);
+    buf[13] = vqaddq_s16(step2[13], step2[18]);
+    buf[14] = vqaddq_s16(step2[14], step2[17]);
+    buf[15] = vqaddq_s16(step2[15], step2[16]);
+    buf[16] = vqsubq_s16(step2[15], step2[16]);
+    buf[17] = vqsubq_s16(step2[14], step2[17]);
+    buf[18] = vqsubq_s16(step2[13], step2[18]);
+    buf[19] = vqsubq_s16(step2[12], step2[19]);
+    buf[20] = vqsubq_s16(step2[11], step2[20]);
+    buf[21] = vqsubq_s16(step2[10], step2[21]);
+    buf[22] = vqsubq_s16(step2[9], step2[22]);
+    buf[23] = vqsubq_s16(step2[8], step2[23]);
+    buf[24] = vqsubq_s16(step2[7], step2[24]);
+    buf[25] = vqsubq_s16(step2[6], step2[25]);
+    buf[26] = vqsubq_s16(step2[5], step2[26]);
+    buf[27] = vqsubq_s16(step2[4], step2[27]);
+    buf[28] = vqsubq_s16(step2[3], step2[28]);
+    buf[29] = vqsubq_s16(step2[2], step2[29]);
+    buf[30] = vqsubq_s16(step2[1], step2[30]);
+    buf[31] = vqsubq_s16(step2[0], step2[31]);
 }
 
-#[inline(always)]
-unsafe fn idct32_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: [int16x8_t; 32] = core::mem::zeroed();
-    let mut step2: [int16x8_t; 32] = core::mem::zeroed();
-    let mut t32: [int32x4_t; 16] = core::mem::zeroed();
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((-(*cospi.add(8) as i16)) as i16), ((-(*cospi.add(56) as i16)) as i16), ((-(*cospi.add(40) as i16)) as i16), ((-(*cospi.add(24) as i16)) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct32_low16_neon(buf: &mut [int16x8_t; 32], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: [int16x8_t; 32] = [vdupq_n_s16(0); 32];
+    let mut step2: [int16x8_t; 32] = [vdupq_n_s16(0); 32];
+    let mut t32: [int32x4_t; 16] = [vdupq_n_s32(0); 16];
+    let c0: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((-(cospi[8] as i16)) as i16), ((-(cospi[56] as i16)) as i16), ((-(cospi[40] as i16)) as i16), ((-(cospi[24] as i16)) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
 
     // stage 1
     // stage 2
 
-    btf_16_neon((*in_.add(1)), (*cospi.add(62) as i16), (*cospi.add(2) as i16), &raw mut step2[16], &raw mut step2[31]);
-    btf_16_neon((*in_.add(15)), -(*cospi.add(34) as i16), (*cospi.add(30) as i16), &raw mut step2[17], &raw mut step2[30]);
-    btf_16_neon((*in_.add(9)), (*cospi.add(46) as i16), (*cospi.add(18) as i16), &raw mut step2[18], &raw mut step2[29]);
-    btf_16_neon((*in_.add(7)), -(*cospi.add(50) as i16), (*cospi.add(14) as i16), &raw mut step2[19], &raw mut step2[28]);
-    btf_16_neon((*in_.add(5)), (*cospi.add(54) as i16), (*cospi.add(10) as i16), &raw mut step2[20], &raw mut step2[27]);
-    btf_16_neon((*in_.add(11)), -(*cospi.add(42) as i16), (*cospi.add(22) as i16), &raw mut step2[21], &raw mut step2[26]);
-    btf_16_neon((*in_.add(13)), (*cospi.add(38) as i16), (*cospi.add(26) as i16), &raw mut step2[22], &raw mut step2[25]);
-    btf_16_neon((*in_.add(3)), -(*cospi.add(58) as i16), (*cospi.add(6) as i16), &raw mut step2[23], &raw mut step2[24]);
+    (step2[16], step2[31]) = btf_16_neon(buf[1], (cospi[62] as i16), (cospi[2] as i16));
+    (step2[17], step2[30]) = btf_16_neon(buf[15], -(cospi[34] as i16), (cospi[30] as i16));
+    (step2[18], step2[29]) = btf_16_neon(buf[9], (cospi[46] as i16), (cospi[18] as i16));
+    (step2[19], step2[28]) = btf_16_neon(buf[7], -(cospi[50] as i16), (cospi[14] as i16));
+    (step2[20], step2[27]) = btf_16_neon(buf[5], (cospi[54] as i16), (cospi[10] as i16));
+    (step2[21], step2[26]) = btf_16_neon(buf[11], -(cospi[42] as i16), (cospi[22] as i16));
+    (step2[22], step2[25]) = btf_16_neon(buf[13], (cospi[38] as i16), (cospi[26] as i16));
+    (step2[23], step2[24]) = btf_16_neon(buf[3], -(cospi[58] as i16), (cospi[6] as i16));
 
-    step2[0] = (*in_.add(0));
-    step2[2] = (*in_.add(8));
-    step2[4] = (*in_.add(4));
-    step2[6] = (*in_.add(12));
-    step2[8] = (*in_.add(2));
-    step2[10] = (*in_.add(10));
-    step2[12] = (*in_.add(6));
-    step2[14] = (*in_.add(14));
+    step2[0] = buf[0];
+    step2[2] = buf[8];
+    step2[4] = buf[4];
+    step2[6] = buf[12];
+    step2[8] = buf[2];
+    step2[10] = buf[10];
+    step2[12] = buf[6];
+    step2[14] = buf[14];
 
     // stage 3
 
-    btf_16_neon(step2[8], (*cospi.add(60) as i16), (*cospi.add(4) as i16), &raw mut step1[8], &raw mut step1[15]);
-    btf_16_neon(step2[14], -(*cospi.add(36) as i16), (*cospi.add(28) as i16), &raw mut step1[9], &raw mut step1[14]);
-    btf_16_neon(step2[10], (*cospi.add(44) as i16), (*cospi.add(20) as i16), &raw mut step1[10], &raw mut step1[13]);
-    btf_16_neon(step2[12], -(*cospi.add(52) as i16), (*cospi.add(12) as i16), &raw mut step1[11], &raw mut step1[12]);
+    (step1[8], step1[15]) = btf_16_neon(step2[8], (cospi[60] as i16), (cospi[4] as i16));
+    (step1[9], step1[14]) = btf_16_neon(step2[14], -(cospi[36] as i16), (cospi[28] as i16));
+    (step1[10], step1[13]) = btf_16_neon(step2[10], (cospi[44] as i16), (cospi[20] as i16));
+    (step1[11], step1[12]) = btf_16_neon(step2[12], -(cospi[52] as i16), (cospi[12] as i16));
 
     step1[0] = step2[0];
     step1[2] = step2[2];
@@ -1976,12 +1901,12 @@ unsafe fn idct32_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 4
 
-    btf_16_neon(step1[4], (*cospi.add(56) as i16), (*cospi.add(8) as i16), &raw mut step2[4], &raw mut step2[7]);
-    btf_16_neon(step1[6], -(*cospi.add(40) as i16), (*cospi.add(24) as i16), &raw mut step2[5], &raw mut step2[6]);
-    btf_16_lane_0_1_neon(step1[30], step1[17], c0, &raw mut step2[30], &raw mut step2[17]);
-    btf_16_lane_1_0_neon(step1[18], step1[29], c2, &raw mut step2[18], &raw mut step2[29]);
-    btf_16_lane_2_3_neon(step1[26], step1[21], c0, &raw mut step2[26], &raw mut step2[21]);
-    btf_16_lane_3_2_neon(step1[22], step1[25], c2, &raw mut step2[22], &raw mut step2[25]);
+    (step2[4], step2[7]) = btf_16_neon(step1[4], (cospi[56] as i16), (cospi[8] as i16));
+    (step2[5], step2[6]) = btf_16_neon(step1[6], -(cospi[40] as i16), (cospi[24] as i16));
+    (step2[30], step2[17]) = btf_16_lane_0_1_neon(step1[30], step1[17], c0);
+    (step2[18], step2[29]) = btf_16_lane_1_0_neon(step1[18], step1[29], c2);
+    (step2[26], step2[21]) = btf_16_lane_2_3_neon(step1[26], step1[21], c0);
+    (step2[22], step2[25]) = btf_16_lane_3_2_neon(step1[22], step1[25], c2);
 
     step2[0] = step1[0];
     step2[2] = step1[2];
@@ -2004,14 +1929,14 @@ unsafe fn idct32_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 5
 
-    t32[0] = vmull_n_s16(vget_low_s16(step2[0]), (*cospi.add(32) as i16));
-    t32[1] = vmull_n_s16(vget_high_s16(step2[0]), (*cospi.add(32) as i16));
+    t32[0] = vmull_n_s16(vget_low_s16(step2[0]), (cospi[32] as i16));
+    t32[1] = vmull_n_s16(vget_high_s16(step2[0]), (cospi[32] as i16));
 
     step1[0] = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
 
-    btf_16_neon(step2[2], (*cospi.add(48) as i16), (*cospi.add(16) as i16), &raw mut step1[2], &raw mut step1[3]);
-    btf_16_lane_2_3_neon(step2[14], step2[9], c1, &raw mut step1[14], &raw mut step1[9]);
-    btf_16_lane_3_2_neon(step2[10], step2[13], c3, &raw mut step1[10], &raw mut step1[13]);
+    (step1[2], step1[3]) = btf_16_neon(step2[2], (cospi[48] as i16), (cospi[16] as i16));
+    (step1[14], step1[9]) = btf_16_lane_2_3_neon(step2[14], step2[9], c1);
+    (step1[10], step1[13]) = btf_16_lane_3_2_neon(step2[10], step2[13], c3);
 
     step1[4] = vqaddq_s16(step2[4], step2[5]);
     step1[5] = vqsubq_s16(step2[4], step2[5]);
@@ -2040,11 +1965,11 @@ unsafe fn idct32_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 6
 
-    btf_16_lane_0_1_neon(step1[6], step1[5], c1, &raw mut step2[6], &raw mut step2[5]);
-    btf_16_lane_2_3_neon(step1[29], step1[18], c1, &raw mut step2[29], &raw mut step2[18]);
-    btf_16_lane_2_3_neon(step1[28], step1[19], c1, &raw mut step2[28], &raw mut step2[19]);
-    btf_16_lane_3_2_neon(step1[20], step1[27], c3, &raw mut step2[20], &raw mut step2[27]);
-    btf_16_lane_3_2_neon(step1[21], step1[26], c3, &raw mut step2[21], &raw mut step2[26]);
+    (step2[6], step2[5]) = btf_16_lane_0_1_neon(step1[6], step1[5], c1);
+    (step2[29], step2[18]) = btf_16_lane_2_3_neon(step1[29], step1[18], c1);
+    (step2[28], step2[19]) = btf_16_lane_2_3_neon(step1[28], step1[19], c1);
+    (step2[20], step2[27]) = btf_16_lane_3_2_neon(step1[20], step1[27], c3);
+    (step2[21], step2[26]) = btf_16_lane_3_2_neon(step1[21], step1[26], c3);
 
     step2[0] = vqaddq_s16(step1[0], step1[3]);
     step2[1] = vqaddq_s16(step1[0], step1[2]);
@@ -2071,8 +1996,8 @@ unsafe fn idct32_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 7
 
-    btf_16_lane_0_1_neon(step2[13], step2[10], c1, &raw mut step1[13], &raw mut step1[10]);
-    btf_16_lane_0_1_neon(step2[12], step2[11], c1, &raw mut step1[12], &raw mut step1[11]);
+    (step1[13], step1[10]) = btf_16_lane_0_1_neon(step2[13], step2[10], c1);
+    (step1[12], step1[11]) = btf_16_lane_0_1_neon(step2[12], step2[11], c1);
 
     step1[0] = vqaddq_s16(step2[0], step2[7]);
     step1[1] = vqaddq_s16(step2[1], step2[6]);
@@ -2105,10 +2030,10 @@ unsafe fn idct32_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 8
 
-    btf_16_lane_0_1_neon(step1[27], step1[20], c1, &raw mut step2[27], &raw mut step2[20]);
-    btf_16_lane_0_1_neon(step1[26], step1[21], c1, &raw mut step2[26], &raw mut step2[21]);
-    btf_16_lane_0_1_neon(step1[25], step1[22], c1, &raw mut step2[25], &raw mut step2[22]);
-    btf_16_lane_0_1_neon(step1[24], step1[23], c1, &raw mut step2[24], &raw mut step2[23]);
+    (step2[27], step2[20]) = btf_16_lane_0_1_neon(step1[27], step1[20], c1);
+    (step2[26], step2[21]) = btf_16_lane_0_1_neon(step1[26], step1[21], c1);
+    (step2[25], step2[22]) = btf_16_lane_0_1_neon(step1[25], step1[22], c1);
+    (step2[24], step2[23]) = btf_16_lane_0_1_neon(step1[24], step1[23], c1);
 
     step2[0] = vqaddq_s16(step1[0], step1[15]);
     step2[1] = vqaddq_s16(step1[1], step1[14]);
@@ -2137,222 +2062,225 @@ unsafe fn idct32_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 9
 
-    *out.add(0) = vqaddq_s16(step2[0], step2[31]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[30]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[29]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[28]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[27]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[26]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[25]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[24]);
-    *out.add(8) = vqaddq_s16(step2[8], step2[23]);
-    *out.add(9) = vqaddq_s16(step2[9], step2[22]);
-    *out.add(10) = vqaddq_s16(step2[10], step2[21]);
-    *out.add(11) = vqaddq_s16(step2[11], step2[20]);
-    *out.add(12) = vqaddq_s16(step2[12], step2[19]);
-    *out.add(13) = vqaddq_s16(step2[13], step2[18]);
-    *out.add(14) = vqaddq_s16(step2[14], step2[17]);
-    *out.add(15) = vqaddq_s16(step2[15], step2[16]);
-    *out.add(16) = vqsubq_s16(step2[15], step2[16]);
-    *out.add(17) = vqsubq_s16(step2[14], step2[17]);
-    *out.add(18) = vqsubq_s16(step2[13], step2[18]);
-    *out.add(19) = vqsubq_s16(step2[12], step2[19]);
-    *out.add(20) = vqsubq_s16(step2[11], step2[20]);
-    *out.add(21) = vqsubq_s16(step2[10], step2[21]);
-    *out.add(22) = vqsubq_s16(step2[9], step2[22]);
-    *out.add(23) = vqsubq_s16(step2[8], step2[23]);
-    *out.add(24) = vqsubq_s16(step2[7], step2[24]);
-    *out.add(25) = vqsubq_s16(step2[6], step2[25]);
-    *out.add(26) = vqsubq_s16(step2[5], step2[26]);
-    *out.add(27) = vqsubq_s16(step2[4], step2[27]);
-    *out.add(28) = vqsubq_s16(step2[3], step2[28]);
-    *out.add(29) = vqsubq_s16(step2[2], step2[29]);
-    *out.add(30) = vqsubq_s16(step2[1], step2[30]);
-    *out.add(31) = vqsubq_s16(step2[0], step2[31]);
+    buf[0] = vqaddq_s16(step2[0], step2[31]);
+    buf[1] = vqaddq_s16(step2[1], step2[30]);
+    buf[2] = vqaddq_s16(step2[2], step2[29]);
+    buf[3] = vqaddq_s16(step2[3], step2[28]);
+    buf[4] = vqaddq_s16(step2[4], step2[27]);
+    buf[5] = vqaddq_s16(step2[5], step2[26]);
+    buf[6] = vqaddq_s16(step2[6], step2[25]);
+    buf[7] = vqaddq_s16(step2[7], step2[24]);
+    buf[8] = vqaddq_s16(step2[8], step2[23]);
+    buf[9] = vqaddq_s16(step2[9], step2[22]);
+    buf[10] = vqaddq_s16(step2[10], step2[21]);
+    buf[11] = vqaddq_s16(step2[11], step2[20]);
+    buf[12] = vqaddq_s16(step2[12], step2[19]);
+    buf[13] = vqaddq_s16(step2[13], step2[18]);
+    buf[14] = vqaddq_s16(step2[14], step2[17]);
+    buf[15] = vqaddq_s16(step2[15], step2[16]);
+    buf[16] = vqsubq_s16(step2[15], step2[16]);
+    buf[17] = vqsubq_s16(step2[14], step2[17]);
+    buf[18] = vqsubq_s16(step2[13], step2[18]);
+    buf[19] = vqsubq_s16(step2[12], step2[19]);
+    buf[20] = vqsubq_s16(step2[11], step2[20]);
+    buf[21] = vqsubq_s16(step2[10], step2[21]);
+    buf[22] = vqsubq_s16(step2[9], step2[22]);
+    buf[23] = vqsubq_s16(step2[8], step2[23]);
+    buf[24] = vqsubq_s16(step2[7], step2[24]);
+    buf[25] = vqsubq_s16(step2[6], step2[25]);
+    buf[26] = vqsubq_s16(step2[5], step2[26]);
+    buf[27] = vqsubq_s16(step2[4], step2[27]);
+    buf[28] = vqsubq_s16(step2[3], step2[28]);
+    buf[29] = vqsubq_s16(step2[2], step2[29]);
+    buf[30] = vqsubq_s16(step2[1], step2[30]);
+    buf[31] = vqsubq_s16(step2[0], step2[31]);
 }
 
-#[inline(always)]
-unsafe fn idct64_stage9_neon(mut step2: *mut int16x8_t, mut step1: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+#[inline]
+#[target_feature(enable = "neon")]
+fn idct64_stage9_neon(step2: &[int16x8_t; 64], step1: &mut [int16x8_t; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let c3: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
-    btf_16_lane_0_1_neon((*step2.add(27)), (*step2.add(20)), c3, step1.add(27), step1.add(20));
-    btf_16_lane_0_1_neon((*step2.add(26)), (*step2.add(21)), c3, step1.add(26), step1.add(21));
-    btf_16_lane_0_1_neon((*step2.add(25)), (*step2.add(22)), c3, step1.add(25), step1.add(22));
-    btf_16_lane_0_1_neon((*step2.add(24)), (*step2.add(23)), c3, step1.add(24), step1.add(23));
+    (step1[27], step1[20]) = btf_16_lane_0_1_neon(step2[27], step2[20], c3);
+    (step1[26], step1[21]) = btf_16_lane_0_1_neon(step2[26], step2[21], c3);
+    (step1[25], step1[22]) = btf_16_lane_0_1_neon(step2[25], step2[22], c3);
+    (step1[24], step1[23]) = btf_16_lane_0_1_neon(step2[24], step2[23], c3);
 
-    *step1.add(0) = vqaddq_s16((*step2.add(0)), (*step2.add(15)));
-    *step1.add(1) = vqaddq_s16((*step2.add(1)), (*step2.add(14)));
-    *step1.add(2) = vqaddq_s16((*step2.add(2)), (*step2.add(13)));
-    *step1.add(3) = vqaddq_s16((*step2.add(3)), (*step2.add(12)));
-    *step1.add(4) = vqaddq_s16((*step2.add(4)), (*step2.add(11)));
-    *step1.add(5) = vqaddq_s16((*step2.add(5)), (*step2.add(10)));
-    *step1.add(6) = vqaddq_s16((*step2.add(6)), (*step2.add(9)));
-    *step1.add(7) = vqaddq_s16((*step2.add(7)), (*step2.add(8)));
-    *step1.add(8) = vqsubq_s16((*step2.add(7)), (*step2.add(8)));
-    *step1.add(9) = vqsubq_s16((*step2.add(6)), (*step2.add(9)));
-    *step1.add(10) = vqsubq_s16((*step2.add(5)), (*step2.add(10)));
-    *step1.add(11) = vqsubq_s16((*step2.add(4)), (*step2.add(11)));
-    *step1.add(12) = vqsubq_s16((*step2.add(3)), (*step2.add(12)));
-    *step1.add(13) = vqsubq_s16((*step2.add(2)), (*step2.add(13)));
-    *step1.add(14) = vqsubq_s16((*step2.add(1)), (*step2.add(14)));
-    *step1.add(15) = vqsubq_s16((*step2.add(0)), (*step2.add(15)));
-    *step1.add(16) = (*step2.add(16));
-    *step1.add(17) = (*step2.add(17));
-    *step1.add(18) = (*step2.add(18));
-    *step1.add(19) = (*step2.add(19));
-    *step1.add(28) = (*step2.add(28));
-    *step1.add(29) = (*step2.add(29));
-    *step1.add(30) = (*step2.add(30));
-    *step1.add(31) = (*step2.add(31));
-    *step1.add(32) = vqaddq_s16((*step2.add(32)), (*step2.add(47)));
-    *step1.add(33) = vqaddq_s16((*step2.add(33)), (*step2.add(46)));
-    *step1.add(34) = vqaddq_s16((*step2.add(34)), (*step2.add(45)));
-    *step1.add(35) = vqaddq_s16((*step2.add(35)), (*step2.add(44)));
-    *step1.add(36) = vqaddq_s16((*step2.add(36)), (*step2.add(43)));
-    *step1.add(37) = vqaddq_s16((*step2.add(37)), (*step2.add(42)));
-    *step1.add(38) = vqaddq_s16((*step2.add(38)), (*step2.add(41)));
-    *step1.add(39) = vqaddq_s16((*step2.add(39)), (*step2.add(40)));
-    *step1.add(40) = vqsubq_s16((*step2.add(39)), (*step2.add(40)));
-    *step1.add(41) = vqsubq_s16((*step2.add(38)), (*step2.add(41)));
-    *step1.add(42) = vqsubq_s16((*step2.add(37)), (*step2.add(42)));
-    *step1.add(43) = vqsubq_s16((*step2.add(36)), (*step2.add(43)));
-    *step1.add(44) = vqsubq_s16((*step2.add(35)), (*step2.add(44)));
-    *step1.add(45) = vqsubq_s16((*step2.add(34)), (*step2.add(45)));
-    *step1.add(46) = vqsubq_s16((*step2.add(33)), (*step2.add(46)));
-    *step1.add(47) = vqsubq_s16((*step2.add(32)), (*step2.add(47)));
-    *step1.add(48) = vqsubq_s16((*step2.add(63)), (*step2.add(48)));
-    *step1.add(49) = vqsubq_s16((*step2.add(62)), (*step2.add(49)));
-    *step1.add(50) = vqsubq_s16((*step2.add(61)), (*step2.add(50)));
-    *step1.add(51) = vqsubq_s16((*step2.add(60)), (*step2.add(51)));
-    *step1.add(52) = vqsubq_s16((*step2.add(59)), (*step2.add(52)));
-    *step1.add(53) = vqsubq_s16((*step2.add(58)), (*step2.add(53)));
-    *step1.add(54) = vqsubq_s16((*step2.add(57)), (*step2.add(54)));
-    *step1.add(55) = vqsubq_s16((*step2.add(56)), (*step2.add(55)));
-    *step1.add(56) = vqaddq_s16((*step2.add(56)), (*step2.add(55)));
-    *step1.add(57) = vqaddq_s16((*step2.add(57)), (*step2.add(54)));
-    *step1.add(58) = vqaddq_s16((*step2.add(58)), (*step2.add(53)));
-    *step1.add(59) = vqaddq_s16((*step2.add(59)), (*step2.add(52)));
-    *step1.add(60) = vqaddq_s16((*step2.add(60)), (*step2.add(51)));
-    *step1.add(61) = vqaddq_s16((*step2.add(61)), (*step2.add(50)));
-    *step1.add(62) = vqaddq_s16((*step2.add(62)), (*step2.add(49)));
-    *step1.add(63) = vqaddq_s16((*step2.add(63)), (*step2.add(48)));
+    step1[0] = vqaddq_s16(step2[0], step2[15]);
+    step1[1] = vqaddq_s16(step2[1], step2[14]);
+    step1[2] = vqaddq_s16(step2[2], step2[13]);
+    step1[3] = vqaddq_s16(step2[3], step2[12]);
+    step1[4] = vqaddq_s16(step2[4], step2[11]);
+    step1[5] = vqaddq_s16(step2[5], step2[10]);
+    step1[6] = vqaddq_s16(step2[6], step2[9]);
+    step1[7] = vqaddq_s16(step2[7], step2[8]);
+    step1[8] = vqsubq_s16(step2[7], step2[8]);
+    step1[9] = vqsubq_s16(step2[6], step2[9]);
+    step1[10] = vqsubq_s16(step2[5], step2[10]);
+    step1[11] = vqsubq_s16(step2[4], step2[11]);
+    step1[12] = vqsubq_s16(step2[3], step2[12]);
+    step1[13] = vqsubq_s16(step2[2], step2[13]);
+    step1[14] = vqsubq_s16(step2[1], step2[14]);
+    step1[15] = vqsubq_s16(step2[0], step2[15]);
+    step1[16] = step2[16];
+    step1[17] = step2[17];
+    step1[18] = step2[18];
+    step1[19] = step2[19];
+    step1[28] = step2[28];
+    step1[29] = step2[29];
+    step1[30] = step2[30];
+    step1[31] = step2[31];
+    step1[32] = vqaddq_s16(step2[32], step2[47]);
+    step1[33] = vqaddq_s16(step2[33], step2[46]);
+    step1[34] = vqaddq_s16(step2[34], step2[45]);
+    step1[35] = vqaddq_s16(step2[35], step2[44]);
+    step1[36] = vqaddq_s16(step2[36], step2[43]);
+    step1[37] = vqaddq_s16(step2[37], step2[42]);
+    step1[38] = vqaddq_s16(step2[38], step2[41]);
+    step1[39] = vqaddq_s16(step2[39], step2[40]);
+    step1[40] = vqsubq_s16(step2[39], step2[40]);
+    step1[41] = vqsubq_s16(step2[38], step2[41]);
+    step1[42] = vqsubq_s16(step2[37], step2[42]);
+    step1[43] = vqsubq_s16(step2[36], step2[43]);
+    step1[44] = vqsubq_s16(step2[35], step2[44]);
+    step1[45] = vqsubq_s16(step2[34], step2[45]);
+    step1[46] = vqsubq_s16(step2[33], step2[46]);
+    step1[47] = vqsubq_s16(step2[32], step2[47]);
+    step1[48] = vqsubq_s16(step2[63], step2[48]);
+    step1[49] = vqsubq_s16(step2[62], step2[49]);
+    step1[50] = vqsubq_s16(step2[61], step2[50]);
+    step1[51] = vqsubq_s16(step2[60], step2[51]);
+    step1[52] = vqsubq_s16(step2[59], step2[52]);
+    step1[53] = vqsubq_s16(step2[58], step2[53]);
+    step1[54] = vqsubq_s16(step2[57], step2[54]);
+    step1[55] = vqsubq_s16(step2[56], step2[55]);
+    step1[56] = vqaddq_s16(step2[56], step2[55]);
+    step1[57] = vqaddq_s16(step2[57], step2[54]);
+    step1[58] = vqaddq_s16(step2[58], step2[53]);
+    step1[59] = vqaddq_s16(step2[59], step2[52]);
+    step1[60] = vqaddq_s16(step2[60], step2[51]);
+    step1[61] = vqaddq_s16(step2[61], step2[50]);
+    step1[62] = vqaddq_s16(step2[62], step2[49]);
+    step1[63] = vqaddq_s16(step2[63], step2[48]);
 }
 
-#[inline(always)]
-unsafe fn idct64_stage10_neon(mut step1: *mut int16x8_t, mut step2: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
+#[inline]
+#[target_feature(enable = "neon")]
+fn idct64_stage10_neon(step1: &[int16x8_t; 64], step2: &mut [int16x8_t; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let c3: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
 
-    btf_16_lane_0_1_neon((*step1.add(55)), (*step1.add(40)), c3, step2.add(55), step2.add(40));
-    btf_16_lane_0_1_neon((*step1.add(54)), (*step1.add(41)), c3, step2.add(54), step2.add(41));
-    btf_16_lane_0_1_neon((*step1.add(53)), (*step1.add(42)), c3, step2.add(53), step2.add(42));
-    btf_16_lane_0_1_neon((*step1.add(52)), (*step1.add(43)), c3, step2.add(52), step2.add(43));
-    btf_16_lane_0_1_neon((*step1.add(51)), (*step1.add(44)), c3, step2.add(51), step2.add(44));
-    btf_16_lane_0_1_neon((*step1.add(50)), (*step1.add(45)), c3, step2.add(50), step2.add(45));
-    btf_16_lane_0_1_neon((*step1.add(49)), (*step1.add(46)), c3, step2.add(49), step2.add(46));
-    btf_16_lane_0_1_neon((*step1.add(48)), (*step1.add(47)), c3, step2.add(48), step2.add(47));
+    (step2[55], step2[40]) = btf_16_lane_0_1_neon(step1[55], step1[40], c3);
+    (step2[54], step2[41]) = btf_16_lane_0_1_neon(step1[54], step1[41], c3);
+    (step2[53], step2[42]) = btf_16_lane_0_1_neon(step1[53], step1[42], c3);
+    (step2[52], step2[43]) = btf_16_lane_0_1_neon(step1[52], step1[43], c3);
+    (step2[51], step2[44]) = btf_16_lane_0_1_neon(step1[51], step1[44], c3);
+    (step2[50], step2[45]) = btf_16_lane_0_1_neon(step1[50], step1[45], c3);
+    (step2[49], step2[46]) = btf_16_lane_0_1_neon(step1[49], step1[46], c3);
+    (step2[48], step2[47]) = btf_16_lane_0_1_neon(step1[48], step1[47], c3);
 
-    *step2.add(0) = vqaddq_s16((*step1.add(0)), (*step1.add(31)));
-    *step2.add(1) = vqaddq_s16((*step1.add(1)), (*step1.add(30)));
-    *step2.add(2) = vqaddq_s16((*step1.add(2)), (*step1.add(29)));
-    *step2.add(3) = vqaddq_s16((*step1.add(3)), (*step1.add(28)));
-    *step2.add(4) = vqaddq_s16((*step1.add(4)), (*step1.add(27)));
-    *step2.add(5) = vqaddq_s16((*step1.add(5)), (*step1.add(26)));
-    *step2.add(6) = vqaddq_s16((*step1.add(6)), (*step1.add(25)));
-    *step2.add(7) = vqaddq_s16((*step1.add(7)), (*step1.add(24)));
-    *step2.add(8) = vqaddq_s16((*step1.add(8)), (*step1.add(23)));
-    *step2.add(9) = vqaddq_s16((*step1.add(9)), (*step1.add(22)));
-    *step2.add(10) = vqaddq_s16((*step1.add(10)), (*step1.add(21)));
-    *step2.add(11) = vqaddq_s16((*step1.add(11)), (*step1.add(20)));
-    *step2.add(12) = vqaddq_s16((*step1.add(12)), (*step1.add(19)));
-    *step2.add(13) = vqaddq_s16((*step1.add(13)), (*step1.add(18)));
-    *step2.add(14) = vqaddq_s16((*step1.add(14)), (*step1.add(17)));
-    *step2.add(15) = vqaddq_s16((*step1.add(15)), (*step1.add(16)));
-    *step2.add(16) = vqsubq_s16((*step1.add(15)), (*step1.add(16)));
-    *step2.add(17) = vqsubq_s16((*step1.add(14)), (*step1.add(17)));
-    *step2.add(18) = vqsubq_s16((*step1.add(13)), (*step1.add(18)));
-    *step2.add(19) = vqsubq_s16((*step1.add(12)), (*step1.add(19)));
-    *step2.add(20) = vqsubq_s16((*step1.add(11)), (*step1.add(20)));
-    *step2.add(21) = vqsubq_s16((*step1.add(10)), (*step1.add(21)));
-    *step2.add(22) = vqsubq_s16((*step1.add(9)), (*step1.add(22)));
-    *step2.add(23) = vqsubq_s16((*step1.add(8)), (*step1.add(23)));
-    *step2.add(24) = vqsubq_s16((*step1.add(7)), (*step1.add(24)));
-    *step2.add(25) = vqsubq_s16((*step1.add(6)), (*step1.add(25)));
-    *step2.add(26) = vqsubq_s16((*step1.add(5)), (*step1.add(26)));
-    *step2.add(27) = vqsubq_s16((*step1.add(4)), (*step1.add(27)));
-    *step2.add(28) = vqsubq_s16((*step1.add(3)), (*step1.add(28)));
-    *step2.add(29) = vqsubq_s16((*step1.add(2)), (*step1.add(29)));
-    *step2.add(30) = vqsubq_s16((*step1.add(1)), (*step1.add(30)));
-    *step2.add(31) = vqsubq_s16((*step1.add(0)), (*step1.add(31)));
-    *step2.add(32) = (*step1.add(32));
-    *step2.add(33) = (*step1.add(33));
-    *step2.add(34) = (*step1.add(34));
-    *step2.add(35) = (*step1.add(35));
-    *step2.add(36) = (*step1.add(36));
-    *step2.add(37) = (*step1.add(37));
-    *step2.add(38) = (*step1.add(38));
-    *step2.add(39) = (*step1.add(39));
-    *step2.add(56) = (*step1.add(56));
-    *step2.add(57) = (*step1.add(57));
-    *step2.add(58) = (*step1.add(58));
-    *step2.add(59) = (*step1.add(59));
-    *step2.add(60) = (*step1.add(60));
-    *step2.add(61) = (*step1.add(61));
-    *step2.add(62) = (*step1.add(62));
-    *step2.add(63) = (*step1.add(63));
+    step2[0] = vqaddq_s16(step1[0], step1[31]);
+    step2[1] = vqaddq_s16(step1[1], step1[30]);
+    step2[2] = vqaddq_s16(step1[2], step1[29]);
+    step2[3] = vqaddq_s16(step1[3], step1[28]);
+    step2[4] = vqaddq_s16(step1[4], step1[27]);
+    step2[5] = vqaddq_s16(step1[5], step1[26]);
+    step2[6] = vqaddq_s16(step1[6], step1[25]);
+    step2[7] = vqaddq_s16(step1[7], step1[24]);
+    step2[8] = vqaddq_s16(step1[8], step1[23]);
+    step2[9] = vqaddq_s16(step1[9], step1[22]);
+    step2[10] = vqaddq_s16(step1[10], step1[21]);
+    step2[11] = vqaddq_s16(step1[11], step1[20]);
+    step2[12] = vqaddq_s16(step1[12], step1[19]);
+    step2[13] = vqaddq_s16(step1[13], step1[18]);
+    step2[14] = vqaddq_s16(step1[14], step1[17]);
+    step2[15] = vqaddq_s16(step1[15], step1[16]);
+    step2[16] = vqsubq_s16(step1[15], step1[16]);
+    step2[17] = vqsubq_s16(step1[14], step1[17]);
+    step2[18] = vqsubq_s16(step1[13], step1[18]);
+    step2[19] = vqsubq_s16(step1[12], step1[19]);
+    step2[20] = vqsubq_s16(step1[11], step1[20]);
+    step2[21] = vqsubq_s16(step1[10], step1[21]);
+    step2[22] = vqsubq_s16(step1[9], step1[22]);
+    step2[23] = vqsubq_s16(step1[8], step1[23]);
+    step2[24] = vqsubq_s16(step1[7], step1[24]);
+    step2[25] = vqsubq_s16(step1[6], step1[25]);
+    step2[26] = vqsubq_s16(step1[5], step1[26]);
+    step2[27] = vqsubq_s16(step1[4], step1[27]);
+    step2[28] = vqsubq_s16(step1[3], step1[28]);
+    step2[29] = vqsubq_s16(step1[2], step1[29]);
+    step2[30] = vqsubq_s16(step1[1], step1[30]);
+    step2[31] = vqsubq_s16(step1[0], step1[31]);
+    step2[32] = step1[32];
+    step2[33] = step1[33];
+    step2[34] = step1[34];
+    step2[35] = step1[35];
+    step2[36] = step1[36];
+    step2[37] = step1[37];
+    step2[38] = step1[38];
+    step2[39] = step1[39];
+    step2[56] = step1[56];
+    step2[57] = step1[57];
+    step2[58] = step1[58];
+    step2[59] = step1[59];
+    step2[60] = step1[60];
+    step2[61] = step1[61];
+    step2[62] = step1[62];
+    step2[63] = step1[63];
 }
 
-#[inline(always)]
-unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step2: [int16x8_t; 64] = core::mem::zeroed();
-    let mut step1: [int16x8_t; 64] = core::mem::zeroed();
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(4) as i16) as i16), ((*cospi.add(60) as i16) as i16), ((*cospi.add(36) as i16) as i16), ((*cospi.add(28) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(20) as i16) as i16), ((*cospi.add(44) as i16) as i16), ((*cospi.add(52) as i16) as i16), ((*cospi.add(12) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
-    let c4: int16x4_t = set_s16x4_neon(((-(*cospi.add(4) as i16)) as i16), ((-(*cospi.add(60) as i16)) as i16), ((-(*cospi.add(36) as i16)) as i16), ((-(*cospi.add(28) as i16)) as i16));
-    let c5: int16x4_t = set_s16x4_neon(((-(*cospi.add(20) as i16)) as i16), ((-(*cospi.add(44) as i16)) as i16), ((-(*cospi.add(52) as i16)) as i16), ((-(*cospi.add(12) as i16)) as i16));
-    let c6: int16x4_t = set_s16x4_neon(((-(*cospi.add(8) as i16)) as i16), ((-(*cospi.add(56) as i16)) as i16), ((-(*cospi.add(40) as i16)) as i16), ((-(*cospi.add(24) as i16)) as i16));
-    let c7: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct64_low32_neon(buf: &mut [int16x8_t; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step2: [int16x8_t; 64] = [vdupq_n_s16(0); 64];
+    let mut step1: [int16x8_t; 64] = [vdupq_n_s16(0); 64];
+    let c0: int16x4_t = set_s16x4_neon(((cospi[4] as i16) as i16), ((cospi[60] as i16) as i16), ((cospi[36] as i16) as i16), ((cospi[28] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[20] as i16) as i16), ((cospi[44] as i16) as i16), ((cospi[52] as i16) as i16), ((cospi[12] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
+    let c4: int16x4_t = set_s16x4_neon(((-(cospi[4] as i16)) as i16), ((-(cospi[60] as i16)) as i16), ((-(cospi[36] as i16)) as i16), ((-(cospi[28] as i16)) as i16));
+    let c5: int16x4_t = set_s16x4_neon(((-(cospi[20] as i16)) as i16), ((-(cospi[44] as i16)) as i16), ((-(cospi[52] as i16)) as i16), ((-(cospi[12] as i16)) as i16));
+    let c6: int16x4_t = set_s16x4_neon(((-(cospi[8] as i16)) as i16), ((-(cospi[56] as i16)) as i16), ((-(cospi[40] as i16)) as i16), ((-(cospi[24] as i16)) as i16));
+    let c7: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
 
     // stage 1
     // stage 2
 
-    step2[0] = (*in_.add(0));
-    step2[2] = (*in_.add(16));
-    step2[4] = (*in_.add(8));
-    step2[6] = (*in_.add(24));
-    step2[8] = (*in_.add(4));
-    step2[10] = (*in_.add(20));
-    step2[12] = (*in_.add(12));
-    step2[14] = (*in_.add(28));
-    step2[16] = (*in_.add(2));
-    step2[18] = (*in_.add(18));
-    step2[20] = (*in_.add(10));
-    step2[22] = (*in_.add(26));
-    step2[24] = (*in_.add(6));
-    step2[26] = (*in_.add(22));
-    step2[28] = (*in_.add(14));
-    step2[30] = (*in_.add(30));
+    step2[0] = buf[0];
+    step2[2] = buf[16];
+    step2[4] = buf[8];
+    step2[6] = buf[24];
+    step2[8] = buf[4];
+    step2[10] = buf[20];
+    step2[12] = buf[12];
+    step2[14] = buf[28];
+    step2[16] = buf[2];
+    step2[18] = buf[18];
+    step2[20] = buf[10];
+    step2[22] = buf[26];
+    step2[24] = buf[6];
+    step2[26] = buf[22];
+    step2[28] = buf[14];
+    step2[30] = buf[30];
 
-    btf_16_neon((*in_.add(1)), (*cospi.add(63) as i16), (*cospi.add(1) as i16), &raw mut step2[32], &raw mut step2[63]);
-    btf_16_neon((*in_.add(31)), -(*cospi.add(33) as i16), (*cospi.add(31) as i16), &raw mut step2[33], &raw mut step2[62]);
-    btf_16_neon((*in_.add(17)), (*cospi.add(47) as i16), (*cospi.add(17) as i16), &raw mut step2[34], &raw mut step2[61]);
-    btf_16_neon((*in_.add(15)), -(*cospi.add(49) as i16), (*cospi.add(15) as i16), &raw mut step2[35], &raw mut step2[60]);
-    btf_16_neon((*in_.add(9)), (*cospi.add(55) as i16), (*cospi.add(9) as i16), &raw mut step2[36], &raw mut step2[59]);
-    btf_16_neon((*in_.add(23)), -(*cospi.add(41) as i16), (*cospi.add(23) as i16), &raw mut step2[37], &raw mut step2[58]);
-    btf_16_neon((*in_.add(25)), (*cospi.add(39) as i16), (*cospi.add(25) as i16), &raw mut step2[38], &raw mut step2[57]);
-    btf_16_neon((*in_.add(7)), -(*cospi.add(57) as i16), (*cospi.add(7) as i16), &raw mut step2[39], &raw mut step2[56]);
-    btf_16_neon((*in_.add(5)), (*cospi.add(59) as i16), (*cospi.add(5) as i16), &raw mut step2[40], &raw mut step2[55]);
-    btf_16_neon((*in_.add(27)), -(*cospi.add(37) as i16), (*cospi.add(27) as i16), &raw mut step2[41], &raw mut step2[54]);
-    btf_16_neon((*in_.add(21)), (*cospi.add(43) as i16), (*cospi.add(21) as i16), &raw mut step2[42], &raw mut step2[53]);
-    btf_16_neon((*in_.add(11)), -(*cospi.add(53) as i16), (*cospi.add(11) as i16), &raw mut step2[43], &raw mut step2[52]);
-    btf_16_neon((*in_.add(13)), (*cospi.add(51) as i16), (*cospi.add(13) as i16), &raw mut step2[44], &raw mut step2[51]);
-    btf_16_neon((*in_.add(19)), -(*cospi.add(45) as i16), (*cospi.add(19) as i16), &raw mut step2[45], &raw mut step2[50]);
-    btf_16_neon((*in_.add(29)), (*cospi.add(35) as i16), (*cospi.add(29) as i16), &raw mut step2[46], &raw mut step2[49]);
-    btf_16_neon((*in_.add(3)), -(*cospi.add(61) as i16), (*cospi.add(3) as i16), &raw mut step2[47], &raw mut step2[48]);
+    (step2[32], step2[63]) = btf_16_neon(buf[1], (cospi[63] as i16), (cospi[1] as i16));
+    (step2[33], step2[62]) = btf_16_neon(buf[31], -(cospi[33] as i16), (cospi[31] as i16));
+    (step2[34], step2[61]) = btf_16_neon(buf[17], (cospi[47] as i16), (cospi[17] as i16));
+    (step2[35], step2[60]) = btf_16_neon(buf[15], -(cospi[49] as i16), (cospi[15] as i16));
+    (step2[36], step2[59]) = btf_16_neon(buf[9], (cospi[55] as i16), (cospi[9] as i16));
+    (step2[37], step2[58]) = btf_16_neon(buf[23], -(cospi[41] as i16), (cospi[23] as i16));
+    (step2[38], step2[57]) = btf_16_neon(buf[25], (cospi[39] as i16), (cospi[25] as i16));
+    (step2[39], step2[56]) = btf_16_neon(buf[7], -(cospi[57] as i16), (cospi[7] as i16));
+    (step2[40], step2[55]) = btf_16_neon(buf[5], (cospi[59] as i16), (cospi[5] as i16));
+    (step2[41], step2[54]) = btf_16_neon(buf[27], -(cospi[37] as i16), (cospi[27] as i16));
+    (step2[42], step2[53]) = btf_16_neon(buf[21], (cospi[43] as i16), (cospi[21] as i16));
+    (step2[43], step2[52]) = btf_16_neon(buf[11], -(cospi[53] as i16), (cospi[11] as i16));
+    (step2[44], step2[51]) = btf_16_neon(buf[13], (cospi[51] as i16), (cospi[13] as i16));
+    (step2[45], step2[50]) = btf_16_neon(buf[19], -(cospi[45] as i16), (cospi[19] as i16));
+    (step2[46], step2[49]) = btf_16_neon(buf[29], (cospi[35] as i16), (cospi[29] as i16));
+    (step2[47], step2[48]) = btf_16_neon(buf[3], -(cospi[61] as i16), (cospi[3] as i16));
 
     // stage 3
 
@@ -2365,14 +2293,14 @@ unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     step1[12] = step2[12];
     step1[14] = step2[14];
 
-    btf_16_neon(step2[16], (*cospi.add(62) as i16), (*cospi.add(2) as i16), &raw mut step1[16], &raw mut step1[31]);
-    btf_16_neon(step2[30], -(*cospi.add(34) as i16), (*cospi.add(30) as i16), &raw mut step1[17], &raw mut step1[30]);
-    btf_16_neon(step2[18], (*cospi.add(46) as i16), (*cospi.add(18) as i16), &raw mut step1[18], &raw mut step1[29]);
-    btf_16_neon(step2[28], -(*cospi.add(50) as i16), (*cospi.add(14) as i16), &raw mut step1[19], &raw mut step1[28]);
-    btf_16_neon(step2[20], (*cospi.add(54) as i16), (*cospi.add(10) as i16), &raw mut step1[20], &raw mut step1[27]);
-    btf_16_neon(step2[26], -(*cospi.add(42) as i16), (*cospi.add(22) as i16), &raw mut step1[21], &raw mut step1[26]);
-    btf_16_neon(step2[22], (*cospi.add(38) as i16), (*cospi.add(26) as i16), &raw mut step1[22], &raw mut step1[25]);
-    btf_16_neon(step2[24], -(*cospi.add(58) as i16), (*cospi.add(6) as i16), &raw mut step1[23], &raw mut step1[24]);
+    (step1[16], step1[31]) = btf_16_neon(step2[16], (cospi[62] as i16), (cospi[2] as i16));
+    (step1[17], step1[30]) = btf_16_neon(step2[30], -(cospi[34] as i16), (cospi[30] as i16));
+    (step1[18], step1[29]) = btf_16_neon(step2[18], (cospi[46] as i16), (cospi[18] as i16));
+    (step1[19], step1[28]) = btf_16_neon(step2[28], -(cospi[50] as i16), (cospi[14] as i16));
+    (step1[20], step1[27]) = btf_16_neon(step2[20], (cospi[54] as i16), (cospi[10] as i16));
+    (step1[21], step1[26]) = btf_16_neon(step2[26], -(cospi[42] as i16), (cospi[22] as i16));
+    (step1[22], step1[25]) = btf_16_neon(step2[22], (cospi[38] as i16), (cospi[26] as i16));
+    (step1[23], step1[24]) = btf_16_neon(step2[24], -(cospi[58] as i16), (cospi[6] as i16));
 
     step1[32] = vqaddq_s16(step2[32], step2[33]);
     step1[33] = vqsubq_s16(step2[32], step2[33]);
@@ -2414,18 +2342,18 @@ unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     step2[4] = step1[4];
     step2[6] = step1[6];
 
-    btf_16_neon(step1[8], (*cospi.add(60) as i16), (*cospi.add(4) as i16), &raw mut step2[8], &raw mut step2[15]);
-    btf_16_neon(step1[14], -(*cospi.add(36) as i16), (*cospi.add(28) as i16), &raw mut step2[9], &raw mut step2[14]);
-    btf_16_neon(step1[10], (*cospi.add(44) as i16), (*cospi.add(20) as i16), &raw mut step2[10], &raw mut step2[13]);
-    btf_16_neon(step1[12], -(*cospi.add(52) as i16), (*cospi.add(12) as i16), &raw mut step2[11], &raw mut step2[12]);
-    btf_16_lane_0_1_neon(step1[62], step1[33], c0, &raw mut step2[62], &raw mut step2[33]);
-    btf_16_lane_1_0_neon(step1[34], step1[61], c4, &raw mut step2[34], &raw mut step2[61]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c0, &raw mut step2[58], &raw mut step2[37]);
-    btf_16_lane_3_2_neon(step1[38], step1[57], c4, &raw mut step2[38], &raw mut step2[57]);
-    btf_16_lane_0_1_neon(step1[54], step1[41], c1, &raw mut step2[54], &raw mut step2[41]);
-    btf_16_lane_1_0_neon(step1[42], step1[53], c5, &raw mut step2[42], &raw mut step2[53]);
-    btf_16_lane_2_3_neon(step1[50], step1[45], c1, &raw mut step2[50], &raw mut step2[45]);
-    btf_16_lane_3_2_neon(step1[46], step1[49], c5, &raw mut step2[46], &raw mut step2[49]);
+    (step2[8], step2[15]) = btf_16_neon(step1[8], (cospi[60] as i16), (cospi[4] as i16));
+    (step2[9], step2[14]) = btf_16_neon(step1[14], -(cospi[36] as i16), (cospi[28] as i16));
+    (step2[10], step2[13]) = btf_16_neon(step1[10], (cospi[44] as i16), (cospi[20] as i16));
+    (step2[11], step2[12]) = btf_16_neon(step1[12], -(cospi[52] as i16), (cospi[12] as i16));
+    (step2[62], step2[33]) = btf_16_lane_0_1_neon(step1[62], step1[33], c0);
+    (step2[34], step2[61]) = btf_16_lane_1_0_neon(step1[34], step1[61], c4);
+    (step2[58], step2[37]) = btf_16_lane_2_3_neon(step1[58], step1[37], c0);
+    (step2[38], step2[57]) = btf_16_lane_3_2_neon(step1[38], step1[57], c4);
+    (step2[54], step2[41]) = btf_16_lane_0_1_neon(step1[54], step1[41], c1);
+    (step2[42], step2[53]) = btf_16_lane_1_0_neon(step1[42], step1[53], c5);
+    (step2[50], step2[45]) = btf_16_lane_2_3_neon(step1[50], step1[45], c1);
+    (step2[46], step2[49]) = btf_16_lane_3_2_neon(step1[46], step1[49], c5);
 
     step2[16] = vqaddq_s16(step1[16], step1[17]);
     step2[17] = vqsubq_s16(step1[16], step1[17]);
@@ -2465,12 +2393,12 @@ unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     step1[0] = step2[0];
     step1[2] = step2[2];
 
-    btf_16_neon(step2[4], (*cospi.add(56) as i16), (*cospi.add(8) as i16), &raw mut step1[4], &raw mut step1[7]);
-    btf_16_neon(step2[6], -(*cospi.add(40) as i16), (*cospi.add(24) as i16), &raw mut step1[5], &raw mut step1[6]);
-    btf_16_lane_0_1_neon(step2[30], step2[17], c2, &raw mut step1[30], &raw mut step1[17]);
-    btf_16_lane_1_0_neon(step2[18], step2[29], c6, &raw mut step1[18], &raw mut step1[29]);
-    btf_16_lane_2_3_neon(step2[26], step2[21], c2, &raw mut step1[26], &raw mut step1[21]);
-    btf_16_lane_3_2_neon(step2[22], step2[25], c6, &raw mut step1[22], &raw mut step1[25]);
+    (step1[4], step1[7]) = btf_16_neon(step2[4], (cospi[56] as i16), (cospi[8] as i16));
+    (step1[5], step1[6]) = btf_16_neon(step2[6], -(cospi[40] as i16), (cospi[24] as i16));
+    (step1[30], step1[17]) = btf_16_lane_0_1_neon(step2[30], step2[17], c2);
+    (step1[18], step1[29]) = btf_16_lane_1_0_neon(step2[18], step2[29], c6);
+    (step1[26], step1[21]) = btf_16_lane_2_3_neon(step2[26], step2[21], c2);
+    (step1[22], step1[25]) = btf_16_lane_3_2_neon(step2[22], step2[25], c6);
 
     step1[8] = vqaddq_s16(step2[8], step2[9]);
     step1[9] = vqsubq_s16(step2[8], step2[9]);
@@ -2523,18 +2451,18 @@ unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 6
 
-    btf_16_neon(step1[0], (*cospi.add(32) as i16), (*cospi.add(32) as i16), &raw mut step2[0], &raw mut step2[1]);
-    btf_16_neon(step1[2], (*cospi.add(48) as i16), (*cospi.add(16) as i16), &raw mut step2[2], &raw mut step2[3]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &raw mut step2[14], &raw mut step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c7, &raw mut step2[10], &raw mut step2[13]);
-    btf_16_lane_0_1_neon(step1[61], step1[34], c2, &raw mut step2[61], &raw mut step2[34]);
-    btf_16_lane_0_1_neon(step1[60], step1[35], c2, &raw mut step2[60], &raw mut step2[35]);
-    btf_16_lane_1_0_neon(step1[36], step1[59], c6, &raw mut step2[36], &raw mut step2[59]);
-    btf_16_lane_1_0_neon(step1[37], step1[58], c6, &raw mut step2[37], &raw mut step2[58]);
-    btf_16_lane_2_3_neon(step1[53], step1[42], c2, &raw mut step2[53], &raw mut step2[42]);
-    btf_16_lane_2_3_neon(step1[52], step1[43], c2, &raw mut step2[52], &raw mut step2[43]);
-    btf_16_lane_3_2_neon(step1[44], step1[51], c6, &raw mut step2[44], &raw mut step2[51]);
-    btf_16_lane_3_2_neon(step1[45], step1[50], c6, &raw mut step2[45], &raw mut step2[50]);
+    (step2[0], step2[1]) = btf_16_neon(step1[0], (cospi[32] as i16), (cospi[32] as i16));
+    (step2[2], step2[3]) = btf_16_neon(step1[2], (cospi[48] as i16), (cospi[16] as i16));
+    (step2[14], step2[9]) = btf_16_lane_2_3_neon(step1[14], step1[9], c3);
+    (step2[10], step2[13]) = btf_16_lane_3_2_neon(step1[10], step1[13], c7);
+    (step2[61], step2[34]) = btf_16_lane_0_1_neon(step1[61], step1[34], c2);
+    (step2[60], step2[35]) = btf_16_lane_0_1_neon(step1[60], step1[35], c2);
+    (step2[36], step2[59]) = btf_16_lane_1_0_neon(step1[36], step1[59], c6);
+    (step2[37], step2[58]) = btf_16_lane_1_0_neon(step1[37], step1[58], c6);
+    (step2[53], step2[42]) = btf_16_lane_2_3_neon(step1[53], step1[42], c2);
+    (step2[52], step2[43]) = btf_16_lane_2_3_neon(step1[52], step1[43], c2);
+    (step2[44], step2[51]) = btf_16_lane_3_2_neon(step1[44], step1[51], c6);
+    (step2[45], step2[50]) = btf_16_lane_3_2_neon(step1[45], step1[50], c6);
 
     step2[4] = vqaddq_s16(step1[4], step1[5]);
     step2[5] = vqsubq_s16(step1[4], step1[5]);
@@ -2579,11 +2507,11 @@ unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 7
 
-    btf_16_lane_0_1_neon(step2[6], step2[5], c3, &raw mut step1[6], &raw mut step1[5]);
-    btf_16_lane_2_3_neon(step2[29], step2[18], c3, &raw mut step1[29], &raw mut step1[18]);
-    btf_16_lane_2_3_neon(step2[28], step2[19], c3, &raw mut step1[28], &raw mut step1[19]);
-    btf_16_lane_3_2_neon(step2[20], step2[27], c7, &raw mut step1[20], &raw mut step1[27]);
-    btf_16_lane_3_2_neon(step2[21], step2[26], c7, &raw mut step1[21], &raw mut step1[26]);
+    (step1[6], step1[5]) = btf_16_lane_0_1_neon(step2[6], step2[5], c3);
+    (step1[29], step1[18]) = btf_16_lane_2_3_neon(step2[29], step2[18], c3);
+    (step1[28], step1[19]) = btf_16_lane_2_3_neon(step2[28], step2[19], c3);
+    (step1[20], step1[27]) = btf_16_lane_3_2_neon(step2[20], step2[27], c7);
+    (step1[21], step1[26]) = btf_16_lane_3_2_neon(step2[21], step2[26], c7);
 
     step1[0] = vqaddq_s16(step2[0], step2[3]);
     step1[1] = vqaddq_s16(step2[1], step2[2]);
@@ -2642,16 +2570,16 @@ unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 8
 
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &raw mut step2[13], &raw mut step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &raw mut step2[12], &raw mut step2[11]);
-    btf_16_lane_2_3_neon(step1[59], step1[36], c3, &raw mut step2[59], &raw mut step2[36]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c3, &raw mut step2[58], &raw mut step2[37]);
-    btf_16_lane_2_3_neon(step1[57], step1[38], c3, &raw mut step2[57], &raw mut step2[38]);
-    btf_16_lane_2_3_neon(step1[56], step1[39], c3, &raw mut step2[56], &raw mut step2[39]);
-    btf_16_lane_3_2_neon(step1[40], step1[55], c7, &raw mut step2[40], &raw mut step2[55]);
-    btf_16_lane_3_2_neon(step1[41], step1[54], c7, &raw mut step2[41], &raw mut step2[54]);
-    btf_16_lane_3_2_neon(step1[42], step1[53], c7, &raw mut step2[42], &raw mut step2[53]);
-    btf_16_lane_3_2_neon(step1[43], step1[52], c7, &raw mut step2[43], &raw mut step2[52]);
+    (step2[13], step2[10]) = btf_16_lane_0_1_neon(step1[13], step1[10], c3);
+    (step2[12], step2[11]) = btf_16_lane_0_1_neon(step1[12], step1[11], c3);
+    (step2[59], step2[36]) = btf_16_lane_2_3_neon(step1[59], step1[36], c3);
+    (step2[58], step2[37]) = btf_16_lane_2_3_neon(step1[58], step1[37], c3);
+    (step2[57], step2[38]) = btf_16_lane_2_3_neon(step1[57], step1[38], c3);
+    (step2[56], step2[39]) = btf_16_lane_2_3_neon(step1[56], step1[39], c3);
+    (step2[40], step2[55]) = btf_16_lane_3_2_neon(step1[40], step1[55], c7);
+    (step2[41], step2[54]) = btf_16_lane_3_2_neon(step1[41], step1[54], c7);
+    (step2[42], step2[53]) = btf_16_lane_3_2_neon(step1[42], step1[53], c7);
+    (step2[43], step2[52]) = btf_16_lane_3_2_neon(step1[43], step1[52], c7);
 
     step2[0] = vqaddq_s16(step1[0], step1[7]);
     step2[1] = vqaddq_s16(step1[1], step1[6]);
@@ -2699,84 +2627,85 @@ unsafe fn idct64_low32_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     step2[63] = step1[63];
 
     // stage 9
-    idct64_stage9_neon(step2.as_mut_ptr(), step1.as_mut_ptr(), cos_bit);
+    idct64_stage9_neon(&step2, &mut step1, cos_bit);
 
     // stage 10
-    idct64_stage10_neon(step1.as_mut_ptr(), step2.as_mut_ptr(), cos_bit);
+    idct64_stage10_neon(&step1, &mut step2, cos_bit);
 
     // stage 11
 
-    *out.add(0) = vqaddq_s16(step2[0], step2[63]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[62]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[61]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[60]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[59]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[58]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[57]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[56]);
-    *out.add(8) = vqaddq_s16(step2[8], step2[55]);
-    *out.add(9) = vqaddq_s16(step2[9], step2[54]);
-    *out.add(10) = vqaddq_s16(step2[10], step2[53]);
-    *out.add(11) = vqaddq_s16(step2[11], step2[52]);
-    *out.add(12) = vqaddq_s16(step2[12], step2[51]);
-    *out.add(13) = vqaddq_s16(step2[13], step2[50]);
-    *out.add(14) = vqaddq_s16(step2[14], step2[49]);
-    *out.add(15) = vqaddq_s16(step2[15], step2[48]);
-    *out.add(16) = vqaddq_s16(step2[16], step2[47]);
-    *out.add(17) = vqaddq_s16(step2[17], step2[46]);
-    *out.add(18) = vqaddq_s16(step2[18], step2[45]);
-    *out.add(19) = vqaddq_s16(step2[19], step2[44]);
-    *out.add(20) = vqaddq_s16(step2[20], step2[43]);
-    *out.add(21) = vqaddq_s16(step2[21], step2[42]);
-    *out.add(22) = vqaddq_s16(step2[22], step2[41]);
-    *out.add(23) = vqaddq_s16(step2[23], step2[40]);
-    *out.add(24) = vqaddq_s16(step2[24], step2[39]);
-    *out.add(25) = vqaddq_s16(step2[25], step2[38]);
-    *out.add(26) = vqaddq_s16(step2[26], step2[37]);
-    *out.add(27) = vqaddq_s16(step2[27], step2[36]);
-    *out.add(28) = vqaddq_s16(step2[28], step2[35]);
-    *out.add(29) = vqaddq_s16(step2[29], step2[34]);
-    *out.add(30) = vqaddq_s16(step2[30], step2[33]);
-    *out.add(31) = vqaddq_s16(step2[31], step2[32]);
-    *out.add(32) = vqsubq_s16(step2[31], step2[32]);
-    *out.add(33) = vqsubq_s16(step2[30], step2[33]);
-    *out.add(34) = vqsubq_s16(step2[29], step2[34]);
-    *out.add(35) = vqsubq_s16(step2[28], step2[35]);
-    *out.add(36) = vqsubq_s16(step2[27], step2[36]);
-    *out.add(37) = vqsubq_s16(step2[26], step2[37]);
-    *out.add(38) = vqsubq_s16(step2[25], step2[38]);
-    *out.add(39) = vqsubq_s16(step2[24], step2[39]);
-    *out.add(40) = vqsubq_s16(step2[23], step2[40]);
-    *out.add(41) = vqsubq_s16(step2[22], step2[41]);
-    *out.add(42) = vqsubq_s16(step2[21], step2[42]);
-    *out.add(43) = vqsubq_s16(step2[20], step2[43]);
-    *out.add(44) = vqsubq_s16(step2[19], step2[44]);
-    *out.add(45) = vqsubq_s16(step2[18], step2[45]);
-    *out.add(46) = vqsubq_s16(step2[17], step2[46]);
-    *out.add(47) = vqsubq_s16(step2[16], step2[47]);
-    *out.add(48) = vqsubq_s16(step2[15], step2[48]);
-    *out.add(49) = vqsubq_s16(step2[14], step2[49]);
-    *out.add(50) = vqsubq_s16(step2[13], step2[50]);
-    *out.add(51) = vqsubq_s16(step2[12], step2[51]);
-    *out.add(52) = vqsubq_s16(step2[11], step2[52]);
-    *out.add(53) = vqsubq_s16(step2[10], step2[53]);
-    *out.add(54) = vqsubq_s16(step2[9], step2[54]);
-    *out.add(55) = vqsubq_s16(step2[8], step2[55]);
-    *out.add(56) = vqsubq_s16(step2[7], step2[56]);
-    *out.add(57) = vqsubq_s16(step2[6], step2[57]);
-    *out.add(58) = vqsubq_s16(step2[5], step2[58]);
-    *out.add(59) = vqsubq_s16(step2[4], step2[59]);
-    *out.add(60) = vqsubq_s16(step2[3], step2[60]);
-    *out.add(61) = vqsubq_s16(step2[2], step2[61]);
-    *out.add(62) = vqsubq_s16(step2[1], step2[62]);
-    *out.add(63) = vqsubq_s16(step2[0], step2[63]);
+    buf[0] = vqaddq_s16(step2[0], step2[63]);
+    buf[1] = vqaddq_s16(step2[1], step2[62]);
+    buf[2] = vqaddq_s16(step2[2], step2[61]);
+    buf[3] = vqaddq_s16(step2[3], step2[60]);
+    buf[4] = vqaddq_s16(step2[4], step2[59]);
+    buf[5] = vqaddq_s16(step2[5], step2[58]);
+    buf[6] = vqaddq_s16(step2[6], step2[57]);
+    buf[7] = vqaddq_s16(step2[7], step2[56]);
+    buf[8] = vqaddq_s16(step2[8], step2[55]);
+    buf[9] = vqaddq_s16(step2[9], step2[54]);
+    buf[10] = vqaddq_s16(step2[10], step2[53]);
+    buf[11] = vqaddq_s16(step2[11], step2[52]);
+    buf[12] = vqaddq_s16(step2[12], step2[51]);
+    buf[13] = vqaddq_s16(step2[13], step2[50]);
+    buf[14] = vqaddq_s16(step2[14], step2[49]);
+    buf[15] = vqaddq_s16(step2[15], step2[48]);
+    buf[16] = vqaddq_s16(step2[16], step2[47]);
+    buf[17] = vqaddq_s16(step2[17], step2[46]);
+    buf[18] = vqaddq_s16(step2[18], step2[45]);
+    buf[19] = vqaddq_s16(step2[19], step2[44]);
+    buf[20] = vqaddq_s16(step2[20], step2[43]);
+    buf[21] = vqaddq_s16(step2[21], step2[42]);
+    buf[22] = vqaddq_s16(step2[22], step2[41]);
+    buf[23] = vqaddq_s16(step2[23], step2[40]);
+    buf[24] = vqaddq_s16(step2[24], step2[39]);
+    buf[25] = vqaddq_s16(step2[25], step2[38]);
+    buf[26] = vqaddq_s16(step2[26], step2[37]);
+    buf[27] = vqaddq_s16(step2[27], step2[36]);
+    buf[28] = vqaddq_s16(step2[28], step2[35]);
+    buf[29] = vqaddq_s16(step2[29], step2[34]);
+    buf[30] = vqaddq_s16(step2[30], step2[33]);
+    buf[31] = vqaddq_s16(step2[31], step2[32]);
+    buf[32] = vqsubq_s16(step2[31], step2[32]);
+    buf[33] = vqsubq_s16(step2[30], step2[33]);
+    buf[34] = vqsubq_s16(step2[29], step2[34]);
+    buf[35] = vqsubq_s16(step2[28], step2[35]);
+    buf[36] = vqsubq_s16(step2[27], step2[36]);
+    buf[37] = vqsubq_s16(step2[26], step2[37]);
+    buf[38] = vqsubq_s16(step2[25], step2[38]);
+    buf[39] = vqsubq_s16(step2[24], step2[39]);
+    buf[40] = vqsubq_s16(step2[23], step2[40]);
+    buf[41] = vqsubq_s16(step2[22], step2[41]);
+    buf[42] = vqsubq_s16(step2[21], step2[42]);
+    buf[43] = vqsubq_s16(step2[20], step2[43]);
+    buf[44] = vqsubq_s16(step2[19], step2[44]);
+    buf[45] = vqsubq_s16(step2[18], step2[45]);
+    buf[46] = vqsubq_s16(step2[17], step2[46]);
+    buf[47] = vqsubq_s16(step2[16], step2[47]);
+    buf[48] = vqsubq_s16(step2[15], step2[48]);
+    buf[49] = vqsubq_s16(step2[14], step2[49]);
+    buf[50] = vqsubq_s16(step2[13], step2[50]);
+    buf[51] = vqsubq_s16(step2[12], step2[51]);
+    buf[52] = vqsubq_s16(step2[11], step2[52]);
+    buf[53] = vqsubq_s16(step2[10], step2[53]);
+    buf[54] = vqsubq_s16(step2[9], step2[54]);
+    buf[55] = vqsubq_s16(step2[8], step2[55]);
+    buf[56] = vqsubq_s16(step2[7], step2[56]);
+    buf[57] = vqsubq_s16(step2[6], step2[57]);
+    buf[58] = vqsubq_s16(step2[5], step2[58]);
+    buf[59] = vqsubq_s16(step2[4], step2[59]);
+    buf[60] = vqsubq_s16(step2[3], step2[60]);
+    buf[61] = vqsubq_s16(step2[2], step2[61]);
+    buf[62] = vqsubq_s16(step2[1], step2[62]);
+    buf[63] = vqsubq_s16(step2[0], step2[63]);
 }
 
-#[inline(always)]
-unsafe fn idct64_low1_neon(mut input: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step1: int16x8_t = core::mem::zeroed();
-    let mut t32: [int32x4_t; 2] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct64_low1_neon(buf: &mut [int16x8_t; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step1: int16x8_t = vdupq_n_s16(0);
+    let mut t32: [int32x4_t; 2] = [vdupq_n_s32(0); 2];
 
     // stage 1
     // stage 2
@@ -2785,8 +2714,8 @@ unsafe fn idct64_low1_neon(mut input: *mut int16x8_t, mut out: *mut int16x8_t, m
     // stage 5
     // stage 6
 
-    t32[0] = vmull_n_s16(vget_low_s16((*input.add(0))), (*cospi.add(32) as i16));
-    t32[1] = vmull_n_s16(vget_high_s16((*input.add(0))), (*cospi.add(32) as i16));
+    t32[0] = vmull_n_s16(vget_low_s16(buf[0]), (cospi[32] as i16));
+    t32[1] = vmull_n_s16(vget_high_s16(buf[0]), (cospi[32] as i16));
 
     step1 = vcombine_s16(vrshrn_n_s32(t32[0], INV_COS_BIT), vrshrn_n_s32(t32[1], INV_COS_BIT));
     // stage 7
@@ -2794,106 +2723,107 @@ unsafe fn idct64_low1_neon(mut input: *mut int16x8_t, mut out: *mut int16x8_t, m
     // stage 9
     // stage 10
     // stage 11
-    *out.add(0) = step1;
-    *out.add(1) = step1;
-    *out.add(2) = step1;
-    *out.add(3) = step1;
-    *out.add(4) = step1;
-    *out.add(5) = step1;
-    *out.add(6) = step1;
-    *out.add(7) = step1;
-    *out.add(8) = step1;
-    *out.add(9) = step1;
-    *out.add(10) = step1;
-    *out.add(11) = step1;
-    *out.add(12) = step1;
-    *out.add(13) = step1;
-    *out.add(14) = step1;
-    *out.add(15) = step1;
-    *out.add(16) = step1;
-    *out.add(17) = step1;
-    *out.add(18) = step1;
-    *out.add(19) = step1;
-    *out.add(20) = step1;
-    *out.add(21) = step1;
-    *out.add(22) = step1;
-    *out.add(23) = step1;
-    *out.add(24) = step1;
-    *out.add(25) = step1;
-    *out.add(26) = step1;
-    *out.add(27) = step1;
-    *out.add(28) = step1;
-    *out.add(29) = step1;
-    *out.add(30) = step1;
-    *out.add(31) = step1;
-    *out.add(32) = step1;
-    *out.add(33) = step1;
-    *out.add(34) = step1;
-    *out.add(35) = step1;
-    *out.add(36) = step1;
-    *out.add(37) = step1;
-    *out.add(38) = step1;
-    *out.add(39) = step1;
-    *out.add(40) = step1;
-    *out.add(41) = step1;
-    *out.add(42) = step1;
-    *out.add(43) = step1;
-    *out.add(44) = step1;
-    *out.add(45) = step1;
-    *out.add(46) = step1;
-    *out.add(47) = step1;
-    *out.add(48) = step1;
-    *out.add(49) = step1;
-    *out.add(50) = step1;
-    *out.add(51) = step1;
-    *out.add(52) = step1;
-    *out.add(53) = step1;
-    *out.add(54) = step1;
-    *out.add(55) = step1;
-    *out.add(56) = step1;
-    *out.add(57) = step1;
-    *out.add(58) = step1;
-    *out.add(59) = step1;
-    *out.add(60) = step1;
-    *out.add(61) = step1;
-    *out.add(62) = step1;
-    *out.add(63) = step1;
+    buf[0] = step1;
+    buf[1] = step1;
+    buf[2] = step1;
+    buf[3] = step1;
+    buf[4] = step1;
+    buf[5] = step1;
+    buf[6] = step1;
+    buf[7] = step1;
+    buf[8] = step1;
+    buf[9] = step1;
+    buf[10] = step1;
+    buf[11] = step1;
+    buf[12] = step1;
+    buf[13] = step1;
+    buf[14] = step1;
+    buf[15] = step1;
+    buf[16] = step1;
+    buf[17] = step1;
+    buf[18] = step1;
+    buf[19] = step1;
+    buf[20] = step1;
+    buf[21] = step1;
+    buf[22] = step1;
+    buf[23] = step1;
+    buf[24] = step1;
+    buf[25] = step1;
+    buf[26] = step1;
+    buf[27] = step1;
+    buf[28] = step1;
+    buf[29] = step1;
+    buf[30] = step1;
+    buf[31] = step1;
+    buf[32] = step1;
+    buf[33] = step1;
+    buf[34] = step1;
+    buf[35] = step1;
+    buf[36] = step1;
+    buf[37] = step1;
+    buf[38] = step1;
+    buf[39] = step1;
+    buf[40] = step1;
+    buf[41] = step1;
+    buf[42] = step1;
+    buf[43] = step1;
+    buf[44] = step1;
+    buf[45] = step1;
+    buf[46] = step1;
+    buf[47] = step1;
+    buf[48] = step1;
+    buf[49] = step1;
+    buf[50] = step1;
+    buf[51] = step1;
+    buf[52] = step1;
+    buf[53] = step1;
+    buf[54] = step1;
+    buf[55] = step1;
+    buf[56] = step1;
+    buf[57] = step1;
+    buf[58] = step1;
+    buf[59] = step1;
+    buf[60] = step1;
+    buf[61] = step1;
+    buf[62] = step1;
+    buf[63] = step1;
 }
 
-#[inline(always)]
-unsafe fn idct64_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step2: [int16x8_t; 64] = core::mem::zeroed();
-    let mut step1: [int16x8_t; 64] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct64_low8_neon(buf: &mut [int16x8_t; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step2: [int16x8_t; 64] = [vdupq_n_s16(0); 64];
+    let mut step1: [int16x8_t; 64] = [vdupq_n_s16(0); 64];
 
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(4) as i16) as i16), ((*cospi.add(60) as i16) as i16), ((*cospi.add(36) as i16) as i16), ((*cospi.add(28) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(20) as i16) as i16), ((*cospi.add(44) as i16) as i16), ((*cospi.add(52) as i16) as i16), ((*cospi.add(12) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
-    let c4: int16x4_t = set_s16x4_neon(((-(*cospi.add(36) as i16)) as i16), ((-(*cospi.add(28) as i16)) as i16), ((-(*cospi.add(52) as i16)) as i16), ((-(*cospi.add(12) as i16)) as i16));
-    let c5: int16x4_t = set_s16x4_neon(((-(*cospi.add(8) as i16)) as i16), ((-(*cospi.add(56) as i16)) as i16), ((-(*cospi.add(40) as i16)) as i16), ((-(*cospi.add(24) as i16)) as i16));
-    let c6: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+    let c0: int16x4_t = set_s16x4_neon(((cospi[4] as i16) as i16), ((cospi[60] as i16) as i16), ((cospi[36] as i16) as i16), ((cospi[28] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[20] as i16) as i16), ((cospi[44] as i16) as i16), ((cospi[52] as i16) as i16), ((cospi[12] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
+    let c4: int16x4_t = set_s16x4_neon(((-(cospi[36] as i16)) as i16), ((-(cospi[28] as i16)) as i16), ((-(cospi[52] as i16)) as i16), ((-(cospi[12] as i16)) as i16));
+    let c5: int16x4_t = set_s16x4_neon(((-(cospi[8] as i16)) as i16), ((-(cospi[56] as i16)) as i16), ((-(cospi[40] as i16)) as i16), ((-(cospi[24] as i16)) as i16));
+    let c6: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
 
     // stage 1
     // stage 2
 
-    step2[0] = (*in_.add(0));
-    step2[8] = (*in_.add(4));
-    step2[16] = (*in_.add(2));
-    step2[24] = (*in_.add(6));
+    step2[0] = buf[0];
+    step2[8] = buf[4];
+    step2[16] = buf[2];
+    step2[24] = buf[6];
 
-    btf_16_neon((*in_.add(1)), (*cospi.add(63) as i16), (*cospi.add(1) as i16), &raw mut step2[32], &raw mut step2[63]);
-    btf_16_neon((*in_.add(7)), -(*cospi.add(57) as i16), (*cospi.add(7) as i16), &raw mut step2[39], &raw mut step2[56]);
-    btf_16_neon((*in_.add(5)), (*cospi.add(59) as i16), (*cospi.add(5) as i16), &raw mut step2[40], &raw mut step2[55]);
-    btf_16_neon((*in_.add(3)), -(*cospi.add(61) as i16), (*cospi.add(3) as i16), &raw mut step2[47], &raw mut step2[48]);
+    (step2[32], step2[63]) = btf_16_neon(buf[1], (cospi[63] as i16), (cospi[1] as i16));
+    (step2[39], step2[56]) = btf_16_neon(buf[7], -(cospi[57] as i16), (cospi[7] as i16));
+    (step2[40], step2[55]) = btf_16_neon(buf[5], (cospi[59] as i16), (cospi[5] as i16));
+    (step2[47], step2[48]) = btf_16_neon(buf[3], -(cospi[61] as i16), (cospi[3] as i16));
 
     // stage 3
 
     step1[0] = step2[0];
     step1[8] = step2[8];
 
-    btf_16_neon(step2[16], (*cospi.add(62) as i16), (*cospi.add(2) as i16), &raw mut step1[16], &raw mut step1[31]);
-    btf_16_neon(step2[24], -(*cospi.add(58) as i16), (*cospi.add(6) as i16), &raw mut step1[23], &raw mut step1[24]);
+    (step1[16], step1[31]) = btf_16_neon(step2[16], (cospi[62] as i16), (cospi[2] as i16));
+    (step1[23], step1[24]) = btf_16_neon(step2[24], -(cospi[58] as i16), (cospi[6] as i16));
 
     step1[32] = step2[32];
     step1[33] = step2[32];
@@ -2916,11 +2846,11 @@ unsafe fn idct64_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     step2[0] = step1[0];
 
-    btf_16_neon(step1[8], (*cospi.add(60) as i16), (*cospi.add(4) as i16), &raw mut step2[8], &raw mut step2[15]);
-    btf_16_lane_0_1_neon(step1[62], step1[33], c0, &raw mut step2[62], &raw mut step2[33]);
-    btf_16_lane_1_0_neon(step1[38], step1[57], c4, &raw mut step2[38], &raw mut step2[57]);
-    btf_16_lane_0_1_neon(step1[54], step1[41], c1, &raw mut step2[54], &raw mut step2[41]);
-    btf_16_lane_3_2_neon(step1[46], step1[49], c4, &raw mut step2[46], &raw mut step2[49]);
+    (step2[8], step2[15]) = btf_16_neon(step1[8], (cospi[60] as i16), (cospi[4] as i16));
+    (step2[62], step2[33]) = btf_16_lane_0_1_neon(step1[62], step1[33], c0);
+    (step2[38], step2[57]) = btf_16_lane_1_0_neon(step1[38], step1[57], c4);
+    (step2[54], step2[41]) = btf_16_lane_0_1_neon(step1[54], step1[41], c1);
+    (step2[46], step2[49]) = btf_16_lane_3_2_neon(step1[46], step1[49], c4);
 
     step2[16] = step1[16];
     step2[17] = step1[16];
@@ -2943,8 +2873,8 @@ unsafe fn idct64_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     step1[0] = step2[0];
 
-    btf_16_lane_0_1_neon(step2[30], step2[17], c2, &raw mut step1[30], &raw mut step1[17]);
-    btf_16_lane_3_2_neon(step2[22], step2[25], c5, &raw mut step1[22], &raw mut step1[25]);
+    (step1[30], step1[17]) = btf_16_lane_0_1_neon(step2[30], step2[17], c2);
+    (step1[22], step1[25]) = btf_16_lane_3_2_neon(step2[22], step2[25], c5);
 
     step1[8] = step2[8];
     step1[9] = step2[8];
@@ -2990,16 +2920,16 @@ unsafe fn idct64_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 6
 
-    btf_16_neon(step1[0], (*cospi.add(32) as i16), (*cospi.add(32) as i16), &raw mut step2[0], &raw mut step2[1]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &raw mut step2[14], &raw mut step2[9]);
-    btf_16_lane_0_1_neon(step1[61], step1[34], c2, &raw mut step2[61], &raw mut step2[34]);
-    btf_16_lane_0_1_neon(step1[60], step1[35], c2, &raw mut step2[60], &raw mut step2[35]);
-    btf_16_lane_1_0_neon(step1[36], step1[59], c5, &raw mut step2[36], &raw mut step2[59]);
-    btf_16_lane_1_0_neon(step1[37], step1[58], c5, &raw mut step2[37], &raw mut step2[58]);
-    btf_16_lane_2_3_neon(step1[53], step1[42], c2, &raw mut step2[53], &raw mut step2[42]);
-    btf_16_lane_2_3_neon(step1[52], step1[43], c2, &raw mut step2[52], &raw mut step2[43]);
-    btf_16_lane_3_2_neon(step1[44], step1[51], c5, &raw mut step2[44], &raw mut step2[51]);
-    btf_16_lane_3_2_neon(step1[45], step1[50], c5, &raw mut step2[45], &raw mut step2[50]);
+    (step2[0], step2[1]) = btf_16_neon(step1[0], (cospi[32] as i16), (cospi[32] as i16));
+    (step2[14], step2[9]) = btf_16_lane_2_3_neon(step1[14], step1[9], c3);
+    (step2[61], step2[34]) = btf_16_lane_0_1_neon(step1[61], step1[34], c2);
+    (step2[60], step2[35]) = btf_16_lane_0_1_neon(step1[60], step1[35], c2);
+    (step2[36], step2[59]) = btf_16_lane_1_0_neon(step1[36], step1[59], c5);
+    (step2[37], step2[58]) = btf_16_lane_1_0_neon(step1[37], step1[58], c5);
+    (step2[53], step2[42]) = btf_16_lane_2_3_neon(step1[53], step1[42], c2);
+    (step2[52], step2[43]) = btf_16_lane_2_3_neon(step1[52], step1[43], c2);
+    (step2[44], step2[51]) = btf_16_lane_3_2_neon(step1[44], step1[51], c5);
+    (step2[45], step2[50]) = btf_16_lane_3_2_neon(step1[45], step1[50], c5);
 
     step2[8] = step1[8];
     step2[15] = step1[15];
@@ -3038,10 +2968,10 @@ unsafe fn idct64_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 7
 
-    btf_16_lane_2_3_neon(step2[29], step2[18], c3, &raw mut step1[29], &raw mut step1[18]);
-    btf_16_lane_2_3_neon(step2[28], step2[19], c3, &raw mut step1[28], &raw mut step1[19]);
-    btf_16_lane_3_2_neon(step2[20], step2[27], c6, &raw mut step1[20], &raw mut step1[27]);
-    btf_16_lane_3_2_neon(step2[21], step2[26], c6, &raw mut step1[21], &raw mut step1[26]);
+    (step1[29], step1[18]) = btf_16_lane_2_3_neon(step2[29], step2[18], c3);
+    (step1[28], step1[19]) = btf_16_lane_2_3_neon(step2[28], step2[19], c3);
+    (step1[20], step1[27]) = btf_16_lane_3_2_neon(step2[20], step2[27], c6);
+    (step1[21], step1[26]) = btf_16_lane_3_2_neon(step2[21], step2[26], c6);
 
     step1[0] = step2[0];
     step1[1] = step2[1];
@@ -3098,16 +3028,16 @@ unsafe fn idct64_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
 
     // stage 8
 
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &raw mut step2[13], &raw mut step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &raw mut step2[12], &raw mut step2[11]);
-    btf_16_lane_2_3_neon(step1[59], step1[36], c3, &raw mut step2[59], &raw mut step2[36]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c3, &raw mut step2[58], &raw mut step2[37]);
-    btf_16_lane_2_3_neon(step1[57], step1[38], c3, &raw mut step2[57], &raw mut step2[38]);
-    btf_16_lane_2_3_neon(step1[56], step1[39], c3, &raw mut step2[56], &raw mut step2[39]);
-    btf_16_lane_3_2_neon(step1[40], step1[55], c6, &raw mut step2[40], &raw mut step2[55]);
-    btf_16_lane_3_2_neon(step1[41], step1[54], c6, &raw mut step2[41], &raw mut step2[54]);
-    btf_16_lane_3_2_neon(step1[42], step1[53], c6, &raw mut step2[42], &raw mut step2[53]);
-    btf_16_lane_3_2_neon(step1[43], step1[52], c6, &raw mut step2[43], &raw mut step2[52]);
+    (step2[13], step2[10]) = btf_16_lane_0_1_neon(step1[13], step1[10], c3);
+    (step2[12], step2[11]) = btf_16_lane_0_1_neon(step1[12], step1[11], c3);
+    (step2[59], step2[36]) = btf_16_lane_2_3_neon(step1[59], step1[36], c3);
+    (step2[58], step2[37]) = btf_16_lane_2_3_neon(step1[58], step1[37], c3);
+    (step2[57], step2[38]) = btf_16_lane_2_3_neon(step1[57], step1[38], c3);
+    (step2[56], step2[39]) = btf_16_lane_2_3_neon(step1[56], step1[39], c3);
+    (step2[40], step2[55]) = btf_16_lane_3_2_neon(step1[40], step1[55], c6);
+    (step2[41], step2[54]) = btf_16_lane_3_2_neon(step1[41], step1[54], c6);
+    (step2[42], step2[53]) = btf_16_lane_3_2_neon(step1[42], step1[53], c6);
+    (step2[43], step2[52]) = btf_16_lane_3_2_neon(step1[43], step1[52], c6);
 
     step2[0] = step1[0];
     step2[1] = step1[1];
@@ -3155,114 +3085,115 @@ unsafe fn idct64_low8_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut
     step2[63] = step1[63];
 
     // stage 9
-    idct64_stage9_neon(step2.as_mut_ptr(), step1.as_mut_ptr(), cos_bit);
+    idct64_stage9_neon(&step2, &mut step1, cos_bit);
 
     // stage 10
-    idct64_stage10_neon(step1.as_mut_ptr(), step2.as_mut_ptr(), cos_bit);
+    idct64_stage10_neon(&step1, &mut step2, cos_bit);
 
     // stage 11
 
-    *out.add(0) = vqaddq_s16(step2[0], step2[63]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[62]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[61]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[60]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[59]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[58]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[57]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[56]);
-    *out.add(8) = vqaddq_s16(step2[8], step2[55]);
-    *out.add(9) = vqaddq_s16(step2[9], step2[54]);
-    *out.add(10) = vqaddq_s16(step2[10], step2[53]);
-    *out.add(11) = vqaddq_s16(step2[11], step2[52]);
-    *out.add(12) = vqaddq_s16(step2[12], step2[51]);
-    *out.add(13) = vqaddq_s16(step2[13], step2[50]);
-    *out.add(14) = vqaddq_s16(step2[14], step2[49]);
-    *out.add(15) = vqaddq_s16(step2[15], step2[48]);
-    *out.add(16) = vqaddq_s16(step2[16], step2[47]);
-    *out.add(17) = vqaddq_s16(step2[17], step2[46]);
-    *out.add(18) = vqaddq_s16(step2[18], step2[45]);
-    *out.add(19) = vqaddq_s16(step2[19], step2[44]);
-    *out.add(20) = vqaddq_s16(step2[20], step2[43]);
-    *out.add(21) = vqaddq_s16(step2[21], step2[42]);
-    *out.add(22) = vqaddq_s16(step2[22], step2[41]);
-    *out.add(23) = vqaddq_s16(step2[23], step2[40]);
-    *out.add(24) = vqaddq_s16(step2[24], step2[39]);
-    *out.add(25) = vqaddq_s16(step2[25], step2[38]);
-    *out.add(26) = vqaddq_s16(step2[26], step2[37]);
-    *out.add(27) = vqaddq_s16(step2[27], step2[36]);
-    *out.add(28) = vqaddq_s16(step2[28], step2[35]);
-    *out.add(29) = vqaddq_s16(step2[29], step2[34]);
-    *out.add(30) = vqaddq_s16(step2[30], step2[33]);
-    *out.add(31) = vqaddq_s16(step2[31], step2[32]);
-    *out.add(32) = vqsubq_s16(step2[31], step2[32]);
-    *out.add(33) = vqsubq_s16(step2[30], step2[33]);
-    *out.add(34) = vqsubq_s16(step2[29], step2[34]);
-    *out.add(35) = vqsubq_s16(step2[28], step2[35]);
-    *out.add(36) = vqsubq_s16(step2[27], step2[36]);
-    *out.add(37) = vqsubq_s16(step2[26], step2[37]);
-    *out.add(38) = vqsubq_s16(step2[25], step2[38]);
-    *out.add(39) = vqsubq_s16(step2[24], step2[39]);
-    *out.add(40) = vqsubq_s16(step2[23], step2[40]);
-    *out.add(41) = vqsubq_s16(step2[22], step2[41]);
-    *out.add(42) = vqsubq_s16(step2[21], step2[42]);
-    *out.add(43) = vqsubq_s16(step2[20], step2[43]);
-    *out.add(44) = vqsubq_s16(step2[19], step2[44]);
-    *out.add(45) = vqsubq_s16(step2[18], step2[45]);
-    *out.add(46) = vqsubq_s16(step2[17], step2[46]);
-    *out.add(47) = vqsubq_s16(step2[16], step2[47]);
-    *out.add(48) = vqsubq_s16(step2[15], step2[48]);
-    *out.add(49) = vqsubq_s16(step2[14], step2[49]);
-    *out.add(50) = vqsubq_s16(step2[13], step2[50]);
-    *out.add(51) = vqsubq_s16(step2[12], step2[51]);
-    *out.add(52) = vqsubq_s16(step2[11], step2[52]);
-    *out.add(53) = vqsubq_s16(step2[10], step2[53]);
-    *out.add(54) = vqsubq_s16(step2[9], step2[54]);
-    *out.add(55) = vqsubq_s16(step2[8], step2[55]);
-    *out.add(56) = vqsubq_s16(step2[7], step2[56]);
-    *out.add(57) = vqsubq_s16(step2[6], step2[57]);
-    *out.add(58) = vqsubq_s16(step2[5], step2[58]);
-    *out.add(59) = vqsubq_s16(step2[4], step2[59]);
-    *out.add(60) = vqsubq_s16(step2[3], step2[60]);
-    *out.add(61) = vqsubq_s16(step2[2], step2[61]);
-    *out.add(62) = vqsubq_s16(step2[1], step2[62]);
-    *out.add(63) = vqsubq_s16(step2[0], step2[63]);
+    buf[0] = vqaddq_s16(step2[0], step2[63]);
+    buf[1] = vqaddq_s16(step2[1], step2[62]);
+    buf[2] = vqaddq_s16(step2[2], step2[61]);
+    buf[3] = vqaddq_s16(step2[3], step2[60]);
+    buf[4] = vqaddq_s16(step2[4], step2[59]);
+    buf[5] = vqaddq_s16(step2[5], step2[58]);
+    buf[6] = vqaddq_s16(step2[6], step2[57]);
+    buf[7] = vqaddq_s16(step2[7], step2[56]);
+    buf[8] = vqaddq_s16(step2[8], step2[55]);
+    buf[9] = vqaddq_s16(step2[9], step2[54]);
+    buf[10] = vqaddq_s16(step2[10], step2[53]);
+    buf[11] = vqaddq_s16(step2[11], step2[52]);
+    buf[12] = vqaddq_s16(step2[12], step2[51]);
+    buf[13] = vqaddq_s16(step2[13], step2[50]);
+    buf[14] = vqaddq_s16(step2[14], step2[49]);
+    buf[15] = vqaddq_s16(step2[15], step2[48]);
+    buf[16] = vqaddq_s16(step2[16], step2[47]);
+    buf[17] = vqaddq_s16(step2[17], step2[46]);
+    buf[18] = vqaddq_s16(step2[18], step2[45]);
+    buf[19] = vqaddq_s16(step2[19], step2[44]);
+    buf[20] = vqaddq_s16(step2[20], step2[43]);
+    buf[21] = vqaddq_s16(step2[21], step2[42]);
+    buf[22] = vqaddq_s16(step2[22], step2[41]);
+    buf[23] = vqaddq_s16(step2[23], step2[40]);
+    buf[24] = vqaddq_s16(step2[24], step2[39]);
+    buf[25] = vqaddq_s16(step2[25], step2[38]);
+    buf[26] = vqaddq_s16(step2[26], step2[37]);
+    buf[27] = vqaddq_s16(step2[27], step2[36]);
+    buf[28] = vqaddq_s16(step2[28], step2[35]);
+    buf[29] = vqaddq_s16(step2[29], step2[34]);
+    buf[30] = vqaddq_s16(step2[30], step2[33]);
+    buf[31] = vqaddq_s16(step2[31], step2[32]);
+    buf[32] = vqsubq_s16(step2[31], step2[32]);
+    buf[33] = vqsubq_s16(step2[30], step2[33]);
+    buf[34] = vqsubq_s16(step2[29], step2[34]);
+    buf[35] = vqsubq_s16(step2[28], step2[35]);
+    buf[36] = vqsubq_s16(step2[27], step2[36]);
+    buf[37] = vqsubq_s16(step2[26], step2[37]);
+    buf[38] = vqsubq_s16(step2[25], step2[38]);
+    buf[39] = vqsubq_s16(step2[24], step2[39]);
+    buf[40] = vqsubq_s16(step2[23], step2[40]);
+    buf[41] = vqsubq_s16(step2[22], step2[41]);
+    buf[42] = vqsubq_s16(step2[21], step2[42]);
+    buf[43] = vqsubq_s16(step2[20], step2[43]);
+    buf[44] = vqsubq_s16(step2[19], step2[44]);
+    buf[45] = vqsubq_s16(step2[18], step2[45]);
+    buf[46] = vqsubq_s16(step2[17], step2[46]);
+    buf[47] = vqsubq_s16(step2[16], step2[47]);
+    buf[48] = vqsubq_s16(step2[15], step2[48]);
+    buf[49] = vqsubq_s16(step2[14], step2[49]);
+    buf[50] = vqsubq_s16(step2[13], step2[50]);
+    buf[51] = vqsubq_s16(step2[12], step2[51]);
+    buf[52] = vqsubq_s16(step2[11], step2[52]);
+    buf[53] = vqsubq_s16(step2[10], step2[53]);
+    buf[54] = vqsubq_s16(step2[9], step2[54]);
+    buf[55] = vqsubq_s16(step2[8], step2[55]);
+    buf[56] = vqsubq_s16(step2[7], step2[56]);
+    buf[57] = vqsubq_s16(step2[6], step2[57]);
+    buf[58] = vqsubq_s16(step2[5], step2[58]);
+    buf[59] = vqsubq_s16(step2[4], step2[59]);
+    buf[60] = vqsubq_s16(step2[3], step2[60]);
+    buf[61] = vqsubq_s16(step2[2], step2[61]);
+    buf[62] = vqsubq_s16(step2[1], step2[62]);
+    buf[63] = vqsubq_s16(step2[0], step2[63]);
 }
 
-#[inline(always)]
-unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mut cos_bit: i8) {
-    let cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let mut step2: [int16x8_t; 64] = core::mem::zeroed();
-    let mut step1: [int16x8_t; 64] = core::mem::zeroed();
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn idct64_low16_neon(buf: &mut [int16x8_t; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let mut step2: [int16x8_t; 64] = [vdupq_n_s16(0); 64];
+    let mut step1: [int16x8_t; 64] = [vdupq_n_s16(0); 64];
 
-    let c0: int16x4_t = set_s16x4_neon(((*cospi.add(4) as i16) as i16), ((*cospi.add(60) as i16) as i16), ((*cospi.add(36) as i16) as i16), ((*cospi.add(28) as i16) as i16));
-    let c1: int16x4_t = set_s16x4_neon(((*cospi.add(20) as i16) as i16), ((*cospi.add(44) as i16) as i16), ((*cospi.add(52) as i16) as i16), ((*cospi.add(12) as i16) as i16));
-    let c2: int16x4_t = set_s16x4_neon(((*cospi.add(8) as i16) as i16), ((*cospi.add(56) as i16) as i16), ((*cospi.add(40) as i16) as i16), ((*cospi.add(24) as i16) as i16));
-    let c3: int16x4_t = set_s16x4_neon(((*cospi.add(32) as i16) as i16), ((*cospi.add(32) as i16) as i16), ((*cospi.add(16) as i16) as i16), ((*cospi.add(48) as i16) as i16));
-    let c4: int16x4_t = set_s16x4_neon(((-(*cospi.add(4) as i16)) as i16), ((-(*cospi.add(60) as i16)) as i16), ((-(*cospi.add(36) as i16)) as i16), ((-(*cospi.add(28) as i16)) as i16));
-    let c5: int16x4_t = set_s16x4_neon(((-(*cospi.add(20) as i16)) as i16), ((-(*cospi.add(44) as i16)) as i16), ((-(*cospi.add(52) as i16)) as i16), ((-(*cospi.add(12) as i16)) as i16));
-    let c6: int16x4_t = set_s16x4_neon(((-(*cospi.add(8) as i16)) as i16), ((-(*cospi.add(56) as i16)) as i16), ((-(*cospi.add(40) as i16)) as i16), ((-(*cospi.add(24) as i16)) as i16));
-    let c7: int16x4_t = set_s16x4_neon(((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(32) as i16)) as i16), ((-(*cospi.add(16) as i16)) as i16), ((-(*cospi.add(48) as i16)) as i16));
+    let c0: int16x4_t = set_s16x4_neon(((cospi[4] as i16) as i16), ((cospi[60] as i16) as i16), ((cospi[36] as i16) as i16), ((cospi[28] as i16) as i16));
+    let c1: int16x4_t = set_s16x4_neon(((cospi[20] as i16) as i16), ((cospi[44] as i16) as i16), ((cospi[52] as i16) as i16), ((cospi[12] as i16) as i16));
+    let c2: int16x4_t = set_s16x4_neon(((cospi[8] as i16) as i16), ((cospi[56] as i16) as i16), ((cospi[40] as i16) as i16), ((cospi[24] as i16) as i16));
+    let c3: int16x4_t = set_s16x4_neon(((cospi[32] as i16) as i16), ((cospi[32] as i16) as i16), ((cospi[16] as i16) as i16), ((cospi[48] as i16) as i16));
+    let c4: int16x4_t = set_s16x4_neon(((-(cospi[4] as i16)) as i16), ((-(cospi[60] as i16)) as i16), ((-(cospi[36] as i16)) as i16), ((-(cospi[28] as i16)) as i16));
+    let c5: int16x4_t = set_s16x4_neon(((-(cospi[20] as i16)) as i16), ((-(cospi[44] as i16)) as i16), ((-(cospi[52] as i16)) as i16), ((-(cospi[12] as i16)) as i16));
+    let c6: int16x4_t = set_s16x4_neon(((-(cospi[8] as i16)) as i16), ((-(cospi[56] as i16)) as i16), ((-(cospi[40] as i16)) as i16), ((-(cospi[24] as i16)) as i16));
+    let c7: int16x4_t = set_s16x4_neon(((-(cospi[32] as i16)) as i16), ((-(cospi[32] as i16)) as i16), ((-(cospi[16] as i16)) as i16), ((-(cospi[48] as i16)) as i16));
 
     // stage 1
     // stage 2
 
-    step2[0] = (*in_.add(0));
-    step2[4] = (*in_.add(8));
-    step2[8] = (*in_.add(4));
-    step2[12] = (*in_.add(12));
-    step2[16] = (*in_.add(2));
-    step2[20] = (*in_.add(10));
-    step2[24] = (*in_.add(6));
-    step2[28] = (*in_.add(14));
+    step2[0] = buf[0];
+    step2[4] = buf[8];
+    step2[8] = buf[4];
+    step2[12] = buf[12];
+    step2[16] = buf[2];
+    step2[20] = buf[10];
+    step2[24] = buf[6];
+    step2[28] = buf[14];
 
-    btf_16_neon((*in_.add(1)), (*cospi.add(63) as i16), (*cospi.add(1) as i16), &raw mut step2[32], &raw mut step2[63]);
-    btf_16_neon((*in_.add(15)), -(*cospi.add(49) as i16), (*cospi.add(15) as i16), &raw mut step2[35], &raw mut step2[60]);
-    btf_16_neon((*in_.add(9)), (*cospi.add(55) as i16), (*cospi.add(9) as i16), &raw mut step2[36], &raw mut step2[59]);
-    btf_16_neon((*in_.add(7)), -(*cospi.add(57) as i16), (*cospi.add(7) as i16), &raw mut step2[39], &raw mut step2[56]);
-    btf_16_neon((*in_.add(5)), (*cospi.add(59) as i16), (*cospi.add(5) as i16), &raw mut step2[40], &raw mut step2[55]);
-    btf_16_neon((*in_.add(11)), -(*cospi.add(53) as i16), (*cospi.add(11) as i16), &raw mut step2[43], &raw mut step2[52]);
-    btf_16_neon((*in_.add(13)), (*cospi.add(51) as i16), (*cospi.add(13) as i16), &raw mut step2[44], &raw mut step2[51]);
-    btf_16_neon((*in_.add(3)), -(*cospi.add(61) as i16), (*cospi.add(3) as i16), &raw mut step2[47], &raw mut step2[48]);
+    (step2[32], step2[63]) = btf_16_neon(buf[1], (cospi[63] as i16), (cospi[1] as i16));
+    (step2[35], step2[60]) = btf_16_neon(buf[15], -(cospi[49] as i16), (cospi[15] as i16));
+    (step2[36], step2[59]) = btf_16_neon(buf[9], (cospi[55] as i16), (cospi[9] as i16));
+    (step2[39], step2[56]) = btf_16_neon(buf[7], -(cospi[57] as i16), (cospi[7] as i16));
+    (step2[40], step2[55]) = btf_16_neon(buf[5], (cospi[59] as i16), (cospi[5] as i16));
+    (step2[43], step2[52]) = btf_16_neon(buf[11], -(cospi[53] as i16), (cospi[11] as i16));
+    (step2[44], step2[51]) = btf_16_neon(buf[13], (cospi[51] as i16), (cospi[13] as i16));
+    (step2[47], step2[48]) = btf_16_neon(buf[3], -(cospi[61] as i16), (cospi[3] as i16));
 
     // stage 3
 
@@ -3271,10 +3202,10 @@ unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     step1[8] = step2[8];
     step1[12] = step2[12];
 
-    btf_16_neon(step2[16], (*cospi.add(62) as i16), (*cospi.add(2) as i16), &raw mut step1[16], &raw mut step1[31]);
-    btf_16_neon(step2[20], (*cospi.add(54) as i16), (*cospi.add(10) as i16), &raw mut step1[20], &raw mut step1[27]);
-    btf_16_neon(step2[24], -(*cospi.add(58) as i16), (*cospi.add(6) as i16), &raw mut step1[23], &raw mut step1[24]);
-    btf_16_neon(step2[28], -(*cospi.add(50) as i16), (*cospi.add(14) as i16), &raw mut step1[19], &raw mut step1[28]);
+    (step1[16], step1[31]) = btf_16_neon(step2[16], (cospi[62] as i16), (cospi[2] as i16));
+    (step1[20], step1[27]) = btf_16_neon(step2[20], (cospi[54] as i16), (cospi[10] as i16));
+    (step1[23], step1[24]) = btf_16_neon(step2[24], -(cospi[58] as i16), (cospi[6] as i16));
+    (step1[19], step1[28]) = btf_16_neon(step2[28], -(cospi[50] as i16), (cospi[14] as i16));
 
     step1[32] = step2[32];
     step1[33] = step2[32];
@@ -3314,16 +3245,16 @@ unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     step2[0] = step1[0];
     step2[4] = step1[4];
 
-    btf_16_neon(step1[8], (*cospi.add(60) as i16), (*cospi.add(4) as i16), &raw mut step2[8], &raw mut step2[15]);
-    btf_16_neon(step1[12], -(*cospi.add(52) as i16), (*cospi.add(12) as i16), &raw mut step2[11], &raw mut step2[12]);
-    btf_16_lane_0_1_neon(step1[62], step1[33], c0, &raw mut step2[62], &raw mut step2[33]);
-    btf_16_lane_1_0_neon(step1[34], step1[61], c4, &raw mut step2[34], &raw mut step2[61]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c0, &raw mut step2[58], &raw mut step2[37]);
-    btf_16_lane_3_2_neon(step1[38], step1[57], c4, &raw mut step2[38], &raw mut step2[57]);
-    btf_16_lane_0_1_neon(step1[54], step1[41], c1, &raw mut step2[54], &raw mut step2[41]);
-    btf_16_lane_1_0_neon(step1[42], step1[53], c5, &raw mut step2[42], &raw mut step2[53]);
-    btf_16_lane_2_3_neon(step1[50], step1[45], c1, &raw mut step2[50], &raw mut step2[45]);
-    btf_16_lane_3_2_neon(step1[46], step1[49], c5, &raw mut step2[46], &raw mut step2[49]);
+    (step2[8], step2[15]) = btf_16_neon(step1[8], (cospi[60] as i16), (cospi[4] as i16));
+    (step2[11], step2[12]) = btf_16_neon(step1[12], -(cospi[52] as i16), (cospi[12] as i16));
+    (step2[62], step2[33]) = btf_16_lane_0_1_neon(step1[62], step1[33], c0);
+    (step2[34], step2[61]) = btf_16_lane_1_0_neon(step1[34], step1[61], c4);
+    (step2[58], step2[37]) = btf_16_lane_2_3_neon(step1[58], step1[37], c0);
+    (step2[38], step2[57]) = btf_16_lane_3_2_neon(step1[38], step1[57], c4);
+    (step2[54], step2[41]) = btf_16_lane_0_1_neon(step1[54], step1[41], c1);
+    (step2[42], step2[53]) = btf_16_lane_1_0_neon(step1[42], step1[53], c5);
+    (step2[50], step2[45]) = btf_16_lane_2_3_neon(step1[50], step1[45], c1);
+    (step2[46], step2[49]) = btf_16_lane_3_2_neon(step1[46], step1[49], c5);
 
     step2[16] = step1[16];
     step2[17] = step1[16];
@@ -3362,11 +3293,11 @@ unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     step1[0] = step2[0];
 
-    btf_16_neon(step2[4], (*cospi.add(56) as i16), (*cospi.add(8) as i16), &raw mut step1[4], &raw mut step1[7]);
-    btf_16_lane_0_1_neon(step2[30], step2[17], c2, &raw mut step1[30], &raw mut step1[17]);
-    btf_16_lane_1_0_neon(step2[18], step2[29], c6, &raw mut step1[18], &raw mut step1[29]);
-    btf_16_lane_2_3_neon(step2[26], step2[21], c2, &raw mut step1[26], &raw mut step1[21]);
-    btf_16_lane_3_2_neon(step2[22], step2[25], c6, &raw mut step1[22], &raw mut step1[25]);
+    (step1[4], step1[7]) = btf_16_neon(step2[4], (cospi[56] as i16), (cospi[8] as i16));
+    (step1[30], step1[17]) = btf_16_lane_0_1_neon(step2[30], step2[17], c2);
+    (step1[18], step1[29]) = btf_16_lane_1_0_neon(step2[18], step2[29], c6);
+    (step1[26], step1[21]) = btf_16_lane_2_3_neon(step2[26], step2[21], c2);
+    (step1[22], step1[25]) = btf_16_lane_3_2_neon(step2[22], step2[25], c6);
 
     step1[8] = step2[8];
     step1[9] = step2[8];
@@ -3419,17 +3350,17 @@ unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 6
 
-    btf_16_neon(step1[0], (*cospi.add(32) as i16), (*cospi.add(32) as i16), &raw mut step2[0], &raw mut step2[1]);
-    btf_16_lane_2_3_neon(step1[14], step1[9], c3, &raw mut step2[14], &raw mut step2[9]);
-    btf_16_lane_3_2_neon(step1[10], step1[13], c7, &raw mut step2[10], &raw mut step2[13]);
-    btf_16_lane_0_1_neon(step1[61], step1[34], c2, &raw mut step2[61], &raw mut step2[34]);
-    btf_16_lane_0_1_neon(step1[60], step1[35], c2, &raw mut step2[60], &raw mut step2[35]);
-    btf_16_lane_1_0_neon(step1[36], step1[59], c6, &raw mut step2[36], &raw mut step2[59]);
-    btf_16_lane_1_0_neon(step1[37], step1[58], c6, &raw mut step2[37], &raw mut step2[58]);
-    btf_16_lane_2_3_neon(step1[53], step1[42], c2, &raw mut step2[53], &raw mut step2[42]);
-    btf_16_lane_2_3_neon(step1[52], step1[43], c2, &raw mut step2[52], &raw mut step2[43]);
-    btf_16_lane_3_2_neon(step1[44], step1[51], c6, &raw mut step2[44], &raw mut step2[51]);
-    btf_16_lane_3_2_neon(step1[45], step1[50], c6, &raw mut step2[45], &raw mut step2[50]);
+    (step2[0], step2[1]) = btf_16_neon(step1[0], (cospi[32] as i16), (cospi[32] as i16));
+    (step2[14], step2[9]) = btf_16_lane_2_3_neon(step1[14], step1[9], c3);
+    (step2[10], step2[13]) = btf_16_lane_3_2_neon(step1[10], step1[13], c7);
+    (step2[61], step2[34]) = btf_16_lane_0_1_neon(step1[61], step1[34], c2);
+    (step2[60], step2[35]) = btf_16_lane_0_1_neon(step1[60], step1[35], c2);
+    (step2[36], step2[59]) = btf_16_lane_1_0_neon(step1[36], step1[59], c6);
+    (step2[37], step2[58]) = btf_16_lane_1_0_neon(step1[37], step1[58], c6);
+    (step2[53], step2[42]) = btf_16_lane_2_3_neon(step1[53], step1[42], c2);
+    (step2[52], step2[43]) = btf_16_lane_2_3_neon(step1[52], step1[43], c2);
+    (step2[44], step2[51]) = btf_16_lane_3_2_neon(step1[44], step1[51], c6);
+    (step2[45], step2[50]) = btf_16_lane_3_2_neon(step1[45], step1[50], c6);
 
     step2[4] = step1[4];
     step2[5] = step1[4];
@@ -3474,11 +3405,11 @@ unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 7
 
-    btf_16_lane_0_1_neon(step2[6], step2[5], c3, &raw mut step1[6], &raw mut step1[5]);
-    btf_16_lane_2_3_neon(step2[29], step2[18], c3, &raw mut step1[29], &raw mut step1[18]);
-    btf_16_lane_2_3_neon(step2[28], step2[19], c3, &raw mut step1[28], &raw mut step1[19]);
-    btf_16_lane_3_2_neon(step2[20], step2[27], c7, &raw mut step1[20], &raw mut step1[27]);
-    btf_16_lane_3_2_neon(step2[21], step2[26], c7, &raw mut step1[21], &raw mut step1[26]);
+    (step1[6], step1[5]) = btf_16_lane_0_1_neon(step2[6], step2[5], c3);
+    (step1[29], step1[18]) = btf_16_lane_2_3_neon(step2[29], step2[18], c3);
+    (step1[28], step1[19]) = btf_16_lane_2_3_neon(step2[28], step2[19], c3);
+    (step1[20], step1[27]) = btf_16_lane_3_2_neon(step2[20], step2[27], c7);
+    (step1[21], step1[26]) = btf_16_lane_3_2_neon(step2[21], step2[26], c7);
 
     step1[0] = step2[0];
     step1[1] = step2[1];
@@ -3537,16 +3468,16 @@ unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
 
     // stage 8
 
-    btf_16_lane_0_1_neon(step1[13], step1[10], c3, &raw mut step2[13], &raw mut step2[10]);
-    btf_16_lane_0_1_neon(step1[12], step1[11], c3, &raw mut step2[12], &raw mut step2[11]);
-    btf_16_lane_2_3_neon(step1[59], step1[36], c3, &raw mut step2[59], &raw mut step2[36]);
-    btf_16_lane_2_3_neon(step1[58], step1[37], c3, &raw mut step2[58], &raw mut step2[37]);
-    btf_16_lane_2_3_neon(step1[57], step1[38], c3, &raw mut step2[57], &raw mut step2[38]);
-    btf_16_lane_2_3_neon(step1[56], step1[39], c3, &raw mut step2[56], &raw mut step2[39]);
-    btf_16_lane_3_2_neon(step1[40], step1[55], c7, &raw mut step2[40], &raw mut step2[55]);
-    btf_16_lane_3_2_neon(step1[41], step1[54], c7, &raw mut step2[41], &raw mut step2[54]);
-    btf_16_lane_3_2_neon(step1[42], step1[53], c7, &raw mut step2[42], &raw mut step2[53]);
-    btf_16_lane_3_2_neon(step1[43], step1[52], c7, &raw mut step2[43], &raw mut step2[52]);
+    (step2[13], step2[10]) = btf_16_lane_0_1_neon(step1[13], step1[10], c3);
+    (step2[12], step2[11]) = btf_16_lane_0_1_neon(step1[12], step1[11], c3);
+    (step2[59], step2[36]) = btf_16_lane_2_3_neon(step1[59], step1[36], c3);
+    (step2[58], step2[37]) = btf_16_lane_2_3_neon(step1[58], step1[37], c3);
+    (step2[57], step2[38]) = btf_16_lane_2_3_neon(step1[57], step1[38], c3);
+    (step2[56], step2[39]) = btf_16_lane_2_3_neon(step1[56], step1[39], c3);
+    (step2[40], step2[55]) = btf_16_lane_3_2_neon(step1[40], step1[55], c7);
+    (step2[41], step2[54]) = btf_16_lane_3_2_neon(step1[41], step1[54], c7);
+    (step2[42], step2[53]) = btf_16_lane_3_2_neon(step1[42], step1[53], c7);
+    (step2[43], step2[52]) = btf_16_lane_3_2_neon(step1[43], step1[52], c7);
 
     step2[0] = vqaddq_s16(step1[0], step1[7]);
     step2[1] = vqaddq_s16(step1[1], step1[6]);
@@ -3594,641 +3525,633 @@ unsafe fn idct64_low16_neon(mut in_: *mut int16x8_t, mut out: *mut int16x8_t, mu
     step2[63] = step1[63];
 
     // stage 9
-    idct64_stage9_neon(step2.as_mut_ptr(), step1.as_mut_ptr(), cos_bit);
+    idct64_stage9_neon(&step2, &mut step1, cos_bit);
 
     // stage 10
-    idct64_stage10_neon(step1.as_mut_ptr(), step2.as_mut_ptr(), cos_bit);
+    idct64_stage10_neon(&step1, &mut step2, cos_bit);
 
     // stage 11
 
-    *out.add(0) = vqaddq_s16(step2[0], step2[63]);
-    *out.add(1) = vqaddq_s16(step2[1], step2[62]);
-    *out.add(2) = vqaddq_s16(step2[2], step2[61]);
-    *out.add(3) = vqaddq_s16(step2[3], step2[60]);
-    *out.add(4) = vqaddq_s16(step2[4], step2[59]);
-    *out.add(5) = vqaddq_s16(step2[5], step2[58]);
-    *out.add(6) = vqaddq_s16(step2[6], step2[57]);
-    *out.add(7) = vqaddq_s16(step2[7], step2[56]);
-    *out.add(8) = vqaddq_s16(step2[8], step2[55]);
-    *out.add(9) = vqaddq_s16(step2[9], step2[54]);
-    *out.add(10) = vqaddq_s16(step2[10], step2[53]);
-    *out.add(11) = vqaddq_s16(step2[11], step2[52]);
-    *out.add(12) = vqaddq_s16(step2[12], step2[51]);
-    *out.add(13) = vqaddq_s16(step2[13], step2[50]);
-    *out.add(14) = vqaddq_s16(step2[14], step2[49]);
-    *out.add(15) = vqaddq_s16(step2[15], step2[48]);
-    *out.add(16) = vqaddq_s16(step2[16], step2[47]);
-    *out.add(17) = vqaddq_s16(step2[17], step2[46]);
-    *out.add(18) = vqaddq_s16(step2[18], step2[45]);
-    *out.add(19) = vqaddq_s16(step2[19], step2[44]);
-    *out.add(20) = vqaddq_s16(step2[20], step2[43]);
-    *out.add(21) = vqaddq_s16(step2[21], step2[42]);
-    *out.add(22) = vqaddq_s16(step2[22], step2[41]);
-    *out.add(23) = vqaddq_s16(step2[23], step2[40]);
-    *out.add(24) = vqaddq_s16(step2[24], step2[39]);
-    *out.add(25) = vqaddq_s16(step2[25], step2[38]);
-    *out.add(26) = vqaddq_s16(step2[26], step2[37]);
-    *out.add(27) = vqaddq_s16(step2[27], step2[36]);
-    *out.add(28) = vqaddq_s16(step2[28], step2[35]);
-    *out.add(29) = vqaddq_s16(step2[29], step2[34]);
-    *out.add(30) = vqaddq_s16(step2[30], step2[33]);
-    *out.add(31) = vqaddq_s16(step2[31], step2[32]);
-    *out.add(32) = vqsubq_s16(step2[31], step2[32]);
-    *out.add(33) = vqsubq_s16(step2[30], step2[33]);
-    *out.add(34) = vqsubq_s16(step2[29], step2[34]);
-    *out.add(35) = vqsubq_s16(step2[28], step2[35]);
-    *out.add(36) = vqsubq_s16(step2[27], step2[36]);
-    *out.add(37) = vqsubq_s16(step2[26], step2[37]);
-    *out.add(38) = vqsubq_s16(step2[25], step2[38]);
-    *out.add(39) = vqsubq_s16(step2[24], step2[39]);
-    *out.add(40) = vqsubq_s16(step2[23], step2[40]);
-    *out.add(41) = vqsubq_s16(step2[22], step2[41]);
-    *out.add(42) = vqsubq_s16(step2[21], step2[42]);
-    *out.add(43) = vqsubq_s16(step2[20], step2[43]);
-    *out.add(44) = vqsubq_s16(step2[19], step2[44]);
-    *out.add(45) = vqsubq_s16(step2[18], step2[45]);
-    *out.add(46) = vqsubq_s16(step2[17], step2[46]);
-    *out.add(47) = vqsubq_s16(step2[16], step2[47]);
-    *out.add(48) = vqsubq_s16(step2[15], step2[48]);
-    *out.add(49) = vqsubq_s16(step2[14], step2[49]);
-    *out.add(50) = vqsubq_s16(step2[13], step2[50]);
-    *out.add(51) = vqsubq_s16(step2[12], step2[51]);
-    *out.add(52) = vqsubq_s16(step2[11], step2[52]);
-    *out.add(53) = vqsubq_s16(step2[10], step2[53]);
-    *out.add(54) = vqsubq_s16(step2[9], step2[54]);
-    *out.add(55) = vqsubq_s16(step2[8], step2[55]);
-    *out.add(56) = vqsubq_s16(step2[7], step2[56]);
-    *out.add(57) = vqsubq_s16(step2[6], step2[57]);
-    *out.add(58) = vqsubq_s16(step2[5], step2[58]);
-    *out.add(59) = vqsubq_s16(step2[4], step2[59]);
-    *out.add(60) = vqsubq_s16(step2[3], step2[60]);
-    *out.add(61) = vqsubq_s16(step2[2], step2[61]);
-    *out.add(62) = vqsubq_s16(step2[1], step2[62]);
-    *out.add(63) = vqsubq_s16(step2[0], step2[63]);
+    buf[0] = vqaddq_s16(step2[0], step2[63]);
+    buf[1] = vqaddq_s16(step2[1], step2[62]);
+    buf[2] = vqaddq_s16(step2[2], step2[61]);
+    buf[3] = vqaddq_s16(step2[3], step2[60]);
+    buf[4] = vqaddq_s16(step2[4], step2[59]);
+    buf[5] = vqaddq_s16(step2[5], step2[58]);
+    buf[6] = vqaddq_s16(step2[6], step2[57]);
+    buf[7] = vqaddq_s16(step2[7], step2[56]);
+    buf[8] = vqaddq_s16(step2[8], step2[55]);
+    buf[9] = vqaddq_s16(step2[9], step2[54]);
+    buf[10] = vqaddq_s16(step2[10], step2[53]);
+    buf[11] = vqaddq_s16(step2[11], step2[52]);
+    buf[12] = vqaddq_s16(step2[12], step2[51]);
+    buf[13] = vqaddq_s16(step2[13], step2[50]);
+    buf[14] = vqaddq_s16(step2[14], step2[49]);
+    buf[15] = vqaddq_s16(step2[15], step2[48]);
+    buf[16] = vqaddq_s16(step2[16], step2[47]);
+    buf[17] = vqaddq_s16(step2[17], step2[46]);
+    buf[18] = vqaddq_s16(step2[18], step2[45]);
+    buf[19] = vqaddq_s16(step2[19], step2[44]);
+    buf[20] = vqaddq_s16(step2[20], step2[43]);
+    buf[21] = vqaddq_s16(step2[21], step2[42]);
+    buf[22] = vqaddq_s16(step2[22], step2[41]);
+    buf[23] = vqaddq_s16(step2[23], step2[40]);
+    buf[24] = vqaddq_s16(step2[24], step2[39]);
+    buf[25] = vqaddq_s16(step2[25], step2[38]);
+    buf[26] = vqaddq_s16(step2[26], step2[37]);
+    buf[27] = vqaddq_s16(step2[27], step2[36]);
+    buf[28] = vqaddq_s16(step2[28], step2[35]);
+    buf[29] = vqaddq_s16(step2[29], step2[34]);
+    buf[30] = vqaddq_s16(step2[30], step2[33]);
+    buf[31] = vqaddq_s16(step2[31], step2[32]);
+    buf[32] = vqsubq_s16(step2[31], step2[32]);
+    buf[33] = vqsubq_s16(step2[30], step2[33]);
+    buf[34] = vqsubq_s16(step2[29], step2[34]);
+    buf[35] = vqsubq_s16(step2[28], step2[35]);
+    buf[36] = vqsubq_s16(step2[27], step2[36]);
+    buf[37] = vqsubq_s16(step2[26], step2[37]);
+    buf[38] = vqsubq_s16(step2[25], step2[38]);
+    buf[39] = vqsubq_s16(step2[24], step2[39]);
+    buf[40] = vqsubq_s16(step2[23], step2[40]);
+    buf[41] = vqsubq_s16(step2[22], step2[41]);
+    buf[42] = vqsubq_s16(step2[21], step2[42]);
+    buf[43] = vqsubq_s16(step2[20], step2[43]);
+    buf[44] = vqsubq_s16(step2[19], step2[44]);
+    buf[45] = vqsubq_s16(step2[18], step2[45]);
+    buf[46] = vqsubq_s16(step2[17], step2[46]);
+    buf[47] = vqsubq_s16(step2[16], step2[47]);
+    buf[48] = vqsubq_s16(step2[15], step2[48]);
+    buf[49] = vqsubq_s16(step2[14], step2[49]);
+    buf[50] = vqsubq_s16(step2[13], step2[50]);
+    buf[51] = vqsubq_s16(step2[12], step2[51]);
+    buf[52] = vqsubq_s16(step2[11], step2[52]);
+    buf[53] = vqsubq_s16(step2[10], step2[53]);
+    buf[54] = vqsubq_s16(step2[9], step2[54]);
+    buf[55] = vqsubq_s16(step2[8], step2[55]);
+    buf[56] = vqsubq_s16(step2[7], step2[56]);
+    buf[57] = vqsubq_s16(step2[6], step2[57]);
+    buf[58] = vqsubq_s16(step2[5], step2[58]);
+    buf[59] = vqsubq_s16(step2[4], step2[59]);
+    buf[60] = vqsubq_s16(step2[3], step2[60]);
+    buf[61] = vqsubq_s16(step2[2], step2[61]);
+    buf[62] = vqsubq_s16(step2[1], step2[62]);
+    buf[63] = vqsubq_s16(step2[0], step2[63]);
 }
 
 
 
 // Functions for blocks with eob at DC and within
 // topleft 8x8, 16x16, 32x32 corner
-static lowbd_txfm_all_1d_zeros_w_arr: [[[transform_neon; 4]; ITX_TYPES_1D]; TX_SIZES] = [
-    [[None, None, None, None], [None, None, None, None], [None, None, None, None]],
-    [
-        [Some(idct8_low1_neon), Some(idct8_neon), None, None],
-        [Some(iadst8_low1_neon), Some(iadst8_neon), None, None],
-        [None, None, None, None],
-    ],
-    [
-        [Some(idct16_low1_neon), Some(idct16_low8_neon), Some(idct16_neon), None],
-        [Some(iadst16_low1_neon), Some(iadst16_low8_neon), Some(iadst16_neon), None],
-        [None, None, None, None],
-    ],
-    [
-        [Some(idct32_low1_neon), Some(idct32_low8_neon), Some(idct32_low16_neon), Some(idct32_neon)],
-        [None, None, None, None],
-        [None, None, None, None],
-    ],
-    [
-        [Some(idct64_low1_neon), Some(idct64_low8_neon), Some(idct64_low16_neon), Some(idct64_low32_neon)],
-        [None, None, None, None],
-        [None, None, None, None],
-    ],
-];
-
-#[inline(always)]
-unsafe fn lowbd_inv_txfm2d_add_idtx_neon(
-    mut input: *const i32,
-    mut output: *mut u8,
-    mut stride: i32,
-    mut tx_type: TX_TYPE,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_txfm_1d_neon<const N: usize>(
+    buf: &mut [int16x8_t; N],
+    tx_type_1d: i32,
+    fun_idx: i32,
+    cos_bit: i8,
 ) {
-    let _ = tx_type;
-    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 32 * 4]>::uninit();
-    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 32 * 4]>::uninit();
-    let a = a_buf.as_mut_ptr() as *mut int16x8_t;
-    let b = b_buf.as_mut_ptr() as *mut int16x8_t;
-    let mut eobx: i32 = 0;
-    let mut eoby: i32 = 0;
-    get_eobx_eoby_scan_default(&raw mut eobx, &raw mut eoby, tx_size, eob);
-    let shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    lowbd_inv_txfm2d_memset_neon(a, (txfm_size_col * (txfm_size_row) >> 3), 0);
-    lowbd_inv_txfm2d_memset_neon(b, (txfm_size_col * (txfm_size_row) >> 3), 0);
-    let buf_size_w_div8: i32 = txfm_size_col >> 3;
-    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
-    let buf_size_nonzero_h_div8: i32 = (eoby + 8) >> 3;
-    let buf_size_nonzero_w: i32 = (eobx + 8) >> 3 << 3;
-    let input_stride: i32 = txfm_size_row;
-    let mut temp_b: i32 = 0;
-
-    for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = a.offset((i * txfm_size_col) as isize);
-        load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
-        input = input.add(8);
-        if rect_type.abs() == 1 {
-            round_shift_for_rect(cur_a, cur_a, buf_size_nonzero_w);
+    match N {
+        8 => {
+            let b: &mut [int16x8_t; 8] = buf.as_mut_slice().try_into().unwrap();
+            match (tx_type_1d, fun_idx) {
+                (0, 0) => idct8_low1_neon(b, cos_bit),
+                (0, 1) => idct8_neon(b, cos_bit),
+                (1, 0) => iadst8_low1_neon(b, cos_bit),
+                (1, 1) => iadst8_neon(b, cos_bit),
+                _ => unreachable!("invalid 8-pt lowbd 1D NEON transform dispatch"),
+            }
         }
-        identity_txfm_round_neon(cur_a, cur_a, txw_idx, buf_size_nonzero_w as i8, -(*shift as i32));
-        for j in 0..buf_size_w_div8 {
-            transpose_arrays_s16_8x8(
-                cur_a.offset((j * 8) as isize),
-                b.offset((temp_b + txfm_size_row * j) as isize),
-            );
+        16 => {
+            let b: &mut [int16x8_t; 16] = buf.as_mut_slice().try_into().unwrap();
+            match (tx_type_1d, fun_idx) {
+                (0, 0) => idct16_low1_neon(b, cos_bit),
+                (0, 1) => idct16_low8_neon(b, cos_bit),
+                (0, 2) => idct16_neon(b, cos_bit),
+                (1, 0) => iadst16_low1_neon(b, cos_bit),
+                (1, 1) => iadst16_low8_neon(b, cos_bit),
+                (1, 2) => iadst16_neon(b, cos_bit),
+                _ => unreachable!("invalid 16-pt lowbd 1D NEON transform dispatch"),
+            }
         }
-        temp_b += 8;
-    }
-    for j in 0..buf_size_w_div8 {
-        identity_txfm_round_neon(
-            b.offset((j * txfm_size_row) as isize),
-            b.offset((j * txfm_size_row) as isize),
-            txh_idx,
-            txfm_size_row as i8,
-            -(*shift.add(1) as i32),
-        );
-    }
-    if txfm_size_col >= 16 {
-        for i in 0..(txfm_size_col >> 4) {
-            lowbd_add_flip_buffer_16xn_neon(
-                b.offset((i * txfm_size_row * 2) as isize),
-                output.offset((16 * i) as isize),
-                stride,
-                0,
-                txfm_size_row,
-            );
+        32 => {
+            let b: &mut [int16x8_t; 32] = buf.as_mut_slice().try_into().unwrap();
+            match (tx_type_1d, fun_idx) {
+                (0, 0) => idct32_low1_neon(b, cos_bit),
+                (0, 1) => idct32_low8_neon(b, cos_bit),
+                (0, 2) => idct32_low16_neon(b, cos_bit),
+                (0, 3) => idct32_neon(b, cos_bit),
+                _ => unreachable!("invalid 32-pt lowbd 1D NEON transform dispatch"),
+            }
         }
-    } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b, output, stride, 0, txfm_size_row);
+        64 => {
+            let b: &mut [int16x8_t; 64] = buf.as_mut_slice().try_into().unwrap();
+            match (tx_type_1d, fun_idx) {
+                (0, 0) => idct64_low1_neon(b, cos_bit),
+                (0, 1) => idct64_low8_neon(b, cos_bit),
+                (0, 2) => idct64_low16_neon(b, cos_bit),
+                (0, 3) => idct64_low32_neon(b, cos_bit),
+                _ => unreachable!("invalid 64-pt lowbd 1D NEON transform dispatch"),
+            }
+        }
+        _ => unreachable!("invalid lowbd 1D NEON size"),
     }
 }
 
-#[inline(always)]
-unsafe fn lowbd_inv_txfm2d_add_v_identity_neon(
-    mut input: *const i32,
-    mut output: *mut u8,
-    mut stride: i32,
-    mut tx_type: TX_TYPE,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_dc_only_core(dc: i32, rect_scale: bool, shift: [i8; 2]) -> int16x8_t {
+    let cospi = cospi_slice(INV_COS_BIT);
+    let c32 = cospi[32] as i16;
+    let mut v = vdupq_n_s16(dc as i16);
+    if rect_scale {
+        let lo = vmull_n_s16(vget_low_s16(v), NewInvSqrt2 as i16);
+        let lo_s = vqrshrn_n_s32(lo, NewSqrt2Bits);
+        v = vcombine_s16(lo_s, lo_s);
+    }
+    let r0 = vrshrn_n_s32(vmull_n_s16(vget_low_s16(v), c32), INV_COS_BIT);
+    v = vcombine_s16(r0, r0);
+    if shift[0] != 0 {
+        v = vrshlq_s16(v, vdupq_n_s16(shift[0] as i16));
+    }
+    let r1 = vrshrn_n_s32(vmull_n_s16(vget_low_s16(v), c32), INV_COS_BIT);
+    v = vcombine_s16(r1, r1);
+    if shift[1] != 0 {
+        v = vrshlq_s16(v, vdupq_n_s16(shift[1] as i16));
+    }
+    v
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_idtx_core<const W: usize, const H: usize, const W_DIV8: usize, const STRIDE: usize>(
+    input: &[i32],
+    tx_size: TX_SIZE,
+    eob: i32,
+    shift: [i8; 2],
+    b: &mut [[int16x8_t; H]; W_DIV8],
 ) {
-    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
-    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
-    let a = a_buf.as_mut_ptr() as *mut int16x8_t;
-    let b = b_buf.as_mut_ptr() as *mut int16x8_t;
-    let mut eobx: i32 = 0;
-    let mut eoby: i32 = 0;
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_eobx_eoby_scan_v_identity(&raw mut eobx, &raw mut eoby, tx_size, eob);
-    let shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
+    let (eobx, eoby) = get_eobx_eoby_scan_default(tx_size, eob);
     let txw_idx: i32 = get_txw_idx(tx_size);
     let txh_idx: i32 = get_txh_idx(tx_size);
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    lowbd_inv_txfm2d_memset_neon(b, (txfm_size_col * (txfm_size_row) >> 3), 0);
-    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
-    let buf_size_w_div8: i32 = txfm_size_col >> 3;
-    let buf_size_nonzero_h_div8: i32 = (eoby + 8) >> 3;
-    let buf_size_nonzero_w: i32 = (eobx + 8) >> 3 << 3;
-    let input_stride: i32 = txfm_size_row;
+    let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
+    let buf_size_nonzero_h_div8: usize = (((eoby + 8) >> 3) as usize).min(STRIDE / 8);
+    let buf_size_nonzero_w: usize = ((((eobx + 8) >> 3) << 3) as usize).min(W);
+    let mut cur_a = [vdupq_n_s16(0); W];
+
+    for i in 0..buf_size_nonzero_h_div8 {
+        load_buffer_32bit_to_16bit_neon::<STRIDE>(input, i, &mut cur_a[..buf_size_nonzero_w]);
+        if rect_type.abs() == 1 {
+            round_shift_for_rect(&mut cur_a[..buf_size_nonzero_w]);
+        }
+        identity_txfm_round_neon(&mut cur_a[..buf_size_nonzero_w], txw_idx, -(shift[0] as i32));
+        let (a_blocks, _) = cur_a.as_chunks::<8>();
+        for j in 0..W_DIV8 {
+            let (b_blocks, _) = b[j].as_chunks_mut::<8>();
+            transpose_s16_8x8(&a_blocks[j], &mut b_blocks[i]);
+        }
+    }
+    for col in b.iter_mut() {
+        identity_txfm_round_neon(col, txh_idx, -(shift[1] as i32));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_v_identity_core<
+    const W: usize,
+    const H: usize,
+    const W_DIV8: usize,
+    const STRIDE: usize,
+>(
+    input: &[i32],
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+    shift: [i8; 2],
+    b: &mut [[int16x8_t; H]; W_DIV8],
+) {
+    let (eobx, eoby) = get_eobx_eoby_scan_v_identity(tx_size, eob);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
+    let buf_size_nonzero_h_div8: usize = (((eoby + 8) >> 3) as usize).min(STRIDE / 8);
+    let buf_size_nonzero_w: usize = ((((eobx + 8) >> 3) << 3) as usize).min(W);
     let fun_idx_x: i32 = lowbd_txfm_all_1d_zeros_idx[eobx as usize];
-    let mut temp_b: i32 = 0;
-    let row_txfm: transform_neon = lowbd_txfm_all_1d_zeros_w_arr[txw_idx as usize]
-        [hitx_1d_tab[tx_type as usize] as usize][fun_idx_x as usize];
-
-    debug_assert!(row_txfm.is_some());
-
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
+    let row_tx_type = hitx_1d_tab[tx_type as usize] as i32;
+    let (_ud_flip, lr_flip) = flip_cfg(tx_type);
+    let mut cur_a = [vdupq_n_s16(0); W];
 
     for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = a.offset((i * txfm_size_col) as isize);
-        load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
-        input = input.add(8);
+        load_buffer_32bit_to_16bit_neon::<STRIDE>(input, i, &mut cur_a[..buf_size_nonzero_w]);
         if rect_type.abs() == 1 {
-            round_shift_for_rect(cur_a, cur_a, buf_size_nonzero_w);
+            round_shift_for_rect(&mut cur_a[..buf_size_nonzero_w]);
         }
-        row_txfm.unwrap()(cur_a, cur_a, INV_COS_BIT as i8);
-        round_shift_array_16_neon(cur_a, txfm_size_col, -(*shift as i32));
+        lowbd_txfm_1d_neon(&mut cur_a, row_tx_type, fun_idx_x, INV_COS_BIT as i8);
+        round_shift_array_16_neon(&mut cur_a, -(shift[0] as i32));
         if lr_flip == 1 {
-            for j in 0..buf_size_w_div8 {
-                flip_buf_ud_neon(cur_a.offset((j * 8) as isize), 8);
-                transpose_arrays_s16_8x8(
-                    cur_a.offset((j * 8) as isize),
-                    b.offset((temp_b + txfm_size_row * (buf_size_w_div8 - 1 - j)) as isize),
-                );
+            let (a_blocks, _) = cur_a.as_chunks_mut::<8>();
+            for j in 0..W_DIV8 {
+                flip_buf_ud_8_neon(&mut a_blocks[j]);
+                let (b_blocks, _) = b[W_DIV8 - 1 - j].as_chunks_mut::<8>();
+                transpose_s16_8x8(&a_blocks[j], &mut b_blocks[i]);
             }
-            temp_b += 8;
         } else {
-            for j in 0..buf_size_w_div8 {
-                transpose_arrays_s16_8x8(
-                    cur_a.offset((j * 8) as isize),
-                    b.offset((temp_b + txfm_size_row * j) as isize),
-                );
+            let (a_blocks, _) = cur_a.as_chunks::<8>();
+            for j in 0..W_DIV8 {
+                let (b_blocks, _) = b[j].as_chunks_mut::<8>();
+                transpose_s16_8x8(&a_blocks[j], &mut b_blocks[i]);
             }
-            temp_b += 8;
         }
     }
-    for j in 0..buf_size_w_div8 {
-        identity_txfm_round_neon(
-            b.offset((j * txfm_size_row) as isize),
-            b.offset((j * txfm_size_row) as isize),
-            txh_idx,
-            txfm_size_row as i8,
-            -(*shift.add(1) as i32),
-        );
+    for col in b.iter_mut() {
+        identity_txfm_round_neon(col, txh_idx, -(shift[1] as i32));
     }
-    if txfm_size_col >= 16 {
-        for i in 0..(txfm_size_col >> 4) {
-            lowbd_add_flip_buffer_16xn_neon(
-                b.offset((i * txfm_size_row * 2) as isize),
-                output.offset((16 * i) as isize),
-                stride,
-                0,
-                txfm_size_row,
-            );
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_h_identity_core<
+    const W: usize,
+    const H: usize,
+    const W_DIV8: usize,
+    const STRIDE: usize,
+>(
+    input: &[i32],
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+    shift: [i8; 2],
+    b: &mut [[int16x8_t; H]; W_DIV8],
+) -> i32 {
+    let (eobx, eoby) = get_eobx_eoby_scan_h_identity(tx_size, eob);
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
+    let buf_size_nonzero_h_div8: usize = (((eoby + 8) >> 3) as usize).min(STRIDE / 8);
+    let buf_size_nonzero_w: usize = ((((eobx + 8) >> 3) << 3) as usize).min(W);
+    let fun_idx_y: i32 = lowbd_txfm_all_1d_zeros_idx[eoby as usize];
+    let col_tx_type = vitx_1d_tab[tx_type as usize] as i32;
+    let (ud_flip, _lr_flip) = flip_cfg(tx_type);
+    let mut cur_a = [vdupq_n_s16(0); W];
+
+    for i in 0..buf_size_nonzero_h_div8 {
+        load_buffer_32bit_to_16bit_neon::<STRIDE>(input, i, &mut cur_a[..buf_size_nonzero_w]);
+        if rect_type.abs() == 1 {
+            round_shift_for_rect(&mut cur_a[..buf_size_nonzero_w]);
         }
-    } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b, output, stride, 0, txfm_size_row);
+        identity_txfm_round_neon(&mut cur_a[..buf_size_nonzero_w], txw_idx, -(shift[0] as i32));
+        let (a_blocks, _) = cur_a.as_chunks::<8>();
+        for j in 0..W_DIV8 {
+            let (b_blocks, _) = b[j].as_chunks_mut::<8>();
+            transpose_s16_8x8(&a_blocks[j], &mut b_blocks[i]);
+        }
     }
+    for col in b.iter_mut() {
+        lowbd_txfm_1d_neon(col, col_tx_type, fun_idx_y, INV_COS_BIT as i8);
+        round_shift_array_16_neon(col, -(shift[1] as i32));
+    }
+    ud_flip
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_no_identity_core<
+    const W: usize,
+    const H: usize,
+    const W_DIV8: usize,
+    const STRIDE: usize,
+>(
+    input: &[i32],
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+    shift: [i8; 2],
+    b: &mut [[int16x8_t; H]; W_DIV8],
+) -> i32 {
+    let (eobx, eoby) = get_eobx_eoby_scan_default(tx_size, eob);
+    let rect_type: i32 = get_rect_tx_log_ratio(W as i32, H as i32);
+    let buf_size_nonzero_h_div8: usize = (((eoby + 8) >> 3) as usize).min(STRIDE / 8);
+    let buf_size_nonzero_w: usize = ((((eobx + 8) >> 3) << 3) as usize).min(W);
+    let fun_idx_x: i32 = lowbd_txfm_all_1d_zeros_idx[eobx as usize];
+    let fun_idx_y: i32 = lowbd_txfm_all_1d_zeros_idx[eoby as usize];
+    let row_tx_type = hitx_1d_tab[tx_type as usize] as i32;
+    let col_tx_type = vitx_1d_tab[tx_type as usize] as i32;
+    let (ud_flip, lr_flip) = flip_cfg(tx_type);
+    let mut cur_a = [vdupq_n_s16(0); W];
+
+    for i in 0..buf_size_nonzero_h_div8 {
+        load_buffer_32bit_to_16bit_neon::<STRIDE>(input, i, &mut cur_a[..buf_size_nonzero_w]);
+        if rect_type.abs() == 1 {
+            round_shift_for_rect(&mut cur_a[..buf_size_nonzero_w]);
+        }
+        lowbd_txfm_1d_neon(&mut cur_a, row_tx_type, fun_idx_x, INV_COS_BIT as i8);
+        round_shift_array_16_neon(&mut cur_a, -(shift[0] as i32));
+        if lr_flip == 1 {
+            let (a_blocks, _) = cur_a.as_chunks_mut::<8>();
+            for j in 0..W_DIV8 {
+                flip_buf_ud_8_neon(&mut a_blocks[j]);
+                let (b_blocks, _) = b[W_DIV8 - 1 - j].as_chunks_mut::<8>();
+                transpose_s16_8x8(&a_blocks[j], &mut b_blocks[i]);
+            }
+        } else {
+            let (a_blocks, _) = cur_a.as_chunks::<8>();
+            for j in 0..W_DIV8 {
+                let (b_blocks, _) = b[j].as_chunks_mut::<8>();
+                transpose_s16_8x8(&a_blocks[j], &mut b_blocks[i]);
+            }
+        }
+    }
+    for col in b.iter_mut() {
+        lowbd_txfm_1d_neon(col, col_tx_type, fun_idx_y, INV_COS_BIT as i8);
+        round_shift_array_16_neon(col, -(shift[1] as i32));
+    }
+    ud_flip
 }
 
 #[inline(always)]
-unsafe fn lowbd_inv_txfm2d_add_h_identity_neon(
-    mut input: *const i32,
-    mut output: *mut u8,
-    mut stride: i32,
-    mut tx_type: TX_TYPE,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
+fn lowbd_small_1d<const M: usize>(
+    tx_type_1d: i32,
+    input: &[i32; M],
+    output: &mut [i32; M],
+    stage_range: &[i8; MAX_TXFM_STAGE_NUM],
 ) {
-    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
-    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 16 * 2]>::uninit();
-    let a = a_buf.as_mut_ptr() as *mut int16x8_t;
-    let b = b_buf.as_mut_ptr() as *mut int16x8_t;
-    let mut eobx: i32 = 0;
-    let mut eoby: i32 = 0;
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_eobx_eoby_scan_h_identity(&raw mut eobx, &raw mut eoby, tx_size, eob);
-    let shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    lowbd_inv_txfm2d_memset_neon(a, (txfm_size_col * (txfm_size_row) >> 3), 0);
-    let buf_size_w_div8: i32 = txfm_size_col >> 3;
-    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
-    let buf_size_nonzero_h_div8: i32 = (eoby + 8) >> 3;
-    let buf_size_nonzero_w: i32 = (eobx + 8) >> 3 << 3;
-    let input_stride: i32 = txfm_size_row;
-    let fun_idx_y: i32 = lowbd_txfm_all_1d_zeros_idx[eoby as usize];
-    let mut temp_b: i32 = 0;
-    let col_txfm: transform_neon = lowbd_txfm_all_1d_zeros_w_arr[txh_idx as usize]
-        [vitx_1d_tab[tx_type as usize] as usize][fun_idx_y as usize];
-
-    debug_assert!(col_txfm.is_some());
-
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-
-    for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = a.offset((i * txfm_size_col) as isize);
-        load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
-        input = input.add(8);
-        if rect_type.abs() == 1 {
-            round_shift_for_rect(cur_a, cur_a, buf_size_nonzero_w);
-        }
-        identity_txfm_round_neon(cur_a, cur_a, txw_idx, buf_size_nonzero_w as i8, -(*shift as i32));
-        for j in 0..buf_size_w_div8 {
-            transpose_arrays_s16_8x8(
-                cur_a.offset((j * 8) as isize),
-                b.offset((temp_b + txfm_size_row * j) as isize),
-            );
-        }
-        temp_b += 8;
-    }
-    for j in 0..buf_size_w_div8 {
-        col_txfm.unwrap()(
-            b.offset((j * txfm_size_row) as isize),
-            b.offset((j * txfm_size_row) as isize),
-            INV_COS_BIT as i8,
-        );
-        round_shift_array_16_neon(
-            b.offset((j * txfm_size_row) as isize),
-            txfm_size_row,
-            -(*shift.add(1) as i32),
-        );
-    }
-    if txfm_size_col >= 16 {
-        for i in 0..(txfm_size_col >> 4) {
-            lowbd_add_flip_buffer_16xn_neon(
-                b.offset((i * txfm_size_row * 2) as isize),
-                output.offset((16 * i) as isize),
-                stride,
-                ud_flip,
-                txfm_size_row,
-            );
-        }
-    } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b, output, stride, ud_flip, txfm_size_row);
+    match (M, tx_type_1d) {
+        (4, 0) => idct4(input, output, INV_COS_BIT as i8, stage_range),
+        (4, 1) => iadst4(input, output, INV_COS_BIT as i8, stage_range),
+        (4, 2) => iidentity4(input, output, INV_COS_BIT as i8, stage_range),
+        (8, 0) => idct8(input, output, INV_COS_BIT as i8, stage_range),
+        (8, 1) => iadst8(input, output, INV_COS_BIT as i8, stage_range),
+        (8, 2) => iidentity8(input, output, INV_COS_BIT as i8, stage_range),
+        (16, 0) => idct16(input, output, INV_COS_BIT as i8, stage_range),
+        (16, 1) => iadst16(input, output, INV_COS_BIT as i8, stage_range),
+        (16, 2) => iidentity16(input, output, INV_COS_BIT as i8, stage_range),
+        _ => unreachable!("invalid small lowbd 1D transform dispatch"),
     }
 }
 
-// The original repeats this body for TX_4X4, TX_4X8, TX_8X4, TX_4X16 and
-// TX_16X4; they differ only in the transform size, the buffer extent, the
-// stage_range initializer (all 16 in the used entries), and whether the row
-// input is scaled by NewInvSqrt2 (4x8, 8x4) or the row output is round-shifted
-// by shift[0] (4x16, 16x4). The macro keeps each instance's statement order.
-macro_rules! lowbd_inv_txfm2d_add_small_neon {
-    ($name:ident, $tx_size:expr, $buf_len:expr, rect_scale: $rect:literal, row_shift: $row_shift:literal) => {
-        #[inline(always)]
-        unsafe fn $name(
-            mut input: *const i32,
-            mut output: *mut u8,
-            mut stride: i32,
-            mut tx_type: TX_TYPE,
-            mut eob: i32,
-        ) {
-            let _ = eob;
-            let tx_size: TX_SIZE = $tx_size as TX_SIZE;
-            let mut txfm_buf: crate::platform::Aligned32<[i32; $buf_len]> =
-                crate::platform::Aligned32([0; $buf_len]);
-            let temp_in: *mut i32 = txfm_buf.0.as_mut_ptr();
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_small_core<
+    const W: usize,
+    const H: usize,
+    const N: usize,
+    const RECT_SCALE: bool,
+    const ROW_SHIFT: bool,
+    const STAGE_COUNT: usize,
+>(
+    input: &[i32; N],
+    tx_type: TX_TYPE,
+    shift: [i8; 2],
+    out_res: &mut [[i32; H]; W],
+) {
+    let mut temp_in_row = [0i32; W];
+    let mut temp_in_col = [0i32; H];
+    let mut temp_out_col = [0i32; H];
+    let mut buf = [[0i32; W]; H];
 
-            let shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
-            let txw_idx: i32 = get_txw_idx(tx_size);
-            let txh_idx: i32 = get_txh_idx(tx_size);
-            let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-            let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-            let buf_offset: i32 = AOMMAX(txfm_size_row, txfm_size_col);
-            let temp_out: *mut i32 = temp_in.offset(buf_offset as isize);
-            let buf: *mut i32 = temp_out.offset(buf_offset as isize);
-            let mut buf_ptr: *mut i32 = buf;
-            let mut stage_range: [i8; MAX_TXFM_STAGE_NUM] = [0; MAX_TXFM_STAGE_NUM];
-            // The initializers list 7 (4x4), 8 (4x8, 8x4) or 10 (4x16, 16x4)
-            // entries of 16; the transforms used here read fewer stages.
-            let stage_count: usize = match tx_size as i32 {
-                TX_4X4 => 7,
-                TX_4X8 | TX_8X4 => 8,
-                _ => 10,
+    let mut stage_range: [i8; MAX_TXFM_STAGE_NUM] = [0; MAX_TXFM_STAGE_NUM];
+    for s in 0..STAGE_COUNT {
+        stage_range[s] = 16;
+    }
+
+    let row_tx_type = hitx_1d_tab[tx_type as usize] as i32;
+    let col_tx_type = vitx_1d_tab[tx_type as usize] as i32;
+    let (ud_flip, lr_flip) = flip_cfg(tx_type);
+
+    for i in 0..H {
+        for c in 0..W {
+            let val = input[i + c * H];
+            temp_in_row[c] = if RECT_SCALE {
+                round_shift(val as i64 * NewInvSqrt2 as i64, NewSqrt2Bits)
+            } else {
+                val
             };
-            for s in 0..stage_count {
-                stage_range[s] = 16;
-            }
-            let mut r: i32 = 0;
-            let row_txfm: transform_1d_neon =
-                lowbd_txfm_all_1d_arr[txw_idx as usize][hitx_1d_tab[tx_type as usize] as usize];
-            let col_txfm: transform_1d_neon =
-                lowbd_txfm_all_1d_arr[txh_idx as usize][vitx_1d_tab[tx_type as usize] as usize];
-
-            let mut ud_flip: i32 = 0;
-            let mut lr_flip: i32 = 0;
-            get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-
-            for i in 0..txfm_size_row {
-                for c in 0..txfm_size_col {
-                    if $rect {
-                        *temp_in.offset(c as isize) = round_shift(
-                            *input.offset((c * txfm_size_row) as isize) as i64 * NewInvSqrt2 as i64,
-                            NewSqrt2Bits,
-                        );
-                    } else {
-                        *temp_in.offset(c as isize) = *input.offset((c * txfm_size_row) as isize);
-                    }
-                }
-                row_txfm.unwrap()(temp_in, buf_ptr, INV_COS_BIT as i8, stage_range.as_ptr());
-                if $row_shift {
-                    av1_round_shift_array.expect("non-null function pointer")(buf_ptr, txfm_size_col, -(*shift as i32));
-                }
-                input = input.add(1);
-                buf_ptr = buf_ptr.offset(txfm_size_col as isize);
-            }
-
-            for c in 0..txfm_size_col {
-                if lr_flip == 0 {
-                    r = 0;
-                    while r < txfm_size_row {
-                        *temp_in.offset(r as isize) = *buf.offset((r * txfm_size_col + c) as isize);
-                        r += 1;
-                    }
-                } else {
-                    // flip left right
-                    r = 0;
-                    while r < txfm_size_row {
-                        *temp_in.offset(r as isize) =
-                            *buf.offset((r * txfm_size_col + (txfm_size_col - c - 1)) as isize);
-                        r += 1;
-                    }
-                }
-                clamp_buf(temp_in, txfm_size_row, 16);
-                col_txfm.unwrap()(temp_in, temp_out, INV_COS_BIT as i8, stage_range.as_ptr());
-                av1_round_shift_array.expect("non-null function pointer")(temp_out, txfm_size_row, -(*shift.add(1) as i32));
-
-                if ud_flip == 0 {
-                    r = 0;
-                    while r < txfm_size_row {
-                        *output.offset((r * stride + c) as isize) = clip_pixel(
-                            *output.offset((r * stride + c) as isize) as i32
-                                + *temp_out.offset(r as isize),
-                        );
-                        r += 1;
-                    }
-                } else {
-                    // flip upside down
-                    r = 0;
-                    while r < txfm_size_row {
-                        *output.offset((r * stride + c) as isize) = clip_pixel(
-                            *output.offset((r * stride + c) as isize) as i32
-                                + *temp_out.offset((txfm_size_row - r - 1) as isize),
-                        );
-                        r += 1;
-                    }
-                }
-            }
         }
-    };
-}
-
-lowbd_inv_txfm2d_add_small_neon!(lowbd_inv_txfm2d_add_4x4_neon, TX_4X4, 4 * 4 + 8 + 8,
-                                 rect_scale: false, row_shift: false);
-lowbd_inv_txfm2d_add_small_neon!(lowbd_inv_txfm2d_add_4x8_neon, TX_4X8, 4 * 8 + 8 + 8,
-                                 rect_scale: true, row_shift: false);
-lowbd_inv_txfm2d_add_small_neon!(lowbd_inv_txfm2d_add_8x4_neon, TX_8X4, 8 * 4 + 8 + 8,
-                                 rect_scale: true, row_shift: false);
-lowbd_inv_txfm2d_add_small_neon!(lowbd_inv_txfm2d_add_4x16_neon, TX_4X16, 4 * 16 + 16 + 16,
-                                 rect_scale: false, row_shift: true);
-lowbd_inv_txfm2d_add_small_neon!(lowbd_inv_txfm2d_add_16x4_neon, TX_16X4, 16 * 4 + 16 + 16,
-                                 rect_scale: false, row_shift: true);
-
-#[inline(always)]
-unsafe fn lowbd_inv_txfm2d_add_no_identity_neon(
-    mut input: *const i32,
-    mut output: *mut u8,
-    mut stride: i32,
-    mut tx_type: TX_TYPE,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
-) {
-    let mut a_buf = core::mem::MaybeUninit::<[int16x8_t; 64 * 8]>::uninit();
-    let mut b_buf = core::mem::MaybeUninit::<[int16x8_t; 64 * 8]>::uninit();
-    let a: *mut int16x8_t = a_buf.as_mut_ptr() as *mut int16x8_t;
-    let b: *mut int16x8_t = b_buf.as_mut_ptr() as *mut int16x8_t;
-    let mut eobx: i32 = 0;
-    let mut eoby: i32 = 0;
-    let mut ud_flip: i32 = 0;
-    let mut lr_flip: i32 = 0;
-    get_eobx_eoby_scan_default(&raw mut eobx, &raw mut eoby, tx_size, eob);
-    let shift: *const i8 = av1_inv_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let txfm_size_col: i32 = tx_size_wide[tx_size as usize];
-    let txfm_size_row: i32 = tx_size_high[tx_size as usize];
-    let rect_type: i32 = get_rect_tx_log_ratio(txfm_size_col, txfm_size_row);
-    let buf_size_w_div8: i32 = txfm_size_col >> 3;
-    let buf_size_nonzero_h_div8: i32 = (eoby + 8) >> 3;
-    let buf_size_nonzero_w: i32 = (eobx + 8) >> 3 << 3;
-    let input_stride: i32 = AOMMIN(32, txfm_size_row);
-    let fun_idx_x: i32 = lowbd_txfm_all_1d_zeros_idx[eobx as usize];
-    let fun_idx_y: i32 = lowbd_txfm_all_1d_zeros_idx[eoby as usize];
-    let mut temp_b: i32 = 0;
-
-    let row_txfm: transform_neon = lowbd_txfm_all_1d_zeros_w_arr[txw_idx as usize]
-        [hitx_1d_tab[tx_type as usize] as usize][fun_idx_x as usize];
-    let col_txfm: transform_neon = lowbd_txfm_all_1d_zeros_w_arr[txh_idx as usize]
-        [vitx_1d_tab[tx_type as usize] as usize][fun_idx_y as usize];
-
-    debug_assert!(col_txfm.is_some());
-    debug_assert!(row_txfm.is_some());
-
-    get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
-
-    for i in 0..buf_size_nonzero_h_div8 {
-        let cur_a: *mut int16x8_t = a.add((i * txfm_size_col) as usize);
-        load_buffer_32bit_to_16bit_neon(input, input_stride, cur_a, buf_size_nonzero_w);
-        input = input.add(8);
-        if rect_type.abs() == 1 {
-            round_shift_for_rect(cur_a, cur_a, buf_size_nonzero_w);
+        lowbd_small_1d::<W>(row_tx_type, &temp_in_row, &mut buf[i], &stage_range);
+        if ROW_SHIFT {
+            round_shift_array_slice(&mut buf[i], -(shift[0] as i32));
         }
-        row_txfm.unwrap()(cur_a, cur_a, INV_COS_BIT as i8);
-        round_shift_array_16_neon(cur_a, txfm_size_col, -(*shift as i32));
-        if lr_flip == 1 {
-            for j in 0..buf_size_w_div8 {
-                flip_buf_ud_neon(cur_a.offset((j * 8) as isize), 8);
-                transpose_arrays_s16_8x8(
-                    cur_a.offset((j * 8) as isize),
-                    b.add((temp_b + txfm_size_row * (buf_size_w_div8 - 1 - j)) as usize),
-                );
-            }
-            temp_b += 8;
+    }
+
+    for c in 0..W {
+        let src_c = if lr_flip == 0 { c } else { W - c - 1 };
+        for r in 0..H {
+            temp_in_col[r] = clamp_value(buf[r][src_c], 16);
+        }
+        lowbd_small_1d::<H>(col_tx_type, &temp_in_col, &mut temp_out_col, &stage_range);
+        round_shift_array_slice(&mut temp_out_col, -(shift[1] as i32));
+
+        if ud_flip == 0 {
+            out_res[c] = temp_out_col;
         } else {
-            for j in 0..buf_size_w_div8 {
-                transpose_arrays_s16_8x8(
-                    cur_a.offset((j * 8) as isize),
-                    b.add((temp_b + txfm_size_row * j) as usize),
-                );
-            }
-            temp_b += 8;
+            temp_out_col.reverse();
+            out_res[c] = temp_out_col;
         }
-    }
-    for j in 0..buf_size_w_div8 {
-        col_txfm.unwrap()(
-            b.add((j * txfm_size_row) as usize),
-            b.add((j * txfm_size_row) as usize),
-            INV_COS_BIT as i8,
-        );
-        round_shift_array_16_neon(
-            b.add((j * txfm_size_row) as usize),
-            txfm_size_row,
-            -(*shift.add(1) as i32),
-        );
-    }
-
-    if txfm_size_col >= 16 {
-        for i in 0..(txfm_size_col >> 4) {
-            lowbd_add_flip_buffer_16xn_neon(
-                b.add((i * txfm_size_row * 2) as usize),
-                output.offset((16 * i) as isize),
-                stride,
-                ud_flip,
-                txfm_size_row,
-            );
-        }
-    } else if txfm_size_col == 8 {
-        lowbd_add_flip_buffer_8xn_neon(b, output, stride, ud_flip, txfm_size_row);
     }
 }
 
-#[inline(always)]
-unsafe fn lowbd_inv_txfm2d_add_universe_neon(
-    mut input: *const i32,
-    mut output: *mut u8,
-    mut stride: i32,
-    mut tx_type: TX_TYPE,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
+// SAFETY: caller guarantees `input` points to `N` (`W * H`) initialized `i32`
+// coefficients and `output` covers `H` rows of `W` initialized, writable `u8`
+// pixels at row stride `stride`.
+#[inline]
+unsafe fn lowbd_inv_txfm2d_add_small<
+    const W: usize,
+    const H: usize,
+    const N: usize,
+    const RECT_SCALE: bool,
+    const ROW_SHIFT: bool,
+    const STAGE_COUNT: usize,
+>(
+    input: *const i32,
+    output: *mut u8,
+    stride: i32,
+    tx_type: TX_TYPE,
+    shift: [i8; 2],
 ) {
+    let input_arr = &*(input as *const [i32; N]);
+    let mut out_res = [[0i32; H]; W];
+    lowbd_inv_txfm2d_small_core::<W, H, N, RECT_SCALE, ROW_SHIFT, STAGE_COUNT>(
+        input_arr,
+        tx_type,
+        shift,
+        &mut out_res,
+    );
+    let s = stride as isize;
+    for r in 0..H {
+        let row_ptr = output.offset((r as isize) * s);
+        for c in 0..W {
+            let p = row_ptr.add(c);
+            *p = clip_pixel((*p as i32) + out_res[c][r]);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn lowbd_inv_txfm2d_sized_core<
+    const W: usize,
+    const H: usize,
+    const W_DIV8: usize,
+    const STRIDE: usize,
+>(
+    input: &[i32],
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+    shift: [i8; 2],
+    b: &mut [[int16x8_t; H]; W_DIV8],
+) -> i32 {
     match tx_type as i32 {
         IDTX => {
-            lowbd_inv_txfm2d_add_idtx_neon(input, output, stride, tx_type, tx_size, eob);
+            lowbd_inv_txfm2d_idtx_core::<W, H, W_DIV8, STRIDE>(input, tx_size, eob, shift, b);
+            0
         }
-
         H_DCT | H_ADST | H_FLIPADST => {
-            lowbd_inv_txfm2d_add_v_identity_neon(input, output, stride, tx_type, tx_size, eob);
+            lowbd_inv_txfm2d_v_identity_core::<W, H, W_DIV8, STRIDE>(
+                input, tx_type, tx_size, eob, shift, b,
+            );
+            0
         }
-
-        V_DCT | V_ADST | V_FLIPADST => {
-            lowbd_inv_txfm2d_add_h_identity_neon(input, output, stride, tx_type, tx_size, eob);
-        }
-
-        _ => {
-            lowbd_inv_txfm2d_add_no_identity_neon(input, output, stride, tx_type, tx_size, eob);
-        }
+        V_DCT | V_ADST | V_FLIPADST => lowbd_inv_txfm2d_h_identity_core::<W, H, W_DIV8, STRIDE>(
+            input, tx_type, tx_size, eob, shift, b,
+        ),
+        _ => lowbd_inv_txfm2d_no_identity_core::<W, H, W_DIV8, STRIDE>(
+            input, tx_type, tx_size, eob, shift, b,
+        ),
     }
 }
 
-pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_neon(
-    mut input: *const i32,
-    mut output: *mut u8,
-    mut stride: i32,
-    mut tx_type: TX_TYPE,
-    mut tx_size: TX_SIZE,
-    mut eob: i32,
+// SAFETY: caller guarantees `input` points to an initialized
+// `min(32, W) * min(32, H)` block of `i32` coefficients, and `output` covers
+// `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`.
+#[inline]
+unsafe fn lowbd_inv_txfm2d_add_sized<
+    const W: usize,
+    const H: usize,
+    const W_DIV8: usize,
+    const STRIDE: usize,
+>(
+    input: &[i32],
+    output: *mut u8,
+    stride: i32,
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+    shift: [i8; 2],
 ) {
-    match tx_size as i32 {
-        TX_4X4 => {
-            lowbd_inv_txfm2d_add_4x4_neon(input, output, stride, tx_type, eob);
+    let s = stride as isize;
+    if eob == 1 && (tx_type as i32) == DCT_DCT {
+        let rect_scale = get_rect_tx_log_ratio(W as i32, H as i32).abs() == 1;
+        let dc = lowbd_inv_txfm2d_dc_only_core(input[0], rect_scale, shift);
+        if W >= 16 {
+            for col in 0..(W >> 4) {
+                let col_out = output.add(16 * col);
+                for i in 0..H {
+                    let row_ptr = col_out.offset((i as isize) * s);
+                    vst1q_u8(row_ptr, lowbd_get_recon_16x16_neon(vld1q_u8(row_ptr), dc, dc));
+                }
+            }
+        } else if W == 8 {
+            for i in 0..H {
+                let row_ptr = output.offset((i as isize) * s);
+                let pred = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row_ptr)));
+                vst1_u8(row_ptr, vqmovun_s16(vaddq_s16(pred, dc)));
+            }
         }
+        return;
+    }
 
-        TX_4X8 => {
-            lowbd_inv_txfm2d_add_4x8_neon(input, output, stride, tx_type, eob);
+    let mut b = [[vdupq_n_s16(0); H]; W_DIV8];
+    let ud_flip =
+        lowbd_inv_txfm2d_sized_core::<W, H, W_DIV8, STRIDE>(input, tx_type, tx_size, eob, shift, &mut b);
+    let (base, step) = if ud_flip != 0 {
+        (output.offset(((H - 1) as isize) * s), -s)
+    } else {
+        (output, s)
+    };
+    if W >= 16 {
+        for col in 0..(W >> 4) {
+            let col_out = base.add(16 * col);
+            let (c0, c1) = (&b[2 * col], &b[2 * col + 1]);
+            for i in 0..H {
+                let row_ptr = col_out.offset((i as isize) * step);
+                vst1q_u8(row_ptr, lowbd_get_recon_16x16_neon(vld1q_u8(row_ptr), c0[i], c1[i]));
+            }
         }
-
-        TX_8X4 => {
-            lowbd_inv_txfm2d_add_8x4_neon(input, output, stride, tx_type, eob);
-        }
-
-        TX_4X16 => {
-            lowbd_inv_txfm2d_add_4x16_neon(input, output, stride, tx_type, eob);
-        }
-
-        TX_16X4 => {
-            lowbd_inv_txfm2d_add_16x4_neon(input, output, stride, tx_type, eob);
-        }
-
-        _ => {
-            lowbd_inv_txfm2d_add_universe_neon(input, output, stride, tx_type, tx_size, eob);
+    } else if W == 8 {
+        let c0 = &b[0];
+        for i in 0..H {
+            let row_ptr = base.offset((i as isize) * step);
+            let pred = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row_ptr)));
+            vst1_u8(row_ptr, vqmovun_s16(vaddq_s16(pred, c0[i])));
         }
     }
 }
 
+// SAFETY: caller guarantees `input` points to at least the full initialized
+// `min(32, tx_size_wide[tx_size]) * min(32, tx_size_high[tx_size])` block of
+// `i32` coefficients, `output` covers `tx_size_high[tx_size]` rows of
+// `tx_size_wide[tx_size]` initialized, writable `u8` pixels at row stride
+// `stride`, and `tx_size`, `tx_type`, and `eob` are valid AV1 transform
+// parameters.
+pub unsafe extern "C-unwind" fn av1_lowbd_inv_txfm2d_add_neon(
+    input: *const i32,
+    output: *mut u8,
+    stride: i32,
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    eob: i32,
+) {
+    let col = tx_size_wide[tx_size as usize];
+    let row = tx_size_high[tx_size as usize];
+    let input_len = (AOMMIN(32, col) * AOMMIN(32, row)) as usize;
+    let input_slice = core::slice::from_raw_parts(input, input_len);
+    let shift_ptr = av1_inv_txfm_shift_ls[tx_size as usize];
+    let shift = [*shift_ptr, *shift_ptr.add(1)];
+
+    match tx_size as i32 {
+        TX_4X4 => lowbd_inv_txfm2d_add_small::<4, 4, 16, false, false, 7>(
+            input, output, stride, tx_type, shift,
+        ),
+        TX_4X8 => lowbd_inv_txfm2d_add_small::<4, 8, 32, true, false, 8>(
+            input, output, stride, tx_type, shift,
+        ),
+        TX_8X4 => lowbd_inv_txfm2d_add_small::<8, 4, 32, true, false, 8>(
+            input, output, stride, tx_type, shift,
+        ),
+        TX_4X16 => lowbd_inv_txfm2d_add_small::<4, 16, 64, false, true, 10>(
+            input, output, stride, tx_type, shift,
+        ),
+        TX_16X4 => lowbd_inv_txfm2d_add_small::<16, 4, 64, false, true, 10>(
+            input, output, stride, tx_type, shift,
+        ),
+        TX_8X8 => lowbd_inv_txfm2d_add_sized::<8, 8, 1, 8>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_8X16 => lowbd_inv_txfm2d_add_sized::<8, 16, 1, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_16X8 => lowbd_inv_txfm2d_add_sized::<16, 8, 2, 8>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_16X16 => lowbd_inv_txfm2d_add_sized::<16, 16, 2, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_8X32 => lowbd_inv_txfm2d_add_sized::<8, 32, 1, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_32X8 => lowbd_inv_txfm2d_add_sized::<32, 8, 4, 8>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_16X32 => lowbd_inv_txfm2d_add_sized::<16, 32, 2, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_32X16 => lowbd_inv_txfm2d_add_sized::<32, 16, 4, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_32X32 => lowbd_inv_txfm2d_add_sized::<32, 32, 4, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_16X64 => lowbd_inv_txfm2d_add_sized::<16, 64, 2, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_64X16 => lowbd_inv_txfm2d_add_sized::<64, 16, 8, 16>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_32X64 => lowbd_inv_txfm2d_add_sized::<32, 64, 4, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_64X32 => lowbd_inv_txfm2d_add_sized::<64, 32, 8, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        TX_64X64 => lowbd_inv_txfm2d_add_sized::<64, 64, 8, 32>(input_slice, output, stride, tx_type, tx_size, eob, shift),
+        _ => debug_assert!(false),
+    }
+}
+
+// SAFETY: caller guarantees `txfm_param` points to a valid `TxfmParam`,
+// `dqcoeff` points to at least the full initialized
+// `min(32, tx_size_wide[tx_size]) * min(32, tx_size_high[tx_size])` block of
+// `tran_low_t` coefficients, and `dst` covers `tx_size_high[tx_size]` rows of
+// `tx_size_wide[tx_size]` initialized, writable `u8` pixels at row stride
+// `stride`.
 pub unsafe extern "C-unwind" fn av1_inv_txfm_add_neon(
-    mut dqcoeff: *const tran_low_t,
-    mut dst: *mut u8,
-    mut stride: i32,
-    mut txfm_param: *const TxfmParam,
+    dqcoeff: *const tran_low_t,
+    dst: *mut u8,
+    stride: i32,
+    txfm_param: *const TxfmParam,
 ) {
     if (*txfm_param).lossless == 0 {
         // The original's GCC 14 / pre-Armv7 C fallback does not apply to

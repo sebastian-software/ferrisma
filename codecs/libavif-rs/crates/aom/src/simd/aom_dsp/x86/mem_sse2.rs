@@ -41,6 +41,7 @@ use core::arch::x86_64::*;
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn loadu_int32(src: *const core::ffi::c_void) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `loadu_int32`.
     let mut v: i32 = 0;
     core::ptr::copy_nonoverlapping(
         src as *const u8,
@@ -53,6 +54,7 @@ pub unsafe fn loadu_int32(src: *const core::ffi::c_void) -> i32 {
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn loadu_int64(src: *const core::ffi::c_void) -> i64 {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `loadu_int64`.
     let mut v: i64 = 0;
     core::ptr::copy_nonoverlapping(
         src as *const u8,
@@ -65,6 +67,7 @@ pub unsafe fn loadu_int64(src: *const core::ffi::c_void) -> i64 {
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn loadh_epi64(src: *const core::ffi::c_void, s: __m128i) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `loadh_epi64`.
     return _mm_castps_si128(_mm_castpd_ps(_mm_loadh_pd(
         _mm_castps_pd(_mm_castsi128_ps(s)),
         &core::ptr::read_unaligned(src as *const u64 as *const f64),
@@ -77,6 +80,7 @@ pub unsafe fn load_8bit_4x4_to_1_reg_sse2(
     src: *const core::ffi::c_void,
     byte_stride: i32,
 ) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `load_8bit_4x4_to_1_reg_sse2`.
     return _mm_setr_epi32(
         loadu_int32((src as *mut i8).offset((0 * byte_stride) as isize) as *const core::ffi::c_void),
         loadu_int32((src as *mut i8).offset((1 * byte_stride) as isize) as *const core::ffi::c_void),
@@ -91,7 +95,8 @@ pub unsafe fn load_8bit_8x2_to_1_reg_sse2(
     src: *const core::ffi::c_void,
     byte_stride: i32,
 ) -> __m128i {
-    let mut dst: __m128i;
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `load_8bit_8x2_to_1_reg_sse2`.
+    let mut dst: __m128i = _mm_setzero_si128();
     dst = _mm_loadl_epi64(
         (src as *mut i8).offset((0 * byte_stride) as isize) as *mut __m128i as *const __m128i,
     );

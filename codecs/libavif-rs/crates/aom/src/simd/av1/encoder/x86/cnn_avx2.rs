@@ -94,15 +94,35 @@ static shuffle_output_layer_1_and_2: Aligned32<[u32; 8]> = Aligned32([0, 1, 4, 5
 // and fill the registers appropriately to match source pixel mapping.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn prepare_weights_for_5x5_convolve(
+fn prepare_weights_for_5x5_convolve_simd_1(
+    shuffle_weight: &mut [__m256; 10],
+    weight_mask_0: __m256i,
+    weight_mask_1: __m256i,
+) {
+    shuffle_weight[0] = _mm256_permutevar8x32_ps(shuffle_weight[0], weight_mask_0);
+    shuffle_weight[1] = _mm256_permutevar8x32_ps(shuffle_weight[1], weight_mask_0);
+    shuffle_weight[2] = _mm256_permutevar8x32_ps(shuffle_weight[2], weight_mask_0);
+    shuffle_weight[3] = _mm256_permutevar8x32_ps(shuffle_weight[3], weight_mask_0);
+    shuffle_weight[4] = _mm256_permutevar8x32_ps(shuffle_weight[4], weight_mask_0);
+    shuffle_weight[5] = _mm256_permutevar8x32_ps(shuffle_weight[0], weight_mask_1);
+    shuffle_weight[6] = _mm256_permutevar8x32_ps(shuffle_weight[1], weight_mask_1);
+    shuffle_weight[7] = _mm256_permutevar8x32_ps(shuffle_weight[2], weight_mask_1);
+    shuffle_weight[8] = _mm256_permutevar8x32_ps(shuffle_weight[3], weight_mask_1);
+    shuffle_weight[9] = _mm256_permutevar8x32_ps(shuffle_weight[4], weight_mask_1);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn prepare_weights_for_5x5_convolve_ref(
     layer_config_weights: *const f32,
     mut off: i32,
     weight: *mut [f32; 8],
     cstep: i32,
-    shuffle_weight: *mut __m256,
+    shuffle_weight: &mut [__m256; 10],
     weight_mask_0: __m256i,
     weight_mask_1: __m256i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`layer_config_weights`, `weight`) are valid for the region and alignment accessed by `prepare_weights_for_5x5_convolve_ref`.
     for row in 0..5 {
         for col in 0..5 {
             (*weight.offset(row as isize))[col as usize] =
@@ -110,21 +130,12 @@ unsafe fn prepare_weights_for_5x5_convolve(
             off += cstep;
         }
     }
-    *shuffle_weight = _mm256_loadu_ps((*weight).as_mut_ptr() as *const f32);
-    *shuffle_weight.offset(1) = _mm256_loadu_ps((*weight.offset(1)).as_mut_ptr() as *const f32);
-    *shuffle_weight.offset(2) = _mm256_loadu_ps((*weight.offset(2)).as_mut_ptr() as *const f32);
-    *shuffle_weight.offset(3) = _mm256_loadu_ps((*weight.offset(3)).as_mut_ptr() as *const f32);
-    *shuffle_weight.offset(4) = _mm256_loadu_ps((*weight.offset(4)).as_mut_ptr() as *const f32);
-    *shuffle_weight = _mm256_permutevar8x32_ps(*shuffle_weight, weight_mask_0);
-    *shuffle_weight.offset(1) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(1), weight_mask_0);
-    *shuffle_weight.offset(2) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(2), weight_mask_0);
-    *shuffle_weight.offset(3) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(3), weight_mask_0);
-    *shuffle_weight.offset(4) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(4), weight_mask_0);
-    *shuffle_weight.offset(5) = _mm256_permutevar8x32_ps(*shuffle_weight, weight_mask_1);
-    *shuffle_weight.offset(6) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(1), weight_mask_1);
-    *shuffle_weight.offset(7) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(2), weight_mask_1);
-    *shuffle_weight.offset(8) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(3), weight_mask_1);
-    *shuffle_weight.offset(9) = _mm256_permutevar8x32_ps(*shuffle_weight.offset(4), weight_mask_1);
+    shuffle_weight[0] = _mm256_loadu_ps((*weight).as_mut_ptr() as *const f32);
+    shuffle_weight[1] = _mm256_loadu_ps((*weight.offset(1)).as_mut_ptr() as *const f32);
+    shuffle_weight[2] = _mm256_loadu_ps((*weight.offset(2)).as_mut_ptr() as *const f32);
+    shuffle_weight[3] = _mm256_loadu_ps((*weight.offset(3)).as_mut_ptr() as *const f32);
+    shuffle_weight[4] = _mm256_loadu_ps((*weight.offset(4)).as_mut_ptr() as *const f32);
+    prepare_weights_for_5x5_convolve_simd_1(shuffle_weight, weight_mask_0, weight_mask_1);
 }
 
 // For each row, loads source pixels 0 to 7(load_src_0), 7 to 14(load_src_1) and
@@ -132,29 +143,56 @@ unsafe fn prepare_weights_for_5x5_convolve(
 // Load masks needed for shuffling of output and weights.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_shuffle_masks_for_2x2_convolve(
-    output_mask: *mut __m256i,
-    weight_mask: *mut __m256i,
+fn load_shuffle_masks_for_2x2_convolve_core(
+    output_mask: &mut __m256i,
+    weight_mask: &mut [__m256i; 2],
 ) {
     // Load shuffle buffer needed to sort the output.
-    *output_mask = _mm256_load_si256(shuffle_output_layer_1_and_2.0.as_ptr() as *const __m256i);
+    *output_mask = _mm256_setr_epi32(
+        shuffle_output_layer_1_and_2.0[0] as i32,
+        shuffle_output_layer_1_and_2.0[1] as i32,
+        shuffle_output_layer_1_and_2.0[2] as i32,
+        shuffle_output_layer_1_and_2.0[3] as i32,
+        shuffle_output_layer_1_and_2.0[4] as i32,
+        shuffle_output_layer_1_and_2.0[5] as i32,
+        shuffle_output_layer_1_and_2.0[6] as i32,
+        shuffle_output_layer_1_and_2.0[7] as i32,
+    );
     // Load shuffle buffers needed for weight.
-    *weight_mask = _mm256_load_si256(shuffle_weight_layer_1_and_2.0[0].as_ptr() as *const __m256i);
-    *weight_mask.offset(1) =
-        _mm256_load_si256(shuffle_weight_layer_1_and_2.0[1].as_ptr() as *const __m256i);
+    weight_mask[0] = _mm256_setr_epi32(
+        shuffle_weight_layer_1_and_2.0[0][0] as i32,
+        shuffle_weight_layer_1_and_2.0[0][1] as i32,
+        shuffle_weight_layer_1_and_2.0[0][2] as i32,
+        shuffle_weight_layer_1_and_2.0[0][3] as i32,
+        shuffle_weight_layer_1_and_2.0[0][4] as i32,
+        shuffle_weight_layer_1_and_2.0[0][5] as i32,
+        shuffle_weight_layer_1_and_2.0[0][6] as i32,
+        shuffle_weight_layer_1_and_2.0[0][7] as i32,
+    );
+    weight_mask[1] = _mm256_setr_epi32(
+        shuffle_weight_layer_1_and_2.0[1][0] as i32,
+        shuffle_weight_layer_1_and_2.0[1][1] as i32,
+        shuffle_weight_layer_1_and_2.0[1][2] as i32,
+        shuffle_weight_layer_1_and_2.0[1][3] as i32,
+        shuffle_weight_layer_1_and_2.0[1][4] as i32,
+        shuffle_weight_layer_1_and_2.0[1][5] as i32,
+        shuffle_weight_layer_1_and_2.0[1][6] as i32,
+        shuffle_weight_layer_1_and_2.0[1][7] as i32,
+    );
 }
 
 // Load weights needed for layer 1 and 2 (for 2x2 block processing),
 // and fill the registers appropriately to match source pixel mapping.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn prepare_weights_for_2x2_convolve(
+unsafe fn prepare_weights_for_2x2_convolve_ref(
     layer_config_weights: *const f32,
     mut off: i32,
     cstep: i32,
-    shuffle_weight: *mut __m256,
-    weight_mask: *mut __m256i,
+    shuffle_weight: &mut [__m256; 2],
+    weight_mask: &[__m256i; 2],
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`layer_config_weights`) are valid for the region and alignment accessed by `prepare_weights_for_2x2_convolve_ref`.
     // Weights needed for 2x2 block.
     let mut weight: [f32; 4] = [0 as f32, 0.0, 0.0, 0.0];
     for i in 0..4 {
@@ -163,12 +201,26 @@ unsafe fn prepare_weights_for_2x2_convolve(
     }
     let weight_vec: __m256 =
         _mm256_castps128_ps256(_mm_loadu_ps(weight.as_mut_ptr() as *const f32));
-    *shuffle_weight = _mm256_permutevar8x32_ps(weight_vec, *weight_mask);
-    *shuffle_weight.offset(1) = _mm256_permutevar8x32_ps(weight_vec, *weight_mask.offset(1));
+    shuffle_weight[0] = _mm256_permutevar8x32_ps(weight_vec, weight_mask[0]);
+    shuffle_weight[1] = _mm256_permutevar8x32_ps(weight_vec, weight_mask[1]);
 }
 
 // Do convolution of one 5x5 block.
 // Do convolution on 8 horizontal 2x2 blocks.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn perform_convolve_for_8h_2x2_blocks_simd_1(
+    load_src: &mut [__m256; 4],
+    shuffle_output_mask: __m256i,
+) {
+    // Accumulate across 2x2 blocks.
+    load_src[0] = _mm256_add_ps(load_src[0], load_src[2]);
+    load_src[1] = _mm256_add_ps(load_src[1], load_src[3]);
+    load_src[0] = _mm256_hadd_ps(load_src[0], load_src[1]);
+    // Sort the output in order to store into output buffer.
+    load_src[0] = _mm256_permutevar8x32_ps(load_src[0], shuffle_output_mask);
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn perform_convolve_for_8h_2x2_blocks(
@@ -178,7 +230,8 @@ unsafe fn perform_convolve_for_8h_2x2_blocks(
     out_accum: *mut __m256,
     shuffle_output_mask: __m256i,
 ) {
-    let mut load_src: [__m256; 4] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input_ptr`, `weight`, `out_accum`) are valid for the region and alignment accessed by `perform_convolve_for_8h_2x2_blocks`.
+    let mut load_src: [__m256; 4] = [_mm256_setzero_ps(); 4];
     // Load input into source registers.
     load_src[0] = _mm256_loadu_ps(input_ptr);
     load_src[1] = _mm256_loadu_ps(input_ptr.offset(8));
@@ -189,16 +242,25 @@ unsafe fn perform_convolve_for_8h_2x2_blocks(
     load_src[1] = _mm256_mul_ps(load_src[1], *weight);
     load_src[2] = _mm256_mul_ps(load_src[2], *weight.offset(1));
     load_src[3] = _mm256_mul_ps(load_src[3], *weight.offset(1));
-    // Accumulate across 2x2 blocks.
-    load_src[0] = _mm256_add_ps(load_src[0], load_src[2]);
-    load_src[1] = _mm256_add_ps(load_src[1], load_src[3]);
-    load_src[0] = _mm256_hadd_ps(load_src[0], load_src[1]);
-    // Sort the output in order to store into output buffer.
-    load_src[0] = _mm256_permutevar8x32_ps(load_src[0], shuffle_output_mask);
+    perform_convolve_for_8h_2x2_blocks_simd_1(&mut load_src, shuffle_output_mask);
     *out_accum = _mm256_add_ps(*out_accum, load_src[0]);
 }
 
 // Do convolution on 8 (4 horizontal x 2 vertical) 2x2 blocks.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn perform_convolve_for_4hx2v_2x2_blocks_simd_1(
+    load_src: &mut [__m256; 4],
+    shuffle_output_mask: __m256i,
+) {
+    // Accumulate across 2x2 blocks.
+    load_src[0] = _mm256_add_ps(load_src[0], load_src[1]);
+    load_src[2] = _mm256_add_ps(load_src[2], load_src[3]);
+    load_src[0] = _mm256_hadd_ps(load_src[0], load_src[2]);
+    // Sort the output in order to store into output buffer.
+    load_src[0] = _mm256_permutevar8x32_ps(load_src[0], shuffle_output_mask);
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn perform_convolve_for_4hx2v_2x2_blocks(
@@ -208,7 +270,8 @@ unsafe fn perform_convolve_for_4hx2v_2x2_blocks(
     out_accum: *mut __m256,
     shuffle_output_mask: __m256i,
 ) {
-    let mut load_src: [__m256; 4] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input_ptr`, `weight`, `out_accum`) are valid for the region and alignment accessed by `perform_convolve_for_4hx2v_2x2_blocks`.
+    let mut load_src: [__m256; 4] = [_mm256_setzero_ps(); 4];
     // Load input into source registers.
     load_src[0] = _mm256_loadu_ps(input_ptr);
     load_src[1] = _mm256_loadu_ps(input_ptr.offset(in_stride as isize));
@@ -219,12 +282,7 @@ unsafe fn perform_convolve_for_4hx2v_2x2_blocks(
     load_src[1] = _mm256_mul_ps(load_src[1], *weight.offset(1));
     load_src[2] = _mm256_mul_ps(load_src[2], *weight);
     load_src[3] = _mm256_mul_ps(load_src[3], *weight.offset(1));
-    // Accumulate across 2x2 blocks.
-    load_src[0] = _mm256_add_ps(load_src[0], load_src[1]);
-    load_src[2] = _mm256_add_ps(load_src[2], load_src[3]);
-    load_src[0] = _mm256_hadd_ps(load_src[0], load_src[2]);
-    // Sort the output in order to store into output buffer.
-    load_src[0] = _mm256_permutevar8x32_ps(load_src[0], shuffle_output_mask);
+    perform_convolve_for_4hx2v_2x2_blocks_simd_1(&mut load_src, shuffle_output_mask);
     *out_accum = _mm256_add_ps(*out_accum, load_src[0]);
 }
 
@@ -235,6 +293,91 @@ unsafe fn perform_convolve_for_4hx2v_2x2_blocks(
 // always chooses the case of no_maxpool_padding_valid.
 // And also for layer 0 convolution happens at 5x5 level as the
 // filter_width and filter_height are set as 5.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2_simd_1(
+    kFilterWidth: i32,
+    kSkipWidth: i32,
+    _esc256: &mut [__m256i; 4],
+    kSkipWidthForNextIter_out: &mut i32,
+    kMinWidthFor3_5x5Blocks_out: &mut i32,
+) {
+    // Load shuffle buffers needed for source.
+    let block0_1: __m256i = _mm256_setr_epi32(
+        shuffle_src_layer0.0[0][0] as i32,
+        shuffle_src_layer0.0[0][1] as i32,
+        shuffle_src_layer0.0[0][2] as i32,
+        shuffle_src_layer0.0[0][3] as i32,
+        shuffle_src_layer0.0[0][4] as i32,
+        shuffle_src_layer0.0[0][5] as i32,
+        shuffle_src_layer0.0[0][6] as i32,
+        shuffle_src_layer0.0[0][7] as i32,
+    );
+    let block1_2: __m256i = _mm256_setr_epi32(
+        shuffle_src_layer0.0[1][0] as i32,
+        shuffle_src_layer0.0[1][1] as i32,
+        shuffle_src_layer0.0[1][2] as i32,
+        shuffle_src_layer0.0[1][3] as i32,
+        shuffle_src_layer0.0[1][4] as i32,
+        shuffle_src_layer0.0[1][5] as i32,
+        shuffle_src_layer0.0[1][6] as i32,
+        shuffle_src_layer0.0[1][7] as i32,
+    );
+    // Load shuffle buffers needed for weight.
+    let weight_mask_0: __m256i = _mm256_setr_epi32(
+        shuffle_weight_layer0.0[0][0] as i32,
+        shuffle_weight_layer0.0[0][1] as i32,
+        shuffle_weight_layer0.0[0][2] as i32,
+        shuffle_weight_layer0.0[0][3] as i32,
+        shuffle_weight_layer0.0[0][4] as i32,
+        shuffle_weight_layer0.0[0][5] as i32,
+        shuffle_weight_layer0.0[0][6] as i32,
+        shuffle_weight_layer0.0[0][7] as i32,
+    );
+    let weight_mask_1: __m256i = _mm256_setr_epi32(
+        shuffle_weight_layer0.0[1][0] as i32,
+        shuffle_weight_layer0.0[1][1] as i32,
+        shuffle_weight_layer0.0[1][2] as i32,
+        shuffle_weight_layer0.0[1][3] as i32,
+        shuffle_weight_layer0.0[1][4] as i32,
+        shuffle_weight_layer0.0[1][5] as i32,
+        shuffle_weight_layer0.0[1][6] as i32,
+        shuffle_weight_layer0.0[1][7] as i32,
+    );
+    // Width needs to be moved to go to next iteration of processing 3 5x5 blocks.
+    let kSkipWidthForNextIter: i32 = kSkipWidth * 3;
+    // Minimum width required to process 3 5x5 blocks at a time.
+    // min width (for processing 3 5x5 block) = 2*skip_width + filter_width
+    // Here, skip_width specifies how much width we should move while processing
+    // next block convolution and filter_width specifies for how many pixels
+    // filter needs to be applied.
+    let kMinWidthFor3_5x5Blocks: i32 = kSkipWidth * 2 + kFilterWidth;
+    *_esc256 = [block0_1, block1_2, weight_mask_0, weight_mask_1];
+    *kSkipWidthForNextIter_out = kSkipWidthForNextIter;
+    *kMinWidthFor3_5x5Blocks_out = kMinWidthFor3_5x5Blocks;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2_simd_2(
+    accum_out: &mut __m128,
+    load_src: &mut [__m128; 5],
+    shuffle_weight: &[__m256; 10],
+) {
+    let mut accum: __m128 = *accum_out;
+    load_src[0] = _mm_mul_ps(load_src[0], _mm256_castps256_ps128(shuffle_weight[0]));
+    load_src[1] = _mm_mul_ps(load_src[1], _mm256_castps256_ps128(shuffle_weight[1]));
+    load_src[2] = _mm_mul_ps(load_src[2], _mm256_castps256_ps128(shuffle_weight[2]));
+    load_src[3] = _mm_mul_ps(load_src[3], _mm256_castps256_ps128(shuffle_weight[3]));
+    load_src[4] = _mm_mul_ps(load_src[4], _mm256_castps256_ps128(shuffle_weight[4]));
+    accum = _mm_add_ps(load_src[0], accum);
+    load_src[1] = _mm_add_ps(load_src[1], load_src[2]);
+    load_src[3] = _mm_add_ps(load_src[3], load_src[4]);
+    load_src[1] = _mm_add_ps(load_src[1], load_src[3]);
+    accum = _mm_add_ps(accum, load_src[1]);
+    *accum_out = accum;
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
@@ -249,6 +392,7 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
     cstep: i32,
     channel_step: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `layer_config`, `output`) are valid for the region and alignment accessed by `cnn_convolve_no_maxpool_padding_valid_5x5_avx2`.
     let kFilterWidth: i32 = 5;
     let kFilterHeight: i32 = 5;
     let kSkipWidth: i32 = 4;
@@ -260,28 +404,23 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
     debug_assert!(
         (*layer_config).skip_width == kSkipWidth && (*layer_config).skip_height == kSkipHeight
     );
-    // Load shuffle buffers needed for source.
-    let block0_1: __m256i = _mm256_load_si256(shuffle_src_layer0.0[0].as_ptr() as *const __m256i);
-    let block1_2: __m256i = _mm256_load_si256(shuffle_src_layer0.0[1].as_ptr() as *const __m256i);
-    // Load shuffle buffers needed for weight.
-    let weight_mask_0: __m256i =
-        _mm256_load_si256(shuffle_weight_layer0.0[0].as_ptr() as *const __m256i);
-    let weight_mask_1: __m256i =
-        _mm256_load_si256(shuffle_weight_layer0.0[1].as_ptr() as *const __m256i);
-    // Width needs to be moved to go to next iteration of processing 3 5x5 blocks.
-    let kSkipWidthForNextIter: i32 = kSkipWidth * 3;
-    // Minimum width required to process 3 5x5 blocks at a time.
-    // min width (for processing 3 5x5 block) = 2*skip_width + filter_width
-    // Here, skip_width specifies how much width we should move while processing
-    // next block convolution and filter_width specifies for how many pixels
-    // filter needs to be applied.
-    let kMinWidthFor3_5x5Blocks: i32 = kSkipWidth * 2 + kFilterWidth;
+    let mut _esc256 = [_mm256_setzero_si256(); 4];
+    let mut kSkipWidthForNextIter: i32 = 0;
+    let mut kMinWidthFor3_5x5Blocks: i32 = 0;
+    cnn_convolve_no_maxpool_padding_valid_5x5_avx2_simd_1(
+        kFilterWidth,
+        kSkipWidth,
+        &mut _esc256,
+        &mut kSkipWidthForNextIter,
+        &mut kMinWidthFor3_5x5Blocks,
+    );
+    let [mut block0_1, mut block1_2, mut weight_mask_0, mut weight_mask_1] = _esc256;
     {
         let mut i: i32 = start_idx;
         while i < (*layer_config).out_channels {
             let out_ch_bias: f32 = *(*layer_config).bias.offset(i as isize);
             for k in 0..(*layer_config).in_channels {
-                let mut shuffle_weight: [__m256; 10] = core::mem::zeroed();
+                let mut shuffle_weight: [__m256; 10] = [_mm256_setzero_ps(); 10];
                 // Weights needed are 5x5, for SIMD purpose made this array as 5x8.
                 let mut weight: [[f32; 8]; 5] = [
                     [0 as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -294,12 +433,12 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
                 // In layer 0, the convolution process happens at 5x5.
                 // The weights needed for 5x5 block are same across the in-channels,
                 // which is why the load of weights happens once for each in-channel.
-                prepare_weights_for_5x5_convolve(
+                prepare_weights_for_5x5_convolve_ref(
                     (*layer_config).weights,
                     off,
                     weight.as_mut_ptr(),
                     cstep,
-                    shuffle_weight.as_mut_ptr(),
+                    &mut shuffle_weight,
                     weight_mask_0,
                     weight_mask_1,
                 );
@@ -313,8 +452,8 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
                         let mut rem_width: i32 = in_width;
                         // Processing 3 5x5 blocks at a time, if sufficient width is present.
                         while rem_width >= kMinWidthFor3_5x5Blocks {
-                            let mut load_src_0: __m256;
-                            let mut load_src_1: __m256;
+                            let mut load_src_0: __m256 = _mm256_setzero_ps();
+                            let mut load_src_1: __m256 = _mm256_setzero_ps();
                             let mut accum_src_0: __m256 = _mm256_setzero_ps();
                             let mut accum_src_1: __m256 = _mm256_setzero_ps();
                             let mut input_ptr: *const f32 =
@@ -375,7 +514,7 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
                             let mut input_ptr: *const f32 =
                                 (*input.offset(k as isize)).offset((h * in_stride + w) as isize);
                             loop {
-                                let mut load_src: [__m128; 5] = core::mem::zeroed();
+                                let mut load_src: [__m128; 5] = [_mm_setzero_ps(); 5];
                                 load_src[0] = _mm_loadu_ps(input_ptr);
                                 last_column_sum += *input_ptr.offset(4) * weight[0][4];
                                 input_ptr = input_ptr.offset(in_stride as isize);
@@ -390,31 +529,11 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
                                 input_ptr = input_ptr.offset(in_stride as isize);
                                 load_src[4] = _mm_loadu_ps(input_ptr);
                                 last_column_sum += *input_ptr.offset(4) * weight[4][4];
-                                load_src[0] = _mm_mul_ps(
-                                    load_src[0],
-                                    _mm256_castps256_ps128(shuffle_weight[0]),
+                                cnn_convolve_no_maxpool_padding_valid_5x5_avx2_simd_2(
+                                    &mut accum,
+                                    &mut load_src,
+                                    &shuffle_weight,
                                 );
-                                load_src[1] = _mm_mul_ps(
-                                    load_src[1],
-                                    _mm256_castps256_ps128(shuffle_weight[1]),
-                                );
-                                load_src[2] = _mm_mul_ps(
-                                    load_src[2],
-                                    _mm256_castps256_ps128(shuffle_weight[2]),
-                                );
-                                load_src[3] = _mm_mul_ps(
-                                    load_src[3],
-                                    _mm256_castps256_ps128(shuffle_weight[3]),
-                                );
-                                load_src[4] = _mm_mul_ps(
-                                    load_src[4],
-                                    _mm256_castps256_ps128(shuffle_weight[4]),
-                                );
-                                accum = _mm_add_ps(load_src[0], accum);
-                                load_src[1] = _mm_add_ps(load_src[1], load_src[2]);
-                                load_src[3] = _mm_add_ps(load_src[3], load_src[4]);
-                                load_src[1] = _mm_add_ps(load_src[1], load_src[3]);
-                                accum = _mm_add_ps(accum, load_src[1]);
                                 if !(0 != 0) {
                                     break;
                                 }
@@ -452,9 +571,10 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
     cstep: i32,
     channel_step: i32,
 ) {
-    let mut weight_mask: [__m256i; 2] = core::mem::zeroed();
-    let mut shuffle_output_mask: __m256i = core::mem::zeroed();
-    load_shuffle_masks_for_2x2_convolve(&raw mut shuffle_output_mask, weight_mask.as_mut_ptr());
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `layer_config`, `output`) are valid for the region and alignment accessed by `cnn_convolve_no_maxpool_padding_valid_layer1_avx2`.
+    let mut weight_mask: [__m256i; 2] = [_mm256_setzero_si256(); 2];
+    let mut shuffle_output_mask: __m256i = _mm256_setzero_si256();
+    load_shuffle_masks_for_2x2_convolve_core(&mut shuffle_output_mask, &mut weight_mask);
     let kInHeight: i32 = 16;
     let kFilterHeight: i32 = 2;
     let kSkipHeight: i32 = 2;
@@ -470,22 +590,22 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
             // out_accum registers are enough to store the outputs).
             // Hence for loops corresponding to 'j' and 'h', below, run over the number
             // of out_accum registers.
-            let mut out_accum: [__m256; 8] = core::mem::zeroed();
+            let mut out_accum: [__m256; 8] = [_mm256_setzero_ps(); 8];
             for j in 0..8 {
                 out_accum[j as usize] = bias_reg;
             }
             for k in 0..(*layer_config).in_channels {
-                let mut shuffle_weight: [__m256; 2] = core::mem::zeroed();
+                let mut shuffle_weight: [__m256; 2] = [_mm256_setzero_ps(); 2];
                 let mut off: i32 = k * (*layer_config).out_channels + i;
                 // In layer 1, the convolution process happens at 2x2.
                 // The weights needed for 2x2 block are same across the in-channels,
                 // which is why the load of weights happens once for each in-channel.
-                prepare_weights_for_2x2_convolve(
+                prepare_weights_for_2x2_convolve_ref(
                     (*layer_config).weights,
                     off,
                     cstep,
-                    shuffle_weight.as_mut_ptr(),
-                    weight_mask.as_mut_ptr(),
+                    &mut shuffle_weight,
+                    &weight_mask,
                 );
                 {
                     let mut h: i32 = 0;
@@ -530,9 +650,10 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_layer2_avx2(
     cstep: i32,
     channel_step: i32,
 ) {
-    let mut weight_mask: [__m256i; 2] = core::mem::zeroed();
-    let mut shuffle_output_mask: __m256i = core::mem::zeroed();
-    load_shuffle_masks_for_2x2_convolve(&raw mut shuffle_output_mask, weight_mask.as_mut_ptr());
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `layer_config`, `output`) are valid for the region and alignment accessed by `cnn_convolve_no_maxpool_padding_valid_layer2_avx2`.
+    let mut weight_mask: [__m256i; 2] = [_mm256_setzero_si256(); 2];
+    let mut shuffle_output_mask: __m256i = _mm256_setzero_si256();
+    load_shuffle_masks_for_2x2_convolve_core(&mut shuffle_output_mask, &mut weight_mask);
     let kInHeight: i32 = 8;
     let kFilterHeight: i32 = 2;
     let kSkipHeight: i32 = 2;
@@ -548,7 +669,7 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_layer2_avx2(
             // present and 2 out_accum registers are enough to store the outputs).
             // Hence for loops corresponding to 'j' and 'h', below, run over the number
             // of out_accum registers.
-            let mut out_accum: [__m256; 2] = core::mem::zeroed();
+            let mut out_accum: [__m256; 2] = [_mm256_setzero_ps(); 2];
             // Height needs to be moved to go to next iteration of processing
             // while processing 2 2x2 blocks vertically.
             let kSkipHeightForNextIter: i32 = kSkipHeight * 2;
@@ -556,17 +677,17 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_layer2_avx2(
                 out_accum[j as usize] = bias_reg;
             }
             for k in 0..(*layer_config).in_channels {
-                let mut shuffle_weight: [__m256; 2] = core::mem::zeroed();
+                let mut shuffle_weight: [__m256; 2] = [_mm256_setzero_ps(); 2];
                 let mut off: i32 = k * (*layer_config).out_channels + i;
                 // In layer 2, the convolution process happens at 2x2.
                 // The weights needed for 2x2 block are same across the in-channels,
                 // which is why the load of weights happens once for each in-channel.
-                prepare_weights_for_2x2_convolve(
+                prepare_weights_for_2x2_convolve_ref(
                     (*layer_config).weights,
                     off,
                     cstep,
-                    shuffle_weight.as_mut_ptr(),
-                    weight_mask.as_mut_ptr(),
+                    &mut shuffle_weight,
+                    &weight_mask,
                 );
                 {
                     let mut h: i32 = 0;
@@ -617,6 +738,7 @@ unsafe fn cnn_convolve_no_maxpool_padding_valid_2x2_avx2(
     cstep: i32,
     channel_step: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `layer_config`, `output`) are valid for the region and alignment accessed by `cnn_convolve_no_maxpool_padding_valid_2x2_avx2`.
     debug_assert!((*layer_config).filter_width == 2 && (*layer_config).filter_height == 2);
     debug_assert!((*layer_config).skip_width == 2 && (*layer_config).skip_height == 2);
     if in_width == 16 && in_height == 16 {
@@ -691,6 +813,7 @@ pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_avx2(
     cstep: i32,
     channel_step: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `layer_config`, `output`) are valid for the region and alignment accessed by `av1_cnn_convolve_no_maxpool_padding_valid_avx2`.
     if (*layer_config).filter_width == 5
         && (*layer_config).filter_height == 5
         && (*layer_config).skip_width == 4
