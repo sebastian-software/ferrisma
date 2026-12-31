@@ -610,6 +610,27 @@ pub(crate) mod core {
 
     #[inline]
     fn pick_interintra_wedge(env: &mut super::env::CompEnv<'_>, bs: BLOCK_SIZE) -> i64 {
+        c_assert!(
+            av1_is_wedge_used(bs) != 0,
+            c"av1_is_wedge_used(bsize)",
+            c"upstream/aom/av1/encoder/compound_type.c",
+            399,
+            c"pick_interintra_wedge"
+        );
+        c_assert!(
+            env.seq_and_sf().0.enable_interintra_compound != 0,
+            c"cpi->common.seq_params->enable_interintra_compound",
+            c"upstream/aom/av1/encoder/compound_type.c",
+            400,
+            c"pick_interintra_wedge"
+        );
+        c_assert!(
+            (1_i32 << i32::from(num_pels_log2_lookup[bs as usize])) >= 64,
+            c"N >= 64",
+            c"upstream/aom/av1/encoder/compound_type.c",
+            271,
+            c"pick_wedge_fixed_sign"
+        );
         let mut r1 = MaybeUninit::<Aligned32<[i16; 16384]>>::uninit();
         let mut d10 = MaybeUninit::<Aligned32<[i16; 16384]>>::uninit();
         env.exec(CompOp::SubInterIntraResiduals(bs, &mut r1, &mut d10));
@@ -639,12 +660,20 @@ pub(crate) mod core {
             let (_, _, x, _, _) = env.state_mut();
             (x.rdmult, x.mode_costs.wedge_idx_cost[bs as usize])
         };
+        let n = 1_i32 << i32::from(num_pels_log2_lookup[bs as usize]);
         let (rd, sign, idx, sse) = if fast_sign {
             let esq = match env.exec(CompOp::WedgeQuadrantSse(bs)) {
                 CompOut::Quadrants(q) => q,
                 _ => unreachable!(),
             };
             let ws = wedge_sign_from_quadrant_sse(esq);
+            c_assert!(
+                n >= 64,
+                c"N >= 64",
+                c"upstream/aom/av1/encoder/compound_type.c",
+                271,
+                c"pick_wedge_fixed_sign"
+            );
             pick_wedge_search(wt, rdmult, &idx_costs, |wi| {
                 match env.exec(CompOp::WedgeSseModelRdSelf(bs, wi, ws)) {
                     CompOut::WedgeEval(_, s, r, d) => (ws, s, r, d),
@@ -652,6 +681,13 @@ pub(crate) mod core {
                 }
             })
         } else {
+            c_assert!(
+                n >= 64,
+                c"N >= 64",
+                c"upstream/aom/av1/encoder/compound_type.c",
+                200,
+                c"pick_wedge"
+            );
             let mut res0 = MaybeUninit::<Aligned32<[i16; 16384]>>::uninit();
             let lim = c_i64(env, CompOp::PrepareWedgeRes0(bs, &mut res0));
             pick_wedge_search(wt, rdmult, &idx_costs, |wi| {
@@ -2134,6 +2170,27 @@ mod env {
             assert!(i < BLOCK_SIZES_ALL as usize);
             (i32::from(block_size_wide[i]), i32::from(block_size_high[i]))
         };
+        let ii_dims = |p: &Ptrs, bs: BLOCK_SIZE| -> (i32, i32) {
+            let (bw, bh) = dims(bs);
+            let bytes = (bw * bh) as usize * if is_cur_buf_hbd(xd) != 0 { 2 } else { 1 };
+            assert!(bytes <= 2048 && !p.tmp_buf.is_null() && !p.intrapred.is_null());
+            (bw, bh)
+        };
+        let comp_bufs_ok = |p: &Ptrs, bs: BLOCK_SIZE| -> (i32, i32) {
+            let (bw, bh) = dims(bs);
+            assert!(
+                bw * bh <= 16384
+                    && !p.preds0[0].is_null()
+                    && !p.preds1[0].is_null()
+                    && !p.residual1.is_null()
+                    && !p.diff10.is_null()
+            );
+            (bw, bh)
+        };
+        let wedge_ok = |bs: BLOCK_SIZE, wi: i8, ws: i8| {
+            let wt = av1_wedge_params_lookup[bs as usize].wedge_types;
+            assert!(wi >= 0 && i32::from(wi) < wt && (ws == 0 || ws == 1));
+        };
         let bp = |ptr: *const u8, hbd: bool| if hbd { convert_to_byteptr(ptr) } else { ptr };
         let sub = |bh, bw, d, a, sa, b, sb, hbd: bool| {
             (if hbd {
@@ -2193,8 +2250,9 @@ mod env {
                 )
             }
             Op::BuildInterPredToTmpBuf(bs) => {
+                let (bw, _) = ii_dims(p, bs);
                 (*xd).plane[0].dst.buf = p.tmp_buf;
-                (*xd).plane[0].dst.stride = dims(bs).0;
+                (*xd).plane[0].dst.stride = bw;
                 av1_enc_build_inter_predictor(
                     cm,
                     xd,
@@ -2206,18 +2264,27 @@ mod env {
                     AOM_PLANE_Y,
                 );
             }
-            Op::BuildInterPredOrigDst(bs, p0, p1) => av1_enc_build_inter_predictor(
-                cm,
-                xd,
-                (*xd).mi_row,
-                (*xd).mi_col,
-                p.orig_dst,
-                bs,
-                p0,
-                p1,
-            ),
-            Op::RestoreDstOrig(np) => restore_dst_buf(xd, *p.orig_dst, np),
-            Op::RestoreDstTmp => restore_dst_buf(xd, *p.tmp_dst, 1),
+            Op::BuildInterPredOrigDst(bs, p0, p1) => {
+                assert!(p0 >= 0 && p1 >= p0 && p1 < MAX_MB_PLANE);
+                av1_enc_build_inter_predictor(
+                    cm,
+                    xd,
+                    (*xd).mi_row,
+                    (*xd).mi_col,
+                    p.orig_dst,
+                    bs,
+                    p0,
+                    p1,
+                );
+            }
+            Op::RestoreDstOrig(np) => {
+                assert!((0..=MAX_MB_PLANE).contains(&np));
+                restore_dst_buf(xd, *p.orig_dst, np);
+            }
+            Op::RestoreDstTmp => {
+                assert!(!p.tmp_dst.is_null());
+                restore_dst_buf(xd, *p.tmp_dst, 1);
+            }
             Op::ReadArgsInterIntraMode => {
                 let r = (*mbmi).ref_frame[0] as usize;
                 assert!(r < REF_FRAMES as usize);
@@ -2235,10 +2302,10 @@ mod env {
                 0,
                 p.orig_dst,
                 p.intrapred,
-                dims(bs).0,
+                ii_dims(p, bs).0,
             ),
             Op::CombineInterIntraFromTmp(bs) => {
-                let bw = dims(bs).0;
+                let bw = ii_dims(p, bs).0;
                 av1_combine_interintra(xd, bs, 0, p.tmp_buf, bw, p.intrapred, bw);
             }
             Op::CombineInterIntraFromDst(bs) => av1_combine_interintra(
@@ -2248,7 +2315,7 @@ mod env {
                 (*xd).plane[0].dst.buf,
                 (*xd).plane[0].dst.stride,
                 p.intrapred,
-                dims(bs).0,
+                ii_dims(p, bs).0,
             ),
             Op::ModelRdSb(bs, ty) => {
                 let (mut r, mut d, mut sk, mut sse) = (0, 0i64, 0u8, 0i64);
@@ -2281,7 +2348,7 @@ mod env {
             }
             Op::SkipTxfmCtx => out = Out::Int(av1_get_skip_txfm_context(xd)),
             Op::SubInterIntraResiduals(bs, r1, d10) => {
-                let ((bw, bh), hbd) = (dims(bs), is_cur_buf_hbd(xd) != 0);
+                let ((bw, bh), hbd) = (ii_dims(p, bs), is_cur_buf_hbd(xd) != 0);
                 let (p0, p1) = (bp(p.intrapred_raw, hbd), bp(p.tmp_buf_raw, hbd));
                 let sp = &raw const (*x).plane[0].src;
                 sub(
@@ -2307,6 +2374,8 @@ mod env {
             }
             Op::WedgeSseModelRdBuf(bs, wi, r1, d10) => {
                 let (bw, bh) = dims(bs);
+                assert!(bw * bh <= 16384);
+                wedge_ok(bs, wi, 0);
                 out = sse_rd(
                     bs,
                     r1.as_ptr().cast(),
@@ -2317,6 +2386,8 @@ mod env {
                 );
             }
             Op::CompoundSingleMotionSearch(bs, mut mv) => {
+                let bw = ii_dims(p, bs).0;
+                wedge_ok(bs, (*mbmi).interintra_wedge_index, 1);
                 let mut rmv = 0;
                 let m = av1_get_contiguous_soft_mask((*mbmi).interintra_wedge_index, 1, bs);
                 av1_compound_single_motion_search(
@@ -2326,14 +2397,14 @@ mod env {
                     &raw mut mv.as_mv,
                     p.intrapred,
                     m,
-                    dims(bs).0,
+                    bw,
                     &raw mut rmv,
                     0,
                 );
                 out = Out::SingleMotion(mv, rmv, (*mbmi).mv[0].as_int != mv.as_int);
             }
             Op::GetInterPredsMaskedCompound(bs) => {
-                let ((bw, bh), hbd) = (dims(bs), is_cur_buf_hbd(xd) != 0);
+                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
                 singles(p, bs);
                 let (p0, p1, sp) = (
                     bp(p.preds0[0], hbd),
@@ -2353,7 +2424,7 @@ mod env {
                 sub(bh, bw, p.diff10, p1, bw as isize, p0, bw as isize, hbd);
             }
             Op::WedgeQuadrantSse(bs) => {
-                let ((bw, bh), hbd) = (dims(bs), is_cur_buf_hbd(xd) != 0);
+                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
                 let (bw2, bh2, sp) = (bw >> 1, bh >> 1, &raw const (*x).plane[0].src);
                 let (src, ss, ps) = (
                     (*sp).buf,
@@ -2377,7 +2448,7 @@ mod env {
                 out = Out::Quadrants(esq);
             }
             Op::PrepareWedgeRes0(bs, res0) => {
-                let ((bw, bh), hbd) = (dims(bs), is_cur_buf_hbd(xd) != 0);
+                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
                 let (n, r0p, sp) = (
                     bw * bh,
                     res0.as_mut_ptr().cast::<i16>(),
@@ -2401,7 +2472,8 @@ mod env {
                 av1_wedge_compute_delta_squares_c(r0p, r0p, p.residual1, n);
             }
             Op::WedgeSseModelRdSelf(bs, wi, ws) => {
-                let (bw, bh) = dims(bs);
+                let (bw, bh) = comp_bufs_ok(p, bs);
+                wedge_ok(bs, wi, ws);
                 out = sse_rd(
                     bs,
                     p.residual1,
@@ -2412,7 +2484,8 @@ mod env {
                 );
             }
             Op::WedgeSignSseModelRdSelf(bs, wi, res0, lim) => {
-                let (bw, bh) = dims(bs);
+                let (bw, bh) = comp_bufs_ok(p, bs);
+                wedge_ok(bs, wi, 0);
                 let n = bw * bh;
                 let ws = av1_wedge_sign_from_residuals_c(
                     res0.as_ptr().cast(),
@@ -2420,6 +2493,7 @@ mod env {
                     n,
                     lim,
                 );
+                wedge_ok(bs, wi, ws);
                 out = sse_rd(
                     bs,
                     p.residual1,
@@ -2430,8 +2504,8 @@ mod env {
                 );
             }
             Op::DiffWtdMaskSse(bs, mt, sm) => {
-                assert!((mt as u32) < DIFFWTD_MASK_TYPES);
-                let ((bw, bh), hbd) = (dims(bs), is_cur_buf_hbd(xd) != 0);
+                assert!((mt as u32) < DIFFWTD_MASK_TYPES && !(*xd).seg_mask.is_null());
+                let ((bw, bh), hbd) = (comp_bufs_ok(p, bs), is_cur_buf_hbd(xd) != 0);
                 let n = 1 << i32::from(num_pels_log2_lookup[bs as usize]);
                 let mp = if mt == 0 {
                     (*xd).seg_mask
@@ -2457,11 +2531,13 @@ mod env {
                 out = sse_rd(bs, p.residual1, p.diff10, mp, n, 0);
             }
             Op::CopyScratchSegMask(bs, sm) => {
-                assert!((bs as usize) < BLOCK_SIZES_ALL as usize);
+                assert!((bs as usize) < BLOCK_SIZES_ALL as usize && !(*xd).seg_mask.is_null());
+                let len = 2usize << usize::from(num_pels_log2_lookup[bs as usize]);
+                assert!(len <= 32768);
                 ptr::copy_nonoverlapping(
                     sm.as_ptr().cast::<MaybeUninit<u8>>(),
                     (*xd).seg_mask.cast(),
-                    2usize << usize::from(num_pels_log2_lookup[bs as usize]),
+                    len,
                 );
             }
             Op::TxfmRdGateLevel(bs) => {
@@ -2494,11 +2570,13 @@ mod env {
                 ) as i64);
             }
             Op::InterInterCompoundMotionSearch(bs, m) => {
+                assert!(!p.cur_mv.is_null());
                 out = Out::Int(av1_interinter_compound_motion_search(
                     cpi, x, p.cur_mv, bs, m,
                 ))
             }
             Op::BuildWedgeInterPredFromBuf(bs) => {
+                comp_bufs_ok(p, bs);
                 let s = p.strides.as_mut_ptr();
                 av1_build_wedge_inter_predictor_from_buf(
                     xd,
@@ -2512,6 +2590,7 @@ mod env {
                 );
             }
             Op::MbmiMatchesCurMv => {
+                assert!(!p.cur_mv.is_null());
                 out = Out::Bool(
                     (*mbmi).mv[0].as_int == (*p.cur_mv.add(0)).as_int
                         && (*mbmi).mv[1].as_int == (*p.cur_mv.add(1)).as_int,
@@ -2559,8 +2638,12 @@ mod env {
             Op::FillConstSegMask(v) => {
                 ptr::write_bytes((*xd).seg_mask, v, 2 * MAX_SB_SQUARE as usize)
             }
-            Op::BuildSingleInterPreds(bs) => singles(p, bs),
+            Op::BuildSingleInterPreds(bs) => {
+                comp_bufs_ok(p, bs);
+                singles(p, bs);
+            }
             Op::ComputePredsMse(bs) => {
+                comp_bufs_ok(p, bs);
                 let (mut sse, hbd) = (0u32, is_cur_buf_hbd(xd) != 0);
                 let vf = (*(*cpi).ppi).fn_ptr[bs as usize].vf.expect("non-null");
                 vf(

@@ -1371,11 +1371,12 @@ mod core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn get_refresh_frame_flags_entry(
+    pub(super) fn get_refresh_frame_flags_from_raw(
         cpi: &AV1_COMP,
-        g: &GF_GROUP,
+        refbuf_state: REFBUF_STATE,
         rt: &RTC_REF,
-        gf_index: i32,
+        update_ref_idx: i32,
+        skip_frame_refresh: &[i32; 8],
         frame_params: &EncodeFrameParams,
         frame_update_type: FRAME_UPDATE_TYPE,
         cur_disp_order: i32,
@@ -1383,7 +1384,6 @@ mod core {
         use_rtc_one_layer: bool,
         enable_refresh_skip: bool,
     ) -> i32 {
-        let idx = gf_index as usize;
         let rtc_ref = RtcRefSummary {
             set_ref_frame_config: rt.set_ref_frame_config != 0,
             non_reference_frame: rt.non_reference_frame,
@@ -1392,10 +1392,10 @@ mod core {
         };
         get_refresh_frame_flags_from(
             cpi,
-            g.refbuf_state[idx],
+            refbuf_state,
             &rtc_ref,
-            g.update_ref_idx[idx],
-            &g.skip_frame_refresh[idx],
+            update_ref_idx,
+            skip_frame_refresh,
             frame_params,
             frame_update_type,
             cur_disp_order,
@@ -1447,40 +1447,26 @@ mod core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn get_ref_frames_entry(
-        pairs: &[RefFrameMapPair; 8],
-        cur_frame_disp: i32,
-        cpi: &AV1_COMP,
-        g: &GF_GROUP,
-        gf_index: i32,
-        is_parallel_encode: bool,
-        is_one_pass_rt: bool,
-    ) -> [i32; 8] {
-        let idx = gf_index as usize;
-        let pidx = idx.saturating_sub(1);
-        get_ref_frames_from(
-            pairs,
-            cur_frame_disp,
-            cpi,
-            gf_index,
-            g.frame_parallel_level[idx],
-            g.frame_parallel_level[pidx],
-            g.update_type[pidx],
-            g.skip_frame_as_ref[idx],
-            g.use_ext_ref_frame_map[idx],
-            g.ref_frame_list[idx],
-            g.update_type[idx],
-            is_parallel_encode,
-            is_one_pass_rt,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_ppi_snap(
-        g: &GF_GROUP,
+        gf_size: i32,
+        gf_update_type: FRAME_UPDATE_TYPE,
+        gf_refbuf_state: REFBUF_STATE,
+        gf_layer_depth: i32,
+        gf_primary_ref_idx: i32,
+        gf_frame_parallel_level: i32,
+        gf_arf_src_offset: u8,
+        gf_src_offset: i32,
+        gf_frame_type: FRAME_TYPE,
+        gf_is_frame_non_ref: bool,
+        gf_update_ref_idx: i32,
+        gf_skip_frame_refresh: [i32; 8],
+        gf_use_ext_ref_frame_map: i32,
+        gf_ref_frame_list: [i8; 8],
+        gf_skip_frame_as_ref: i32,
+        prev_fp_level: i32,
+        prev_update_type: FRAME_UPDATE_TYPE,
         sq: &SequenceHeader,
         rt: &RTC_REF,
-        gf_u: usize,
         use_svc: i32,
         b_calculate_psnr: i32,
         show_existing_alt_ref: i32,
@@ -1488,25 +1474,24 @@ mod core {
         tpl_pool0_null: bool,
         fb_of_context_type: [i32; 8],
     ) -> PpiSnap {
-        let p_idx = gf_u.saturating_sub(1);
         PpiSnap {
-            gf_size: g.size,
-            gf_update_type: g.update_type[gf_u],
-            gf_refbuf_state: g.refbuf_state[gf_u],
-            gf_layer_depth: g.layer_depth[gf_u],
-            gf_primary_ref_idx: g.primary_ref_idx[gf_u],
-            gf_frame_parallel_level: g.frame_parallel_level[gf_u],
-            gf_arf_src_offset: g.arf_src_offset[gf_u],
-            gf_src_offset: g.src_offset[gf_u],
-            gf_frame_type: g.frame_type[gf_u],
-            gf_is_frame_non_ref: g.is_frame_non_ref[gf_u],
-            gf_update_ref_idx: g.update_ref_idx[gf_u],
-            gf_skip_frame_refresh: g.skip_frame_refresh[gf_u],
-            gf_use_ext_ref_frame_map: g.use_ext_ref_frame_map[gf_u],
-            gf_ref_frame_list: g.ref_frame_list[gf_u],
-            gf_skip_frame_as_ref: g.skip_frame_as_ref[gf_u],
-            prev_fp_level: g.frame_parallel_level[p_idx],
-            prev_update_type: g.update_type[p_idx],
+            gf_size,
+            gf_update_type,
+            gf_refbuf_state,
+            gf_layer_depth,
+            gf_primary_ref_idx,
+            gf_frame_parallel_level,
+            gf_arf_src_offset,
+            gf_src_offset,
+            gf_frame_type,
+            gf_is_frame_non_ref,
+            gf_update_ref_idx,
+            gf_skip_frame_refresh,
+            gf_use_ext_ref_frame_map,
+            gf_ref_frame_list,
+            gf_skip_frame_as_ref,
+            prev_fp_level,
+            prev_update_type,
             seq_bit_depth: sq.bit_depth,
             seq_ss_x: sq.subsampling_x,
             seq_ss_y: sq.subsampling_y,
@@ -2612,7 +2597,9 @@ mod env {
     }
 
     // SAFETY: caller upholds `StrategyEnv::new` invariants and holds `&mut StrategyEnv`.
-    // Never forms `&*ppi` or `&mut *ppi`; every `ppi` access is a disjoint leaf read/write.
+    // Never forms `&*ppi`, `&mut *ppi`, or whole-struct `&(*ppi).gf_group`; every `ppi`
+    // and `gf_group` access is a disjoint leaf read/write through raw pointers so FPMT
+    // workers mutating distinct `gf_group.src_offset[i]` slots cannot alias.
     #[inline]
     unsafe fn dispatch<'a>(e: &'a mut StrategyEnv<'_>, req: Req<'_>) -> Resp<'a> {
         use super::core::{QueryOp as Q, QueryOut as Out, RunOp as R, SourceMeta};
@@ -2732,25 +2719,54 @@ mod env {
             },
             Req::Query(op, fp) => {
                 out = match op {
-                    Q::PpiSnap => Out::PpiSnap(core::build_ppi_snap(
-                        &(*p).gf_group,
-                        &(*p).seq_params,
-                        &(*p).rtc_ref,
-                        gu,
-                        (*p).use_svc,
-                        (*p).b_calculate_psnr,
-                        (*p).show_existing_alt_ref,
-                        (*p).twopass.first_pass_done,
-                        (*p).tpl_data.tpl_stats_pool[0].is_null(),
-                        (*p).fb_of_context_type,
-                    )),
+                    Q::PpiSnap => {
+                        let g = &raw const (*p).gf_group;
+                        let p_idx = gu.saturating_sub(1);
+                        Out::PpiSnap(core::build_ppi_snap(
+                            (*g).size,
+                            (*g).update_type[gu],
+                            (*g).refbuf_state[gu],
+                            (*g).layer_depth[gu],
+                            (*g).primary_ref_idx[gu],
+                            (*g).frame_parallel_level[gu],
+                            (*g).arf_src_offset[gu],
+                            (*g).src_offset[gu],
+                            (*g).frame_type[gu],
+                            (*g).is_frame_non_ref[gu],
+                            (*g).update_ref_idx[gu],
+                            (*g).skip_frame_refresh[gu],
+                            (*g).use_ext_ref_frame_map[gu],
+                            (*g).ref_frame_list[gu],
+                            (*g).skip_frame_as_ref[gu],
+                            (*g).frame_parallel_level[p_idx],
+                            (*g).update_type[p_idx],
+                            &(*p).seq_params,
+                            &(*p).rtc_ref,
+                            (*p).use_svc,
+                            (*p).b_calculate_psnr,
+                            (*p).show_existing_alt_ref,
+                            (*p).twopass.first_pass_done,
+                            (*p).tpl_data.tpl_stats_pool[0].is_null(),
+                            (*p).fb_of_context_type,
+                        ))
+                    }
                     Q::OverlaySourceDropped => {
-                        let g = &(*p).gf_group;
+                        let g = &raw const (*p).gf_group;
+                        assert!(gu < MAX_STATIC_GF_GROUP_LENGTH as usize);
                         Out::Bool(core::check_overlay_source_dropped(
                             gu,
-                            &g.update_type[..=gu],
-                            &g.display_idx[..=gu],
-                            &g.is_frame_dropped[..=gu],
+                            ::core::slice::from_raw_parts(
+                                (&raw const (*g).update_type).cast(),
+                                gu + 1,
+                            ),
+                            ::core::slice::from_raw_parts(
+                                (&raw const (*g).display_idx).cast(),
+                                gu + 1,
+                            ),
+                            ::core::slice::from_raw_parts(
+                                (&raw const (*g).is_frame_dropped).cast(),
+                                gu + 1,
+                            ),
                         ))
                     }
                     Q::LookaheadDepth => Out::Int(av1_lookahead_depth(la, stg)),
@@ -3018,11 +3034,15 @@ pub unsafe extern "C-unwind" fn av1_get_refresh_frame_flags(
         is_one_pass_rt_params(cpi) == 0,
         (*cpi).ppi,
     );
-    core::get_refresh_frame_flags_entry(
+    let g = &raw const (*p).gf_group;
+    let idx = gf_index as usize;
+    let skip_ref = (*g).skip_frame_refresh[idx];
+    core::get_refresh_frame_flags_from_raw(
         &*cpi,
-        &(*p).gf_group,
+        (*g).refbuf_state[idx],
         &(*p).rtc_ref,
-        gf_index,
+        (*g).update_ref_idx[idx],
+        &skip_ref,
         &*frame_params,
         frame_update_type,
         cur_disp_order,
@@ -3044,12 +3064,21 @@ pub unsafe extern "C-unwind" fn av1_get_ref_frames(
     remapped_ref_idx: *mut i32,
 ) {
     let rt = is_one_pass_rt_params(cpi) != 0;
-    let m = core::get_ref_frames_entry(
+    let g = &raw const (*(*cpi).ppi).gf_group;
+    let idx = gf_index as usize;
+    let pidx = idx.saturating_sub(1);
+    let m = core::get_ref_frames_from(
         &*(ref_frame_map_pairs as *const [RefFrameMapPair; 8]),
         cur_frame_disp,
         &*cpi,
-        &(*(*cpi).ppi).gf_group,
         gf_index,
+        (*g).frame_parallel_level[idx],
+        (*g).frame_parallel_level[pidx],
+        (*g).update_type[pidx],
+        (*g).skip_frame_as_ref[idx],
+        (*g).use_ext_ref_frame_map[idx],
+        (*g).ref_frame_list[idx],
+        (*g).update_type[idx],
         is_parallel_encode != 0,
         rt,
     );
@@ -3248,5 +3277,93 @@ mod tests {
         assert_ne!(flags & FRAMEFLAGS_INTRAONLY as u32, 0);
         assert_ne!(flags & FRAMEFLAGS_SWITCH as u32, 0);
         assert_ne!(flags & FRAMEFLAGS_ERROR_RESILIENT as u32, 0);
+    }
+
+    #[test]
+    fn fpmt_concurrent_ppi_snap_and_clear_gf_src_offset() {
+        use super::env::StrategyEnv;
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        #[derive(Copy, Clone)]
+        struct SendPtr<T>(*mut T);
+        // SAFETY: Test-only wrapper used to share disjoint `AV1_PRIMARY` leaf slots
+        // and thread-exclusive `AV1_COMP` allocations across two FPMT worker threads.
+        unsafe impl<T> Send for SendPtr<T> {}
+
+        // SAFETY: Zero-initialized `AV1_PRIMARY` and `AV1_COMP` are valid C-layout POD structs.
+        let ppi_ptr: *mut AV1_PRIMARY = unsafe {
+            let layout = std::alloc::Layout::new::<AV1_PRIMARY>();
+            let p = std::alloc::alloc_zeroed(layout).cast::<AV1_PRIMARY>();
+            assert!(!p.is_null());
+            (*p).gf_group.size = 4;
+            (*p).gf_group.update_type[0] = ARF_UPDATE as FRAME_UPDATE_TYPE;
+            (*p).gf_group.src_offset[0] = 3;
+            (*p).gf_group.src_offset[1] = 5;
+            p
+        };
+        let alloc_cpi = |gf_idx: u8| -> *mut AV1_COMP {
+            // SAFETY: Zero-initialized `AV1_COMP` is a valid C-layout POD struct.
+            unsafe {
+                let layout = std::alloc::Layout::new::<AV1_COMP>();
+                let c = std::alloc::alloc_zeroed(layout).cast::<AV1_COMP>();
+                assert!(!c.is_null());
+                (*c).ppi = ppi_ptr;
+                (*c).gf_frame_index = gf_idx;
+                c
+            }
+        };
+        let cpi0 = SendPtr(alloc_cpi(0));
+        let cpi1 = SendPtr(alloc_cpi(1));
+        let barrier = Arc::new(Barrier::new(2));
+        let b1 = Arc::clone(&barrier);
+
+        let t0 = thread::spawn(move || {
+            let c0 = cpi0;
+            // SAFETY: `c0.0` is exclusively owned by this thread; `(*c0.0).ppi` is live
+            // until after both threads join and is accessed only via disjoint leaf fields.
+            let mut env =
+                unsafe { StrategyEnv::new(c0.0, core::ptr::null_mut(), 0, core::ptr::null()) };
+            // SAFETY: Zero-initialized `EncodeFrameParams` is valid for test queries.
+            let mut fp: EncodeFrameParams = unsafe { core::mem::zeroed() };
+            barrier.wait();
+            for _ in 0..16 {
+                let QueryOut::PpiSnap(snap) = env.query(QueryOp::PpiSnap, &mut fp) else {
+                    unreachable!()
+                };
+                assert_eq!(snap.gf_size, 4);
+                assert_eq!(snap.gf_src_offset, 3);
+                let QueryOut::Bool(dropped) = env.query(QueryOp::OverlaySourceDropped, &mut fp)
+                else {
+                    unreachable!()
+                };
+                assert!(!dropped);
+            }
+        });
+
+        let t1 = thread::spawn(move || {
+            let c1 = cpi1;
+            // SAFETY: `c1.0` is exclusively owned by this thread; `ClearGfSrcOffset`
+            // writes only `(*ppi).gf_group.src_offset[1]`, disjoint from thread 0's reads.
+            let mut env =
+                unsafe { StrategyEnv::new(c1.0, core::ptr::null_mut(), 0, core::ptr::null()) };
+            // SAFETY: Zero-initialized `EncodeFrameParams` is valid for `ClearGfSrcOffset`.
+            let mut fp: EncodeFrameParams = unsafe { core::mem::zeroed() };
+            b1.wait();
+            for _ in 0..16 {
+                env.run(RunOp::ClearGfSrcOffset, &mut fp);
+            }
+        });
+
+        t0.join().unwrap();
+        t1.join().unwrap();
+
+        // SAFETY: Both threads joined; deallocate the heap-allocated test structs.
+        unsafe {
+            assert_eq!((*ppi_ptr).gf_group.src_offset[1], 0);
+            std::alloc::dealloc(cpi0.0.cast(), std::alloc::Layout::new::<AV1_COMP>());
+            std::alloc::dealloc(cpi1.0.cast(), std::alloc::Layout::new::<AV1_COMP>());
+            std::alloc::dealloc(ppi_ptr.cast(), std::alloc::Layout::new::<AV1_PRIMARY>());
+        }
     }
 }

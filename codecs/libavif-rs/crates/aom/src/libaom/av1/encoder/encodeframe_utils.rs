@@ -50,9 +50,7 @@ use crate::types::*;
 mod core {
     use crate::aom_dsp::aom_dsp_common::clamp;
     use crate::av1::common::blockd::{av1_allow_palette, get_partition_subsize, get_uv_mode};
-    use crate::av1::common::common_data::{
-        block_size_high, block_size_wide, mi_size_high, mi_size_wide, size_group_lookup,
-    };
+    use crate::av1::common::common_data::{mi_size_high, mi_size_wide, size_group_lookup};
     use crate::av1::common::pred_common::av1_get_palette_bsize_ctx;
     use crate::av1::common::quant_common::{av1_ac_quant_QTX, av1_dc_quant_QTX};
     use crate::av1::common::reconintra::{av1_is_directional_mode, av1_use_angle_delta};
@@ -2045,12 +2043,9 @@ mod core {
         pub tile_row_start: i32,
         pub tile_col_start: i32,
         pub num_planes: usize,
-        pub ss_x: i32,
-        pub ss_y: i32,
     }
 
     pub(super) struct AllocSpec {
-        pub align: usize,
         pub msg: &'static ::core::ffi::CStr,
         pub msg_dbg: &'static ::core::ffi::CStr,
         pub file: &'static ::core::ffi::CStr,
@@ -2062,7 +2057,6 @@ mod core {
     const F_EFU_H: &::core::ffi::CStr = c"upstream/aom/av1/encoder/encodeframe_utils.h";
 
     pub(super) const SP_SRC_DIFF: AllocSpec = AllocSpec {
-        align: 32,
         msg: c"Failed to allocate mb->plane[plane].src_diff",
         msg_dbg: c"Failed to allocate mb->plane[plane].src_diff at %s:%d",
         file: F_EFU_C,
@@ -2070,7 +2064,6 @@ mod core {
         func: c"av1_alloc_src_diff_buf",
     };
     pub(super) const SP_WINNER: AllocSpec = AllocSpec {
-        align: 0,
         msg: c"Failed to allocate mb->winner_mode_stats",
         msg_dbg: c"Failed to allocate mb->winner_mode_stats at %s:%d",
         file: F_EFU_H,
@@ -2078,7 +2071,6 @@ mod core {
         func: c"allocate_winner_mode_stats",
     };
     pub(super) const SP_MB_RD: AllocSpec = AllocSpec {
-        align: 0,
         msg: c"Failed to allocate mb->txfm_search_info.mb_rd_record",
         msg_dbg: c"Failed to allocate mb->txfm_search_info.mb_rd_record at %s:%d",
         file: F_EFU_H,
@@ -2086,7 +2078,6 @@ mod core {
         func: c"av1_alloc_mb_data",
     };
     pub(super) const SP_INTER_MODES: AllocSpec = AllocSpec {
-        align: 0,
         msg: c"Failed to allocate mb->inter_modes_info",
         msg_dbg: c"Failed to allocate mb->inter_modes_info at %s:%d",
         file: F_EFU_H,
@@ -2094,7 +2085,6 @@ mod core {
         func: c"av1_alloc_mb_data",
     };
     pub(super) const SP_SEG_MASK: AllocSpec = AllocSpec {
-        align: 16,
         msg: c"Failed to allocate mb->e_mbd.seg_mask",
         msg_dbg: c"Failed to allocate mb->e_mbd.seg_mask at %s:%d",
         file: F_EFU_H,
@@ -2102,7 +2092,6 @@ mod core {
         func: c"av1_alloc_mb_data",
     };
     pub(super) const SP_DQCOEFF: AllocSpec = AllocSpec {
-        align: 32,
         msg: c"Failed to allocate mb->dqcoeff_buf",
         msg_dbg: c"Failed to allocate mb->dqcoeff_buf at %s:%d",
         file: F_EFU_H,
@@ -2118,7 +2107,7 @@ mod core {
     ) -> i32 {
         let (g_sz, idx, ok_cfg, mr, mc) = env.with_ro(|r| {
             (
-                r.gfg.unwrap().size,
+                r.gf_size,
                 r.gf_idx,
                 i32::from(r.superres_d) == SCALE_NUMERATOR
                     && r.oxcf.q_cfg.aq_mode as i32 == NO_AQ as i32,
@@ -2215,7 +2204,7 @@ mod core {
     ) -> i32 {
         let (g_sz, idx, mr, sw, sd, r0) = env.with_ro(|r| {
             (
-                r.gfg.unwrap().size,
+                r.gf_size,
                 r.gf_idx,
                 r.mp.mi_rows,
                 r.superres_w,
@@ -2287,19 +2276,14 @@ mod core {
     ) {
         sb_enc.tpl_data_count = 0;
         let (early, g_sz, idx, mr, sw, sd) = env.with_ro(|r| {
-            let g = r.gfg.unwrap();
-            let ut = if r.gf_idx >= 0 && (r.gf_idx as usize) < MAX_STATIC_GF_GROUP_LENGTH as usize {
-                g.update_type[r.gf_idx as usize] as i32
-            } else {
-                0
-            };
+            let ut = r.gf_update_type;
             let early = !r.oxcf.algo_cfg.enable_tpl_model
                 || r.cf.frame_type as i32 == KEY_FRAME as i32
                 || ut == INTNL_OVERLAY_UPDATE as i32
                 || ut == OVERLAY_UPDATE as i32;
             (
                 early,
-                g.size,
+                r.gf_size,
                 r.gf_idx,
                 r.mp.mi_rows,
                 r.superres_w,
@@ -2352,7 +2336,7 @@ mod core {
     ) -> i32 {
         let (g_sz, idx, bq, mr, sw, sd, r0, bd, dq_res) = env.with_ro(|r| {
             (
-                r.gfg.unwrap().size,
+                r.gf_size,
                 r.gf_idx,
                 r.qp.base_qindex,
                 r.mp.mi_rows,
@@ -2397,7 +2381,7 @@ mod core {
     }
 
     pub(super) fn source_content_sb(env: &mut super::env::UtilsEnv<'_>, mi_row: i32, mi_col: i32) {
-        let super::env::UOut::SrcPrep(same_dims, is_hbd, tr0, tc0, ss_x, ss_y, mut cs, mut fp) =
+        let super::env::UOut::SrcPrep(same_dims, is_hbd, tr0, tc0, _ss_x, _ss_y, mut cs, mut fp) =
             env.op(super::env::UOp::SrcPrep)
         else {
             unreachable!()
@@ -2420,8 +2404,6 @@ mod core {
             tile_row_start: tr0,
             tile_col_start: tc0,
             num_planes: r.num_planes as usize,
-            ss_x,
-            ss_y,
         });
         let super::env::UOut::U32Pair(tmp_variance, tmp_sse) =
             env.op(super::env::UOp::SrcVf(cfg.bsize, mi_row, mi_col))
@@ -2489,19 +2471,9 @@ mod core {
             if !is_low_motion_sad(blk_sad, sad_arr) {
                 return;
             }
-            let (sx, sy) = ([0, cfg.ss_x], [0, cfg.ss_y]);
-            let (h, w) = (
-                i32::from(block_size_high[cfg.bsize as usize]),
-                i32::from(block_size_wide[cfg.bsize as usize]),
-            );
             for plane in 0..cfg.num_planes {
-                let uv = usize::from(plane != 0);
                 env.op(super::env::UOp::SrcBlendPlane(
-                    plane,
-                    mi_row << (2 - sy[uv]),
-                    mi_col << (2 - sx[uv]),
-                    h >> sy[uv],
-                    (w >> sx[uv]) as usize,
+                    plane, cfg.bsize, mi_row, mi_col,
                 ));
             }
         }
@@ -2541,8 +2513,7 @@ mod core {
 
     fn alloc_checked_slot(
         env: &mut super::env::UtilsEnv<'_>,
-        slot: i32,
-        sz: usize,
+        kind: super::env::MbAllocKind,
         spec: &AllocSpec,
     ) {
         let super::env::UOut::Bool(sj) = env.op(super::env::UOp::ErrorSetjmp) else {
@@ -2555,9 +2526,7 @@ mod core {
             spec.line as u32,
             spec.func
         );
-        if let super::env::UOut::Bool(false) =
-            env.op(super::env::UOp::AllocSlot(slot, sz, spec.align))
-        {
+        if let super::env::UOut::Bool(false) = env.op(super::env::UOp::AllocSlot(kind)) {
             env.op(super::env::UOp::MemError(spec));
         }
     }
@@ -2565,17 +2534,16 @@ mod core {
     pub(super) fn alloc_src_diff_planes(
         env: &mut super::env::UtilsEnv<'_>,
         np: i32,
-        sx: i32,
-        sy: i32,
+        _sx: i32,
+        _sy: i32,
     ) {
-        for p in 0..np {
-            let sz = ::core::mem::size_of::<i16>().wrapping_mul(src_diff_buf_elems(p, sx, sy));
-            alloc_checked_slot(env, -(p + 1), sz, &SP_SRC_DIFF);
+        for p in 0..np as usize {
+            alloc_checked_slot(env, super::env::MbAllocKind::SrcDiff(p), &SP_SRC_DIFF);
         }
     }
 
     pub(super) fn alloc_mb_data(env: &mut super::env::UtilsEnv<'_>) {
-        let (nonrd, mb_hash, intra, sgen, hybrid, mwt, sb_sz, np, sx, sy) = env.with_ro(|r| {
+        let (nonrd, mb_hash, intra, sgen, hybrid, mwt, np, sx, sy) = env.with_ro(|r| {
             (
                 r.sf.rt_sf.use_nonrd_pick_mode != 0,
                 r.sf.rd_sf.use_mb_rd_hash != 0,
@@ -2583,7 +2551,6 @@ mod core {
                 r.stat_gen,
                 r.sf.rt_sf.hybrid_intra_pickmode,
                 r.sf.winner_mode_sf.multi_winner_mode_type,
-                r.sp.sb_size,
                 r.num_planes,
                 r.sp.subsampling_x,
                 r.sp.subsampling_y,
@@ -2591,27 +2558,22 @@ mod core {
         });
         if !nonrd {
             if mb_hash {
-                alloc_checked_slot(env, 0, ::core::mem::size_of::<MB_RD_RECORD>(), &SP_MB_RD);
+                alloc_checked_slot(env, super::env::MbAllocKind::MbRdRecord, &SP_MB_RD);
             }
             if !intra {
                 alloc_checked_slot(
                     env,
-                    1,
-                    ::core::mem::size_of::<inter_modes_info>(),
+                    super::env::MbAllocKind::InterModesInfo,
                     &SP_INTER_MODES,
                 );
             }
         }
         alloc_src_diff_planes(env, np, sx, sy);
-        alloc_checked_slot(env, 2, 2 * (1 << 7) * (1 << 7), &SP_SEG_MASK);
+        alloc_checked_slot(env, super::env::MbAllocKind::SegMask, &SP_SEG_MASK);
         if should_alloc_winner_mode_stats(sgen, i32::from(nonrd), hybrid, mwt) {
-            let sz = (super::winner_mode_count_allowed[mwt as usize] as usize)
-                .wrapping_mul(::core::mem::size_of::<WinnerModeStats>());
-            alloc_checked_slot(env, 3, sz, &SP_WINNER);
+            alloc_checked_slot(env, super::env::MbAllocKind::WinnerModeStats, &SP_WINNER);
         }
-        let dq_sz = (1_usize << usize::from(super::num_pels_log2_lookup[sb_sz as usize]))
-            .wrapping_mul(::core::mem::size_of::<tran_low_t>());
-        alloc_checked_slot(env, 4, dq_sz, &SP_DQCOEFF);
+        alloc_checked_slot(env, super::env::MbAllocKind::DqcoeffBuf, &SP_DQCOEFF);
     }
 
     pub(super) fn enforce_max_ref_frames_entry(
@@ -2652,6 +2614,7 @@ mod env {
 
     use super::core::{self, AllocSpec, TplRdSample};
     use super::*;
+    use crate::av1::common::common_data::{block_size_high, block_size_wide};
 
     pub(super) struct RoCtx<'a> {
         pub oxcf: &'a AV1EncoderConfig,
@@ -2666,7 +2629,8 @@ mod env {
         pub roi: &'a aom_roi_map_t,
         pub rc: &'a RATE_CONTROL,
         pub svc: &'a SVC,
-        pub gfg: Option<&'a GF_GROUP>,
+        pub gf_size: i32,
+        pub gf_update_type: i32,
         pub rd_r0: f64,
         pub superres_w: i32,
         pub superres_d: u8,
@@ -2677,6 +2641,16 @@ mod env {
         pub allow_intrabc: bool,
         pub stat_gen: bool,
         pub stat_2p: bool,
+    }
+
+    #[derive(Copy, Clone)]
+    pub(super) enum MbAllocKind {
+        SrcDiff(usize),
+        MbRdRecord,
+        InterModesInfo,
+        SegMask,
+        WinnerModeStats,
+        DqcoeffBuf,
     }
 
     pub(super) enum UOp<'b> {
@@ -2700,11 +2674,11 @@ mod env {
         SrcVf(BLOCK_SIZE, i32, i32),
         SrcNeighbors(i32, i32, bool, bool),
         SrcMotionSad(BLOCK_SIZE, i32, i32, usize),
-        SrcBlendPlane(usize, i32, i32, i32, usize),
+        SrcBlendPlane(usize, BLOCK_SIZE, i32, i32),
         WriteSrcState(CONTENT_STATE_SB, i32),
         ApplyCostUpdates(bool, bool, bool, bool),
         ErrorSetjmp,
-        AllocSlot(i32, usize, usize),
+        AllocSlot(MbAllocKind),
         MemError(&'b AllocSpec),
         ReadTwoPassCodedErr(i32),
     }
@@ -2768,8 +2742,24 @@ mod env {
         pub(super) fn with_ro<R>(&mut self, f: impl FnOnce(&RoCtx<'_>) -> R) -> R {
             // SAFETY: `cpi` is valid for `'a` and all projected leaf fields are read-only
             // during tile/row encoding and disjoint from any mutated thread-local state.
+            // `gf_group` leaf scalars (`size`, `update_type[gf_idx]`) are copied through raw
+            // pointers without forming whole-struct `&(*ppi).gf_group` (avoiding FPMT races on
+            // `gf_group.src_offset`).
             unsafe {
                 let (c, cm, p) = (self.cpi, self.cm, (*self.cpi).ppi);
+                let gf_idx = (*c).gf_frame_index as i32;
+                let (gf_size, gf_update_type) = if p.is_null() {
+                    (0, 0)
+                } else {
+                    let g = &raw const (*p).gf_group;
+                    let ut =
+                        if gf_idx >= 0 && (gf_idx as usize) < MAX_STATIC_GF_GROUP_LENGTH as usize {
+                            (*g).update_type[gf_idx as usize] as i32
+                        } else {
+                            0
+                        };
+                    ((*g).size, ut)
+                };
                 let ro = RoCtx {
                     oxcf: &(*c).oxcf,
                     sf: &(*c).sf,
@@ -2783,11 +2773,12 @@ mod env {
                     roi: &(*c).roi,
                     rc: &(*c).rc,
                     svc: &(*c).svc,
-                    gfg: (!p.is_null()).then(|| &(*p).gf_group),
+                    gf_size,
+                    gf_update_type,
                     rd_r0: (*c).rd.r0,
                     superres_w: (*cm).superres_upscaled_width,
                     superres_d: (*cm).superres_scale_denominator,
-                    gf_idx: (*c).gf_frame_index as i32,
+                    gf_idx,
                     avg_inter_q: if p.is_null() {
                         0
                     } else {
@@ -2851,9 +2842,18 @@ mod env {
                 out = UOut::Bool(is_frame_tpl_eligible(&raw const (*ppi).gf_group, idx as u8) != 0)
             }
             UOp::ReadTplSample(idx, pos) => {
-                let s = (*(*ppi).tpl_data.tpl_frame.offset(idx as isize))
-                    .tpl_stats_ptr
-                    .offset(pos as isize);
+                assert!(
+                    !ppi.is_null()
+                        && !(*ppi).tpl_data.tpl_frame.is_null()
+                        && (0..MAX_TPL_FRAME_IDX).contains(&idx)
+                );
+                let tf = (*ppi).tpl_data.tpl_frame.offset(idx as isize);
+                assert!(
+                    !(*tf).tpl_stats_ptr.is_null()
+                        && pos >= 0
+                        && (pos as usize) < ((*tf).width * (*tf).height) as usize
+                );
+                let s = (*tf).tpl_stats_ptr.offset(pos as isize);
                 out = UOut::TplSample(TplRdSample {
                     srcrf_dist: (*s).srcrf_dist,
                     srcrf_sse: (*s).srcrf_sse,
@@ -2864,9 +2864,18 @@ mod env {
                 });
             }
             UOp::ReadTplBlock(idx, pos) => {
-                let s = (*(*ppi).tpl_data.tpl_frame.offset(idx as isize))
-                    .tpl_stats_ptr
-                    .offset(pos as isize);
+                assert!(
+                    !ppi.is_null()
+                        && !(*ppi).tpl_data.tpl_frame.is_null()
+                        && (0..MAX_TPL_FRAME_IDX).contains(&idx)
+                );
+                let tf = (*ppi).tpl_data.tpl_frame.offset(idx as isize);
+                assert!(
+                    !(*tf).tpl_stats_ptr.is_null()
+                        && pos >= 0
+                        && (pos as usize) < ((*tf).width * (*tf).height) as usize
+                );
+                let s = (*tf).tpl_stats_ptr.offset(pos as isize);
                 out = UOut::TplBlock((*s).inter_cost, (*s).intra_cost, (*s).mv);
             }
             UOp::UpdStatePrep(mr, mc, bs, dry) => {
@@ -3131,11 +3140,51 @@ mod env {
                 (*fp).sdx4df.expect("non-null")(sy, ys, pos.as_ptr().cast(), lys, arr.as_mut_ptr());
                 out = UOut::MotionSad(bsad, arr);
             }
-            UOp::SrcBlendPlane(pl, ro, co, ph, pw) => {
-                let (src, lsrc, uv) = ((*cpi).source, (*cpi).last_source, usize::from(pl != 0));
+            UOp::SrcBlendPlane(pl, bs, mi_row, mi_col) => {
+                assert!(
+                    pl < av1_num_planes(cm) as usize
+                        && (bs as usize) < BLOCK_SIZES_ALL as usize
+                        && !(*cpi).source.is_null()
+                        && !(*cpi).last_source.is_null()
+                );
+                let (src, lsrc, sp, uv) = (
+                    (*cpi).source,
+                    (*cpi).last_source,
+                    (*cm).seq_params,
+                    usize::from(pl != 0),
+                );
+                let (sx, sy) = if uv == 0 {
+                    (0, 0)
+                } else {
+                    ((*sp).subsampling_x, (*sp).subsampling_y)
+                };
+                let (ro, co) = (mi_row << (2 - sy), mi_col << (2 - sx));
+                let ph = i32::from(block_size_high[bs as usize]) >> sy;
+                let pw = (i32::from(block_size_wide[bs as usize]) >> sx) as usize;
                 let (ss, lss) = (
                     (*src).c2rust_unnamed_3.strides[uv] as isize,
                     (*lsrc).c2rust_unnamed_3.strides[uv] as isize,
+                );
+                let (sh_lim, sw_lim) = (
+                    (*src).c2rust_unnamed_0.heights[uv] + (*src).border,
+                    (*src).c2rust_unnamed.widths[uv] + (*src).border,
+                );
+                let (lh_lim, lw_lim) = (
+                    (*lsrc).c2rust_unnamed_0.heights[uv] + (*lsrc).border,
+                    (*lsrc).c2rust_unnamed.widths[uv] + (*lsrc).border,
+                );
+                assert!(
+                    ro >= 0
+                        && co >= 0
+                        && ph >= 0
+                        && ss >= pw as isize
+                        && lss >= pw as isize
+                        && ro + ph <= sh_lim
+                        && ro + ph <= lh_lim
+                        && co + pw as i32 <= sw_lim
+                        && co + pw as i32 <= lw_lim
+                        && !(*src).c2rust_unnamed_4.buffers[pl].is_null()
+                        && !(*lsrc).c2rust_unnamed_4.buffers[pl].is_null()
                 );
                 let sb = (*src).c2rust_unnamed_4.buffers[pl].offset(ss * ro as isize + co as isize);
                 let lb =
@@ -3176,30 +3225,61 @@ mod env {
                 }
             }
             UOp::ErrorSetjmp => out = UOut::Bool((*(*cm).error).setjmp != 0),
-            UOp::AllocSlot(slot, sz, align) => {
-                #[cfg(debug_assertions)]
-                if slot < 0 {
-                    crate::platform::c_assert!(
-                        (*x).plane[(-slot - 1) as usize].src_diff.is_null(),
-                        c"!mb->plane[plane].src_diff",
-                        c"upstream/aom/av1/encoder/encodeframe_utils.c",
-                        1705,
-                        c"av1_alloc_src_diff_buf"
-                    );
-                }
-                let p = if align == 0 {
-                    aom_malloc(sz)
-                } else {
-                    aom_memalign(align, sz)
+            UOp::AllocSlot(kind) => {
+                let sp = (*cm).seq_params;
+                let p = match kind {
+                    MbAllocKind::SrcDiff(pl) => {
+                        assert!(pl < MAX_MB_PLANE as usize);
+                        #[cfg(debug_assertions)]
+                        crate::platform::c_assert!(
+                            (*x).plane[pl].src_diff.is_null(),
+                            c"!mb->plane[plane].src_diff",
+                            c"upstream/aom/av1/encoder/encodeframe_utils.c",
+                            1705,
+                            c"av1_alloc_src_diff_buf"
+                        );
+                        let sz =
+                            ::core::mem::size_of::<i16>().wrapping_mul(core::src_diff_buf_elems(
+                                pl as i32,
+                                (*sp).subsampling_x,
+                                (*sp).subsampling_y,
+                            ));
+                        let ptr = aom_memalign(32, sz);
+                        (*x).plane[pl].src_diff = ptr.cast();
+                        ptr
+                    }
+                    MbAllocKind::MbRdRecord => {
+                        let ptr = aom_malloc(::core::mem::size_of::<MB_RD_RECORD>());
+                        (*x).txfm_search_info.mb_rd_record = ptr.cast();
+                        ptr
+                    }
+                    MbAllocKind::InterModesInfo => {
+                        let ptr = aom_malloc(::core::mem::size_of::<inter_modes_info>());
+                        (*x).inter_modes_info = ptr.cast();
+                        ptr
+                    }
+                    MbAllocKind::SegMask => {
+                        let ptr = aom_memalign(16, 2 * (1 << 7) * (1 << 7));
+                        (*x).e_mbd.seg_mask = ptr.cast();
+                        ptr
+                    }
+                    MbAllocKind::WinnerModeStats => {
+                        let mwt = (*cpi).sf.winner_mode_sf.multi_winner_mode_type as usize;
+                        let sz = (winner_mode_count_allowed[mwt] as usize)
+                            .wrapping_mul(::core::mem::size_of::<WinnerModeStats>());
+                        let ptr = aom_malloc(sz);
+                        (*x).winner_mode_stats = ptr.cast();
+                        ptr
+                    }
+                    MbAllocKind::DqcoeffBuf => {
+                        let sz = (1_usize
+                            << usize::from(num_pels_log2_lookup[(*sp).sb_size as usize]))
+                        .wrapping_mul(::core::mem::size_of::<tran_low_t>());
+                        let ptr = aom_memalign(32, sz);
+                        (*x).dqcoeff_buf = ptr.cast();
+                        ptr
+                    }
                 };
-                match slot {
-                    s if s < 0 => (*x).plane[(-s - 1) as usize].src_diff = p.cast(),
-                    0 => (*x).txfm_search_info.mb_rd_record = p.cast(),
-                    1 => (*x).inter_modes_info = p.cast(),
-                    2 => (*x).e_mbd.seg_mask = p.cast(),
-                    3 => (*x).winner_mode_stats = p.cast(),
-                    _ => (*x).dqcoeff_buf = p.cast(),
-                }
                 out = UOut::Bool(!p.is_null());
             }
             UOp::MemError(s) => {

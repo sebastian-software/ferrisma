@@ -1855,10 +1855,19 @@ mod core {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_ppi_snap(
-        g: &GF_GROUP,
-        pr: &PRIMARY_RATE_CONTROL,
+        gf_size: i32,
+        gf_update_type: FRAME_UPDATE_TYPE,
+        gf_arf_index: i32,
+        gf_layer_depth: i32,
+        gf_max_layer_depth: i32,
+        avg_q: f64,
+        baseline_gf_interval: i32,
+        num_stats_req_gfu: i32,
+        num_stats_used_gfu: i32,
+        gfu_boost: i32,
+        gf_group_bits: i64,
+        arf_q: i32,
         sq: &SequenceHeader,
-        gf_idx: usize,
         use_svc: i32,
         lap_enabled: i32,
         r0_adjust_factor: f64,
@@ -1868,22 +1877,22 @@ mod core {
     ) -> PpiSnap {
         PpiSnap {
             use_svc,
-            avg_q: pr.avg_q,
+            avg_q,
             bit_depth: sq.bit_depth,
             color_range: sq.color_range,
             num_planes: num_planes_from_seq(sq),
-            gf_size: g.size,
-            gf_update_type: g.update_type[gf_idx],
-            gf_arf_index: g.arf_index,
-            gf_layer_depth: g.layer_depth[gf_idx],
-            gf_max_layer_depth: g.max_layer_depth,
+            gf_size,
+            gf_update_type,
+            gf_arf_index,
+            gf_layer_depth,
+            gf_max_layer_depth,
             lap_enabled,
-            baseline_gf_interval: pr.baseline_gf_interval,
-            num_stats_req_gfu: pr.num_stats_required_for_gfu_boost,
-            num_stats_used_gfu: pr.num_stats_used_for_gfu_boost,
-            gfu_boost: pr.gfu_boost,
-            gf_group_bits: pr.gf_group_bits,
-            arf_q: pr.arf_q,
+            baseline_gf_interval,
+            num_stats_req_gfu,
+            num_stats_used_gfu,
+            gfu_boost,
+            gf_group_bits,
+            arf_q,
             r0_adjust_factor,
             rtc_set_ref_cfg,
             seq_params_locked,
@@ -1994,7 +2003,9 @@ mod env {
     }
 
     // SAFETY: caller holds `&mut UtilsEnv` created by `UtilsEnv::new`; never
-    // forms whole-struct `&*ppi` or `&mut *ppi`.
+    // forms whole-struct `&*ppi`, `&mut *ppi`, `&(*ppi).gf_group`, or
+    // `&(*ppi).p_rc` (every `ppi`, `gf_group`, and `p_rc` access is a disjoint
+    // leaf read/write through raw pointers).
     #[inline]
     unsafe fn dispatch_eu<'a>(e: &'a mut UtilsEnv<'_>, op: Option<core::UtilsOp>) -> Access<'a> {
         use super::core::{TplBlockSample, UtilsOp as Op, UtilsOut as Out};
@@ -2021,11 +2032,21 @@ mod env {
                 out = Out::PpiSnap(if p.is_null() {
                     ::core::mem::zeroed()
                 } else {
+                    let (g, pr) = (&raw const (*p).gf_group, &raw const (*p).p_rc);
                     core::build_ppi_snap(
-                        &(*p).gf_group,
-                        &(*p).p_rc,
+                        (*g).size,
+                        (*g).update_type[gi],
+                        (*g).arf_index,
+                        (*g).layer_depth[gi],
+                        (*g).max_layer_depth,
+                        (*pr).avg_q,
+                        (*pr).baseline_gf_interval,
+                        (*pr).num_stats_required_for_gfu_boost,
+                        (*pr).num_stats_used_for_gfu_boost,
+                        (*pr).gfu_boost,
+                        (*pr).gf_group_bits,
+                        (*pr).arf_q,
                         &(*p).seq_params,
-                        gi,
                         (*p).use_svc,
                         (*p).lap_enabled,
                         (*p).tpl_data.r0_adjust_factor,

@@ -1357,7 +1357,7 @@ mod core {
                     r.intra_only,
                     r.no_stats,
                     r.cb_delta_rdmult,
-                    r.gfg.update_type[r.gf_idx as usize] as i32 == OVERLAY_UPDATE as i32,
+                    r.gf_update_type as i32 == OVERLAY_UPDATE as i32,
                 )
             });
         if should_use_simple_motion_search(sms_s, sms_p, sms_e, ml_e, intra) {
@@ -1645,9 +1645,9 @@ mod core {
                 r.oxcf.sb_qp_sweep != 0,
                 r.oxcf.mode as i32 == REALTIME as i32 && r.oxcf.gf_cfg.lag_in_frames == 0,
                 r.dq.delta_q_present_flag != 0,
-                r.gfg.size,
+                r.gf_size,
                 r.gf_idx,
-                r.gfg.update_type[r.gf_idx as usize],
+                r.gf_update_type,
                 r.intra_only,
                 r.use_sc_tools,
                 r.mp.mi_rows,
@@ -1877,10 +1877,6 @@ mod core {
             is_allintra,
             hog_y,
             hog_uv,
-            ss_y_x,
-            ss_y_y,
-            ss_uv_x,
-            ss_uv_y,
             sb_cols,
             update_cdf,
             row_mt,
@@ -1912,10 +1908,6 @@ mod core {
                 r.oxcf.mode as i32 == ALLINTRA as i32,
                 r.sf.intra_sf.intra_pruning_with_hog != 0,
                 r.sf.intra_sf.chroma_intra_pruning_with_hog != 0,
-                td.mb.e_mbd.plane[0].subsampling_x,
-                td.mb.e_mbd.plane[0].subsampling_y,
-                td.mb.e_mbd.plane[1].subsampling_x,
-                td.mb.e_mbd.plane[1].subsampling_y,
                 r.sb_cols,
                 r.allow_update_cdf && r.row_mt,
                 r.row_mt,
@@ -2000,29 +1992,22 @@ mod core {
                 x.source_variance = u32::MAX;
                 x.is_sb_gradient_cached = [false; 2];
             });
-            let RowOut::SbPrepOut(seg_skip, hog_en, hbd, var4_en) =
+            let RowOut::SbPrepOut(seg_skip, hog_en, var4_en) =
                 env.op(RowOp::SbPrep(mi_row, mi_col))
             else {
                 unreachable!()
             };
             if hog_en {
                 env.op(RowOp::SetupSrcPlanes(sb_sz, mi_row, mi_col));
-                for (en, pl, sx, sy) in [
-                    (hog_y, PLANE_TYPE_Y, ss_y_x, ss_y_y),
-                    (hog_uv && np > 1, PLANE_TYPE_UV, ss_uv_x, ss_uv_y),
-                ] {
+                for (en, pl) in [(hog_y, PLANE_TYPE_Y), (hog_uv && np > 1, PLANE_TYPE_UV)] {
                     if en {
-                        let sw = i32::from(block_size_wide[sb_sz as usize]) >> sx;
-                        let sh = i32::from(block_size_high[sb_sz as usize]) >> sy;
-                        env.op(RowOp::ComputeGrad(pl as PLANE_TYPE, hbd, sw, sh));
+                        env.op(RowOp::ComputeGrad(pl as PLANE_TYPE));
                         env.with_row(|td, _| td.mb.is_sb_gradient_cached[pl as usize] = true);
                     }
                 }
             }
             if var4_en {
-                let n = usize::from(mi_size_wide[sb_sz as usize])
-                    * usize::from(mi_size_high[sb_sz as usize]);
-                env.op(RowOp::InitSrcVar4x4(sb_sz, n));
+                env.op(RowOp::InitSrcVar4x4);
             }
             if seg_skip == 0 {
                 grade_source_content_sb(env, mi_row, mi_col);
@@ -2164,26 +2149,18 @@ mod core {
             if req > tok_alloc {
                 let sb_rows = (mi_rows + (1 << mib_l2) - 1) >> mib_l2;
                 env.op(FrameOp::FreeTokenInfo);
+                env.with_cpi(|cpi| cpi.token_info.tokens_allocated = req);
                 assert_cm_setjmp(env, &SPEC_TILE_TOK);
-                let pt = frame_checked_alloc(
-                    env,
-                    super::aom_calloc(req as usize, ::core::mem::size_of::<TokenExtra>()),
-                    &SPEC_TILE_TOK,
-                );
+                let pt = super::aom_calloc(req as usize, ::core::mem::size_of::<TokenExtra>());
+                env.with_cpi(|cpi| cpi.token_info.tile_tok[0][0] = pt.cast());
+                frame_checked_alloc(env, pt, &SPEC_TILE_TOK);
                 assert_cm_setjmp(env, &SPEC_TPLIST);
-                let pl = frame_checked_alloc(
-                    env,
-                    super::aom_calloc(
-                        (sb_rows * 64 * 64) as usize,
-                        ::core::mem::size_of::<TokenList>(),
-                    ),
-                    &SPEC_TPLIST,
+                let pl = super::aom_calloc(
+                    (sb_rows * 64 * 64) as usize,
+                    ::core::mem::size_of::<TokenList>(),
                 );
-                env.with_cpi(|cpi| {
-                    cpi.token_info.tokens_allocated = req;
-                    cpi.token_info.tile_tok[0][0] = pt.cast();
-                    cpi.token_info.tplist[0][0] = pl.cast();
-                });
+                env.with_cpi(|cpi| cpi.token_info.tplist[0][0] = pl.cast());
+                frame_checked_alloc(env, pl, &SPEC_TPLIST);
             }
         }
         let allow_cdf = !large_scale && !dis_cdf && delay_wait == 0;
@@ -2196,7 +2173,6 @@ mod core {
                 let FrameOut::TileBounds(rs, re, cs, ce, sbr) = env.op(FrameOp::InitOneTile(
                     r,
                     c,
-                    tc,
                     tile_tok,
                     tplist_count,
                     allow_cdf,
@@ -2517,7 +2493,7 @@ mod core {
                 cpi.use_ducky_encode,
                 cpi.oxcf.tool_cfg.enable_deltalf_mode,
                 cm.current_frame.pyramid_level,
-                f.gfg.update_type[cpi.gf_frame_index as usize],
+                f.gf_update_type,
                 f.sp.sb_size,
                 cm.mi_params.mi_rows,
                 cm.mi_params.mi_cols,
@@ -2708,7 +2684,7 @@ mod core {
                     tx,
                     cm.seg.enabled != 0,
                     cpi.num_frame_recode as usize,
-                    f.gfg.frame_parallel_level[cpi.gf_frame_index as usize] > 0,
+                    f.gf_parallel,
                     f.ut_idx,
                 )
             });
@@ -2769,17 +2745,16 @@ mod core {
     }
 
     pub(super) fn encode_frame(env: &mut FrameEnv<'_>) {
-        let (seg_clamp_n, last_seg, alloc_pyr) = env.with_cpi(|cpi| {
+        let (do_seg_clamp, last_seg, alloc_pyr) = env.with_cpi(|cpi| {
             cpi.common.features.reduced_tx_set_used = cpi.oxcf.txfm_cfg.reduced_tx_type_set;
-            let n = if cpi.common.seg.enabled != 0 && cpi.common.seg.update_map != 0 {
-                (cpi.common.mi_params.mi_rows * cpi.common.mi_params.mi_cols) as usize
-            } else {
-                0
-            };
-            (n, cpi.common.seg.last_active_segid, cpi.alloc_pyramid)
+            let clamp = cpi.common.seg.enabled != 0
+                && cpi.common.seg.update_map != 0
+                && cpi.common.mi_params.mi_rows > 0
+                && cpi.common.mi_params.mi_cols > 0;
+            (clamp, cpi.common.seg.last_active_segid, cpi.alloc_pyramid)
         });
-        if seg_clamp_n > 0 {
-            env.op(FrameOp::ClampSegMap(seg_clamp_n, last_seg));
+        if do_seg_clamp {
+            env.op(FrameOp::ClampSegMap(last_seg));
         }
         let FrameOut::FrameRefsOut(intra, ref_hints) = env.op(FrameOp::SetupFrameRefs) else {
             unreachable!()
@@ -2876,6 +2851,10 @@ mod core {
 mod env {
     use super::core::{self, ProbDest};
     use super::*;
+    use crate::av1::common::common_data::{
+        block_size_high, block_size_wide, mi_size_high, mi_size_wide,
+    };
+    use crate::av1::encoder::intra_mode_search_utils::core_impl::get_hist_bin_idx;
 
     pub(super) struct AllocSpec {
         pub expr: &'static CStr,
@@ -2916,7 +2895,8 @@ mod env {
         pub tiles: &'a CommonTileParams,
         pub rc: &'a RATE_CONTROL,
         pub svc: &'a SVC,
-        pub gfg: &'a GF_GROUP,
+        pub gf_size: i32,
+        pub gf_update_type: FRAME_UPDATE_TYPE,
         pub row_mt: bool,
         pub allow_update_cdf: bool,
         pub cb_delta_rdmult: bool,
@@ -2938,7 +2918,8 @@ mod env {
 
     pub(super) struct FrameRo<'a> {
         pub sp: &'a SequenceHeader,
-        pub gfg: &'a GF_GROUP,
+        pub gf_update_type: FRAME_UPDATE_TYPE,
+        pub gf_parallel: bool,
         pub superres: bool,
         pub stat_gen: bool,
         pub stat_2p: bool,
@@ -2962,8 +2943,8 @@ mod env {
         SaveRowCtx(i32),
         SyncWrite(i32, i32, i32),
         SbPrep(i32, i32),
-        ComputeGrad(PLANE_TYPE, bool, i32, i32),
-        InitSrcVar4x4(BLOCK_SIZE, usize),
+        ComputeGrad(PLANE_TYPE),
+        InitSrcVar4x4,
         SetCellDeltaLf(i32, i32, i8, usize),
         SetupSrcPlanes(BLOCK_SIZE, i32, i32),
         QueryDeltaQ(DeltaQKind, i32, i32),
@@ -3001,7 +2982,7 @@ mod env {
         U32(u32),
         U64(u64),
         BlockSize(BLOCK_SIZE),
-        SbPrepOut(i32, bool, bool, bool),
+        SbPrepOut(i32, bool, bool),
     }
 
     pub(super) enum FrameOp {
@@ -3011,7 +2992,7 @@ mod env {
         ZeroTileEntry(isize),
         FreeTokenInfo,
         ResetTileTokCursors,
-        InitOneTile(i32, i32, i32, u32, i32, bool),
+        InitOneTile(i32, i32, u32, i32, bool),
         AllocMbData,
         EncodeSingleTile(i32, i32),
         DeallocMbData,
@@ -3038,7 +3019,7 @@ mod env {
         FreeFramePcRoot,
         SelectTxMode(TX_SIZE_SEARCH_METHOD),
         ApplyPpiOrInterpProbs(bool, usize, usize, bool, bool, bool, bool),
-        ClampSegMap(usize, i32),
+        ClampSegMap(i32),
         SetupFrameRefs,
         #[cfg(debug_assertions)]
         CheckPyramid(i32),
@@ -3186,65 +3167,104 @@ mod env {
                     0
                 };
                 let hog = is_gradient_caching_for_hog_enabled(cpi);
-                out = RowOut::SbPrepOut(
-                    sk,
-                    hog,
-                    hog && is_cur_buf_hbd(xd) != 0,
-                    is_src_var_for_4x4_sub_blocks_caching_enabled(cpi),
-                );
+                out =
+                    RowOut::SbPrepOut(sk, hog, is_src_var_for_4x4_sub_blocks_caching_enabled(cpi));
             }
-            RowOp::ComputeGrad(pl, hbd, sw, sh) => {
-                let (g, st) = (
+            RowOp::ComputeGrad(pl) => {
+                let pi = pl as usize;
+                assert!(pi < 2 && !(*x).pixel_gradient_info.is_null());
+                let (g, st, hbd) = (
                     (*x).pixel_gradient_info
                         .offset((pl as i32 * MAX_SB_SQUARE) as isize),
-                    (*x).plane[pl as usize].src.stride,
+                    (*x).plane[pi].src.stride,
+                    is_cur_buf_hbd(xd) != 0,
                 );
-                let (sl, gl) = (
-                    if sh > 0 && sw > 0 {
-                        (sh - 1) as usize * st as usize + sw as usize
+                let (sw, sh) = (
+                    i32::from(block_size_wide[sb as usize]) >> (*xd).plane[pi].subsampling_x,
+                    i32::from(block_size_high[sb as usize]) >> (*xd).plane[pi].subsampling_y,
+                );
+                assert!(sw >= 0 && sh >= 0 && (sw * sh) <= MAX_SB_SQUARE);
+                if sw >= 3 && sh >= 3 && st >= sw {
+                    let sl = (sh - 1) as usize * st as usize + sw as usize;
+                    let gd = ::core::slice::from_raw_parts_mut(g.cast(), (sh * sw) as usize);
+                    if hbd {
+                        let s = ::core::slice::from_raw_parts(
+                            CONVERT_TO_SHORTPTR((*x).plane[pi].src.buf),
+                            sl,
+                        );
+                        #[cfg(target_arch = "x86_64")]
+                        if crate::fast_paths::avx2_enabled() {
+                            crate::fast_paths::compute_gradient_info_sb_u16_avx2(
+                                s,
+                                st as usize,
+                                sw as usize,
+                                sh as usize,
+                                gd,
+                            );
+                            return RowOut::Unit;
+                        }
+                        core::run_grad_u16(s, st, sw, sh, gd);
                     } else {
-                        0
-                    },
-                    (sh * sw) as usize,
-                );
-                let gd = ::core::slice::from_raw_parts_mut(g.cast(), gl);
-                if hbd {
-                    let s = ::core::slice::from_raw_parts(
-                        CONVERT_TO_SHORTPTR((*x).plane[pl as usize].src.buf),
-                        sl,
+                        let s = ::core::slice::from_raw_parts((*x).plane[pi].src.buf, sl);
+                        #[cfg(target_arch = "x86_64")]
+                        if crate::fast_paths::avx2_enabled() {
+                            crate::fast_paths::compute_gradient_info_sb_u8_avx2(
+                                s,
+                                st as usize,
+                                sw as usize,
+                                sh as usize,
+                                gd,
+                            );
+                            return RowOut::Unit;
+                        }
+                        core::run_grad_u8(s, st, sw, sh, gd);
+                    }
+                } else if hbd {
+                    let s = CONVERT_TO_SHORTPTR((*x).plane[pi].src.buf);
+                    core::compute_gradient_info_fallback_u16(
+                        |r, c| *s.offset((r * st + c) as isize),
+                        sw,
+                        sh,
+                        |idx, z, a, b| {
+                            let slot = g.add(idx);
+                            (
+                                (*slot).is_dx_zero,
+                                (*slot).abs_dx_abs_dy_sum,
+                                (*slot).hist_bin_idx,
+                            ) = (z, a, b);
+                        },
+                        |dx, dy| get_hist_bin_idx(dx, dy),
                     );
-                    #[cfg(target_arch = "x86_64")]
-                    if sw >= 3 && sh >= 3 && crate::fast_paths::avx2_enabled() {
-                        crate::fast_paths::compute_gradient_info_sb_u16_avx2(
-                            s,
-                            st as usize,
-                            sw as usize,
-                            sh as usize,
-                            gd,
-                        );
-                        return RowOut::Unit;
-                    }
-                    core::run_grad_u16(s, st, sw, sh, gd);
                 } else {
-                    let s = ::core::slice::from_raw_parts((*x).plane[pl as usize].src.buf, sl);
-                    #[cfg(target_arch = "x86_64")]
-                    if sw >= 3 && sh >= 3 && crate::fast_paths::avx2_enabled() {
-                        crate::fast_paths::compute_gradient_info_sb_u8_avx2(
-                            s,
-                            st as usize,
-                            sw as usize,
-                            sh as usize,
-                            gd,
-                        );
-                        return RowOut::Unit;
-                    }
-                    core::run_grad_u8(s, st, sw, sh, gd);
+                    let s = (*x).plane[pi].src.buf;
+                    core::compute_gradient_info_fallback_u8(
+                        |r, c| *s.offset((r * st + c) as isize),
+                        sw,
+                        sh,
+                        |idx, z, a, b| {
+                            let slot = g.add(idx);
+                            (
+                                (*slot).is_dx_zero,
+                                (*slot).abs_dx_abs_dy_sum,
+                                (*slot).hist_bin_idx,
+                            ) = (z, a, b);
+                        },
+                        |dx, dy| get_hist_bin_idx(dx, dy),
+                    );
                 }
             }
-            RowOp::InitSrcVar4x4(bs, n) => core::init_src_var_info_4x4(
-                ::core::slice::from_raw_parts_mut((*x).src_var_info_of_4x4_sub_blocks.cast(), n),
-                bs,
-            ),
+            RowOp::InitSrcVar4x4 => {
+                let n =
+                    usize::from(mi_size_wide[sb as usize]) * usize::from(mi_size_high[sb as usize]);
+                assert!(!(*x).src_var_info_of_4x4_sub_blocks.is_null() && n <= 1024);
+                core::init_src_var_info_4x4(
+                    ::core::slice::from_raw_parts_mut(
+                        (*x).src_var_info_of_4x4_sub_blocks.cast(),
+                        n,
+                    ),
+                    sb,
+                );
+            }
             RowOp::SetCellDeltaLf(r, c, dlf, lfc) => {
                 let cell = (*cm).mi_params.mi_alloc.offset(get_mi_grid_idx(
                     &raw const (*cm).mi_params,
@@ -3492,9 +3512,13 @@ mod env {
             FrameOp::FreeTileData => {
                 av1_row_mt_mem_dealloc(cpi);
                 aom_free((*cpi).tile_data.cast());
+                (*cpi).tile_data = ptr::null_mut();
                 (*cpi).allocated_tiles = 0;
             }
             FrameOp::ZeroTileEntry(i) => {
+                assert!(
+                    i >= 0 && (i as i32) < (*cpi).allocated_tiles && !(*cpi).tile_data.is_null()
+                );
                 let t = (*cpi).tile_data.offset(i);
                 ptr::write_bytes(&raw mut (*t).row_mt_sync, 0, 1);
                 (*t).row_ctx = ptr::null_mut();
@@ -3506,7 +3530,14 @@ mod env {
                     (*cpi).token_info.tplist[0][0],
                 )
             }
-            FrameOp::InitOneTile(r, c, tc, ttok, tpc, allow_cdf) => {
+            FrameOp::InitOneTile(r, c, ttok, tpc, allow_cdf) => {
+                let tc = (*cm).tiles.cols;
+                assert!(
+                    (0..(*cm).tiles.rows).contains(&r)
+                        && (0..tc).contains(&c)
+                        && (r * tc + c) < (*cpi).allocated_tiles
+                        && !(*cpi).tile_data.is_null()
+                );
                 let (d, tk) = (
                     (*cpi).tile_data.offset((r * tc + c) as isize),
                     &raw mut (*cpi).token_info,
@@ -3584,12 +3615,14 @@ mod env {
                 }));
             }
             FrameOp::ReadTplCur(pos, hp, int) => {
-                let s = (*(*ppi)
-                    .tpl_data
-                    .tpl_frame
-                    .offset((*cpi).gf_frame_index as isize))
-                .tpl_stats_ptr
-                .offset(pos as isize);
+                let fi = (*cpi).gf_frame_index as usize;
+                let tf = (*ppi).tpl_data.tpl_frame.add(fi);
+                assert!(
+                    !(*tf).tpl_stats_ptr.is_null()
+                        && pos >= 0
+                        && (pos as usize) < ((*tf).width * (*tf).height) as usize
+                );
+                let s = (*tf).tpl_stats_ptr.offset(pos as isize);
                 let ri = i32::from((*s).ref_frame_index[0]);
                 let mut mv = if ri != NONE_FRAME as i32 {
                     (*s).mv[ri as usize]
@@ -3602,13 +3635,15 @@ mod env {
                 out = FrameOut::TplCur(ri, mv.as_mv);
             }
             FrameOp::ReadTplNbMv(pos, ri, hp, int) => {
-                let mut mv = (*(*(*ppi)
-                    .tpl_data
-                    .tpl_frame
-                    .offset((*cpi).gf_frame_index as isize))
-                .tpl_stats_ptr
-                .offset(pos as isize))
-                .mv[ri as usize];
+                let fi = (*cpi).gf_frame_index as usize;
+                let tf = (*ppi).tpl_data.tpl_frame.add(fi);
+                assert!(
+                    !(*tf).tpl_stats_ptr.is_null()
+                        && pos >= 0
+                        && (pos as usize) < ((*tf).width * (*tf).height) as usize
+                        && (0..7).contains(&ri)
+                );
+                let mut mv = (*(*tf).tpl_stats_ptr.offset(pos as isize)).mv[ri as usize];
                 lower_mv_precision(&raw mut mv.as_mv, hp, int);
                 out = FrameOut::Mv(mv.as_mv);
             }
@@ -3686,6 +3721,7 @@ mod env {
                     for b in e.hash_bufs {
                         aom_free(b.cast());
                     }
+                    e.hash_bufs = [ptr::null_mut(); 2];
                     aom_internal_error(
                         (*cm).error,
                         AOM_CODEC_MEM_ERROR,
@@ -3878,10 +3914,14 @@ mod env {
                     );
                 }
             }
-            FrameOp::ClampSegMap(n, last) => core::clamp_seg_map(
-                ::core::slice::from_raw_parts_mut((*cpi).enc_seg.map, n),
-                last,
-            ),
+            FrameOp::ClampSegMap(last) => {
+                let n = ((*cm).mi_params.mi_rows * (*cm).mi_params.mi_cols) as usize;
+                assert!(!(*cpi).enc_seg.map.is_null());
+                core::clamp_seg_map(
+                    ::core::slice::from_raw_parts_mut((*cpi).enc_seg.map, n),
+                    last,
+                );
+            }
             FrameOp::SetupFrameRefs => {
                 av1_setup_frame_buf_refs(cm);
                 enforce_max_ref_frames(
@@ -3951,6 +3991,9 @@ mod env {
         ) -> R {
             // SAFETY: `td` is thread-local; all projected `RowRo` fields are read-only during
             // tile/row encoding and disjoint from `td`, `row_mt_sync`, and mutable `ppi` fields.
+            // `gf_group` leaf scalars (`size`, `update_type[gf_idx]`) are copied through raw
+            // pointers without forming whole-struct `&(*ppi).gf_group` (avoiding FPMT races on
+            // `gf_group.src_offset`).
             unsafe {
                 let (c, cm, p, t) = (
                     self.cpi,
@@ -3965,6 +4008,7 @@ mod env {
                         .offset((*c).svc.temporal_layer_id as isize))
                     .is_key_frame
                         != 0;
+                let gf_idx = (*c).gf_frame_index as usize;
                 let ro = RowRo {
                     oxcf: &(*c).oxcf,
                     sf: &(*c).sf,
@@ -3978,7 +4022,8 @@ mod env {
                     tiles: &(*cm).tiles,
                     rc: &(*c).rc,
                     svc: &(*c).svc,
-                    gfg: &(*p).gf_group,
+                    gf_size: (*p).gf_group.size,
+                    gf_update_type: (*p).gf_group.update_type[gf_idx],
                     row_mt: (*c).mt_info.row_mt_enabled,
                     allow_update_cdf: (*t).allow_update_cdf != 0,
                     cb_delta_rdmult: (*c).cb_delta_rdmult_enabled != 0,
@@ -4045,16 +4090,18 @@ mod env {
             &mut self,
             f: impl FnOnce(&mut AV1_COMP, &FrameRo<'_>) -> R,
         ) -> R {
-            // SAFETY: `cpi` is exclusively owned by this thread; `(*cm).seq_params` and
-            // `(*ppi).gf_group` are disjoint read-only structs in `ppi`, and borrows end on return.
+            // SAFETY: `cpi` is exclusively owned by this thread; `(*cm).seq_params` is a
+            // read-only struct in `ppi`; `gf_group` leaf scalars (`update_type[gi]`,
+            // `frame_parallel_level[gi]`) are copied through raw pointers without forming
+            // whole-struct `&(*ppi).gf_group` (avoiding FPMT data races on `gf_group.src_offset`).
             unsafe {
                 let (c, cm, p) = (self.cpi, &raw const (*self.cpi).common, (*self.cpi).ppi);
-                let ut_idx =
-                    get_frame_update_type(&raw const (*p).gf_group, (*c).gf_frame_index as i32)
-                        as usize;
+                let gi = (*c).gf_frame_index as usize;
+                let ut_idx = get_frame_update_type(&raw const (*p).gf_group, gi as i32) as usize;
                 let ro = FrameRo {
                     sp: &*(*cm).seq_params,
-                    gfg: &(*p).gf_group,
+                    gf_update_type: (*p).gf_group.update_type[gi],
+                    gf_parallel: (*p).gf_group.frame_parallel_level[gi] > 0,
                     superres: av1_superres_scaled(cm) != 0,
                     stat_gen: is_stat_generation_stage(c) != 0,
                     stat_2p: is_stat_consumption_stage_twopass(c) != 0,

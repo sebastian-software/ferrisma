@@ -3317,16 +3317,22 @@ mod core {
         buf
     }
 
-    pub(super) fn build_option_arg(name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
-        let opt_len = name.len().checked_add(value.len())?.checked_add(3)?;
-        let _alloc_len = opt_len.checked_add(1)?;
-        let mut v = Vec::new();
-        v.try_reserve_exact(opt_len).ok()?;
-        v.extend_from_slice(b"--");
-        v.extend_from_slice(name);
-        v.push(b'=');
-        v.extend_from_slice(value);
-        Some(v)
+    #[inline]
+    pub(super) fn option_arg_lens(name_len: usize, value_len: usize) -> Option<(usize, usize)> {
+        let opt_len = name_len.checked_add(value_len)?.checked_add(3)?;
+        let alloc_len = opt_len.checked_add(1)?;
+        Some((opt_len, alloc_len))
+    }
+
+    #[inline]
+    pub(super) fn write_option_arg(dst: &mut [u8], name: &[u8], value: &[u8]) {
+        dst[..2].copy_from_slice(b"--");
+        let mid = 2 + name.len();
+        dst[2..mid].copy_from_slice(name);
+        dst[mid] = b'=';
+        let end = mid + 1 + value.len();
+        dst[mid + 1..end].copy_from_slice(value);
+        dst[end] = 0;
     }
 
     #[inline]
@@ -3651,7 +3657,7 @@ mod core {
         AOM_CODEC_OK
     }
 
-    pub(super) fn encoder_destroy(env: &mut super::env::CxEnv<'_>) -> aom_codec_err_t {
+    pub(super) fn encoder_destroy(mut env: super::env::CxEnv<'_>) -> aom_codec_err_t {
         let has_ppi = env.with_ctx(|c| !c.ppi.is_null());
         env.op(super::env::CxOp::FreeCxAndExtraStrings);
         if has_ppi {
@@ -3663,7 +3669,7 @@ mod core {
             }
             env.op(super::env::CxOp::DestroyLapAndPrimary);
         }
-        env.op(super::env::CxOp::FreeStatsAndCtx);
+        env.finish_destroy();
         AOM_CODEC_OK
     }
 
@@ -4130,7 +4136,7 @@ mod core {
 
     pub(super) fn run_set_option(
         nb: &[u8],
-        vb: &[u8],
+        opt_buf: &[u8],
         extra: &mut av1_extracfg,
         cfg: &mut aom_codec_enc_cfg_t,
         mut write_detail: impl FnMut(&[c_char; 200]),
@@ -4143,11 +4149,8 @@ mod core {
         mut link_err: impl FnMut(bool),
         mut do_update: impl FnMut(&av1_extracfg) -> (aom_codec_err_t, av1_extracfg),
     ) -> aom_codec_err_t {
-        let Some(opt_buf) = build_option_arg(nb, vb) else {
-            return AOM_CODEC_MEM_ERROR;
-        };
         let (mut detail, mut err_buf) = ([0 as c_char; 200], [0u8; ARG_ERR_MSG_MAX_LEN as usize]);
-        let action = apply_option(nb, &opt_buf, extra, cfg, &mut detail, &mut err_buf);
+        let action = apply_option(nb, opt_buf, extra, cfg, &mut detail, &mut err_buf);
         write_detail(&detail);
         let (mut err, mut pend) = (AOM_CODEC_OK, None);
         match action {
@@ -4349,13 +4352,12 @@ mod core {
         if res != AOM_CODEC_OK {
             return res;
         }
-        let (lag_nz, calc_psnr, freeze_state, mono) = env.with_ctx(|c| {
+        let (lag_nz, calc_psnr, freeze_state) = env.with_ctx(|c| {
             (
                 c.cfg.g_lag_in_frames != 0,
                 c.base.init_flags & AOM_CODEC_USE_PSNR as aom_codec_flags_t != 0
                     || flags & AOM_EFLAG_CALCULATE_PSNR as aom_enc_frame_flags_t != 0,
                 flags & AOM_EFLAG_FREEZE_INTERNAL_STATE as aom_enc_frame_flags_t != 0,
-                c.cfg.monochrome != 0,
             )
         });
         if flags & AOM_EFLAG_CALCULATE_PSNR as aom_enc_frame_flags_t != 0 && lag_nz {
@@ -4400,19 +4402,9 @@ mod core {
             else {
                 unreachable!()
             };
-            if img_res != AOM_CODEC_OK {
-                env.op(super::env::CxOp::PpiError(
-                    img_res,
-                    Some(b"Failed to set YV12_BUFFER_CONFIG"),
-                ));
-            }
+            res = img_res;
+            let hbd = i32::from(sd.flags & YV12_FLAG_HIGHBITDEPTH != 0);
             let (sx, sy) = (sd.subsampling_x, sd.subsampling_y);
-            if mono && (sx != 1 || sy != 1) {
-                env.op(super::env::CxOp::PpiError(
-                    AOM_CODEC_INVALID_PARAM,
-                    Some(b"Invalid subsampling. Only 4:2:0 is supported for monochrome"),
-                ));
-            }
             let (la_null, num_fp, has_lap, lap_lag, nsl) = env.with_ppi(|_, p| {
                 (
                     p.lookahead_null,
@@ -4421,11 +4413,6 @@ mod core {
                     p.lap_lag,
                     *p.number_spatial_layers as i32,
                 )
-            });
-            let (next_flags, hbd) = env.with_ctx(|c| {
-                let nf = c.next_frame_flags;
-                c.next_frame_flags = 0;
-                (nf, i32::from(c.oxcf.use_highbitdepth))
             });
             if la_null {
                 let (w, h, mode, byte_align, num_lap, kf_zero, alloc_pyr, cpi_lag) =
@@ -4504,6 +4491,7 @@ mod core {
                     ));
                 }
             }
+            let next_flags = env.with_ctx(|c| c.next_frame_flags);
             let super::env::CxOut::Err(rres) = env.op(super::env::CxOp::ReceiveRaw(
                 flags | next_flags,
                 &mut sd,
@@ -4515,6 +4503,7 @@ mod core {
             if rres != AOM_CODEC_OK {
                 res = rres;
             }
+            env.with_ctx(|c| c.next_frame_flags = 0);
         }
 
         let (ctx_cx_sz, pending_sz, save_annexb, pts_off) = env.with_ctx(|c| {
@@ -4600,9 +4589,7 @@ mod core {
             env.with_ctx(|c| {
                 c.pending_cx_data_sz = c.pending_cx_data_sz.wrapping_add(cur_frame_sz);
             });
-            let cd = env.cpi_data_mut();
-            cd.cx_data = cd.cx_data.wrapping_add(cur_frame_sz);
-            cd.cx_data_sz = cd.cx_data_sz.wrapping_sub(cur_frame_sz);
+            env.op(super::env::CxOp::AdvanceCxPtr(cur_frame_sz));
             rem_sz = rem_sz.wrapping_sub(cur_frame_sz);
             is_vis = show;
             has_no_show_kf |= i32::from(is_vis == 0 && is_kf);
@@ -4629,14 +4616,13 @@ mod core {
             }
             let (drop_f, vis_sz, ts_start, ts_end, tr, lib_f) = env.with_ppi(|c, p| {
                 *p.frames_left = (*p.frames_left - 1).max(0);
-                let cd = p.cpi_data;
                 (
                     p.cur_cpi_droppable,
-                    cd.frame_size,
-                    cd.ts_frame_start,
-                    cd.ts_frame_end,
+                    p.frame_size,
+                    p.ts_frame_start,
+                    p.ts_frame_end,
                     c.timestamp_ratio,
-                    cd.lib_flags,
+                    p.lib_flags,
                 )
             });
             let pkt_pts = ticks_to_timebase_units_safe(&tr, ts_start);
@@ -4734,6 +4720,7 @@ mod env {
         WriteTemporalDelimiter(usize, usize),
         ConvertToAnnexb,
         PrependAnnexbSize(usize, usize, bool),
+        AdvanceCxPtr(usize),
         AddFramePacket(&'b mut aom_codec_cx_pkt_t),
     }
 
@@ -4766,7 +4753,10 @@ mod env {
         pub b_calculate_psnr: &'a mut i32,
         pub b_freeze_internal_state: &'a mut i32,
         pub frames_left: &'a mut i32,
-        pub cpi_data: &'a AV1_COMP_DATA,
+        pub frame_size: usize,
+        pub ts_frame_start: i64,
+        pub ts_frame_end: i64,
+        pub lib_flags: u32,
         pub lap_enabled: i32,
         pub has_lap: bool,
         pub lap_lag: i32,
@@ -4815,9 +4805,9 @@ mod env {
             !self.img.is_null()
         }
 
-        #[inline(always)]
-        pub(super) fn cpi_data_mut(&mut self) -> &mut AV1_COMP_DATA {
-            &mut self.cpi_data
+        #[inline]
+        pub(super) fn finish_destroy(mut self) {
+            self.op(CxOp::FreeStatsAndCtx);
         }
 
         #[inline(always)]
@@ -4872,7 +4862,10 @@ mod env {
                     b_calculate_psnr: &mut (*p).b_calculate_psnr,
                     b_freeze_internal_state: &mut (*p).b_freeze_internal_state,
                     frames_left: &mut (*p).frames_left,
-                    cpi_data: &self.cpi_data,
+                    frame_size: self.cpi_data.frame_size,
+                    ts_frame_start: self.cpi_data.ts_frame_start,
+                    ts_frame_end: self.cpi_data.ts_frame_end,
+                    lib_flags: self.cpi_data.lib_flags,
                     lap_enabled: (*p).lap_enabled,
                     has_lap: !lap.is_null(),
                     lap_lag: if lap.is_null() {
@@ -4967,10 +4960,14 @@ mod env {
     // SAFETY: Caller holds a valid `CxEnv` constructed by `CxEnv::new`.
     #[inline]
     unsafe fn dispatch_cx(env: &mut CxEnv<'_>, op: CxOp<'_>) -> CxOut {
+        assert!(!env.ctx.is_null());
         let (ctx, ppi) = (env.ctx, (*env.ctx).ppi);
         let cpi_of = |t: CpiTarget| match t {
             CpiTarget::Main => (*ppi).cpi,
-            CpiTarget::Parallel(i) => (*ppi).parallel_cpi[i],
+            CpiTarget::Parallel(i) => {
+                assert!(i < MAX_PARALLEL_FRAMES as usize);
+                (*ppi).parallel_cpi[i]
+            }
             CpiTarget::Lap => (*ppi).cpi_lap,
         };
         let mut out = CxOut::Unit;
@@ -5046,6 +5043,7 @@ mod env {
                 out = CxOut::ErrAndI32(AOM_CODEC_OK, (*p).num_fp_contexts);
             }
             CxOp::CreateComp(idx, lap, lag) => {
+                assert!(idx < MAX_PARALLEL_FRAMES as usize);
                 let (dst, bp, stg) = if lap {
                     (
                         &raw mut (*ppi).cpi_lap,
@@ -5078,6 +5076,8 @@ mod env {
             }
             CxOp::FreeCxAndExtraStrings => {
                 free((*ctx).cx_data.cast());
+                (*ctx).cx_data = ::core::ptr::null_mut();
+                (*ctx).cx_data_sz = 0;
                 for (def, p) in core::extra_cfg_string_slots(&(*ctx).extra_cfg) {
                     if p != def {
                         aom_free(p as *mut c_void);
@@ -5086,15 +5086,22 @@ mod env {
                 core::clear_extra_cfg_strings(&mut (*ctx).extra_cfg);
             }
             CxOp::FreeParallelCxData(i) => {
-                let p = (*ppi).parallel_frames_data[i].cx_data;
-                if !p.is_null() {
-                    free(p.cast());
+                assert!(i < (MAX_PARALLEL_FRAMES - 1) as usize);
+                let sl = &raw mut (*ppi).parallel_frames_data[i];
+                if !(*sl).cx_data.is_null() {
+                    free((*sl).cx_data.cast());
+                    (*sl).cx_data = ::core::ptr::null_mut();
+                    (*sl).cx_data_sz = 0;
                 }
             }
-            CxOp::DestroyParallelComp(i) => av1_destroy_context_and_bufferpool(
-                (*ppi).parallel_cpi[i],
-                &raw mut (*ctx).buffer_pool,
-            ),
+            CxOp::DestroyParallelComp(i) => {
+                assert!(i < MAX_PARALLEL_FRAMES as usize);
+                av1_destroy_context_and_bufferpool(
+                    (*ppi).parallel_cpi[i],
+                    &raw mut (*ctx).buffer_pool,
+                );
+                (*ppi).parallel_cpi[i] = ::core::ptr::null_mut();
+            }
             CxOp::DestroyLapAndPrimary => {
                 (*ppi).cpi = ::core::ptr::null_mut();
                 if !(*ppi).cpi_lap.is_null() {
@@ -5102,18 +5109,21 @@ mod env {
                         (*ppi).cpi_lap,
                         &raw mut (*ctx).buffer_pool_lap,
                     );
+                    (*ppi).cpi_lap = ::core::ptr::null_mut();
                 }
                 av1_remove_primary_compressor(ppi);
+                (*ctx).ppi = ::core::ptr::null_mut();
             }
             CxOp::FreeStatsAndCtx => {
-                for p in [
-                    (*ctx).stats_buf_context.total_left_stats.cast(),
-                    (*ctx).stats_buf_context.total_stats.cast(),
-                    (*ctx).frame_stats_buffer.cast(),
-                    ctx.cast(),
-                ] {
-                    aom_free(p);
-                }
+                let sbc = &raw mut (*ctx).stats_buf_context;
+                aom_free((*sbc).total_left_stats.cast());
+                (*sbc).total_left_stats = ::core::ptr::null_mut();
+                aom_free((*sbc).total_stats.cast());
+                (*sbc).total_stats = ::core::ptr::null_mut();
+                aom_free((*ctx).frame_stats_buffer.cast());
+                (*ctx).frame_stats_buffer = ::core::ptr::null_mut();
+                aom_free(ctx.cast());
+                env.ctx = ::core::ptr::null_mut();
             }
             CxOp::ComputeNumFp(p0) => {
                 out = CxOut::I32(av1_compute_num_fp_contexts(
@@ -5233,6 +5243,7 @@ mod env {
                 out = CxOut::Err(AOM_CODEC_OK);
             }
             CxOp::EnsureOneCxBuf(slot, sz) => {
+                assert!(slot < MAX_PARALLEL_FRAMES as usize);
                 let (p, s) = if slot == 0 {
                     (&raw mut (*ctx).cx_data, &raw mut (*ctx).cx_data_sz)
                 } else {
@@ -5243,12 +5254,12 @@ mod env {
                     (&raw mut (*sl).cx_data, &raw mut (*sl).cx_data_sz)
                 };
                 if (*p).is_null() || *s < sz {
-                    (*s, *p) = (sz, {
-                        free((*p).cast());
-                        malloc(sz).cast()
-                    });
-                    if (*p).is_null() {
-                        *s = 0;
+                    free((*p).cast());
+                    *p = ::core::ptr::null_mut();
+                    *s = 0;
+                    let np = malloc(sz).cast::<u8>();
+                    if !np.is_null() {
+                        (*p, *s) = (np, sz);
                     }
                 }
                 out = CxOut::Bool(!(*p).is_null());
@@ -5270,7 +5281,16 @@ mod env {
             CxOp::PpiError(code, msg) => {
                 aom_internal_error_static(&raw mut (*ppi).error, code, msg)
             }
-            CxOp::ImageToYuv(sd) => out = CxOut::Err(image2yuvconfig(env.img, sd)),
+            CxOp::ImageToYuv(sd) => {
+                let r = image2yuvconfig(env.img, sd);
+                if (*ctx).cfg.monochrome != 0 {
+                    sd.c2rust_unnamed_4.c2rust_unnamed.v_buffer = ::core::ptr::null_mut();
+                    sd.c2rust_unnamed_4.c2rust_unnamed.u_buffer = ::core::ptr::null_mut();
+                    sd.c2rust_unnamed_3.c2rust_unnamed.uv_stride = 0;
+                    sd.monochrome = 1;
+                }
+                out = CxOut::Err(r);
+            }
             CxOp::SelectSbAndResize(w, h, nsl) => {
                 let ox = &raw mut (*(*ppi).cpi).oxcf;
                 out = CxOut::SbAndRsz(
@@ -5313,6 +5333,7 @@ mod env {
                 });
             }
             CxOp::WorkerPrepQuery(pend) => {
+                assert!(pend <= (*ctx).cx_data_sz && (pend == 0 || !(*ctx).cx_data.is_null()));
                 let (c, lap) = ((*ppi).cpi, (*ppi).cpi_lap);
                 (env.cur_cpi, env.cpi_data.cx_data, env.cpi_data.cx_data_sz) = (
                     c,
@@ -5339,6 +5360,7 @@ mod env {
                 );
             }
             CxOp::TeardownWorkers(nfp) => {
+                assert!((0..=MAX_PARALLEL_FRAMES).contains(&nfp));
                 av1_terminate_workers(ppi);
                 free_thread_data(ppi);
                 let mt = &raw mut (*ppi).p_mt_info;
@@ -5362,6 +5384,7 @@ mod env {
                 );
             }
             CxOp::ReinitTileThreadData(nfp, fp_f) => {
+                assert!((0..=MAX_PARALLEL_FRAMES).contains(&nfp));
                 free_thread_data(ppi);
                 for j in 0..nfp as usize {
                     aom_free((*(*ppi).parallel_cpi[j]).td.tctx.cast());
@@ -5468,6 +5491,16 @@ mod env {
                 );
             }
             CxOp::WriteTemporalDelimiter(mv_off, len_sz) => {
+                let cap = (*ctx).cx_data_sz;
+                assert!(
+                    !(*ctx).cx_data.is_null()
+                        && env
+                            .cpi_data
+                            .frame_size
+                            .checked_add(mv_off)
+                            .is_some_and(|n| n <= cap)
+                        && 1usize.checked_add(len_sz).is_some_and(|n| n <= cap)
+                );
                 ::core::ptr::copy(
                     (*ctx).cx_data,
                     (*ctx).cx_data.add(mv_off),
@@ -5502,11 +5535,12 @@ mod env {
                 out = CxOut::Usize(env.cpi_data.frame_size);
             }
             CxOp::PrependAnnexbSize(sz, len_sz, is_tu) => {
-                let dst = if is_tu {
-                    (*ctx).cx_data
+                let (dst, cap) = if is_tu {
+                    ((*ctx).cx_data, (*ctx).cx_data_sz)
                 } else {
-                    env.cpi_data.cx_data
+                    (env.cpi_data.cx_data, env.cpi_data.cx_data_sz)
                 };
+                assert!(!dst.is_null() && sz.checked_add(len_sz).is_some_and(|n| n <= cap));
                 ::core::ptr::copy(dst, dst.add(len_sz), sz);
                 if av1_write_uleb_obu_size(sz, dst, len_sz) != AOM_CODEC_OK as i32 {
                     aom_internal_error_static(&raw mut (*ppi).error, AOM_CODEC_ERROR, None);
@@ -5514,6 +5548,13 @@ mod env {
                 if !is_tu {
                     env.cpi_data.frame_size = sz.wrapping_add(len_sz);
                 }
+            }
+            CxOp::AdvanceCxPtr(fsz) => {
+                assert!(
+                    fsz <= env.cpi_data.cx_data_sz && (fsz == 0 || !env.cpi_data.cx_data.is_null())
+                );
+                env.cpi_data.cx_data = env.cpi_data.cx_data.add(fsz);
+                env.cpi_data.cx_data_sz -= fsz;
             }
             CxOp::AddFramePacket(pkt) => {
                 pkt.data.frame.buf = (*ctx).cx_data.cast();
@@ -6327,7 +6368,7 @@ unsafe extern "C-unwind" fn check_and_free_string(
 // SAFETY: caller guarantees `ctx` is an exclusively owned `aom_codec_alg_priv`
 // allocated by `encoder_init`.
 unsafe extern "C-unwind" fn encoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> aom_codec_err_t {
-    core::encoder_destroy(&mut env::CxEnv::new(
+    core::encoder_destroy(env::CxEnv::new(
         ctx.cast(),
         ::core::ptr::null(),
         ::core::ptr::null(),
@@ -6509,11 +6550,24 @@ unsafe fn encoder_set_option_with_update(
     if ctx.is_null() || name.is_null() || value.is_null() {
         return AOM_CODEC_INVALID_PARAM;
     }
-    let (mut extra, ppi_det) = ((*ctx).extra_cfg, &raw mut (*(*ctx).ppi).error.detail);
-    (*ppi_det)[0] = 0;
-    core::run_set_option(
+    let (nb, vb) = (
         CStr::from_ptr(name).to_bytes(),
         CStr::from_ptr(value).to_bytes(),
+    );
+    let Some((opt_len, alloc_len)) = core::option_arg_lens(nb.len(), vb.len()) else {
+        return AOM_CODEC_MEM_ERROR;
+    };
+    let opt_ptr = aom_malloc(alloc_len).cast::<u8>();
+    if opt_ptr.is_null() {
+        return AOM_CODEC_MEM_ERROR;
+    }
+    let opt_slice = ::core::slice::from_raw_parts_mut(opt_ptr, alloc_len);
+    core::write_option_arg(opt_slice, nb, vb);
+    let (mut extra, ppi_det) = ((*ctx).extra_cfg, &raw mut (*(*ctx).ppi).error.detail);
+    (*ppi_det)[0] = 0;
+    let res = core::run_set_option(
+        nb,
+        &opt_slice[..opt_len],
         &mut extra,
         &mut (*ctx).cfg,
         |b| ::core::ptr::copy_nonoverlapping(b.as_ptr(), ppi_det.cast(), b.len()),
@@ -6528,7 +6582,9 @@ unsafe fn encoder_set_option_with_update(
             }
         },
         |ex| (update_fn(ctx, ex as *const av1_extracfg), (*ctx).extra_cfg),
-    )
+    );
+    aom_free(opt_ptr.cast());
+    res
 }
 
 // SAFETY: caller guarantees `ctx` is null or an initialized `aom_codec_alg_priv`
