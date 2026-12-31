@@ -18,188 +18,254 @@
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::load_unaligned_u8;
-use crate::simd::aom_dsp__arm__sum_neon::horizontal_add_u32x4;
 
-#[inline(always)]
-unsafe fn sse_16x1_neon(mut src: *const u8, mut ref_: *const u8, mut sse: *mut uint32x4_t) {
-    let mut s: uint8x16_t = vld1q_u8(src);
-    let mut r: uint8x16_t = vld1q_u8(ref_);
-    let mut abs_diff: uint8x16_t = vabdq_u8(s, r);
-    let mut abs_diff_lo: uint8x8_t = vget_low_u8(abs_diff);
-    let mut abs_diff_hi: uint8x8_t = vget_high_u8(abs_diff);
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_16x1_neon(s: uint8x16_t, r: uint8x16_t, sse: &mut uint32x4_t) {
+    let abs_diff: uint8x16_t = vabdq_u8(s, r);
+    let abs_diff_lo: uint8x8_t = vget_low_u8(abs_diff);
+    let abs_diff_hi: uint8x8_t = vget_high_u8(abs_diff);
     *sse = vpadalq_u16(*sse, vmull_u8(abs_diff_lo, abs_diff_lo));
     *sse = vpadalq_u16(*sse, vmull_u8(abs_diff_hi, abs_diff_hi));
 }
 
-#[inline(always)]
-unsafe fn sse_8x1_neon(mut src: *const u8, mut ref_: *const u8, mut sse: *mut uint32x4_t) {
-    let mut s: uint8x8_t = vld1_u8(src);
-    let mut r: uint8x8_t = vld1_u8(ref_);
-    let mut abs_diff: uint8x8_t = vabd_u8(s, r);
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_8x1_neon(s: uint8x8_t, r: uint8x8_t, sse: &mut uint32x4_t) {
+    let abs_diff: uint8x8_t = vabd_u8(s, r);
     *sse = vpadalq_u16(*sse, vmull_u8(abs_diff, abs_diff));
 }
 
-#[inline(always)]
-unsafe fn sse_4x2_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut sse: *mut uint32x4_t) {
-    let mut s: uint8x8_t = load_unaligned_u8(src, src_stride as isize);
-    let mut r: uint8x8_t = load_unaligned_u8(ref_, ref_stride as isize);
-    let mut abs_diff: uint8x8_t = vabd_u8(s, r);
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_4x2_neon(s: uint8x8_t, r: uint8x8_t, sse: &mut uint32x4_t) {
+    let abs_diff: uint8x8_t = vabd_u8(s, r);
     *sse = vpadalq_u16(*sse, vmull_u8(abs_diff, abs_diff));
 }
 
-#[inline(always)]
-unsafe fn sse_wxh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut width: i32, mut height: i32) -> u32 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_wxh_neon(
+    width: i32,
+    height: i32,
+    mut load_8x1: impl FnMut(isize, isize) -> (uint8x8_t, uint8x8_t),
+    mut load_4x2: impl FnMut(isize, isize) -> (uint8x8_t, uint8x8_t),
+) -> u32 {
     let mut sse: uint32x4_t = vdupq_n_u32(0);
     if (width & 0x07) != 0 && ((width & 0x07) < 5) {
+        let mut row: isize = 0;
         let mut i: i32 = height;
         loop {
             let mut j: i32 = 0;
             loop {
-                sse_8x1_neon(src.offset(((j)) as isize), ref_.offset(((j)) as isize), &raw mut sse);
-                sse_8x1_neon(src.offset(((j + src_stride)) as isize), ref_.offset(((j + ref_stride)) as isize), &raw mut sse);
+                let (s0, r0) = load_8x1(row, j as isize);
+                sse_8x1_neon(s0, r0, &mut sse);
+                let (s1, r1) = load_8x1(row + 1, j as isize);
+                sse_8x1_neon(s1, r1, &mut sse);
                 j += 8;
-                if !(j + 4 < width) { break; }
+                if !(j + 4 < width) {
+                    break;
+                }
             }
-            sse_4x2_neon(src.offset(((j)) as isize), src_stride, ref_.offset(((j)) as isize), ref_stride, &raw mut sse);
-            src = src.offset(((2 * src_stride)) as isize);
-            ref_ = ref_.offset(((2 * ref_stride)) as isize);
+            let (s, r) = load_4x2(row, j as isize);
+            sse_4x2_neon(s, r, &mut sse);
+            row += 2;
             i -= 2;
-            if !(i != 0) { break; }
+            if i == 0 {
+                break;
+            }
         }
     } else {
+        let mut row: isize = 0;
         let mut i: i32 = height;
         loop {
             let mut j: i32 = 0;
             loop {
-                sse_8x1_neon(src.offset(((j)) as isize), ref_.offset(((j)) as isize), &raw mut sse);
+                let (s, r) = load_8x1(row, j as isize);
+                sse_8x1_neon(s, r, &mut sse);
                 j += 8;
-                if !(j < width) { break; }
+                if !(j < width) {
+                    break;
+                }
             }
-            src = src.offset(((src_stride)) as isize);
-            ref_ = ref_.offset(((ref_stride)) as isize);
-            if !({ i -= 1; i } != 0) { break; }
+            row += 1;
+            i -= 1;
+            if i == 0 {
+                break;
+            }
         }
     }
-    return horizontal_add_u32x4(sse);
+    vaddvq_u32(sse)
 }
 
-#[inline(always)]
-unsafe fn sse_128xh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut height: i32) -> u32 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_128xh_neon(
+    height: i32,
+    mut load_16x1: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
+) -> u32 {
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
+    let mut row: isize = 0;
     let mut i: i32 = height;
     loop {
-        sse_16x1_neon(src, ref_, &raw mut sse[0]);
-        sse_16x1_neon(src.offset(((16)) as isize), ref_.offset(((16)) as isize), &raw mut sse[1]);
-        sse_16x1_neon(src.offset(((32)) as isize), ref_.offset(((32)) as isize), &raw mut sse[0]);
-        sse_16x1_neon(src.offset(((48)) as isize), ref_.offset(((48)) as isize), &raw mut sse[1]);
-        sse_16x1_neon(src.offset(((64)) as isize), ref_.offset(((64)) as isize), &raw mut sse[0]);
-        sse_16x1_neon(src.offset(((80)) as isize), ref_.offset(((80)) as isize), &raw mut sse[1]);
-        sse_16x1_neon(src.offset(((96)) as isize), ref_.offset(((96)) as isize), &raw mut sse[0]);
-        sse_16x1_neon(src.offset(((112)) as isize), ref_.offset(((112)) as isize), &raw mut sse[1]);
-        src = src.offset(((src_stride)) as isize);
-        ref_ = ref_.offset(((ref_stride)) as isize);
-        if !({ i -= 1; i } != 0) { break; }
+        for k in 0..4isize {
+            let (s0, r0) = load_16x1(row, k * 32);
+            sse_16x1_neon(s0, r0, &mut sse[0]);
+            let (s1, r1) = load_16x1(row, k * 32 + 16);
+            sse_16x1_neon(s1, r1, &mut sse[1]);
+        }
+        row += 1;
+        i -= 1;
+        if i == 0 {
+            break;
+        }
     }
-    return horizontal_add_u32x4(vaddq_u32(sse[0], sse[1]));
+    vaddvq_u32(vaddq_u32(sse[0], sse[1]))
 }
 
-#[inline(always)]
-unsafe fn sse_64xh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut height: i32) -> u32 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_64xh_neon(
+    height: i32,
+    mut load_16x1: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
+) -> u32 {
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
+    let mut row: isize = 0;
     let mut i: i32 = height;
     loop {
-        sse_16x1_neon(src, ref_, &raw mut sse[0]);
-        sse_16x1_neon(src.offset(((16)) as isize), ref_.offset(((16)) as isize), &raw mut sse[1]);
-        sse_16x1_neon(src.offset(((32)) as isize), ref_.offset(((32)) as isize), &raw mut sse[0]);
-        sse_16x1_neon(src.offset(((48)) as isize), ref_.offset(((48)) as isize), &raw mut sse[1]);
-        src = src.offset(((src_stride)) as isize);
-        ref_ = ref_.offset(((ref_stride)) as isize);
-        if !({ i -= 1; i } != 0) { break; }
+        for k in 0..2isize {
+            let (s0, r0) = load_16x1(row, k * 32);
+            sse_16x1_neon(s0, r0, &mut sse[0]);
+            let (s1, r1) = load_16x1(row, k * 32 + 16);
+            sse_16x1_neon(s1, r1, &mut sse[1]);
+        }
+        row += 1;
+        i -= 1;
+        if i == 0 {
+            break;
+        }
     }
-    return horizontal_add_u32x4(vaddq_u32(sse[0], sse[1]));
+    vaddvq_u32(vaddq_u32(sse[0], sse[1]))
 }
 
-#[inline(always)]
-unsafe fn sse_32xh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut height: i32) -> u32 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_32xh_neon(
+    height: i32,
+    mut load_16x1: impl FnMut(isize, isize) -> (uint8x16_t, uint8x16_t),
+) -> u32 {
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
+    let mut row: isize = 0;
     let mut i: i32 = height;
     loop {
-        sse_16x1_neon(src, ref_, &raw mut sse[0]);
-        sse_16x1_neon(src.offset(((16)) as isize), ref_.offset(((16)) as isize), &raw mut sse[1]);
-        src = src.offset(((src_stride)) as isize);
-        ref_ = ref_.offset(((ref_stride)) as isize);
-        if !({ i -= 1; i } != 0) { break; }
+        let (s0, r0) = load_16x1(row, 0);
+        sse_16x1_neon(s0, r0, &mut sse[0]);
+        let (s1, r1) = load_16x1(row, 16);
+        sse_16x1_neon(s1, r1, &mut sse[1]);
+        row += 1;
+        i -= 1;
+        if i == 0 {
+            break;
+        }
     }
-    return horizontal_add_u32x4(vaddq_u32(sse[0], sse[1]));
+    vaddvq_u32(vaddq_u32(sse[0], sse[1]))
 }
 
-#[inline(always)]
-unsafe fn sse_16xh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut height: i32) -> u32 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_16xh_neon(
+    height: i32,
+    mut load_16x1: impl FnMut(isize) -> (uint8x16_t, uint8x16_t),
+) -> u32 {
     let mut sse: [uint32x4_t; 2] = [vdupq_n_u32(0), vdupq_n_u32(0)];
+    let mut row: isize = 0;
     let mut i: i32 = height;
     loop {
-        sse_16x1_neon(src, ref_, &raw mut sse[0]);
-        src = src.offset(((src_stride)) as isize);
-        ref_ = ref_.offset(((ref_stride)) as isize);
-        sse_16x1_neon(src, ref_, &raw mut sse[1]);
-        src = src.offset(((src_stride)) as isize);
-        ref_ = ref_.offset(((ref_stride)) as isize);
+        let (s0, r0) = load_16x1(row);
+        sse_16x1_neon(s0, r0, &mut sse[0]);
+        let (s1, r1) = load_16x1(row + 1);
+        sse_16x1_neon(s1, r1, &mut sse[1]);
+        row += 2;
         i -= 2;
-        if !(i != 0) { break; }
+        if i == 0 {
+            break;
+        }
     }
-    return horizontal_add_u32x4(vaddq_u32(sse[0], sse[1]));
+    vaddvq_u32(vaddq_u32(sse[0], sse[1]))
 }
 
-#[inline(always)]
-unsafe fn sse_8xh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut height: i32) -> u32 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_8xh_neon(
+    height: i32,
+    mut load_8x1: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
+) -> u32 {
     let mut sse: uint32x4_t = vdupq_n_u32(0);
+    let mut row: isize = 0;
     let mut i: i32 = height;
     loop {
-        sse_8x1_neon(src, ref_, &raw mut sse);
-        src = src.offset(((src_stride)) as isize);
-        ref_ = ref_.offset(((ref_stride)) as isize);
-        if !({ i -= 1; i } != 0) { break; }
+        let (s, r) = load_8x1(row);
+        sse_8x1_neon(s, r, &mut sse);
+        row += 1;
+        i -= 1;
+        if i == 0 {
+            break;
+        }
     }
-    return horizontal_add_u32x4(sse);
+    vaddvq_u32(sse)
 }
 
-#[inline(always)]
-unsafe fn sse_4xh_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut height: i32) -> u32 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn sse_4xh_neon(
+    height: i32,
+    mut load_4x2: impl FnMut(isize) -> (uint8x8_t, uint8x8_t),
+) -> u32 {
     let mut sse: uint32x4_t = vdupq_n_u32(0);
+    let mut row: isize = 0;
     let mut i: i32 = height;
     loop {
-        sse_4x2_neon(src, src_stride, ref_, ref_stride, &raw mut sse);
-        src = src.offset(((2 * src_stride)) as isize);
-        ref_ = ref_.offset(((2 * ref_stride)) as isize);
+        let (s, r) = load_4x2(row);
+        sse_4x2_neon(s, r, &mut sse);
+        row += 2;
         i -= 2;
-        if !(i != 0) { break; }
-    }
-    return horizontal_add_u32x4(sse);
-}
-
-pub unsafe extern "C-unwind" fn aom_sse_neon(mut src: *const u8, mut src_stride: i32, mut ref_: *const u8, mut ref_stride: i32, mut width: i32, mut height: i32) -> i64 {
-    match width {
-        4 => {
-            return sse_4xh_neon(src, src_stride, ref_, ref_stride, height) as i64;
-        }
-        8 => {
-            return sse_8xh_neon(src, src_stride, ref_, ref_stride, height) as i64;
-        }
-        16 => {
-            return sse_16xh_neon(src, src_stride, ref_, ref_stride, height) as i64;
-        }
-        32 => {
-            return sse_32xh_neon(src, src_stride, ref_, ref_stride, height) as i64;
-        }
-        64 => {
-            return sse_64xh_neon(src, src_stride, ref_, ref_stride, height) as i64;
-        }
-        128 => {
-            return sse_128xh_neon(src, src_stride, ref_, ref_stride, height) as i64;
-        }
-        _ => {
-            return sse_wxh_neon(src, src_stride, ref_, ref_stride, width, height) as i64;
+        if i == 0 {
+            break;
         }
     }
+    vaddvq_u32(sse)
 }
 
+// SAFETY: caller guarantees `width > 0` and `height > 0` (even when `width == 4`,
+// `width == 16`, or `(width & 7) in 1..5`), and `src`/`ref_` each point to
+// `height` readable rows of at least `width` bytes (rounded up to 8-byte blocks
+// when `(width & 7) >= 5`) at `src_stride`/`ref_stride`.
+pub unsafe extern "C-unwind" fn aom_sse_neon(
+    src: *const u8,
+    src_stride: i32,
+    ref_: *const u8,
+    ref_stride: i32,
+    width: i32,
+    height: i32,
+) -> i64 {
+    let ss = src_stride as isize;
+    let rs = ref_stride as isize;
+    let load_16 = |r: isize, c: isize| (vld1q_u8(src.offset(r * ss + c)), vld1q_u8(ref_.offset(r * rs + c)));
+    let load_8 = |r: isize, c: isize| (vld1_u8(src.offset(r * ss + c)), vld1_u8(ref_.offset(r * rs + c)));
+    let load_4x2 = |r: isize, c: isize| {
+        (
+            load_unaligned_u8(src.offset(r * ss + c), ss),
+            load_unaligned_u8(ref_.offset(r * rs + c), rs),
+        )
+    };
+    let res = match width {
+        4 => sse_4xh_neon(height, |r| load_4x2(r, 0)),
+        8 => sse_8xh_neon(height, |r| load_8(r, 0)),
+        16 => sse_16xh_neon(height, |r| load_16(r, 0)),
+        32 => sse_32xh_neon(height, load_16),
+        64 => sse_64xh_neon(height, load_16),
+        128 => sse_128xh_neon(height, load_16),
+        _ => sse_wxh_neon(width, height, load_8, load_4x2),
+    };
+    res as i64
+}

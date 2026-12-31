@@ -11,172 +11,179 @@
 
 // Translated by hand from upstream/aom/aom_dsp/arm/loopfilter_neon.c
 // (ADR 0056). Function names, helper structure, and intrinsic sequences follow
-// the original. C locals that the original leaves uninitialized start zeroed
-// here. The original's `vld1_dup_u32` / `vld1_lane_u32` / `vst1_lane_u32` on
-// `(uint32_t *)` casts of arbitrary byte addresses become the unaligned
-// equivalents below (same LD1R / LD1 / ST1 lane semantics without Rust's
-// alignment requirement on `*const u32`), as in mem_neon.rs.
+// the original.
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(clippy::all)]
 
 use core::arch::aarch64::*;
-use core::ptr;
 
 use crate::simd::aom_dsp__arm__mem_neon::*;
-use crate::simd::aom_dsp__arm__transpose_neon::*;
 
 // av1/common/enums.h
 const MI_SIZE: isize = 4;
 
-/// LD1R from a possibly unaligned address.
-#[inline(always)]
-unsafe fn vld1_dup_u32_unaligned(p: *const u32) -> uint32x2_t {
-    vdup_n_u32(ptr::read_unaligned(p))
+#[inline]
+#[target_feature(enable = "neon")]
+fn transpose_u8_8x4(a: &mut [uint8x8_t; 4]) {
+    let b0 = vtrn_u8(a[0], a[1]);
+    let b1 = vtrn_u8(a[2], a[3]);
+    let c0 = vtrn_u16(vreinterpret_u16_u8(b0.0), vreinterpret_u16_u8(b1.0));
+    let c1 = vtrn_u16(vreinterpret_u16_u8(b0.1), vreinterpret_u16_u8(b1.1));
+    a[0] = vreinterpret_u8_u16(c0.0);
+    a[1] = vreinterpret_u8_u16(c1.0);
+    a[2] = vreinterpret_u8_u16(c0.1);
+    a[3] = vreinterpret_u8_u16(c1.1);
 }
 
-/// ST1 (single lane) to a possibly unaligned address.
-#[inline(always)]
-unsafe fn vst1_lane_u32_unaligned<const LANE: i32>(p: *mut u32, v: uint32x2_t) {
-    ptr::write_unaligned(p, vget_lane_u32::<LANE>(v));
+#[inline]
+#[target_feature(enable = "neon")]
+fn transpose_u8_4x4(a: &mut [uint8x8_t; 2]) {
+    let b0 = vtrn_u16(vreinterpret_u16_u8(a[0]), vreinterpret_u16_u8(a[1]));
+    let c0 = vtrn_u32(vreinterpret_u32_u16(b0.0), vreinterpret_u32_u16(b0.1));
+    let d0 = vtrn_u8(vreinterpret_u8_u32(c0.0), vreinterpret_u8_u32(c0.1));
+    a[0] = d0.0;
+    a[1] = d0.1;
 }
 
-#[inline(always)]
-unsafe fn lpf_mask(p3q3: uint8x8_t, p2q2: uint8x8_t, p1q1: uint8x8_t, p0q0: uint8x8_t,
-                   blimit: u8, limit: u8) -> uint8x8_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_mask(
+    p3q3: uint8x8_t,
+    p2q2: uint8x8_t,
+    p1q1: uint8x8_t,
+    p0q0: uint8x8_t,
+    blimit: u8,
+    limit: u8,
+) -> uint8x8_t {
     // Calculate mask values for four samples
-    let p0q0_p1q1: uint32x2x2_t;
-    let temp_16x8: uint16x8_t;
-    let mut temp0_16x4: uint16x4_t;
-    let temp1_16x4: uint16x4_t;
-    let mut mask_8x8: uint8x8_t;
-    let mut temp_8x8: uint8x8_t;
     let limit_8x8: uint8x8_t = vdup_n_u8(limit);
     let blimit_16x4: uint16x4_t = vdup_n_u16(blimit as u16);
 
-    mask_8x8 = vabd_u8(p3q3, p2q2);
+    let mut mask_8x8 = vabd_u8(p3q3, p2q2);
     mask_8x8 = vmax_u8(mask_8x8, vabd_u8(p2q2, p1q1));
     mask_8x8 = vmax_u8(mask_8x8, vabd_u8(p1q1, p0q0));
     mask_8x8 = vcle_u8(mask_8x8, limit_8x8);
 
-    temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(mask_8x8)));
+    let mut temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(mask_8x8)));
     mask_8x8 = vand_u8(mask_8x8, temp_8x8);
 
-    p0q0_p1q1 = vtrn_u32(vreinterpret_u32_u8(p0q0), vreinterpret_u32_u8(p1q1));
-    temp_8x8 = vabd_u8(vreinterpret_u8_u32(p0q0_p1q1.0), vreinterpret_u8_u32(p0q0_p1q1.1));
-    temp_16x8 = vmovl_u8(temp_8x8);
-    temp0_16x4 = vshl_n_u16::<1>(vget_low_u16(temp_16x8));
-    temp1_16x4 = vshr_n_u16::<1>(vget_high_u16(temp_16x8));
+    let p0q0_p1q1 = vtrn_u32(vreinterpret_u32_u8(p0q0), vreinterpret_u32_u8(p1q1));
+    temp_8x8 = vabd_u8(
+        vreinterpret_u8_u32(p0q0_p1q1.0),
+        vreinterpret_u8_u32(p0q0_p1q1.1),
+    );
+    let temp_16x8 = vmovl_u8(temp_8x8);
+    let mut temp0_16x4 = vshl_n_u16::<1>(vget_low_u16(temp_16x8));
+    let temp1_16x4 = vshr_n_u16::<1>(vget_high_u16(temp_16x8));
     temp0_16x4 = vadd_u16(temp0_16x4, temp1_16x4);
     temp0_16x4 = vcle_u16(temp0_16x4, blimit_16x4);
     temp_8x8 = vmovn_u16(vcombine_u16(temp0_16x4, temp0_16x4));
 
-    mask_8x8 = vand_u8(mask_8x8, temp_8x8);
-
-    mask_8x8
+    vand_u8(mask_8x8, temp_8x8)
 }
 
-#[inline(always)]
-unsafe fn lpf_mask2(p1q1: uint8x8_t, p0q0: uint8x8_t, blimit: u8, limit: u8) -> uint8x8_t {
-    let p0q0_p1q1: uint32x2x2_t;
-    let temp_16x8: uint16x8_t;
-    let mut temp0_16x4: uint16x4_t;
-    let temp1_16x4: uint16x4_t;
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_mask2(p1q1: uint8x8_t, p0q0: uint8x8_t, blimit: u8, limit: u8) -> uint8x8_t {
     let blimit_16x4: uint16x4_t = vdup_n_u16(blimit as u16);
     let limit_8x8: uint8x8_t = vdup_n_u8(limit);
-    let mut mask_8x8: uint8x8_t;
-    let mut temp_8x8: uint8x8_t;
 
-    mask_8x8 = vabd_u8(p1q1, p0q0);
+    let mut mask_8x8 = vabd_u8(p1q1, p0q0);
     mask_8x8 = vcle_u8(mask_8x8, limit_8x8);
 
-    temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(mask_8x8)));
+    let mut temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(mask_8x8)));
     mask_8x8 = vand_u8(mask_8x8, temp_8x8);
 
-    p0q0_p1q1 = vtrn_u32(vreinterpret_u32_u8(p0q0), vreinterpret_u32_u8(p1q1));
-    temp_8x8 = vabd_u8(vreinterpret_u8_u32(p0q0_p1q1.0), vreinterpret_u8_u32(p0q0_p1q1.1));
-    temp_16x8 = vmovl_u8(temp_8x8);
-    temp0_16x4 = vshl_n_u16::<1>(vget_low_u16(temp_16x8));
-    temp1_16x4 = vshr_n_u16::<1>(vget_high_u16(temp_16x8));
+    let p0q0_p1q1 = vtrn_u32(vreinterpret_u32_u8(p0q0), vreinterpret_u32_u8(p1q1));
+    temp_8x8 = vabd_u8(
+        vreinterpret_u8_u32(p0q0_p1q1.0),
+        vreinterpret_u8_u32(p0q0_p1q1.1),
+    );
+    let temp_16x8 = vmovl_u8(temp_8x8);
+    let mut temp0_16x4 = vshl_n_u16::<1>(vget_low_u16(temp_16x8));
+    let temp1_16x4 = vshr_n_u16::<1>(vget_high_u16(temp_16x8));
     temp0_16x4 = vadd_u16(temp0_16x4, temp1_16x4);
     temp0_16x4 = vcle_u16(temp0_16x4, blimit_16x4);
     temp_8x8 = vmovn_u16(vcombine_u16(temp0_16x4, temp0_16x4));
 
-    mask_8x8 = vand_u8(mask_8x8, temp_8x8);
-
-    mask_8x8
+    vand_u8(mask_8x8, temp_8x8)
 }
 
-#[inline(always)]
-unsafe fn lpf_flat_mask4(p3q3: uint8x8_t, p2q2: uint8x8_t, p1q1: uint8x8_t,
-                         p0q0: uint8x8_t) -> uint8x8_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_flat_mask4(
+    p3q3: uint8x8_t,
+    p2q2: uint8x8_t,
+    p1q1: uint8x8_t,
+    p0q0: uint8x8_t,
+) -> uint8x8_t {
     let thresh_8x8: uint8x8_t = vdup_n_u8(1); // for bd==8 threshold is always 1
-    let mut flat_8x8: uint8x8_t;
-    let temp_8x8: uint8x8_t;
 
-    flat_8x8 = vabd_u8(p1q1, p0q0);
+    let mut flat_8x8 = vabd_u8(p1q1, p0q0);
     flat_8x8 = vmax_u8(flat_8x8, vabd_u8(p2q2, p0q0));
     flat_8x8 = vmax_u8(flat_8x8, vabd_u8(p3q3, p0q0));
     flat_8x8 = vcle_u8(flat_8x8, thresh_8x8);
 
-    temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(flat_8x8)));
-    flat_8x8 = vand_u8(flat_8x8, temp_8x8);
-
-    flat_8x8
+    let temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(flat_8x8)));
+    vand_u8(flat_8x8, temp_8x8)
 }
 
-#[inline(always)]
-unsafe fn lpf_flat_mask3(p2q2: uint8x8_t, p1q1: uint8x8_t, p0q0: uint8x8_t) -> uint8x8_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_flat_mask3(p2q2: uint8x8_t, p1q1: uint8x8_t, p0q0: uint8x8_t) -> uint8x8_t {
     let thresh_8x8: uint8x8_t = vdup_n_u8(1); // for bd==8 threshold is always 1
-    let mut flat_8x8: uint8x8_t;
-    let temp_8x8: uint8x8_t;
 
-    flat_8x8 = vabd_u8(p1q1, p0q0);
+    let mut flat_8x8 = vabd_u8(p1q1, p0q0);
     flat_8x8 = vmax_u8(flat_8x8, vabd_u8(p2q2, p0q0));
     flat_8x8 = vcle_u8(flat_8x8, thresh_8x8);
 
-    temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(flat_8x8)));
-    flat_8x8 = vand_u8(flat_8x8, temp_8x8);
-
-    flat_8x8
+    let temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(flat_8x8)));
+    vand_u8(flat_8x8, temp_8x8)
 }
 
-#[inline(always)]
-unsafe fn lpf_mask3_chroma(p2q2: uint8x8_t, p1q1: uint8x8_t, p0q0: uint8x8_t, blimit: u8,
-                           limit: u8) -> uint8x8_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_mask3_chroma(
+    p2q2: uint8x8_t,
+    p1q1: uint8x8_t,
+    p0q0: uint8x8_t,
+    blimit: u8,
+    limit: u8,
+) -> uint8x8_t {
     // Calculate mask3 values for four samples
-    let p0q0_p1q1: uint32x2x2_t;
-    let temp_16x8: uint16x8_t;
-    let mut temp0_16x4: uint16x4_t;
-    let temp1_16x4: uint16x4_t;
-    let mut mask_8x8: uint8x8_t;
-    let mut temp_8x8: uint8x8_t;
     let limit_8x8: uint8x8_t = vdup_n_u8(limit);
     let blimit_16x4: uint16x4_t = vdup_n_u16(blimit as u16);
 
-    mask_8x8 = vabd_u8(p2q2, p1q1);
+    let mut mask_8x8 = vabd_u8(p2q2, p1q1);
     mask_8x8 = vmax_u8(mask_8x8, vabd_u8(p1q1, p0q0));
     mask_8x8 = vcle_u8(mask_8x8, limit_8x8);
 
-    temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(mask_8x8)));
+    let mut temp_8x8 = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(mask_8x8)));
     mask_8x8 = vand_u8(mask_8x8, temp_8x8);
 
-    p0q0_p1q1 = vtrn_u32(vreinterpret_u32_u8(p0q0), vreinterpret_u32_u8(p1q1));
-    temp_8x8 = vabd_u8(vreinterpret_u8_u32(p0q0_p1q1.0), vreinterpret_u8_u32(p0q0_p1q1.1));
-    temp_16x8 = vmovl_u8(temp_8x8);
-    temp0_16x4 = vshl_n_u16::<1>(vget_low_u16(temp_16x8));
-    temp1_16x4 = vshr_n_u16::<1>(vget_high_u16(temp_16x8));
+    let p0q0_p1q1 = vtrn_u32(vreinterpret_u32_u8(p0q0), vreinterpret_u32_u8(p1q1));
+    temp_8x8 = vabd_u8(
+        vreinterpret_u8_u32(p0q0_p1q1.0),
+        vreinterpret_u8_u32(p0q0_p1q1.1),
+    );
+    let temp_16x8 = vmovl_u8(temp_8x8);
+    let mut temp0_16x4 = vshl_n_u16::<1>(vget_low_u16(temp_16x8));
+    let temp1_16x4 = vshr_n_u16::<1>(vget_high_u16(temp_16x8));
     temp0_16x4 = vadd_u16(temp0_16x4, temp1_16x4);
     temp0_16x4 = vcle_u16(temp0_16x4, blimit_16x4);
     temp_8x8 = vmovn_u16(vcombine_u16(temp0_16x4, temp0_16x4));
 
-    mask_8x8 = vand_u8(mask_8x8, temp_8x8);
-
-    mask_8x8
+    vand_u8(mask_8x8, temp_8x8)
 }
 
-#[inline(always)]
-unsafe fn filter4(p0q0: uint8x8_t, p1q1: uint8x8_t, p0q0_output: *mut uint8x8_t,
-                  p1q1_output: *mut uint8x8_t, mask_8x8: uint8x8_t, thresh: u8) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn filter4(
+    p0q0: uint8x8_t,
+    p1q1: uint8x8_t,
+    mask_8x8: uint8x8_t,
+    thresh: u8,
+) -> (uint8x8_t, uint8x8_t) {
     let thresh_f4: uint8x8_t = vdup_n_u8(thresh);
     let sign_mask: int8x8_t = vdup_n_s8(0x80u8 as i8);
     let val_4: int8x8_t = vdup_n_s8(4);
@@ -222,14 +229,20 @@ unsafe fn filter4(p0q0: uint8x8_t, p1q1: uint8x8_t, p0q0_output: *mut uint8x8_t,
     let oq1: int8x8_t = veor_s8(vqsub_s8(qs1_s8, filter_s8), sign_mask);
     let op1: int8x8_t = veor_s8(vqadd_s8(ps1_s8, filter_s8), sign_mask);
 
-    *p0q0_output = vreinterpret_u8_s8(vext_s8::<4>(op0, oq0));
-    *p1q1_output = vreinterpret_u8_s8(vext_s8::<4>(op1, oq1));
+    (
+        vreinterpret_u8_s8(vext_s8::<4>(op0, oq0)),
+        vreinterpret_u8_s8(vext_s8::<4>(op1, oq1)),
+    )
 }
 
-#[inline(always)]
-unsafe fn filter8(p0q0: uint8x8_t, p1q1: uint8x8_t, p2q2: uint8x8_t, p3q3: uint8x8_t,
-                  p0q0_output: *mut uint8x8_t, p1q1_output: *mut uint8x8_t,
-                  p2q2_output: *mut uint8x8_t) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn filter8(
+    p0q0: uint8x8_t,
+    p1q1: uint8x8_t,
+    p2q2: uint8x8_t,
+    p3q3: uint8x8_t,
+) -> (uint8x8_t, uint8x8_t, uint8x8_t) {
     // Reverse p and q.
     let q0p0: uint8x8_t = vext_u8::<4>(p0q0, p0q0);
     let q1p1: uint8x8_t = vext_u8::<4>(p1q1, p1q1);
@@ -252,17 +265,24 @@ unsafe fn filter8(p0q0: uint8x8_t, p1q1: uint8x8_t, p2q2: uint8x8_t, p3q3: uint8
     let mut out_pq0: uint16x8_t = vaddq_u16(q0p0_p0q0, q1p1_q2p2);
     out_pq0 = vaddq_u16(out_pq0, out);
 
-    *p0q0_output = vrshrn_n_u16::<3>(out_pq0);
-    *p1q1_output = vrshrn_n_u16::<3>(out_pq1);
-    *p2q2_output = vrshrn_n_u16::<3>(out_pq2);
+    (
+        vrshrn_n_u16::<3>(out_pq0),
+        vrshrn_n_u16::<3>(out_pq1),
+        vrshrn_n_u16::<3>(out_pq2),
+    )
 }
 
-#[inline(always)]
-unsafe fn filter14(p0q0: uint8x8_t, p1q1: uint8x8_t, p2q2: uint8x8_t, p3q3: uint8x8_t,
-                   p4q4: uint8x8_t, p5q5: uint8x8_t, p6q6: uint8x8_t,
-                   p0q0_output: *mut uint8x8_t, p1q1_output: *mut uint8x8_t,
-                   p2q2_output: *mut uint8x8_t, p3q3_output: *mut uint8x8_t,
-                   p4q4_output: *mut uint8x8_t, p5q5_output: *mut uint8x8_t) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn filter14(
+    p0q0: uint8x8_t,
+    p1q1: uint8x8_t,
+    p2q2: uint8x8_t,
+    p3q3: uint8x8_t,
+    p4q4: uint8x8_t,
+    p5q5: uint8x8_t,
+    p6q6: uint8x8_t,
+) -> [uint8x8_t; 6] {
     // Reverse p and q.
     let q0p0: uint8x8_t = vext_u8::<4>(p0q0, p0q0);
     let q1p1: uint8x8_t = vext_u8::<4>(p1q1, p1q1);
@@ -321,34 +341,23 @@ unsafe fn filter14(p0q0: uint8x8_t, p1q1: uint8x8_t, p2q2: uint8x8_t, p3q3: uint
     qp_sum = vaddw_u8(qp_sum, q5p5);
     out_pq0 = vaddq_u16(out_pq0, qp_sum);
 
-    *p0q0_output = vshrn_n_u16::<4>(out_pq0);
-    *p1q1_output = vshrn_n_u16::<4>(out_pq1);
-    *p2q2_output = vshrn_n_u16::<4>(out_pq2);
-    *p3q3_output = vshrn_n_u16::<4>(out_pq3);
-    *p4q4_output = vshrn_n_u16::<4>(out_pq4);
-    *p5q5_output = vshrn_n_u16::<4>(out_pq5);
+    [
+        vshrn_n_u16::<4>(out_pq0),
+        vshrn_n_u16::<4>(out_pq1),
+        vshrn_n_u16::<4>(out_pq2),
+        vshrn_n_u16::<4>(out_pq3),
+        vshrn_n_u16::<4>(out_pq4),
+        vshrn_n_u16::<4>(out_pq5),
+    ]
 }
 
-#[inline(always)]
-unsafe fn lpf_14_neon(p6q6: *mut uint8x8_t, p5q5: *mut uint8x8_t, p4q4: *mut uint8x8_t,
-                      p3q3: *mut uint8x8_t, p2q2: *mut uint8x8_t, p1q1: *mut uint8x8_t,
-                      p0q0: *mut uint8x8_t, blimit: u8, limit: u8, thresh: u8) {
-    let mut out_f14_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f14_pq1: uint8x8_t = vdup_n_u8(0);
-    let mut out_f14_pq2: uint8x8_t = vdup_n_u8(0);
-    let mut out_f14_pq3: uint8x8_t = vdup_n_u8(0);
-    let mut out_f14_pq4: uint8x8_t = vdup_n_u8(0);
-    let mut out_f14_pq5: uint8x8_t = vdup_n_u8(0);
-    let mut out_f7_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f7_pq1: uint8x8_t = vdup_n_u8(0);
-    let mut out_f7_pq2: uint8x8_t = vdup_n_u8(0);
-    let mut out_f4_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f4_pq1: uint8x8_t = vdup_n_u8(0);
-
-    // Calculate filter masks.
-    let mask_8x8: uint8x8_t = lpf_mask(*p3q3, *p2q2, *p1q1, *p0q0, blimit, limit);
-    let flat_8x8: uint8x8_t = lpf_flat_mask4(*p3q3, *p2q2, *p1q1, *p0q0);
-    let flat2_8x8: uint8x8_t = lpf_flat_mask4(*p6q6, *p5q5, *p4q4, *p0q0);
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_14_neon(p: &mut [uint8x8_t; 7], blimit: u8, limit: u8, thresh: u8) {
+    // p = [p0q0, p1q1, p2q2, p3q3, p4q4, p5q5, p6q6]
+    let mask_8x8: uint8x8_t = lpf_mask(p[3], p[2], p[1], p[0], blimit, limit);
+    let flat_8x8: uint8x8_t = lpf_flat_mask4(p[3], p[2], p[1], p[0]);
+    let flat2_8x8: uint8x8_t = lpf_flat_mask4(p[6], p[5], p[4], p[0]);
 
     // No filtering.
     if vget_lane_u64::<0>(vreinterpret_u64_u8(mask_8x8)) == 0 {
@@ -361,88 +370,75 @@ unsafe fn lpf_14_neon(p6q6: *mut uint8x8_t, p5q5: *mut uint8x8_t, p4q4: *mut uin
 
     if vget_lane_s64::<0>(vreinterpret_s64_u8(filter14_cond)) == -1 {
         // Only filter14() applies.
-        filter14(*p0q0, *p1q1, *p2q2, *p3q3, *p4q4, *p5q5, *p6q6, &mut out_f14_pq0,
-                 &mut out_f14_pq1, &mut out_f14_pq2, &mut out_f14_pq3, &mut out_f14_pq4,
-                 &mut out_f14_pq5);
-
-        *p0q0 = out_f14_pq0;
-        *p1q1 = out_f14_pq1;
-        *p2q2 = out_f14_pq2;
-        *p3q3 = out_f14_pq3;
-        *p4q4 = out_f14_pq4;
-        *p5q5 = out_f14_pq5;
+        let out_f14 = filter14(p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
+        p[0] = out_f14[0];
+        p[1] = out_f14[1];
+        p[2] = out_f14[2];
+        p[3] = out_f14[3];
+        p[4] = out_f14[4];
+        p[5] = out_f14[5];
     } else if vget_lane_u64::<0>(vreinterpret_u64_u8(filter14_cond)) == 0
         && vget_lane_s64::<0>(vreinterpret_s64_u8(filter8_cond)) == -1
     {
         // Only filter8() applies.
-        filter8(*p0q0, *p1q1, *p2q2, *p3q3, &mut out_f7_pq0, &mut out_f7_pq1, &mut out_f7_pq2);
-
-        *p0q0 = out_f7_pq0;
-        *p1q1 = out_f7_pq1;
-        *p2q2 = out_f7_pq2;
+        let (o0, o1, o2) = filter8(p[0], p[1], p[2], p[3]);
+        p[0] = o0;
+        p[1] = o1;
+        p[2] = o2;
     } else {
-        filter4(*p0q0, *p1q1, &mut out_f4_pq0, &mut out_f4_pq1, mask_8x8, thresh);
+        let (out_f4_pq0, out_f4_pq1) = filter4(p[0], p[1], mask_8x8, thresh);
 
         if vget_lane_u64::<0>(vreinterpret_u64_u8(filter14_cond)) == 0
             && vget_lane_u64::<0>(vreinterpret_u64_u8(filter8_cond)) == 0
         {
             // filter8() and filter14() do not apply, but filter4() applies to one or
             // more values.
-            *p0q0 = vbsl_u8(filter4_cond, out_f4_pq0, *p0q0);
-            *p1q1 = vbsl_u8(filter4_cond, out_f4_pq1, *p1q1);
+            p[0] = vbsl_u8(filter4_cond, out_f4_pq0, p[0]);
+            p[1] = vbsl_u8(filter4_cond, out_f4_pq1, p[1]);
         } else {
-            filter8(*p0q0, *p1q1, *p2q2, *p3q3, &mut out_f7_pq0, &mut out_f7_pq1,
-                    &mut out_f7_pq2);
+            let (out_f7_pq0, out_f7_pq1, out_f7_pq2) = filter8(p[0], p[1], p[2], p[3]);
 
             if vget_lane_u64::<0>(vreinterpret_u64_u8(filter14_cond)) == 0 {
                 // filter14() does not apply, but filter8() and filter4() apply to one
                 // or more values. filter4 outputs
-                *p0q0 = vbsl_u8(filter4_cond, out_f4_pq0, *p0q0);
-                *p1q1 = vbsl_u8(filter4_cond, out_f4_pq1, *p1q1);
+                p[0] = vbsl_u8(filter4_cond, out_f4_pq0, p[0]);
+                p[1] = vbsl_u8(filter4_cond, out_f4_pq1, p[1]);
 
                 // filter8 outputs
-                *p0q0 = vbsl_u8(filter8_cond, out_f7_pq0, *p0q0);
-                *p1q1 = vbsl_u8(filter8_cond, out_f7_pq1, *p1q1);
-                *p2q2 = vbsl_u8(filter8_cond, out_f7_pq2, *p2q2);
+                p[0] = vbsl_u8(filter8_cond, out_f7_pq0, p[0]);
+                p[1] = vbsl_u8(filter8_cond, out_f7_pq1, p[1]);
+                p[2] = vbsl_u8(filter8_cond, out_f7_pq2, p[2]);
             } else {
                 // All filters may contribute values to final outputs.
-                filter14(*p0q0, *p1q1, *p2q2, *p3q3, *p4q4, *p5q5, *p6q6, &mut out_f14_pq0,
-                         &mut out_f14_pq1, &mut out_f14_pq2, &mut out_f14_pq3,
-                         &mut out_f14_pq4, &mut out_f14_pq5);
+                let out_f14 = filter14(p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
 
                 // filter4 outputs
-                *p0q0 = vbsl_u8(filter4_cond, out_f4_pq0, *p0q0);
-                *p1q1 = vbsl_u8(filter4_cond, out_f4_pq1, *p1q1);
+                p[0] = vbsl_u8(filter4_cond, out_f4_pq0, p[0]);
+                p[1] = vbsl_u8(filter4_cond, out_f4_pq1, p[1]);
 
                 // filter8 outputs
-                *p0q0 = vbsl_u8(filter8_cond, out_f7_pq0, *p0q0);
-                *p1q1 = vbsl_u8(filter8_cond, out_f7_pq1, *p1q1);
-                *p2q2 = vbsl_u8(filter8_cond, out_f7_pq2, *p2q2);
+                p[0] = vbsl_u8(filter8_cond, out_f7_pq0, p[0]);
+                p[1] = vbsl_u8(filter8_cond, out_f7_pq1, p[1]);
+                p[2] = vbsl_u8(filter8_cond, out_f7_pq2, p[2]);
 
                 // filter14 outputs
-                *p0q0 = vbsl_u8(filter14_cond, out_f14_pq0, *p0q0);
-                *p1q1 = vbsl_u8(filter14_cond, out_f14_pq1, *p1q1);
-                *p2q2 = vbsl_u8(filter14_cond, out_f14_pq2, *p2q2);
-                *p3q3 = vbsl_u8(filter14_cond, out_f14_pq3, *p3q3);
-                *p4q4 = vbsl_u8(filter14_cond, out_f14_pq4, *p4q4);
-                *p5q5 = vbsl_u8(filter14_cond, out_f14_pq5, *p5q5);
+                p[0] = vbsl_u8(filter14_cond, out_f14[0], p[0]);
+                p[1] = vbsl_u8(filter14_cond, out_f14[1], p[1]);
+                p[2] = vbsl_u8(filter14_cond, out_f14[2], p[2]);
+                p[3] = vbsl_u8(filter14_cond, out_f14[3], p[3]);
+                p[4] = vbsl_u8(filter14_cond, out_f14[4], p[4]);
+                p[5] = vbsl_u8(filter14_cond, out_f14[5], p[5]);
             }
         }
     }
 }
 
-#[inline(always)]
-unsafe fn lpf_8_neon(p3q3: *mut uint8x8_t, p2q2: *mut uint8x8_t, p1q1: *mut uint8x8_t,
-                     p0q0: *mut uint8x8_t, blimit: u8, limit: u8, thresh: u8) {
-    let mut out_f7_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f7_pq1: uint8x8_t = vdup_n_u8(0);
-    let mut out_f7_pq2: uint8x8_t = vdup_n_u8(0);
-    let mut out_f4_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f4_pq1: uint8x8_t = vdup_n_u8(0);
-
-    // Calculate filter masks.
-    let mask_8x8: uint8x8_t = lpf_mask(*p3q3, *p2q2, *p1q1, *p0q0, blimit, limit);
-    let flat_8x8: uint8x8_t = lpf_flat_mask4(*p3q3, *p2q2, *p1q1, *p0q0);
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_8_neon(p: &mut [uint8x8_t; 4], blimit: u8, limit: u8, thresh: u8) {
+    // p = [p0q0, p1q1, p2q2, p3q3]
+    let mask_8x8: uint8x8_t = lpf_mask(p[3], p[2], p[1], p[0], blimit, limit);
+    let flat_8x8: uint8x8_t = lpf_flat_mask4(p[3], p[2], p[1], p[0]);
 
     // No filtering.
     if vget_lane_u64::<0>(vreinterpret_u64_u8(mask_8x8)) == 0 {
@@ -455,37 +451,35 @@ unsafe fn lpf_8_neon(p3q3: *mut uint8x8_t, p2q2: *mut uint8x8_t, p1q1: *mut uint
     // Not needing filter4() at all is a very common case, so isolate it to avoid
     // needlessly computing filter4().
     if vget_lane_s64::<0>(vreinterpret_s64_u8(filter8_cond)) == -1 {
-        filter8(*p0q0, *p1q1, *p2q2, *p3q3, &mut out_f7_pq0, &mut out_f7_pq1, &mut out_f7_pq2);
-
-        *p0q0 = out_f7_pq0;
-        *p1q1 = out_f7_pq1;
-        *p2q2 = out_f7_pq2;
+        let (o0, o1, o2) = filter8(p[0], p[1], p[2], p[3]);
+        p[0] = o0;
+        p[1] = o1;
+        p[2] = o2;
     } else {
-        filter4(*p0q0, *p1q1, &mut out_f4_pq0, &mut out_f4_pq1, mask_8x8, thresh);
+        let (out_f4_pq0, out_f4_pq1) = filter4(p[0], p[1], mask_8x8, thresh);
 
         if vget_lane_u64::<0>(vreinterpret_u64_u8(filter8_cond)) == 0 {
             // filter8() does not apply, but filter4() applies to one or more values.
-            *p0q0 = vbsl_u8(filter4_cond, out_f4_pq0, *p0q0);
-            *p1q1 = vbsl_u8(filter4_cond, out_f4_pq1, *p1q1);
+            p[0] = vbsl_u8(filter4_cond, out_f4_pq0, p[0]);
+            p[1] = vbsl_u8(filter4_cond, out_f4_pq1, p[1]);
         } else {
-            filter8(*p0q0, *p1q1, *p2q2, *p3q3, &mut out_f7_pq0, &mut out_f7_pq1,
-                    &mut out_f7_pq2);
+            let (out_f7_pq0, out_f7_pq1, out_f7_pq2) = filter8(p[0], p[1], p[2], p[3]);
 
             // filter4 outputs
-            *p0q0 = vbsl_u8(filter4_cond, out_f4_pq0, *p0q0);
-            *p1q1 = vbsl_u8(filter4_cond, out_f4_pq1, *p1q1);
+            p[0] = vbsl_u8(filter4_cond, out_f4_pq0, p[0]);
+            p[1] = vbsl_u8(filter4_cond, out_f4_pq1, p[1]);
 
             // filter8 outputs
-            *p0q0 = vbsl_u8(filter8_cond, out_f7_pq0, *p0q0);
-            *p1q1 = vbsl_u8(filter8_cond, out_f7_pq1, *p1q1);
-            *p2q2 = vbsl_u8(filter8_cond, out_f7_pq2, *p2q2);
+            p[0] = vbsl_u8(filter8_cond, out_f7_pq0, p[0]);
+            p[1] = vbsl_u8(filter8_cond, out_f7_pq1, p[1]);
+            p[2] = vbsl_u8(filter8_cond, out_f7_pq2, p[2]);
         }
     }
 }
 
-#[inline(always)]
-unsafe fn filter6(p0q0: uint8x8_t, p1q1: uint8x8_t, p2q2: uint8x8_t,
-                  p0q0_output: *mut uint8x8_t, p1q1_output: *mut uint8x8_t) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn filter6(p0q0: uint8x8_t, p1q1: uint8x8_t, p2q2: uint8x8_t) -> (uint8x8_t, uint8x8_t) {
     let q0p0: uint8x8_t = vext_u8::<4>(p0q0, p0q0);
 
     let p0q0_p1q1: uint16x8_t = vaddl_u8(p0q0, p1q1);
@@ -500,21 +494,15 @@ unsafe fn filter6(p0q0: uint8x8_t, p1q1: uint8x8_t, p2q2: uint8x8_t,
     let p2q2_p2q2: uint16x8_t = vaddl_u8(p2q2, p2q2);
     let out_pq1: uint16x8_t = vaddq_u16(out, p2q2_p2q2);
 
-    *p0q0_output = vrshrn_n_u16::<3>(out_pq0);
-    *p1q1_output = vrshrn_n_u16::<3>(out_pq1);
+    (vrshrn_n_u16::<3>(out_pq0), vrshrn_n_u16::<3>(out_pq1))
 }
 
-#[inline(always)]
-unsafe fn lpf_6_neon(p2q2: *mut uint8x8_t, p1q1: *mut uint8x8_t, p0q0: *mut uint8x8_t,
-                     blimit: u8, limit: u8, thresh: u8) {
-    let mut out_f6_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f6_pq1: uint8x8_t = vdup_n_u8(0);
-    let mut out_f4_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f4_pq1: uint8x8_t = vdup_n_u8(0);
-
-    // Calculate filter masks.
-    let mask_8x8: uint8x8_t = lpf_mask3_chroma(*p2q2, *p1q1, *p0q0, blimit, limit);
-    let flat_8x8: uint8x8_t = lpf_flat_mask3(*p2q2, *p1q1, *p0q0);
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_6_neon(p: &mut [uint8x8_t; 3], blimit: u8, limit: u8, thresh: u8) {
+    // p = [p0q0, p1q1, p2q2]
+    let mask_8x8: uint8x8_t = lpf_mask3_chroma(p[2], p[1], p[0], blimit, limit);
+    let flat_8x8: uint8x8_t = lpf_flat_mask3(p[2], p[1], p[0]);
 
     // No filtering.
     if vget_lane_u64::<0>(vreinterpret_u64_u8(mask_8x8)) == 0 {
@@ -527,537 +515,746 @@ unsafe fn lpf_6_neon(p2q2: *mut uint8x8_t, p1q1: *mut uint8x8_t, p0q0: *mut uint
     // Not needing filter4 at all is a very common case, so isolate it to avoid
     // needlessly computing filter4.
     if vget_lane_s64::<0>(vreinterpret_s64_u8(filter6_cond)) == -1 {
-        filter6(*p0q0, *p1q1, *p2q2, &mut out_f6_pq0, &mut out_f6_pq1);
-
-        *p0q0 = out_f6_pq0;
-        *p1q1 = out_f6_pq1;
+        let (o0, o1) = filter6(p[0], p[1], p[2]);
+        p[0] = o0;
+        p[1] = o1;
     } else {
-        filter4(*p0q0, *p1q1, &mut out_f4_pq0, &mut out_f4_pq1, mask_8x8, thresh);
+        let (out_f4_pq0, out_f4_pq1) = filter4(p[0], p[1], mask_8x8, thresh);
 
         if vget_lane_u64::<0>(vreinterpret_u64_u8(filter6_cond)) == 0 {
             // filter6 does not apply, but filter4 applies to one or more values.
-            *p0q0 = vbsl_u8(filter4_cond, out_f4_pq0, *p0q0);
-            *p1q1 = vbsl_u8(filter4_cond, out_f4_pq1, *p1q1);
+            p[0] = vbsl_u8(filter4_cond, out_f4_pq0, p[0]);
+            p[1] = vbsl_u8(filter4_cond, out_f4_pq1, p[1]);
         } else {
             // All filters may contribute to the final output.
-            filter6(*p0q0, *p1q1, *p2q2, &mut out_f6_pq0, &mut out_f6_pq1);
+            let (out_f6_pq0, out_f6_pq1) = filter6(p[0], p[1], p[2]);
 
             // filter4 outputs
-            *p0q0 = vbsl_u8(filter4_cond, out_f4_pq0, *p0q0);
-            *p1q1 = vbsl_u8(filter4_cond, out_f4_pq1, *p1q1);
+            p[0] = vbsl_u8(filter4_cond, out_f4_pq0, p[0]);
+            p[1] = vbsl_u8(filter4_cond, out_f4_pq1, p[1]);
 
             // filter6 outputs
-            *p0q0 = vbsl_u8(filter6_cond, out_f6_pq0, *p0q0);
-            *p1q1 = vbsl_u8(filter6_cond, out_f6_pq1, *p1q1);
+            p[0] = vbsl_u8(filter6_cond, out_f6_pq0, p[0]);
+            p[1] = vbsl_u8(filter6_cond, out_f6_pq1, p[1]);
         }
     }
 }
 
-#[inline(always)]
-unsafe fn lpf_4_neon(p1q1: *mut uint8x8_t, p0q0: *mut uint8x8_t, blimit: u8, limit: u8,
-                     thresh: u8) {
-    let mut out_f4_pq0: uint8x8_t = vdup_n_u8(0);
-    let mut out_f4_pq1: uint8x8_t = vdup_n_u8(0);
-
-    // Calculate filter mask
-    let mask_8x8: uint8x8_t = lpf_mask2(*p1q1, *p0q0, blimit, limit);
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_4_neon(p: &mut [uint8x8_t; 2], blimit: u8, limit: u8, thresh: u8) {
+    // p = [p0q0, p1q1]
+    let mask_8x8: uint8x8_t = lpf_mask2(p[1], p[0], blimit, limit);
 
     // No filtering.
     if vget_lane_u64::<0>(vreinterpret_u64_u8(mask_8x8)) == 0 {
         return;
     }
 
-    filter4(*p0q0, *p1q1, &mut out_f4_pq0, &mut out_f4_pq1, mask_8x8, thresh);
-
-    *p0q0 = out_f4_pq0;
-    *p1q1 = out_f4_pq1;
+    let (o0, o1) = filter4(p[0], p[1], mask_8x8, thresh);
+    p[0] = o0;
+    p[1] = o1;
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_neon(src: *mut u8, stride: i32,
-                                                         blimit: *const u8, limit: *const u8,
-                                                         thresh: *const u8) {
-    let stride = stride as isize;
-    let mut row0: uint8x16_t = vdupq_n_u8(0);
-    let mut row1: uint8x16_t = vdupq_n_u8(0);
-    let mut row2: uint8x16_t = vdupq_n_u8(0);
-    let mut row3: uint8x16_t = vdupq_n_u8(0);
-    let mut pxp3: uint8x8_t;
-    let mut p6p2: uint8x8_t;
-    let mut p5p1: uint8x8_t;
-    let mut p4p0: uint8x8_t;
-    let mut q0q4: uint8x8_t;
-    let mut q1q5: uint8x8_t;
-    let mut q2q6: uint8x8_t;
-    let mut q3qy: uint8x8_t;
-    let mut p6q6_p2q2: uint32x2x2_t;
-    let mut p5q5_p1q1: uint32x2x2_t;
-    let mut p4q4_p0q0: uint32x2x2_t;
-    let mut pxqx_p3q3: uint32x2x2_t;
-    let mut pq_rev: uint32x2_t;
-    let mut p0q0: uint8x8_t;
-    let mut p1q1: uint8x8_t;
-    let mut p2q2: uint8x8_t;
-    let mut p3q3: uint8x8_t;
-    let mut p4q4: uint8x8_t;
-    let mut p5q5: uint8x8_t;
-    let mut p6q6: uint8x8_t;
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_14_core(
+    rows: [uint8x16_t; 4],
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) -> [uint8x16_t; 4] {
+    let mut lo = [
+        vget_low_u8(rows[0]),
+        vget_low_u8(rows[1]),
+        vget_low_u8(rows[2]),
+        vget_low_u8(rows[3]),
+    ];
+    transpose_u8_8x4(&mut lo);
 
-    // row0: x p6 p5 p4 p3 p2 p1 p0 | q0 q1 q2 q3 q4 q5 q6 y
-    // row1: x p6 p5 p4 p3 p2 p1 p0 | q0 q1 q2 q3 q4 q5 q6 y
-    // row2: x p6 p5 p4 p3 p2 p1 p0 | q0 q1 q2 q3 q4 q5 q6 y
-    // row3: x p6 p5 p4 p3 p2 p1 p0 | q0 q1 q2 q3 q4 q5 q6 y
-    load_u8_16x4(src.offset(-8), stride, &mut row0, &mut row1, &mut row2, &mut row3);
+    let mut hi = [
+        vget_high_u8(rows[0]),
+        vget_high_u8(rows[1]),
+        vget_high_u8(rows[2]),
+        vget_high_u8(rows[3]),
+    ];
+    transpose_u8_8x4(&mut hi);
 
-    pxp3 = vget_low_u8(row0);
-    p6p2 = vget_low_u8(row1);
-    p5p1 = vget_low_u8(row2);
-    p4p0 = vget_low_u8(row3);
-    transpose_elems_inplace_u8_8x4(&mut pxp3, &mut p6p2, &mut p5p1, &mut p4p0);
+    let pxqx_p3q3 = vtrn_u32(
+        vreinterpret_u32_u8(lo[0]),
+        vrev64_u32(vreinterpret_u32_u8(hi[3])),
+    );
+    let p5q5_p1q1 = vtrn_u32(
+        vreinterpret_u32_u8(lo[2]),
+        vrev64_u32(vreinterpret_u32_u8(hi[1])),
+    );
+    let p4q4_p0q0 = vtrn_u32(
+        vreinterpret_u32_u8(lo[3]),
+        vrev64_u32(vreinterpret_u32_u8(hi[0])),
+    );
+    let p6q6_p2q2 = vtrn_u32(
+        vreinterpret_u32_u8(lo[1]),
+        vrev64_u32(vreinterpret_u32_u8(hi[2])),
+    );
 
-    q0q4 = vget_high_u8(row0);
-    q1q5 = vget_high_u8(row1);
-    q2q6 = vget_high_u8(row2);
-    q3qy = vget_high_u8(row3);
-    transpose_elems_inplace_u8_8x4(&mut q0q4, &mut q1q5, &mut q2q6, &mut q3qy);
+    let mut p = [
+        vreinterpret_u8_u32(p4q4_p0q0.1),
+        vreinterpret_u8_u32(p5q5_p1q1.1),
+        vreinterpret_u8_u32(p6q6_p2q2.1),
+        vreinterpret_u8_u32(pxqx_p3q3.1),
+        vreinterpret_u8_u32(p4q4_p0q0.0),
+        vreinterpret_u8_u32(p5q5_p1q1.0),
+        vreinterpret_u8_u32(p6q6_p2q2.0),
+    ];
 
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(q3qy));
-    pxqx_p3q3 = vtrn_u32(vreinterpret_u32_u8(pxp3), pq_rev);
+    lpf_14_neon(&mut p, blimit, limit, thresh);
 
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(q1q5));
-    p5q5_p1q1 = vtrn_u32(vreinterpret_u32_u8(p5p1), pq_rev);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(q0q4));
-    p4q4_p0q0 = vtrn_u32(vreinterpret_u32_u8(p4p0), pq_rev);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(q2q6));
-    p6q6_p2q2 = vtrn_u32(vreinterpret_u32_u8(p6p2), pq_rev);
-
-    p0q0 = vreinterpret_u8_u32(p4q4_p0q0.1);
-    p1q1 = vreinterpret_u8_u32(p5q5_p1q1.1);
-    p2q2 = vreinterpret_u8_u32(p6q6_p2q2.1);
-    p3q3 = vreinterpret_u8_u32(pxqx_p3q3.1);
-    p4q4 = vreinterpret_u8_u32(p4q4_p0q0.0);
-    p5q5 = vreinterpret_u8_u32(p5q5_p1q1.0);
-    p6q6 = vreinterpret_u8_u32(p6q6_p2q2.0);
-
-    lpf_14_neon(&mut p6q6, &mut p5q5, &mut p4q4, &mut p3q3, &mut p2q2, &mut p1q1, &mut p0q0,
-                *blimit, *limit, *thresh);
-
-    pxqx_p3q3 = vtrn_u32(pxqx_p3q3.0, vreinterpret_u32_u8(p3q3));
-    p5q5_p1q1 = vtrn_u32(vreinterpret_u32_u8(p5q5), vreinterpret_u32_u8(p1q1));
-    p4q4_p0q0 = vtrn_u32(vreinterpret_u32_u8(p4q4), vreinterpret_u32_u8(p0q0));
-    p6q6_p2q2 = vtrn_u32(vreinterpret_u32_u8(p6q6), vreinterpret_u32_u8(p2q2));
+    let mut pxqx_p3q3 = vtrn_u32(pxqx_p3q3.0, vreinterpret_u32_u8(p[3]));
+    let mut p5q5_p1q1 = vtrn_u32(vreinterpret_u32_u8(p[5]), vreinterpret_u32_u8(p[1]));
+    let mut p4q4_p0q0 = vtrn_u32(vreinterpret_u32_u8(p[4]), vreinterpret_u32_u8(p[0]));
+    let mut p6q6_p2q2 = vtrn_u32(vreinterpret_u32_u8(p[6]), vreinterpret_u32_u8(p[2]));
 
     pxqx_p3q3.1 = vrev64_u32(pxqx_p3q3.1);
     p5q5_p1q1.1 = vrev64_u32(p5q5_p1q1.1);
     p4q4_p0q0.1 = vrev64_u32(p4q4_p0q0.1);
     p6q6_p2q2.1 = vrev64_u32(p6q6_p2q2.1);
 
-    q0q4 = vreinterpret_u8_u32(p4q4_p0q0.1);
-    q1q5 = vreinterpret_u8_u32(p5q5_p1q1.1);
-    q2q6 = vreinterpret_u8_u32(p6q6_p2q2.1);
-    q3qy = vreinterpret_u8_u32(pxqx_p3q3.1);
-    transpose_elems_inplace_u8_8x4(&mut q0q4, &mut q1q5, &mut q2q6, &mut q3qy);
+    let mut hi_out = [
+        vreinterpret_u8_u32(p4q4_p0q0.1),
+        vreinterpret_u8_u32(p5q5_p1q1.1),
+        vreinterpret_u8_u32(p6q6_p2q2.1),
+        vreinterpret_u8_u32(pxqx_p3q3.1),
+    ];
+    transpose_u8_8x4(&mut hi_out);
 
-    pxp3 = vreinterpret_u8_u32(pxqx_p3q3.0);
-    p6p2 = vreinterpret_u8_u32(p6q6_p2q2.0);
-    p5p1 = vreinterpret_u8_u32(p5q5_p1q1.0);
-    p4p0 = vreinterpret_u8_u32(p4q4_p0q0.0);
-    transpose_elems_inplace_u8_8x4(&mut pxp3, &mut p6p2, &mut p5p1, &mut p4p0);
+    let mut lo_out = [
+        vreinterpret_u8_u32(pxqx_p3q3.0),
+        vreinterpret_u8_u32(p6q6_p2q2.0),
+        vreinterpret_u8_u32(p5q5_p1q1.0),
+        vreinterpret_u8_u32(p4q4_p0q0.0),
+    ];
+    transpose_u8_8x4(&mut lo_out);
 
-    row0 = vcombine_u8(pxp3, q0q4);
-    row1 = vcombine_u8(p6p2, q1q5);
-    row2 = vcombine_u8(p5p1, q2q6);
-    row3 = vcombine_u8(p4p0, q3qy);
-
-    store_u8_16x4(src.offset(-8), stride, row0, row1, row2, row3);
+    [
+        vcombine_u8(lo_out[0], hi_out[0]),
+        vcombine_u8(lo_out[1], hi_out[1]),
+        vcombine_u8(lo_out[2], hi_out[2]),
+        vcombine_u8(lo_out[3], hi_out[3]),
+    ]
 }
 
+// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
+// `[-8, +8)` bytes around each row origin separated by `stride`, and `blimit`,
+// `limit`, and `thresh` each point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
+    let stride = stride as isize;
+    let mut rows = [vdupq_n_u8(0); 4];
+    {
+        let [r0, r1, r2, r3] = &mut rows;
+        load_u8_16x4(src.offset(-8), stride, r0, r1, r2, r3);
+    }
+    let out = lpf_vertical_14_core(rows, *blimit, *limit, *thresh);
+    store_u8_16x4(src.offset(-8), stride, out[0], out[1], out[2], out[3]);
+}
+
+// SAFETY: caller guarantees `s` allows two consecutive vertical-14 filter
+// spans at `0` and `4 * pitch` rows, and each threshold pointer is readable.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_vertical_14_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_vertical_14_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_neon(s: *mut u8, pitch: i32,
-                                                              blimit: *const u8,
-                                                              limit: *const u8,
-                                                              thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 rows spanning `[-8, +8)` bytes around
+// each row origin separated by `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_vertical_14_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_14_dual_neon(s.offset(2 * MI_SIZE * pitch as isize), pitch, blimit, limit,
-                                  thresh, blimit, limit, thresh);
+    aom_lpf_vertical_14_dual_neon(
+        s.offset(2 * MI_SIZE * pitch as isize),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_neon(src: *mut u8, stride: i32,
-                                                        blimit: *const u8, limit: *const u8,
-                                                        thresh: *const u8) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_8_core(
+    mut rows: [uint8x8_t; 4],
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) -> [uint8x8_t; 4] {
+    transpose_u8_8x4(&mut rows);
+
+    let p3q3_p0q0 = vtrn_u32(
+        vreinterpret_u32_u8(rows[0]),
+        vrev64_u32(vreinterpret_u32_u8(rows[3])),
+    );
+    let p2q2_p1q1 = vtrn_u32(
+        vreinterpret_u32_u8(rows[1]),
+        vrev64_u32(vreinterpret_u32_u8(rows[2])),
+    );
+
+    let mut p = [
+        vreinterpret_u8_u32(vrev64_u32(p3q3_p0q0.1)),
+        vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1)),
+        vreinterpret_u8_u32(p2q2_p1q1.0),
+        vreinterpret_u8_u32(p3q3_p0q0.0),
+    ];
+
+    lpf_8_neon(&mut p, blimit, limit, thresh);
+
+    let p3q3_p0q0 = vtrn_u32(
+        vreinterpret_u32_u8(p[3]),
+        vrev64_u32(vreinterpret_u32_u8(p[0])),
+    );
+    let p2q2_p1q1 = vtrn_u32(
+        vreinterpret_u32_u8(p[2]),
+        vrev64_u32(vreinterpret_u32_u8(p[1])),
+    );
+
+    let mut out = [
+        vreinterpret_u8_u32(p3q3_p0q0.0),
+        vreinterpret_u8_u32(p2q2_p1q1.0),
+        vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1)),
+        vreinterpret_u8_u32(vrev64_u32(p3q3_p0q0.1)),
+    ];
+    transpose_u8_8x4(&mut out);
+    out
+}
+
+// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
+// `[-4, +4)` bytes around each row origin separated by `stride`, and `blimit`,
+// `limit`, and `thresh` each point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     let stride = stride as isize;
-    let mut p2q2_p1q1: uint32x2x2_t;
-    let mut p3q3_p0q0: uint32x2x2_t;
-    let mut pq_rev: uint32x2_t;
-    let mut p3q0: uint8x8_t = vdup_n_u8(0);
-    let mut p2q1: uint8x8_t = vdup_n_u8(0);
-    let mut p1q2: uint8x8_t = vdup_n_u8(0);
-    let mut p0q3: uint8x8_t = vdup_n_u8(0);
-    let mut p0q0: uint8x8_t;
-    let mut p1q1: uint8x8_t;
-    let mut p2q2: uint8x8_t;
-    let mut p3q3: uint8x8_t;
-
-    // row0: p3 p2 p1 p0 | q0 q1 q2 q3
-    // row1: p3 p2 p1 p0 | q0 q1 q2 q3
-    // row2: p3 p2 p1 p0 | q0 q1 q2 q3
-    // row3: p3 p2 p1 p0 | q0 q1 q2 q3
-    load_u8_8x4(src.offset(-4), stride, &mut p3q0, &mut p2q1, &mut p1q2, &mut p0q3);
-
-    transpose_elems_inplace_u8_8x4(&mut p3q0, &mut p2q1, &mut p1q2, &mut p0q3);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p0q3));
-    p3q3_p0q0 = vtrn_u32(vreinterpret_u32_u8(p3q0), pq_rev);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p1q2));
-    p2q2_p1q1 = vtrn_u32(vreinterpret_u32_u8(p2q1), pq_rev);
-
-    p0q0 = vreinterpret_u8_u32(vrev64_u32(p3q3_p0q0.1));
-    p1q1 = vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1));
-    p2q2 = vreinterpret_u8_u32(p2q2_p1q1.0);
-    p3q3 = vreinterpret_u8_u32(p3q3_p0q0.0);
-
-    lpf_8_neon(&mut p3q3, &mut p2q2, &mut p1q1, &mut p0q0, *blimit, *limit, *thresh);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p0q0));
-    p3q3_p0q0 = vtrn_u32(vreinterpret_u32_u8(p3q3), pq_rev);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p1q1));
-    p2q2_p1q1 = vtrn_u32(vreinterpret_u32_u8(p2q2), pq_rev);
-
-    p0q3 = vreinterpret_u8_u32(vrev64_u32(p3q3_p0q0.1));
-    p1q2 = vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1));
-    p2q1 = vreinterpret_u8_u32(p2q2_p1q1.0);
-    p3q0 = vreinterpret_u8_u32(p3q3_p0q0.0);
-    transpose_elems_inplace_u8_8x4(&mut p3q0, &mut p2q1, &mut p1q2, &mut p0q3);
-
-    store_u8_8x4(src.offset(-4), stride, p3q0, p2q1, p1q2, p0q3);
+    let mut rows = [vdup_n_u8(0); 4];
+    {
+        let [r0, r1, r2, r3] = &mut rows;
+        load_u8_8x4(src.offset(-4), stride, r0, r1, r2, r3);
+    }
+    let out = lpf_vertical_8_core(rows, *blimit, *limit, *thresh);
+    store_u8_8x4(src.offset(-4), stride, out[0], out[1], out[2], out[3]);
 }
 
+// SAFETY: caller guarantees `s` allows two consecutive vertical-8 filter spans
+// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_vertical_8_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_vertical_8_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_neon(s: *mut u8, pitch: i32,
-                                                             blimit: *const u8,
-                                                             limit: *const u8,
-                                                             thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 rows spanning `[-4, +4)` bytes around
+// each row origin separated by `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_vertical_8_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_8_dual_neon(s.offset(2 * MI_SIZE * pitch as isize), pitch, blimit, limit,
-                                 thresh, blimit, limit, thresh);
+    aom_lpf_vertical_8_dual_neon(
+        s.offset(2 * MI_SIZE * pitch as isize),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_neon(src: *mut u8, stride: i32,
-                                                        blimit: *const u8, limit: *const u8,
-                                                        thresh: *const u8) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_6_core(
+    mut rows: [uint8x8_t; 4],
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) -> [uint8x8_t; 4] {
+    transpose_u8_8x4(&mut rows);
+
+    let pxqy_p0q0 = vtrn_u32(
+        vreinterpret_u32_u8(rows[0]),
+        vrev64_u32(vreinterpret_u32_u8(rows[3])),
+    );
+    let p2q2_p1q1 = vtrn_u32(
+        vreinterpret_u32_u8(rows[1]),
+        vrev64_u32(vreinterpret_u32_u8(rows[2])),
+    );
+
+    let pxqy = vreinterpret_u8_u32(pxqy_p0q0.0);
+    let mut p = [
+        vreinterpret_u8_u32(vrev64_u32(pxqy_p0q0.1)),
+        vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1)),
+        vreinterpret_u8_u32(p2q2_p1q1.0),
+    ];
+
+    lpf_6_neon(&mut p, blimit, limit, thresh);
+
+    let pxqy_p0q0 = vtrn_u32(
+        vreinterpret_u32_u8(pxqy),
+        vrev64_u32(vreinterpret_u32_u8(p[0])),
+    );
+    let p2q2_p1q1 = vtrn_u32(
+        vreinterpret_u32_u8(p[2]),
+        vrev64_u32(vreinterpret_u32_u8(p[1])),
+    );
+
+    let mut out = [
+        vreinterpret_u8_u32(pxqy_p0q0.0),
+        vreinterpret_u8_u32(p2q2_p1q1.0),
+        vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1)),
+        vreinterpret_u8_u32(vrev64_u32(pxqy_p0q0.1)),
+    ];
+    transpose_u8_8x4(&mut out);
+    out
+}
+
+// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
+// `[-4, +4)` bytes around each row origin separated by `stride`, and `blimit`,
+// `limit`, and `thresh` each point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     let stride = stride as isize;
-    let mut p2q2_p1q1: uint32x2x2_t;
-    let mut pxqy_p0q0: uint32x2x2_t;
-    let mut pq_rev: uint32x2_t;
-    let mut pxq0: uint8x8_t = vdup_n_u8(0);
-    let mut p2q1: uint8x8_t = vdup_n_u8(0);
-    let mut p1q2: uint8x8_t = vdup_n_u8(0);
-    let mut p0qy: uint8x8_t = vdup_n_u8(0);
-    let mut p0q0: uint8x8_t;
-    let mut p1q1: uint8x8_t;
-    let mut p2q2: uint8x8_t;
-    let pxqy: uint8x8_t;
-
-    // row0: px p2 p1 p0 | q0 q1 q2 qy
-    // row1: px p2 p1 p0 | q0 q1 q2 qy
-    // row2: px p2 p1 p0 | q0 q1 q2 qy
-    // row3: px p2 p1 p0 | q0 q1 q2 qy
-    load_u8_8x4(src.offset(-4), stride, &mut pxq0, &mut p2q1, &mut p1q2, &mut p0qy);
-
-    transpose_elems_inplace_u8_8x4(&mut pxq0, &mut p2q1, &mut p1q2, &mut p0qy);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p0qy));
-    pxqy_p0q0 = vtrn_u32(vreinterpret_u32_u8(pxq0), pq_rev);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p1q2));
-    p2q2_p1q1 = vtrn_u32(vreinterpret_u32_u8(p2q1), pq_rev);
-
-    p0q0 = vreinterpret_u8_u32(vrev64_u32(pxqy_p0q0.1));
-    p1q1 = vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1));
-    p2q2 = vreinterpret_u8_u32(p2q2_p1q1.0);
-    pxqy = vreinterpret_u8_u32(pxqy_p0q0.0);
-
-    lpf_6_neon(&mut p2q2, &mut p1q1, &mut p0q0, *blimit, *limit, *thresh);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p0q0));
-    pxqy_p0q0 = vtrn_u32(vreinterpret_u32_u8(pxqy), pq_rev);
-
-    pq_rev = vrev64_u32(vreinterpret_u32_u8(p1q1));
-    p2q2_p1q1 = vtrn_u32(vreinterpret_u32_u8(p2q2), pq_rev);
-
-    p0qy = vreinterpret_u8_u32(vrev64_u32(pxqy_p0q0.1));
-    p1q2 = vreinterpret_u8_u32(vrev64_u32(p2q2_p1q1.1));
-    p2q1 = vreinterpret_u8_u32(p2q2_p1q1.0);
-    pxq0 = vreinterpret_u8_u32(pxqy_p0q0.0);
-    transpose_elems_inplace_u8_8x4(&mut pxq0, &mut p2q1, &mut p1q2, &mut p0qy);
-
-    store_u8_8x4(src.offset(-4), stride, pxq0, p2q1, p1q2, p0qy);
+    let mut rows = [vdup_n_u8(0); 4];
+    {
+        let [r0, r1, r2, r3] = &mut rows;
+        load_u8_8x4(src.offset(-4), stride, r0, r1, r2, r3);
+    }
+    let out = lpf_vertical_6_core(rows, *blimit, *limit, *thresh);
+    store_u8_8x4(src.offset(-4), stride, out[0], out[1], out[2], out[3]);
 }
 
+// SAFETY: caller guarantees `s` allows two consecutive vertical-6 filter spans
+// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_vertical_6_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_vertical_6_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_neon(s: *mut u8, pitch: i32,
-                                                             blimit: *const u8,
-                                                             limit: *const u8,
-                                                             thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 rows spanning `[-4, +4)` bytes around
+// each row origin separated by `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_vertical_6_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_6_dual_neon(s.offset(2 * MI_SIZE * pitch as isize), pitch, blimit, limit,
-                                 thresh, blimit, limit, thresh);
+    aom_lpf_vertical_6_dual_neon(
+        s.offset(2 * MI_SIZE * pitch as isize),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_neon(src: *mut u8, stride: i32,
-                                                        blimit: *const u8, limit: *const u8,
-                                                        thresh: *const u8) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn lpf_vertical_4_core(
+    mut rows: [uint8x8_t; 2],
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+) -> [uint8x8_t; 2] {
+    transpose_u8_4x4(&mut rows);
+
+    let p1q0_p0q1 = vtrn_u32(vreinterpret_u32_u8(rows[0]), vreinterpret_u32_u8(rows[1]));
+    let pq_rev = vrev64_u32(p1q0_p0q1.1);
+    let p1q1_p0q0 = vtrn_u32(p1q0_p0q1.0, pq_rev);
+
+    let mut p = [
+        vreinterpret_u8_u32(p1q1_p0q0.1),
+        vreinterpret_u8_u32(p1q1_p0q0.0),
+    ];
+
+    lpf_4_neon(&mut p, blimit, limit, thresh);
+
+    let p1p0_q1q0 = vtrn_u32(vreinterpret_u32_u8(p[1]), vreinterpret_u32_u8(p[0]));
+    let mut out = [
+        vreinterpret_u8_u32(p1p0_q1q0.0),
+        vreinterpret_u8_u32(vrev64_u32(p1p0_q1q0.1)),
+    ];
+    transpose_u8_4x4(&mut out);
+    out
+}
+
+// SAFETY: caller guarantees `src` allows reading and writing 4 rows spanning
+// `[-2, +2)` bytes around each row origin separated by `stride`, and `blimit`,
+// `limit`, and `thresh` each point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     let stride = stride as isize;
-    let p1q0_p0q1: uint32x2x2_t;
-    let p1q1_p0q0: uint32x2x2_t;
-    let p1p0_q1q0: uint32x2x2_t;
-    let pq_rev: uint32x2_t;
-    let mut p1p0: uint8x8_t = vdup_n_u8(0);
-    let mut q0q1: uint8x8_t = vdup_n_u8(0);
-    let mut p0q0: uint8x8_t;
-    let mut p1q1: uint8x8_t;
-
-    // row0: p1 p0 | q0 q1
-    // row1: p1 p0 | q0 q1
-    // row2: p1 p0 | q0 q1
-    // row3: p1 p0 | q0 q1
-    load_unaligned_u8_4x4(src.offset(-2), stride, &mut p1p0, &mut q0q1);
-
-    transpose_elems_inplace_u8_4x4(&mut p1p0, &mut q0q1);
-
-    p1q0_p0q1 = vtrn_u32(vreinterpret_u32_u8(p1p0), vreinterpret_u32_u8(q0q1));
-
-    pq_rev = vrev64_u32(p1q0_p0q1.1);
-    p1q1_p0q0 = vtrn_u32(p1q0_p0q1.0, pq_rev);
-
-    p1q1 = vreinterpret_u8_u32(p1q1_p0q0.0);
-    p0q0 = vreinterpret_u8_u32(p1q1_p0q0.1);
-
-    lpf_4_neon(&mut p1q1, &mut p0q0, *blimit, *limit, *thresh);
-
-    p1p0_q1q0 = vtrn_u32(vreinterpret_u32_u8(p1q1), vreinterpret_u32_u8(p0q0));
-
-    p1p0 = vreinterpret_u8_u32(p1p0_q1q0.0);
-    q0q1 = vreinterpret_u8_u32(vrev64_u32(p1p0_q1q0.1));
-
-    transpose_elems_inplace_u8_4x4(&mut p1p0, &mut q0q1);
-
-    store_u8x4_strided_x2(src.offset(-2), 2 * stride, p1p0);
-    store_u8x4_strided_x2(src.offset(stride - 2), 2 * stride, q0q1);
+    let mut rows = [vdup_n_u8(0); 2];
+    {
+        let [r0, r1] = &mut rows;
+        load_unaligned_u8_4x4(src.offset(-2), stride, r0, r1);
+    }
+    let out = lpf_vertical_4_core(rows, *blimit, *limit, *thresh);
+    store_u8x4_strided_x2(src.offset(-2), 2 * stride, out[0]);
+    store_u8x4_strided_x2(src.offset(stride - 2), 2 * stride, out[1]);
 }
 
+// SAFETY: caller guarantees `s` allows two consecutive vertical-4 filter spans
+// at `0` and `4 * pitch` rows, and each threshold pointer is readable.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_vertical_4_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_vertical_4_neon(s.offset(4 * pitch as isize), pitch, blimit1, limit1, thresh1);
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_neon(s: *mut u8, pitch: i32,
-                                                             blimit: *const u8,
-                                                             limit: *const u8,
-                                                             thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 rows spanning `[-2, +2)` bytes around
+// each row origin separated by `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_vertical_4_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_vertical_4_dual_neon(s.offset(2 * MI_SIZE * pitch as isize), pitch, blimit, limit,
-                                 thresh, blimit, limit, thresh);
+    aom_lpf_vertical_4_dual_neon(
+        s.offset(2 * MI_SIZE * pitch as isize),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_neon(src: *mut u8, stride: i32,
-                                                           blimit: *const u8,
-                                                           limit: *const u8,
-                                                           thresh: *const u8) {
+// SAFETY: caller guarantees `src` allows reading 4 bytes at rows `[-7, +7)` and
+// writing 4 bytes at rows `[-6, +6)` separated by `stride`, and `blimit`,
+// `limit`, and `thresh` each point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     let stride = stride as isize;
-    let mut p6q6: uint8x8_t = load_u8_4x2(src.offset(-7 * stride), 13 * stride);
-    let mut p5q5: uint8x8_t = load_u8_4x2(src.offset(-6 * stride), 11 * stride);
-    let mut p4q4: uint8x8_t = load_u8_4x2(src.offset(-5 * stride), 9 * stride);
-    let mut p3q3: uint8x8_t = load_u8_4x2(src.offset(-4 * stride), 7 * stride);
-    let mut p2q2: uint8x8_t = load_u8_4x2(src.offset(-3 * stride), 5 * stride);
-    let mut p1q1: uint8x8_t = load_u8_4x2(src.offset(-2 * stride), 3 * stride);
-    let mut p0q0: uint8x8_t = load_u8_4x2(src.offset(-1 * stride), 1 * stride);
+    let mut p = [
+        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
+        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
+        load_u8_4x2(src.offset(-3 * stride), 5 * stride),
+        load_u8_4x2(src.offset(-4 * stride), 7 * stride),
+        load_u8_4x2(src.offset(-5 * stride), 9 * stride),
+        load_u8_4x2(src.offset(-6 * stride), 11 * stride),
+        load_u8_4x2(src.offset(-7 * stride), 13 * stride),
+    ];
 
-    lpf_14_neon(&mut p6q6, &mut p5q5, &mut p4q4, &mut p3q3, &mut p2q2, &mut p1q1, &mut p0q0,
-                *blimit, *limit, *thresh);
+    lpf_14_neon(&mut p, *blimit, *limit, *thresh);
 
-    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p0q0);
-    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p1q1);
-    store_u8x4_strided_x2(src.offset(-3 * stride), 5 * stride, p2q2);
-    store_u8x4_strided_x2(src.offset(-4 * stride), 7 * stride, p3q3);
-    store_u8x4_strided_x2(src.offset(-5 * stride), 9 * stride, p4q4);
-    store_u8x4_strided_x2(src.offset(-6 * stride), 11 * stride, p5q5);
+    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
+    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
+    store_u8x4_strided_x2(src.offset(-3 * stride), 5 * stride, p[2]);
+    store_u8x4_strided_x2(src.offset(-4 * stride), 7 * stride, p[3]);
+    store_u8x4_strided_x2(src.offset(-5 * stride), 9 * stride, p[4]);
+    store_u8x4_strided_x2(src.offset(-6 * stride), 11 * stride, p[5]);
 }
 
+// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-14
+// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
+// readable.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_horizontal_14_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_horizontal_14_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
 }
 
-// TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
-// up.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_neon(s: *mut u8, pitch: i32,
-                                                                blimit: *const u8,
-                                                                limit: *const u8,
-                                                                thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 columns across rows `[-7, +7)` at
+// `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_horizontal_14_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_14_dual_neon(s.offset(2 * MI_SIZE), pitch, blimit, limit, thresh, blimit,
-                                    limit, thresh);
+    aom_lpf_horizontal_14_dual_neon(
+        s.offset(2 * MI_SIZE),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_neon(src: *mut u8, stride: i32,
-                                                          blimit: *const u8, limit: *const u8,
-                                                          thresh: *const u8) {
+// SAFETY: caller guarantees `src` allows reading and writing 4 bytes at rows
+// `[-4, +4)` separated by `stride`, and `blimit`, `limit`, and `thresh` each
+// point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     let stride = stride as isize;
-    let mut p0q0: uint8x8_t;
-    let mut p1q1: uint8x8_t;
-    let mut p2q2: uint8x8_t;
-    let mut p3q3: uint8x8_t;
+    let mut p = [
+        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
+        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
+        load_u8_4x2(src.offset(-3 * stride), 5 * stride),
+        load_u8_4x2(src.offset(-4 * stride), 7 * stride),
+    ];
 
-    p3q3 = vreinterpret_u8_u32(vld1_dup_u32_unaligned(src.offset(-4 * stride) as *const u32));
-    p2q2 = vreinterpret_u8_u32(vld1_dup_u32_unaligned(src.offset(-3 * stride) as *const u32));
-    p1q1 = vreinterpret_u8_u32(vld1_dup_u32_unaligned(src.offset(-2 * stride) as *const u32));
-    p0q0 = vreinterpret_u8_u32(vld1_dup_u32_unaligned(src.offset(-1 * stride) as *const u32));
-    p0q0 = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(src.offset(0 * stride) as *const u32,
-                                                            vreinterpret_u32_u8(p0q0)));
-    p1q1 = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(src.offset(1 * stride) as *const u32,
-                                                            vreinterpret_u32_u8(p1q1)));
-    p2q2 = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(src.offset(2 * stride) as *const u32,
-                                                            vreinterpret_u32_u8(p2q2)));
-    p3q3 = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(src.offset(3 * stride) as *const u32,
-                                                            vreinterpret_u32_u8(p3q3)));
+    lpf_8_neon(&mut p, *blimit, *limit, *thresh);
 
-    lpf_8_neon(&mut p3q3, &mut p2q2, &mut p1q1, &mut p0q0, *blimit, *limit, *thresh);
-
-    vst1_lane_u32_unaligned::<0>(src.offset(-4 * stride) as *mut u32, vreinterpret_u32_u8(p3q3));
-    vst1_lane_u32_unaligned::<0>(src.offset(-3 * stride) as *mut u32, vreinterpret_u32_u8(p2q2));
-    vst1_lane_u32_unaligned::<0>(src.offset(-2 * stride) as *mut u32, vreinterpret_u32_u8(p1q1));
-    vst1_lane_u32_unaligned::<0>(src.offset(-1 * stride) as *mut u32, vreinterpret_u32_u8(p0q0));
-    vst1_lane_u32_unaligned::<1>(src.offset(0 * stride) as *mut u32, vreinterpret_u32_u8(p0q0));
-    vst1_lane_u32_unaligned::<1>(src.offset(1 * stride) as *mut u32, vreinterpret_u32_u8(p1q1));
-    vst1_lane_u32_unaligned::<1>(src.offset(2 * stride) as *mut u32, vreinterpret_u32_u8(p2q2));
-    vst1_lane_u32_unaligned::<1>(src.offset(3 * stride) as *mut u32, vreinterpret_u32_u8(p3q3));
+    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
+    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
+    store_u8x4_strided_x2(src.offset(-3 * stride), 5 * stride, p[2]);
+    store_u8x4_strided_x2(src.offset(-4 * stride), 7 * stride, p[3]);
 }
 
+// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-8
+// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
+// readable.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_horizontal_8_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_horizontal_8_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
 }
 
-// TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
-// up.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_neon(s: *mut u8, pitch: i32,
-                                                               blimit: *const u8,
-                                                               limit: *const u8,
-                                                               thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 columns across rows `[-4, +4)` at
+// `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_horizontal_8_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_8_dual_neon(s.offset(2 * MI_SIZE), pitch, blimit, limit, thresh, blimit,
-                                   limit, thresh);
+    aom_lpf_horizontal_8_dual_neon(
+        s.offset(2 * MI_SIZE),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_neon(src: *mut u8, stride: i32,
-                                                          blimit: *const u8, limit: *const u8,
-                                                          thresh: *const u8) {
+// SAFETY: caller guarantees `src` allows reading and writing 4 bytes at rows
+// `[-3, +3)` separated by `stride`, and `blimit`, `limit`, and `thresh` each
+// point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     let stride = stride as isize;
-    let mut p0q0: uint8x8_t;
-    let mut p1q1: uint8x8_t;
-    let mut p2q2: uint8x8_t;
+    let mut p = [
+        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
+        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
+        load_u8_4x2(src.offset(-3 * stride), 5 * stride),
+    ];
 
-    p2q2 = vreinterpret_u8_u32(vld1_dup_u32_unaligned(src.offset(-3 * stride) as *const u32));
-    p1q1 = vreinterpret_u8_u32(vld1_dup_u32_unaligned(src.offset(-2 * stride) as *const u32));
-    p0q0 = vreinterpret_u8_u32(vld1_dup_u32_unaligned(src.offset(-1 * stride) as *const u32));
-    p0q0 = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(src.offset(0 * stride) as *const u32,
-                                                            vreinterpret_u32_u8(p0q0)));
-    p1q1 = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(src.offset(1 * stride) as *const u32,
-                                                            vreinterpret_u32_u8(p1q1)));
-    p2q2 = vreinterpret_u8_u32(vld1_lane_u32_unaligned::<1>(src.offset(2 * stride) as *const u32,
-                                                            vreinterpret_u32_u8(p2q2)));
+    lpf_6_neon(&mut p, *blimit, *limit, *thresh);
 
-    lpf_6_neon(&mut p2q2, &mut p1q1, &mut p0q0, *blimit, *limit, *thresh);
-
-    vst1_lane_u32_unaligned::<0>(src.offset(-3 * stride) as *mut u32, vreinterpret_u32_u8(p2q2));
-    vst1_lane_u32_unaligned::<0>(src.offset(-2 * stride) as *mut u32, vreinterpret_u32_u8(p1q1));
-    vst1_lane_u32_unaligned::<0>(src.offset(-1 * stride) as *mut u32, vreinterpret_u32_u8(p0q0));
-    vst1_lane_u32_unaligned::<1>(src.offset(0 * stride) as *mut u32, vreinterpret_u32_u8(p0q0));
-    vst1_lane_u32_unaligned::<1>(src.offset(1 * stride) as *mut u32, vreinterpret_u32_u8(p1q1));
-    vst1_lane_u32_unaligned::<1>(src.offset(2 * stride) as *mut u32, vreinterpret_u32_u8(p2q2));
+    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
+    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
+    store_u8x4_strided_x2(src.offset(-3 * stride), 5 * stride, p[2]);
 }
 
+// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-6
+// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
+// readable.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_horizontal_6_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_horizontal_6_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
 }
 
-// TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
-// up.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_neon(s: *mut u8, pitch: i32,
-                                                               blimit: *const u8,
-                                                               limit: *const u8,
-                                                               thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 columns across rows `[-3, +3)` at
+// `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_horizontal_6_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_6_dual_neon(s.offset(2 * MI_SIZE), pitch, blimit, limit, thresh, blimit,
-                                   limit, thresh);
+    aom_lpf_horizontal_6_dual_neon(
+        s.offset(2 * MI_SIZE),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }
 
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_neon(src: *mut u8, stride: i32,
-                                                          blimit: *const u8, limit: *const u8,
-                                                          thresh: *const u8) {
+// SAFETY: caller guarantees `src` allows reading and writing 4 bytes at rows
+// `[-2, +2)` separated by `stride`, and `blimit`, `limit`, and `thresh` each
+// point to 1 readable `u8`.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_neon(
+    src: *mut u8,
+    stride: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     let stride = stride as isize;
-    let mut p1q1: uint8x8_t = load_u8_4x2(src.offset(-2 * stride), 3 * stride);
-    let mut p0q0: uint8x8_t = load_u8_4x2(src.offset(-1 * stride), 1 * stride);
+    let mut p = [
+        load_u8_4x2(src.offset(-1 * stride), 1 * stride),
+        load_u8_4x2(src.offset(-2 * stride), 3 * stride),
+    ];
 
-    lpf_4_neon(&mut p1q1, &mut p0q0, *blimit, *limit, *thresh);
+    lpf_4_neon(&mut p, *blimit, *limit, *thresh);
 
-    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p0q0);
-    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p1q1);
+    store_u8x4_strided_x2(src.offset(-1 * stride), 1 * stride, p[0]);
+    store_u8x4_strided_x2(src.offset(-2 * stride), 3 * stride, p[1]);
 }
 
+// SAFETY: caller guarantees `s` allows two adjacent 4-column horizontal-4
+// filter spans at columns `0..4` and `4..8`, and each threshold pointer is
+// readable.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_neon(
-    s: *mut u8, pitch: i32, blimit0: *const u8, limit0: *const u8, thresh0: *const u8,
-    blimit1: *const u8, limit1: *const u8, thresh1: *const u8,
+    s: *mut u8,
+    pitch: i32,
+    blimit0: *const u8,
+    limit0: *const u8,
+    thresh0: *const u8,
+    blimit1: *const u8,
+    limit1: *const u8,
+    thresh1: *const u8,
 ) {
     aom_lpf_horizontal_4_neon(s, pitch, blimit0, limit0, thresh0);
     aom_lpf_horizontal_4_neon(s.offset(4), pitch, blimit1, limit1, thresh1);
 }
 
-// TODO(any): Rewrite in NEON (similar to quad SSE2 functions) for better speed
-// up.
-pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_neon(s: *mut u8, pitch: i32,
-                                                               blimit: *const u8,
-                                                               limit: *const u8,
-                                                               thresh: *const u8) {
+// SAFETY: caller guarantees `s` allows 16 columns across rows `[-2, +2)` at
+// `pitch`, and each threshold pointer is readable.
+pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_neon(
+    s: *mut u8,
+    pitch: i32,
+    blimit: *const u8,
+    limit: *const u8,
+    thresh: *const u8,
+) {
     aom_lpf_horizontal_4_dual_neon(s, pitch, blimit, limit, thresh, blimit, limit, thresh);
-    aom_lpf_horizontal_4_dual_neon(s.offset(2 * MI_SIZE), pitch, blimit, limit, thresh, blimit,
-                                   limit, thresh);
+    aom_lpf_horizontal_4_dual_neon(
+        s.offset(2 * MI_SIZE),
+        pitch,
+        blimit,
+        limit,
+        thresh,
+        blimit,
+        limit,
+        thresh,
+    );
 }

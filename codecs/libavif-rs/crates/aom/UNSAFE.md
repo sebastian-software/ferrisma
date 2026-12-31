@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 24.61 % |
-| Function-body lines | 273,551 |
-| Safe function-body lines | 67,341 |
-| `unsafe` function-body lines | 206,210 |
-| `unsafe` regions | 5,805 |
-| Regions without a `SAFETY:` comment | 3,132 |
+| Safe share of function-body lines | 26.44 % |
+| Function-body lines | 273,557 |
+| Safe function-body lines | 72,353 |
+| `unsafe` function-body lines | 201,204 |
+| `unsafe` regions | 5,497 |
+| Regions without a `SAFETY:` comment | 2,692 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 38 |
 | Modules under `#![forbid(unsafe_code)]` | 36 |
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,796 | 2,794 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 2,488 | 2,354 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,987 | 321 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -2728,7 +2728,139 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn ferrisma_fedisableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX/Win32 mutex, condition-variable, and thread initialization, in-place address stability, balanced lock ownership, single-join, NUL-terminated thread-name, and destroy-after-last-use contracts for the pointed-to OS objects. |
+| `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | `fn aom_get_blk_sse_sum_neon` | SIMD kernel | caller guarantees `x_sum` and `x2_sum` are valid for writes, `bh > 0` (and even when `bw == 4`), `bw` is 4 or a positive multiple of 8, and `data` points to `bh` readable rows of `bw` `i16` values at `stride`. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_hadamard_4x4_neon` | SIMD kernel | caller guarantees `src_diff` points to 4 readable rows of 4 `i16` elements separated by `src_stride` and `coeff` points to 16 writable `tran_low_t` elements. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_hadamard_8x8_neon` | SIMD kernel | caller guarantees `src_diff` points to 8 readable rows of 8 `i16` elements separated by `src_stride` and `coeff` points to 64 writable `tran_low_t` elements. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_hadamard_lp_8x8_neon` | SIMD kernel | caller guarantees `src_diff` points to 8 readable rows of 8 `i16` elements separated by `src_stride` and `coeff` points to 64 writable `i16` elements. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_hadamard_lp_8x8_dual_neon` | SIMD kernel | caller guarantees `src_diff` points to 8 readable rows of 16 `i16` elements separated by `src_stride` and `coeff` points to 128 writable `i16` elements. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_hadamard_lp_16x16_neon` | SIMD kernel | caller guarantees `src_diff` points to 16 readable rows of 16 `i16` elements separated by `src_stride` and `coeff` points to 256 writable `i16` elements. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_hadamard_16x16_neon` | SIMD kernel | caller guarantees `src_diff` points to 16 readable rows of 16 `i16` elements separated by `src_stride` and `coeff` points to 256 writable `tran_low_t` elements. |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_hadamard_32x32_neon` | SIMD kernel | caller guarantees `src_diff` points to 32 readable rows of 32 `i16` elements separated by `src_stride` and `coeff` points to 1024 writable `tran_low_t` elements. |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | `fn aom_fdct4x4_neon` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `final_output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
+| `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | `fn aom_highbd_hadamard_8x8_neon` | SIMD kernel | caller guarantees `src_diff` points to 8 readable rows of 8 `i16` elements separated by `src_stride` and `coeff` points to 64 writable `tran_low_t` elements. |
+| `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | `fn aom_highbd_hadamard_16x16_neon` | SIMD kernel | caller guarantees `src_diff` points to 16 readable rows of 16 `i16` elements separated by `src_stride` and `coeff` points to 256 writable `tran_low_t` elements. |
+| `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | `fn aom_highbd_hadamard_32x32_neon` | SIMD kernel | caller guarantees `src_diff` points to 32 readable rows of 32 `i16` elements separated by `src_stride` and `coeff` points to 1024 writable `tran_low_t` elements. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn highbd_dc_store_x4` | SIMD kernel | `dst` must be writable for `H` rows of `W` `u16`s separated by `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn highbd_dc_store_x8` | SIMD kernel | `dst` must be writable for `H` rows of `W` (`8`/`16`/`32`/`64`) `u16`s separated by `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn highbd_dc_load_partial_sum` | SIMD kernel | `ptr` must be readable for `N` `u16`s. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn highbd_dc_load_sum` | SIMD kernel | `ptr` must be readable for `N` `u16`s. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` and `left` must be readable for `$n` `u16`s, and `dst` must be writable for `$n` rows of `$n` `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn aom_highbd_dc_predictor_4x4_neon` | SIMD kernel | `above` and `left` must be readable for 4 `u16`s; `dst` must be writable for 4 rows of 4 `u16`s separated by `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for 4 `u16`s, `left` for `$h` `u16`s, and `dst` writable for `$h` rows of 4 `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for `$w` `u16`s, `left` for `$h` `u16`s, and `dst` writable for `$h` rows of `$w` `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `dst` must be writable for `$h` rows of 4 `u16`s separated by `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `dst` must be writable for `$h` rows of `$w` `u16`s separated by `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `left` must be readable for `$h` `u16`s, and `dst` writable for `$h` rows of 4 `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `left` must be readable for `$h` `u16`s, and `dst` writable for `$h` rows of `$w` `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for 4 `u16`s, and `dst` writable for `$h` rows of 4 `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for `$w` `u16`s, and `dst` writable for `$h` rows of `$w` `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for 4 `u16`s, and `dst` writable for `$h` rows of 4 `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for `$w` `u16`s, and `dst` writable for `$h` rows of `$w` `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `left` must be readable for `$h` `u16`s, and `dst` writable for `$h` rows of `$w` `u16`s at `stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn highbd_paeth_4_x_h_neon` | SIMD kernel | `top_row` must be readable at `-1..W`, `left_column` readable for `H` `u16`s, `dst` writable for `H` rows of `W` `u16`s at `stride`, and `dst` must not overlap `left_column`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn highbd_paeth_8_x_h_neon` | SIMD kernel | `top_row` must be readable at `-1..8`, `left_column` readable for `H` `u16`s, `dst` writable for `H` rows of 8 `u16`s at `stride`, and `dst` must not overlap `left_column`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn highbd_paeth_wide_x_h_neon` | SIMD kernel | `top_row` must be readable at `-1..(N * 8)`, `left_column` readable for `H` `u16`s, `dst` writable for `H` rows of `N * 8` `u16`s at `stride`, and `dst` must not overlap `left_column`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable at `-1..W`, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of width `W` at `stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable at `-1..($n * 8)`, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of `$n * 8` `u16`s at `stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for 4 `u16`s, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of 4 `u16`s at `y_stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for 8 `u16`s, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of 8 `u16`s at `y_stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for `$w` `u16`s, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of `$w` `u16`s at `y_stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for 4 `u16`s, `left` readable at `$h - 1`, and `dst` writable for `$h` rows of 4 `u16`s at `y_stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for 8 `u16`s, `left` readable at `$h - 1`, and `dst` writable for `$h` rows of 8 `u16`s at `y_stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable for `$n * 8` `u16`s, `left` readable at `$h - 1`, and `dst` writable for `$h` rows of `$n * 8` `u16`s at `y_stride`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable at index 3, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of 4 `u16`s at `y_stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable at index 7, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of 8 `u16`s at `y_stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn $name` | SIMD kernel | `above` must be readable at `$w - 1`, `left` readable for `$h` `u16`s, `dst` writable for `$h` rows of `$w` `u16`s at `y_stride`, and `dst` must not overlap `left`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn av1_highbd_dr_prediction_z1_neon` | SIMD kernel | `dst` must be writable for `bh` rows of `bw` `u16`s separated by `stride` (`bw`, `bh` multiples of 4), and `above` must be readable through `(bw + bh - 1) << (upsample_above != 0)` plus the trailing SIMD vector span required by AV1's padded `above_row` buffer. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn av1_highbd_dr_prediction_z2_neon` | SIMD kernel | `dst` must be writable for `bh` rows of `bw` `u16`s separated by `stride`, and `above`/`left` must be readable over the padded negative and positive ranges required by AV1's zone-2 directional predictor for `(bw, bh)` and `(upsample_above, upsample_left)`. |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | `fn av1_highbd_dr_prediction_z3_neon` | SIMD kernel | `dst` must be writable for `bh` rows of `bw` `u16`s separated by `stride` (`bw`, `bh` multiples of 4), and `left` must be readable through `(bw + bh - 1) << (upsample_left != 0)` plus the trailing SIMD vector span required by AV1's padded `left_col` buffer. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_4_neon` | SIMD kernel | caller guarantees `s` allows reading and writing 4 `u16` elements at rows `[-2, +2)` separated by `pitch`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_4_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-4 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_4_neon` | SIMD kernel | caller guarantees `s` allows reading and writing 4 rows spanning `[-2, +2)` `u16` elements around each row origin separated by `pitch`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_4_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-4 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_6_neon` | SIMD kernel | caller guarantees `s` allows reading 4 `u16` elements at rows `[-3, +3)` and writing at rows `[-2, +2)` separated by `pitch`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_6_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-6 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_6_neon` | SIMD kernel | caller guarantees `s` allows reading 8 `u16` elements from `s - 3` (2-element overread) and writing 4 `u16` elements at `[-2, +2)` across 4 rows separated by `pitch`, and `blimit`, `limit`, and `thresh` are readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_6_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-6 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_8_neon` | SIMD kernel | caller guarantees `s` allows reading 4 `u16` elements at rows `[-4, +4)` and writing at rows `[-3, +3)` separated by `pitch`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_8_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-8 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_8_neon` | SIMD kernel | caller guarantees `s` allows reading and writing 4 rows spanning `[-4, +4)` `u16` elements around each row origin separated by `pitch`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_8_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-8 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_14_neon` | SIMD kernel | caller guarantees `s` allows reading 4 `u16` elements at rows `[-7, +7)` and writing at rows `[-6, +6)` separated by `pitch`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_horizontal_14_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-14 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_14_neon` | SIMD kernel | caller guarantees `s` allows reading and writing 4 rows spanning `[-8, +8)` `u16` elements around each row origin separated by `pitch`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | `fn aom_highbd_lpf_vertical_14_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-14 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/highbd_quantize_neon.rs` | `fn dispatch_highbd_quantize_b` | SIMD kernel | forwarded from the exported RTCD entry points below, which guarantee `n_coeffs > 8` (multiple of 8), 4-element parameter tables, `n_coeffs`-element `coeff_ptr`/`iscan`/`qcoeff_ptr`/`dqcoeff_ptr`, and writable `eob_ptr`. |
+| `simd/aom_dsp/arm/highbd_quantize_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `n_coeffs > 8` (multiple of 8), `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 4 readable `i16` values, `coeff_ptr` and `iscan` point to `n_coeffs` readable elements, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` writable elements, and `eob_ptr` is valid for writes. |
+| `simd/aom_dsp/arm/highbd_quantize_neon.rs` | `fn dispatch_highbd_quantize_b_adaptive` | SIMD kernel | forwarded from the exported adaptive RTCD entry points below, which guarantee `n_coeffs > 8` (multiple of 8), 4-element parameter tables, `n_coeffs`-element `coeff_ptr`/`scan`/`iscan`/`qcoeff_ptr`/ `dqcoeff_ptr`, and writable `eob_ptr`. |
+| `simd/aom_dsp/arm/highbd_quantize_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `n_coeffs > 8` (multiple of 8), `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, and `dequant_ptr` each point to at least 4 readable `i16` values, `coeff_ptr`, `scan`, and `iscan` point to `n_coeffs` readable elements, `qcoeff_ptr` and `dqcoeff_ptr` point to `n_coeffs` writable elements, and `eob_ptr` is valid for writes. |
+| `simd/aom_dsp/arm/highbd_sse_neon.rs` | `fn aom_highbd_sse_neon` | SIMD kernel | caller guarantees `width > 0` and `height > 0`, and `src8`/`ref8` encode valid `u16` pointers (via `CONVERT_TO_SHORTPTR`) to `height` readable rows of `width` `u16` elements (padded to 8-element blocks for non-standard widths) at `src_stride`/`ref_stride`. |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | `fn highbd_variance_dispatch` | SIMD kernel | forwarded from the exported `aom_highbd_*_variance*_neon` entry points below, which guarantee `src_ptr` and `ref_ptr` encode valid `u16` pointers (via `CONVERT_TO_SHORTPTR`) to `H` readable rows of `W` `u16` elements at `src_stride`/`ref_stride` and `sse` is valid for writes. |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `src_ptr` and `ref_ptr` encode valid `u16` pointers (via `CONVERT_TO_SHORTPTR`) to `$h` readable rows of `$w` `u16` values at `src_stride`/`ref_stride` and `sse` is valid for writes. |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | `fn highbd_mse_dispatch` | SIMD kernel | forwarded from `aom_highbd_*_mse*_neon` below, which guarantee `src_ptr` and `ref_ptr` encode valid `u16` pointers (via `CONVERT_TO_SHORTPTR`) to `H` readable rows of `W` `u16` elements at `src_stride`/`ref_stride` and `sse` is valid for writes. |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `src_ptr` and `ref_ptr` encode valid `u16` pointers (via `CONVERT_TO_SHORTPTR`) to `$h` readable rows of `$w` `u16` values at `src_stride`/`ref_stride` and `sse` is valid for writes. |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | `fn aom_mse_wxh_16bit_highbd_neon` | SIMD kernel | caller guarantees `(w, h)` is in `{4, 8} x {4, 8}` and `dst`/`src` point to `h` readable rows of `w` `u16` values at `dstride`/`sstride`. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn dc_load_partial_sum` | SIMD kernel | caller guarantees `ptr` points to `n` readable `u8` elements. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn dc_load_full_sum` | SIMD kernel | caller guarantees `ptr` points to `n` readable `u8` elements. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn fill_narrow_u8` | SIMD kernel | caller guarantees `dst` points to `h` writable rows of `w` (`4` or `8`) bytes. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn fill_wide_u8` | SIMD kernel | caller guarantees `dst` points to `h` writable rows of `w` (`16`/`32`/`64`) bytes. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to 4 writable rows of 4 `u8` elements at `stride`, and `above`/`left` each point to 4 readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to 8 writable rows of 8 `u8` elements at `stride`, and `above`/`left` each point to 8 readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$n` writable rows of `$n` `u8` elements at `stride`, and `above`/`left` each point to `$n` readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `stride`, `above` points to `$w` readable `u8`s, and `left` points to `$h` readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `stride`. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `stride` and `left` points to `$h` readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `stride` and `above` points to `$w` readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `stride` and `above` points to `$w` readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn h_store_narrow_chunk` | SIMD kernel | caller guarantees `dst` points to `N` writable rows of `w` (`4` or `8`) bytes. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn h_store_wide_chunk` | SIMD kernel | caller guarantees `dst` points to `N` writable rows of `w` (`16`/`32`/`64`) bytes. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `stride` and `left` points to `$h` readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `y_stride`, `above` points to `$w` readable `u8`s, `left` points to `$h` readable `u8`s, and `dst` does not overlap `left`. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `y_stride`, `above` points to `$w` readable `u8`s, and `left` points to `$h` readable `u8`s. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `y_stride`, `above` points to `$w` readable `u8`s, `left` points to `$h` readable `u8`s, and `dst` does not overlap `left`. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `dst` points to `$h` writable rows of `$w` `u8` elements at `stride`, `above` is readable at `[-1, $w)` (including the top-left pixel at `above.offset(-1)`), `left` points to `$h` readable `u8`s, and `dst` does not overlap `left`. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn av1_dr_prediction_z1_neon` | SIMD kernel | caller guarantees `bw` is in `{4, 8, 16, 32, 64}`, `bh > 0`, `dx > 0`, `dst` points to `bh` writable rows of `bw` `u8`s at `stride`, and `above` holds the full directional reference span for `(bw, bh, upsample_above)`. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn av1_dr_prediction_z2_neon` | SIMD kernel | caller guarantees `dx > 0`, `dy > 0`, `dst` points to `bh` writable rows of `bw` `u8`s at `stride`, and `above`/`left` hold the padded negative- indexed reference spans (`left.offset(-2)` / `left.offset(-1)` and `above` up to `bw`) required by AV1 zone-2 directional prediction. |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | `fn av1_dr_prediction_z3_neon` | SIMD kernel | caller guarantees `dx == 1`, `dy > 0`, `(bw, bh)` is a valid AV1 block size, `dst` points to `bh` writable rows of `bw` `u8`s at `stride`, and `left` holds the full directional reference span for `(bw, bh, upsample_left)`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_14_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 rows spanning `[-8, +8)` bytes around each row origin separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_14_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-14 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_14_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 rows spanning `[-8, +8)` bytes around each row origin separated by `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_8_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 rows spanning `[-4, +4)` bytes around each row origin separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_8_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-8 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_8_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 rows spanning `[-4, +4)` bytes around each row origin separated by `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_6_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 rows spanning `[-4, +4)` bytes around each row origin separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_6_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-6 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_6_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 rows spanning `[-4, +4)` bytes around each row origin separated by `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_4_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 rows spanning `[-2, +2)` bytes around each row origin separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_4_dual_neon` | SIMD kernel | caller guarantees `s` allows two consecutive vertical-4 filter spans at `0` and `4 * pitch` rows, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_vertical_4_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 rows spanning `[-2, +2)` bytes around each row origin separated by `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_14_neon` | SIMD kernel | caller guarantees `src` allows reading 4 bytes at rows `[-7, +7)` and writing 4 bytes at rows `[-6, +6)` separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_14_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-14 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_14_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 columns across rows `[-7, +7)` at `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_8_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 bytes at rows `[-4, +4)` separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_8_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-8 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_8_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 columns across rows `[-4, +4)` at `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_6_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 bytes at rows `[-3, +3)` separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_6_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-6 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_6_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 columns across rows `[-3, +3)` at `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_4_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 bytes at rows `[-2, +2)` separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_4_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-4 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_4_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 columns across rows `[-2, +2)` at `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/sse_neon.rs` | `fn aom_sse_neon` | SIMD kernel | caller guarantees `width > 0` and `height > 0` (even when `width == 4`, `width == 16`, or `(width & 7) in 1..5`), and `src`/`ref_` each point to `height` readable rows of at least `width` bytes (rounded up to 8-byte blocks when `(width & 7) >= 5`) at `src_stride`/`ref_stride`. |
+| `simd/aom_dsp/arm/subtract_neon.rs` | `fn aom_subtract_block_neon` | SIMD kernel | caller guarantees `rows > 0`, `cols > 0` (multiple of 32 when > 16, 16 when > 8, 8 when > 4), `src` and `pred` each point to `rows` readable rows of `cols` `u8` values at their strides, and `diff` points to `rows` writable rows of `cols` `i16` values at `diff_stride`. |
+| `simd/aom_dsp/arm/subtract_neon.rs` | `fn aom_highbd_subtract_block_neon` | SIMD kernel | caller guarantees `rows > 0` (even when `cols <= 8`), `cols` is 4, 8, 16, or a positive multiple of 16, `src8` and `pred8` encode valid `u16` pointers (via `CONVERT_TO_SHORTPTR`) to `rows` readable rows of `cols` `u16` values at their strides, and `diff` points to `rows` writable rows of `cols` `i16` values at `diff_stride`. |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | `fn aom_sum_squares_2d_i16_neon` | SIMD kernel | caller guarantees `src` points to `height` readable rows of `width` `i16` values separated by `stride` elements. |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | `fn aom_sum_sse_2d_i16_neon` | SIMD kernel | caller guarantees `src` points to `height` readable rows of `width` `i16` values separated by `stride` elements, and `sum` is valid, aligned, and non-overlapping with `src` for reads and writes. |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | `fn aom_sum_squares_i16_neon` | SIMD kernel | caller guarantees `src` points to `n` readable `i16` values. |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | `fn aom_var_2d_u8_neon` | SIMD kernel | caller guarantees `width > 0`, `height > 0`, and `src` points to `height` readable rows of `width` `u8` values separated by `src_stride`. |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | `fn aom_var_2d_u16_neon` | SIMD kernel | caller guarantees `width > 0`, `height > 0`, and `src` encodes a valid `u16` pointer (via `CONVERT_TO_SHORTPTR`) to `height` readable rows of `width` `u16` values separated by `src_stride`. |
+| `simd/aom_dsp/arm/variance_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `src` and `ref_` each point to `$h` readable rows of `$w` `u8` values at `src_stride`/`ref_stride` and `sse` is valid for writes. |
+| `simd/aom_dsp/arm/variance_neon.rs` | `fn aom_get_var_sse_sum_8x8_quad_neon` | SIMD kernel | caller guarantees `src` and `ref_` each point to 8 readable rows of 32 `u8` values at `src_stride`/`ref_stride`, `sse8x8`, `sum8x8`, `var8x8`, `tot_sse`, and `tot_sum` are valid, properly aligned, non-overlapping writable outputs. |
+| `simd/aom_dsp/arm/variance_neon.rs` | `fn aom_get_var_sse_sum_16x16_dual_neon` | SIMD kernel | caller guarantees `src` and `ref_` each point to 16 readable rows of 32 `u8` values at `src_stride`/`ref_stride`, `sse16x16`, `var16x16`, `tot_sse`, and `tot_sum` are valid, properly aligned, non-overlapping writable outputs. |
+| `simd/aom_dsp/arm/variance_neon.rs` | `fn $name` | SIMD kernel | caller guarantees `src` and `ref_` each point to `$h` readable rows of `$w` `u8` values at `src_stride`/`ref_stride` and `sse` is valid for writes. |
+| `simd/aom_dsp/arm/variance_neon.rs` | `fn mse_wxh_16bit` | SIMD kernel | forwarded from `aom_mse_wxh_16bit_neon` and `aom_mse_16xh_16bit_neon`, which guarantee `(w, h)` is in `{4, 8} x {4, 8}` and `dst`/`src` point to `h` readable rows of `w` elements at `dstride`/`sstride`. |
+| `simd/aom_dsp/arm/variance_neon.rs` | `fn aom_mse_wxh_16bit_neon` | SIMD kernel | caller guarantees `(w, h)` is in `{4, 8} x {4, 8}` and `dst`/`src` point to `h` readable rows of `w` elements at `dstride`/`sstride`. |
+| `simd/aom_dsp/arm/variance_neon.rs` | `fn aom_mse_16xh_16bit_neon` | SIMD kernel | caller guarantees `(w, h)` is in `{4, 8} x {4, 8}`, `dst` points to `h` readable rows of 16 `u8` elements at `dstride`, and `src` points to `16 * h` readable `u16` elements packed as `16 / w` contiguous `w x h` blocks. |
 | `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | `fn aom_fdct4x4_sse2` | SIMD kernel | `input` points to 4 rows of 4 `i16` values separated by `stride` elements and `output` points to 16 writable `tran_low_t` elements, matching the C ABI of `aom_fdct4x4` in `aom_dsp_rtcd_defs.pl`. |
 
 ## Modules with `unsafe` regions
@@ -2894,23 +3026,23 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/wedge_utils.rs` | 3 | 0 | 39 | 34 | translated C |
 | `libaom/third_party/vector/vector.rs` | 10 | 0 | 35 | 115 | translated C |
 | `platform.rs` | 5 | 0 | 19 | 190 | foreign call |
-| `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
-| `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 7 | 32 | 184 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | 93 | 93 | 3 | 1,338 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | 34 | 34 | 0 | 729 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_quantize_neon.rs` | 14 | 14 | 0 | 210 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_sse_neon.rs` | 10 | 10 | 0 | 184 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_variance_neon.rs` | 20 | 20 | 0 | 202 | SIMD kernel |
-| `simd/aom_dsp/arm/intrapred_neon.rs` | 166 | 166 | 23 | 1,464 | SIMD kernel |
-| `simd/aom_dsp/arm/loopfilter_neon.rs` | 39 | 39 | 0 | 615 | SIMD kernel |
+| `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 1 | 0 | 65 | 16 | SIMD kernel |
+| `simd/aom_dsp/arm/hadamard_neon.rs` | 8 | 0 | 173 | 68 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 3 | 0 | 73 | 36 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | 34 | 0 | 1,004 | 208 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | 16 | 0 | 527 | 165 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_quantize_neon.rs` | 4 | 0 | 269 | 51 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_sse_neon.rs` | 1 | 0 | 160 | 15 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | 5 | 0 | 151 | 26 | SIMD kernel |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | 22 | 0 | 1,137 | 189 | SIMD kernel |
+| `simd/aom_dsp/arm/loopfilter_neon.rs` | 24 | 0 | 460 | 184 | SIMD kernel |
 | `simd/aom_dsp/arm/mem_neon.rs` | 107 | 107 | 0 | 896 | SIMD kernel |
-| `simd/aom_dsp/arm/sse_neon.rs` | 11 | 11 | 0 | 140 | SIMD kernel |
-| `simd/aom_dsp/arm/subtract_neon.rs` | 2 | 2 | 0 | 168 | SIMD kernel |
+| `simd/aom_dsp/arm/sse_neon.rs` | 1 | 0 | 144 | 20 | SIMD kernel |
+| `simd/aom_dsp/arm/subtract_neon.rs` | 2 | 0 | 231 | 23 | SIMD kernel |
 | `simd/aom_dsp/arm/sum_neon.rs` | 25 | 25 | 0 | 71 | SIMD kernel |
-| `simd/aom_dsp/arm/sum_squares_neon.rs` | 18 | 18 | 0 | 380 | SIMD kernel |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | 5 | 0 | 442 | 43 | SIMD kernel |
 | `simd/aom_dsp/arm/transpose_neon.rs` | 44 | 44 | 0 | 484 | SIMD kernel |
-| `simd/aom_dsp/arm/variance_neon.rs` | 17 | 17 | 0 | 263 | SIMD kernel |
+| `simd/aom_dsp/arm/variance_neon.rs` | 7 | 0 | 234 | 43 | SIMD kernel |
 | `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 3 | 3 | 44 | 3 | SIMD kernel |
 | `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 4 | 4 | 3 | 4 | SIMD kernel |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | 11 | 11 | 0 | 501 | SIMD kernel |

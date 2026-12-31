@@ -18,102 +18,183 @@
 // Translation notes:
 // - The function-generating C macros become macro_rules! that receive the
 //   generated function and helper names explicitly.
-// - `aom_memset16` (aom_mem/aom_mem.h) and `smooth_weights_u16`
-//   (aom_dsp/intrapred_common.h) are header-local in the original and are
-//   transcribed below.
-// - The variable-length `left_data[bh + 1]` array of the zone 2 predictors
-//   becomes a fixed-size array of the same length.
+// - `smooth_weights_u16` (aom_dsp/intrapred_common.h) is split into fixed-size
+//   per-dimension arrays so all inner loops index with zero bounds checks.
+// - Pure NEON computation and lookup-table helpers are safe `fn`s; only the
+//   raw-pointer RTCD entry points and thin strided load/store boundaries use
+//   `unsafe`.
 use core::arch::aarch64::*;
+use core::mem::MaybeUninit;
 
-use crate::aom_ports::bitops::get_msb;
-use crate::simd::aom_dsp__arm__mem_neon::*;
-use crate::simd::aom_dsp__arm__sum_neon::*;
-use crate::simd::aom_dsp__arm__transpose_neon::*;
+use crate::simd::aom_dsp__arm__highbd_loopfilter_neon::{transpose_u16_4x4, transpose_u16_4x8};
+use crate::simd::aom_dsp__arm__intrapred_neon::{load_u8x16_arr, load_u8x8_arr};
 
 // Transcribed from upstream/aom/aom_dsp/intrapred_common.h.
 const SMOOTH_WEIGHT_LOG2_SCALE: i32 = 8;
 
 // Transcribed from upstream/aom/aom_dsp/intrapred_common.h (header-local
-// `static const` table).
+// `static const` table), partitioned by block dimension for fixed-size indexing.
 #[rustfmt::skip]
-static smooth_weights_u16: [u16; 124] = [
-    // block dimension = 4
-    255, 149, 85, 64,
-    // block dimension = 8
-    255, 197, 146, 105, 73, 50, 37, 32,
-    // block dimension = 16
+const SMOOTH_WEIGHTS_4: [u16; 4] = [255, 149, 85, 64];
+
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_8: [u16; 8] = [255, 197, 146, 105, 73, 50, 37, 32];
+
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_16: [u16; 16] = [
     255, 225, 196, 170, 145, 123, 102, 84, 68, 54, 43, 33, 26, 20, 17, 16,
-    // block dimension = 32
+];
+
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_32: [u16; 32] = [
     255, 240, 225, 210, 196, 182, 169, 157, 145, 133, 122, 111, 101, 92, 83, 74,
     66, 59, 52, 45, 39, 34, 29, 25, 21, 17, 14, 12, 10, 9, 8, 8,
-    // block dimension = 64
+];
+
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_64: [u16; 64] = [
     255, 248, 240, 233, 225, 218, 210, 203, 196, 189, 182, 176, 169, 163, 156,
     150, 144, 138, 133, 127, 121, 116, 111, 106, 101, 96, 91, 86, 82, 77, 73, 69,
     65, 61, 57, 54, 50, 47, 44, 41, 38, 35, 32, 29, 27, 25, 22, 20, 18, 16, 15,
     13, 12, 10, 9, 8, 7, 6, 6, 5, 5, 4, 4, 4,
 ];
 
-// Transcribed from upstream/aom/aom_mem/aom_mem.h.
-#[inline(always)]
-unsafe fn aom_memset16(dest: *mut u16, val: i32, length: usize) {
-    let mut dest16 = dest;
-    for _ in 0..length {
-        *dest16 = val as u16;
-        dest16 = dest16.add(1);
-    }
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_8_X4: [[u16; 4]; 2] = [
+    [255, 197, 146, 105],
+    [73, 50, 37, 32],
+];
+
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_16_X4: [[u16; 4]; 4] = [
+    [255, 225, 196, 170],
+    [145, 123, 102, 84],
+    [68, 54, 43, 33],
+    [26, 20, 17, 16],
+];
+
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_32_X4: [[u16; 4]; 8] = [
+    [255, 240, 225, 210],
+    [196, 182, 169, 157],
+    [145, 133, 122, 111],
+    [101, 92, 83, 74],
+    [66, 59, 52, 45],
+    [39, 34, 29, 25],
+    [21, 17, 14, 12],
+    [10, 9, 8, 8],
+];
+
+#[rustfmt::skip]
+const SMOOTH_WEIGHTS_64_X4: [[u16; 4]; 16] = [
+    [255, 248, 240, 233],
+    [225, 218, 210, 203],
+    [196, 189, 182, 176],
+    [169, 163, 156, 150],
+    [144, 138, 133, 127],
+    [121, 116, 111, 106],
+    [101, 96, 91, 86],
+    [82, 77, 73, 69],
+    [65, 61, 57, 54],
+    [50, 47, 44, 41],
+    [38, 35, 32, 29],
+    [27, 25, 22, 20],
+    [18, 16, 15, 13],
+    [12, 10, 9, 8],
+    [7, 6, 6, 5],
+    [5, 4, 4, 4],
+];
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_u16x4_arr(a: &[u16; 4]) -> uint16x4_t {
+    let v = (a[0] as u64) | ((a[1] as u64) << 16) | ((a[2] as u64) << 32) | ((a[3] as u64) << 48);
+    vreinterpret_u16_u64(vcreate_u64(v))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_u16x8_arr(a: &[u16; 8]) -> uint16x8_t {
+    let lo = (a[0] as u64) | ((a[1] as u64) << 16) | ((a[2] as u64) << 32) | ((a[3] as u64) << 48);
+    let hi = (a[4] as u64) | ((a[5] as u64) << 16) | ((a[6] as u64) << 32) | ((a[7] as u64) << 48);
+    vreinterpretq_u16_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_s16x4_arr(a: &[i16; 4]) -> int16x4_t {
+    let v = ((a[0] as u16) as u64)
+        | (((a[1] as u16) as u64) << 16)
+        | (((a[2] as u16) as u64) << 32)
+        | (((a[3] as u16) as u64) << 48);
+    vreinterpret_s16_u64(vcreate_u64(v))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_s16x8_arr(a: &[i16; 8]) -> int16x8_t {
+    let lo = ((a[0] as u16) as u64)
+        | (((a[1] as u16) as u64) << 16)
+        | (((a[2] as u16) as u64) << 32)
+        | (((a[3] as u16) as u64) << 48);
+    let hi = ((a[4] as u16) as u64)
+        | (((a[5] as u16) as u64) << 16)
+        | (((a[6] as u16) as u64) << 32)
+        | (((a[7] as u16) as u64) << 48);
+    vreinterpretq_s16_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
 }
 
 // -----------------------------------------------------------------------------
 // DC
 
-#[inline(always)]
-unsafe fn highbd_dc_store_4xh(dst: *mut u16, stride: isize, h: i32, dc: uint16x4_t) {
-    for i in 0..h {
-        vst1_u16(dst.offset(i as isize * stride), dc);
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_fill_rows<const W: usize, const H: usize>(
+    dc4: uint16x4_t,
+    dc8: uint16x8_t,
+    mut store_4: impl FnMut(usize, uint16x4_t),
+    mut store_8: impl FnMut(usize, usize, uint16x8_t),
+) {
+    if W == 4 {
+        for r in 0..H {
+            store_4(r, dc4);
+        }
+    } else {
+        for r in 0..H {
+            let mut c = 0;
+            while c < W {
+                store_8(r, c, dc8);
+                c += 8;
+            }
+        }
     }
 }
 
+// SAFETY: `dst` must be writable for `H` rows of `W` `u16`s separated by `stride`.
 #[inline(always)]
-unsafe fn highbd_dc_store_8xh(dst: *mut u16, stride: isize, h: i32, dc: uint16x8_t) {
-    for i in 0..h {
-        vst1q_u16(dst.offset(i as isize * stride), dc);
-    }
+unsafe fn highbd_dc_store_x4<const H: usize>(dst: *mut u16, stride: isize, dc: uint16x4_t) {
+    highbd_dc_fill_rows::<4, H>(
+        dc,
+        vdupq_n_u16(0),
+        |r, v| vst1_u16(dst.offset(r as isize * stride), v),
+        |_, _, _| {},
+    );
 }
 
+// SAFETY: `dst` must be writable for `H` rows of `W` (`8`/`16`/`32`/`64`) `u16`s separated by `stride`.
 #[inline(always)]
-unsafe fn highbd_dc_store_16xh(dst: *mut u16, stride: isize, h: i32, dc: uint16x8_t) {
-    for i in 0..h {
-        vst1q_u16(dst.offset(i as isize * stride), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 8), dc);
-    }
+unsafe fn highbd_dc_store_x8<const W: usize, const H: usize>(dst: *mut u16, stride: isize, dc: uint16x8_t) {
+    highbd_dc_fill_rows::<W, H>(
+        vdup_n_u16(0),
+        dc,
+        |_, _| {},
+        |r, c, v| vst1q_u16(dst.offset(r as isize * stride).add(c), v),
+    );
 }
 
-#[inline(always)]
-unsafe fn highbd_dc_store_32xh(dst: *mut u16, stride: isize, h: i32, dc: uint16x8_t) {
-    for i in 0..h {
-        vst1q_u16(dst.offset(i as isize * stride), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 8), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 16), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 24), dc);
-    }
-}
-
-#[inline(always)]
-unsafe fn highbd_dc_store_64xh(dst: *mut u16, stride: isize, h: i32, dc: uint16x8_t) {
-    for i in 0..h {
-        vst1q_u16(dst.offset(i as isize * stride), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 8), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 16), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 24), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 32), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 40), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 48), dc);
-        vst1q_u16(dst.offset(i as isize * stride + 56), dc);
-    }
-}
-
-#[inline(always)]
-unsafe fn horizontal_add_and_broadcast_long_u16x8(a: uint16x8_t) -> uint32x4_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn horizontal_add_and_broadcast_long_u16x8(a: uint16x8_t) -> uint32x4_t {
     // Need to assume input is up to 16 bits wide from dc 64x64 partial sum, so
     // promote first.
     let b = vpaddlq_u16(a);
@@ -121,62 +202,113 @@ unsafe fn horizontal_add_and_broadcast_long_u16x8(a: uint16x8_t) -> uint32x4_t {
     vpaddq_u32(c, c)
 }
 
-#[inline(always)]
-unsafe fn highbd_dc_load_partial_sum_4(left: *const u16) -> uint16x8_t {
-    // Nothing to do since sum is already one vector, but saves needing to
-    // special case w=4 or h=4 cases. The combine will be zero cost for a sane
-    // compiler since vld1 already sets the top half of a vector to zero as part
-    // of the operation.
-    vcombine_u16(vld1_u16(left), vdup_n_u16(0))
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_partial_sum_16(a: [uint16x8_t; 2]) -> uint16x8_t {
+    vaddq_u16(a[0], a[1]) // up to 13 bits
 }
 
-#[inline(always)]
-unsafe fn highbd_dc_load_partial_sum_8(left: *const u16) -> uint16x8_t {
-    // Nothing to do since sum is already one vector, but saves needing to
-    // special case w=8 or h=8 cases.
-    vld1q_u16(left)
-}
-
-#[inline(always)]
-unsafe fn highbd_dc_load_partial_sum_16(left: *const u16) -> uint16x8_t {
-    let a0 = vld1q_u16(left.add(0)); // up to 12 bits
-    let a1 = vld1q_u16(left.add(8));
-    vaddq_u16(a0, a1) // up to 13 bits
-}
-
-#[inline(always)]
-unsafe fn highbd_dc_load_partial_sum_32(left: *const u16) -> uint16x8_t {
-    let a0 = vld1q_u16(left.add(0)); // up to 12 bits
-    let a1 = vld1q_u16(left.add(8));
-    let a2 = vld1q_u16(left.add(16));
-    let a3 = vld1q_u16(left.add(24));
-    let b0 = vaddq_u16(a0, a1); // up to 13 bits
-    let b1 = vaddq_u16(a2, a3);
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_partial_sum_32(a: [uint16x8_t; 4]) -> uint16x8_t {
+    let b0 = vaddq_u16(a[0], a[1]); // up to 13 bits
+    let b1 = vaddq_u16(a[2], a[3]);
     vaddq_u16(b0, b1) // up to 14 bits
 }
 
-#[inline(always)]
-unsafe fn highbd_dc_load_partial_sum_64(left: *const u16) -> uint16x8_t {
-    let a0 = vld1q_u16(left.add(0)); // up to 12 bits
-    let a1 = vld1q_u16(left.add(8));
-    let a2 = vld1q_u16(left.add(16));
-    let a3 = vld1q_u16(left.add(24));
-    let a4 = vld1q_u16(left.add(32));
-    let a5 = vld1q_u16(left.add(40));
-    let a6 = vld1q_u16(left.add(48));
-    let a7 = vld1q_u16(left.add(56));
-    let b0 = vaddq_u16(a0, a1); // up to 13 bits
-    let b1 = vaddq_u16(a2, a3);
-    let b2 = vaddq_u16(a4, a5);
-    let b3 = vaddq_u16(a6, a7);
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_partial_sum_64(a: [uint16x8_t; 8]) -> uint16x8_t {
+    let b0 = vaddq_u16(a[0], a[1]); // up to 13 bits
+    let b1 = vaddq_u16(a[2], a[3]);
+    let b2 = vaddq_u16(a[4], a[5]);
+    let b3 = vaddq_u16(a[6], a[7]);
     let c0 = vaddq_u16(b0, b1); // up to 14 bits
     let c1 = vaddq_u16(b2, b3);
     vaddq_u16(c0, c1) // up to 15 bits
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_4x4(a: uint16x4_t, l: uint16x4_t) -> uint16x4_t {
+    let mut sum = vpadd_u16(a, l); // up to 13 bits
+    sum = vpadd_u16(sum, sum); // up to 14 bits
+    sum = vpadd_u16(sum, sum);
+    vrshr_n_u16::<3>(sum)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_square<const SHIFT: i32>(a: uint16x8_t, l: uint16x8_t) -> uint16x8_t {
+    let sum = horizontal_add_and_broadcast_long_u16x8(vaddq_u16(a, l));
+    let dc0 = vrshrn_n_u32::<SHIFT>(sum);
+    vdupq_lane_u16::<0>(dc0)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_from_sum_x4<const SHIFT: i32>(sum: uint32x4_t) -> uint16x4_t {
+    vdup_lane_u16::<0>(vrshrn_n_u32::<SHIFT>(sum))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_from_sum_x8<const SHIFT: i32>(sum: uint32x4_t) -> uint16x8_t {
+    vdupq_lane_u16::<0>(vrshrn_n_u32::<SHIFT>(sum))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_sum_4_vec(a: uint16x4_t) -> uint32x4_t {
+    let b = vpadd_u16(a, a); // up to 13 bits
+    vcombine_u32(vpaddl_u16(b), vdup_n_u32(0))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_partial_sum_dispatch<const N: usize>(
+    mut load_4: impl FnMut() -> uint16x4_t,
+    mut load_8: impl FnMut(usize) -> uint16x8_t,
+) -> uint16x8_t {
+    match N {
+        4 => vcombine_u16(load_4(), vdup_n_u16(0)),
+        8 => load_8(0),
+        16 => highbd_dc_partial_sum_16([load_8(0), load_8(8)]),
+        32 => highbd_dc_partial_sum_32([load_8(0), load_8(8), load_8(16), load_8(24)]),
+        _ => highbd_dc_partial_sum_64(core::array::from_fn(|i| load_8(i * 8))),
+    }
+}
+
+// SAFETY: `ptr` must be readable for `N` `u16`s.
+#[inline(always)]
+unsafe fn highbd_dc_load_partial_sum<const N: usize>(ptr: *const u16) -> uint16x8_t {
+    highbd_dc_partial_sum_dispatch::<N>(|| vld1_u16(ptr), |i| vld1q_u16(ptr.add(i)))
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_sum_dispatch<const N: usize>(
+    mut load_4: impl FnMut() -> uint16x4_t,
+    load_8: impl FnMut(usize) -> uint16x8_t,
+) -> uint32x4_t {
+    if N == 4 {
+        highbd_dc_sum_4_vec(load_4())
+    } else {
+        horizontal_add_and_broadcast_long_u16x8(highbd_dc_partial_sum_dispatch::<N>(load_4, load_8))
+    }
+}
+
+// SAFETY: `ptr` must be readable for `N` `u16`s.
+#[inline(always)]
+unsafe fn highbd_dc_load_sum<const N: usize>(ptr: *const u16) -> uint32x4_t {
+    highbd_dc_sum_dispatch::<N>(|| vld1_u16(ptr), |i| vld1q_u16(ptr.add(i)))
+}
+
 // #define HIGHBD_DC_PREDICTOR(w, h, shift)
 macro_rules! highbd_dc_predictor {
-    ($name:ident, $load_w:ident, $load_h:ident, $store:ident, $h:literal, $shift:literal) => {
+    ($name:ident, $n:literal, $shift:literal) => {
+        // SAFETY: `above` and `left` must be readable for `$n` `u16`s, and
+        // `dst` must be writable for `$n` rows of `$n` `u16`s at `stride`.
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -184,15 +316,17 @@ macro_rules! highbd_dc_predictor {
             left: *const u16,
             _bd: i32,
         ) {
-            let a = $load_w(above);
-            let l = $load_h(left);
-            let sum = horizontal_add_and_broadcast_long_u16x8(vaddq_u16(a, l));
-            let dc0 = vrshrn_n_u32::<$shift>(sum);
-            $store(dst, stride, $h, vdupq_lane_u16::<0>(dc0));
+            let dc = highbd_dc_square::<$shift>(
+                highbd_dc_load_partial_sum::<$n>(above),
+                highbd_dc_load_partial_sum::<$n>(left),
+            );
+            highbd_dc_store_x8::<$n, $n>(dst, stride, dc);
         }
     };
 }
 
+// SAFETY: `above` and `left` must be readable for 4 `u16`s; `dst` must be
+// writable for 4 rows of 4 `u16`s separated by `stride`.
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x4_neon(
     dst: *mut u16,
     stride: isize,
@@ -200,23 +334,13 @@ pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x4_neon(
     left: *const u16,
     _bd: i32,
 ) {
-    // In the rectangular cases we simply extend the shorter vector to uint16x8
-    // in order to accumulate, however in the 4x4 case there is no shorter vector
-    // to extend so it is beneficial to do the whole calculation in uint16x4
-    // instead.
-    let a = vld1_u16(above); // up to 12 bits
-    let l = vld1_u16(left);
-    let mut sum = vpadd_u16(a, l); // up to 13 bits
-    sum = vpadd_u16(sum, sum); // up to 14 bits
-    sum = vpadd_u16(sum, sum);
-    let dc = vrshr_n_u16::<3>(sum);
-    highbd_dc_store_4xh(dst, stride, 4, dc);
+    highbd_dc_store_x4::<4>(dst, stride, highbd_dc_4x4(vld1_u16(above), vld1_u16(left)));
 }
 
-highbd_dc_predictor!(aom_highbd_dc_predictor_8x8_neon, highbd_dc_load_partial_sum_8, highbd_dc_load_partial_sum_8, highbd_dc_store_8xh, 8, 4);
-highbd_dc_predictor!(aom_highbd_dc_predictor_16x16_neon, highbd_dc_load_partial_sum_16, highbd_dc_load_partial_sum_16, highbd_dc_store_16xh, 16, 5);
-highbd_dc_predictor!(aom_highbd_dc_predictor_32x32_neon, highbd_dc_load_partial_sum_32, highbd_dc_load_partial_sum_32, highbd_dc_store_32xh, 32, 6);
-highbd_dc_predictor!(aom_highbd_dc_predictor_64x64_neon, highbd_dc_load_partial_sum_64, highbd_dc_load_partial_sum_64, highbd_dc_store_64xh, 64, 7);
+highbd_dc_predictor!(aom_highbd_dc_predictor_8x8_neon, 8, 4);
+highbd_dc_predictor!(aom_highbd_dc_predictor_16x16_neon, 16, 5);
+highbd_dc_predictor!(aom_highbd_dc_predictor_32x32_neon, 32, 6);
+highbd_dc_predictor!(aom_highbd_dc_predictor_64x64_neon, 64, 7);
 
 #[inline(always)]
 fn divide_using_multiply_shift(num: i32, shift1: i32, multiplier: i32, shift2: i32) -> i32 {
@@ -233,10 +357,39 @@ fn highbd_dc_predictor_rect(bw: i32, bh: i32, sum: i32, shift1: i32, multiplier:
     divide_using_multiply_shift(sum + ((bw + bh) >> 1), shift1, multiplier as i32, HIGHBD_DC_SHIFT2)
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_rect_x4(
+    sum_above: uint16x8_t,
+    sum_left: uint16x8_t,
+    w: i32,
+    h: i32,
+    shift: i32,
+    mult: u32,
+) -> uint16x4_t {
+    let sum = vaddlvq_u16(vaddq_u16(sum_left, sum_above)) as i32;
+    vdup_n_u16(highbd_dc_predictor_rect(w, h, sum, shift, mult) as u16)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dc_rect_x8(
+    sum_above: uint16x8_t,
+    sum_left: uint16x8_t,
+    w: i32,
+    h: i32,
+    shift: i32,
+    mult: u32,
+) -> uint16x8_t {
+    let sum = vaddlvq_u16(vaddq_u16(sum_left, sum_above)) as i32;
+    vdupq_n_u16(highbd_dc_predictor_rect(w, h, sum, shift, mult) as u16)
+}
+
 // #define HIGHBD_DC_PREDICTOR_RECT(w, h, q, shift, mult)
 macro_rules! highbd_dc_predictor_rect {
-    ($name:ident, $load_w:ident, $load_h:ident, $store:ident, $dup:ident, $w:literal, $h:literal,
-     $shift:literal, $mult:ident) => {
+    ($name:ident, 4, $h:literal, $shift:literal, $mult:ident) => {
+        // SAFETY: `above` must be readable for 4 `u16`s, `left` for `$h`
+        // `u16`s, and `dst` writable for `$h` rows of 4 `u16`s at `stride`.
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -244,182 +397,214 @@ macro_rules! highbd_dc_predictor_rect {
             left: *const u16,
             _bd: i32,
         ) {
-            let sum_above = $load_w(above);
-            let sum_left = $load_h(left);
-            let sum_vec = vaddq_u16(sum_left, sum_above);
-            let sum = horizontal_add_u16x8(sum_vec) as i32;
-            let dc0 = highbd_dc_predictor_rect($w, $h, sum, $shift, $mult);
-            $store(dst, stride, $h, $dup(dc0 as u16));
+            let dc = highbd_dc_rect_x4(
+                highbd_dc_load_partial_sum::<4>(above),
+                highbd_dc_load_partial_sum::<$h>(left),
+                4, $h, $shift, $mult,
+            );
+            highbd_dc_store_x4::<$h>(dst, stride, dc);
+        }
+    };
+    ($name:ident, $w:literal, $h:literal, $shift:literal, $mult:ident) => {
+        // SAFETY: `above` must be readable for `$w` `u16`s, `left` for `$h`
+        // `u16`s, and `dst` writable for `$h` rows of `$w` `u16`s at `stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            let dc = highbd_dc_rect_x8(
+                highbd_dc_load_partial_sum::<$w>(above),
+                highbd_dc_load_partial_sum::<$h>(left),
+                $w, $h, $shift, $mult,
+            );
+            highbd_dc_store_x8::<$w, $h>(dst, stride, dc);
         }
     };
 }
 
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_4x8_neon, highbd_dc_load_partial_sum_4, highbd_dc_load_partial_sum_8, highbd_dc_store_4xh, vdup_n_u16, 4, 8, 2, HIGHBD_DC_MULTIPLIER_1X2);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_4x16_neon, highbd_dc_load_partial_sum_4, highbd_dc_load_partial_sum_16, highbd_dc_store_4xh, vdup_n_u16, 4, 16, 2, HIGHBD_DC_MULTIPLIER_1X4);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_8x4_neon, highbd_dc_load_partial_sum_8, highbd_dc_load_partial_sum_4, highbd_dc_store_8xh, vdupq_n_u16, 8, 4, 2, HIGHBD_DC_MULTIPLIER_1X2);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_8x16_neon, highbd_dc_load_partial_sum_8, highbd_dc_load_partial_sum_16, highbd_dc_store_8xh, vdupq_n_u16, 8, 16, 3, HIGHBD_DC_MULTIPLIER_1X2);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_8x32_neon, highbd_dc_load_partial_sum_8, highbd_dc_load_partial_sum_32, highbd_dc_store_8xh, vdupq_n_u16, 8, 32, 3, HIGHBD_DC_MULTIPLIER_1X4);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x4_neon, highbd_dc_load_partial_sum_16, highbd_dc_load_partial_sum_4, highbd_dc_store_16xh, vdupq_n_u16, 16, 4, 2, HIGHBD_DC_MULTIPLIER_1X4);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x8_neon, highbd_dc_load_partial_sum_16, highbd_dc_load_partial_sum_8, highbd_dc_store_16xh, vdupq_n_u16, 16, 8, 3, HIGHBD_DC_MULTIPLIER_1X2);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x32_neon, highbd_dc_load_partial_sum_16, highbd_dc_load_partial_sum_32, highbd_dc_store_16xh, vdupq_n_u16, 16, 32, 4, HIGHBD_DC_MULTIPLIER_1X2);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x64_neon, highbd_dc_load_partial_sum_16, highbd_dc_load_partial_sum_64, highbd_dc_store_16xh, vdupq_n_u16, 16, 64, 4, HIGHBD_DC_MULTIPLIER_1X4);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_32x8_neon, highbd_dc_load_partial_sum_32, highbd_dc_load_partial_sum_8, highbd_dc_store_32xh, vdupq_n_u16, 32, 8, 3, HIGHBD_DC_MULTIPLIER_1X4);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_32x16_neon, highbd_dc_load_partial_sum_32, highbd_dc_load_partial_sum_16, highbd_dc_store_32xh, vdupq_n_u16, 32, 16, 4, HIGHBD_DC_MULTIPLIER_1X2);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_32x64_neon, highbd_dc_load_partial_sum_32, highbd_dc_load_partial_sum_64, highbd_dc_store_32xh, vdupq_n_u16, 32, 64, 5, HIGHBD_DC_MULTIPLIER_1X2);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_64x16_neon, highbd_dc_load_partial_sum_64, highbd_dc_load_partial_sum_16, highbd_dc_store_64xh, vdupq_n_u16, 64, 16, 4, HIGHBD_DC_MULTIPLIER_1X4);
-highbd_dc_predictor_rect!(aom_highbd_dc_predictor_64x32_neon, highbd_dc_load_partial_sum_64, highbd_dc_load_partial_sum_32, highbd_dc_store_64xh, vdupq_n_u16, 64, 32, 5, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_4x8_neon, 4, 8, 2, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_4x16_neon, 4, 16, 2, HIGHBD_DC_MULTIPLIER_1X4);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_8x4_neon, 8, 4, 2, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_8x16_neon, 8, 16, 3, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_8x32_neon, 8, 32, 3, HIGHBD_DC_MULTIPLIER_1X4);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x4_neon, 16, 4, 2, HIGHBD_DC_MULTIPLIER_1X4);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x8_neon, 16, 8, 3, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x32_neon, 16, 32, 4, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_16x64_neon, 16, 64, 4, HIGHBD_DC_MULTIPLIER_1X4);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_32x8_neon, 32, 8, 3, HIGHBD_DC_MULTIPLIER_1X4);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_32x16_neon, 32, 16, 4, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_32x64_neon, 32, 64, 5, HIGHBD_DC_MULTIPLIER_1X2);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_64x16_neon, 64, 16, 4, HIGHBD_DC_MULTIPLIER_1X4);
+highbd_dc_predictor_rect!(aom_highbd_dc_predictor_64x32_neon, 64, 32, 5, HIGHBD_DC_MULTIPLIER_1X2);
 
 // -----------------------------------------------------------------------------
 // DC_128
 
 // #define HIGHBD_DC_PREDICTOR_128(w, h, q)
 macro_rules! highbd_dc_predictor_128 {
-    ($name:ident, $store:ident, $dup:ident, $h:literal) => {
+    ($name:ident, 4, $h:literal) => {
+        // SAFETY: `dst` must be writable for `$h` rows of 4 `u16`s separated by `stride`.
         pub unsafe extern "C-unwind" fn $name(
-            dst: *mut u16,
-            stride: isize,
-            _above: *const u16,
-            _left: *const u16,
-            bd: i32,
+            dst: *mut u16, stride: isize, _above: *const u16, _left: *const u16, bd: i32,
         ) {
-            $store(dst, stride, $h, $dup((0x80 << (bd - 8)) as u16));
+            highbd_dc_store_x4::<$h>(dst, stride, vdup_n_u16((0x80 << (bd - 8)) as u16));
+        }
+    };
+    ($name:ident, $w:literal, $h:literal) => {
+        // SAFETY: `dst` must be writable for `$h` rows of `$w` `u16`s separated by `stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16, stride: isize, _above: *const u16, _left: *const u16, bd: i32,
+        ) {
+            highbd_dc_store_x8::<$w, $h>(dst, stride, vdupq_n_u16((0x80 << (bd - 8)) as u16));
         }
     };
 }
 
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_4x4_neon, highbd_dc_store_4xh, vdup_n_u16, 4);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_4x8_neon, highbd_dc_store_4xh, vdup_n_u16, 8);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_4x16_neon, highbd_dc_store_4xh, vdup_n_u16, 16);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x4_neon, highbd_dc_store_8xh, vdupq_n_u16, 4);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x8_neon, highbd_dc_store_8xh, vdupq_n_u16, 8);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x16_neon, highbd_dc_store_8xh, vdupq_n_u16, 16);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x32_neon, highbd_dc_store_8xh, vdupq_n_u16, 32);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x4_neon, highbd_dc_store_16xh, vdupq_n_u16, 4);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x8_neon, highbd_dc_store_16xh, vdupq_n_u16, 8);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x16_neon, highbd_dc_store_16xh, vdupq_n_u16, 16);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x32_neon, highbd_dc_store_16xh, vdupq_n_u16, 32);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x64_neon, highbd_dc_store_16xh, vdupq_n_u16, 64);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x8_neon, highbd_dc_store_32xh, vdupq_n_u16, 8);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x16_neon, highbd_dc_store_32xh, vdupq_n_u16, 16);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x32_neon, highbd_dc_store_32xh, vdupq_n_u16, 32);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x64_neon, highbd_dc_store_32xh, vdupq_n_u16, 64);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_64x16_neon, highbd_dc_store_64xh, vdupq_n_u16, 16);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_64x32_neon, highbd_dc_store_64xh, vdupq_n_u16, 32);
-highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_64x64_neon, highbd_dc_store_64xh, vdupq_n_u16, 64);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_4x4_neon, 4, 4);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_4x8_neon, 4, 8);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_4x16_neon, 4, 16);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x4_neon, 8, 4);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x8_neon, 8, 8);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x16_neon, 8, 16);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_8x32_neon, 8, 32);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x4_neon, 16, 4);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x8_neon, 16, 8);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x16_neon, 16, 16);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x32_neon, 16, 32);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_16x64_neon, 16, 64);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x8_neon, 32, 8);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x16_neon, 32, 16);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x32_neon, 32, 32);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_32x64_neon, 32, 64);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_64x16_neon, 64, 16);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_64x32_neon, 64, 32);
+highbd_dc_predictor_128!(aom_highbd_dc_128_predictor_64x64_neon, 64, 64);
 
 // -----------------------------------------------------------------------------
 // DC_LEFT
 
-#[inline(always)]
-unsafe fn highbd_dc_load_sum_4(left: *const u16) -> uint32x4_t {
-    let a = vld1_u16(left); // up to 12 bits
-    let b = vpadd_u16(a, a); // up to 13 bits
-    vcombine_u32(vpaddl_u16(b), vdup_n_u32(0))
-}
-
-#[inline(always)]
-unsafe fn highbd_dc_load_sum_8(left: *const u16) -> uint32x4_t {
-    horizontal_add_and_broadcast_long_u16x8(vld1q_u16(left))
-}
-
-#[inline(always)]
-unsafe fn highbd_dc_load_sum_16(left: *const u16) -> uint32x4_t {
-    horizontal_add_and_broadcast_long_u16x8(highbd_dc_load_partial_sum_16(left))
-}
-
-#[inline(always)]
-unsafe fn highbd_dc_load_sum_32(left: *const u16) -> uint32x4_t {
-    horizontal_add_and_broadcast_long_u16x8(highbd_dc_load_partial_sum_32(left))
-}
-
-#[inline(always)]
-unsafe fn highbd_dc_load_sum_64(left: *const u16) -> uint32x4_t {
-    horizontal_add_and_broadcast_long_u16x8(highbd_dc_load_partial_sum_64(left))
-}
-
 // #define DC_PREDICTOR_LEFT(w, h, shift, q)
 macro_rules! dc_predictor_left {
-    ($name:ident, $load_h:ident, $store:ident, $dup_lane:ident, $h:literal, $shift:literal) => {
+    ($name:ident, 4, $h:literal, $shift:literal) => {
+        // SAFETY: `left` must be readable for `$h` `u16`s, and `dst` writable
+        // for `$h` rows of 4 `u16`s at `stride`.
         pub unsafe extern "C-unwind" fn $name(
-            dst: *mut u16,
-            stride: isize,
-            _above: *const u16,
-            left: *const u16,
-            _bd: i32,
+            dst: *mut u16, stride: isize, _above: *const u16, left: *const u16, _bd: i32,
         ) {
-            let sum = $load_h(left);
-            let dc0 = vrshrn_n_u32::<$shift>(sum);
-            $store(dst, stride, $h, $dup_lane::<0>(dc0));
+            highbd_dc_store_x4::<$h>(dst, stride, highbd_dc_from_sum_x4::<$shift>(highbd_dc_load_sum::<$h>(left)));
+        }
+    };
+    ($name:ident, $w:literal, $h:literal, $shift:literal) => {
+        // SAFETY: `left` must be readable for `$h` `u16`s, and `dst` writable
+        // for `$h` rows of `$w` `u16`s at `stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16, stride: isize, _above: *const u16, left: *const u16, _bd: i32,
+        ) {
+            highbd_dc_store_x8::<$w, $h>(dst, stride, highbd_dc_from_sum_x8::<$shift>(highbd_dc_load_sum::<$h>(left)));
         }
     };
 }
 
-dc_predictor_left!(aom_highbd_dc_left_predictor_4x4_neon, highbd_dc_load_sum_4, highbd_dc_store_4xh, vdup_lane_u16, 4, 2);
-dc_predictor_left!(aom_highbd_dc_left_predictor_4x8_neon, highbd_dc_load_sum_8, highbd_dc_store_4xh, vdup_lane_u16, 8, 3);
-dc_predictor_left!(aom_highbd_dc_left_predictor_4x16_neon, highbd_dc_load_sum_16, highbd_dc_store_4xh, vdup_lane_u16, 16, 4);
-dc_predictor_left!(aom_highbd_dc_left_predictor_8x4_neon, highbd_dc_load_sum_4, highbd_dc_store_8xh, vdupq_lane_u16, 4, 2);
-dc_predictor_left!(aom_highbd_dc_left_predictor_8x8_neon, highbd_dc_load_sum_8, highbd_dc_store_8xh, vdupq_lane_u16, 8, 3);
-dc_predictor_left!(aom_highbd_dc_left_predictor_8x16_neon, highbd_dc_load_sum_16, highbd_dc_store_8xh, vdupq_lane_u16, 16, 4);
-dc_predictor_left!(aom_highbd_dc_left_predictor_8x32_neon, highbd_dc_load_sum_32, highbd_dc_store_8xh, vdupq_lane_u16, 32, 5);
-dc_predictor_left!(aom_highbd_dc_left_predictor_16x4_neon, highbd_dc_load_sum_4, highbd_dc_store_16xh, vdupq_lane_u16, 4, 2);
-dc_predictor_left!(aom_highbd_dc_left_predictor_16x8_neon, highbd_dc_load_sum_8, highbd_dc_store_16xh, vdupq_lane_u16, 8, 3);
-dc_predictor_left!(aom_highbd_dc_left_predictor_16x16_neon, highbd_dc_load_sum_16, highbd_dc_store_16xh, vdupq_lane_u16, 16, 4);
-dc_predictor_left!(aom_highbd_dc_left_predictor_16x32_neon, highbd_dc_load_sum_32, highbd_dc_store_16xh, vdupq_lane_u16, 32, 5);
-dc_predictor_left!(aom_highbd_dc_left_predictor_16x64_neon, highbd_dc_load_sum_64, highbd_dc_store_16xh, vdupq_lane_u16, 64, 6);
-dc_predictor_left!(aom_highbd_dc_left_predictor_32x8_neon, highbd_dc_load_sum_8, highbd_dc_store_32xh, vdupq_lane_u16, 8, 3);
-dc_predictor_left!(aom_highbd_dc_left_predictor_32x16_neon, highbd_dc_load_sum_16, highbd_dc_store_32xh, vdupq_lane_u16, 16, 4);
-dc_predictor_left!(aom_highbd_dc_left_predictor_32x32_neon, highbd_dc_load_sum_32, highbd_dc_store_32xh, vdupq_lane_u16, 32, 5);
-dc_predictor_left!(aom_highbd_dc_left_predictor_32x64_neon, highbd_dc_load_sum_64, highbd_dc_store_32xh, vdupq_lane_u16, 64, 6);
-dc_predictor_left!(aom_highbd_dc_left_predictor_64x16_neon, highbd_dc_load_sum_16, highbd_dc_store_64xh, vdupq_lane_u16, 16, 4);
-dc_predictor_left!(aom_highbd_dc_left_predictor_64x32_neon, highbd_dc_load_sum_32, highbd_dc_store_64xh, vdupq_lane_u16, 32, 5);
-dc_predictor_left!(aom_highbd_dc_left_predictor_64x64_neon, highbd_dc_load_sum_64, highbd_dc_store_64xh, vdupq_lane_u16, 64, 6);
+dc_predictor_left!(aom_highbd_dc_left_predictor_4x4_neon, 4, 4, 2);
+dc_predictor_left!(aom_highbd_dc_left_predictor_4x8_neon, 4, 8, 3);
+dc_predictor_left!(aom_highbd_dc_left_predictor_4x16_neon, 4, 16, 4);
+dc_predictor_left!(aom_highbd_dc_left_predictor_8x4_neon, 8, 4, 2);
+dc_predictor_left!(aom_highbd_dc_left_predictor_8x8_neon, 8, 8, 3);
+dc_predictor_left!(aom_highbd_dc_left_predictor_8x16_neon, 8, 16, 4);
+dc_predictor_left!(aom_highbd_dc_left_predictor_8x32_neon, 8, 32, 5);
+dc_predictor_left!(aom_highbd_dc_left_predictor_16x4_neon, 16, 4, 2);
+dc_predictor_left!(aom_highbd_dc_left_predictor_16x8_neon, 16, 8, 3);
+dc_predictor_left!(aom_highbd_dc_left_predictor_16x16_neon, 16, 16, 4);
+dc_predictor_left!(aom_highbd_dc_left_predictor_16x32_neon, 16, 32, 5);
+dc_predictor_left!(aom_highbd_dc_left_predictor_16x64_neon, 16, 64, 6);
+dc_predictor_left!(aom_highbd_dc_left_predictor_32x8_neon, 32, 8, 3);
+dc_predictor_left!(aom_highbd_dc_left_predictor_32x16_neon, 32, 16, 4);
+dc_predictor_left!(aom_highbd_dc_left_predictor_32x32_neon, 32, 32, 5);
+dc_predictor_left!(aom_highbd_dc_left_predictor_32x64_neon, 32, 64, 6);
+dc_predictor_left!(aom_highbd_dc_left_predictor_64x16_neon, 64, 16, 4);
+dc_predictor_left!(aom_highbd_dc_left_predictor_64x32_neon, 64, 32, 5);
+dc_predictor_left!(aom_highbd_dc_left_predictor_64x64_neon, 64, 64, 6);
 
 // -----------------------------------------------------------------------------
 // DC_TOP
 
 // #define DC_PREDICTOR_TOP(w, h, shift, q)
 macro_rules! dc_predictor_top {
-    ($name:ident, $load_w:ident, $store:ident, $dup_lane:ident, $h:literal, $shift:literal) => {
+    ($name:ident, 4, $h:literal, $shift:literal) => {
+        // SAFETY: `above` must be readable for 4 `u16`s, and `dst` writable
+        // for `$h` rows of 4 `u16`s at `stride`.
         pub unsafe extern "C-unwind" fn $name(
-            dst: *mut u16,
-            stride: isize,
-            above: *const u16,
-            _left: *const u16,
-            _bd: i32,
+            dst: *mut u16, stride: isize, above: *const u16, _left: *const u16, _bd: i32,
         ) {
-            let sum = $load_w(above);
-            let dc0 = vrshrn_n_u32::<$shift>(sum);
-            $store(dst, stride, $h, $dup_lane::<0>(dc0));
+            highbd_dc_store_x4::<$h>(dst, stride, highbd_dc_from_sum_x4::<$shift>(highbd_dc_load_sum::<4>(above)));
+        }
+    };
+    ($name:ident, $w:literal, $h:literal, $shift:literal) => {
+        // SAFETY: `above` must be readable for `$w` `u16`s, and `dst` writable
+        // for `$h` rows of `$w` `u16`s at `stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16, stride: isize, above: *const u16, _left: *const u16, _bd: i32,
+        ) {
+            highbd_dc_store_x8::<$w, $h>(dst, stride, highbd_dc_from_sum_x8::<$shift>(highbd_dc_load_sum::<$w>(above)));
         }
     };
 }
 
-dc_predictor_top!(aom_highbd_dc_top_predictor_4x4_neon, highbd_dc_load_sum_4, highbd_dc_store_4xh, vdup_lane_u16, 4, 2);
-dc_predictor_top!(aom_highbd_dc_top_predictor_4x8_neon, highbd_dc_load_sum_4, highbd_dc_store_4xh, vdup_lane_u16, 8, 2);
-dc_predictor_top!(aom_highbd_dc_top_predictor_4x16_neon, highbd_dc_load_sum_4, highbd_dc_store_4xh, vdup_lane_u16, 16, 2);
-dc_predictor_top!(aom_highbd_dc_top_predictor_8x4_neon, highbd_dc_load_sum_8, highbd_dc_store_8xh, vdupq_lane_u16, 4, 3);
-dc_predictor_top!(aom_highbd_dc_top_predictor_8x8_neon, highbd_dc_load_sum_8, highbd_dc_store_8xh, vdupq_lane_u16, 8, 3);
-dc_predictor_top!(aom_highbd_dc_top_predictor_8x16_neon, highbd_dc_load_sum_8, highbd_dc_store_8xh, vdupq_lane_u16, 16, 3);
-dc_predictor_top!(aom_highbd_dc_top_predictor_8x32_neon, highbd_dc_load_sum_8, highbd_dc_store_8xh, vdupq_lane_u16, 32, 3);
-dc_predictor_top!(aom_highbd_dc_top_predictor_16x4_neon, highbd_dc_load_sum_16, highbd_dc_store_16xh, vdupq_lane_u16, 4, 4);
-dc_predictor_top!(aom_highbd_dc_top_predictor_16x8_neon, highbd_dc_load_sum_16, highbd_dc_store_16xh, vdupq_lane_u16, 8, 4);
-dc_predictor_top!(aom_highbd_dc_top_predictor_16x16_neon, highbd_dc_load_sum_16, highbd_dc_store_16xh, vdupq_lane_u16, 16, 4);
-dc_predictor_top!(aom_highbd_dc_top_predictor_16x32_neon, highbd_dc_load_sum_16, highbd_dc_store_16xh, vdupq_lane_u16, 32, 4);
-dc_predictor_top!(aom_highbd_dc_top_predictor_16x64_neon, highbd_dc_load_sum_16, highbd_dc_store_16xh, vdupq_lane_u16, 64, 4);
-dc_predictor_top!(aom_highbd_dc_top_predictor_32x8_neon, highbd_dc_load_sum_32, highbd_dc_store_32xh, vdupq_lane_u16, 8, 5);
-dc_predictor_top!(aom_highbd_dc_top_predictor_32x16_neon, highbd_dc_load_sum_32, highbd_dc_store_32xh, vdupq_lane_u16, 16, 5);
-dc_predictor_top!(aom_highbd_dc_top_predictor_32x32_neon, highbd_dc_load_sum_32, highbd_dc_store_32xh, vdupq_lane_u16, 32, 5);
-dc_predictor_top!(aom_highbd_dc_top_predictor_32x64_neon, highbd_dc_load_sum_32, highbd_dc_store_32xh, vdupq_lane_u16, 64, 5);
-dc_predictor_top!(aom_highbd_dc_top_predictor_64x16_neon, highbd_dc_load_sum_64, highbd_dc_store_64xh, vdupq_lane_u16, 16, 6);
-dc_predictor_top!(aom_highbd_dc_top_predictor_64x32_neon, highbd_dc_load_sum_64, highbd_dc_store_64xh, vdupq_lane_u16, 32, 6);
-dc_predictor_top!(aom_highbd_dc_top_predictor_64x64_neon, highbd_dc_load_sum_64, highbd_dc_store_64xh, vdupq_lane_u16, 64, 6);
+dc_predictor_top!(aom_highbd_dc_top_predictor_4x4_neon, 4, 4, 2);
+dc_predictor_top!(aom_highbd_dc_top_predictor_4x8_neon, 4, 8, 2);
+dc_predictor_top!(aom_highbd_dc_top_predictor_4x16_neon, 4, 16, 2);
+dc_predictor_top!(aom_highbd_dc_top_predictor_8x4_neon, 8, 4, 3);
+dc_predictor_top!(aom_highbd_dc_top_predictor_8x8_neon, 8, 8, 3);
+dc_predictor_top!(aom_highbd_dc_top_predictor_8x16_neon, 8, 16, 3);
+dc_predictor_top!(aom_highbd_dc_top_predictor_8x32_neon, 8, 32, 3);
+dc_predictor_top!(aom_highbd_dc_top_predictor_16x4_neon, 16, 4, 4);
+dc_predictor_top!(aom_highbd_dc_top_predictor_16x8_neon, 16, 8, 4);
+dc_predictor_top!(aom_highbd_dc_top_predictor_16x16_neon, 16, 16, 4);
+dc_predictor_top!(aom_highbd_dc_top_predictor_16x32_neon, 16, 32, 4);
+dc_predictor_top!(aom_highbd_dc_top_predictor_16x64_neon, 16, 64, 4);
+dc_predictor_top!(aom_highbd_dc_top_predictor_32x8_neon, 32, 8, 5);
+dc_predictor_top!(aom_highbd_dc_top_predictor_32x16_neon, 32, 16, 5);
+dc_predictor_top!(aom_highbd_dc_top_predictor_32x32_neon, 32, 32, 5);
+dc_predictor_top!(aom_highbd_dc_top_predictor_32x64_neon, 32, 64, 5);
+dc_predictor_top!(aom_highbd_dc_top_predictor_64x16_neon, 64, 16, 6);
+dc_predictor_top!(aom_highbd_dc_top_predictor_64x32_neon, 64, 32, 6);
+dc_predictor_top!(aom_highbd_dc_top_predictor_64x64_neon, 64, 64, 6);
 
 // -----------------------------------------------------------------------------
 // V_PRED
 
-// #define HIGHBD_V_NXM(W, H)
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_v_dispatch<const W: usize, const N: usize, const H: usize>(
+    mut load_4: impl FnMut() -> uint16x4_t,
+    mut load_8: impl FnMut(usize) -> uint16x8_t,
+    mut store_4: impl FnMut(usize, uint16x4_t),
+    mut store_8: impl FnMut(usize, usize, uint16x8_t),
+) {
+    if W == 4 {
+        let row = load_4();
+        for r in (0..H).step_by(2) {
+            store_4(r, row);
+            store_4(r + 1, row);
+        }
+    } else {
+        let row: [uint16x8_t; N] = core::array::from_fn(|i| load_8(i * 8));
+        for r in (0..H).step_by(2) {
+            for (i, &v) in row.iter().enumerate() {
+                store_8(r, i * 8, v);
+                store_8(r + 1, i * 8, v);
+            }
+        }
+    }
+}
+
 macro_rules! highbd_v_nxm {
-    ($name:ident, $vertical:ident, $h:literal) => {
+    ($name:ident, 4, $h:literal) => {
+        // SAFETY: `above` must be readable for 4 `u16`s, and `dst`
+        // writable for `$h` rows of 4 `u16`s at `stride`.
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
@@ -427,405 +612,161 @@ macro_rules! highbd_v_nxm {
             _left: *const u16,
             _bd: i32,
         ) {
-            $vertical(dst, stride, above, $h);
+            highbd_v_dispatch::<4, 1, $h>(
+                || vld1_u16(above),
+                |_| vdupq_n_u16(0),
+                |r, v| vst1_u16(dst.offset(r as isize * stride), v),
+                |_, _, _| {},
+            );
         }
     };
-}
-
-#[inline(always)]
-unsafe fn load_uint16x8x2(ptr: *const u16) -> uint16x8x2_t {
-    // Clang/gcc uses ldp here.
-    uint16x8x2_t(vld1q_u16(ptr), vld1q_u16(ptr.add(8)))
-}
-
-#[inline(always)]
-unsafe fn store_uint16x8x2(ptr: *mut u16, x: uint16x8x2_t) {
-    vst1q_u16(ptr, x.0);
-    vst1q_u16(ptr.add(8), x.1);
-}
-
-#[inline(always)]
-unsafe fn vertical4xh_neon(mut dst: *mut u16, stride: isize, above: *const u16, height: i32) {
-    let row = vld1_u16(above);
-    let mut y = height;
-    loop {
-        vst1_u16(dst, row);
-        vst1_u16(dst.offset(stride), row);
-        dst = dst.offset(stride << 1);
-        y -= 2;
-        if y == 0 {
-            break;
-        }
-    }
-}
-
-#[inline(always)]
-unsafe fn vertical8xh_neon(mut dst: *mut u16, stride: isize, above: *const u16, height: i32) {
-    let row = vld1q_u16(above);
-    let mut y = height;
-    loop {
-        vst1q_u16(dst, row);
-        vst1q_u16(dst.offset(stride), row);
-        dst = dst.offset(stride << 1);
-        y -= 2;
-        if y == 0 {
-            break;
-        }
-    }
-}
-
-#[inline(always)]
-unsafe fn vertical16xh_neon(mut dst: *mut u16, stride: isize, above: *const u16, height: i32) {
-    let row = load_uint16x8x2(above);
-    let mut y = height;
-    loop {
-        store_uint16x8x2(dst, row);
-        store_uint16x8x2(dst.offset(stride), row);
-        dst = dst.offset(stride << 1);
-        y -= 2;
-        if y == 0 {
-            break;
-        }
-    }
-}
-
-#[inline(always)]
-unsafe fn load_uint16x8x4(ptr: *const u16) -> uint16x8x4_t {
-    // Clang/gcc uses ldp here.
-    uint16x8x4_t(vld1q_u16(ptr), vld1q_u16(ptr.add(8)), vld1q_u16(ptr.add(16)), vld1q_u16(ptr.add(24)))
-}
-
-#[inline(always)]
-unsafe fn store_uint16x8x4(ptr: *mut u16, x: uint16x8x4_t) {
-    vst1q_u16(ptr, x.0);
-    vst1q_u16(ptr.add(8), x.1);
-    vst1q_u16(ptr.add(16), x.2);
-    vst1q_u16(ptr.add(24), x.3);
-}
-
-#[inline(always)]
-unsafe fn vertical32xh_neon(mut dst: *mut u16, stride: isize, above: *const u16, height: i32) {
-    let row = load_uint16x8x4(above);
-    let mut y = height;
-    loop {
-        store_uint16x8x4(dst, row);
-        store_uint16x8x4(dst.offset(stride), row);
-        dst = dst.offset(stride << 1);
-        y -= 2;
-        if y == 0 {
-            break;
-        }
-    }
-}
-
-#[inline(always)]
-unsafe fn vertical64xh_neon(mut dst: *mut u16, stride: isize, above: *const u16, height: i32) {
-    let mut dst32 = dst.add(32);
-    let row = load_uint16x8x4(above);
-    let row32 = load_uint16x8x4(above.add(32));
-    let mut y = height;
-    loop {
-        store_uint16x8x4(dst, row);
-        store_uint16x8x4(dst32, row32);
-        store_uint16x8x4(dst.offset(stride), row);
-        store_uint16x8x4(dst32.offset(stride), row32);
-        dst = dst.offset(stride << 1);
-        dst32 = dst32.offset(stride << 1);
-        y -= 2;
-        if y == 0 {
-            break;
-        }
-    }
-}
-
-highbd_v_nxm!(aom_highbd_v_predictor_4x4_neon, vertical4xh_neon, 4);
-highbd_v_nxm!(aom_highbd_v_predictor_4x8_neon, vertical4xh_neon, 8);
-highbd_v_nxm!(aom_highbd_v_predictor_4x16_neon, vertical4xh_neon, 16);
-highbd_v_nxm!(aom_highbd_v_predictor_8x4_neon, vertical8xh_neon, 4);
-highbd_v_nxm!(aom_highbd_v_predictor_8x8_neon, vertical8xh_neon, 8);
-highbd_v_nxm!(aom_highbd_v_predictor_8x16_neon, vertical8xh_neon, 16);
-highbd_v_nxm!(aom_highbd_v_predictor_8x32_neon, vertical8xh_neon, 32);
-highbd_v_nxm!(aom_highbd_v_predictor_16x4_neon, vertical16xh_neon, 4);
-highbd_v_nxm!(aom_highbd_v_predictor_16x8_neon, vertical16xh_neon, 8);
-highbd_v_nxm!(aom_highbd_v_predictor_16x16_neon, vertical16xh_neon, 16);
-highbd_v_nxm!(aom_highbd_v_predictor_16x32_neon, vertical16xh_neon, 32);
-highbd_v_nxm!(aom_highbd_v_predictor_16x64_neon, vertical16xh_neon, 64);
-highbd_v_nxm!(aom_highbd_v_predictor_32x8_neon, vertical32xh_neon, 8);
-highbd_v_nxm!(aom_highbd_v_predictor_32x16_neon, vertical32xh_neon, 16);
-highbd_v_nxm!(aom_highbd_v_predictor_32x32_neon, vertical32xh_neon, 32);
-highbd_v_nxm!(aom_highbd_v_predictor_32x64_neon, vertical32xh_neon, 64);
-highbd_v_nxm!(aom_highbd_v_predictor_64x16_neon, vertical64xh_neon, 16);
-highbd_v_nxm!(aom_highbd_v_predictor_64x32_neon, vertical64xh_neon, 32);
-highbd_v_nxm!(aom_highbd_v_predictor_64x64_neon, vertical64xh_neon, 64);
-
-// -----------------------------------------------------------------------------
-// H_PRED
-
-#[inline(always)]
-unsafe fn highbd_h_store_4x4(dst: *mut u16, stride: isize, left: uint16x4_t) {
-    vst1_u16(dst.offset(0 * stride), vdup_lane_u16::<0>(left));
-    vst1_u16(dst.offset(1 * stride), vdup_lane_u16::<1>(left));
-    vst1_u16(dst.offset(2 * stride), vdup_lane_u16::<2>(left));
-    vst1_u16(dst.offset(3 * stride), vdup_lane_u16::<3>(left));
-}
-
-#[inline(always)]
-unsafe fn highbd_h_store_8x4(dst: *mut u16, stride: isize, left: uint16x4_t) {
-    vst1q_u16(dst.offset(0 * stride), vdupq_lane_u16::<0>(left));
-    vst1q_u16(dst.offset(1 * stride), vdupq_lane_u16::<1>(left));
-    vst1q_u16(dst.offset(2 * stride), vdupq_lane_u16::<2>(left));
-    vst1q_u16(dst.offset(3 * stride), vdupq_lane_u16::<3>(left));
-}
-
-#[inline(always)]
-unsafe fn highbd_h_store_16x1(dst: *mut u16, left: uint16x8_t) {
-    vst1q_u16(dst.add(0), left);
-    vst1q_u16(dst.add(8), left);
-}
-
-#[inline(always)]
-unsafe fn highbd_h_store_16x4(dst: *mut u16, stride: isize, left: uint16x4_t) {
-    highbd_h_store_16x1(dst.offset(0 * stride), vdupq_lane_u16::<0>(left));
-    highbd_h_store_16x1(dst.offset(1 * stride), vdupq_lane_u16::<1>(left));
-    highbd_h_store_16x1(dst.offset(2 * stride), vdupq_lane_u16::<2>(left));
-    highbd_h_store_16x1(dst.offset(3 * stride), vdupq_lane_u16::<3>(left));
-}
-
-#[inline(always)]
-unsafe fn highbd_h_store_32x1(dst: *mut u16, left: uint16x8_t) {
-    vst1q_u16(dst.add(0), left);
-    vst1q_u16(dst.add(8), left);
-    vst1q_u16(dst.add(16), left);
-    vst1q_u16(dst.add(24), left);
-}
-
-#[inline(always)]
-unsafe fn highbd_h_store_32x4(dst: *mut u16, stride: isize, left: uint16x4_t) {
-    highbd_h_store_32x1(dst.offset(0 * stride), vdupq_lane_u16::<0>(left));
-    highbd_h_store_32x1(dst.offset(1 * stride), vdupq_lane_u16::<1>(left));
-    highbd_h_store_32x1(dst.offset(2 * stride), vdupq_lane_u16::<2>(left));
-    highbd_h_store_32x1(dst.offset(3 * stride), vdupq_lane_u16::<3>(left));
-}
-
-#[inline(always)]
-unsafe fn highbd_h_store_64x1(dst: *mut u16, left: uint16x8_t) {
-    vst1q_u16(dst.add(0), left);
-    vst1q_u16(dst.add(8), left);
-    vst1q_u16(dst.add(16), left);
-    vst1q_u16(dst.add(24), left);
-    vst1q_u16(dst.add(32), left);
-    vst1q_u16(dst.add(40), left);
-    vst1q_u16(dst.add(48), left);
-    vst1q_u16(dst.add(56), left);
-}
-
-#[inline(always)]
-unsafe fn highbd_h_store_64x4(dst: *mut u16, stride: isize, left: uint16x4_t) {
-    highbd_h_store_64x1(dst.offset(0 * stride), vdupq_lane_u16::<0>(left));
-    highbd_h_store_64x1(dst.offset(1 * stride), vdupq_lane_u16::<1>(left));
-    highbd_h_store_64x1(dst.offset(2 * stride), vdupq_lane_u16::<2>(left));
-    highbd_h_store_64x1(dst.offset(3 * stride), vdupq_lane_u16::<3>(left));
-}
-
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x4_neon(
-    dst: *mut u16,
-    stride: isize,
-    _above: *const u16,
-    left: *const u16,
-    _bd: i32,
-) {
-    highbd_h_store_4x4(dst, stride, vld1_u16(left));
-}
-
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x8_neon(
-    dst: *mut u16,
-    stride: isize,
-    _above: *const u16,
-    left: *const u16,
-    _bd: i32,
-) {
-    let l = vld1q_u16(left);
-    highbd_h_store_4x4(dst.offset(0 * stride), stride, vget_low_u16(l));
-    highbd_h_store_4x4(dst.offset(4 * stride), stride, vget_high_u16(l));
-}
-
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x4_neon(
-    dst: *mut u16,
-    stride: isize,
-    _above: *const u16,
-    left: *const u16,
-    _bd: i32,
-) {
-    highbd_h_store_8x4(dst, stride, vld1_u16(left));
-}
-
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x8_neon(
-    dst: *mut u16,
-    stride: isize,
-    _above: *const u16,
-    left: *const u16,
-    _bd: i32,
-) {
-    let l = vld1q_u16(left);
-    highbd_h_store_8x4(dst.offset(0 * stride), stride, vget_low_u16(l));
-    highbd_h_store_8x4(dst.offset(4 * stride), stride, vget_high_u16(l));
-}
-
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x4_neon(
-    dst: *mut u16,
-    stride: isize,
-    _above: *const u16,
-    left: *const u16,
-    _bd: i32,
-) {
-    highbd_h_store_16x4(dst, stride, vld1_u16(left));
-}
-
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x8_neon(
-    dst: *mut u16,
-    stride: isize,
-    _above: *const u16,
-    left: *const u16,
-    _bd: i32,
-) {
-    let l = vld1q_u16(left);
-    highbd_h_store_16x4(dst.offset(0 * stride), stride, vget_low_u16(l));
-    highbd_h_store_16x4(dst.offset(4 * stride), stride, vget_high_u16(l));
-}
-
-pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x8_neon(
-    dst: *mut u16,
-    stride: isize,
-    _above: *const u16,
-    left: *const u16,
-    _bd: i32,
-) {
-    let l = vld1q_u16(left);
-    highbd_h_store_32x4(dst.offset(0 * stride), stride, vget_low_u16(l));
-    highbd_h_store_32x4(dst.offset(4 * stride), stride, vget_high_u16(l));
-}
-
-// For cases where height >= 16 we use pairs of loads to get LDP instructions.
-// #define HIGHBD_H_WXH_LARGE(w, h)
-macro_rules! highbd_h_wxh_large {
-    ($name:ident, $store:ident, $h:literal) => {
-        pub unsafe extern "C-unwind" fn $name(
-            mut dst: *mut u16,
-            stride: isize,
-            _above: *const u16,
-            mut left: *const u16,
-            _bd: i32,
-        ) {
-            for _ in 0..($h) / 16 {
-                let l0 = vld1q_u16(left.add(0));
-                let l1 = vld1q_u16(left.add(8));
-                $store(dst.offset(0 * stride), stride, vget_low_u16(l0));
-                $store(dst.offset(4 * stride), stride, vget_high_u16(l0));
-                $store(dst.offset(8 * stride), stride, vget_low_u16(l1));
-                $store(dst.offset(12 * stride), stride, vget_high_u16(l1));
-                left = left.wrapping_add(16);
-                dst = dst.wrapping_offset(16 * stride);
-            }
-        }
-    };
-}
-
-highbd_h_wxh_large!(aom_highbd_h_predictor_4x16_neon, highbd_h_store_4x4, 16);
-highbd_h_wxh_large!(aom_highbd_h_predictor_8x16_neon, highbd_h_store_8x4, 16);
-highbd_h_wxh_large!(aom_highbd_h_predictor_8x32_neon, highbd_h_store_8x4, 32);
-highbd_h_wxh_large!(aom_highbd_h_predictor_16x16_neon, highbd_h_store_16x4, 16);
-highbd_h_wxh_large!(aom_highbd_h_predictor_16x32_neon, highbd_h_store_16x4, 32);
-highbd_h_wxh_large!(aom_highbd_h_predictor_16x64_neon, highbd_h_store_16x4, 64);
-highbd_h_wxh_large!(aom_highbd_h_predictor_32x16_neon, highbd_h_store_32x4, 16);
-highbd_h_wxh_large!(aom_highbd_h_predictor_32x32_neon, highbd_h_store_32x4, 32);
-highbd_h_wxh_large!(aom_highbd_h_predictor_32x64_neon, highbd_h_store_32x4, 64);
-highbd_h_wxh_large!(aom_highbd_h_predictor_64x16_neon, highbd_h_store_64x4, 16);
-highbd_h_wxh_large!(aom_highbd_h_predictor_64x32_neon, highbd_h_store_64x4, 32);
-highbd_h_wxh_large!(aom_highbd_h_predictor_64x64_neon, highbd_h_store_64x4, 64);
-
-// -----------------------------------------------------------------------------
-// PAETH
-
-#[inline(always)]
-unsafe fn highbd_paeth_4or8_x_h_neon(
-    mut dest: *mut u16,
-    stride: isize,
-    top_row: *const u16,
-    left_column: *const u16,
-    width: i32,
-    height: i32,
-) {
-    let top_left = vdupq_n_u16(*top_row.offset(-1));
-    let top_left_x2 = vdupq_n_u16((*top_row.offset(-1) as i32 + *top_row.offset(-1) as i32) as u16);
-    let top: uint16x8_t;
-    if width == 4 {
-        top = vcombine_u16(vld1_u16(top_row), vdup_n_u16(0));
-    } else {
-        // width == 8
-        top = vld1q_u16(top_row);
-    }
-
-    for y in 0..height {
-        let left = vdupq_n_u16(*left_column.offset(y as isize));
-
-        let left_dist = vabdq_u16(top, top_left);
-        let top_dist = vabdq_u16(left, top_left);
-        let top_left_dist = vabdq_u16(vaddq_u16(top, left), top_left_x2);
-
-        let left_le_top = vcleq_u16(left_dist, top_dist);
-        let left_le_top_left = vcleq_u16(left_dist, top_left_dist);
-        let top_le_top_left = vcleq_u16(top_dist, top_left_dist);
-
-        // if (left_dist <= top_dist && left_dist <= top_left_dist)
-        let left_mask = vandq_u16(left_le_top, left_le_top_left);
-        //   dest[x] = left_column[y];
-        // Fill all the unused spaces with 'top'. They will be overwritten when
-        // the positions for top_left are known.
-        let mut result = vbslq_u16(left_mask, left, top);
-        // else if (top_dist <= top_left_dist)
-        //   dest[x] = top_row[x];
-        // Add these values to the mask. They were already set.
-        let left_or_top_mask = vorrq_u16(left_mask, top_le_top_left);
-        // else
-        //   dest[x] = top_left;
-        result = vbslq_u16(left_or_top_mask, result, top_left);
-
-        if width == 4 {
-            vst1_u16(dest, vget_low_u16(result));
-        } else {
-            // width == 8
-            vst1q_u16(dest, result);
-        }
-        dest = dest.wrapping_offset(stride);
-    }
-}
-
-// #define HIGHBD_PAETH_NXM(W, H) and HIGHBD_PAETH_NXM_WIDE(W, H)
-macro_rules! highbd_paeth_nxm {
-    ($name:ident, $paeth:ident, $w:literal, $h:literal) => {
+    ($name:ident, $w:literal, $h:literal) => {
+        // SAFETY: `above` must be readable for `$w` `u16`s, and `dst`
+        // writable for `$h` rows of `$w` `u16`s at `stride`.
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             stride: isize,
             above: *const u16,
-            left: *const u16,
+            _left: *const u16,
             _bd: i32,
         ) {
-            $paeth(dst, stride, above, left, $w, $h);
+            highbd_v_dispatch::<$w, { $w / 8 }, $h>(
+                || vdup_n_u16(0),
+                |c| vld1q_u16(above.add(c)),
+                |_, _| {},
+                |r, c, v| vst1q_u16(dst.offset(r as isize * stride).add(c), v),
+            );
         }
     };
 }
 
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_4x4_neon, highbd_paeth_4or8_x_h_neon, 4, 4);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_4x8_neon, highbd_paeth_4or8_x_h_neon, 4, 8);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_4x16_neon, highbd_paeth_4or8_x_h_neon, 4, 16);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_8x4_neon, highbd_paeth_4or8_x_h_neon, 8, 4);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_8x8_neon, highbd_paeth_4or8_x_h_neon, 8, 8);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_8x16_neon, highbd_paeth_4or8_x_h_neon, 8, 16);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_8x32_neon, highbd_paeth_4or8_x_h_neon, 8, 32);
+highbd_v_nxm!(aom_highbd_v_predictor_4x4_neon, 4, 4);
+highbd_v_nxm!(aom_highbd_v_predictor_4x8_neon, 4, 8);
+highbd_v_nxm!(aom_highbd_v_predictor_4x16_neon, 4, 16);
+highbd_v_nxm!(aom_highbd_v_predictor_8x4_neon, 8, 4);
+highbd_v_nxm!(aom_highbd_v_predictor_8x8_neon, 8, 8);
+highbd_v_nxm!(aom_highbd_v_predictor_8x16_neon, 8, 16);
+highbd_v_nxm!(aom_highbd_v_predictor_8x32_neon, 8, 32);
+highbd_v_nxm!(aom_highbd_v_predictor_16x4_neon, 16, 4);
+highbd_v_nxm!(aom_highbd_v_predictor_16x8_neon, 16, 8);
+highbd_v_nxm!(aom_highbd_v_predictor_16x16_neon, 16, 16);
+highbd_v_nxm!(aom_highbd_v_predictor_16x32_neon, 16, 32);
+highbd_v_nxm!(aom_highbd_v_predictor_16x64_neon, 16, 64);
+highbd_v_nxm!(aom_highbd_v_predictor_32x8_neon, 32, 8);
+highbd_v_nxm!(aom_highbd_v_predictor_32x16_neon, 32, 16);
+highbd_v_nxm!(aom_highbd_v_predictor_32x32_neon, 32, 32);
+highbd_v_nxm!(aom_highbd_v_predictor_32x64_neon, 32, 64);
+highbd_v_nxm!(aom_highbd_v_predictor_64x16_neon, 64, 16);
+highbd_v_nxm!(aom_highbd_v_predictor_64x32_neon, 64, 32);
+highbd_v_nxm!(aom_highbd_v_predictor_64x64_neon, 64, 64);
+
+// -----------------------------------------------------------------------------
+// H_PRED
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_h_store_4rows<const W: usize>(
+    row_base: usize,
+    left: uint16x4_t,
+    store_4: &mut impl FnMut(usize, uint16x4_t),
+    store_8: &mut impl FnMut(usize, usize, uint16x8_t),
+) {
+    if W == 4 {
+        store_4(row_base, vdup_lane_u16::<0>(left));
+        store_4(row_base + 1, vdup_lane_u16::<1>(left));
+        store_4(row_base + 2, vdup_lane_u16::<2>(left));
+        store_4(row_base + 3, vdup_lane_u16::<3>(left));
+    } else {
+        let rows = [
+            vdupq_lane_u16::<0>(left),
+            vdupq_lane_u16::<1>(left),
+            vdupq_lane_u16::<2>(left),
+            vdupq_lane_u16::<3>(left),
+        ];
+        for (dr, &v) in rows.iter().enumerate() {
+            let mut c = 0;
+            while c < W {
+                store_8(row_base + dr, c, v);
+                c += 8;
+            }
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_h_dispatch<const W: usize, const H: usize>(
+    mut load_4: impl FnMut() -> uint16x4_t,
+    mut load_8: impl FnMut(usize) -> uint16x8_t,
+    mut store_4: impl FnMut(usize, uint16x4_t),
+    mut store_8: impl FnMut(usize, usize, uint16x8_t),
+) {
+    if H == 4 {
+        highbd_h_store_4rows::<W>(0, load_4(), &mut store_4, &mut store_8);
+    } else if H == 8 {
+        let l = load_8(0);
+        highbd_h_store_4rows::<W>(0, vget_low_u16(l), &mut store_4, &mut store_8);
+        highbd_h_store_4rows::<W>(4, vget_high_u16(l), &mut store_4, &mut store_8);
+    } else {
+        for g in 0..(H / 16) {
+            let l0 = load_8(g * 16);
+            let l1 = load_8(g * 16 + 8);
+            highbd_h_store_4rows::<W>(g * 16, vget_low_u16(l0), &mut store_4, &mut store_8);
+            highbd_h_store_4rows::<W>(g * 16 + 4, vget_high_u16(l0), &mut store_4, &mut store_8);
+            highbd_h_store_4rows::<W>(g * 16 + 8, vget_low_u16(l1), &mut store_4, &mut store_8);
+            highbd_h_store_4rows::<W>(g * 16 + 12, vget_high_u16(l1), &mut store_4, &mut store_8);
+        }
+    }
+}
+
+macro_rules! highbd_h_nxm {
+    ($name:ident, $w:literal, $h:literal) => {
+        // SAFETY: `left` must be readable for `$h` `u16`s, and `dst` writable
+        // for `$h` rows of `$w` `u16`s at `stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            stride: isize,
+            _above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            highbd_h_dispatch::<$w, $h>(
+                || vld1_u16(left),
+                |off| vld1q_u16(left.add(off)),
+                |r, v| vst1_u16(dst.offset(r as isize * stride), v),
+                |r, c, v| vst1q_u16(dst.offset(r as isize * stride).add(c), v),
+            );
+        }
+    };
+}
+
+highbd_h_nxm!(aom_highbd_h_predictor_4x4_neon, 4, 4);
+highbd_h_nxm!(aom_highbd_h_predictor_4x8_neon, 4, 8);
+highbd_h_nxm!(aom_highbd_h_predictor_4x16_neon, 4, 16);
+highbd_h_nxm!(aom_highbd_h_predictor_8x4_neon, 8, 4);
+highbd_h_nxm!(aom_highbd_h_predictor_8x8_neon, 8, 8);
+highbd_h_nxm!(aom_highbd_h_predictor_8x16_neon, 8, 16);
+highbd_h_nxm!(aom_highbd_h_predictor_8x32_neon, 8, 32);
+highbd_h_nxm!(aom_highbd_h_predictor_16x4_neon, 16, 4);
+highbd_h_nxm!(aom_highbd_h_predictor_16x8_neon, 16, 8);
+highbd_h_nxm!(aom_highbd_h_predictor_16x16_neon, 16, 16);
+highbd_h_nxm!(aom_highbd_h_predictor_16x32_neon, 16, 32);
+highbd_h_nxm!(aom_highbd_h_predictor_16x64_neon, 16, 64);
+highbd_h_nxm!(aom_highbd_h_predictor_32x8_neon, 32, 8);
+highbd_h_nxm!(aom_highbd_h_predictor_32x16_neon, 32, 16);
+highbd_h_nxm!(aom_highbd_h_predictor_32x32_neon, 32, 32);
+highbd_h_nxm!(aom_highbd_h_predictor_32x64_neon, 32, 64);
+highbd_h_nxm!(aom_highbd_h_predictor_64x16_neon, 64, 16);
+highbd_h_nxm!(aom_highbd_h_predictor_64x32_neon, 64, 32);
+highbd_h_nxm!(aom_highbd_h_predictor_64x64_neon, 64, 64);
+
+// -----------------------------------------------------------------------------
+// PAETH
 
 // Select the closest values and collect them.
-#[inline(always)]
-unsafe fn select_paeth(
+#[inline]
+#[target_feature(enable = "neon")]
+fn select_paeth(
     top: uint16x8_t,
     left: uint16x8_t,
     top_left: uint16x8_t,
@@ -833,206 +774,448 @@ unsafe fn select_paeth(
     left_le_top_left: uint16x8_t,
     top_le_top_left: uint16x8_t,
 ) -> uint16x8_t {
-    // if (left_dist <= top_dist && left_dist <= top_left_dist)
     let left_mask = vandq_u16(left_le_top, left_le_top_left);
-    //   dest[x] = left_column[y];
-    // Fill all the unused spaces with 'top'. They will be overwritten when
-    // the positions for top_left are known.
     let result = vbslq_u16(left_mask, left, top);
-    // else if (top_dist <= top_left_dist)
-    //   dest[x] = top_row[x];
-    // Add these values to the mask. They were already set.
     let left_or_top_mask = vorrq_u16(left_mask, top_le_top_left);
-    // else
-    //   dest[x] = top_left;
     vbslq_u16(left_or_top_mask, result, top_left)
 }
 
-// #define PAETH_PREDICTOR(num)
-macro_rules! paeth_predictor {
-    ($num:literal, $top:ident, $left:ident, $top_left:ident, $top_left_x2:ident, $top_dist:ident,
-     $dest:ident) => {{
-        let left_dist = vabdq_u16($top[$num], $top_left);
-        let top_left_dist = vabdq_u16(vaddq_u16($top[$num], $left), $top_left_x2);
-        let left_le_top = vcleq_u16(left_dist, $top_dist);
-        let left_le_top_left = vcleq_u16(left_dist, top_left_dist);
-        let top_le_top_left = vcleq_u16($top_dist, top_left_dist);
-        let result = select_paeth($top[$num], $left, $top_left, left_le_top, left_le_top_left, top_le_top_left);
-        vst1q_u16($dest.add($num * 8), result);
-    }};
+#[inline]
+#[target_feature(enable = "neon")]
+fn paeth_vec(
+    top: uint16x8_t,
+    left: uint16x8_t,
+    top_left: uint16x8_t,
+    top_left_x2: uint16x8_t,
+    top_dist: uint16x8_t,
+) -> uint16x8_t {
+    let left_dist = vabdq_u16(top, top_left);
+    let top_left_dist = vabdq_u16(vaddq_u16(top, left), top_left_x2);
+    let left_le_top = vcleq_u16(left_dist, top_dist);
+    let left_le_top_left = vcleq_u16(left_dist, top_left_dist);
+    let top_le_top_left = vcleq_u16(top_dist, top_left_dist);
+    select_paeth(top, left, top_left, left_le_top, left_le_top_left, top_le_top_left)
 }
 
-// #define LOAD_TOP_ROW(num)
-macro_rules! load_top_row {
-    ($top_row:ident, $num:literal) => {
-        vld1q_u16($top_row.add($num * 8))
-    };
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_paeth_4or8_x_h_core<const H: usize>(
+    top: uint16x8_t,
+    top_left_val: u16,
+    left_column: &[u16; H],
+    mut store_row: impl FnMut(usize, uint16x8_t),
+) {
+    let top_left = vdupq_n_u16(top_left_val);
+    let top_left_x2 = vdupq_n_u16((top_left_val as i32 + top_left_val as i32) as u16);
+
+    for (y, &left_val) in left_column.iter().enumerate() {
+        let left = vdupq_n_u16(left_val);
+        let top_dist = vabdq_u16(left, top_left);
+        let result = paeth_vec(top, left, top_left, top_left_x2, top_dist);
+        store_row(y, result);
+    }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_paeth_wide_x_h_core<const N: usize, const H: usize>(
+    top: [uint16x8_t; N],
+    top_left_val: u16,
+    left_column: &[u16; H],
+    mut store_chunk: impl FnMut(usize, usize, uint16x8_t),
+) {
+    let top_left = vdupq_n_u16(top_left_val);
+    let top_left_x2 = vdupq_n_u16((top_left_val as i32 + top_left_val as i32) as u16);
+
+    for (y, &left_val) in left_column.iter().enumerate() {
+        let left = vdupq_n_u16(left_val);
+        let top_dist = vabdq_u16(left, top_left);
+        for (i, &t) in top.iter().enumerate() {
+            let result = paeth_vec(t, left, top_left, top_left_x2, top_dist);
+            store_chunk(y, i * 8, result);
+        }
+    }
+}
+
+// SAFETY: `top_row` must be readable at `-1..W`, `left_column` readable for `H`
+// `u16`s, `dst` writable for `H` rows of `W` `u16`s at `stride`, and `dst` must
+// not overlap `left_column`.
 #[inline(always)]
-unsafe fn highbd_paeth16_plus_x_h_neon(
-    mut dest: *mut u16,
+unsafe fn highbd_paeth_4_x_h_neon<const H: usize>(
+    dst: *mut u16,
     stride: isize,
     top_row: *const u16,
     left_column: *const u16,
-    width: i32,
-    height: i32,
 ) {
-    let top_left = vdupq_n_u16(*top_row.offset(-1));
-    let top_left_x2 = vdupq_n_u16((*top_row.offset(-1) as i32 + *top_row.offset(-1) as i32) as u16);
-    let mut top: [uint16x8_t; 8] = [vdupq_n_u16(0); 8];
-    top[0] = load_top_row!(top_row, 0);
-    top[1] = load_top_row!(top_row, 1);
-    if width > 16 {
-        top[2] = load_top_row!(top_row, 2);
-        top[3] = load_top_row!(top_row, 3);
-        if width == 64 {
-            top[4] = load_top_row!(top_row, 4);
-            top[5] = load_top_row!(top_row, 5);
-            top[6] = load_top_row!(top_row, 6);
-            top[7] = load_top_row!(top_row, 7);
-        }
-    }
-
-    for y in 0..height {
-        let left = vdupq_n_u16(*left_column.offset(y as isize));
-        let top_dist = vabdq_u16(left, top_left);
-        paeth_predictor!(0, top, left, top_left, top_left_x2, top_dist, dest);
-        paeth_predictor!(1, top, left, top_left, top_left_x2, top_dist, dest);
-        if width > 16 {
-            paeth_predictor!(2, top, left, top_left, top_left_x2, top_dist, dest);
-            paeth_predictor!(3, top, left, top_left, top_left_x2, top_dist, dest);
-            if width == 64 {
-                paeth_predictor!(4, top, left, top_left, top_left_x2, top_dist, dest);
-                paeth_predictor!(5, top, left, top_left, top_left_x2, top_dist, dest);
-                paeth_predictor!(6, top, left, top_left, top_left_x2, top_dist, dest);
-                paeth_predictor!(7, top, left, top_left, top_left_x2, top_dist, dest);
-            }
-        }
-        dest = dest.wrapping_offset(stride);
-    }
+    let top_left = *top_row.offset(-1);
+    let top = vcombine_u16(vld1_u16(top_row), vdup_n_u16(0));
+    let left = &*(left_column as *const [u16; H]);
+    highbd_paeth_4or8_x_h_core(top, top_left, left, |y, res| {
+        vst1_u16(dst.offset(y as isize * stride), vget_low_u16(res));
+    });
 }
 
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_16x4_neon, highbd_paeth16_plus_x_h_neon, 16, 4);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_16x8_neon, highbd_paeth16_plus_x_h_neon, 16, 8);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_16x16_neon, highbd_paeth16_plus_x_h_neon, 16, 16);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_16x32_neon, highbd_paeth16_plus_x_h_neon, 16, 32);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_16x64_neon, highbd_paeth16_plus_x_h_neon, 16, 64);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_32x8_neon, highbd_paeth16_plus_x_h_neon, 32, 8);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_32x16_neon, highbd_paeth16_plus_x_h_neon, 32, 16);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_32x32_neon, highbd_paeth16_plus_x_h_neon, 32, 32);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_32x64_neon, highbd_paeth16_plus_x_h_neon, 32, 64);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_64x16_neon, highbd_paeth16_plus_x_h_neon, 64, 16);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_64x32_neon, highbd_paeth16_plus_x_h_neon, 64, 32);
-highbd_paeth_nxm!(aom_highbd_paeth_predictor_64x64_neon, highbd_paeth16_plus_x_h_neon, 64, 64);
+// SAFETY: `top_row` must be readable at `-1..8`, `left_column` readable for `H`
+// `u16`s, `dst` writable for `H` rows of 8 `u16`s at `stride`, and `dst` must
+// not overlap `left_column`.
+#[inline(always)]
+unsafe fn highbd_paeth_8_x_h_neon<const H: usize>(
+    dst: *mut u16,
+    stride: isize,
+    top_row: *const u16,
+    left_column: *const u16,
+) {
+    let top_left = *top_row.offset(-1);
+    let top = vld1q_u16(top_row);
+    let left = &*(left_column as *const [u16; H]);
+    highbd_paeth_4or8_x_h_core(top, top_left, left, |y, res| {
+        vst1q_u16(dst.offset(y as isize * stride), res);
+    });
+}
+
+// SAFETY: `top_row` must be readable at `-1..(N * 8)`, `left_column` readable
+// for `H` `u16`s, `dst` writable for `H` rows of `N * 8` `u16`s at `stride`,
+// and `dst` must not overlap `left_column`.
+#[inline(always)]
+unsafe fn highbd_paeth_wide_x_h_neon<const N: usize, const H: usize>(
+    dst: *mut u16,
+    stride: isize,
+    top_row: *const u16,
+    left_column: *const u16,
+) {
+    let top_left = *top_row.offset(-1);
+    let top: [uint16x8_t; N] = core::array::from_fn(|i| vld1q_u16(top_row.add(i * 8)));
+    let left = &*(left_column as *const [u16; H]);
+    highbd_paeth_wide_x_h_core(top, top_left, left, |y, x, res| {
+        vst1q_u16(dst.offset(y as isize * stride).add(x), res);
+    });
+}
+
+macro_rules! highbd_paeth_4or8_nxm {
+    ($name:ident, $helper:ident, $h:literal) => {
+        // SAFETY: `above` must be readable at `-1..W`, `left` readable for `$h`
+        // `u16`s, `dst` writable for `$h` rows of width `W` at `stride`, and
+        // `dst` must not overlap `left`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            $helper::<$h>(dst, stride, above, left);
+        }
+    };
+}
+
+macro_rules! highbd_paeth_wide_nxm {
+    ($name:ident, $n:literal, $h:literal) => {
+        // SAFETY: `above` must be readable at `-1..($n * 8)`, `left` readable
+        // for `$h` `u16`s, `dst` writable for `$h` rows of `$n * 8` `u16`s at
+        // `stride`, and `dst` must not overlap `left`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            highbd_paeth_wide_x_h_neon::<$n, $h>(dst, stride, above, left);
+        }
+    };
+}
+
+highbd_paeth_4or8_nxm!(aom_highbd_paeth_predictor_4x4_neon, highbd_paeth_4_x_h_neon, 4);
+highbd_paeth_4or8_nxm!(aom_highbd_paeth_predictor_4x8_neon, highbd_paeth_4_x_h_neon, 8);
+highbd_paeth_4or8_nxm!(aom_highbd_paeth_predictor_4x16_neon, highbd_paeth_4_x_h_neon, 16);
+highbd_paeth_4or8_nxm!(aom_highbd_paeth_predictor_8x4_neon, highbd_paeth_8_x_h_neon, 4);
+highbd_paeth_4or8_nxm!(aom_highbd_paeth_predictor_8x8_neon, highbd_paeth_8_x_h_neon, 8);
+highbd_paeth_4or8_nxm!(aom_highbd_paeth_predictor_8x16_neon, highbd_paeth_8_x_h_neon, 16);
+highbd_paeth_4or8_nxm!(aom_highbd_paeth_predictor_8x32_neon, highbd_paeth_8_x_h_neon, 32);
+
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_16x4_neon, 2, 4);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_16x8_neon, 2, 8);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_16x16_neon, 2, 16);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_16x32_neon, 2, 32);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_16x64_neon, 2, 64);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_32x8_neon, 4, 8);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_32x16_neon, 4, 16);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_32x32_neon, 4, 32);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_32x64_neon, 4, 64);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_64x16_neon, 8, 16);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_64x32_neon, 8, 32);
+highbd_paeth_wide_nxm!(aom_highbd_paeth_predictor_64x64_neon, 8, 64);
 
 // -----------------------------------------------------------------------------
 // SMOOTH
 
 // 256 - v = vneg_s8(v)
-#[inline(always)]
-unsafe fn negate_s8(v: uint16x4_t) -> uint16x4_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn negate_s8(v: uint16x4_t) -> uint16x4_t {
     vreinterpret_u16_s8(vneg_s8(vreinterpret_s8_u16(v)))
 }
 
-#[inline(always)]
-unsafe fn highbd_smooth_4xh_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    top_row: *const u16,
-    left_column: *const u16,
-    height: i32,
-) {
-    let top_right = *top_row.add(3);
-    let bottom_left = *left_column.offset(height as isize - 1);
-    let weights_y = smooth_weights_u16.as_ptr().offset(height as isize - 4);
-
-    let top_v = vld1_u16(top_row);
-    let bottom_left_v = vdup_n_u16(bottom_left);
-    let weights_x_v = vld1_u16(smooth_weights_u16.as_ptr());
-    let scaled_weights_x = negate_s8(weights_x_v);
-    let weighted_tr = vmull_n_u16(scaled_weights_x, top_right);
-
-    for y in 0..height as isize {
-        // Each variable in the running summation is named for the last item to be
-        // accumulated.
-        let weighted_top = vmlal_n_u16(weighted_tr, top_v, *weights_y.offset(y));
-        let weighted_left = vmlal_n_u16(weighted_top, weights_x_v, *left_column.offset(y));
-        let weighted_bl = vmlal_n_u16(weighted_left, bottom_left_v, (256 - *weights_y.offset(y) as i32) as u16);
-
-        let pred = vrshrn_n_u32::<{ SMOOTH_WEIGHT_LOG2_SCALE + 1 }>(weighted_bl);
-        vst1_u16(dst, pred);
-        dst = dst.wrapping_offset(stride);
-    }
-}
-
-// Common code between 8xH and [16|32|64]xH.
-#[inline(always)]
-unsafe fn highbd_calculate_pred8(
-    dst: *mut u16,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_calculate_pred8_vecs(
     weighted_corners_low: uint32x4_t,
     weighted_corners_high: uint32x4_t,
     top_vals: uint16x4x2_t,
     weights_x: uint16x4x2_t,
     left_y: u16,
     weight_y: u16,
-) {
-    // Each variable in the running summation is named for the last item to be
-    // accumulated.
+) -> (uint16x4_t, uint16x4_t) {
     let weighted_top_low = vmlal_n_u16(weighted_corners_low, top_vals.0, weight_y);
     let weighted_edges_low = vmlal_n_u16(weighted_top_low, weights_x.0, left_y);
-
     let pred_low = vrshrn_n_u32::<{ SMOOTH_WEIGHT_LOG2_SCALE + 1 }>(weighted_edges_low);
-    vst1_u16(dst, pred_low);
 
     let weighted_top_high = vmlal_n_u16(weighted_corners_high, top_vals.1, weight_y);
     let weighted_edges_high = vmlal_n_u16(weighted_top_high, weights_x.1, left_y);
-
     let pred_high = vrshrn_n_u32::<{ SMOOTH_WEIGHT_LOG2_SCALE + 1 }>(weighted_edges_high);
-    vst1_u16(dst.add(4), pred_high);
+
+    (pred_low, pred_high)
 }
 
-unsafe fn highbd_smooth_8xh_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    top_row: *const u16,
-    left_column: *const u16,
-    height: i32,
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_4xh_core<const H: usize>(
+    top_v: uint16x4_t,
+    top_right: u16,
+    left_column: &[u16; H],
+    weights_y: &[u16; H],
+    mut store_row: impl FnMut(usize, uint16x4_t),
 ) {
-    let top_right = *top_row.add(7);
-    let bottom_left = *left_column.offset(height as isize - 1);
-    let weights_y = smooth_weights_u16.as_ptr().offset(height as isize - 4);
+    let bottom_left_v = vdup_n_u16(left_column[H - 1]);
+    let weights_x_v = load_u16x4_arr(&SMOOTH_WEIGHTS_4);
+    let scaled_weights_x = negate_s8(weights_x_v);
+    let weighted_tr = vmull_n_u16(scaled_weights_x, top_right);
 
-    let top_vals = uint16x4x2_t(vld1_u16(top_row), vld1_u16(top_row.add(4)));
-    let bottom_left_v = vdup_n_u16(bottom_left);
+    for y in 0..H {
+        let wy = weights_y[y];
+        let weighted_top = vmlal_n_u16(weighted_tr, top_v, wy);
+        let weighted_left = vmlal_n_u16(weighted_top, weights_x_v, left_column[y]);
+        let weighted_bl = vmlal_n_u16(weighted_left, bottom_left_v, (256 - wy as i32) as u16);
+
+        let pred = vrshrn_n_u32::<{ SMOOTH_WEIGHT_LOG2_SCALE + 1 }>(weighted_bl);
+        store_row(y, pred);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_8xh_core<const H: usize>(
+    top_vals: uint16x4x2_t,
+    top_right: u16,
+    left_column: &[u16; H],
+    weights_y: &[u16; H],
+    mut store_row: impl FnMut(usize, uint16x4_t, uint16x4_t),
+) {
+    let bottom_left_v = vdup_n_u16(left_column[H - 1]);
     let weights_x = uint16x4x2_t(
-        vld1_u16(smooth_weights_u16.as_ptr().add(4)),
-        vld1_u16(smooth_weights_u16.as_ptr().add(8)),
+        load_u16x4_arr(&SMOOTH_WEIGHTS_8_X4[0]),
+        load_u16x4_arr(&SMOOTH_WEIGHTS_8_X4[1]),
     );
     let weighted_tr_low = vmull_n_u16(negate_s8(weights_x.0), top_right);
     let weighted_tr_high = vmull_n_u16(negate_s8(weights_x.1), top_right);
 
-    for y in 0..height as isize {
-        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - *weights_y.offset(y) as i32) as u16);
+    for y in 0..H {
+        let wy = weights_y[y];
+        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - wy as i32) as u16);
         let weighted_corners_low = vaddq_u32(weighted_bl, weighted_tr_low);
         let weighted_corners_high = vaddq_u32(weighted_bl, weighted_tr_high);
-        highbd_calculate_pred8(
-            dst,
+        let (pred_low, pred_high) = highbd_calculate_pred8_vecs(
             weighted_corners_low,
             weighted_corners_high,
             top_vals,
             weights_x,
-            *left_column.offset(y),
-            *weights_y.offset(y),
+            left_column[y],
+            wy,
         );
-        dst = dst.wrapping_offset(stride);
+        store_row(y, pred_low, pred_high);
     }
 }
 
-// #define HIGHBD_SMOOTH_NXM(W, H), HIGHBD_SMOOTH_NXM_WIDE(W, H), and the
-// SMOOTH_V / SMOOTH_H counterparts: forward to the per-width helper.
-macro_rules! highbd_smooth_nxm {
-    ($name:ident, $smooth:ident, $h:literal) => {
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_wide_core<const N: usize, const W_QUADS: usize, const H: usize>(
+    top_right: u16,
+    left_column: &[u16; H],
+    weights_x_tbl: &[[u16; 4]; W_QUADS],
+    weights_y: &[u16; H],
+    mut load_top: impl FnMut(usize) -> uint16x4x2_t,
+    mut store_chunk: impl FnMut(usize, usize, uint16x4_t, uint16x4_t),
+) {
+    let weighted_tr_low: [uint32x4_t; N] = core::array::from_fn(|i| {
+        vmull_n_u16(negate_s8(load_u16x4_arr(&weights_x_tbl[i * 2])), top_right)
+    });
+    let weighted_tr_high: [uint32x4_t; N] = core::array::from_fn(|i| {
+        vmull_n_u16(negate_s8(load_u16x4_arr(&weights_x_tbl[i * 2 + 1])), top_right)
+    });
+
+    let bottom_left_v = vdup_n_u16(left_column[H - 1]);
+    for y in 0..H {
+        let wy = weights_y[y];
+        let ly = left_column[y];
+        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - wy as i32) as u16);
+        for i in 0..N {
+            let top_vals = load_top(i * 8);
+            let weighted_corners_low = vaddq_u32(weighted_bl, weighted_tr_low[i]);
+            let weighted_corners_high = vaddq_u32(weighted_bl, weighted_tr_high[i]);
+            let weights_x = uint16x4x2_t(
+                load_u16x4_arr(&weights_x_tbl[i * 2]),
+                load_u16x4_arr(&weights_x_tbl[i * 2 + 1]),
+            );
+            let (pred_low, pred_high) = highbd_calculate_pred8_vecs(
+                weighted_corners_low,
+                weighted_corners_high,
+                top_vals,
+                weights_x,
+                ly,
+                wy,
+            );
+            store_chunk(y, i * 8, pred_low, pred_high);
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_v_4xh_core<const H: usize>(
+    top_v: uint16x4_t,
+    bottom_left: u16,
+    weights_y: &[u16; H],
+    mut store_row: impl FnMut(usize, uint16x4_t),
+) {
+    let bottom_left_v = vdup_n_u16(bottom_left);
+    for (y, &wy) in weights_y.iter().enumerate() {
+        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - wy as i32) as u16);
+        let weighted_top = vmlal_n_u16(weighted_bl, top_v, wy);
+        store_row(y, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_v_8xh_core<const H: usize>(
+    top_low: uint16x4_t,
+    top_high: uint16x4_t,
+    bottom_left: u16,
+    weights_y: &[u16; H],
+    mut store_row: impl FnMut(usize, uint16x4_t, uint16x4_t),
+) {
+    let bottom_left_v = vdup_n_u16(bottom_left);
+    for (y, &wy) in weights_y.iter().enumerate() {
+        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - wy as i32) as u16);
+        let weighted_top_low = vmlal_n_u16(weighted_bl, top_low, wy);
+        let weighted_top_high = vmlal_n_u16(weighted_bl, top_high, wy);
+        store_row(
+            y,
+            vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_low),
+            vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_high),
+        );
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_v_wide_core<const N: usize, const H: usize>(
+    top_vals: [uint16x4x2_t; N],
+    bottom_left: u16,
+    weights_y: &[u16; H],
+    mut store_chunk: impl FnMut(usize, usize, uint16x4_t, uint16x4_t),
+) {
+    let bottom_left_v = vdup_n_u16(bottom_left);
+    for (y, &wy) in weights_y.iter().enumerate() {
+        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - wy as i32) as u16);
+        for (i, &tv) in top_vals.iter().enumerate() {
+            let weighted_top_low = vmlal_n_u16(weighted_bl, tv.0, wy);
+            let weighted_top_high = vmlal_n_u16(weighted_bl, tv.1, wy);
+            store_chunk(
+                y,
+                i * 8,
+                vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_low),
+                vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_high),
+            );
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_h_4xh_core<const H: usize>(
+    top_right: u16,
+    left_column: &[u16; H],
+    mut store_row: impl FnMut(usize, uint16x4_t),
+) {
+    let weights_x = load_u16x4_arr(&SMOOTH_WEIGHTS_4);
+    let weighted_tr = vmull_n_u16(negate_s8(weights_x), top_right);
+    for (y, &ly) in left_column.iter().enumerate() {
+        let weighted_left = vmlal_n_u16(weighted_tr, weights_x, ly);
+        store_row(y, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_h_8xh_core<const H: usize>(
+    top_right: u16,
+    left_column: &[u16; H],
+    mut store_row: impl FnMut(usize, uint16x4_t, uint16x4_t),
+) {
+    let weights_x = uint16x4x2_t(
+        load_u16x4_arr(&SMOOTH_WEIGHTS_8_X4[0]),
+        load_u16x4_arr(&SMOOTH_WEIGHTS_8_X4[1]),
+    );
+    let weighted_tr_low = vmull_n_u16(negate_s8(weights_x.0), top_right);
+    let weighted_tr_high = vmull_n_u16(negate_s8(weights_x.1), top_right);
+    for (y, &ly) in left_column.iter().enumerate() {
+        let weighted_left_low = vmlal_n_u16(weighted_tr_low, weights_x.0, ly);
+        let weighted_left_high = vmlal_n_u16(weighted_tr_high, weights_x.1, ly);
+        store_row(
+            y,
+            vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_low),
+            vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_high),
+        );
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_smooth_h_wide_core<const N: usize, const W_QUADS: usize, const H: usize>(
+    top_right: u16,
+    left_column: &[u16; H],
+    weights_x_tbl: &[[u16; 4]; W_QUADS],
+    mut store_chunk: impl FnMut(usize, usize, uint16x4_t, uint16x4_t),
+) {
+    let weights_x_low: [uint16x4_t; N] =
+        core::array::from_fn(|i| load_u16x4_arr(&weights_x_tbl[i * 2]));
+    let weights_x_high: [uint16x4_t; N] =
+        core::array::from_fn(|i| load_u16x4_arr(&weights_x_tbl[i * 2 + 1]));
+    let weighted_tr_low: [uint32x4_t; N] =
+        core::array::from_fn(|i| vmull_n_u16(negate_s8(weights_x_low[i]), top_right));
+    let weighted_tr_high: [uint32x4_t; N] =
+        core::array::from_fn(|i| vmull_n_u16(negate_s8(weights_x_high[i]), top_right));
+
+    for (y, &ly) in left_column.iter().enumerate() {
+        for i in 0..N {
+            let weighted_left_low = vmlal_n_u16(weighted_tr_low[i], weights_x_low[i], ly);
+            let weighted_left_high = vmlal_n_u16(weighted_tr_high[i], weights_x_high[i], ly);
+            store_chunk(
+                y,
+                i * 8,
+                vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_low),
+                vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_high),
+            );
+        }
+    }
+}
+
+macro_rules! highbd_smooth_4xh_entry {
+    ($name:ident, $h:literal, $wy:ident) => {
+        // SAFETY: `above` must be readable for 4 `u16`s, `left` readable for
+        // `$h` `u16`s, `dst` writable for `$h` rows of 4 `u16`s at `y_stride`,
+        // and `dst` must not overlap `left`.
         pub unsafe extern "C-unwind" fn $name(
             dst: *mut u16,
             y_stride: isize,
@@ -1040,331 +1223,281 @@ macro_rules! highbd_smooth_nxm {
             left: *const u16,
             _bd: i32,
         ) {
-            $smooth(dst, y_stride, above, left, $h);
+            let top_v = vld1_u16(above);
+            let top_right = *above.add(3);
+            let left_arr = &*(left as *const [u16; $h]);
+            highbd_smooth_4xh_core(top_v, top_right, left_arr, &$wy, |y, pred| {
+                vst1_u16(dst.offset(y as isize * y_stride), pred);
+            });
         }
     };
 }
 
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_4x4_neon, highbd_smooth_4xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_4x8_neon, highbd_smooth_4xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_8x4_neon, highbd_smooth_8xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_8x8_neon, highbd_smooth_8xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_4x16_neon, highbd_smooth_4xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_8x16_neon, highbd_smooth_8xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_8x32_neon, highbd_smooth_8xh_neon, 32);
-
-// For width 16 and above.
-// #define HIGHBD_SMOOTH_PREDICTOR(W)
-macro_rules! highbd_smooth_predictor {
-    ($fn_name:ident, $w:literal) => {
-        unsafe fn $fn_name(
-            mut dst: *mut u16,
-            stride: isize,
-            top_row: *const u16,
-            left_column: *const u16,
-            height: i32,
+macro_rules! highbd_smooth_8xh_entry {
+    ($name:ident, $h:literal, $wy:ident) => {
+        // SAFETY: `above` must be readable for 8 `u16`s, `left` readable for
+        // `$h` `u16`s, `dst` writable for `$h` rows of 8 `u16`s at `y_stride`,
+        // and `dst` must not overlap `left`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
         ) {
-            let top_right = *top_row.add(($w) - 1);
-            let bottom_left = *left_column.offset(height as isize - 1);
-            let weights_y = smooth_weights_u16.as_ptr().offset(height as isize - 4);
-
-            /* Precompute weighted values that don't vary with |y|. */
-            let mut weighted_tr_low: [uint32x4_t; ($w) >> 3] = [vdupq_n_u32(0); ($w) >> 3];
-            let mut weighted_tr_high: [uint32x4_t; ($w) >> 3] = [vdupq_n_u32(0); ($w) >> 3];
-            for i in 0..(($w) >> 3) {
-                let x = i << 3;
-                let weights_x_low = vld1_u16(smooth_weights_u16.as_ptr().add(($w) - 4 + x));
-                weighted_tr_low[i] = vmull_n_u16(negate_s8(weights_x_low), top_right);
-                let weights_x_high = vld1_u16(smooth_weights_u16.as_ptr().add(($w) + x));
-                weighted_tr_high[i] = vmull_n_u16(negate_s8(weights_x_high), top_right);
-            }
-
-            let bottom_left_v = vdup_n_u16(bottom_left);
-            for y in 0..height as isize {
-                let weighted_bl = vmull_n_u16(bottom_left_v, (256 - *weights_y.offset(y) as i32) as u16);
-                let mut dst_x = dst;
-                for i in 0..(($w) >> 3) {
-                    let x = i << 3;
-                    let top_vals = uint16x4x2_t(vld1_u16(top_row.add(x)), vld1_u16(top_row.add(x + 4)));
-                    let weighted_corners_low = vaddq_u32(weighted_bl, weighted_tr_low[i]);
-                    let weighted_corners_high = vaddq_u32(weighted_bl, weighted_tr_high[i]);
-                    /* Accumulate weighted edge values and store. */
-                    let weights_x = uint16x4x2_t(
-                        vld1_u16(smooth_weights_u16.as_ptr().add(($w) - 4 + x)),
-                        vld1_u16(smooth_weights_u16.as_ptr().add(($w) + x)),
-                    );
-                    highbd_calculate_pred8(
-                        dst_x,
-                        weighted_corners_low,
-                        weighted_corners_high,
-                        top_vals,
-                        weights_x,
-                        *left_column.offset(y),
-                        *weights_y.offset(y),
-                    );
-                    dst_x = dst_x.add(8);
-                }
-                dst = dst.wrapping_offset(stride);
-            }
+            let top_vals = uint16x4x2_t(vld1_u16(above), vld1_u16(above.add(4)));
+            let top_right = *above.add(7);
+            let left_arr = &*(left as *const [u16; $h]);
+            highbd_smooth_8xh_core(top_vals, top_right, left_arr, &$wy, |y, lo, hi| {
+                let row = dst.offset(y as isize * y_stride);
+                vst1_u16(row, lo);
+                vst1_u16(row.add(4), hi);
+            });
         }
     };
 }
 
-highbd_smooth_predictor!(highbd_smooth_16xh_neon, 16);
-highbd_smooth_predictor!(highbd_smooth_32xh_neon, 32);
-highbd_smooth_predictor!(highbd_smooth_64xh_neon, 64);
-
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_16x4_neon, highbd_smooth_16xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_16x8_neon, highbd_smooth_16xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_16x16_neon, highbd_smooth_16xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_16x32_neon, highbd_smooth_16xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_16x64_neon, highbd_smooth_16xh_neon, 64);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_32x8_neon, highbd_smooth_32xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_32x16_neon, highbd_smooth_32xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_32x32_neon, highbd_smooth_32xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_32x64_neon, highbd_smooth_32xh_neon, 64);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_64x16_neon, highbd_smooth_64xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_64x32_neon, highbd_smooth_64xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_predictor_64x64_neon, highbd_smooth_64xh_neon, 64);
-
-unsafe fn highbd_smooth_v_4xh_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    top_row: *const u16,
-    left_column: *const u16,
-    height: i32,
-) {
-    let bottom_left = *left_column.offset(height as isize - 1);
-    let weights_y = smooth_weights_u16.as_ptr().offset(height as isize - 4);
-
-    let top_v = vld1_u16(top_row);
-    let bottom_left_v = vdup_n_u16(bottom_left);
-
-    for y in 0..height as isize {
-        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - *weights_y.offset(y) as i32) as u16);
-        let weighted_top = vmlal_n_u16(weighted_bl, top_v, *weights_y.offset(y));
-        vst1_u16(dst, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top));
-
-        dst = dst.wrapping_offset(stride);
-    }
-}
-
-unsafe fn highbd_smooth_v_8xh_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    top_row: *const u16,
-    left_column: *const u16,
-    height: i32,
-) {
-    let bottom_left = *left_column.offset(height as isize - 1);
-    let weights_y = smooth_weights_u16.as_ptr().offset(height as isize - 4);
-
-    let top_low = vld1_u16(top_row);
-    let top_high = vld1_u16(top_row.add(4));
-    let bottom_left_v = vdup_n_u16(bottom_left);
-
-    for y in 0..height as isize {
-        let weighted_bl = vmull_n_u16(bottom_left_v, (256 - *weights_y.offset(y) as i32) as u16);
-
-        let weighted_top_low = vmlal_n_u16(weighted_bl, top_low, *weights_y.offset(y));
-        vst1_u16(dst, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_low));
-
-        let weighted_top_high = vmlal_n_u16(weighted_bl, top_high, *weights_y.offset(y));
-        vst1_u16(dst.add(4), vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_high));
-        dst = dst.wrapping_offset(stride);
-    }
-}
-
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_4x4_neon, highbd_smooth_v_4xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_4x8_neon, highbd_smooth_v_4xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_4x16_neon, highbd_smooth_v_4xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_8x4_neon, highbd_smooth_v_8xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_8x8_neon, highbd_smooth_v_8xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_8x16_neon, highbd_smooth_v_8xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_8x32_neon, highbd_smooth_v_8xh_neon, 32);
-
-// For width 16 and above.
-// #define HIGHBD_SMOOTH_V_PREDICTOR(W)
-macro_rules! highbd_smooth_v_predictor {
-    ($fn_name:ident, $w:literal) => {
-        unsafe fn $fn_name(
-            mut dst: *mut u16,
-            stride: isize,
-            top_row: *const u16,
-            left_column: *const u16,
-            height: i32,
+macro_rules! highbd_smooth_wide_entry {
+    ($name:ident, $n:literal, $w_quads:literal, $w:literal, $wx:ident, $h:literal, $wy:ident) => {
+        // SAFETY: `above` must be readable for `$w` `u16`s, `left` readable for
+        // `$h` `u16`s, `dst` writable for `$h` rows of `$w` `u16`s at `y_stride`,
+        // and `dst` must not overlap `left`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
         ) {
-            let bottom_left = *left_column.offset(height as isize - 1);
-            let weights_y = smooth_weights_u16.as_ptr().offset(height as isize - 4);
-
-            let mut top_vals: [uint16x4x2_t; ($w) >> 3] = [uint16x4x2_t(vdup_n_u16(0), vdup_n_u16(0)); ($w) >> 3];
-            for i in 0..(($w) >> 3) {
-                let x = i << 3;
-                top_vals[i].0 = vld1_u16(top_row.add(x));
-                top_vals[i].1 = vld1_u16(top_row.add(x + 4));
-            }
-
-            let bottom_left_v = vdup_n_u16(bottom_left);
-            for y in 0..height as isize {
-                let weighted_bl = vmull_n_u16(bottom_left_v, (256 - *weights_y.offset(y) as i32) as u16);
-
-                let mut dst_x = dst;
-                for i in 0..(($w) >> 3) {
-                    let weighted_top_low = vmlal_n_u16(weighted_bl, top_vals[i].0, *weights_y.offset(y));
-                    vst1_u16(dst_x, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_low));
-
-                    let weighted_top_high = vmlal_n_u16(weighted_bl, top_vals[i].1, *weights_y.offset(y));
-                    vst1_u16(dst_x.add(4), vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_top_high));
-                    dst_x = dst_x.add(8);
-                }
-                dst = dst.wrapping_offset(stride);
-            }
+            let top_right = *above.add($w - 1);
+            let left_arr = &*(left as *const [u16; $h]);
+            highbd_smooth_wide_core::<$n, $w_quads, $h>(
+                top_right,
+                left_arr,
+                &$wx,
+                &$wy,
+                |x| uint16x4x2_t(vld1_u16(above.add(x)), vld1_u16(above.add(x + 4))),
+                |y, x, lo, hi| {
+                    let p = dst.offset(y as isize * y_stride).add(x);
+                    vst1_u16(p, lo);
+                    vst1_u16(p.add(4), hi);
+                },
+            );
         }
     };
 }
 
-highbd_smooth_v_predictor!(highbd_smooth_v_16xh_neon, 16);
-highbd_smooth_v_predictor!(highbd_smooth_v_32xh_neon, 32);
-highbd_smooth_v_predictor!(highbd_smooth_v_64xh_neon, 64);
+highbd_smooth_4xh_entry!(aom_highbd_smooth_predictor_4x4_neon, 4, SMOOTH_WEIGHTS_4);
+highbd_smooth_4xh_entry!(aom_highbd_smooth_predictor_4x8_neon, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_4xh_entry!(aom_highbd_smooth_predictor_4x16_neon, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_8xh_entry!(aom_highbd_smooth_predictor_8x4_neon, 4, SMOOTH_WEIGHTS_4);
+highbd_smooth_8xh_entry!(aom_highbd_smooth_predictor_8x8_neon, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_8xh_entry!(aom_highbd_smooth_predictor_8x16_neon, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_8xh_entry!(aom_highbd_smooth_predictor_8x32_neon, 32, SMOOTH_WEIGHTS_32);
 
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_16x4_neon, highbd_smooth_v_16xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_16x8_neon, highbd_smooth_v_16xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_16x16_neon, highbd_smooth_v_16xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_16x32_neon, highbd_smooth_v_16xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_16x64_neon, highbd_smooth_v_16xh_neon, 64);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_32x8_neon, highbd_smooth_v_32xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_32x16_neon, highbd_smooth_v_32xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_32x32_neon, highbd_smooth_v_32xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_32x64_neon, highbd_smooth_v_32xh_neon, 64);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_64x16_neon, highbd_smooth_v_64xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_64x32_neon, highbd_smooth_v_64xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_v_predictor_64x64_neon, highbd_smooth_v_64xh_neon, 64);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_16x4_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 4, SMOOTH_WEIGHTS_4);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_16x8_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_16x16_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_16x32_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 32, SMOOTH_WEIGHTS_32);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_16x64_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 64, SMOOTH_WEIGHTS_64);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_32x8_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_32x16_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_32x32_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 32, SMOOTH_WEIGHTS_32);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_32x64_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 64, SMOOTH_WEIGHTS_64);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_64x16_neon, 8, 16, 64, SMOOTH_WEIGHTS_64_X4, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_64x32_neon, 8, 16, 64, SMOOTH_WEIGHTS_64_X4, 32, SMOOTH_WEIGHTS_32);
+highbd_smooth_wide_entry!(aom_highbd_smooth_predictor_64x64_neon, 8, 16, 64, SMOOTH_WEIGHTS_64_X4, 64, SMOOTH_WEIGHTS_64);
 
-#[inline(always)]
-unsafe fn highbd_smooth_h_4xh_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    top_row: *const u16,
-    left_column: *const u16,
-    height: i32,
-) {
-    let top_right = *top_row.add(3);
-
-    let weights_x = vld1_u16(smooth_weights_u16.as_ptr());
-    let scaled_weights_x = negate_s8(weights_x);
-
-    let weighted_tr = vmull_n_u16(scaled_weights_x, top_right);
-    for y in 0..height as isize {
-        let weighted_left = vmlal_n_u16(weighted_tr, weights_x, *left_column.offset(y));
-        vst1_u16(dst, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left));
-        dst = dst.wrapping_offset(stride);
-    }
-}
-
-#[inline(always)]
-unsafe fn highbd_smooth_h_8xh_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    top_row: *const u16,
-    left_column: *const u16,
-    height: i32,
-) {
-    let top_right = *top_row.add(7);
-
-    let weights_x = uint16x4x2_t(
-        vld1_u16(smooth_weights_u16.as_ptr().add(4)),
-        vld1_u16(smooth_weights_u16.as_ptr().add(8)),
-    );
-
-    let weighted_tr_low = vmull_n_u16(negate_s8(weights_x.0), top_right);
-    let weighted_tr_high = vmull_n_u16(negate_s8(weights_x.1), top_right);
-
-    for y in 0..height as isize {
-        let left_y = *left_column.offset(y);
-        let weighted_left_low = vmlal_n_u16(weighted_tr_low, weights_x.0, left_y);
-        vst1_u16(dst, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_low));
-
-        let weighted_left_high = vmlal_n_u16(weighted_tr_high, weights_x.1, left_y);
-        vst1_u16(dst.add(4), vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_high));
-        dst = dst.wrapping_offset(stride);
-    }
-}
-
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_4x4_neon, highbd_smooth_h_4xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_4x8_neon, highbd_smooth_h_4xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_4x16_neon, highbd_smooth_h_4xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_8x4_neon, highbd_smooth_h_8xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_8x8_neon, highbd_smooth_h_8xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_8x16_neon, highbd_smooth_h_8xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_8x32_neon, highbd_smooth_h_8xh_neon, 32);
-
-// For width 16 and above.
-// #define HIGHBD_SMOOTH_H_PREDICTOR(W)
-macro_rules! highbd_smooth_h_predictor {
-    ($fn_name:ident, $w:literal) => {
-        unsafe fn $fn_name(
-            mut dst: *mut u16,
-            stride: isize,
-            top_row: *const u16,
-            left_column: *const u16,
-            height: i32,
+macro_rules! highbd_smooth_v_4xh_entry {
+    ($name:ident, $h:literal, $wy:ident) => {
+        // SAFETY: `above` must be readable for 4 `u16`s, `left` readable at
+        // `$h - 1`, and `dst` writable for `$h` rows of 4 `u16`s at `y_stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
         ) {
-            let top_right = *top_row.add(($w) - 1);
-
-            let mut weights_x_low: [uint16x4_t; ($w) >> 3] = [vdup_n_u16(0); ($w) >> 3];
-            let mut weights_x_high: [uint16x4_t; ($w) >> 3] = [vdup_n_u16(0); ($w) >> 3];
-            let mut weighted_tr_low: [uint32x4_t; ($w) >> 3] = [vdupq_n_u32(0); ($w) >> 3];
-            let mut weighted_tr_high: [uint32x4_t; ($w) >> 3] = [vdupq_n_u32(0); ($w) >> 3];
-            for i in 0..(($w) >> 3) {
-                let x = i << 3;
-                weights_x_low[i] = vld1_u16(smooth_weights_u16.as_ptr().add(($w) - 4 + x));
-                weighted_tr_low[i] = vmull_n_u16(negate_s8(weights_x_low[i]), top_right);
-                weights_x_high[i] = vld1_u16(smooth_weights_u16.as_ptr().add(($w) + x));
-                weighted_tr_high[i] = vmull_n_u16(negate_s8(weights_x_high[i]), top_right);
-            }
-
-            for y in 0..height as isize {
-                let mut dst_x = dst;
-                let left_y = *left_column.offset(y);
-                for i in 0..(($w) >> 3) {
-                    let weighted_left_low = vmlal_n_u16(weighted_tr_low[i], weights_x_low[i], left_y);
-                    vst1_u16(dst_x, vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_low));
-
-                    let weighted_left_high = vmlal_n_u16(weighted_tr_high[i], weights_x_high[i], left_y);
-                    vst1_u16(dst_x.add(4), vrshrn_n_u32::<SMOOTH_WEIGHT_LOG2_SCALE>(weighted_left_high));
-                    dst_x = dst_x.add(8);
-                }
-                dst = dst.wrapping_offset(stride);
-            }
+            let top_v = vld1_u16(above);
+            let bottom_left = *left.add($h - 1);
+            highbd_smooth_v_4xh_core(top_v, bottom_left, &$wy, |y, pred| {
+                vst1_u16(dst.offset(y as isize * y_stride), pred);
+            });
         }
     };
 }
 
-highbd_smooth_h_predictor!(highbd_smooth_h_16xh_neon, 16);
-highbd_smooth_h_predictor!(highbd_smooth_h_32xh_neon, 32);
-highbd_smooth_h_predictor!(highbd_smooth_h_64xh_neon, 64);
+macro_rules! highbd_smooth_v_8xh_entry {
+    ($name:ident, $h:literal, $wy:ident) => {
+        // SAFETY: `above` must be readable for 8 `u16`s, `left` readable at
+        // `$h - 1`, and `dst` writable for `$h` rows of 8 `u16`s at `y_stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            let top_low = vld1_u16(above);
+            let top_high = vld1_u16(above.add(4));
+            let bottom_left = *left.add($h - 1);
+            highbd_smooth_v_8xh_core(top_low, top_high, bottom_left, &$wy, |y, lo, hi| {
+                let row = dst.offset(y as isize * y_stride);
+                vst1_u16(row, lo);
+                vst1_u16(row.add(4), hi);
+            });
+        }
+    };
+}
 
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_16x4_neon, highbd_smooth_h_16xh_neon, 4);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_16x8_neon, highbd_smooth_h_16xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_16x16_neon, highbd_smooth_h_16xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_16x32_neon, highbd_smooth_h_16xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_16x64_neon, highbd_smooth_h_16xh_neon, 64);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_32x8_neon, highbd_smooth_h_32xh_neon, 8);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_32x16_neon, highbd_smooth_h_32xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_32x32_neon, highbd_smooth_h_32xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_32x64_neon, highbd_smooth_h_32xh_neon, 64);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_64x16_neon, highbd_smooth_h_64xh_neon, 16);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_64x32_neon, highbd_smooth_h_64xh_neon, 32);
-highbd_smooth_nxm!(aom_highbd_smooth_h_predictor_64x64_neon, highbd_smooth_h_64xh_neon, 64);
+macro_rules! highbd_smooth_v_wide_entry {
+    ($name:ident, $n:literal, $h:literal, $wy:ident) => {
+        // SAFETY: `above` must be readable for `$n * 8` `u16`s, `left` readable
+        // at `$h - 1`, and `dst` writable for `$h` rows of `$n * 8` `u16`s at
+        // `y_stride`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            let top_vals: [uint16x4x2_t; $n] = core::array::from_fn(|i| {
+                let x = i * 8;
+                uint16x4x2_t(vld1_u16(above.add(x)), vld1_u16(above.add(x + 4)))
+            });
+            let bottom_left = *left.add($h - 1);
+            highbd_smooth_v_wide_core::<$n, $h>(top_vals, bottom_left, &$wy, |y, x, lo, hi| {
+                let p = dst.offset(y as isize * y_stride).add(x);
+                vst1_u16(p, lo);
+                vst1_u16(p.add(4), hi);
+            });
+        }
+    };
+}
+
+highbd_smooth_v_4xh_entry!(aom_highbd_smooth_v_predictor_4x4_neon, 4, SMOOTH_WEIGHTS_4);
+highbd_smooth_v_4xh_entry!(aom_highbd_smooth_v_predictor_4x8_neon, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_v_4xh_entry!(aom_highbd_smooth_v_predictor_4x16_neon, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_v_8xh_entry!(aom_highbd_smooth_v_predictor_8x4_neon, 4, SMOOTH_WEIGHTS_4);
+highbd_smooth_v_8xh_entry!(aom_highbd_smooth_v_predictor_8x8_neon, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_v_8xh_entry!(aom_highbd_smooth_v_predictor_8x16_neon, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_v_8xh_entry!(aom_highbd_smooth_v_predictor_8x32_neon, 32, SMOOTH_WEIGHTS_32);
+
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_16x4_neon, 2, 4, SMOOTH_WEIGHTS_4);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_16x8_neon, 2, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_16x16_neon, 2, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_16x32_neon, 2, 32, SMOOTH_WEIGHTS_32);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_16x64_neon, 2, 64, SMOOTH_WEIGHTS_64);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_32x8_neon, 4, 8, SMOOTH_WEIGHTS_8);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_32x16_neon, 4, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_32x32_neon, 4, 32, SMOOTH_WEIGHTS_32);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_32x64_neon, 4, 64, SMOOTH_WEIGHTS_64);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_64x16_neon, 8, 16, SMOOTH_WEIGHTS_16);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_64x32_neon, 8, 32, SMOOTH_WEIGHTS_32);
+highbd_smooth_v_wide_entry!(aom_highbd_smooth_v_predictor_64x64_neon, 8, 64, SMOOTH_WEIGHTS_64);
+
+macro_rules! highbd_smooth_h_4xh_entry {
+    ($name:ident, $h:literal) => {
+        // SAFETY: `above` must be readable at index 3, `left` readable for `$h`
+        // `u16`s, `dst` writable for `$h` rows of 4 `u16`s at `y_stride`, and
+        // `dst` must not overlap `left`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            let top_right = *above.add(3);
+            let left_arr = &*(left as *const [u16; $h]);
+            highbd_smooth_h_4xh_core(top_right, left_arr, |y, pred| {
+                vst1_u16(dst.offset(y as isize * y_stride), pred);
+            });
+        }
+    };
+}
+
+macro_rules! highbd_smooth_h_8xh_entry {
+    ($name:ident, $h:literal) => {
+        // SAFETY: `above` must be readable at index 7, `left` readable for `$h`
+        // `u16`s, `dst` writable for `$h` rows of 8 `u16`s at `y_stride`, and
+        // `dst` must not overlap `left`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            let top_right = *above.add(7);
+            let left_arr = &*(left as *const [u16; $h]);
+            highbd_smooth_h_8xh_core(top_right, left_arr, |y, lo, hi| {
+                let row = dst.offset(y as isize * y_stride);
+                vst1_u16(row, lo);
+                vst1_u16(row.add(4), hi);
+            });
+        }
+    };
+}
+
+macro_rules! highbd_smooth_h_wide_entry {
+    ($name:ident, $n:literal, $w_quads:literal, $w:literal, $wx:ident, $h:literal) => {
+        // SAFETY: `above` must be readable at `$w - 1`, `left` readable for `$h`
+        // `u16`s, `dst` writable for `$h` rows of `$w` `u16`s at `y_stride`, and
+        // `dst` must not overlap `left`.
+        pub unsafe extern "C-unwind" fn $name(
+            dst: *mut u16,
+            y_stride: isize,
+            above: *const u16,
+            left: *const u16,
+            _bd: i32,
+        ) {
+            let top_right = *above.add($w - 1);
+            let left_arr = &*(left as *const [u16; $h]);
+            highbd_smooth_h_wide_core::<$n, $w_quads, $h>(top_right, left_arr, &$wx, |y, x, lo, hi| {
+                let p = dst.offset(y as isize * y_stride).add(x);
+                vst1_u16(p, lo);
+                vst1_u16(p.add(4), hi);
+            });
+        }
+    };
+}
+
+highbd_smooth_h_4xh_entry!(aom_highbd_smooth_h_predictor_4x4_neon, 4);
+highbd_smooth_h_4xh_entry!(aom_highbd_smooth_h_predictor_4x8_neon, 8);
+highbd_smooth_h_4xh_entry!(aom_highbd_smooth_h_predictor_4x16_neon, 16);
+highbd_smooth_h_8xh_entry!(aom_highbd_smooth_h_predictor_8x4_neon, 4);
+highbd_smooth_h_8xh_entry!(aom_highbd_smooth_h_predictor_8x8_neon, 8);
+highbd_smooth_h_8xh_entry!(aom_highbd_smooth_h_predictor_8x16_neon, 16);
+highbd_smooth_h_8xh_entry!(aom_highbd_smooth_h_predictor_8x32_neon, 32);
+
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_16x4_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 4);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_16x8_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 8);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_16x16_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 16);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_16x32_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 32);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_16x64_neon, 2, 4, 16, SMOOTH_WEIGHTS_16_X4, 64);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_32x8_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 8);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_32x16_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 16);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_32x32_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 32);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_32x64_neon, 4, 8, 32, SMOOTH_WEIGHTS_32_X4, 64);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_64x16_neon, 8, 16, 64, SMOOTH_WEIGHTS_64_X4, 16);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_64x32_neon, 8, 16, 64, SMOOTH_WEIGHTS_64_X4, 32);
+highbd_smooth_h_wide_entry!(aom_highbd_smooth_h_predictor_64x64_neon, 8, 16, 64, SMOOTH_WEIGHTS_64_X4, 64);
 
 // -----------------------------------------------------------------------------
 // Z1
 
-static iota1_s16: [i16; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-static iota2_s16: [i16; 8] = [0, 2, 4, 6, 8, 10, 12, 14];
+const IOTA1_S16_LO4: [i16; 4] = [0, 1, 2, 3];
+const IOTA1_S16_HI4: [i16; 4] = [1, 2, 3, 4];
+const IOTA1_S16_0_7: [i16; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+const IOTA1_S16_1_8: [i16; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+const IOTA2_S16: [i16; 8] = [0, 2, 4, 6, 8, 10, 12, 14];
 
-#[inline(always)]
-unsafe fn highbd_dr_z1_apply_shift_x4(a0: uint16x4_t, a1: uint16x4_t, shift: i32) -> uint16x4_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_z1_apply_shift_x4(a0: uint16x4_t, a1: uint16x4_t, shift: i32) -> uint16x4_t {
     // The C implementation of the z1 predictor uses (32 - shift) and a right
     // shift by 5, however we instead double shift to avoid an unnecessary right
     // shift by 1.
@@ -1373,8 +1506,9 @@ unsafe fn highbd_dr_z1_apply_shift_x4(a0: uint16x4_t, a1: uint16x4_t, shift: i32
     vrshrn_n_u32::<6>(res)
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_z1_apply_shift_x8(a0: uint16x8_t, a1: uint16x8_t, shift: i32) -> uint16x8_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_z1_apply_shift_x8(a0: uint16x8_t, a1: uint16x8_t, shift: i32) -> uint16x8_t {
     vcombine_u16(
         highbd_dr_z1_apply_shift_x4(vget_low_u16(a0), vget_low_u16(a1), shift),
         highbd_dr_z1_apply_shift_x4(vget_high_u16(a0), vget_high_u16(a1), shift),
@@ -1382,50 +1516,53 @@ unsafe fn highbd_dr_z1_apply_shift_x8(a0: uint16x8_t, a1: uint16x8_t, shift: i32
 }
 
 #[rustfmt::skip]
-static kLoadMaxShuffles: [u8; 128] = [
-    14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15,
-    12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15,
-    10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15,
-     8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15,
-     6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15,
-     4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15,
-     2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15,
-     0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
+const K_LOAD_MAX_SHUFFLES: [[u8; 16]; 8] = [
+    [14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
+    [12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
+    [10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
+    [ 8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15, 14, 15],
+    [ 6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15, 14, 15],
+    [ 4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15, 14, 15],
+    [ 2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 14, 15],
+    [ 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15],
 ];
 
-#[inline(always)]
-unsafe fn zn_load_masked_neon(ptr: *const u16, shuffle_idx: i32) -> uint16x8_t {
-    let shuffle = vld1q_u8(kLoadMaxShuffles.as_ptr().add(16 * shuffle_idx as usize));
-    let src = vreinterpretq_u8_u16(vld1q_u16(ptr));
-    vreinterpretq_u16_u8(vqtbl1q_u8(src, shuffle))
+#[inline]
+#[target_feature(enable = "neon")]
+fn zn_shuffle_masked(src: uint16x8_t, shuffle_idx: i32) -> uint16x8_t {
+    debug_assert!((0..8).contains(&shuffle_idx));
+    let shuffle = load_u8x16_arr(&K_LOAD_MAX_SHUFFLES[(shuffle_idx as usize) & 7]);
+    vreinterpretq_u16_u8(vqtbl1q_u8(vreinterpretq_u8_u16(src), shuffle))
 }
 
-unsafe fn highbd_dr_prediction_z1_upsample0_neon(
-    mut dst: *mut u16,
-    stride: isize,
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z1_upsample0_core(
     bw: i32,
     bh: i32,
-    above: *const u16,
     dx: i32,
+    above_max: u16,
+    mut load_x4: impl FnMut(isize) -> uint16x4_t,
+    mut load_x8: impl FnMut(isize) -> uint16x8_t,
+    mut store_x4: impl FnMut(i32, uint16x4_t),
+    mut store_x8: impl FnMut(i32, i32, uint16x8_t),
+    mut fill_row: impl FnMut(i32, u16),
 ) {
     debug_assert!(bw % 4 == 0);
     debug_assert!(bh % 4 == 0);
     debug_assert!(dx > 0);
 
     let max_base_x = (bw + bh) - 1;
-    let above_max = *above.offset(max_base_x as isize) as i32;
-
-    let iota1x8 = vld1q_s16(iota1_s16.as_ptr());
-    let iota1x4 = vget_low_s16(iota1x8);
+    let iota1x4 = load_s16x4_arr(&IOTA1_S16_LO4);
 
     let mut x = dx;
     let mut r = 0;
     loop {
         let base = x >> 6;
         if base >= max_base_x {
-            for _ in r..bh {
-                aom_memset16(dst, above_max, bw as usize);
-                dst = dst.wrapping_offset(stride);
+            for rr in r..bh {
+                fill_row(rr, above_max);
             }
             return;
         }
@@ -1437,36 +1574,36 @@ unsafe fn highbd_dr_prediction_z1_upsample0_neon(
         let shift = x & 0x3e;
 
         if bw == 4 {
-            let a0 = vld1_u16(above.offset(base as isize));
-            let a1 = vld1_u16(above.offset(base as isize + 1));
+            let a0 = load_x4(base as isize);
+            let a1 = load_x4(base as isize + 1);
             let val = highbd_dr_z1_apply_shift_x4(a0, a1, shift);
             let cmp = vcgt_s16(vdup_n_s16((max_base_x - base) as i16), iota1x4);
-            let res = vbsl_u16(cmp, val, vdup_n_u16(above_max as u16));
-            vst1_u16(dst, res);
+            let res = vbsl_u16(cmp, val, vdup_n_u16(above_max));
+            store_x4(r, res);
         } else {
             let mut c = 0;
             loop {
                 let a0: uint16x8_t;
                 let a1: uint16x8_t;
                 if base + c >= max_base_x {
-                    a1 = vdupq_n_u16(above_max as u16);
+                    a1 = vdupq_n_u16(above_max);
                     a0 = a1;
                 } else {
                     if base + c + 7 >= max_base_x {
                         let shuffle_idx = max_base_x - base - c;
-                        a0 = zn_load_masked_neon(above.offset((max_base_x - 7) as isize), shuffle_idx);
+                        a0 = zn_shuffle_masked(load_x8((max_base_x - 7) as isize), shuffle_idx);
                     } else {
-                        a0 = vld1q_u16(above.offset((base + c) as isize));
+                        a0 = load_x8((base + c) as isize);
                     }
                     if base + c + 8 >= max_base_x {
                         let shuffle_idx = max_base_x - base - c - 1;
-                        a1 = zn_load_masked_neon(above.offset((max_base_x - 7) as isize), shuffle_idx);
+                        a1 = zn_shuffle_masked(load_x8((max_base_x - 7) as isize), shuffle_idx);
                     } else {
-                        a1 = vld1q_u16(above.offset((base + c + 1) as isize));
+                        a1 = load_x8((base + c + 1) as isize);
                     }
                 }
 
-                vst1q_u16(dst.offset(c as isize), highbd_dr_z1_apply_shift_x8(a0, a1, shift));
+                store_x8(r, c, highbd_dr_z1_apply_shift_x8(a0, a1, shift));
                 c += 8;
                 if c >= bw {
                     break;
@@ -1474,7 +1611,6 @@ unsafe fn highbd_dr_prediction_z1_upsample0_neon(
             }
         }
 
-        dst = dst.wrapping_offset(stride);
         x += dx;
         r += 1;
         if r >= bh {
@@ -1483,22 +1619,26 @@ unsafe fn highbd_dr_prediction_z1_upsample0_neon(
     }
 }
 
-unsafe fn highbd_dr_prediction_z1_upsample1_neon(
-    mut dst: *mut u16,
-    stride: isize,
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z1_upsample1_core(
     bw: i32,
     bh: i32,
-    above: *const u16,
     dx: i32,
+    above_max: u16,
+    mut load_x4x2: impl FnMut(isize) -> uint16x4x2_t,
+    mut load_x8x2: impl FnMut(isize) -> uint16x8x2_t,
+    mut store_x4: impl FnMut(i32, uint16x4_t),
+    mut store_x8: impl FnMut(i32, i32, uint16x8_t),
+    mut fill_row: impl FnMut(i32, u16),
 ) {
     debug_assert!(bw % 4 == 0);
     debug_assert!(bh % 4 == 0);
     debug_assert!(dx > 0);
 
     let max_base_x = ((bw + bh) - 1) << 1;
-    let above_max = *above.offset(max_base_x as isize) as i32;
-
-    let iota2x8 = vld1q_s16(iota2_s16.as_ptr());
+    let iota2x8 = load_s16x8_arr(&IOTA2_S16);
     let iota2x4 = vget_low_s16(iota2x8);
 
     let mut x = dx;
@@ -1506,9 +1646,8 @@ unsafe fn highbd_dr_prediction_z1_upsample1_neon(
     loop {
         let base = x >> 5;
         if base >= max_base_x {
-            for _ in r..bh {
-                aom_memset16(dst, above_max, bw as usize);
-                dst = dst.wrapping_offset(stride);
+            for rr in r..bh {
+                fill_row(rr, above_max);
             }
             return;
         }
@@ -1520,19 +1659,19 @@ unsafe fn highbd_dr_prediction_z1_upsample1_neon(
         let shift = (x << 1) & 0x3e;
 
         if bw == 4 {
-            let a01 = vld2_u16(above.offset(base as isize));
+            let a01 = load_x4x2(base as isize);
             let val = highbd_dr_z1_apply_shift_x4(a01.0, a01.1, shift);
             let cmp = vcgt_s16(vdup_n_s16((max_base_x - base) as i16), iota2x4);
-            let res = vbsl_u16(cmp, val, vdup_n_u16(above_max as u16));
-            vst1_u16(dst, res);
+            let res = vbsl_u16(cmp, val, vdup_n_u16(above_max));
+            store_x4(r, res);
         } else {
             let mut c = 0;
             loop {
-                let a01 = vld2q_u16(above.offset((base + 2 * c) as isize));
+                let a01 = load_x8x2((base + 2 * c) as isize);
                 let val = highbd_dr_z1_apply_shift_x8(a01.0, a01.1, shift);
                 let cmp = vcgtq_s16(vdupq_n_s16((max_base_x - base - 2 * c) as i16), iota2x8);
-                let res = vbslq_u16(cmp, val, vdupq_n_u16(above_max as u16));
-                vst1q_u16(dst.offset(c as isize), res);
+                let res = vbslq_u16(cmp, val, vdupq_n_u16(above_max));
+                store_x8(r, c, res);
                 c += 8;
                 if c >= bw {
                     break;
@@ -1540,7 +1679,6 @@ unsafe fn highbd_dr_prediction_z1_upsample1_neon(
             }
         }
 
-        dst = dst.wrapping_offset(stride);
         x += dx;
         r += 1;
         if r >= bh {
@@ -1549,7 +1687,40 @@ unsafe fn highbd_dr_prediction_z1_upsample1_neon(
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z1_dispatch(
+    bw: i32,
+    bh: i32,
+    upsample_above: i32,
+    dx: i32,
+    mut load_a1: impl FnMut(isize) -> u16,
+    load_a4: impl FnMut(isize) -> uint16x4_t,
+    load_a8: impl FnMut(isize) -> uint16x8_t,
+    load_a4x2: impl FnMut(isize) -> uint16x4x2_t,
+    load_a8x2: impl FnMut(isize) -> uint16x8x2_t,
+    store_x4: impl FnMut(i32, uint16x4_t),
+    store_x8: impl FnMut(i32, i32, uint16x8_t),
+    fill_row: impl FnMut(i32, u16),
+) {
+    if upsample_above != 0 {
+        let max_base_x = ((bw + bh) - 1) << 1;
+        let above_max = load_a1(max_base_x as isize);
+        highbd_dr_prediction_z1_upsample1_core(bw, bh, dx, above_max, load_a4x2, load_a8x2, store_x4, store_x8, fill_row);
+    } else {
+        let max_base_x = (bw + bh) - 1;
+        let above_max = load_a1(max_base_x as isize);
+        highbd_dr_prediction_z1_upsample0_core(bw, bh, dx, above_max, load_a4, load_a8, store_x4, store_x8, fill_row);
+    }
+}
+
 // Directional prediction, zone 1: 0 < angle < 90
+// SAFETY: `dst` must be writable for `bh` rows of `bw` `u16`s separated by
+// `stride` (`bw`, `bh` multiples of 4), and `above` must be readable through
+// `(bw + bh - 1) << (upsample_above != 0)` plus the trailing SIMD vector span
+// required by AV1's padded `above_row` buffer.
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_neon(
     dst: *mut u16,
     stride: isize,
@@ -1564,12 +1735,23 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_neon(
 ) {
     debug_assert!(dy == 1);
     let _ = dy;
-
-    if upsample_above != 0 {
-        highbd_dr_prediction_z1_upsample1_neon(dst, stride, bw, bh, above, dx);
-    } else {
-        highbd_dr_prediction_z1_upsample0_neon(dst, stride, bw, bh, above, dx);
-    }
+    highbd_dr_prediction_z1_dispatch(
+        bw,
+        bh,
+        upsample_above,
+        dx,
+        |o| *above.offset(o),
+        |o| vld1_u16(above.offset(o)),
+        |o| vld1q_u16(above.offset(o)),
+        |o| vld2_u16(above.offset(o)),
+        |o| vld2q_u16(above.offset(o)),
+        |r, v| vst1_u16(dst.offset(r as isize * stride), v),
+        |r, c, v| vst1q_u16(dst.offset(r as isize * stride + c as isize), v),
+        |r, val| {
+            let row = dst.offset(r as isize * stride);
+            for c in 0..bw as usize { *row.add(c) = val; }
+        },
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -1577,13 +1759,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z1_neon(
 
 // Incrementally shift more elements from `above` into the result, merging with
 // existing `left` elements.
-// X0, X1, X2, X3
-// Y0, X0, X1, X2
-// Y0, Y1, X0, X1
-// Y0, Y1, Y2, X0
-// Y0, Y1, Y2, Y3
 #[rustfmt::skip]
-static z2_merge_shuffles_u16x4: [[u8; 8]; 5] = [
+const Z2_MERGE_SHUFFLES_U16X4: [[u8; 8]; 5] = [
     [  8,  9, 10, 11, 12, 13, 14, 15 ],
     [  0,  1,  8,  9, 10, 11, 12, 13 ],
     [  0,  1,  2,  3,  8,  9, 10, 11 ],
@@ -1591,19 +1768,8 @@ static z2_merge_shuffles_u16x4: [[u8; 8]; 5] = [
     [  0,  1,  2,  3,  4,  5,  6,  7 ],
 ];
 
-// Incrementally shift more elements from `above` into the result, merging with
-// existing `left` elements.
-// X0, X1, X2, X3, X4, X5, X6, X7
-// Y0, X0, X1, X2, X3, X4, X5, X6
-// Y0, Y1, X0, X1, X2, X3, X4, X5
-// Y0, Y1, Y2, X0, X1, X2, X3, X4
-// Y0, Y1, Y2, Y3, X0, X1, X2, X3
-// Y0, Y1, Y2, Y3, Y4, X0, X1, X2
-// Y0, Y1, Y2, Y3, Y4, Y5, X0, X1
-// Y0, Y1, Y2, Y3, Y4, Y5, Y6, X0
-// Y0, Y1, Y2, Y3, Y4, Y5, Y6, Y7
 #[rustfmt::skip]
-static z2_merge_shuffles_u16x8: [[u8; 16]; 9] = [
+const Z2_MERGE_SHUFFLES_U16X8: [[u8; 16]; 9] = [
     [ 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 ],
     [  0,  1, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29 ],
     [  0,  1,  2,  3, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 ],
@@ -1616,7 +1782,7 @@ static z2_merge_shuffles_u16x8: [[u8; 16]; 9] = [
 ];
 
 #[rustfmt::skip]
-static z2_y_iter_masks_u16x4: [[u16; 4]; 5] = [
+const Z2_Y_ITER_MASKS_U16X4: [[u16; 4]; 5] = [
     [      0,      0,      0,      0 ],
     [ 0xffff,      0,      0,      0 ],
     [ 0xffff, 0xffff,      0,      0 ],
@@ -1625,7 +1791,7 @@ static z2_y_iter_masks_u16x4: [[u16; 4]; 5] = [
 ];
 
 #[rustfmt::skip]
-static z2_y_iter_masks_u16x8: [[u16; 8]; 9] = [
+const Z2_Y_ITER_MASKS_U16X8: [[u16; 8]; 9] = [
     [      0,      0,      0,      0,      0,      0,      0,      0 ],
     [ 0xffff,      0,      0,      0,      0,      0,      0,      0 ],
     [ 0xffff, 0xffff,      0,      0,      0,      0,      0,      0 ],
@@ -1637,151 +1803,145 @@ static z2_y_iter_masks_u16x8: [[u16; 8]; 9] = [
     [ 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff ],
 ];
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_tbl_left_x4_from_x8(
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_tbl_left_x4_from_x8(
     left_data: uint16x8_t,
     indices: int16x4_t,
     base: i32,
     n: i32,
 ) -> uint16x4_t {
-    // Need to adjust indices to operate on 0-based indices rather than
-    // `base`-based indices and then adjust from uint16x4 indices to uint8x8
-    // indices so we can use a tbl instruction (which only operates on bytes).
+    debug_assert!((0..=4).contains(&n));
     let mut left_indices = vreinterpret_u8_s16(vsub_s16(indices, vdup_n_s16(base as i16)));
     left_indices = vtrn1_u8(left_indices, left_indices);
     left_indices = vadd_u8(left_indices, left_indices);
     left_indices = vadd_u8(left_indices, vreinterpret_u8_u16(vdup_n_u16(0x0100)));
     let ret = vreinterpret_u16_u8(vqtbl1_u8(vreinterpretq_u8_u16(left_data), left_indices));
-    vand_u16(ret, vld1_u16(z2_y_iter_masks_u16x4[n as usize].as_ptr()))
+    vand_u16(ret, load_u16x4_arr(&Z2_Y_ITER_MASKS_U16X4[(n as usize).min(4)]))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_tbl_left_x4_from_x16(
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_tbl_left_x4_from_x16(
     left_data: uint16x8x2_t,
     indices: int16x4_t,
     base: i32,
     n: i32,
 ) -> uint16x4_t {
-    // Need to adjust indices to operate on 0-based indices rather than
-    // `base`-based indices and then adjust from uint16x4 indices to uint8x8
-    // indices so we can use a tbl instruction (which only operates on bytes).
+    debug_assert!((0..=4).contains(&n));
     let mut left_indices = vreinterpret_u8_s16(vsub_s16(indices, vdup_n_s16(base as i16)));
     left_indices = vtrn1_u8(left_indices, left_indices);
     left_indices = vadd_u8(left_indices, left_indices);
     left_indices = vadd_u8(left_indices, vreinterpret_u8_u16(vdup_n_u16(0x0100)));
     let data_u8 = uint8x16x2_t(vreinterpretq_u8_u16(left_data.0), vreinterpretq_u8_u16(left_data.1));
     let ret = vreinterpret_u16_u8(vqtbl2_u8(data_u8, left_indices));
-    vand_u16(ret, vld1_u16(z2_y_iter_masks_u16x4[n as usize].as_ptr()))
+    vand_u16(ret, load_u16x4_arr(&Z2_Y_ITER_MASKS_U16X4[(n as usize).min(4)]))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_tbl_left_x8_from_x8(
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_tbl_left_x8_from_x8(
     left_data: uint16x8_t,
     indices: int16x8_t,
     base: i32,
     n: i32,
 ) -> uint16x8_t {
-    // Need to adjust indices to operate on 0-based indices rather than
-    // `base`-based indices and then adjust from uint16x4 indices to uint8x8
-    // indices so we can use a tbl instruction (which only operates on bytes).
+    debug_assert!((0..=8).contains(&n));
     let mut left_indices = vreinterpretq_u8_s16(vsubq_s16(indices, vdupq_n_s16(base as i16)));
     left_indices = vtrn1q_u8(left_indices, left_indices);
     left_indices = vaddq_u8(left_indices, left_indices);
     left_indices = vaddq_u8(left_indices, vreinterpretq_u8_u16(vdupq_n_u16(0x0100)));
     let ret = vreinterpretq_u16_u8(vqtbl1q_u8(vreinterpretq_u8_u16(left_data), left_indices));
-    vandq_u16(ret, vld1q_u16(z2_y_iter_masks_u16x8[n as usize].as_ptr()))
+    vandq_u16(ret, load_u16x8_arr(&Z2_Y_ITER_MASKS_U16X8[(n as usize).min(8)]))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_tbl_left_x8_from_x16(
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_tbl_left_x8_from_x16(
     left_data: uint16x8x2_t,
     indices: int16x8_t,
     base: i32,
     n: i32,
 ) -> uint16x8_t {
-    // Need to adjust indices to operate on 0-based indices rather than
-    // `base`-based indices and then adjust from uint16x4 indices to uint8x8
-    // indices so we can use a tbl instruction (which only operates on bytes).
+    debug_assert!((0..=8).contains(&n));
     let mut left_indices = vreinterpretq_u8_s16(vsubq_s16(indices, vdupq_n_s16(base as i16)));
     left_indices = vtrn1q_u8(left_indices, left_indices);
     left_indices = vaddq_u8(left_indices, left_indices);
     left_indices = vaddq_u8(left_indices, vreinterpretq_u8_u16(vdupq_n_u16(0x0100)));
     let data_u8 = uint8x16x2_t(vreinterpretq_u8_u16(left_data.0), vreinterpretq_u8_u16(left_data.1));
     let ret = vreinterpretq_u16_u8(vqtbl2q_u8(data_u8, left_indices));
-    vandq_u16(ret, vld1q_u16(z2_y_iter_masks_u16x8[n as usize].as_ptr()))
+    vandq_u16(ret, load_u16x8_arr(&Z2_Y_ITER_MASKS_U16X8[(n as usize).min(8)]))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_gather_left_x4(left: *const u16, indices: int16x4_t, n: i32) -> uint16x4x2_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_gather_left_x4(
+    indices: int16x4_t,
+    n: i32,
+    mut load_pair: impl FnMut(isize) -> u32,
+) -> uint16x4x2_t {
     debug_assert!(n > 0);
     debug_assert!(n <= 4);
-    // Load two elements at a time and then uzp them into separate vectors, to
-    // reduce the number of memory accesses.
     let mut ret0_u32 = vdup_n_u32(0);
     let mut ret1_u32 = vdup_n_u32(0);
 
-    // Use a single vget_lane_u64 to minimize vector to general purpose register
-    // transfers and then mask off the bits we actually want.
     let indices0123: u64 = vget_lane_u64::<0>(vreinterpret_u64_s16(indices));
-    let idx0 = ((indices0123 >> 0) & 0xffff) as i16 as isize;
+    let idx0 = (indices0123 & 0xffff) as i16 as isize;
     let idx1 = ((indices0123 >> 16) & 0xffff) as i16 as isize;
     let idx2 = ((indices0123 >> 32) & 0xffff) as i16 as isize;
     let idx3 = ((indices0123 >> 48) & 0xffff) as i16 as isize;
 
-    // At time of writing both Clang and GCC produced better code with these
-    // nested if-statements compared to a switch statement with fallthrough.
-    load_unaligned_u32_2x1_lane::<0, u16>(&mut ret0_u32, left.offset(idx0));
+    ret0_u32 = vset_lane_u32::<0>(load_pair(idx0), ret0_u32);
     if n > 1 {
-        load_unaligned_u32_2x1_lane::<1, u16>(&mut ret0_u32, left.offset(idx1));
+        ret0_u32 = vset_lane_u32::<1>(load_pair(idx1), ret0_u32);
         if n > 2 {
-            load_unaligned_u32_2x1_lane::<0, u16>(&mut ret1_u32, left.offset(idx2));
+            ret1_u32 = vset_lane_u32::<0>(load_pair(idx2), ret1_u32);
             if n > 3 {
-                load_unaligned_u32_2x1_lane::<1, u16>(&mut ret1_u32, left.offset(idx3));
+                ret1_u32 = vset_lane_u32::<1>(load_pair(idx3), ret1_u32);
             }
         }
     }
     vuzp_u16(vreinterpret_u16_u32(ret0_u32), vreinterpret_u16_u32(ret1_u32))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_gather_left_x8(left: *const u16, indices: int16x8_t, n: i32) -> uint16x8x2_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_gather_left_x8(
+    indices: int16x8_t,
+    n: i32,
+    mut load_pair: impl FnMut(isize) -> u32,
+) -> uint16x8x2_t {
     debug_assert!(n > 0);
     debug_assert!(n <= 8);
-    // Load two elements at a time and then uzp them into separate vectors, to
-    // reduce the number of memory accesses.
     let mut ret0_u32 = vdupq_n_u32(0);
     let mut ret1_u32 = vdupq_n_u32(0);
 
-    // Use a pair of vget_lane_u64 to minimize vector to general purpose register
-    // transfers and then mask off the bits we actually want.
     let indices0123: u64 = vgetq_lane_u64::<0>(vreinterpretq_u64_s16(indices));
     let indices4567: u64 = vgetq_lane_u64::<1>(vreinterpretq_u64_s16(indices));
-    let idx0 = ((indices0123 >> 0) & 0xffff) as i16 as isize;
+    let idx0 = (indices0123 & 0xffff) as i16 as isize;
     let idx1 = ((indices0123 >> 16) & 0xffff) as i16 as isize;
     let idx2 = ((indices0123 >> 32) & 0xffff) as i16 as isize;
     let idx3 = ((indices0123 >> 48) & 0xffff) as i16 as isize;
-    let idx4 = ((indices4567 >> 0) & 0xffff) as i16 as isize;
+    let idx4 = (indices4567 & 0xffff) as i16 as isize;
     let idx5 = ((indices4567 >> 16) & 0xffff) as i16 as isize;
     let idx6 = ((indices4567 >> 32) & 0xffff) as i16 as isize;
     let idx7 = ((indices4567 >> 48) & 0xffff) as i16 as isize;
 
-    // At time of writing both Clang and GCC produced better code with these
-    // nested if-statements compared to a switch statement with fallthrough.
-    load_unaligned_u32_4x1_lane::<0, u16>(&mut ret0_u32, left.offset(idx0));
+    ret0_u32 = vsetq_lane_u32::<0>(load_pair(idx0), ret0_u32);
     if n > 1 {
-        load_unaligned_u32_4x1_lane::<1, u16>(&mut ret0_u32, left.offset(idx1));
+        ret0_u32 = vsetq_lane_u32::<1>(load_pair(idx1), ret0_u32);
         if n > 2 {
-            load_unaligned_u32_4x1_lane::<2, u16>(&mut ret0_u32, left.offset(idx2));
+            ret0_u32 = vsetq_lane_u32::<2>(load_pair(idx2), ret0_u32);
             if n > 3 {
-                load_unaligned_u32_4x1_lane::<3, u16>(&mut ret0_u32, left.offset(idx3));
+                ret0_u32 = vsetq_lane_u32::<3>(load_pair(idx3), ret0_u32);
                 if n > 4 {
-                    load_unaligned_u32_4x1_lane::<0, u16>(&mut ret1_u32, left.offset(idx4));
+                    ret1_u32 = vsetq_lane_u32::<0>(load_pair(idx4), ret1_u32);
                     if n > 5 {
-                        load_unaligned_u32_4x1_lane::<1, u16>(&mut ret1_u32, left.offset(idx5));
+                        ret1_u32 = vsetq_lane_u32::<1>(load_pair(idx5), ret1_u32);
                         if n > 6 {
-                            load_unaligned_u32_4x1_lane::<2, u16>(&mut ret1_u32, left.offset(idx6));
+                            ret1_u32 = vsetq_lane_u32::<2>(load_pair(idx6), ret1_u32);
                             if n > 7 {
-                                load_unaligned_u32_4x1_lane::<3, u16>(&mut ret1_u32, left.offset(idx7));
+                                ret1_u32 = vsetq_lane_u32::<3>(load_pair(idx7), ret1_u32);
                             }
                         }
                     }
@@ -1792,54 +1952,55 @@ unsafe fn highbd_dr_prediction_z2_gather_left_x8(left: *const u16, indices: int1
     vuzpq_u16(vreinterpretq_u16_u32(ret0_u32), vreinterpretq_u16_u32(ret1_u32))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_merge_x4(out_x: uint16x4_t, out_y: uint16x4_t, base_shift: i32) -> uint16x4_t {
-    debug_assert!(base_shift >= 0);
-    debug_assert!(base_shift <= 4);
-    // On AArch64 we can permute the data from the `above` and `left` vectors
-    // into a single vector in a single load (of the permute vector) + tbl.
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_merge_x4(out_x: uint16x4_t, out_y: uint16x4_t, base_shift: i32) -> uint16x4_t {
+    debug_assert!((0..=4).contains(&base_shift));
     let out_yx = uint8x8x2_t(vreinterpret_u8_u16(out_y), vreinterpret_u8_u16(out_x));
-    vreinterpret_u16_u8(vtbl2_u8(out_yx, vld1_u8(z2_merge_shuffles_u16x4[base_shift as usize].as_ptr())))
+    let shuf = load_u8x8_arr(&Z2_MERGE_SHUFFLES_U16X4[(base_shift as usize).min(4)]);
+    vreinterpret_u16_u8(vtbl2_u8(out_yx, shuf))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_merge_x8(out_x: uint16x8_t, out_y: uint16x8_t, base_shift: i32) -> uint16x8_t {
-    debug_assert!(base_shift >= 0);
-    debug_assert!(base_shift <= 8);
-    // On AArch64 we can permute the data from the `above` and `left` vectors
-    // into a single vector in a single load (of the permute vector) + tbl.
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_merge_x8(out_x: uint16x8_t, out_y: uint16x8_t, base_shift: i32) -> uint16x8_t {
+    debug_assert!((0..=8).contains(&base_shift));
     let out_yx = uint8x16x2_t(vreinterpretq_u8_u16(out_y), vreinterpretq_u8_u16(out_x));
-    vreinterpretq_u16_u8(vqtbl2q_u8(out_yx, vld1q_u8(z2_merge_shuffles_u16x8[base_shift as usize].as_ptr())))
+    let shuf = load_u8x16_arr(&Z2_MERGE_SHUFFLES_U16X8[(base_shift as usize).min(8)]);
+    vreinterpretq_u16_u8(vqtbl2q_u8(out_yx, shuf))
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_apply_shift_x4(a0: uint16x4_t, a1: uint16x4_t, shift: int16x4_t) -> uint16x4_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_apply_shift_x4(a0: uint16x4_t, a1: uint16x4_t, shift: int16x4_t) -> uint16x4_t {
     let mut res = vmull_u16(a1, vreinterpret_u16_s16(shift));
     res = vmlal_u16(res, a0, vsub_u16(vdup_n_u16(32), vreinterpret_u16_s16(shift)));
     vrshrn_n_u32::<5>(res)
 }
 
-#[inline(always)]
-unsafe fn highbd_dr_prediction_z2_apply_shift_x8(a0: uint16x8_t, a1: uint16x8_t, shift: int16x8_t) -> uint16x8_t {
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_prediction_z2_apply_shift_x8(a0: uint16x8_t, a1: uint16x8_t, shift: int16x8_t) -> uint16x8_t {
     vcombine_u16(
         highbd_dr_prediction_z2_apply_shift_x4(vget_low_u16(a0), vget_low_u16(a1), vget_low_s16(shift)),
         highbd_dr_prediction_z2_apply_shift_x4(vget_high_u16(a0), vget_high_u16(a1), vget_high_s16(shift)),
     )
 }
 
-#[inline(always)]
+#[inline]
+#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn highbd_dr_prediction_z2_step_x4(
-    above: *const u16,
+fn highbd_dr_prediction_z2_step_x4(
     above0: uint16x4_t,
     above1: uint16x4_t,
-    left: *const u16,
     dx: i32,
     dy: i32,
     r: i32,
     c: i32,
+    mut load_above_x4: impl FnMut(isize) -> uint16x4_t,
+    load_left_pair: impl FnMut(isize) -> u32,
 ) -> uint16x4_t {
-    let iota = vld1_s16(iota1_s16.as_ptr());
+    let iota = load_s16x4_arr(&IOTA1_S16_LO4);
 
     let x0 = (c << 6) - (r + 1) * dx;
     let y0 = (r << 6) - (c + 1) * dy;
@@ -1852,48 +2013,36 @@ unsafe fn highbd_dr_prediction_z2_step_x4(
 
     let base_shift = ((((r + 1) * dx) - 1) >> 6) - c;
 
-    // Based on the value of `base_shift` there are three possible cases to
-    // compute the result:
-    // 1) base_shift <= 0: We can load and operate entirely on data from the
-    //                     `above` input vector.
-    // 2) base_shift < vl: We can load from `above[-1]` and shift
-    //                     `vl - base_shift` elements across to the end of the
-    //                     vector, then compute the remainder from `left`.
-    // 3) base_shift >= vl: We can load and operate entirely on data from the
-    //                      `left` input vector.
-
     if base_shift <= 0 {
         let base_x = x0 >> 6;
-        let a0 = vld1_u16(above.offset(base_x as isize));
-        let a1 = vld1_u16(above.offset(base_x as isize + 1));
+        let a0 = load_above_x4(base_x as isize);
+        let a1 = load_above_x4(base_x as isize + 1);
         highbd_dr_prediction_z2_apply_shift_x4(a0, a1, shift_x0123)
     } else if base_shift < 4 {
-        let l01 = highbd_dr_prediction_z2_gather_left_x4(left.add(1), base_y0123, base_shift);
+        let l01 = highbd_dr_prediction_z2_gather_left_x4(base_y0123, base_shift, load_left_pair);
         let out16_y = highbd_dr_prediction_z2_apply_shift_x4(l01.0, l01.1, shift_y0123);
-
-        // No need to reload from above in the loop, just use pre-loaded constants.
         let out16_x = highbd_dr_prediction_z2_apply_shift_x4(above0, above1, shift_x0123);
-
         highbd_dr_prediction_z2_merge_x4(out16_x, out16_y, base_shift)
     } else {
-        let l01 = highbd_dr_prediction_z2_gather_left_x4(left.add(1), base_y0123, 4);
+        let l01 = highbd_dr_prediction_z2_gather_left_x4(base_y0123, 4, load_left_pair);
         highbd_dr_prediction_z2_apply_shift_x4(l01.0, l01.1, shift_y0123)
     }
 }
 
-#[inline(always)]
+#[inline]
+#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn highbd_dr_prediction_z2_step_x8(
-    above: *const u16,
+fn highbd_dr_prediction_z2_step_x8(
     above0: uint16x8_t,
     above1: uint16x8_t,
-    left: *const u16,
     dx: i32,
     dy: i32,
     r: i32,
     c: i32,
+    mut load_above_x8: impl FnMut(isize) -> uint16x8_t,
+    load_left_pair: impl FnMut(isize) -> u32,
 ) -> uint16x8_t {
-    let iota = vld1q_s16(iota1_s16.as_ptr());
+    let iota = load_s16x8_arr(&IOTA1_S16_0_7);
 
     let x0 = (c << 6) - (r + 1) * dx;
     let y0 = (r << 6) - (c + 1) * dy;
@@ -1906,142 +2055,34 @@ unsafe fn highbd_dr_prediction_z2_step_x8(
 
     let base_shift = ((((r + 1) * dx) - 1) >> 6) - c;
 
-    // Based on the value of `base_shift` there are three possible cases to
-    // compute the result:
-    // 1) base_shift <= 0: We can load and operate entirely on data from the
-    //                     `above` input vector.
-    // 2) base_shift < vl: We can load from `above[-1]` and shift
-    //                     `vl - base_shift` elements across to the end of the
-    //                     vector, then compute the remainder from `left`.
-    // 3) base_shift >= vl: We can load and operate entirely on data from the
-    //                      `left` input vector.
-
     if base_shift <= 0 {
         let base_x = x0 >> 6;
-        let a0 = vld1q_u16(above.offset(base_x as isize));
-        let a1 = vld1q_u16(above.offset(base_x as isize + 1));
+        let a0 = load_above_x8(base_x as isize);
+        let a1 = load_above_x8(base_x as isize + 1);
         highbd_dr_prediction_z2_apply_shift_x8(a0, a1, shift_x01234567)
     } else if base_shift < 8 {
-        let l01 = highbd_dr_prediction_z2_gather_left_x8(left.add(1), base_y01234567, base_shift);
+        let l01 = highbd_dr_prediction_z2_gather_left_x8(base_y01234567, base_shift, load_left_pair);
         let out16_y = highbd_dr_prediction_z2_apply_shift_x8(l01.0, l01.1, shift_y01234567);
-
-        // No need to reload from above in the loop, just use pre-loaded constants.
         let out16_x = highbd_dr_prediction_z2_apply_shift_x8(above0, above1, shift_x01234567);
-
         highbd_dr_prediction_z2_merge_x8(out16_x, out16_y, base_shift)
     } else {
-        let l01 = highbd_dr_prediction_z2_gather_left_x8(left.add(1), base_y01234567, 8);
+        let l01 = highbd_dr_prediction_z2_gather_left_x8(base_y01234567, 8, load_left_pair);
         highbd_dr_prediction_z2_apply_shift_x8(l01.0, l01.1, shift_y01234567)
     }
 }
 
-// Left array is accessed from -1 through `bh - 1` inclusive.
-// Above array is accessed from -1 through `bw - 1` inclusive.
-// #define HIGHBD_DR_PREDICTOR_Z2_WXH(bw, bh)
-macro_rules! highbd_dr_predictor_z2_wxh {
-    ($fn_name:ident, $bw:literal, $bh:literal) => {
-        #[allow(clippy::too_many_arguments)]
-        unsafe fn $fn_name(
-            mut dst: *mut u16,
-            stride: isize,
-            above: *const u16,
-            left: *const u16,
-            upsample_above: i32,
-            upsample_left: i32,
-            dx: i32,
-            dy: i32,
-            _bd: i32,
-        ) {
-            debug_assert!(upsample_above == 0);
-            debug_assert!(upsample_left == 0);
-            let _ = (upsample_above, upsample_left);
-            debug_assert!($bw % 4 == 0);
-            debug_assert!($bh % 4 == 0);
-            debug_assert!(dx > 0);
-            debug_assert!(dy > 0);
-
-            let mut left_data: [u16; $bh + 1] = [0; $bh + 1];
-            core::ptr::copy_nonoverlapping(left.offset(-1), left_data.as_mut_ptr(), $bh + 1);
-
-            let a0: uint16x8_t;
-            let a1: uint16x8_t;
-            if $bw == 4 {
-                a0 = vcombine_u16(vld1_u16(above.offset(-1)), vdup_n_u16(0));
-                a1 = vcombine_u16(vld1_u16(above.offset(0)), vdup_n_u16(0));
-            } else {
-                a0 = vld1q_u16(above.offset(-1));
-                a1 = vld1q_u16(above.offset(0));
-            }
-
-            let mut r = 0;
-            loop {
-                if $bw == 4 {
-                    vst1_u16(
-                        dst,
-                        highbd_dr_prediction_z2_step_x4(
-                            above,
-                            vget_low_u16(a0),
-                            vget_low_u16(a1),
-                            left_data.as_ptr(),
-                            dx,
-                            dy,
-                            r,
-                            0,
-                        ),
-                    );
-                } else {
-                    let mut c = 0;
-                    loop {
-                        vst1q_u16(
-                            dst.offset(c as isize),
-                            highbd_dr_prediction_z2_step_x8(above, a0, a1, left_data.as_ptr(), dx, dy, r, c),
-                        );
-                        c += 8;
-                        if c >= $bw {
-                            break;
-                        }
-                    }
-                }
-                dst = dst.wrapping_offset(stride);
-                r += 1;
-                if r >= $bh {
-                    break;
-                }
-            }
-        }
-    };
-}
-
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_4x16_neon, 4, 16);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_8x16_neon, 8, 16);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_8x32_neon, 8, 32);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_16x4_neon, 16, 4);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_16x8_neon, 16, 8);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_16x16_neon, 16, 16);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_16x32_neon, 16, 32);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_16x64_neon, 16, 64);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_32x8_neon, 32, 8);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_32x16_neon, 32, 16);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_32x32_neon, 32, 32);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_32x64_neon, 32, 64);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_64x16_neon, 64, 16);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_64x32_neon, 64, 32);
-highbd_dr_predictor_z2_wxh!(highbd_dr_prediction_z2_64x64_neon, 64, 64);
-
-type highbd_dr_prediction_z2_ptr =
-    unsafe fn(*mut u16, isize, *const u16, *const u16, i32, i32, i32, i32, i32);
-
+#[inline]
+#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn highbd_dr_prediction_z2_4x4_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    above: *const u16,
-    left: *const u16,
+fn highbd_dr_prediction_z2_small_x4_core<const BH: i32>(
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
-    _bd: i32,
+    mut load_above_x4: impl FnMut(isize) -> uint16x4_t,
+    mut load_above_x4x2: impl FnMut(isize) -> uint16x4x2_t,
+    mut tbl_left: impl FnMut(int16x4_t, i32, i32) -> (uint16x4_t, uint16x4_t),
+    mut store_row: impl FnMut(i32, uint16x4_t),
 ) {
     debug_assert!(dx > 0);
     debug_assert!(dy > 0);
@@ -2049,99 +2090,72 @@ unsafe fn highbd_dr_prediction_z2_4x4_neon(
     let frac_bits_x = 6 - upsample_above;
     let frac_bits_y = 6 - upsample_left;
     let min_base_x = -(1 << (upsample_above + frac_bits_x));
+    let left_data_base = if upsample_left != 0 { -2 } else { -1 };
 
-    // if `upsample_left` then we need -2 through 6 inclusive from `left`.
-    // else we only need -1 through 3 inclusive.
+    let iota0123 = load_s16x4_arr(&IOTA1_S16_LO4);
+    let iota1234 = load_s16x4_arr(&IOTA1_S16_HI4);
 
-    let left_data0: uint16x8_t;
-    let left_data1: uint16x8_t;
-    if upsample_left != 0 {
-        left_data0 = vld1q_u16(left.offset(-2));
-        left_data1 = vld1q_u16(left.offset(-1));
-    } else {
-        left_data0 = vcombine_u16(vld1_u16(left.offset(-1)), vdup_n_u16(0));
-        left_data1 = vcombine_u16(vld1_u16(left.offset(0)), vdup_n_u16(0));
-    }
-
-    let iota0123 = vld1_s16(iota1_s16.as_ptr());
-    let iota1234 = vld1_s16(iota1_s16.as_ptr().add(1));
-
-    for r in 0..4 {
+    for r in 0..BH {
         let base_shift = (min_base_x + (r + 1) * dx + 63) >> 6;
         let x0 = (r + 1) * dx;
         let x0123 = vsub_s16(vshl_n_s16::<6>(iota0123), vdup_n_s16(x0 as i16));
         let base_x0 = (-x0) >> frac_bits_x;
         if base_shift <= 0 {
-            let a0: uint16x4_t;
-            let a1: uint16x4_t;
-            let shift_x0123: int16x4_t;
-            if upsample_above != 0 {
-                let a01 = vld2_u16(above.offset(base_x0 as isize));
-                a0 = a01.0;
-                a1 = a01.1;
-                shift_x0123 = vand_s16(x0123, vdup_n_s16(0x1F));
+            let (a0, a1, shift_x0123) = if upsample_above != 0 {
+                let a01 = load_above_x4x2(base_x0 as isize);
+                (a01.0, a01.1, vand_s16(x0123, vdup_n_s16(0x1F)))
             } else {
-                a0 = vld1_u16(above.offset(base_x0 as isize));
-                a1 = vld1_u16(above.offset(base_x0 as isize + 1));
-                shift_x0123 = vshr_n_s16::<1>(vand_s16(x0123, vdup_n_s16(0x3F)));
-            }
-            vst1_u16(dst, highbd_dr_prediction_z2_apply_shift_x4(a0, a1, shift_x0123));
+                (
+                    load_above_x4(base_x0 as isize),
+                    load_above_x4(base_x0 as isize + 1),
+                    vand_s16(vshr_n_s16::<1>(x0123), vdup_n_s16(0x1F)),
+                )
+            };
+            store_row(r, highbd_dr_prediction_z2_apply_shift_x4(a0, a1, shift_x0123));
         } else if base_shift < 4 {
-            // Calculate Y component from `left`.
             let y_iters = base_shift;
             let y0123 = vsub_s16(vdup_n_s16((r << 6) as i16), vmul_n_s16(iota1234, dy as i16));
             let base_y0123 = vshl_s16(y0123, vdup_n_s16(-frac_bits_y as i16));
             let shift_y0123 =
                 vshr_n_s16::<1>(vand_s16(vmul_n_s16(y0123, (1 << upsample_left) as i16), vdup_n_s16(0x3F)));
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x4_from_x8(left_data0, base_y0123, left_data_base, y_iters);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x4_from_x8(left_data1, base_y0123, left_data_base, y_iters);
-
+            let (l0, l1) = tbl_left(base_y0123, left_data_base, y_iters);
             let out_y = highbd_dr_prediction_z2_apply_shift_x4(l0, l1, shift_y0123);
 
-            // Calculate X component from `above`.
-            let shift_x0123 =
-                vshr_n_s16::<1>(vand_s16(vmul_n_s16(x0123, (1 << upsample_above) as i16), vdup_n_s16(0x3F)));
-            let a0: uint16x4_t;
-            let a1: uint16x4_t;
-            if upsample_above != 0 {
-                let a01 = vld2_u16(above.offset(if base_x0 % 2 == 0 { -2 } else { -1 }));
-                a0 = a01.0;
-                a1 = a01.1;
+            let (a0, a1, shift_x0123) = if upsample_above != 0 {
+                let a01 = load_above_x4x2(if base_x0 % 2 == 0 { -2 } else { -1 });
+                (a01.0, a01.1, vand_s16(x0123, vdup_n_s16(0x1F)))
             } else {
-                a0 = vld1_u16(above.offset(-1));
-                a1 = vld1_u16(above.offset(0));
-            }
+                (
+                    load_above_x4(-1),
+                    load_above_x4(0),
+                    vand_s16(vshr_n_s16::<1>(x0123), vdup_n_s16(0x1F)),
+                )
+            };
             let out_x = highbd_dr_prediction_z2_apply_shift_x4(a0, a1, shift_x0123);
-
-            // Combine X and Y vectors.
-            let out = highbd_dr_prediction_z2_merge_x4(out_x, out_y, base_shift);
-            vst1_u16(dst, out);
+            store_row(r, highbd_dr_prediction_z2_merge_x4(out_x, out_y, base_shift));
         } else {
             let y0123 = vsub_s16(vdup_n_s16((r << 6) as i16), vmul_n_s16(iota1234, dy as i16));
             let base_y0123 = vshl_s16(y0123, vdup_n_s16(-frac_bits_y as i16));
             let shift_y0123 =
                 vshr_n_s16::<1>(vand_s16(vmul_n_s16(y0123, (1 << upsample_left) as i16), vdup_n_s16(0x3F)));
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x4_from_x8(left_data0, base_y0123, left_data_base, 4);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x4_from_x8(left_data1, base_y0123, left_data_base, 4);
-            vst1_u16(dst, highbd_dr_prediction_z2_apply_shift_x4(l0, l1, shift_y0123));
+            let (l0, l1) = tbl_left(base_y0123, left_data_base, 4);
+            store_row(r, highbd_dr_prediction_z2_apply_shift_x4(l0, l1, shift_y0123));
         }
-        dst = dst.wrapping_offset(stride);
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn highbd_dr_prediction_z2_4x8_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    above: *const u16,
-    left: *const u16,
+fn highbd_dr_prediction_z2_small_x8_core<const BH: i32>(
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
-    _bd: i32,
+    mut load_above_x8: impl FnMut(isize) -> uint16x8_t,
+    mut load_above_x8x2: impl FnMut(isize) -> uint16x8x2_t,
+    mut tbl_left: impl FnMut(int16x8_t, i32, i32) -> (uint16x8_t, uint16x8_t),
+    mut store_row: impl FnMut(i32, uint16x8_t),
 ) {
     debug_assert!(dx > 0);
     debug_assert!(dy > 0);
@@ -2149,149 +2163,29 @@ unsafe fn highbd_dr_prediction_z2_4x8_neon(
     let frac_bits_x = 6 - upsample_above;
     let frac_bits_y = 6 - upsample_left;
     let min_base_x = -(1 << (upsample_above + frac_bits_x));
+    let left_data_base = if upsample_left != 0 { -2 } else { -1 };
 
-    // if `upsample_left` then we need -2 through 14 inclusive from `left`.
-    // else we only need -1 through 6 inclusive.
+    let iota01234567 = load_s16x8_arr(&IOTA1_S16_0_7);
+    let iota12345678 = load_s16x8_arr(&IOTA1_S16_1_8);
 
-    let left_data0: uint16x8x2_t;
-    let left_data1: uint16x8x2_t;
-    if upsample_left != 0 {
-        left_data0 = vld1q_u16_x2(left.offset(-2));
-        left_data1 = vld1q_u16_x2(left.offset(-1));
-    } else {
-        left_data0 = uint16x8x2_t(vld1q_u16(left.offset(-1)), vdupq_n_u16(0));
-        left_data1 = uint16x8x2_t(vld1q_u16(left.offset(0)), vdupq_n_u16(0));
-    }
-
-    let iota0123 = vld1_s16(iota1_s16.as_ptr());
-    let iota1234 = vld1_s16(iota1_s16.as_ptr().add(1));
-
-    for r in 0..8 {
-        let base_shift = (min_base_x + (r + 1) * dx + 63) >> 6;
-        let x0 = (r + 1) * dx;
-        let x0123 = vsub_s16(vshl_n_s16::<6>(iota0123), vdup_n_s16(x0 as i16));
-        let base_x0 = (-x0) >> frac_bits_x;
-        if base_shift <= 0 {
-            let a0: uint16x4_t;
-            let a1: uint16x4_t;
-            let shift_x0123: int16x4_t;
-            if upsample_above != 0 {
-                let a01 = vld2_u16(above.offset(base_x0 as isize));
-                a0 = a01.0;
-                a1 = a01.1;
-                shift_x0123 = vand_s16(x0123, vdup_n_s16(0x1F));
-            } else {
-                a0 = vld1_u16(above.offset(base_x0 as isize));
-                a1 = vld1_u16(above.offset(base_x0 as isize + 1));
-                shift_x0123 = vand_s16(vshr_n_s16::<1>(x0123), vdup_n_s16(0x1F));
-            }
-            vst1_u16(dst, highbd_dr_prediction_z2_apply_shift_x4(a0, a1, shift_x0123));
-        } else if base_shift < 4 {
-            // Calculate Y component from `left`.
-            let y_iters = base_shift;
-            let y0123 = vsub_s16(vdup_n_s16((r << 6) as i16), vmul_n_s16(iota1234, dy as i16));
-            let base_y0123 = vshl_s16(y0123, vdup_n_s16(-frac_bits_y as i16));
-            let shift_y0123 =
-                vshr_n_s16::<1>(vand_s16(vmul_n_s16(y0123, (1 << upsample_left) as i16), vdup_n_s16(0x3F)));
-
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x4_from_x16(left_data0, base_y0123, left_data_base, y_iters);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x4_from_x16(left_data1, base_y0123, left_data_base, y_iters);
-
-            let out_y = highbd_dr_prediction_z2_apply_shift_x4(l0, l1, shift_y0123);
-
-            // Calculate X component from `above`.
-            let a0: uint16x4_t;
-            let a1: uint16x4_t;
-            let shift_x0123: int16x4_t;
-            if upsample_above != 0 {
-                let a01 = vld2_u16(above.offset(if base_x0 % 2 == 0 { -2 } else { -1 }));
-                a0 = a01.0;
-                a1 = a01.1;
-                shift_x0123 = vand_s16(x0123, vdup_n_s16(0x1F));
-            } else {
-                a0 = vld1_u16(above.offset(-1));
-                a1 = vld1_u16(above.offset(0));
-                shift_x0123 = vand_s16(vshr_n_s16::<1>(x0123), vdup_n_s16(0x1F));
-            }
-            let out_x = highbd_dr_prediction_z2_apply_shift_x4(a0, a1, shift_x0123);
-
-            // Combine X and Y vectors.
-            let out = highbd_dr_prediction_z2_merge_x4(out_x, out_y, base_shift);
-            vst1_u16(dst, out);
-        } else {
-            let y0123 = vsub_s16(vdup_n_s16((r << 6) as i16), vmul_n_s16(iota1234, dy as i16));
-            let base_y0123 = vshl_s16(y0123, vdup_n_s16(-frac_bits_y as i16));
-            let shift_y0123 =
-                vshr_n_s16::<1>(vand_s16(vmul_n_s16(y0123, (1 << upsample_left) as i16), vdup_n_s16(0x3F)));
-
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x4_from_x16(left_data0, base_y0123, left_data_base, 4);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x4_from_x16(left_data1, base_y0123, left_data_base, 4);
-
-            vst1_u16(dst, highbd_dr_prediction_z2_apply_shift_x4(l0, l1, shift_y0123));
-        }
-        dst = dst.wrapping_offset(stride);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn highbd_dr_prediction_z2_8x4_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    above: *const u16,
-    left: *const u16,
-    upsample_above: i32,
-    upsample_left: i32,
-    dx: i32,
-    dy: i32,
-    _bd: i32,
-) {
-    debug_assert!(dx > 0);
-    debug_assert!(dy > 0);
-
-    let frac_bits_x = 6 - upsample_above;
-    let frac_bits_y = 6 - upsample_left;
-    let min_base_x = -(1 << (upsample_above + frac_bits_x));
-
-    // if `upsample_left` then we need -2 through 6 inclusive from `left`.
-    // else we only need -1 through 3 inclusive.
-
-    let left_data0: uint16x8_t;
-    let left_data1: uint16x8_t;
-    if upsample_left != 0 {
-        left_data0 = vld1q_u16(left.offset(-2));
-        left_data1 = vld1q_u16(left.offset(-1));
-    } else {
-        left_data0 = vcombine_u16(vld1_u16(left.offset(-1)), vdup_n_u16(0));
-        left_data1 = vcombine_u16(vld1_u16(left.offset(0)), vdup_n_u16(0));
-    }
-
-    let iota01234567 = vld1q_s16(iota1_s16.as_ptr());
-    let iota12345678 = vld1q_s16(iota1_s16.as_ptr().add(1));
-
-    for r in 0..4 {
+    for r in 0..BH {
         let base_shift = (min_base_x + (r + 1) * dx + 63) >> 6;
         let x0 = (r + 1) * dx;
         let x01234567 = vsubq_s16(vshlq_n_s16::<6>(iota01234567), vdupq_n_s16(x0 as i16));
         let base_x0 = (-x0) >> frac_bits_x;
         if base_shift <= 0 {
-            let a0: uint16x8_t;
-            let a1: uint16x8_t;
-            let shift_x01234567: int16x8_t;
-            if upsample_above != 0 {
-                let a01 = vld2q_u16(above.offset(base_x0 as isize));
-                a0 = a01.0;
-                a1 = a01.1;
-                shift_x01234567 = vandq_s16(x01234567, vdupq_n_s16(0x1F));
+            let (a0, a1, shift_x01234567) = if upsample_above != 0 {
+                let a01 = load_above_x8x2(base_x0 as isize);
+                (a01.0, a01.1, vandq_s16(x01234567, vdupq_n_s16(0x1F)))
             } else {
-                a0 = vld1q_u16(above.offset(base_x0 as isize));
-                a1 = vld1q_u16(above.offset(base_x0 as isize + 1));
-                shift_x01234567 = vandq_s16(vshrq_n_s16::<1>(x01234567), vdupq_n_s16(0x1F));
-            }
-            vst1q_u16(dst, highbd_dr_prediction_z2_apply_shift_x8(a0, a1, shift_x01234567));
+                (
+                    load_above_x8(base_x0 as isize),
+                    load_above_x8(base_x0 as isize + 1),
+                    vandq_s16(vshrq_n_s16::<1>(x01234567), vdupq_n_s16(0x1F)),
+                )
+            };
+            store_row(r, highbd_dr_prediction_z2_apply_shift_x8(a0, a1, shift_x01234567));
         } else if base_shift < 8 {
-            // Calculate Y component from `left`.
             let y_iters = base_shift;
             let y01234567 = vsubq_s16(vdupq_n_s16((r << 6) as i16), vmulq_n_s16(iota12345678, dy as i16));
             let base_y01234567 = vshlq_s16(y01234567, vdupq_n_s16(-frac_bits_y as i16));
@@ -2299,32 +2193,21 @@ unsafe fn highbd_dr_prediction_z2_8x4_neon(
                 vmulq_n_s16(y01234567, (1 << upsample_left) as i16),
                 vdupq_n_s16(0x3F),
             ));
-
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x8_from_x8(left_data0, base_y01234567, left_data_base, y_iters);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x8_from_x8(left_data1, base_y01234567, left_data_base, y_iters);
-
+            let (l0, l1) = tbl_left(base_y01234567, left_data_base, y_iters);
             let out_y = highbd_dr_prediction_z2_apply_shift_x8(l0, l1, shift_y01234567);
 
-            // Calculate X component from `above`.
-            let a0: uint16x8_t;
-            let a1: uint16x8_t;
-            let shift_x01234567: int16x8_t;
-            if upsample_above != 0 {
-                let a01 = vld2q_u16(above.offset(if base_x0 % 2 == 0 { -2 } else { -1 }));
-                a0 = a01.0;
-                a1 = a01.1;
-                shift_x01234567 = vandq_s16(x01234567, vdupq_n_s16(0x1F));
+            let (a0, a1, shift_x01234567) = if upsample_above != 0 {
+                let a01 = load_above_x8x2(if base_x0 % 2 == 0 { -2 } else { -1 });
+                (a01.0, a01.1, vandq_s16(x01234567, vdupq_n_s16(0x1F)))
             } else {
-                a0 = vld1q_u16(above.offset(-1));
-                a1 = vld1q_u16(above.offset(0));
-                shift_x01234567 = vandq_s16(vshrq_n_s16::<1>(x01234567), vdupq_n_s16(0x1F));
-            }
+                (
+                    load_above_x8(-1),
+                    load_above_x8(0),
+                    vandq_s16(vshrq_n_s16::<1>(x01234567), vdupq_n_s16(0x1F)),
+                )
+            };
             let out_x = highbd_dr_prediction_z2_apply_shift_x8(a0, a1, shift_x01234567);
-
-            // Combine X and Y vectors.
-            let out = highbd_dr_prediction_z2_merge_x8(out_x, out_y, base_shift);
-            vst1q_u16(dst, out);
+            store_row(r, highbd_dr_prediction_z2_merge_x8(out_x, out_y, base_shift));
         } else {
             let y01234567 = vsubq_s16(vdupq_n_s16((r << 6) as i16), vmulq_n_s16(iota12345678, dy as i16));
             let base_y01234567 = vshlq_s16(y01234567, vdupq_n_s16(-frac_bits_y as i16));
@@ -2332,146 +2215,176 @@ unsafe fn highbd_dr_prediction_z2_8x4_neon(
                 vmulq_n_s16(y01234567, (1 << upsample_left) as i16),
                 vdupq_n_s16(0x3F),
             ));
-
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x8_from_x8(left_data0, base_y01234567, left_data_base, 8);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x8_from_x8(left_data1, base_y01234567, left_data_base, 8);
-
-            vst1q_u16(dst, highbd_dr_prediction_z2_apply_shift_x8(l0, l1, shift_y01234567));
+            let (l0, l1) = tbl_left(base_y01234567, left_data_base, 8);
+            store_row(r, highbd_dr_prediction_z2_apply_shift_x8(l0, l1, shift_y01234567));
         }
-        dst = dst.wrapping_offset(stride);
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn highbd_dr_prediction_z2_8x8_neon(
-    mut dst: *mut u16,
-    stride: isize,
-    above: *const u16,
-    left: *const u16,
+fn highbd_dr_prediction_z2_wxh_core<const BW: i32, const BH: i32>(
     upsample_above: i32,
     upsample_left: i32,
     dx: i32,
     dy: i32,
-    _bd: i32,
+    mut load_a4: impl FnMut(isize) -> uint16x4_t,
+    mut load_a8: impl FnMut(isize) -> uint16x8_t,
+    mut load_left_pair: impl FnMut(isize) -> u32,
+    mut store_x4: impl FnMut(i32, uint16x4_t),
+    mut store_x8: impl FnMut(i32, i32, uint16x8_t),
 ) {
-    debug_assert!(dx > 0);
-    debug_assert!(dy > 0);
+    debug_assert!(upsample_above == 0 && upsample_left == 0);
+    let _ = (upsample_above, upsample_left);
+    debug_assert!(BW % 4 == 0 && BH % 4 == 0 && dx > 0 && dy > 0);
 
-    let frac_bits_x = 6 - upsample_above;
-    let frac_bits_y = 6 - upsample_left;
-    let min_base_x = -(1 << (upsample_above + frac_bits_x));
-
-    // if `upsample_left` then we need -2 through 14 inclusive from `left`.
-    // else we only need -1 through 6 inclusive.
-
-    let left_data0: uint16x8x2_t;
-    let left_data1: uint16x8x2_t;
-    if upsample_left != 0 {
-        left_data0 = vld1q_u16_x2(left.offset(-2));
-        left_data1 = vld1q_u16_x2(left.offset(-1));
-    } else {
-        left_data0 = uint16x8x2_t(vld1q_u16(left.offset(-1)), vdupq_n_u16(0));
-        left_data1 = uint16x8x2_t(vld1q_u16(left.offset(0)), vdupq_n_u16(0));
-    }
-
-    let iota01234567 = vld1q_s16(iota1_s16.as_ptr());
-    let iota12345678 = vld1q_s16(iota1_s16.as_ptr().add(1));
-
-    for r in 0..8 {
-        let base_shift = (min_base_x + (r + 1) * dx + 63) >> 6;
-        let x0 = (r + 1) * dx;
-        let x01234567 = vsubq_s16(vshlq_n_s16::<6>(iota01234567), vdupq_n_s16(x0 as i16));
-        let base_x0 = (-x0) >> frac_bits_x;
-        if base_shift <= 0 {
-            let a0: uint16x8_t;
-            let a1: uint16x8_t;
-            let shift_x01234567: int16x8_t;
-            if upsample_above != 0 {
-                let a01 = vld2q_u16(above.offset(base_x0 as isize));
-                a0 = a01.0;
-                a1 = a01.1;
-                shift_x01234567 = vandq_s16(x01234567, vdupq_n_s16(0x1F));
-            } else {
-                a0 = vld1q_u16(above.offset(base_x0 as isize));
-                a1 = vld1q_u16(above.offset(base_x0 as isize + 1));
-                shift_x01234567 = vandq_s16(vshrq_n_s16::<1>(x01234567), vdupq_n_s16(0x1F));
-            }
-            vst1q_u16(dst, highbd_dr_prediction_z2_apply_shift_x8(a0, a1, shift_x01234567));
-        } else if base_shift < 8 {
-            // Calculate Y component from `left`.
-            let y_iters = base_shift;
-            let y01234567 = vsubq_s16(vdupq_n_s16((r << 6) as i16), vmulq_n_s16(iota12345678, dy as i16));
-            let base_y01234567 = vshlq_s16(y01234567, vdupq_n_s16(-frac_bits_y as i16));
-            let shift_y01234567 = vshrq_n_s16::<1>(vandq_s16(
-                vmulq_n_s16(y01234567, (1 << upsample_left) as i16),
-                vdupq_n_s16(0x3F),
-            ));
-
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x8_from_x16(left_data0, base_y01234567, left_data_base, y_iters);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x8_from_x16(left_data1, base_y01234567, left_data_base, y_iters);
-
-            let out_y = highbd_dr_prediction_z2_apply_shift_x8(l0, l1, shift_y01234567);
-
-            // Calculate X component from `above`.
-            let a0: uint16x8_t;
-            let a1: uint16x8_t;
-            let shift_x01234567: int16x8_t;
-            if upsample_above != 0 {
-                let a01 = vld2q_u16(above.offset(if base_x0 % 2 == 0 { -2 } else { -1 }));
-                a0 = a01.0;
-                a1 = a01.1;
-                shift_x01234567 = vandq_s16(x01234567, vdupq_n_s16(0x1F));
-            } else {
-                a0 = vld1q_u16(above.offset(-1));
-                a1 = vld1q_u16(above.offset(0));
-                shift_x01234567 = vandq_s16(vshrq_n_s16::<1>(x01234567), vdupq_n_s16(0x1F));
-            }
-            let out_x = highbd_dr_prediction_z2_apply_shift_x8(a0, a1, shift_x01234567);
-
-            // Combine X and Y vectors.
-            let out = highbd_dr_prediction_z2_merge_x8(out_x, out_y, base_shift);
-            vst1q_u16(dst, out);
-        } else {
-            let y01234567 = vsubq_s16(vdupq_n_s16((r << 6) as i16), vmulq_n_s16(iota12345678, dy as i16));
-            let base_y01234567 = vshlq_s16(y01234567, vdupq_n_s16(-frac_bits_y as i16));
-            let shift_y01234567 = vshrq_n_s16::<1>(vandq_s16(
-                vmulq_n_s16(y01234567, (1 << upsample_left) as i16),
-                vdupq_n_s16(0x3F),
-            ));
-
-            let left_data_base = if upsample_left != 0 { -2 } else { -1 };
-            let l0 = highbd_dr_prediction_z2_tbl_left_x8_from_x16(left_data0, base_y01234567, left_data_base, 8);
-            let l1 = highbd_dr_prediction_z2_tbl_left_x8_from_x16(left_data1, base_y01234567, left_data_base, 8);
-
-            vst1q_u16(dst, highbd_dr_prediction_z2_apply_shift_x8(l0, l1, shift_y01234567));
+    if BW == 4 {
+        let (a0, a1) = (load_a4(-1), load_a4(0));
+        for r in 0..BH {
+            let out = highbd_dr_prediction_z2_step_x4(a0, a1, dx, dy, r, 0, &mut load_a4, &mut load_left_pair);
+            store_x4(r, out);
         }
-        dst = dst.wrapping_offset(stride);
+    } else {
+        let (a0, a1) = (load_a8(-1), load_a8(0));
+        for r in 0..BH {
+            let mut c = 0;
+            while c < BW {
+                let out = highbd_dr_prediction_z2_step_x8(a0, a1, dx, dy, r, c, &mut load_a8, &mut load_left_pair);
+                store_x8(r, c, out);
+                c += 8;
+            }
+        }
     }
 }
 
-#[rustfmt::skip]
-static dr_predictor_z2_arr_neon: [[Option<highbd_dr_prediction_z2_ptr>; 7]; 7] = [
-    [ None, None, None, None, None, None, None ],
-    [ None, None, None, None, None, None, None ],
-    [ None, None, Some(highbd_dr_prediction_z2_4x4_neon),
-      Some(highbd_dr_prediction_z2_4x8_neon), Some(highbd_dr_prediction_z2_4x16_neon), None,
-      None ],
-    [ None, None, Some(highbd_dr_prediction_z2_8x4_neon),
-      Some(highbd_dr_prediction_z2_8x8_neon), Some(highbd_dr_prediction_z2_8x16_neon),
-      Some(highbd_dr_prediction_z2_8x32_neon), None ],
-    [ None, None, Some(highbd_dr_prediction_z2_16x4_neon),
-      Some(highbd_dr_prediction_z2_16x8_neon), Some(highbd_dr_prediction_z2_16x16_neon),
-      Some(highbd_dr_prediction_z2_16x32_neon), Some(highbd_dr_prediction_z2_16x64_neon) ],
-    [ None, None, None, Some(highbd_dr_prediction_z2_32x8_neon),
-      Some(highbd_dr_prediction_z2_32x16_neon), Some(highbd_dr_prediction_z2_32x32_neon),
-      Some(highbd_dr_prediction_z2_32x64_neon) ],
-    [ None, None, None, None, Some(highbd_dr_prediction_z2_64x16_neon),
-      Some(highbd_dr_prediction_z2_64x32_neon), Some(highbd_dr_prediction_z2_64x64_neon) ],
-];
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z2_small_dispatch(
+    bw: i32,
+    bh: i32,
+    upsample_above: i32,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+    load_a4: impl FnMut(isize) -> uint16x4_t,
+    load_a8: impl FnMut(isize) -> uint16x8_t,
+    load_a4x2: impl FnMut(isize) -> uint16x4x2_t,
+    load_a8x2: impl FnMut(isize) -> uint16x8x2_t,
+    mut load_l4: impl FnMut(isize) -> uint16x4_t,
+    mut load_l8: impl FnMut(isize) -> uint16x8_t,
+    mut load_l8x2: impl FnMut(isize) -> uint16x8x2_t,
+    store_x4: impl FnMut(i32, uint16x4_t),
+    mut store_x8: impl FnMut(i32, i32, uint16x8_t),
+) {
+    match (bw, bh) {
+        (4, 4) => {
+            let (ld0, ld1) = if upsample_left != 0 {
+                (load_l8(-2), load_l8(-1))
+            } else {
+                (vcombine_u16(load_l4(-1), vdup_n_u16(0)), vcombine_u16(load_l4(0), vdup_n_u16(0)))
+            };
+            highbd_dr_prediction_z2_small_x4_core::<4>(
+                upsample_above, upsample_left, dx, dy, load_a4, load_a4x2,
+                |idx, base, n| (
+                    highbd_dr_prediction_z2_tbl_left_x4_from_x8(ld0, idx, base, n),
+                    highbd_dr_prediction_z2_tbl_left_x4_from_x8(ld1, idx, base, n),
+                ),
+                store_x4,
+            );
+        }
+        (4, 8) => {
+            let (ld0, ld1) = if upsample_left != 0 {
+                (load_l8x2(-2), load_l8x2(-1))
+            } else {
+                (uint16x8x2_t(load_l8(-1), vdupq_n_u16(0)), uint16x8x2_t(load_l8(0), vdupq_n_u16(0)))
+            };
+            highbd_dr_prediction_z2_small_x4_core::<8>(
+                upsample_above, upsample_left, dx, dy, load_a4, load_a4x2,
+                |idx, base, n| (
+                    highbd_dr_prediction_z2_tbl_left_x4_from_x16(ld0, idx, base, n),
+                    highbd_dr_prediction_z2_tbl_left_x4_from_x16(ld1, idx, base, n),
+                ),
+                store_x4,
+            );
+        }
+        (8, 4) => {
+            let (ld0, ld1) = if upsample_left != 0 {
+                (load_l8(-2), load_l8(-1))
+            } else {
+                (vcombine_u16(load_l4(-1), vdup_n_u16(0)), vcombine_u16(load_l4(0), vdup_n_u16(0)))
+            };
+            highbd_dr_prediction_z2_small_x8_core::<4>(
+                upsample_above, upsample_left, dx, dy, load_a8, load_a8x2,
+                |idx, base, n| (
+                    highbd_dr_prediction_z2_tbl_left_x8_from_x8(ld0, idx, base, n),
+                    highbd_dr_prediction_z2_tbl_left_x8_from_x8(ld1, idx, base, n),
+                ),
+                |r, v| store_x8(r, 0, v),
+            );
+        }
+        (8, 8) => {
+            let (ld0, ld1) = if upsample_left != 0 {
+                (load_l8x2(-2), load_l8x2(-1))
+            } else {
+                (uint16x8x2_t(load_l8(-1), vdupq_n_u16(0)), uint16x8x2_t(load_l8(0), vdupq_n_u16(0)))
+            };
+            highbd_dr_prediction_z2_small_x8_core::<8>(
+                upsample_above, upsample_left, dx, dy, load_a8, load_a8x2,
+                |idx, base, n| (
+                    highbd_dr_prediction_z2_tbl_left_x8_from_x16(ld0, idx, base, n),
+                    highbd_dr_prediction_z2_tbl_left_x8_from_x16(ld1, idx, base, n),
+                ),
+                |r, v| store_x8(r, 0, v),
+            );
+        }
+        _ => unreachable!("unsupported small Z2 block dimensions ({bw}x{bh})"),
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z2_large_dispatch(
+    bw: i32,
+    bh: i32,
+    upsample_above: i32,
+    upsample_left: i32,
+    dx: i32,
+    dy: i32,
+    load_a4: impl FnMut(isize) -> uint16x4_t,
+    load_a8: impl FnMut(isize) -> uint16x8_t,
+    load_pair: impl FnMut(isize) -> u32,
+    store_x4: impl FnMut(i32, uint16x4_t),
+    store_x8: impl FnMut(i32, i32, uint16x8_t),
+) {
+    match (bw, bh) {
+        (4, 16) => highbd_dr_prediction_z2_wxh_core::<4, 16>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (8, 16) => highbd_dr_prediction_z2_wxh_core::<8, 16>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (8, 32) => highbd_dr_prediction_z2_wxh_core::<8, 32>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (16, 4) => highbd_dr_prediction_z2_wxh_core::<16, 4>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (16, 8) => highbd_dr_prediction_z2_wxh_core::<16, 8>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (16, 16) => highbd_dr_prediction_z2_wxh_core::<16, 16>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (16, 32) => highbd_dr_prediction_z2_wxh_core::<16, 32>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (16, 64) => highbd_dr_prediction_z2_wxh_core::<16, 64>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (32, 8) => highbd_dr_prediction_z2_wxh_core::<32, 8>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (32, 16) => highbd_dr_prediction_z2_wxh_core::<32, 16>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (32, 32) => highbd_dr_prediction_z2_wxh_core::<32, 32>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (32, 64) => highbd_dr_prediction_z2_wxh_core::<32, 64>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (64, 16) => highbd_dr_prediction_z2_wxh_core::<64, 16>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (64, 32) => highbd_dr_prediction_z2_wxh_core::<64, 32>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        (64, 64) => highbd_dr_prediction_z2_wxh_core::<64, 64>(upsample_above, upsample_left, dx, dy, load_a4, load_a8, load_pair, store_x4, store_x8),
+        _ => unreachable!("unsupported Z2 block dimensions ({bw}x{bh})"),
+    }
+}
 
 // Directional prediction, zone 2: 90 < angle < 180
+// SAFETY: `dst` must be writable for `bh` rows of `bw` `u16`s separated by
+// `stride`, and `above`/`left` must be readable over the padded negative and
+// positive ranges required by AV1's zone-2 directional predictor for `(bw, bh)`
+// and `(upsample_above, upsample_left)`.
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_neon(
     dst: *mut u16,
     stride: isize,
@@ -2483,145 +2396,161 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z2_neon(
     upsample_left: i32,
     dx: i32,
     dy: i32,
-    bd: i32,
+    _bd: i32,
 ) {
-    let f = dr_predictor_z2_arr_neon[get_msb(bw as u32) as usize][get_msb(bh as u32) as usize];
-    debug_assert!(f.is_some());
-    let f = f.unwrap_unchecked();
-    f(dst, stride, above, left, upsample_above, upsample_left, dx, dy, bd);
+    if bw <= 8 && bh <= 8 {
+        highbd_dr_prediction_z2_small_dispatch(
+            bw, bh, upsample_above, upsample_left, dx, dy,
+            |o| vld1_u16(above.offset(o)),
+            |o| vld1q_u16(above.offset(o)),
+            |o| vld2_u16(above.offset(o)),
+            |o| vld2q_u16(above.offset(o)),
+            |o| vld1_u16(left.offset(o)),
+            |o| vld1q_u16(left.offset(o)),
+            |o| vld1q_u16_x2(left.offset(o)),
+            |r, v| vst1_u16(dst.offset(r as isize * stride), v),
+            |r, c, v| vst1q_u16(dst.offset(r as isize * stride + c as isize), v),
+        );
+    } else {
+        let mut left_buf = [MaybeUninit::<u16>::uninit(); 65];
+        debug_assert!((bh as usize) + 1 <= left_buf.len());
+        core::ptr::copy_nonoverlapping(left.offset(-1), left_buf.as_mut_ptr().cast::<u16>(), bh as usize + 1);
+        let left_ptr = left_buf.as_ptr().cast::<u16>().add(1);
+        highbd_dr_prediction_z2_large_dispatch(
+            bw, bh, upsample_above, upsample_left, dx, dy,
+            |o| vld1_u16(above.offset(o)),
+            |o| vld1q_u16(above.offset(o)),
+            |idx| core::ptr::read_unaligned(left_ptr.offset(idx).cast::<u32>()),
+            |r, v| vst1_u16(dst.offset(r as isize * stride), v),
+            |r, c, v| vst1q_u16(dst.offset(r as isize * stride + c as isize), v),
+        );
+    }
 }
 
 // -----------------------------------------------------------------------------
 // Z3
 
-// Both the lane to the use and the shift amount must be immediates.
-// #define HIGHBD_DR_PREDICTOR_Z3_STEP_X4(out, iota, base, in0, in1, s0, s1, lane, shift)
-// (`max_base_y` and `left_max` are captured from the caller in the original.)
-macro_rules! highbd_dr_predictor_z3_step_x4 {
-    ($out:expr, $iota:expr, $base:expr, $in0:expr, $in1:expr, $s0:expr, $s1:expr, $lane:literal, $shift:literal,
-     $max_base_y:expr, $left_max:expr) => {{
-        let mut val = vmull_lane_u16::<$lane>($in0, $s0);
-        val = vmlal_lane_u16::<$lane>(val, $in1, $s1);
-        let cmp = vadd_u16($iota, vdup_n_u16($base as u16));
-        let res = vrshrn_n_u32::<$shift>(val);
-        *($out) = vbsl_u16(vclt_u16(cmp, vdup_n_u16($max_base_y as u16)), res, vdup_n_u16($left_max as u16));
-    }};
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_z3_step_x4<const LANE: i32, const SHIFT: i32>(
+    iota: uint16x4_t,
+    base: i32,
+    in0: uint16x4_t,
+    in1: uint16x4_t,
+    s0: uint16x4_t,
+    s1: uint16x4_t,
+    max_base_y: i32,
+    left_max: u16,
+) -> uint16x4_t {
+    let mut val = vmull_lane_u16::<LANE>(in0, s0);
+    val = vmlal_lane_u16::<LANE>(val, in1, s1);
+    let cmp = vadd_u16(iota, vdup_n_u16(base as u16));
+    let res = vrshrn_n_u32::<SHIFT>(val);
+    vbsl_u16(vclt_u16(cmp, vdup_n_u16(max_base_y as u16)), res, vdup_n_u16(left_max))
 }
 
-// #define HIGHBD_DR_PREDICTOR_Z3_STEP_X8(out, iota, base, in0, in1, s0, s1, lane, shift)
-macro_rules! highbd_dr_predictor_z3_step_x8 {
-    ($out:expr, $iota:expr, $base:expr, $in0:expr, $in1:expr, $s0:expr, $s1:expr, $lane:literal, $shift:literal) => {{
-        let _ = ($iota, $base);
-        let mut val_lo = vmull_lane_u16::<$lane>(vget_low_u16($in0), $s0);
-        val_lo = vmlal_lane_u16::<$lane>(val_lo, vget_low_u16($in1), $s1);
-        let mut val_hi = vmull_lane_u16::<$lane>(vget_high_u16($in0), $s0);
-        val_hi = vmlal_lane_u16::<$lane>(val_hi, vget_high_u16($in1), $s1);
-        *($out) = vcombine_u16(vrshrn_n_u32::<$shift>(val_lo), vrshrn_n_u32::<$shift>(val_hi));
-    }};
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_dr_z3_step_x8<const LANE: i32, const SHIFT: i32>(
+    in0: uint16x8_t,
+    in1: uint16x8_t,
+    s0: uint16x4_t,
+    s1: uint16x4_t,
+) -> uint16x8_t {
+    let mut val_lo = vmull_lane_u16::<LANE>(vget_low_u16(in0), s0);
+    val_lo = vmlal_lane_u16::<LANE>(val_lo, vget_low_u16(in1), s1);
+    let mut val_hi = vmull_lane_u16::<LANE>(vget_high_u16(in0), s0);
+    val_hi = vmlal_lane_u16::<LANE>(val_hi, vget_high_u16(in1), s1);
+    vcombine_u16(vrshrn_n_u32::<SHIFT>(val_lo), vrshrn_n_u32::<SHIFT>(val_hi))
 }
 
-#[inline(always)]
-unsafe fn z3_load_left_neon(left0: *const u16, ofs: i32, max_ofs: i32) -> uint16x8x2_t {
-    let r0: uint16x8_t;
-    let r1: uint16x8_t;
-    if ofs + 7 >= max_ofs {
-        let shuffle_idx = max_ofs - ofs;
-        r0 = zn_load_masked_neon(left0.offset((max_ofs - 7) as isize), shuffle_idx);
+#[inline]
+#[target_feature(enable = "neon")]
+fn z3_load_left_pair(
+    ofs: i32,
+    max_ofs: i32,
+    load_x8: &mut impl FnMut(isize) -> uint16x8_t,
+) -> uint16x8x2_t {
+    let r0 = if ofs + 7 >= max_ofs {
+        zn_shuffle_masked(load_x8((max_ofs - 7) as isize), max_ofs - ofs)
     } else {
-        r0 = vld1q_u16(left0.offset(ofs as isize));
-    }
-    if ofs + 8 >= max_ofs {
-        let shuffle_idx = max_ofs - ofs - 1;
-        r1 = zn_load_masked_neon(left0.offset((max_ofs - 7) as isize), shuffle_idx);
+        load_x8(ofs as isize)
+    };
+    let r1 = if ofs + 8 >= max_ofs {
+        zn_shuffle_masked(load_x8((max_ofs - 7) as isize), max_ofs - ofs - 1)
     } else {
-        r1 = vld1q_u16(left0.offset(ofs as isize + 1));
-    }
+        load_x8(ofs as isize + 1)
+    };
     uint16x8x2_t(r0, r1)
 }
 
-unsafe fn highbd_dr_prediction_z3_upsample0_neon(
-    dst: *mut u16,
-    stride: isize,
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z3_upsample0_core(
     bw: i32,
     bh: i32,
-    left: *const u16,
     dy: i32,
+    left_max: u16,
+    mut load_x4: impl FnMut(isize) -> uint16x4_t,
+    mut load_x4_plus1: impl FnMut(isize) -> uint16x4_t,
+    mut load_x8: impl FnMut(isize) -> uint16x8_t,
+    mut store_x4: impl FnMut(i32, i32, uint16x4_t),
 ) {
     debug_assert!(bw % 4 == 0);
     debug_assert!(bh % 4 == 0);
     debug_assert!(dy > 0);
 
-    // Factor out left + 1 to give the compiler a better chance of recognising
-    // that the offsets used for the loads from left and left + 1 are otherwise
-    // identical.
-    let left1 = left.add(1);
-
     let max_base_y = bw + bh - 1;
-    let left_max = *left.offset(max_base_y as isize) as i32;
     let frac_bits = 6;
-
-    let iota1x8 = vreinterpretq_u16_s16(vld1q_s16(iota1_s16.as_ptr()));
-    let iota1x4 = vget_low_u16(iota1x8);
-
-    // The C implementation of the z3 predictor when not upsampling uses:
-    // ((y & 0x3f) >> 1)
-    // The right shift is unnecessary here since we instead shift by +1 later,
-    // so adjust the mask to 0x3e to ensure we don't consider the extra bit.
+    let iota1x4 = vreinterpret_u16_s16(load_s16x4_arr(&IOTA1_S16_LO4));
     let shift_mask = vdup_n_u16(0x3e);
 
     if bh == 4 {
         let mut y = dy;
         let mut c = 0;
         loop {
-            // Fully unroll the 4x4 block to allow us to use immediate lane-indexed
-            // multiply instructions.
             let shifts1 = vand_u16(vmla_n_u16(vdup_n_u16(y as u16), iota1x4, dy as u16), shift_mask);
             let shifts0 = vsub_u16(vdup_n_u16(64), shifts1);
-            let base0 = (y + 0 * dy) >> frac_bits;
-            let base1 = (y + 1 * dy) >> frac_bits;
+            let base0 = y >> frac_bits;
+            let base1 = (y + dy) >> frac_bits;
             let base2 = (y + 2 * dy) >> frac_bits;
             let base3 = (y + 3 * dy) >> frac_bits;
-            let mut out: [uint16x4_t; 4] = [vdup_n_u16(0); 4];
-            if base0 >= max_base_y {
-                out[0] = vdup_n_u16(left_max as u16);
+            let out0 = if base0 >= max_base_y {
+                vdup_n_u16(left_max)
             } else {
-                let l00 = vld1_u16(left.offset(base0 as isize));
-                let l01 = vld1_u16(left1.offset(base0 as isize));
-                highbd_dr_predictor_z3_step_x4!(
-                    &mut out[0], iota1x4, base0, l00, l01, shifts0, shifts1, 0, 6, max_base_y, left_max
-                );
-            }
-            if base1 >= max_base_y {
-                out[1] = vdup_n_u16(left_max as u16);
+                let l00 = load_x4(base0 as isize);
+                let l01 = load_x4_plus1(base0 as isize);
+                highbd_dr_z3_step_x4::<0, 6>(iota1x4, base0, l00, l01, shifts0, shifts1, max_base_y, left_max)
+            };
+            let out1 = if base1 >= max_base_y {
+                vdup_n_u16(left_max)
             } else {
-                let l10 = vld1_u16(left.offset(base1 as isize));
-                let l11 = vld1_u16(left1.offset(base1 as isize));
-                highbd_dr_predictor_z3_step_x4!(
-                    &mut out[1], iota1x4, base1, l10, l11, shifts0, shifts1, 1, 6, max_base_y, left_max
-                );
-            }
-            if base2 >= max_base_y {
-                out[2] = vdup_n_u16(left_max as u16);
+                let l10 = load_x4(base1 as isize);
+                let l11 = load_x4_plus1(base1 as isize);
+                highbd_dr_z3_step_x4::<1, 6>(iota1x4, base1, l10, l11, shifts0, shifts1, max_base_y, left_max)
+            };
+            let out2 = if base2 >= max_base_y {
+                vdup_n_u16(left_max)
             } else {
-                let l20 = vld1_u16(left.offset(base2 as isize));
-                let l21 = vld1_u16(left1.offset(base2 as isize));
-                highbd_dr_predictor_z3_step_x4!(
-                    &mut out[2], iota1x4, base2, l20, l21, shifts0, shifts1, 2, 6, max_base_y, left_max
-                );
-            }
-            if base3 >= max_base_y {
-                out[3] = vdup_n_u16(left_max as u16);
+                let l20 = load_x4(base2 as isize);
+                let l21 = load_x4_plus1(base2 as isize);
+                highbd_dr_z3_step_x4::<2, 6>(iota1x4, base2, l20, l21, shifts0, shifts1, max_base_y, left_max)
+            };
+            let out3 = if base3 >= max_base_y {
+                vdup_n_u16(left_max)
             } else {
-                let l30 = vld1_u16(left.offset(base3 as isize));
-                let l31 = vld1_u16(left1.offset(base3 as isize));
-                highbd_dr_predictor_z3_step_x4!(
-                    &mut out[3], iota1x4, base3, l30, l31, shifts0, shifts1, 3, 6, max_base_y, left_max
-                );
-            }
-            transpose_array_inplace_u16_4x4(out.as_mut_ptr());
-            for r2 in 0..4isize {
-                vst1_u16(dst.offset(r2 * stride + c as isize), out[r2 as usize]);
-            }
+                let l30 = load_x4(base3 as isize);
+                let l31 = load_x4_plus1(base3 as isize);
+                highbd_dr_z3_step_x4::<3, 6>(iota1x4, base3, l30, l31, shifts0, shifts1, max_base_y, left_max)
+            };
+            let mut out = [out0, out1, out2, out3];
+            transpose_u16_4x4(&mut out);
+            store_x4(0, c, out[0]);
+            store_x4(1, c, out[1]);
+            store_x4(2, c, out[2]);
+            store_x4(3, c, out[3]);
             y += 4 * dy;
             c += 4;
             if c >= bw {
@@ -2634,49 +2563,46 @@ unsafe fn highbd_dr_prediction_z3_upsample0_neon(
         loop {
             let mut r = 0;
             loop {
-                // Fully unroll the 4x4 block to allow us to use immediate lane-indexed
-                // multiply instructions.
                 let shifts1 = vand_u16(vmla_n_u16(vdup_n_u16(y as u16), iota1x4, dy as u16), shift_mask);
                 let shifts0 = vsub_u16(vdup_n_u16(64), shifts1);
-                let base0 = ((y + 0 * dy) >> frac_bits) + r;
-                let base1 = ((y + 1 * dy) >> frac_bits) + r;
+                let base0 = (y >> frac_bits) + r;
+                let base1 = ((y + dy) >> frac_bits) + r;
                 let base2 = ((y + 2 * dy) >> frac_bits) + r;
                 let base3 = ((y + 3 * dy) >> frac_bits) + r;
-                let mut out: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-                if base0 >= max_base_y {
-                    out[0] = vdupq_n_u16(left_max as u16);
+                let out0 = if base0 >= max_base_y {
+                    vdupq_n_u16(left_max)
                 } else {
-                    let l0 = z3_load_left_neon(left, base0, max_base_y);
-                    highbd_dr_predictor_z3_step_x8!(&mut out[0], iota1x8, base0, l0.0, l0.1, shifts0, shifts1, 0, 6);
-                }
-                if base1 >= max_base_y {
-                    out[1] = vdupq_n_u16(left_max as u16);
+                    let l0 = z3_load_left_pair(base0, max_base_y, &mut load_x8);
+                    highbd_dr_z3_step_x8::<0, 6>(l0.0, l0.1, shifts0, shifts1)
+                };
+                let out1 = if base1 >= max_base_y {
+                    vdupq_n_u16(left_max)
                 } else {
-                    let l1 = z3_load_left_neon(left, base1, max_base_y);
-                    highbd_dr_predictor_z3_step_x8!(&mut out[1], iota1x8, base1, l1.0, l1.1, shifts0, shifts1, 1, 6);
-                }
-                if base2 >= max_base_y {
-                    out[2] = vdupq_n_u16(left_max as u16);
+                    let l1 = z3_load_left_pair(base1, max_base_y, &mut load_x8);
+                    highbd_dr_z3_step_x8::<1, 6>(l1.0, l1.1, shifts0, shifts1)
+                };
+                let out2 = if base2 >= max_base_y {
+                    vdupq_n_u16(left_max)
                 } else {
-                    let l2 = z3_load_left_neon(left, base2, max_base_y);
-                    highbd_dr_predictor_z3_step_x8!(&mut out[2], iota1x8, base2, l2.0, l2.1, shifts0, shifts1, 2, 6);
-                }
-                if base3 >= max_base_y {
-                    out[3] = vdupq_n_u16(left_max as u16);
+                    let l2 = z3_load_left_pair(base2, max_base_y, &mut load_x8);
+                    highbd_dr_z3_step_x8::<2, 6>(l2.0, l2.1, shifts0, shifts1)
+                };
+                let out3 = if base3 >= max_base_y {
+                    vdupq_n_u16(left_max)
                 } else {
-                    let l3 = z3_load_left_neon(left, base3, max_base_y);
-                    highbd_dr_predictor_z3_step_x8!(&mut out[3], iota1x8, base3, l3.0, l3.1, shifts0, shifts1, 3, 6);
-                }
-                transpose_array_inplace_u16_4x8(out.as_mut_ptr());
-                for r2 in 0..4isize {
-                    vst1_u16(dst.offset((r as isize + r2) * stride + c as isize), vget_low_u16(out[r2 as usize]));
-                }
-                for r2 in 0..4isize {
-                    vst1_u16(
-                        dst.offset((r as isize + r2 + 4) * stride + c as isize),
-                        vget_high_u16(out[r2 as usize]),
-                    );
-                }
+                    let l3 = z3_load_left_pair(base3, max_base_y, &mut load_x8);
+                    highbd_dr_z3_step_x8::<3, 6>(l3.0, l3.1, shifts0, shifts1)
+                };
+                let mut out = [out0, out1, out2, out3];
+                transpose_u16_4x8(&mut out);
+                store_x4(r, c, vget_low_u16(out[0]));
+                store_x4(r + 1, c, vget_low_u16(out[1]));
+                store_x4(r + 2, c, vget_low_u16(out[2]));
+                store_x4(r + 3, c, vget_low_u16(out[3]));
+                store_x4(r + 4, c, vget_high_u16(out[0]));
+                store_x4(r + 5, c, vget_high_u16(out[1]));
+                store_x4(r + 6, c, vget_high_u16(out[2]));
+                store_x4(r + 7, c, vget_high_u16(out[3]));
                 r += 8;
                 if r >= bh {
                     break;
@@ -2691,66 +2617,52 @@ unsafe fn highbd_dr_prediction_z3_upsample0_neon(
     }
 }
 
-unsafe fn highbd_dr_prediction_z3_upsample1_neon(
-    dst: *mut u16,
-    stride: isize,
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z3_upsample1_core(
     bw: i32,
     bh: i32,
-    left: *const u16,
     dy: i32,
+    left_max: u16,
+    mut load_x4x2: impl FnMut(isize) -> uint16x4x2_t,
+    mut load_x8x2: impl FnMut(isize) -> uint16x8x2_t,
+    mut store_x4: impl FnMut(i32, i32, uint16x4_t),
 ) {
     debug_assert!(bw % 4 == 0);
     debug_assert!(bh % 4 == 0);
     debug_assert!(dy > 0);
 
     let max_base_y = (bw + bh - 1) << 1;
-    let left_max = *left.offset(max_base_y as isize) as i32;
     let frac_bits = 5;
-
-    let iota1x4 = vreinterpret_u16_s16(vld1_s16(iota1_s16.as_ptr()));
-    let iota2x8 = vreinterpretq_u16_s16(vld1q_s16(iota2_s16.as_ptr()));
-    let iota2x4 = vget_low_u16(iota2x8);
-
-    // The C implementation of the z3 predictor when upsampling uses:
-    // (((x << 1) & 0x3f) >> 1)
-    // The two shifts are unnecessary here since the lowest bit is guaranteed to
-    // be zero when the mask is applied, so adjust the mask to 0x1f to avoid
-    // needing the shifts at all.
+    let iota1x4 = vreinterpret_u16_s16(load_s16x4_arr(&IOTA1_S16_LO4));
+    let iota2x4 = vget_low_u16(vreinterpretq_u16_s16(load_s16x8_arr(&IOTA2_S16)));
     let shift_mask = vdup_n_u16(0x1F);
 
     if bh == 4 {
         let mut y = dy;
         let mut c = 0;
         loop {
-            // Fully unroll the 4x4 block to allow us to use immediate lane-indexed
-            // multiply instructions.
             let shifts1 = vand_u16(vmla_n_u16(vdup_n_u16(y as u16), iota1x4, dy as u16), shift_mask);
             let shifts0 = vsub_u16(vdup_n_u16(32), shifts1);
-            let base0 = (y + 0 * dy) >> frac_bits;
-            let base1 = (y + 1 * dy) >> frac_bits;
+            let base0 = y >> frac_bits;
+            let base1 = (y + dy) >> frac_bits;
             let base2 = (y + 2 * dy) >> frac_bits;
             let base3 = (y + 3 * dy) >> frac_bits;
-            let l0 = vld2_u16(left.offset(base0 as isize));
-            let l1 = vld2_u16(left.offset(base1 as isize));
-            let l2 = vld2_u16(left.offset(base2 as isize));
-            let l3 = vld2_u16(left.offset(base3 as isize));
-            let mut out: [uint16x4_t; 4] = [vdup_n_u16(0); 4];
-            highbd_dr_predictor_z3_step_x4!(
-                &mut out[0], iota2x4, base0, l0.0, l0.1, shifts0, shifts1, 0, 5, max_base_y, left_max
-            );
-            highbd_dr_predictor_z3_step_x4!(
-                &mut out[1], iota2x4, base1, l1.0, l1.1, shifts0, shifts1, 1, 5, max_base_y, left_max
-            );
-            highbd_dr_predictor_z3_step_x4!(
-                &mut out[2], iota2x4, base2, l2.0, l2.1, shifts0, shifts1, 2, 5, max_base_y, left_max
-            );
-            highbd_dr_predictor_z3_step_x4!(
-                &mut out[3], iota2x4, base3, l3.0, l3.1, shifts0, shifts1, 3, 5, max_base_y, left_max
-            );
-            transpose_array_inplace_u16_4x4(out.as_mut_ptr());
-            for r2 in 0..4isize {
-                vst1_u16(dst.offset(r2 * stride + c as isize), out[r2 as usize]);
-            }
+            let l0 = load_x4x2(base0 as isize);
+            let l1 = load_x4x2(base1 as isize);
+            let l2 = load_x4x2(base2 as isize);
+            let l3 = load_x4x2(base3 as isize);
+            let out0 = highbd_dr_z3_step_x4::<0, 5>(iota2x4, base0, l0.0, l0.1, shifts0, shifts1, max_base_y, left_max);
+            let out1 = highbd_dr_z3_step_x4::<1, 5>(iota2x4, base1, l1.0, l1.1, shifts0, shifts1, max_base_y, left_max);
+            let out2 = highbd_dr_z3_step_x4::<2, 5>(iota2x4, base2, l2.0, l2.1, shifts0, shifts1, max_base_y, left_max);
+            let out3 = highbd_dr_z3_step_x4::<3, 5>(iota2x4, base3, l3.0, l3.1, shifts0, shifts1, max_base_y, left_max);
+            let mut out = [out0, out1, out2, out3];
+            transpose_u16_4x4(&mut out);
+            store_x4(0, c, out[0]);
+            store_x4(1, c, out[1]);
+            store_x4(2, c, out[2]);
+            store_x4(3, c, out[3]);
             y += 4 * dy;
             c += 4;
             if c >= bw {
@@ -2759,39 +2671,35 @@ unsafe fn highbd_dr_prediction_z3_upsample1_neon(
         }
     } else {
         debug_assert!(bh % 8 == 0);
-
         let mut y = dy;
         let mut c = 0;
         loop {
             let mut r = 0;
             loop {
-                // Fully unroll the 4x8 block to allow us to use immediate lane-indexed
-                // multiply instructions.
                 let shifts1 = vand_u16(vmla_n_u16(vdup_n_u16(y as u16), iota1x4, dy as u16), shift_mask);
                 let shifts0 = vsub_u16(vdup_n_u16(32), shifts1);
-                let base0 = ((y + 0 * dy) >> frac_bits) + (r * 2);
-                let base1 = ((y + 1 * dy) >> frac_bits) + (r * 2);
+                let base0 = (y >> frac_bits) + (r * 2);
+                let base1 = ((y + dy) >> frac_bits) + (r * 2);
                 let base2 = ((y + 2 * dy) >> frac_bits) + (r * 2);
                 let base3 = ((y + 3 * dy) >> frac_bits) + (r * 2);
-                let l0 = vld2q_u16(left.offset(base0 as isize));
-                let l1 = vld2q_u16(left.offset(base1 as isize));
-                let l2 = vld2q_u16(left.offset(base2 as isize));
-                let l3 = vld2q_u16(left.offset(base3 as isize));
-                let mut out: [uint16x8_t; 4] = [vdupq_n_u16(0); 4];
-                highbd_dr_predictor_z3_step_x8!(&mut out[0], iota2x8, base0, l0.0, l0.1, shifts0, shifts1, 0, 5);
-                highbd_dr_predictor_z3_step_x8!(&mut out[1], iota2x8, base1, l1.0, l1.1, shifts0, shifts1, 1, 5);
-                highbd_dr_predictor_z3_step_x8!(&mut out[2], iota2x8, base2, l2.0, l2.1, shifts0, shifts1, 2, 5);
-                highbd_dr_predictor_z3_step_x8!(&mut out[3], iota2x8, base3, l3.0, l3.1, shifts0, shifts1, 3, 5);
-                transpose_array_inplace_u16_4x8(out.as_mut_ptr());
-                for r2 in 0..4isize {
-                    vst1_u16(dst.offset((r as isize + r2) * stride + c as isize), vget_low_u16(out[r2 as usize]));
-                }
-                for r2 in 0..4isize {
-                    vst1_u16(
-                        dst.offset((r as isize + r2 + 4) * stride + c as isize),
-                        vget_high_u16(out[r2 as usize]),
-                    );
-                }
+                let l0 = load_x8x2(base0 as isize);
+                let l1 = load_x8x2(base1 as isize);
+                let l2 = load_x8x2(base2 as isize);
+                let l3 = load_x8x2(base3 as isize);
+                let out0 = highbd_dr_z3_step_x8::<0, 5>(l0.0, l0.1, shifts0, shifts1);
+                let out1 = highbd_dr_z3_step_x8::<1, 5>(l1.0, l1.1, shifts0, shifts1);
+                let out2 = highbd_dr_z3_step_x8::<2, 5>(l2.0, l2.1, shifts0, shifts1);
+                let out3 = highbd_dr_z3_step_x8::<3, 5>(l3.0, l3.1, shifts0, shifts1);
+                let mut out = [out0, out1, out2, out3];
+                transpose_u16_4x8(&mut out);
+                store_x4(r, c, vget_low_u16(out[0]));
+                store_x4(r + 1, c, vget_low_u16(out[1]));
+                store_x4(r + 2, c, vget_low_u16(out[2]));
+                store_x4(r + 3, c, vget_low_u16(out[3]));
+                store_x4(r + 4, c, vget_high_u16(out[0]));
+                store_x4(r + 5, c, vget_high_u16(out[1]));
+                store_x4(r + 6, c, vget_high_u16(out[2]));
+                store_x4(r + 7, c, vget_high_u16(out[3]));
                 r += 8;
                 if r >= bh {
                     break;
@@ -2806,7 +2714,37 @@ unsafe fn highbd_dr_prediction_z3_upsample1_neon(
     }
 }
 
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn highbd_dr_prediction_z3_dispatch(
+    bw: i32,
+    bh: i32,
+    upsample_left: i32,
+    dy: i32,
+    mut load_l1: impl FnMut(isize) -> u16,
+    load_l4: impl FnMut(isize) -> uint16x4_t,
+    load_l4_plus1: impl FnMut(isize) -> uint16x4_t,
+    load_l8: impl FnMut(isize) -> uint16x8_t,
+    load_l4x2: impl FnMut(isize) -> uint16x4x2_t,
+    load_l8x2: impl FnMut(isize) -> uint16x8x2_t,
+    store_x4: impl FnMut(i32, i32, uint16x4_t),
+) {
+    if upsample_left != 0 {
+        let left_max = load_l1(((bw + bh - 1) << 1) as isize);
+        highbd_dr_prediction_z3_upsample1_core(bw, bh, dy, left_max, load_l4x2, load_l8x2, store_x4);
+    } else {
+        let left_max = load_l1((bw + bh - 1) as isize);
+        highbd_dr_prediction_z3_upsample0_core(bw, bh, dy, left_max, load_l4, load_l4_plus1, load_l8, store_x4);
+    }
+}
+
 // Directional prediction, zone 3: 180 < angle < 270
+// SAFETY: `dst` must be writable for `bh` rows of `bw` `u16`s separated by
+// `stride` (`bw`, `bh` multiples of 4), and `left` must be readable through
+// `(bw + bh - 1) << (upsample_left != 0)` plus the trailing SIMD vector span
+// required by AV1's padded `left_col` buffer.
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_neon(
     dst: *mut u16,
     stride: isize,
@@ -2819,15 +2757,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_dr_prediction_z3_neon(
     dy: i32,
     _bd: i32,
 ) {
-    debug_assert!(bw % 4 == 0);
-    debug_assert!(bh % 4 == 0);
-    debug_assert!(dx == 1);
-    debug_assert!(dy > 0);
+    debug_assert!(bw % 4 == 0 && bh % 4 == 0 && dx == 1 && dy > 0);
     let _ = dx;
-
-    if upsample_left != 0 {
-        highbd_dr_prediction_z3_upsample1_neon(dst, stride, bw, bh, left, dy);
-    } else {
-        highbd_dr_prediction_z3_upsample0_neon(dst, stride, bw, bh, left, dy);
-    }
+    let left1 = left.add(1);
+    highbd_dr_prediction_z3_dispatch(
+        bw,
+        bh,
+        upsample_left,
+        dy,
+        |o| *left.offset(o),
+        |o| vld1_u16(left.offset(o)),
+        |o| vld1_u16(left1.offset(o)),
+        |o| vld1q_u16(left.offset(o)),
+        |o| vld2_u16(left.offset(o)),
+        |o| vld2q_u16(left.offset(o)),
+        |r, c, v| vst1_u16(dst.offset(r as isize * stride + c as isize), v),
+    );
 }
