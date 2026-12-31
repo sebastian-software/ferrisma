@@ -3080,7 +3080,13 @@ fn efu_rng_isize(s: isize, n: usize, cap: i32) -> isize {
 
 #[inline(always)]
 fn efu_col_ok(o: usize, n: usize, cm_cols: i32, tile_end: i32) -> usize {
-    let raw = if cm_cols > 0 { cm_cols } else { tile_end };
+    let raw = if cm_cols > 0 {
+        cm_cols
+    } else if tile_end > 0 {
+        tile_end
+    } else {
+        MAX_MIB_SIZE
+    };
     let cap = usize::try_from(raw)
         .ok()
         .and_then(|v| v.checked_add(MAX_MIB_SIZE as usize - 1))

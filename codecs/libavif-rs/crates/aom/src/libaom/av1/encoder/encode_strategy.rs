@@ -2618,7 +2618,7 @@ fn es_ffi(e: &mut env::StrategyEnv<'_>, call: env::F<'_>) -> env::FO {
         F::BindInput(_) => chk(!e.st.source.is_null()),
         F::Rasr(..) => chk(!e.st.saved_source_buf.is_null()),
         F::Ticks(_) => chk(!e.p.tr.is_null()),
-        F::Enc(_) => chk(!e.p.dest.is_null()),
+        F::Enc(_) => chk(e.p.dest_size == 0 || !e.p.dest.is_null()),
         F::Gop2Arf(gi) | F::TfBuf(gi) | F::TfArf2(_, gi) | F::PickQ(_, _, gi) => {
             chk((0..GF_N).contains(gi))
         }
