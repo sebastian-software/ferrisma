@@ -40,7 +40,8 @@
 
 use crate::aom_dsp::aom_dsp_common::AOMMIN;
 use crate::av1::common::av1_txfm::{
-    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+    cospi_arr, cospi_slice, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
+    sinpi_arr, sinpi_slice,
 };
 use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::encoder::av1_fwd_txfm2d::*;
@@ -48,6 +49,9 @@ use crate::av1::encoder::hybrid_fwd_txfm::av1_lowbd_fwd_txfm_c;
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::aom_dsp__x86__txfm_common_avx2::*;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::*;
+use crate::simd::av1__common__x86__av1_inv_txfm_avx2::{
+    btf_16_adds_subs_avx2_val, btf_16_w16_avx2_val, btf_32_add_sub_avx2_val,
+};
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
     NewInvSqrt2, NewSqrt2, NewSqrt2Bits, ADST_ADST, ADST_DCT, ADST_FLIPADST, DCT_ADST, DCT_DCT,
     DCT_FLIPADST, FLIPADST_ADST, FLIPADST_DCT, FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, IDTX,
@@ -100,17 +104,107 @@ macro_rules! TRANSPOSE_8X8_AVX2 {
     }};
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type0_new_val(
+    ww0: __m256i,
+    ww1: __m256i,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    let shift = _mm_cvtsi32_si128(cos_bit);
+    let temp0 = _mm256_add_epi32(
+        _mm256_add_epi32(_mm256_mullo_epi32(in0, ww0), _mm256_mullo_epi32(in1, ww1)),
+        _r,
+    );
+    let temp1 = _mm256_add_epi32(
+        _mm256_sub_epi32(_mm256_mullo_epi32(in0, ww1), _mm256_mullo_epi32(in1, ww0)),
+        _r,
+    );
+    (
+        _mm256_sra_epi32(temp0, shift),
+        _mm256_sra_epi32(temp1, shift),
+    )
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type1_new_val(
+    ww0: __m256i,
+    ww1: __m256i,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    let shift = _mm_cvtsi32_si128(cos_bit);
+    let temp0 = _mm256_add_epi32(
+        _mm256_add_epi32(_mm256_mullo_epi32(in0, ww0), _mm256_mullo_epi32(in1, ww1)),
+        _r,
+    );
+    let temp1 = _mm256_add_epi32(
+        _mm256_sub_epi32(_mm256_mullo_epi32(in1, ww0), _mm256_mullo_epi32(in0, ww1)),
+        _r,
+    );
+    (
+        _mm256_sra_epi32(temp0, shift),
+        _mm256_sra_epi32(temp1, shift),
+    )
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type0_val(
+    w0: i32,
+    w1: i32,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    btf_32_avx2_type0_new_val(
+        _mm256_set1_epi32(w0),
+        _mm256_set1_epi32(w1),
+        in0,
+        in1,
+        _r,
+        cos_bit,
+    )
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type1_val(
+    w0: i32,
+    w1: i32,
+    in0: __m256i,
+    in1: __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) -> (__m256i, __m256i) {
+    btf_32_avx2_type1_new_val(
+        _mm256_set1_epi32(w0),
+        _mm256_set1_epi32(w1),
+        in0,
+        in1,
+        _r,
+        cos_bit,
+    )
+}
+
 // av1/encoder/x86/av1_fwd_txfm_avx2.h
 
 // out0 = in0*w0 + in1*w1
 // out1 = -in1*w0 + in0*w1
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn btf_32_avx2_type0(
+fn btf_32_avx2_type0_core(
     w0: i32,
     w1: i32,
-    in0: *mut __m256i,
-    in1: *mut __m256i,
+    in0: &mut __m256i,
+    in1: &mut __m256i,
     _r: __m256i,
     cos_bit: i32,
 ) {
@@ -126,6 +220,50 @@ pub unsafe fn btf_32_avx2_type0(
     let in0_w1: __m256i = _mm256_mullo_epi32(_in0, ww1);
     let in1_w0: __m256i = _mm256_mullo_epi32(_in1, ww0);
     let mut temp1: __m256i = _mm256_sub_epi32(in0_w1, in1_w0);
+    temp1 = _mm256_add_epi32(temp1, _r);
+    *in1 = _mm256_sra_epi32(temp1, _mm_cvtsi32_si128(cos_bit));
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn btf_32_avx2_type0(
+    w0: i32,
+    w1: i32,
+    in0: *mut __m256i,
+    in1: *mut __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `in0` (valid `__m256i`), `in1` (valid `__m256i`).
+    let mut in0_v = *in0;
+    let mut in1_v = *in1;
+    btf_32_avx2_type0_core(w0, w1, &mut in0_v, &mut in1_v, _r, cos_bit);
+    *in0 = in0_v;
+    *in1 = in1_v;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type1_core(
+    w0: i32,
+    w1: i32,
+    in0: &mut __m256i,
+    in1: &mut __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) {
+    let mut _in0: __m256i = *in0;
+    let mut _in1: __m256i = *in1;
+    let ww0: __m256i = _mm256_set1_epi32(w0);
+    let ww1: __m256i = _mm256_set1_epi32(w1);
+    let in0_w0: __m256i = _mm256_mullo_epi32(_in0, ww0);
+    let in1_w1: __m256i = _mm256_mullo_epi32(_in1, ww1);
+    let mut temp0: __m256i = _mm256_add_epi32(in0_w0, in1_w1);
+    temp0 = _mm256_add_epi32(temp0, _r);
+    *in0 = _mm256_sra_epi32(temp0, _mm_cvtsi32_si128(cos_bit));
+    let in0_w1: __m256i = _mm256_mullo_epi32(_in0, ww1);
+    let in1_w0: __m256i = _mm256_mullo_epi32(_in1, ww0);
+    let mut temp1: __m256i = _mm256_sub_epi32(in1_w0, in0_w1);
     temp1 = _mm256_add_epi32(temp1, _r);
     *in1 = _mm256_sra_epi32(temp1, _mm_cvtsi32_si128(cos_bit));
 }
@@ -140,31 +278,23 @@ pub unsafe fn btf_32_avx2_type1(
     _r: __m256i,
     cos_bit: i32,
 ) {
-    let mut _in0: __m256i = *in0;
-    let mut _in1: __m256i = *in1;
-    let ww0: __m256i = _mm256_set1_epi32(w0);
-    let ww1: __m256i = _mm256_set1_epi32(w1);
-    let in0_w0: __m256i = _mm256_mullo_epi32(_in0, ww0);
-    let in1_w1: __m256i = _mm256_mullo_epi32(_in1, ww1);
-    let mut temp0: __m256i = _mm256_add_epi32(in0_w0, in1_w1);
-    temp0 = _mm256_add_epi32(temp0, _r);
-    *in0 = _mm256_sra_epi32(temp0, _mm_cvtsi32_si128(cos_bit));
-    let in0_w1: __m256i = _mm256_mullo_epi32(_in0, ww1);
-    let in1_w0: __m256i = _mm256_mullo_epi32(_in1, ww0);
-    let mut temp1: __m256i = _mm256_sub_epi32(in1_w0, in0_w1);
-    temp1 = _mm256_add_epi32(temp1, _r);
-    *in1 = _mm256_sra_epi32(temp1, _mm_cvtsi32_si128(cos_bit));
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `in0` (valid `__m256i`), `in1` (valid `__m256i`).
+    let mut in0_v = *in0;
+    let mut in1_v = *in1;
+    btf_32_avx2_type1_core(w0, w1, &mut in0_v, &mut in1_v, _r, cos_bit);
+    *in0 = in0_v;
+    *in1 = in1_v;
 }
 
 // out0 = in0*w0 + in1*w1
 // out1 = -in1*w0 + in0*w1
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn btf_32_avx2_type0_new(
+fn btf_32_avx2_type0_new_core(
     ww0: __m256i,
     ww1: __m256i,
-    in0: *mut __m256i,
-    in1: *mut __m256i,
+    in0: &mut __m256i,
+    in1: &mut __m256i,
     _r: __m256i,
     cos_bit: i32,
 ) {
@@ -182,15 +312,33 @@ pub unsafe fn btf_32_avx2_type0_new(
     *in1 = _mm256_sra_epi32(temp1, _mm_cvtsi32_si128(cos_bit));
 }
 
-// out0 = in0*w0 + in1*w1
-// out1 = in1*w0 - in0*w1
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn btf_32_avx2_type1_new(
+pub unsafe fn btf_32_avx2_type0_new(
     ww0: __m256i,
     ww1: __m256i,
     in0: *mut __m256i,
     in1: *mut __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `in0` (valid `__m256i`), `in1` (valid `__m256i`).
+    let mut in0_v = *in0;
+    let mut in1_v = *in1;
+    btf_32_avx2_type0_new_core(ww0, ww1, &mut in0_v, &mut in1_v, _r, cos_bit);
+    *in0 = in0_v;
+    *in1 = in1_v;
+}
+
+// out0 = in0*w0 + in1*w1
+// out1 = in1*w0 - in0*w1
+#[inline]
+#[target_feature(enable = "avx2")]
+fn btf_32_avx2_type1_new_core(
+    ww0: __m256i,
+    ww1: __m256i,
+    in0: &mut __m256i,
+    in1: &mut __m256i,
     _r: __m256i,
     cos_bit: i32,
 ) {
@@ -208,6 +356,24 @@ pub unsafe fn btf_32_avx2_type1_new(
     *in1 = _mm256_sra_epi32(temp1, _mm_cvtsi32_si128(cos_bit));
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn btf_32_avx2_type1_new(
+    ww0: __m256i,
+    ww1: __m256i,
+    in0: *mut __m256i,
+    in1: *mut __m256i,
+    _r: __m256i,
+    cos_bit: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `in0` (valid `__m256i`), `in1` (valid `__m256i`).
+    let mut in0_v = *in0;
+    let mut in1_v = *in1;
+    btf_32_avx2_type1_new_core(ww0, ww1, &mut in0_v, &mut in1_v, _r, cos_bit);
+    *in0 = in0_v;
+    *in1 = in1_v;
+}
+
 // AOM_AV1_ENCODER_X86_AV1_FWD_TXFM_AVX2_H_
 
 // ---------------------------------------------------------------------------
@@ -215,3859 +381,2560 @@ pub unsafe fn btf_32_avx2_type1_new(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn fdct16x16_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+fn fdct16x16_new_avx2_core(input: &[__m256i; 16], output: &mut [__m256i; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let _r: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_p32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_m32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, -*cospi.offset(32) as i16);
-    let mut cospi_p48_p16: __m256i =
-        pair_set_w16_epi16(*cospi.offset(48) as i16, *cospi.offset(16) as i16);
-    let mut cospi_m16_p48: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(16) as i16, *cospi.offset(48) as i16);
-    let mut cospi_m48_m16: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(48) as i16, -*cospi.offset(16) as i16);
-    let mut cospi_p56_p08: __m256i =
-        pair_set_w16_epi16(*cospi.offset(56) as i16, *cospi.offset(8) as i16);
-    let mut cospi_m08_p56: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(8) as i16, *cospi.offset(56) as i16);
-    let mut cospi_p24_p40: __m256i =
-        pair_set_w16_epi16(*cospi.offset(24) as i16, *cospi.offset(40) as i16);
-    let mut cospi_m40_p24: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(40) as i16, *cospi.offset(24) as i16);
-    let mut cospi_p60_p04: __m256i =
-        pair_set_w16_epi16(*cospi.offset(60) as i16, *cospi.offset(4) as i16);
-    let mut cospi_m04_p60: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(4) as i16, *cospi.offset(60) as i16);
-    let mut cospi_p28_p36: __m256i =
-        pair_set_w16_epi16(*cospi.offset(28) as i16, *cospi.offset(36) as i16);
-    let mut cospi_m36_p28: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(36) as i16, *cospi.offset(28) as i16);
-    let mut cospi_p44_p20: __m256i =
-        pair_set_w16_epi16(*cospi.offset(44) as i16, *cospi.offset(20) as i16);
-    let mut cospi_m20_p44: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(20) as i16, *cospi.offset(44) as i16);
-    let mut cospi_p12_p52: __m256i =
-        pair_set_w16_epi16(*cospi.offset(12) as i16, *cospi.offset(52) as i16);
-    let mut cospi_m52_p12: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(52) as i16, *cospi.offset(12) as i16);
+    let mut cospi_m32_p32: __m256i = pair_set_w16_epi16(-cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_p32: __m256i = pair_set_w16_epi16(cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_m32: __m256i = pair_set_w16_epi16(cospi[32] as i16, -cospi[32] as i16);
+    let mut cospi_p48_p16: __m256i = pair_set_w16_epi16(cospi[48] as i16, cospi[16] as i16);
+    let mut cospi_m16_p48: __m256i = pair_set_w16_epi16(-cospi[16] as i16, cospi[48] as i16);
+    let mut cospi_m48_m16: __m256i = pair_set_w16_epi16(-cospi[48] as i16, -cospi[16] as i16);
+    let mut cospi_p56_p08: __m256i = pair_set_w16_epi16(cospi[56] as i16, cospi[8] as i16);
+    let mut cospi_m08_p56: __m256i = pair_set_w16_epi16(-cospi[8] as i16, cospi[56] as i16);
+    let mut cospi_p24_p40: __m256i = pair_set_w16_epi16(cospi[24] as i16, cospi[40] as i16);
+    let mut cospi_m40_p24: __m256i = pair_set_w16_epi16(-cospi[40] as i16, cospi[24] as i16);
+    let mut cospi_p60_p04: __m256i = pair_set_w16_epi16(cospi[60] as i16, cospi[4] as i16);
+    let mut cospi_m04_p60: __m256i = pair_set_w16_epi16(-cospi[4] as i16, cospi[60] as i16);
+    let mut cospi_p28_p36: __m256i = pair_set_w16_epi16(cospi[28] as i16, cospi[36] as i16);
+    let mut cospi_m36_p28: __m256i = pair_set_w16_epi16(-cospi[36] as i16, cospi[28] as i16);
+    let mut cospi_p44_p20: __m256i = pair_set_w16_epi16(cospi[44] as i16, cospi[20] as i16);
+    let mut cospi_m20_p44: __m256i = pair_set_w16_epi16(-cospi[20] as i16, cospi[44] as i16);
+    let mut cospi_p12_p52: __m256i = pair_set_w16_epi16(cospi[12] as i16, cospi[52] as i16);
+    let mut cospi_m52_p12: __m256i = pair_set_w16_epi16(-cospi[52] as i16, cospi[12] as i16);
     // stage 1
-    let mut x1: [__m256i; 16] = core::mem::zeroed();
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(15),
-        *input,
-        *input.offset(15),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(1),
-        x1.as_mut_ptr().offset(14),
-        *input.offset(1),
-        *input.offset(14),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(13),
-        *input.offset(2),
-        *input.offset(13),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(3),
-        x1.as_mut_ptr().offset(12),
-        *input.offset(3),
-        *input.offset(12),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(11),
-        *input.offset(4),
-        *input.offset(11),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(10),
-        *input.offset(5),
-        *input.offset(10),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(9),
-        *input.offset(6),
-        *input.offset(9),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(7),
-        x1.as_mut_ptr().offset(8),
-        *input.offset(7),
-        *input.offset(8),
-    );
+    let mut x1: [__m256i; 16] = [_mm256_setzero_si256(); 16];
+    (x1[0], x1[15]) = btf_16_adds_subs_avx2_val(input[0], input[15]);
+    (x1[1], x1[14]) = btf_16_adds_subs_avx2_val(input[1], input[14]);
+    (x1[2], x1[13]) = btf_16_adds_subs_avx2_val(input[2], input[13]);
+    (x1[3], x1[12]) = btf_16_adds_subs_avx2_val(input[3], input[12]);
+    (x1[4], x1[11]) = btf_16_adds_subs_avx2_val(input[4], input[11]);
+    (x1[5], x1[10]) = btf_16_adds_subs_avx2_val(input[5], input[10]);
+    (x1[6], x1[9]) = btf_16_adds_subs_avx2_val(input[6], input[9]);
+    (x1[7], x1[8]) = btf_16_adds_subs_avx2_val(input[7], input[8]);
     // stage 2
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(7));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(6));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(5));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(4));
-    btf_16_w16_avx2(
+    (x1[0], x1[7]) = btf_16_adds_subs_avx2_val(x1[0], x1[7]);
+    (x1[1], x1[6]) = btf_16_adds_subs_avx2_val(x1[1], x1[6]);
+    (x1[2], x1[5]) = btf_16_adds_subs_avx2_val(x1[2], x1[5]);
+    (x1[3], x1[4]) = btf_16_adds_subs_avx2_val(x1[3], x1[4]);
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+        x1[10],
+        x1[13],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[11], x1[12]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
+        x1[11],
+        x1[12],
         _r,
         cos_bit as i32,
     );
     // stage 3
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(3));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(2));
-    btf_16_w16_avx2(
+    (x1[0], x1[3]) = btf_16_adds_subs_avx2_val(x1[0], x1[3]);
+    (x1[1], x1[2]) = btf_16_adds_subs_avx2_val(x1[1], x1[2]);
+    (x1[5], x1[6]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
+        x1[5],
+        x1[6],
         _r,
         cos_bit as i32,
     );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(11));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(12));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(14), x1.as_mut_ptr().offset(13));
+    (x1[8], x1[11]) = btf_16_adds_subs_avx2_val(x1[8], x1[11]);
+    (x1[9], x1[10]) = btf_16_adds_subs_avx2_val(x1[9], x1[10]);
+    (x1[15], x1[12]) = btf_16_adds_subs_avx2_val(x1[15], x1[12]);
+    (x1[14], x1[13]) = btf_16_adds_subs_avx2_val(x1[14], x1[13]);
     // stage 4
-    btf_16_w16_avx2(
+    (x1[0], x1[1]) = btf_16_w16_avx2_val(
         cospi_p32_p32,
         cospi_p32_m32,
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(1),
+        x1[0],
+        x1[1],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[2], x1[3]) = btf_16_w16_avx2_val(
         cospi_p48_p16,
         cospi_m16_p48,
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
+        x1[2],
+        x1[3],
         _r,
         cos_bit as i32,
     );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(5));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(6));
-    btf_16_w16_avx2(
+    (x1[4], x1[5]) = btf_16_adds_subs_avx2_val(x1[4], x1[5]);
+    (x1[7], x1[6]) = btf_16_adds_subs_avx2_val(x1[7], x1[6]);
+    (x1[9], x1[14]) = btf_16_w16_avx2_val(
         cospi_m16_p48,
         cospi_p48_p16,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
+        x1[9],
+        x1[14],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
         cospi_m48_m16,
         cospi_m16_p48,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+        x1[10],
+        x1[13],
         _r,
         cos_bit as i32,
     );
     // stage 5
-    btf_16_w16_avx2(
+    (x1[4], x1[7]) = btf_16_w16_avx2_val(
         cospi_p56_p08,
         cospi_m08_p56,
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(7),
+        x1[4],
+        x1[7],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[5], x1[6]) = btf_16_w16_avx2_val(
         cospi_p24_p40,
         cospi_m40_p24,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
+        x1[5],
+        x1[6],
         _r,
         cos_bit as i32,
     );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(9));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(13));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(14));
+    (x1[8], x1[9]) = btf_16_adds_subs_avx2_val(x1[8], x1[9]);
+    (x1[11], x1[10]) = btf_16_adds_subs_avx2_val(x1[11], x1[10]);
+    (x1[12], x1[13]) = btf_16_adds_subs_avx2_val(x1[12], x1[13]);
+    (x1[15], x1[14]) = btf_16_adds_subs_avx2_val(x1[15], x1[14]);
     // stage 6
-    btf_16_w16_avx2(
+    (x1[8], x1[15]) = btf_16_w16_avx2_val(
         cospi_p60_p04,
         cospi_m04_p60,
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(15),
+        x1[8],
+        x1[15],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[9], x1[14]) = btf_16_w16_avx2_val(
         cospi_p28_p36,
         cospi_m36_p28,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
+        x1[9],
+        x1[14],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
         cospi_p44_p20,
         cospi_m20_p44,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+        x1[10],
+        x1[13],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[11], x1[12]) = btf_16_w16_avx2_val(
         cospi_p12_p52,
         cospi_m52_p12,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
+        x1[11],
+        x1[12],
         _r,
         cos_bit as i32,
     );
     // stage 7
-    *output = x1[0];
-    *output.offset(1) = x1[8];
-    *output.offset(2) = x1[4];
-    *output.offset(3) = x1[12];
-    *output.offset(4) = x1[2];
-    *output.offset(5) = x1[10];
-    *output.offset(6) = x1[6];
-    *output.offset(7) = x1[14];
-    *output.offset(8) = x1[1];
-    *output.offset(9) = x1[9];
-    *output.offset(10) = x1[5];
-    *output.offset(11) = x1[13];
-    *output.offset(12) = x1[3];
-    *output.offset(13) = x1[11];
-    *output.offset(14) = x1[7];
-    *output.offset(15) = x1[15];
+    output[0] = x1[0];
+    output[1] = x1[8];
+    output[2] = x1[4];
+    output[3] = x1[12];
+    output[4] = x1[2];
+    output[5] = x1[10];
+    output[6] = x1[6];
+    output[7] = x1[14];
+    output[8] = x1[1];
+    output[9] = x1[9];
+    output[10] = x1[5];
+    output[11] = x1[13];
+    output[12] = x1[3];
+    output[13] = x1[11];
+    output[14] = x1[7];
+    output[15] = x1[15];
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn fdct16x16_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m256i`), `output` (>= 16 `__m256i`).
+    let input_v: [__m256i; 16] = core::ptr::read(input as *const [__m256i; 16]);
+    fdct16x16_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fdct16x32_avx2_core(input: &[__m256i; 32], output: &mut [__m256i; 32], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let _r: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
+    let mut cospi_m32_p32: __m256i = pair_set_w16_epi16(-cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_p32: __m256i = pair_set_w16_epi16(cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_m16_p48: __m256i = pair_set_w16_epi16(-cospi[16] as i16, cospi[48] as i16);
+    let mut cospi_p48_p16: __m256i = pair_set_w16_epi16(cospi[48] as i16, cospi[16] as i16);
+    let mut cospi_m48_m16: __m256i = pair_set_w16_epi16(-cospi[48] as i16, -cospi[16] as i16);
+    let mut cospi_p32_m32: __m256i = pair_set_w16_epi16(cospi[32] as i16, -cospi[32] as i16);
+    let mut cospi_p56_p08: __m256i = pair_set_w16_epi16(cospi[56] as i16, cospi[8] as i16);
+    let mut cospi_m08_p56: __m256i = pair_set_w16_epi16(-cospi[8] as i16, cospi[56] as i16);
+    let mut cospi_p24_p40: __m256i = pair_set_w16_epi16(cospi[24] as i16, cospi[40] as i16);
+    let mut cospi_m40_p24: __m256i = pair_set_w16_epi16(-cospi[40] as i16, cospi[24] as i16);
+    let mut cospi_m56_m08: __m256i = pair_set_w16_epi16(-cospi[56] as i16, -cospi[8] as i16);
+    let mut cospi_m24_m40: __m256i = pair_set_w16_epi16(-cospi[24] as i16, -cospi[40] as i16);
+    let mut cospi_p60_p04: __m256i = pair_set_w16_epi16(cospi[60] as i16, cospi[4] as i16);
+    let mut cospi_m04_p60: __m256i = pair_set_w16_epi16(-cospi[4] as i16, cospi[60] as i16);
+    let mut cospi_p28_p36: __m256i = pair_set_w16_epi16(cospi[28] as i16, cospi[36] as i16);
+    let mut cospi_m36_p28: __m256i = pair_set_w16_epi16(-cospi[36] as i16, cospi[28] as i16);
+    let mut cospi_p44_p20: __m256i = pair_set_w16_epi16(cospi[44] as i16, cospi[20] as i16);
+    let mut cospi_m20_p44: __m256i = pair_set_w16_epi16(-cospi[20] as i16, cospi[44] as i16);
+    let mut cospi_p12_p52: __m256i = pair_set_w16_epi16(cospi[12] as i16, cospi[52] as i16);
+    let mut cospi_m52_p12: __m256i = pair_set_w16_epi16(-cospi[52] as i16, cospi[12] as i16);
+    let mut cospi_p62_p02: __m256i = pair_set_w16_epi16(cospi[62] as i16, cospi[2] as i16);
+    let mut cospi_m02_p62: __m256i = pair_set_w16_epi16(-cospi[2] as i16, cospi[62] as i16);
+    let mut cospi_p30_p34: __m256i = pair_set_w16_epi16(cospi[30] as i16, cospi[34] as i16);
+    let mut cospi_m34_p30: __m256i = pair_set_w16_epi16(-cospi[34] as i16, cospi[30] as i16);
+    let mut cospi_p46_p18: __m256i = pair_set_w16_epi16(cospi[46] as i16, cospi[18] as i16);
+    let mut cospi_m18_p46: __m256i = pair_set_w16_epi16(-cospi[18] as i16, cospi[46] as i16);
+    let mut cospi_p14_p50: __m256i = pair_set_w16_epi16(cospi[14] as i16, cospi[50] as i16);
+    let mut cospi_m50_p14: __m256i = pair_set_w16_epi16(-cospi[50] as i16, cospi[14] as i16);
+    let mut cospi_p54_p10: __m256i = pair_set_w16_epi16(cospi[54] as i16, cospi[10] as i16);
+    let mut cospi_m10_p54: __m256i = pair_set_w16_epi16(-cospi[10] as i16, cospi[54] as i16);
+    let mut cospi_p22_p42: __m256i = pair_set_w16_epi16(cospi[22] as i16, cospi[42] as i16);
+    let mut cospi_m42_p22: __m256i = pair_set_w16_epi16(-cospi[42] as i16, cospi[22] as i16);
+    let mut cospi_p38_p26: __m256i = pair_set_w16_epi16(cospi[38] as i16, cospi[26] as i16);
+    let mut cospi_m26_p38: __m256i = pair_set_w16_epi16(-cospi[26] as i16, cospi[38] as i16);
+    let mut cospi_p06_p58: __m256i = pair_set_w16_epi16(cospi[6] as i16, cospi[58] as i16);
+    let mut cospi_m58_p06: __m256i = pair_set_w16_epi16(-cospi[58] as i16, cospi[6] as i16);
+    // stage 1
+    let mut x1: [__m256i; 32] = [_mm256_setzero_si256(); 32];
+    (x1[0], x1[31]) = btf_16_adds_subs_avx2_val(input[0], input[31]);
+    (x1[1], x1[30]) = btf_16_adds_subs_avx2_val(input[1], input[30]);
+    (x1[2], x1[29]) = btf_16_adds_subs_avx2_val(input[2], input[29]);
+    (x1[3], x1[28]) = btf_16_adds_subs_avx2_val(input[3], input[28]);
+    (x1[4], x1[27]) = btf_16_adds_subs_avx2_val(input[4], input[27]);
+    (x1[5], x1[26]) = btf_16_adds_subs_avx2_val(input[5], input[26]);
+    (x1[6], x1[25]) = btf_16_adds_subs_avx2_val(input[6], input[25]);
+    (x1[7], x1[24]) = btf_16_adds_subs_avx2_val(input[7], input[24]);
+    (x1[8], x1[23]) = btf_16_adds_subs_avx2_val(input[8], input[23]);
+    (x1[9], x1[22]) = btf_16_adds_subs_avx2_val(input[9], input[22]);
+    (x1[10], x1[21]) = btf_16_adds_subs_avx2_val(input[10], input[21]);
+    (x1[11], x1[20]) = btf_16_adds_subs_avx2_val(input[11], input[20]);
+    (x1[12], x1[19]) = btf_16_adds_subs_avx2_val(input[12], input[19]);
+    (x1[13], x1[18]) = btf_16_adds_subs_avx2_val(input[13], input[18]);
+    (x1[14], x1[17]) = btf_16_adds_subs_avx2_val(input[14], input[17]);
+    (x1[15], x1[16]) = btf_16_adds_subs_avx2_val(input[15], input[16]);
+    // stage 2
+    (x1[0], x1[15]) = btf_16_adds_subs_avx2_val(x1[0], x1[15]);
+    (x1[1], x1[14]) = btf_16_adds_subs_avx2_val(x1[1], x1[14]);
+    (x1[2], x1[13]) = btf_16_adds_subs_avx2_val(x1[2], x1[13]);
+    (x1[3], x1[12]) = btf_16_adds_subs_avx2_val(x1[3], x1[12]);
+    (x1[4], x1[11]) = btf_16_adds_subs_avx2_val(x1[4], x1[11]);
+    (x1[5], x1[10]) = btf_16_adds_subs_avx2_val(x1[5], x1[10]);
+    (x1[6], x1[9]) = btf_16_adds_subs_avx2_val(x1[6], x1[9]);
+    (x1[7], x1[8]) = btf_16_adds_subs_avx2_val(x1[7], x1[8]);
+    (x1[20], x1[27]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[20],
+        x1[27],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[21],
+        x1[26],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[22], x1[25]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[22],
+        x1[25],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[23], x1[24]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[23],
+        x1[24],
+        _r,
+        cos_bit as i32,
+    );
+    // stage 3
+    (x1[0], x1[7]) = btf_16_adds_subs_avx2_val(x1[0], x1[7]);
+    (x1[1], x1[6]) = btf_16_adds_subs_avx2_val(x1[1], x1[6]);
+    (x1[2], x1[5]) = btf_16_adds_subs_avx2_val(x1[2], x1[5]);
+    (x1[3], x1[4]) = btf_16_adds_subs_avx2_val(x1[3], x1[4]);
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[10],
+        x1[13],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[11], x1[12]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[11],
+        x1[12],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[16], x1[23]) = btf_16_adds_subs_avx2_val(x1[16], x1[23]);
+    (x1[17], x1[22]) = btf_16_adds_subs_avx2_val(x1[17], x1[22]);
+    (x1[18], x1[21]) = btf_16_adds_subs_avx2_val(x1[18], x1[21]);
+    (x1[19], x1[20]) = btf_16_adds_subs_avx2_val(x1[19], x1[20]);
+    (x1[31], x1[24]) = btf_16_adds_subs_avx2_val(x1[31], x1[24]);
+    (x1[30], x1[25]) = btf_16_adds_subs_avx2_val(x1[30], x1[25]);
+    (x1[29], x1[26]) = btf_16_adds_subs_avx2_val(x1[29], x1[26]);
+    (x1[28], x1[27]) = btf_16_adds_subs_avx2_val(x1[28], x1[27]);
+    // stage 4
+    (x1[0], x1[3]) = btf_16_adds_subs_avx2_val(x1[0], x1[3]);
+    (x1[1], x1[2]) = btf_16_adds_subs_avx2_val(x1[1], x1[2]);
+    (x1[5], x1[6]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[5],
+        x1[6],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[8], x1[11]) = btf_16_adds_subs_avx2_val(x1[8], x1[11]);
+    (x1[9], x1[10]) = btf_16_adds_subs_avx2_val(x1[9], x1[10]);
+    (x1[15], x1[12]) = btf_16_adds_subs_avx2_val(x1[15], x1[12]);
+    (x1[14], x1[13]) = btf_16_adds_subs_avx2_val(x1[14], x1[13]);
+    (x1[18], x1[29]) = btf_16_w16_avx2_val(
+        cospi_m16_p48,
+        cospi_p48_p16,
+        x1[18],
+        x1[29],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[19], x1[28]) = btf_16_w16_avx2_val(
+        cospi_m16_p48,
+        cospi_p48_p16,
+        x1[19],
+        x1[28],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[20], x1[27]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[20],
+        x1[27],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[21],
+        x1[26],
+        _r,
+        cos_bit as i32,
+    );
+    // stage 5
+    (x1[0], x1[1]) = btf_16_w16_avx2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x1[0],
+        x1[1],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[2], x1[3]) = btf_16_w16_avx2_val(
+        cospi_p48_p16,
+        cospi_m16_p48,
+        x1[2],
+        x1[3],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[4], x1[5]) = btf_16_adds_subs_avx2_val(x1[4], x1[5]);
+    (x1[7], x1[6]) = btf_16_adds_subs_avx2_val(x1[7], x1[6]);
+    (x1[9], x1[14]) = btf_16_w16_avx2_val(
+        cospi_m16_p48,
+        cospi_p48_p16,
+        x1[9],
+        x1[14],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[10],
+        x1[13],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[16], x1[19]) = btf_16_adds_subs_avx2_val(x1[16], x1[19]);
+    (x1[17], x1[18]) = btf_16_adds_subs_avx2_val(x1[17], x1[18]);
+    (x1[23], x1[20]) = btf_16_adds_subs_avx2_val(x1[23], x1[20]);
+    (x1[22], x1[21]) = btf_16_adds_subs_avx2_val(x1[22], x1[21]);
+    (x1[24], x1[27]) = btf_16_adds_subs_avx2_val(x1[24], x1[27]);
+    (x1[25], x1[26]) = btf_16_adds_subs_avx2_val(x1[25], x1[26]);
+    (x1[31], x1[28]) = btf_16_adds_subs_avx2_val(x1[31], x1[28]);
+    (x1[30], x1[29]) = btf_16_adds_subs_avx2_val(x1[30], x1[29]);
+    // stage 6
+    (x1[4], x1[7]) = btf_16_w16_avx2_val(
+        cospi_p56_p08,
+        cospi_m08_p56,
+        x1[4],
+        x1[7],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[5], x1[6]) = btf_16_w16_avx2_val(
+        cospi_p24_p40,
+        cospi_m40_p24,
+        x1[5],
+        x1[6],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[8], x1[9]) = btf_16_adds_subs_avx2_val(x1[8], x1[9]);
+    (x1[11], x1[10]) = btf_16_adds_subs_avx2_val(x1[11], x1[10]);
+    (x1[12], x1[13]) = btf_16_adds_subs_avx2_val(x1[12], x1[13]);
+    (x1[15], x1[14]) = btf_16_adds_subs_avx2_val(x1[15], x1[14]);
+    (x1[17], x1[30]) = btf_16_w16_avx2_val(
+        cospi_m08_p56,
+        cospi_p56_p08,
+        x1[17],
+        x1[30],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[18], x1[29]) = btf_16_w16_avx2_val(
+        cospi_m56_m08,
+        cospi_m08_p56,
+        x1[18],
+        x1[29],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
+        cospi_m40_p24,
+        cospi_p24_p40,
+        x1[21],
+        x1[26],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[22], x1[25]) = btf_16_w16_avx2_val(
+        cospi_m24_m40,
+        cospi_m40_p24,
+        x1[22],
+        x1[25],
+        _r,
+        cos_bit as i32,
+    );
+    // stage 7
+    (x1[8], x1[15]) = btf_16_w16_avx2_val(
+        cospi_p60_p04,
+        cospi_m04_p60,
+        x1[8],
+        x1[15],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[9], x1[14]) = btf_16_w16_avx2_val(
+        cospi_p28_p36,
+        cospi_m36_p28,
+        x1[9],
+        x1[14],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
+        cospi_p44_p20,
+        cospi_m20_p44,
+        x1[10],
+        x1[13],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[11], x1[12]) = btf_16_w16_avx2_val(
+        cospi_p12_p52,
+        cospi_m52_p12,
+        x1[11],
+        x1[12],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[16], x1[17]) = btf_16_adds_subs_avx2_val(x1[16], x1[17]);
+    (x1[19], x1[18]) = btf_16_adds_subs_avx2_val(x1[19], x1[18]);
+    (x1[20], x1[21]) = btf_16_adds_subs_avx2_val(x1[20], x1[21]);
+    (x1[23], x1[22]) = btf_16_adds_subs_avx2_val(x1[23], x1[22]);
+    (x1[24], x1[25]) = btf_16_adds_subs_avx2_val(x1[24], x1[25]);
+    (x1[27], x1[26]) = btf_16_adds_subs_avx2_val(x1[27], x1[26]);
+    (x1[28], x1[29]) = btf_16_adds_subs_avx2_val(x1[28], x1[29]);
+    (x1[31], x1[30]) = btf_16_adds_subs_avx2_val(x1[31], x1[30]);
+    // stage 8
+    (x1[16], x1[31]) = btf_16_w16_avx2_val(
+        cospi_p62_p02,
+        cospi_m02_p62,
+        x1[16],
+        x1[31],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[17], x1[30]) = btf_16_w16_avx2_val(
+        cospi_p30_p34,
+        cospi_m34_p30,
+        x1[17],
+        x1[30],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[18], x1[29]) = btf_16_w16_avx2_val(
+        cospi_p46_p18,
+        cospi_m18_p46,
+        x1[18],
+        x1[29],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[19], x1[28]) = btf_16_w16_avx2_val(
+        cospi_p14_p50,
+        cospi_m50_p14,
+        x1[19],
+        x1[28],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[20], x1[27]) = btf_16_w16_avx2_val(
+        cospi_p54_p10,
+        cospi_m10_p54,
+        x1[20],
+        x1[27],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
+        cospi_p22_p42,
+        cospi_m42_p22,
+        x1[21],
+        x1[26],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[22], x1[25]) = btf_16_w16_avx2_val(
+        cospi_p38_p26,
+        cospi_m26_p38,
+        x1[22],
+        x1[25],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[23], x1[24]) = btf_16_w16_avx2_val(
+        cospi_p06_p58,
+        cospi_m58_p06,
+        x1[23],
+        x1[24],
+        _r,
+        cos_bit as i32,
+    );
+    // stage 9
+    output[0] = x1[0];
+    output[1] = x1[16];
+    output[2] = x1[8];
+    output[3] = x1[24];
+    output[4] = x1[4];
+    output[5] = x1[20];
+    output[6] = x1[12];
+    output[7] = x1[28];
+    output[8] = x1[2];
+    output[9] = x1[18];
+    output[10] = x1[10];
+    output[11] = x1[26];
+    output[12] = x1[6];
+    output[13] = x1[22];
+    output[14] = x1[14];
+    output[15] = x1[30];
+    output[16] = x1[1];
+    output[17] = x1[17];
+    output[18] = x1[9];
+    output[19] = x1[25];
+    output[20] = x1[5];
+    output[21] = x1[21];
+    output[22] = x1[13];
+    output[23] = x1[29];
+    output[24] = x1[3];
+    output[25] = x1[19];
+    output[26] = x1[11];
+    output[27] = x1[27];
+    output[28] = x1[7];
+    output[29] = x1[23];
+    output[30] = x1[15];
+    output[31] = x1[31];
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fdct16x32_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m256i`), `output` (>= 32 `__m256i`).
+    let input_v: [__m256i; 32] = core::ptr::read(input as *const [__m256i; 32]);
+    fdct16x32_avx2_core(&input_v, &mut *(output as *mut [__m256i; 32]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fdct16x64_new_avx2_core(input: &[__m256i; 64], output: &mut [__m256i; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let _r: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_p32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_m16_p48: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(16) as i16, *cospi.offset(48) as i16);
-    let mut cospi_p48_p16: __m256i =
-        pair_set_w16_epi16(*cospi.offset(48) as i16, *cospi.offset(16) as i16);
-    let mut cospi_m48_m16: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(48) as i16, -*cospi.offset(16) as i16);
-    let mut cospi_p32_m32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, -*cospi.offset(32) as i16);
-    let mut cospi_p56_p08: __m256i =
-        pair_set_w16_epi16(*cospi.offset(56) as i16, *cospi.offset(8) as i16);
-    let mut cospi_m08_p56: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(8) as i16, *cospi.offset(56) as i16);
-    let mut cospi_p24_p40: __m256i =
-        pair_set_w16_epi16(*cospi.offset(24) as i16, *cospi.offset(40) as i16);
-    let mut cospi_m40_p24: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(40) as i16, *cospi.offset(24) as i16);
-    let mut cospi_m56_m08: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(56) as i16, -*cospi.offset(8) as i16);
-    let mut cospi_m24_m40: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(24) as i16, -*cospi.offset(40) as i16);
-    let mut cospi_p60_p04: __m256i =
-        pair_set_w16_epi16(*cospi.offset(60) as i16, *cospi.offset(4) as i16);
-    let mut cospi_m04_p60: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(4) as i16, *cospi.offset(60) as i16);
-    let mut cospi_p28_p36: __m256i =
-        pair_set_w16_epi16(*cospi.offset(28) as i16, *cospi.offset(36) as i16);
-    let mut cospi_m36_p28: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(36) as i16, *cospi.offset(28) as i16);
-    let mut cospi_p44_p20: __m256i =
-        pair_set_w16_epi16(*cospi.offset(44) as i16, *cospi.offset(20) as i16);
-    let mut cospi_m20_p44: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(20) as i16, *cospi.offset(44) as i16);
-    let mut cospi_p12_p52: __m256i =
-        pair_set_w16_epi16(*cospi.offset(12) as i16, *cospi.offset(52) as i16);
-    let mut cospi_m52_p12: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(52) as i16, *cospi.offset(12) as i16);
-    let mut cospi_p62_p02: __m256i =
-        pair_set_w16_epi16(*cospi.offset(62) as i16, *cospi.offset(2) as i16);
-    let mut cospi_m02_p62: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(2) as i16, *cospi.offset(62) as i16);
-    let mut cospi_p30_p34: __m256i =
-        pair_set_w16_epi16(*cospi.offset(30) as i16, *cospi.offset(34) as i16);
-    let mut cospi_m34_p30: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(34) as i16, *cospi.offset(30) as i16);
-    let mut cospi_p46_p18: __m256i =
-        pair_set_w16_epi16(*cospi.offset(46) as i16, *cospi.offset(18) as i16);
-    let mut cospi_m18_p46: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(18) as i16, *cospi.offset(46) as i16);
-    let mut cospi_p14_p50: __m256i =
-        pair_set_w16_epi16(*cospi.offset(14) as i16, *cospi.offset(50) as i16);
-    let mut cospi_m50_p14: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(50) as i16, *cospi.offset(14) as i16);
-    let mut cospi_p54_p10: __m256i =
-        pair_set_w16_epi16(*cospi.offset(54) as i16, *cospi.offset(10) as i16);
-    let mut cospi_m10_p54: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(10) as i16, *cospi.offset(54) as i16);
-    let mut cospi_p22_p42: __m256i =
-        pair_set_w16_epi16(*cospi.offset(22) as i16, *cospi.offset(42) as i16);
-    let mut cospi_m42_p22: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(42) as i16, *cospi.offset(22) as i16);
-    let mut cospi_p38_p26: __m256i =
-        pair_set_w16_epi16(*cospi.offset(38) as i16, *cospi.offset(26) as i16);
-    let mut cospi_m26_p38: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(26) as i16, *cospi.offset(38) as i16);
-    let mut cospi_p06_p58: __m256i =
-        pair_set_w16_epi16(*cospi.offset(6) as i16, *cospi.offset(58) as i16);
-    let mut cospi_m58_p06: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(58) as i16, *cospi.offset(6) as i16);
+    let mut cospi_m32_p32: __m256i = pair_set_w16_epi16(-cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_p32: __m256i = pair_set_w16_epi16(cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_m16_p48: __m256i = pair_set_w16_epi16(-cospi[16] as i16, cospi[48] as i16);
+    let mut cospi_p48_p16: __m256i = pair_set_w16_epi16(cospi[48] as i16, cospi[16] as i16);
+    let mut cospi_m48_m16: __m256i = pair_set_w16_epi16(-cospi[48] as i16, -cospi[16] as i16);
+    let mut cospi_p32_m32: __m256i = pair_set_w16_epi16(cospi[32] as i16, -cospi[32] as i16);
+    let mut cospi_m08_p56: __m256i = pair_set_w16_epi16(-cospi[8] as i16, cospi[56] as i16);
+    let mut cospi_p56_p08: __m256i = pair_set_w16_epi16(cospi[56] as i16, cospi[8] as i16);
+    let mut cospi_m56_m08: __m256i = pair_set_w16_epi16(-cospi[56] as i16, -cospi[8] as i16);
+    let mut cospi_m40_p24: __m256i = pair_set_w16_epi16(-cospi[40] as i16, cospi[24] as i16);
+    let mut cospi_p24_p40: __m256i = pair_set_w16_epi16(cospi[24] as i16, cospi[40] as i16);
+    let mut cospi_m24_m40: __m256i = pair_set_w16_epi16(-cospi[24] as i16, -cospi[40] as i16);
+    let mut cospi_p60_p04: __m256i = pair_set_w16_epi16(cospi[60] as i16, cospi[4] as i16);
+    let mut cospi_m04_p60: __m256i = pair_set_w16_epi16(-cospi[4] as i16, cospi[60] as i16);
+    let mut cospi_p28_p36: __m256i = pair_set_w16_epi16(cospi[28] as i16, cospi[36] as i16);
+    let mut cospi_m36_p28: __m256i = pair_set_w16_epi16(-cospi[36] as i16, cospi[28] as i16);
+    let mut cospi_p44_p20: __m256i = pair_set_w16_epi16(cospi[44] as i16, cospi[20] as i16);
+    let mut cospi_m20_p44: __m256i = pair_set_w16_epi16(-cospi[20] as i16, cospi[44] as i16);
+    let mut cospi_p12_p52: __m256i = pair_set_w16_epi16(cospi[12] as i16, cospi[52] as i16);
+    let mut cospi_m52_p12: __m256i = pair_set_w16_epi16(-cospi[52] as i16, cospi[12] as i16);
+    let mut cospi_m60_m04: __m256i = pair_set_w16_epi16(-cospi[60] as i16, -cospi[4] as i16);
+    let mut cospi_m28_m36: __m256i = pair_set_w16_epi16(-cospi[28] as i16, -cospi[36] as i16);
+    let mut cospi_m44_m20: __m256i = pair_set_w16_epi16(-cospi[44] as i16, -cospi[20] as i16);
+    let mut cospi_m12_m52: __m256i = pair_set_w16_epi16(-cospi[12] as i16, -cospi[52] as i16);
+    let mut cospi_p62_p02: __m256i = pair_set_w16_epi16(cospi[62] as i16, cospi[2] as i16);
+    let mut cospi_m02_p62: __m256i = pair_set_w16_epi16(-cospi[2] as i16, cospi[62] as i16);
+    let mut cospi_p30_p34: __m256i = pair_set_w16_epi16(cospi[30] as i16, cospi[34] as i16);
+    let mut cospi_m34_p30: __m256i = pair_set_w16_epi16(-cospi[34] as i16, cospi[30] as i16);
+    let mut cospi_p46_p18: __m256i = pair_set_w16_epi16(cospi[46] as i16, cospi[18] as i16);
+    let mut cospi_m18_p46: __m256i = pair_set_w16_epi16(-cospi[18] as i16, cospi[46] as i16);
+    let mut cospi_p14_p50: __m256i = pair_set_w16_epi16(cospi[14] as i16, cospi[50] as i16);
+    let mut cospi_m50_p14: __m256i = pair_set_w16_epi16(-cospi[50] as i16, cospi[14] as i16);
+    let mut cospi_p54_p10: __m256i = pair_set_w16_epi16(cospi[54] as i16, cospi[10] as i16);
+    let mut cospi_m10_p54: __m256i = pair_set_w16_epi16(-cospi[10] as i16, cospi[54] as i16);
+    let mut cospi_p22_p42: __m256i = pair_set_w16_epi16(cospi[22] as i16, cospi[42] as i16);
+    let mut cospi_m42_p22: __m256i = pair_set_w16_epi16(-cospi[42] as i16, cospi[22] as i16);
+    let mut cospi_p38_p26: __m256i = pair_set_w16_epi16(cospi[38] as i16, cospi[26] as i16);
+    let mut cospi_m26_p38: __m256i = pair_set_w16_epi16(-cospi[26] as i16, cospi[38] as i16);
+    let mut cospi_p06_p58: __m256i = pair_set_w16_epi16(cospi[6] as i16, cospi[58] as i16);
+    let mut cospi_m58_p06: __m256i = pair_set_w16_epi16(-cospi[58] as i16, cospi[6] as i16);
+    let mut cospi_p63_p01: __m256i = pair_set_w16_epi16(cospi[63] as i16, cospi[1] as i16);
+    let mut cospi_m01_p63: __m256i = pair_set_w16_epi16(-cospi[1] as i16, cospi[63] as i16);
+    let mut cospi_p31_p33: __m256i = pair_set_w16_epi16(cospi[31] as i16, cospi[33] as i16);
+    let mut cospi_m33_p31: __m256i = pair_set_w16_epi16(-cospi[33] as i16, cospi[31] as i16);
+    let mut cospi_p47_p17: __m256i = pair_set_w16_epi16(cospi[47] as i16, cospi[17] as i16);
+    let mut cospi_m17_p47: __m256i = pair_set_w16_epi16(-cospi[17] as i16, cospi[47] as i16);
+    let mut cospi_p15_p49: __m256i = pair_set_w16_epi16(cospi[15] as i16, cospi[49] as i16);
+    let mut cospi_m49_p15: __m256i = pair_set_w16_epi16(-cospi[49] as i16, cospi[15] as i16);
+    let mut cospi_p55_p09: __m256i = pair_set_w16_epi16(cospi[55] as i16, cospi[9] as i16);
+    let mut cospi_m09_p55: __m256i = pair_set_w16_epi16(-cospi[9] as i16, cospi[55] as i16);
+    let mut cospi_p23_p41: __m256i = pair_set_w16_epi16(cospi[23] as i16, cospi[41] as i16);
+    let mut cospi_m41_p23: __m256i = pair_set_w16_epi16(-cospi[41] as i16, cospi[23] as i16);
+    let mut cospi_p39_p25: __m256i = pair_set_w16_epi16(cospi[39] as i16, cospi[25] as i16);
+    let mut cospi_m25_p39: __m256i = pair_set_w16_epi16(-cospi[25] as i16, cospi[39] as i16);
+    let mut cospi_p07_p57: __m256i = pair_set_w16_epi16(cospi[7] as i16, cospi[57] as i16);
+    let mut cospi_m57_p07: __m256i = pair_set_w16_epi16(-cospi[57] as i16, cospi[7] as i16);
+    let mut cospi_p59_p05: __m256i = pair_set_w16_epi16(cospi[59] as i16, cospi[5] as i16);
+    let mut cospi_m05_p59: __m256i = pair_set_w16_epi16(-cospi[5] as i16, cospi[59] as i16);
+    let mut cospi_p27_p37: __m256i = pair_set_w16_epi16(cospi[27] as i16, cospi[37] as i16);
+    let mut cospi_m37_p27: __m256i = pair_set_w16_epi16(-cospi[37] as i16, cospi[27] as i16);
+    let mut cospi_p43_p21: __m256i = pair_set_w16_epi16(cospi[43] as i16, cospi[21] as i16);
+    let mut cospi_m21_p43: __m256i = pair_set_w16_epi16(-cospi[21] as i16, cospi[43] as i16);
+    let mut cospi_p11_p53: __m256i = pair_set_w16_epi16(cospi[11] as i16, cospi[53] as i16);
+    let mut cospi_m53_p11: __m256i = pair_set_w16_epi16(-cospi[53] as i16, cospi[11] as i16);
+    let mut cospi_p51_p13: __m256i = pair_set_w16_epi16(cospi[51] as i16, cospi[13] as i16);
+    let mut cospi_m13_p51: __m256i = pair_set_w16_epi16(-cospi[13] as i16, cospi[51] as i16);
+    let mut cospi_p19_p45: __m256i = pair_set_w16_epi16(cospi[19] as i16, cospi[45] as i16);
+    let mut cospi_m45_p19: __m256i = pair_set_w16_epi16(-cospi[45] as i16, cospi[19] as i16);
+    let mut cospi_p35_p29: __m256i = pair_set_w16_epi16(cospi[35] as i16, cospi[29] as i16);
+    let mut cospi_m29_p35: __m256i = pair_set_w16_epi16(-cospi[29] as i16, cospi[35] as i16);
+    let mut cospi_p03_p61: __m256i = pair_set_w16_epi16(cospi[3] as i16, cospi[61] as i16);
+    let mut cospi_m61_p03: __m256i = pair_set_w16_epi16(-cospi[61] as i16, cospi[3] as i16);
     // stage 1
-    let mut x1: [__m256i; 32] = core::mem::zeroed();
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(31),
-        *input,
-        *input.offset(31),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(1),
-        x1.as_mut_ptr().offset(30),
-        *input.offset(1),
-        *input.offset(30),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(29),
-        *input.offset(2),
-        *input.offset(29),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(3),
-        x1.as_mut_ptr().offset(28),
-        *input.offset(3),
-        *input.offset(28),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(27),
-        *input.offset(4),
-        *input.offset(27),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(26),
-        *input.offset(5),
-        *input.offset(26),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(25),
-        *input.offset(6),
-        *input.offset(25),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(7),
-        x1.as_mut_ptr().offset(24),
-        *input.offset(7),
-        *input.offset(24),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(23),
-        *input.offset(8),
-        *input.offset(23),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(22),
-        *input.offset(9),
-        *input.offset(22),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(21),
-        *input.offset(10),
-        *input.offset(21),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(20),
-        *input.offset(11),
-        *input.offset(20),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(12),
-        x1.as_mut_ptr().offset(19),
-        *input.offset(12),
-        *input.offset(19),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(13),
-        x1.as_mut_ptr().offset(18),
-        *input.offset(13),
-        *input.offset(18),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(17),
-        *input.offset(14),
-        *input.offset(17),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(15),
-        x1.as_mut_ptr().offset(16),
-        *input.offset(15),
-        *input.offset(16),
-    );
+    let mut x1: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+    (x1[0], x1[63]) = btf_16_adds_subs_avx2_val(input[0], input[63]);
+    (x1[1], x1[62]) = btf_16_adds_subs_avx2_val(input[1], input[62]);
+    (x1[2], x1[61]) = btf_16_adds_subs_avx2_val(input[2], input[61]);
+    (x1[3], x1[60]) = btf_16_adds_subs_avx2_val(input[3], input[60]);
+    (x1[4], x1[59]) = btf_16_adds_subs_avx2_val(input[4], input[59]);
+    (x1[5], x1[58]) = btf_16_adds_subs_avx2_val(input[5], input[58]);
+    (x1[6], x1[57]) = btf_16_adds_subs_avx2_val(input[6], input[57]);
+    (x1[7], x1[56]) = btf_16_adds_subs_avx2_val(input[7], input[56]);
+    (x1[8], x1[55]) = btf_16_adds_subs_avx2_val(input[8], input[55]);
+    (x1[9], x1[54]) = btf_16_adds_subs_avx2_val(input[9], input[54]);
+    (x1[10], x1[53]) = btf_16_adds_subs_avx2_val(input[10], input[53]);
+    (x1[11], x1[52]) = btf_16_adds_subs_avx2_val(input[11], input[52]);
+    (x1[12], x1[51]) = btf_16_adds_subs_avx2_val(input[12], input[51]);
+    (x1[13], x1[50]) = btf_16_adds_subs_avx2_val(input[13], input[50]);
+    (x1[14], x1[49]) = btf_16_adds_subs_avx2_val(input[14], input[49]);
+    (x1[15], x1[48]) = btf_16_adds_subs_avx2_val(input[15], input[48]);
+    (x1[16], x1[47]) = btf_16_adds_subs_avx2_val(input[16], input[47]);
+    (x1[17], x1[46]) = btf_16_adds_subs_avx2_val(input[17], input[46]);
+    (x1[18], x1[45]) = btf_16_adds_subs_avx2_val(input[18], input[45]);
+    (x1[19], x1[44]) = btf_16_adds_subs_avx2_val(input[19], input[44]);
+    (x1[20], x1[43]) = btf_16_adds_subs_avx2_val(input[20], input[43]);
+    (x1[21], x1[42]) = btf_16_adds_subs_avx2_val(input[21], input[42]);
+    (x1[22], x1[41]) = btf_16_adds_subs_avx2_val(input[22], input[41]);
+    (x1[23], x1[40]) = btf_16_adds_subs_avx2_val(input[23], input[40]);
+    (x1[24], x1[39]) = btf_16_adds_subs_avx2_val(input[24], input[39]);
+    (x1[25], x1[38]) = btf_16_adds_subs_avx2_val(input[25], input[38]);
+    (x1[26], x1[37]) = btf_16_adds_subs_avx2_val(input[26], input[37]);
+    (x1[27], x1[36]) = btf_16_adds_subs_avx2_val(input[27], input[36]);
+    (x1[28], x1[35]) = btf_16_adds_subs_avx2_val(input[28], input[35]);
+    (x1[29], x1[34]) = btf_16_adds_subs_avx2_val(input[29], input[34]);
+    (x1[30], x1[33]) = btf_16_adds_subs_avx2_val(input[30], input[33]);
+    (x1[31], x1[32]) = btf_16_adds_subs_avx2_val(input[31], input[32]);
     // stage 2
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(15));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(14));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(13));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(12));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(11));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(6), x1.as_mut_ptr().offset(9));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(8));
-    btf_16_w16_avx2(
+    (x1[0], x1[31]) = btf_16_adds_subs_avx2_val(x1[0], x1[31]);
+    (x1[1], x1[30]) = btf_16_adds_subs_avx2_val(x1[1], x1[30]);
+    (x1[2], x1[29]) = btf_16_adds_subs_avx2_val(x1[2], x1[29]);
+    (x1[3], x1[28]) = btf_16_adds_subs_avx2_val(x1[3], x1[28]);
+    (x1[4], x1[27]) = btf_16_adds_subs_avx2_val(x1[4], x1[27]);
+    (x1[5], x1[26]) = btf_16_adds_subs_avx2_val(x1[5], x1[26]);
+    (x1[6], x1[25]) = btf_16_adds_subs_avx2_val(x1[6], x1[25]);
+    (x1[7], x1[24]) = btf_16_adds_subs_avx2_val(x1[7], x1[24]);
+    (x1[8], x1[23]) = btf_16_adds_subs_avx2_val(x1[8], x1[23]);
+    (x1[9], x1[22]) = btf_16_adds_subs_avx2_val(x1[9], x1[22]);
+    (x1[10], x1[21]) = btf_16_adds_subs_avx2_val(x1[10], x1[21]);
+    (x1[11], x1[20]) = btf_16_adds_subs_avx2_val(x1[11], x1[20]);
+    (x1[12], x1[19]) = btf_16_adds_subs_avx2_val(x1[12], x1[19]);
+    (x1[13], x1[18]) = btf_16_adds_subs_avx2_val(x1[13], x1[18]);
+    (x1[14], x1[17]) = btf_16_adds_subs_avx2_val(x1[14], x1[17]);
+    (x1[15], x1[16]) = btf_16_adds_subs_avx2_val(x1[15], x1[16]);
+    (x1[40], x1[55]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
+        x1[40],
+        x1[55],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[41], x1[54]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
+        x1[41],
+        x1[54],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[42], x1[53]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
+        x1[42],
+        x1[53],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[43], x1[52]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
+        x1[43],
+        x1[52],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[44], x1[51]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[44],
+        x1[51],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[45], x1[50]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[45],
+        x1[50],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[46], x1[49]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[46],
+        x1[49],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[47], x1[48]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[47],
+        x1[48],
         _r,
         cos_bit as i32,
     );
     // stage 3
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(7));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(6));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(5));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(4));
-    btf_16_w16_avx2(
+    (x1[0], x1[15]) = btf_16_adds_subs_avx2_val(x1[0], x1[15]);
+    (x1[1], x1[14]) = btf_16_adds_subs_avx2_val(x1[1], x1[14]);
+    (x1[2], x1[13]) = btf_16_adds_subs_avx2_val(x1[2], x1[13]);
+    (x1[3], x1[12]) = btf_16_adds_subs_avx2_val(x1[3], x1[12]);
+    (x1[4], x1[11]) = btf_16_adds_subs_avx2_val(x1[4], x1[11]);
+    (x1[5], x1[10]) = btf_16_adds_subs_avx2_val(x1[5], x1[10]);
+    (x1[6], x1[9]) = btf_16_adds_subs_avx2_val(x1[6], x1[9]);
+    (x1[7], x1[8]) = btf_16_adds_subs_avx2_val(x1[7], x1[8]);
+    (x1[20], x1[27]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+        x1[20],
+        x1[27],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
+        x1[21],
+        x1[26],
         _r,
         cos_bit as i32,
     );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(23));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(22));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(18), x1.as_mut_ptr().offset(21));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(20));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(24));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(25));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(29), x1.as_mut_ptr().offset(26));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(27));
+    (x1[22], x1[25]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[22],
+        x1[25],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[23], x1[24]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[23],
+        x1[24],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[32], x1[47]) = btf_16_adds_subs_avx2_val(x1[32], x1[47]);
+    (x1[33], x1[46]) = btf_16_adds_subs_avx2_val(x1[33], x1[46]);
+    (x1[34], x1[45]) = btf_16_adds_subs_avx2_val(x1[34], x1[45]);
+    (x1[35], x1[44]) = btf_16_adds_subs_avx2_val(x1[35], x1[44]);
+    (x1[36], x1[43]) = btf_16_adds_subs_avx2_val(x1[36], x1[43]);
+    (x1[37], x1[42]) = btf_16_adds_subs_avx2_val(x1[37], x1[42]);
+    (x1[38], x1[41]) = btf_16_adds_subs_avx2_val(x1[38], x1[41]);
+    (x1[39], x1[40]) = btf_16_adds_subs_avx2_val(x1[39], x1[40]);
+    (x1[63], x1[48]) = btf_16_adds_subs_avx2_val(x1[63], x1[48]);
+    (x1[62], x1[49]) = btf_16_adds_subs_avx2_val(x1[62], x1[49]);
+    (x1[61], x1[50]) = btf_16_adds_subs_avx2_val(x1[61], x1[50]);
+    (x1[60], x1[51]) = btf_16_adds_subs_avx2_val(x1[60], x1[51]);
+    (x1[59], x1[52]) = btf_16_adds_subs_avx2_val(x1[59], x1[52]);
+    (x1[58], x1[53]) = btf_16_adds_subs_avx2_val(x1[58], x1[53]);
+    (x1[57], x1[54]) = btf_16_adds_subs_avx2_val(x1[57], x1[54]);
+    (x1[56], x1[55]) = btf_16_adds_subs_avx2_val(x1[56], x1[55]);
     // stage 4
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(3));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(2));
-    btf_16_w16_avx2(
+    (x1[0], x1[7]) = btf_16_adds_subs_avx2_val(x1[0], x1[7]);
+    (x1[1], x1[6]) = btf_16_adds_subs_avx2_val(x1[1], x1[6]);
+    (x1[2], x1[5]) = btf_16_adds_subs_avx2_val(x1[2], x1[5]);
+    (x1[3], x1[4]) = btf_16_adds_subs_avx2_val(x1[3], x1[4]);
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
+        x1[10],
+        x1[13],
         _r,
         cos_bit as i32,
     );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(11));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(12));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(14), x1.as_mut_ptr().offset(13));
-    btf_16_w16_avx2(
+    (x1[11], x1[12]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
+        cospi_p32_p32,
+        x1[11],
+        x1[12],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[16], x1[23]) = btf_16_adds_subs_avx2_val(x1[16], x1[23]);
+    (x1[17], x1[22]) = btf_16_adds_subs_avx2_val(x1[17], x1[22]);
+    (x1[18], x1[21]) = btf_16_adds_subs_avx2_val(x1[18], x1[21]);
+    (x1[19], x1[20]) = btf_16_adds_subs_avx2_val(x1[19], x1[20]);
+    (x1[31], x1[24]) = btf_16_adds_subs_avx2_val(x1[31], x1[24]);
+    (x1[30], x1[25]) = btf_16_adds_subs_avx2_val(x1[30], x1[25]);
+    (x1[29], x1[26]) = btf_16_adds_subs_avx2_val(x1[29], x1[26]);
+    (x1[28], x1[27]) = btf_16_adds_subs_avx2_val(x1[28], x1[27]);
+    (x1[36], x1[59]) = btf_16_w16_avx2_val(
         cospi_m16_p48,
         cospi_p48_p16,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
+        x1[36],
+        x1[59],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[37], x1[58]) = btf_16_w16_avx2_val(
         cospi_m16_p48,
         cospi_p48_p16,
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
+        x1[37],
+        x1[58],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
+    (x1[38], x1[57]) = btf_16_w16_avx2_val(
         cospi_m16_p48,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
+        cospi_p48_p16,
+        x1[38],
+        x1[57],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[39], x1[56]) = btf_16_w16_avx2_val(
+        cospi_m16_p48,
+        cospi_p48_p16,
+        x1[39],
+        x1[56],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[40], x1[55]) = btf_16_w16_avx2_val(
         cospi_m48_m16,
         cospi_m16_p48,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
+        x1[40],
+        x1[55],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[41], x1[54]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[41],
+        x1[54],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[42], x1[53]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[42],
+        x1[53],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[43], x1[52]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[43],
+        x1[52],
         _r,
         cos_bit as i32,
     );
     // stage 5
-    btf_16_w16_avx2(
+    (x1[0], x1[3]) = btf_16_adds_subs_avx2_val(x1[0], x1[3]);
+    (x1[1], x1[2]) = btf_16_adds_subs_avx2_val(x1[1], x1[2]);
+    (x1[5], x1[6]) = btf_16_w16_avx2_val(
+        cospi_m32_p32,
         cospi_p32_p32,
-        cospi_p32_m32,
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(1),
+        x1[5],
+        x1[6],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p48_p16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(5));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(6));
-    btf_16_w16_avx2(
+    (x1[8], x1[11]) = btf_16_adds_subs_avx2_val(x1[8], x1[11]);
+    (x1[9], x1[10]) = btf_16_adds_subs_avx2_val(x1[9], x1[10]);
+    (x1[15], x1[12]) = btf_16_adds_subs_avx2_val(x1[15], x1[12]);
+    (x1[14], x1[13]) = btf_16_adds_subs_avx2_val(x1[14], x1[13]);
+    (x1[18], x1[29]) = btf_16_w16_avx2_val(
         cospi_m16_p48,
         cospi_p48_p16,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
+        x1[18],
+        x1[29],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[19], x1[28]) = btf_16_w16_avx2_val(
+        cospi_m16_p48,
+        cospi_p48_p16,
+        x1[19],
+        x1[28],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[20], x1[27]) = btf_16_w16_avx2_val(
         cospi_m48_m16,
         cospi_m16_p48,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+        x1[20],
+        x1[27],
         _r,
         cos_bit as i32,
     );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(19));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(18));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(20));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(22), x1.as_mut_ptr().offset(21));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(27));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(25), x1.as_mut_ptr().offset(26));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(28));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(29));
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[21],
+        x1[26],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[32], x1[39]) = btf_16_adds_subs_avx2_val(x1[32], x1[39]);
+    (x1[33], x1[38]) = btf_16_adds_subs_avx2_val(x1[33], x1[38]);
+    (x1[34], x1[37]) = btf_16_adds_subs_avx2_val(x1[34], x1[37]);
+    (x1[35], x1[36]) = btf_16_adds_subs_avx2_val(x1[35], x1[36]);
+    (x1[47], x1[40]) = btf_16_adds_subs_avx2_val(x1[47], x1[40]);
+    (x1[46], x1[41]) = btf_16_adds_subs_avx2_val(x1[46], x1[41]);
+    (x1[45], x1[42]) = btf_16_adds_subs_avx2_val(x1[45], x1[42]);
+    (x1[44], x1[43]) = btf_16_adds_subs_avx2_val(x1[44], x1[43]);
+    (x1[48], x1[55]) = btf_16_adds_subs_avx2_val(x1[48], x1[55]);
+    (x1[49], x1[54]) = btf_16_adds_subs_avx2_val(x1[49], x1[54]);
+    (x1[50], x1[53]) = btf_16_adds_subs_avx2_val(x1[50], x1[53]);
+    (x1[51], x1[52]) = btf_16_adds_subs_avx2_val(x1[51], x1[52]);
+    (x1[63], x1[56]) = btf_16_adds_subs_avx2_val(x1[63], x1[56]);
+    (x1[62], x1[57]) = btf_16_adds_subs_avx2_val(x1[62], x1[57]);
+    (x1[61], x1[58]) = btf_16_adds_subs_avx2_val(x1[61], x1[58]);
+    (x1[60], x1[59]) = btf_16_adds_subs_avx2_val(x1[60], x1[59]);
     // stage 6
-    btf_16_w16_avx2(
-        cospi_p56_p08,
+    (x1[0], x1[1]) = btf_16_w16_avx2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x1[0],
+        x1[1],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[2], x1[3]) = btf_16_w16_avx2_val(
+        cospi_p48_p16,
+        cospi_m16_p48,
+        x1[2],
+        x1[3],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[4], x1[5]) = btf_16_adds_subs_avx2_val(x1[4], x1[5]);
+    (x1[7], x1[6]) = btf_16_adds_subs_avx2_val(x1[7], x1[6]);
+    (x1[9], x1[14]) = btf_16_w16_avx2_val(
+        cospi_m16_p48,
+        cospi_p48_p16,
+        x1[9],
+        x1[14],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
+        cospi_m48_m16,
+        cospi_m16_p48,
+        x1[10],
+        x1[13],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[16], x1[19]) = btf_16_adds_subs_avx2_val(x1[16], x1[19]);
+    (x1[17], x1[18]) = btf_16_adds_subs_avx2_val(x1[17], x1[18]);
+    (x1[23], x1[20]) = btf_16_adds_subs_avx2_val(x1[23], x1[20]);
+    (x1[22], x1[21]) = btf_16_adds_subs_avx2_val(x1[22], x1[21]);
+    (x1[24], x1[27]) = btf_16_adds_subs_avx2_val(x1[24], x1[27]);
+    (x1[25], x1[26]) = btf_16_adds_subs_avx2_val(x1[25], x1[26]);
+    (x1[31], x1[28]) = btf_16_adds_subs_avx2_val(x1[31], x1[28]);
+    (x1[30], x1[29]) = btf_16_adds_subs_avx2_val(x1[30], x1[29]);
+    (x1[34], x1[61]) = btf_16_w16_avx2_val(
         cospi_m08_p56,
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(7),
+        cospi_p56_p08,
+        x1[34],
+        x1[61],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p24_p40,
-        cospi_m40_p24,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(9));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(13));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(14));
-    btf_16_w16_avx2(
+    (x1[35], x1[60]) = btf_16_w16_avx2_val(
         cospi_m08_p56,
         cospi_p56_p08,
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
+        x1[35],
+        x1[60],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[36], x1[59]) = btf_16_w16_avx2_val(
         cospi_m56_m08,
         cospi_m08_p56,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
+        x1[36],
+        x1[59],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[37], x1[58]) = btf_16_w16_avx2_val(
+        cospi_m56_m08,
+        cospi_m08_p56,
+        x1[37],
+        x1[58],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[42], x1[53]) = btf_16_w16_avx2_val(
         cospi_m40_p24,
         cospi_p24_p40,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
+        x1[42],
+        x1[53],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[43], x1[52]) = btf_16_w16_avx2_val(
+        cospi_m40_p24,
+        cospi_p24_p40,
+        x1[43],
+        x1[52],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[44], x1[51]) = btf_16_w16_avx2_val(
         cospi_m24_m40,
         cospi_m40_p24,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
+        x1[44],
+        x1[51],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[45], x1[50]) = btf_16_w16_avx2_val(
+        cospi_m24_m40,
+        cospi_m40_p24,
+        x1[45],
+        x1[50],
         _r,
         cos_bit as i32,
     );
     // stage 7
-    btf_16_w16_avx2(
+    (x1[4], x1[7]) = btf_16_w16_avx2_val(
+        cospi_p56_p08,
+        cospi_m08_p56,
+        x1[4],
+        x1[7],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[5], x1[6]) = btf_16_w16_avx2_val(
+        cospi_p24_p40,
+        cospi_m40_p24,
+        x1[5],
+        x1[6],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[8], x1[9]) = btf_16_adds_subs_avx2_val(x1[8], x1[9]);
+    (x1[11], x1[10]) = btf_16_adds_subs_avx2_val(x1[11], x1[10]);
+    (x1[12], x1[13]) = btf_16_adds_subs_avx2_val(x1[12], x1[13]);
+    (x1[15], x1[14]) = btf_16_adds_subs_avx2_val(x1[15], x1[14]);
+    (x1[17], x1[30]) = btf_16_w16_avx2_val(
+        cospi_m08_p56,
+        cospi_p56_p08,
+        x1[17],
+        x1[30],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[18], x1[29]) = btf_16_w16_avx2_val(
+        cospi_m56_m08,
+        cospi_m08_p56,
+        x1[18],
+        x1[29],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
+        cospi_m40_p24,
+        cospi_p24_p40,
+        x1[21],
+        x1[26],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[22], x1[25]) = btf_16_w16_avx2_val(
+        cospi_m24_m40,
+        cospi_m40_p24,
+        x1[22],
+        x1[25],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[32], x1[35]) = btf_16_adds_subs_avx2_val(x1[32], x1[35]);
+    (x1[33], x1[34]) = btf_16_adds_subs_avx2_val(x1[33], x1[34]);
+    (x1[39], x1[36]) = btf_16_adds_subs_avx2_val(x1[39], x1[36]);
+    (x1[38], x1[37]) = btf_16_adds_subs_avx2_val(x1[38], x1[37]);
+    (x1[40], x1[43]) = btf_16_adds_subs_avx2_val(x1[40], x1[43]);
+    (x1[41], x1[42]) = btf_16_adds_subs_avx2_val(x1[41], x1[42]);
+    (x1[47], x1[44]) = btf_16_adds_subs_avx2_val(x1[47], x1[44]);
+    (x1[46], x1[45]) = btf_16_adds_subs_avx2_val(x1[46], x1[45]);
+    (x1[48], x1[51]) = btf_16_adds_subs_avx2_val(x1[48], x1[51]);
+    (x1[49], x1[50]) = btf_16_adds_subs_avx2_val(x1[49], x1[50]);
+    (x1[55], x1[52]) = btf_16_adds_subs_avx2_val(x1[55], x1[52]);
+    (x1[54], x1[53]) = btf_16_adds_subs_avx2_val(x1[54], x1[53]);
+    (x1[56], x1[59]) = btf_16_adds_subs_avx2_val(x1[56], x1[59]);
+    (x1[57], x1[58]) = btf_16_adds_subs_avx2_val(x1[57], x1[58]);
+    (x1[63], x1[60]) = btf_16_adds_subs_avx2_val(x1[63], x1[60]);
+    (x1[62], x1[61]) = btf_16_adds_subs_avx2_val(x1[62], x1[61]);
+    // stage 8
+    (x1[8], x1[15]) = btf_16_w16_avx2_val(
         cospi_p60_p04,
         cospi_m04_p60,
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(15),
+        x1[8],
+        x1[15],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[9], x1[14]) = btf_16_w16_avx2_val(
         cospi_p28_p36,
         cospi_m36_p28,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
+        x1[9],
+        x1[14],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[10], x1[13]) = btf_16_w16_avx2_val(
         cospi_p44_p20,
         cospi_m20_p44,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+        x1[10],
+        x1[13],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
+    (x1[11], x1[12]) = btf_16_w16_avx2_val(
         cospi_p12_p52,
         cospi_m52_p12,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
+        x1[11],
+        x1[12],
         _r,
         cos_bit as i32,
     );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(17));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(18));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(20), x1.as_mut_ptr().offset(21));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(22));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(25));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(27), x1.as_mut_ptr().offset(26));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(29));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(30));
-    // stage 8
-    btf_16_w16_avx2(
-        cospi_p62_p02,
-        cospi_m02_p62,
-        x1.as_mut_ptr().offset(16),
-        x1.as_mut_ptr().offset(31),
+    (x1[16], x1[17]) = btf_16_adds_subs_avx2_val(x1[16], x1[17]);
+    (x1[19], x1[18]) = btf_16_adds_subs_avx2_val(x1[19], x1[18]);
+    (x1[20], x1[21]) = btf_16_adds_subs_avx2_val(x1[20], x1[21]);
+    (x1[23], x1[22]) = btf_16_adds_subs_avx2_val(x1[23], x1[22]);
+    (x1[24], x1[25]) = btf_16_adds_subs_avx2_val(x1[24], x1[25]);
+    (x1[27], x1[26]) = btf_16_adds_subs_avx2_val(x1[27], x1[26]);
+    (x1[28], x1[29]) = btf_16_adds_subs_avx2_val(x1[28], x1[29]);
+    (x1[31], x1[30]) = btf_16_adds_subs_avx2_val(x1[31], x1[30]);
+    (x1[33], x1[62]) = btf_16_w16_avx2_val(
+        cospi_m04_p60,
+        cospi_p60_p04,
+        x1[33],
+        x1[62],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p30_p34,
-        cospi_m34_p30,
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
+    (x1[34], x1[61]) = btf_16_w16_avx2_val(
+        cospi_m60_m04,
+        cospi_m04_p60,
+        x1[34],
+        x1[61],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p46_p18,
-        cospi_m18_p46,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
+    (x1[37], x1[58]) = btf_16_w16_avx2_val(
+        cospi_m36_p28,
+        cospi_p28_p36,
+        x1[37],
+        x1[58],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p14_p50,
-        cospi_m50_p14,
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
+    (x1[38], x1[57]) = btf_16_w16_avx2_val(
+        cospi_m28_m36,
+        cospi_m36_p28,
+        x1[38],
+        x1[57],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p54_p10,
-        cospi_m10_p54,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
+    (x1[41], x1[54]) = btf_16_w16_avx2_val(
+        cospi_m20_p44,
+        cospi_p44_p20,
+        x1[41],
+        x1[54],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p22_p42,
-        cospi_m42_p22,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
+    (x1[42], x1[53]) = btf_16_w16_avx2_val(
+        cospi_m44_m20,
+        cospi_m20_p44,
+        x1[42],
+        x1[53],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p38_p26,
-        cospi_m26_p38,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
+    (x1[45], x1[50]) = btf_16_w16_avx2_val(
+        cospi_m52_p12,
+        cospi_p12_p52,
+        x1[45],
+        x1[50],
         _r,
         cos_bit as i32,
     );
-    btf_16_w16_avx2(
-        cospi_p06_p58,
-        cospi_m58_p06,
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
+    (x1[46], x1[49]) = btf_16_w16_avx2_val(
+        cospi_m12_m52,
+        cospi_m52_p12,
+        x1[46],
+        x1[49],
         _r,
         cos_bit as i32,
     );
     // stage 9
-    *output = x1[0];
-    *output.offset(1) = x1[16];
-    *output.offset(2) = x1[8];
-    *output.offset(3) = x1[24];
-    *output.offset(4) = x1[4];
-    *output.offset(5) = x1[20];
-    *output.offset(6) = x1[12];
-    *output.offset(7) = x1[28];
-    *output.offset(8) = x1[2];
-    *output.offset(9) = x1[18];
-    *output.offset(10) = x1[10];
-    *output.offset(11) = x1[26];
-    *output.offset(12) = x1[6];
-    *output.offset(13) = x1[22];
-    *output.offset(14) = x1[14];
-    *output.offset(15) = x1[30];
-    *output.offset(16) = x1[1];
-    *output.offset(17) = x1[17];
-    *output.offset(18) = x1[9];
-    *output.offset(19) = x1[25];
-    *output.offset(20) = x1[5];
-    *output.offset(21) = x1[21];
-    *output.offset(22) = x1[13];
-    *output.offset(23) = x1[29];
-    *output.offset(24) = x1[3];
-    *output.offset(25) = x1[19];
-    *output.offset(26) = x1[11];
-    *output.offset(27) = x1[27];
-    *output.offset(28) = x1[7];
-    *output.offset(29) = x1[23];
-    *output.offset(30) = x1[15];
-    *output.offset(31) = x1[31];
+    (x1[16], x1[31]) = btf_16_w16_avx2_val(
+        cospi_p62_p02,
+        cospi_m02_p62,
+        x1[16],
+        x1[31],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[17], x1[30]) = btf_16_w16_avx2_val(
+        cospi_p30_p34,
+        cospi_m34_p30,
+        x1[17],
+        x1[30],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[18], x1[29]) = btf_16_w16_avx2_val(
+        cospi_p46_p18,
+        cospi_m18_p46,
+        x1[18],
+        x1[29],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[19], x1[28]) = btf_16_w16_avx2_val(
+        cospi_p14_p50,
+        cospi_m50_p14,
+        x1[19],
+        x1[28],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[20], x1[27]) = btf_16_w16_avx2_val(
+        cospi_p54_p10,
+        cospi_m10_p54,
+        x1[20],
+        x1[27],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[21], x1[26]) = btf_16_w16_avx2_val(
+        cospi_p22_p42,
+        cospi_m42_p22,
+        x1[21],
+        x1[26],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[22], x1[25]) = btf_16_w16_avx2_val(
+        cospi_p38_p26,
+        cospi_m26_p38,
+        x1[22],
+        x1[25],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[23], x1[24]) = btf_16_w16_avx2_val(
+        cospi_p06_p58,
+        cospi_m58_p06,
+        x1[23],
+        x1[24],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[32], x1[33]) = btf_16_adds_subs_avx2_val(x1[32], x1[33]);
+    (x1[35], x1[34]) = btf_16_adds_subs_avx2_val(x1[35], x1[34]);
+    (x1[36], x1[37]) = btf_16_adds_subs_avx2_val(x1[36], x1[37]);
+    (x1[39], x1[38]) = btf_16_adds_subs_avx2_val(x1[39], x1[38]);
+    (x1[40], x1[41]) = btf_16_adds_subs_avx2_val(x1[40], x1[41]);
+    (x1[43], x1[42]) = btf_16_adds_subs_avx2_val(x1[43], x1[42]);
+    (x1[44], x1[45]) = btf_16_adds_subs_avx2_val(x1[44], x1[45]);
+    (x1[47], x1[46]) = btf_16_adds_subs_avx2_val(x1[47], x1[46]);
+    (x1[48], x1[49]) = btf_16_adds_subs_avx2_val(x1[48], x1[49]);
+    (x1[51], x1[50]) = btf_16_adds_subs_avx2_val(x1[51], x1[50]);
+    (x1[52], x1[53]) = btf_16_adds_subs_avx2_val(x1[52], x1[53]);
+    (x1[55], x1[54]) = btf_16_adds_subs_avx2_val(x1[55], x1[54]);
+    (x1[56], x1[57]) = btf_16_adds_subs_avx2_val(x1[56], x1[57]);
+    (x1[59], x1[58]) = btf_16_adds_subs_avx2_val(x1[59], x1[58]);
+    (x1[60], x1[61]) = btf_16_adds_subs_avx2_val(x1[60], x1[61]);
+    (x1[63], x1[62]) = btf_16_adds_subs_avx2_val(x1[63], x1[62]);
+    // stage 10
+    (x1[32], x1[63]) = btf_16_w16_avx2_val(
+        cospi_p63_p01,
+        cospi_m01_p63,
+        x1[32],
+        x1[63],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[33], x1[62]) = btf_16_w16_avx2_val(
+        cospi_p31_p33,
+        cospi_m33_p31,
+        x1[33],
+        x1[62],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[34], x1[61]) = btf_16_w16_avx2_val(
+        cospi_p47_p17,
+        cospi_m17_p47,
+        x1[34],
+        x1[61],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[35], x1[60]) = btf_16_w16_avx2_val(
+        cospi_p15_p49,
+        cospi_m49_p15,
+        x1[35],
+        x1[60],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[36], x1[59]) = btf_16_w16_avx2_val(
+        cospi_p55_p09,
+        cospi_m09_p55,
+        x1[36],
+        x1[59],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[37], x1[58]) = btf_16_w16_avx2_val(
+        cospi_p23_p41,
+        cospi_m41_p23,
+        x1[37],
+        x1[58],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[38], x1[57]) = btf_16_w16_avx2_val(
+        cospi_p39_p25,
+        cospi_m25_p39,
+        x1[38],
+        x1[57],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[39], x1[56]) = btf_16_w16_avx2_val(
+        cospi_p07_p57,
+        cospi_m57_p07,
+        x1[39],
+        x1[56],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[40], x1[55]) = btf_16_w16_avx2_val(
+        cospi_p59_p05,
+        cospi_m05_p59,
+        x1[40],
+        x1[55],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[41], x1[54]) = btf_16_w16_avx2_val(
+        cospi_p27_p37,
+        cospi_m37_p27,
+        x1[41],
+        x1[54],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[42], x1[53]) = btf_16_w16_avx2_val(
+        cospi_p43_p21,
+        cospi_m21_p43,
+        x1[42],
+        x1[53],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[43], x1[52]) = btf_16_w16_avx2_val(
+        cospi_p11_p53,
+        cospi_m53_p11,
+        x1[43],
+        x1[52],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[44], x1[51]) = btf_16_w16_avx2_val(
+        cospi_p51_p13,
+        cospi_m13_p51,
+        x1[44],
+        x1[51],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[45], x1[50]) = btf_16_w16_avx2_val(
+        cospi_p19_p45,
+        cospi_m45_p19,
+        x1[45],
+        x1[50],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[46], x1[49]) = btf_16_w16_avx2_val(
+        cospi_p35_p29,
+        cospi_m29_p35,
+        x1[46],
+        x1[49],
+        _r,
+        cos_bit as i32,
+    );
+    (x1[47], x1[48]) = btf_16_w16_avx2_val(
+        cospi_p03_p61,
+        cospi_m61_p03,
+        x1[47],
+        x1[48],
+        _r,
+        cos_bit as i32,
+    );
+    // stage 11
+    output[0] = x1[0];
+    output[1] = x1[32];
+    output[2] = x1[16];
+    output[3] = x1[48];
+    output[4] = x1[8];
+    output[5] = x1[40];
+    output[6] = x1[24];
+    output[7] = x1[56];
+    output[8] = x1[4];
+    output[9] = x1[36];
+    output[10] = x1[20];
+    output[11] = x1[52];
+    output[12] = x1[12];
+    output[13] = x1[44];
+    output[14] = x1[28];
+    output[15] = x1[60];
+    output[16] = x1[2];
+    output[17] = x1[34];
+    output[18] = x1[18];
+    output[19] = x1[50];
+    output[20] = x1[10];
+    output[21] = x1[42];
+    output[22] = x1[26];
+    output[23] = x1[58];
+    output[24] = x1[6];
+    output[25] = x1[38];
+    output[26] = x1[22];
+    output[27] = x1[54];
+    output[28] = x1[14];
+    output[29] = x1[46];
+    output[30] = x1[30];
+    output[31] = x1[62];
+    output[32] = x1[1];
+    output[33] = x1[33];
+    output[34] = x1[17];
+    output[35] = x1[49];
+    output[36] = x1[9];
+    output[37] = x1[41];
+    output[38] = x1[25];
+    output[39] = x1[57];
+    output[40] = x1[5];
+    output[41] = x1[37];
+    output[42] = x1[21];
+    output[43] = x1[53];
+    output[44] = x1[13];
+    output[45] = x1[45];
+    output[46] = x1[29];
+    output[47] = x1[61];
+    output[48] = x1[3];
+    output[49] = x1[35];
+    output[50] = x1[19];
+    output[51] = x1[51];
+    output[52] = x1[11];
+    output[53] = x1[43];
+    output[54] = x1[27];
+    output[55] = x1[59];
+    output[56] = x1[7];
+    output[57] = x1[39];
+    output[58] = x1[23];
+    output[59] = x1[55];
+    output[60] = x1[15];
+    output[61] = x1[47];
+    output[62] = x1[31];
+    output[63] = x1[63];
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fdct16x64_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 64 `__m256i`), `output` (>= 64 `__m256i`).
+    let input_v: [__m256i; 64] = core::ptr::read(input as *const [__m256i; 64]);
+    fdct16x64_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 64]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fdct32_avx2_core(input: &[__m256i; 32], output: &mut [__m256i; 32], cos_bit: i8) {
+    let mut x1: [__m256i; 32] = [_mm256_setzero_si256(); 32];
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let _r: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_p32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_m16_p48: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(16) as i16, *cospi.offset(48) as i16);
-    let mut cospi_p48_p16: __m256i =
-        pair_set_w16_epi16(*cospi.offset(48) as i16, *cospi.offset(16) as i16);
-    let mut cospi_m48_m16: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(48) as i16, -*cospi.offset(16) as i16);
-    let mut cospi_p32_m32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, -*cospi.offset(32) as i16);
-    let mut cospi_m08_p56: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(8) as i16, *cospi.offset(56) as i16);
-    let mut cospi_p56_p08: __m256i =
-        pair_set_w16_epi16(*cospi.offset(56) as i16, *cospi.offset(8) as i16);
-    let mut cospi_m56_m08: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(56) as i16, -*cospi.offset(8) as i16);
-    let mut cospi_m40_p24: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(40) as i16, *cospi.offset(24) as i16);
-    let mut cospi_p24_p40: __m256i =
-        pair_set_w16_epi16(*cospi.offset(24) as i16, *cospi.offset(40) as i16);
-    let mut cospi_m24_m40: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(24) as i16, -*cospi.offset(40) as i16);
-    let mut cospi_p60_p04: __m256i =
-        pair_set_w16_epi16(*cospi.offset(60) as i16, *cospi.offset(4) as i16);
-    let mut cospi_m04_p60: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(4) as i16, *cospi.offset(60) as i16);
-    let mut cospi_p28_p36: __m256i =
-        pair_set_w16_epi16(*cospi.offset(28) as i16, *cospi.offset(36) as i16);
-    let mut cospi_m36_p28: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(36) as i16, *cospi.offset(28) as i16);
-    let mut cospi_p44_p20: __m256i =
-        pair_set_w16_epi16(*cospi.offset(44) as i16, *cospi.offset(20) as i16);
-    let mut cospi_m20_p44: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(20) as i16, *cospi.offset(44) as i16);
-    let mut cospi_p12_p52: __m256i =
-        pair_set_w16_epi16(*cospi.offset(12) as i16, *cospi.offset(52) as i16);
-    let mut cospi_m52_p12: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(52) as i16, *cospi.offset(12) as i16);
-    let mut cospi_m60_m04: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(60) as i16, -*cospi.offset(4) as i16);
-    let mut cospi_m28_m36: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(28) as i16, -*cospi.offset(36) as i16);
-    let mut cospi_m44_m20: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(44) as i16, -*cospi.offset(20) as i16);
-    let mut cospi_m12_m52: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(12) as i16, -*cospi.offset(52) as i16);
-    let mut cospi_p62_p02: __m256i =
-        pair_set_w16_epi16(*cospi.offset(62) as i16, *cospi.offset(2) as i16);
-    let mut cospi_m02_p62: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(2) as i16, *cospi.offset(62) as i16);
-    let mut cospi_p30_p34: __m256i =
-        pair_set_w16_epi16(*cospi.offset(30) as i16, *cospi.offset(34) as i16);
-    let mut cospi_m34_p30: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(34) as i16, *cospi.offset(30) as i16);
-    let mut cospi_p46_p18: __m256i =
-        pair_set_w16_epi16(*cospi.offset(46) as i16, *cospi.offset(18) as i16);
-    let mut cospi_m18_p46: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(18) as i16, *cospi.offset(46) as i16);
-    let mut cospi_p14_p50: __m256i =
-        pair_set_w16_epi16(*cospi.offset(14) as i16, *cospi.offset(50) as i16);
-    let mut cospi_m50_p14: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(50) as i16, *cospi.offset(14) as i16);
-    let mut cospi_p54_p10: __m256i =
-        pair_set_w16_epi16(*cospi.offset(54) as i16, *cospi.offset(10) as i16);
-    let mut cospi_m10_p54: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(10) as i16, *cospi.offset(54) as i16);
-    let mut cospi_p22_p42: __m256i =
-        pair_set_w16_epi16(*cospi.offset(22) as i16, *cospi.offset(42) as i16);
-    let mut cospi_m42_p22: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(42) as i16, *cospi.offset(22) as i16);
-    let mut cospi_p38_p26: __m256i =
-        pair_set_w16_epi16(*cospi.offset(38) as i16, *cospi.offset(26) as i16);
-    let mut cospi_m26_p38: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(26) as i16, *cospi.offset(38) as i16);
-    let mut cospi_p06_p58: __m256i =
-        pair_set_w16_epi16(*cospi.offset(6) as i16, *cospi.offset(58) as i16);
-    let mut cospi_m58_p06: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(58) as i16, *cospi.offset(6) as i16);
-    let mut cospi_p63_p01: __m256i =
-        pair_set_w16_epi16(*cospi.offset(63) as i16, *cospi.offset(1) as i16);
-    let mut cospi_m01_p63: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(1) as i16, *cospi.offset(63) as i16);
-    let mut cospi_p31_p33: __m256i =
-        pair_set_w16_epi16(*cospi.offset(31) as i16, *cospi.offset(33) as i16);
-    let mut cospi_m33_p31: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(33) as i16, *cospi.offset(31) as i16);
-    let mut cospi_p47_p17: __m256i =
-        pair_set_w16_epi16(*cospi.offset(47) as i16, *cospi.offset(17) as i16);
-    let mut cospi_m17_p47: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(17) as i16, *cospi.offset(47) as i16);
-    let mut cospi_p15_p49: __m256i =
-        pair_set_w16_epi16(*cospi.offset(15) as i16, *cospi.offset(49) as i16);
-    let mut cospi_m49_p15: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(49) as i16, *cospi.offset(15) as i16);
-    let mut cospi_p55_p09: __m256i =
-        pair_set_w16_epi16(*cospi.offset(55) as i16, *cospi.offset(9) as i16);
-    let mut cospi_m09_p55: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(9) as i16, *cospi.offset(55) as i16);
-    let mut cospi_p23_p41: __m256i =
-        pair_set_w16_epi16(*cospi.offset(23) as i16, *cospi.offset(41) as i16);
-    let mut cospi_m41_p23: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(41) as i16, *cospi.offset(23) as i16);
-    let mut cospi_p39_p25: __m256i =
-        pair_set_w16_epi16(*cospi.offset(39) as i16, *cospi.offset(25) as i16);
-    let mut cospi_m25_p39: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(25) as i16, *cospi.offset(39) as i16);
-    let mut cospi_p07_p57: __m256i =
-        pair_set_w16_epi16(*cospi.offset(7) as i16, *cospi.offset(57) as i16);
-    let mut cospi_m57_p07: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(57) as i16, *cospi.offset(7) as i16);
-    let mut cospi_p59_p05: __m256i =
-        pair_set_w16_epi16(*cospi.offset(59) as i16, *cospi.offset(5) as i16);
-    let mut cospi_m05_p59: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(5) as i16, *cospi.offset(59) as i16);
-    let mut cospi_p27_p37: __m256i =
-        pair_set_w16_epi16(*cospi.offset(27) as i16, *cospi.offset(37) as i16);
-    let mut cospi_m37_p27: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(37) as i16, *cospi.offset(27) as i16);
-    let mut cospi_p43_p21: __m256i =
-        pair_set_w16_epi16(*cospi.offset(43) as i16, *cospi.offset(21) as i16);
-    let mut cospi_m21_p43: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(21) as i16, *cospi.offset(43) as i16);
-    let mut cospi_p11_p53: __m256i =
-        pair_set_w16_epi16(*cospi.offset(11) as i16, *cospi.offset(53) as i16);
-    let mut cospi_m53_p11: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(53) as i16, *cospi.offset(11) as i16);
-    let mut cospi_p51_p13: __m256i =
-        pair_set_w16_epi16(*cospi.offset(51) as i16, *cospi.offset(13) as i16);
-    let mut cospi_m13_p51: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(13) as i16, *cospi.offset(51) as i16);
-    let mut cospi_p19_p45: __m256i =
-        pair_set_w16_epi16(*cospi.offset(19) as i16, *cospi.offset(45) as i16);
-    let mut cospi_m45_p19: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(45) as i16, *cospi.offset(19) as i16);
-    let mut cospi_p35_p29: __m256i =
-        pair_set_w16_epi16(*cospi.offset(35) as i16, *cospi.offset(29) as i16);
-    let mut cospi_m29_p35: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(29) as i16, *cospi.offset(35) as i16);
-    let mut cospi_p03_p61: __m256i =
-        pair_set_w16_epi16(*cospi.offset(3) as i16, *cospi.offset(61) as i16);
-    let mut cospi_m61_p03: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(61) as i16, *cospi.offset(3) as i16);
+    // stage 0
     // stage 1
-    let mut x1: [__m256i; 64] = core::mem::zeroed();
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(63),
-        *input,
-        *input.offset(63),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(1),
-        x1.as_mut_ptr().offset(62),
-        *input.offset(1),
-        *input.offset(62),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(61),
-        *input.offset(2),
-        *input.offset(61),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(3),
-        x1.as_mut_ptr().offset(60),
-        *input.offset(3),
-        *input.offset(60),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(59),
-        *input.offset(4),
-        *input.offset(59),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(58),
-        *input.offset(5),
-        *input.offset(58),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(57),
-        *input.offset(6),
-        *input.offset(57),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(7),
-        x1.as_mut_ptr().offset(56),
-        *input.offset(7),
-        *input.offset(56),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(55),
-        *input.offset(8),
-        *input.offset(55),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(54),
-        *input.offset(9),
-        *input.offset(54),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(53),
-        *input.offset(10),
-        *input.offset(53),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(52),
-        *input.offset(11),
-        *input.offset(52),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(12),
-        x1.as_mut_ptr().offset(51),
-        *input.offset(12),
-        *input.offset(51),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(13),
-        x1.as_mut_ptr().offset(50),
-        *input.offset(13),
-        *input.offset(50),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(49),
-        *input.offset(14),
-        *input.offset(49),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(15),
-        x1.as_mut_ptr().offset(48),
-        *input.offset(15),
-        *input.offset(48),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(16),
-        x1.as_mut_ptr().offset(47),
-        *input.offset(16),
-        *input.offset(47),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(46),
-        *input.offset(17),
-        *input.offset(46),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(45),
-        *input.offset(18),
-        *input.offset(45),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(44),
-        *input.offset(19),
-        *input.offset(44),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(43),
-        *input.offset(20),
-        *input.offset(43),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(42),
-        *input.offset(21),
-        *input.offset(42),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(41),
-        *input.offset(22),
-        *input.offset(41),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(40),
-        *input.offset(23),
-        *input.offset(40),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(24),
-        x1.as_mut_ptr().offset(39),
-        *input.offset(24),
-        *input.offset(39),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(25),
-        x1.as_mut_ptr().offset(38),
-        *input.offset(25),
-        *input.offset(38),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(26),
-        x1.as_mut_ptr().offset(37),
-        *input.offset(26),
-        *input.offset(37),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(27),
-        x1.as_mut_ptr().offset(36),
-        *input.offset(27),
-        *input.offset(36),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(28),
-        x1.as_mut_ptr().offset(35),
-        *input.offset(28),
-        *input.offset(35),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(29),
-        x1.as_mut_ptr().offset(34),
-        *input.offset(29),
-        *input.offset(34),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(30),
-        x1.as_mut_ptr().offset(33),
-        *input.offset(30),
-        *input.offset(33),
-    );
-    btf_16_adds_subs_out_avx2(
-        x1.as_mut_ptr().offset(31),
-        x1.as_mut_ptr().offset(32),
-        *input.offset(31),
-        *input.offset(32),
-    );
+    (x1[0], x1[31]) = btf_32_add_sub_avx2_val(input[0], input[31]);
+    (x1[1], x1[30]) = btf_32_add_sub_avx2_val(input[1], input[30]);
+    (x1[2], x1[29]) = btf_32_add_sub_avx2_val(input[2], input[29]);
+    (x1[3], x1[28]) = btf_32_add_sub_avx2_val(input[3], input[28]);
+    (x1[4], x1[27]) = btf_32_add_sub_avx2_val(input[4], input[27]);
+    (x1[5], x1[26]) = btf_32_add_sub_avx2_val(input[5], input[26]);
+    (x1[6], x1[25]) = btf_32_add_sub_avx2_val(input[6], input[25]);
+    (x1[7], x1[24]) = btf_32_add_sub_avx2_val(input[7], input[24]);
+    (x1[8], x1[23]) = btf_32_add_sub_avx2_val(input[8], input[23]);
+    (x1[9], x1[22]) = btf_32_add_sub_avx2_val(input[9], input[22]);
+    (x1[10], x1[21]) = btf_32_add_sub_avx2_val(input[10], input[21]);
+    (x1[11], x1[20]) = btf_32_add_sub_avx2_val(input[11], input[20]);
+    (x1[12], x1[19]) = btf_32_add_sub_avx2_val(input[12], input[19]);
+    (x1[13], x1[18]) = btf_32_add_sub_avx2_val(input[13], input[18]);
+    (x1[14], x1[17]) = btf_32_add_sub_avx2_val(input[14], input[17]);
+    (x1[15], x1[16]) = btf_32_add_sub_avx2_val(input[15], input[16]);
     // stage 2
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(31));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(30));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(29));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(28));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(27));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(26));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(6), x1.as_mut_ptr().offset(25));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(24));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(23));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(22));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(10), x1.as_mut_ptr().offset(21));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(20));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(19));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(13), x1.as_mut_ptr().offset(18));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(14), x1.as_mut_ptr().offset(17));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(16));
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(40),
-        x1.as_mut_ptr().offset(55),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(44),
-        x1.as_mut_ptr().offset(51),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(46),
-        x1.as_mut_ptr().offset(49),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(47),
-        x1.as_mut_ptr().offset(48),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[0], x1[15]) = btf_32_add_sub_avx2_val(x1[0], x1[15]);
+    (x1[1], x1[14]) = btf_32_add_sub_avx2_val(x1[1], x1[14]);
+    (x1[2], x1[13]) = btf_32_add_sub_avx2_val(x1[2], x1[13]);
+    (x1[3], x1[12]) = btf_32_add_sub_avx2_val(x1[3], x1[12]);
+    (x1[4], x1[11]) = btf_32_add_sub_avx2_val(x1[4], x1[11]);
+    (x1[5], x1[10]) = btf_32_add_sub_avx2_val(x1[5], x1[10]);
+    (x1[6], x1[9]) = btf_32_add_sub_avx2_val(x1[6], x1[9]);
+    (x1[7], x1[8]) = btf_32_add_sub_avx2_val(x1[7], x1[8]);
+    (x1[20], x1[27]) =
+        btf_32_avx2_type0_val(-cospi[32], cospi[32], x1[20], x1[27], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type0_val(-cospi[32], cospi[32], x1[21], x1[26], _r, cos_bit as i32);
+    (x1[22], x1[25]) =
+        btf_32_avx2_type0_val(-cospi[32], cospi[32], x1[22], x1[25], _r, cos_bit as i32);
+    (x1[23], x1[24]) =
+        btf_32_avx2_type0_val(-cospi[32], cospi[32], x1[23], x1[24], _r, cos_bit as i32);
     // stage 3
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(15));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(14));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(13));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(12));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(11));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(6), x1.as_mut_ptr().offset(9));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(8));
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(47));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(33), x1.as_mut_ptr().offset(46));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(34), x1.as_mut_ptr().offset(45));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(35), x1.as_mut_ptr().offset(44));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(36), x1.as_mut_ptr().offset(43));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(37), x1.as_mut_ptr().offset(42));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(38), x1.as_mut_ptr().offset(41));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(39), x1.as_mut_ptr().offset(40));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(48));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(62), x1.as_mut_ptr().offset(49));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(61), x1.as_mut_ptr().offset(50));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(60), x1.as_mut_ptr().offset(51));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(59), x1.as_mut_ptr().offset(52));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(58), x1.as_mut_ptr().offset(53));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(57), x1.as_mut_ptr().offset(54));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(56), x1.as_mut_ptr().offset(55));
+    (x1[0], x1[7]) = btf_32_add_sub_avx2_val(x1[0], x1[7]);
+    (x1[1], x1[6]) = btf_32_add_sub_avx2_val(x1[1], x1[6]);
+    (x1[2], x1[5]) = btf_32_add_sub_avx2_val(x1[2], x1[5]);
+    (x1[3], x1[4]) = btf_32_add_sub_avx2_val(x1[3], x1[4]);
+    (x1[10], x1[13]) =
+        btf_32_avx2_type0_val(-cospi[32], cospi[32], x1[10], x1[13], _r, cos_bit as i32);
+    (x1[11], x1[12]) =
+        btf_32_avx2_type0_val(-cospi[32], cospi[32], x1[11], x1[12], _r, cos_bit as i32);
+    (x1[16], x1[23]) = btf_32_add_sub_avx2_val(x1[16], x1[23]);
+    (x1[17], x1[22]) = btf_32_add_sub_avx2_val(x1[17], x1[22]);
+    (x1[18], x1[21]) = btf_32_add_sub_avx2_val(x1[18], x1[21]);
+    (x1[19], x1[20]) = btf_32_add_sub_avx2_val(x1[19], x1[20]);
+    (x1[31], x1[24]) = btf_32_add_sub_avx2_val(x1[31], x1[24]);
+    (x1[30], x1[25]) = btf_32_add_sub_avx2_val(x1[30], x1[25]);
+    (x1[29], x1[26]) = btf_32_add_sub_avx2_val(x1[29], x1[26]);
+    (x1[28], x1[27]) = btf_32_add_sub_avx2_val(x1[28], x1[27]);
     // stage 4
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(7));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(6));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(5));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(4));
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(23));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(22));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(18), x1.as_mut_ptr().offset(21));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(20));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(24));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(25));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(29), x1.as_mut_ptr().offset(26));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(27));
-    btf_16_w16_avx2(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        x1.as_mut_ptr().offset(36),
-        x1.as_mut_ptr().offset(59),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        x1.as_mut_ptr().offset(38),
-        x1.as_mut_ptr().offset(57),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        x1.as_mut_ptr().offset(39),
-        x1.as_mut_ptr().offset(56),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(40),
-        x1.as_mut_ptr().offset(55),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[0], x1[3]) = btf_32_add_sub_avx2_val(x1[0], x1[3]);
+    (x1[1], x1[2]) = btf_32_add_sub_avx2_val(x1[1], x1[2]);
+    (x1[5], x1[6]) = btf_32_avx2_type0_val(-cospi[32], cospi[32], x1[5], x1[6], _r, cos_bit as i32);
+    (x1[8], x1[11]) = btf_32_add_sub_avx2_val(x1[8], x1[11]);
+    (x1[9], x1[10]) = btf_32_add_sub_avx2_val(x1[9], x1[10]);
+    (x1[15], x1[12]) = btf_32_add_sub_avx2_val(x1[15], x1[12]);
+    (x1[14], x1[13]) = btf_32_add_sub_avx2_val(x1[14], x1[13]);
+    (x1[18], x1[29]) =
+        btf_32_avx2_type0_val(-cospi[16], cospi[48], x1[18], x1[29], _r, cos_bit as i32);
+    (x1[19], x1[28]) =
+        btf_32_avx2_type0_val(-cospi[16], cospi[48], x1[19], x1[28], _r, cos_bit as i32);
+    (x1[20], x1[27]) =
+        btf_32_avx2_type0_val(-cospi[48], -cospi[16], x1[20], x1[27], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type0_val(-cospi[48], -cospi[16], x1[21], x1[26], _r, cos_bit as i32);
     // stage 5
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(3));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(2));
-    btf_16_w16_avx2(
-        cospi_m32_p32,
-        cospi_p32_p32,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(11));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(12));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(14), x1.as_mut_ptr().offset(13));
-    btf_16_w16_avx2(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(39));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(33), x1.as_mut_ptr().offset(38));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(34), x1.as_mut_ptr().offset(37));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(35), x1.as_mut_ptr().offset(36));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(47), x1.as_mut_ptr().offset(40));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(46), x1.as_mut_ptr().offset(41));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(45), x1.as_mut_ptr().offset(42));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(44), x1.as_mut_ptr().offset(43));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(48), x1.as_mut_ptr().offset(55));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(49), x1.as_mut_ptr().offset(54));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(50), x1.as_mut_ptr().offset(53));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(51), x1.as_mut_ptr().offset(52));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(56));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(62), x1.as_mut_ptr().offset(57));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(61), x1.as_mut_ptr().offset(58));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(60), x1.as_mut_ptr().offset(59));
+    (x1[0], x1[1]) = btf_32_avx2_type0_val(cospi[32], cospi[32], x1[0], x1[1], _r, cos_bit as i32);
+    (x1[2], x1[3]) = btf_32_avx2_type1_val(cospi[48], cospi[16], x1[2], x1[3], _r, cos_bit as i32);
+    (x1[4], x1[5]) = btf_32_add_sub_avx2_val(x1[4], x1[5]);
+    (x1[7], x1[6]) = btf_32_add_sub_avx2_val(x1[7], x1[6]);
+    (x1[9], x1[14]) =
+        btf_32_avx2_type0_val(-cospi[16], cospi[48], x1[9], x1[14], _r, cos_bit as i32);
+    (x1[10], x1[13]) =
+        btf_32_avx2_type0_val(-cospi[48], -cospi[16], x1[10], x1[13], _r, cos_bit as i32);
+    (x1[16], x1[19]) = btf_32_add_sub_avx2_val(x1[16], x1[19]);
+    (x1[17], x1[18]) = btf_32_add_sub_avx2_val(x1[17], x1[18]);
+    (x1[23], x1[20]) = btf_32_add_sub_avx2_val(x1[23], x1[20]);
+    (x1[22], x1[21]) = btf_32_add_sub_avx2_val(x1[22], x1[21]);
+    (x1[24], x1[27]) = btf_32_add_sub_avx2_val(x1[24], x1[27]);
+    (x1[25], x1[26]) = btf_32_add_sub_avx2_val(x1[25], x1[26]);
+    (x1[31], x1[28]) = btf_32_add_sub_avx2_val(x1[31], x1[28]);
+    (x1[30], x1[29]) = btf_32_add_sub_avx2_val(x1[30], x1[29]);
     // stage 6
-    btf_16_w16_avx2(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(1),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p48_p16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(5));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(6));
-    btf_16_w16_avx2(
-        cospi_m16_p48,
-        cospi_p48_p16,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_m16,
-        cospi_m16_p48,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(19));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(18));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(20));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(22), x1.as_mut_ptr().offset(21));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(27));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(25), x1.as_mut_ptr().offset(26));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(28));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(29));
-    btf_16_w16_avx2(
-        cospi_m08_p56,
-        cospi_p56_p08,
-        x1.as_mut_ptr().offset(34),
-        x1.as_mut_ptr().offset(61),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m08_p56,
-        cospi_p56_p08,
-        x1.as_mut_ptr().offset(35),
-        x1.as_mut_ptr().offset(60),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m56_m08,
-        cospi_m08_p56,
-        x1.as_mut_ptr().offset(36),
-        x1.as_mut_ptr().offset(59),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m56_m08,
-        cospi_m08_p56,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m40_p24,
-        cospi_p24_p40,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m40_p24,
-        cospi_p24_p40,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m24_m40,
-        cospi_m40_p24,
-        x1.as_mut_ptr().offset(44),
-        x1.as_mut_ptr().offset(51),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m24_m40,
-        cospi_m40_p24,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[4], x1[7]) = btf_32_avx2_type1_val(cospi[56], cospi[8], x1[4], x1[7], _r, cos_bit as i32);
+    (x1[5], x1[6]) = btf_32_avx2_type1_val(cospi[24], cospi[40], x1[5], x1[6], _r, cos_bit as i32);
+    (x1[8], x1[9]) = btf_32_add_sub_avx2_val(x1[8], x1[9]);
+    (x1[11], x1[10]) = btf_32_add_sub_avx2_val(x1[11], x1[10]);
+    (x1[12], x1[13]) = btf_32_add_sub_avx2_val(x1[12], x1[13]);
+    (x1[15], x1[14]) = btf_32_add_sub_avx2_val(x1[15], x1[14]);
+    (x1[17], x1[30]) =
+        btf_32_avx2_type0_val(-cospi[8], cospi[56], x1[17], x1[30], _r, cos_bit as i32);
+    (x1[18], x1[29]) =
+        btf_32_avx2_type0_val(-cospi[56], -cospi[8], x1[18], x1[29], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type0_val(-cospi[40], cospi[24], x1[21], x1[26], _r, cos_bit as i32);
+    (x1[22], x1[25]) =
+        btf_32_avx2_type0_val(-cospi[24], -cospi[40], x1[22], x1[25], _r, cos_bit as i32);
     // stage 7
-    btf_16_w16_avx2(
-        cospi_p56_p08,
-        cospi_m08_p56,
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(7),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p24_p40,
-        cospi_m40_p24,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(9));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(13));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(14));
-    btf_16_w16_avx2(
-        cospi_m08_p56,
-        cospi_p56_p08,
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m56_m08,
-        cospi_m08_p56,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m40_p24,
-        cospi_p24_p40,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m24_m40,
-        cospi_m40_p24,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(35));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(33), x1.as_mut_ptr().offset(34));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(39), x1.as_mut_ptr().offset(36));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(38), x1.as_mut_ptr().offset(37));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(40), x1.as_mut_ptr().offset(43));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(41), x1.as_mut_ptr().offset(42));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(47), x1.as_mut_ptr().offset(44));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(46), x1.as_mut_ptr().offset(45));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(48), x1.as_mut_ptr().offset(51));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(49), x1.as_mut_ptr().offset(50));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(55), x1.as_mut_ptr().offset(52));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(54), x1.as_mut_ptr().offset(53));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(56), x1.as_mut_ptr().offset(59));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(57), x1.as_mut_ptr().offset(58));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(60));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(62), x1.as_mut_ptr().offset(61));
+    (x1[8], x1[15]) = btf_32_avx2_type1_val(cospi[60], cospi[4], x1[8], x1[15], _r, cos_bit as i32);
+    (x1[9], x1[14]) =
+        btf_32_avx2_type1_val(cospi[28], cospi[36], x1[9], x1[14], _r, cos_bit as i32);
+    (x1[10], x1[13]) =
+        btf_32_avx2_type1_val(cospi[44], cospi[20], x1[10], x1[13], _r, cos_bit as i32);
+    (x1[11], x1[12]) =
+        btf_32_avx2_type1_val(cospi[12], cospi[52], x1[11], x1[12], _r, cos_bit as i32);
+    (x1[16], x1[17]) = btf_32_add_sub_avx2_val(x1[16], x1[17]);
+    (x1[19], x1[18]) = btf_32_add_sub_avx2_val(x1[19], x1[18]);
+    (x1[20], x1[21]) = btf_32_add_sub_avx2_val(x1[20], x1[21]);
+    (x1[23], x1[22]) = btf_32_add_sub_avx2_val(x1[23], x1[22]);
+    (x1[24], x1[25]) = btf_32_add_sub_avx2_val(x1[24], x1[25]);
+    (x1[27], x1[26]) = btf_32_add_sub_avx2_val(x1[27], x1[26]);
+    (x1[28], x1[29]) = btf_32_add_sub_avx2_val(x1[28], x1[29]);
+    (x1[31], x1[30]) = btf_32_add_sub_avx2_val(x1[31], x1[30]);
     // stage 8
-    btf_16_w16_avx2(
-        cospi_p60_p04,
-        cospi_m04_p60,
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(15),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p28_p36,
-        cospi_m36_p28,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p44_p20,
-        cospi_m20_p44,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p12_p52,
-        cospi_m52_p12,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(17));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(18));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(20), x1.as_mut_ptr().offset(21));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(22));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(25));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(27), x1.as_mut_ptr().offset(26));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(29));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(30));
-    btf_16_w16_avx2(
-        cospi_m04_p60,
-        cospi_p60_p04,
-        x1.as_mut_ptr().offset(33),
-        x1.as_mut_ptr().offset(62),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m60_m04,
-        cospi_m04_p60,
-        x1.as_mut_ptr().offset(34),
-        x1.as_mut_ptr().offset(61),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m36_p28,
-        cospi_p28_p36,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m28_m36,
-        cospi_m36_p28,
-        x1.as_mut_ptr().offset(38),
-        x1.as_mut_ptr().offset(57),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m20_p44,
-        cospi_p44_p20,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m44_m20,
-        cospi_m20_p44,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m52_p12,
-        cospi_p12_p52,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m12_m52,
-        cospi_m52_p12,
-        x1.as_mut_ptr().offset(46),
-        x1.as_mut_ptr().offset(49),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[16], x1[31]) =
+        btf_32_avx2_type1_val(cospi[62], cospi[2], x1[16], x1[31], _r, cos_bit as i32);
+    (x1[17], x1[30]) =
+        btf_32_avx2_type1_val(cospi[30], cospi[34], x1[17], x1[30], _r, cos_bit as i32);
+    (x1[18], x1[29]) =
+        btf_32_avx2_type1_val(cospi[46], cospi[18], x1[18], x1[29], _r, cos_bit as i32);
+    (x1[19], x1[28]) =
+        btf_32_avx2_type1_val(cospi[14], cospi[50], x1[19], x1[28], _r, cos_bit as i32);
+    (x1[20], x1[27]) =
+        btf_32_avx2_type1_val(cospi[54], cospi[10], x1[20], x1[27], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type1_val(cospi[22], cospi[42], x1[21], x1[26], _r, cos_bit as i32);
+    (x1[22], x1[25]) =
+        btf_32_avx2_type1_val(cospi[38], cospi[26], x1[22], x1[25], _r, cos_bit as i32);
+    (x1[23], x1[24]) =
+        btf_32_avx2_type1_val(cospi[6], cospi[58], x1[23], x1[24], _r, cos_bit as i32);
     // stage 9
-    btf_16_w16_avx2(
-        cospi_p62_p02,
-        cospi_m02_p62,
-        x1.as_mut_ptr().offset(16),
-        x1.as_mut_ptr().offset(31),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p30_p34,
-        cospi_m34_p30,
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p46_p18,
-        cospi_m18_p46,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p14_p50,
-        cospi_m50_p14,
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p54_p10,
-        cospi_m10_p54,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p22_p42,
-        cospi_m42_p22,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p38_p26,
-        cospi_m26_p38,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p06_p58,
-        cospi_m58_p06,
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(33));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(35), x1.as_mut_ptr().offset(34));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(36), x1.as_mut_ptr().offset(37));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(39), x1.as_mut_ptr().offset(38));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(40), x1.as_mut_ptr().offset(41));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(43), x1.as_mut_ptr().offset(42));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(44), x1.as_mut_ptr().offset(45));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(47), x1.as_mut_ptr().offset(46));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(48), x1.as_mut_ptr().offset(49));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(51), x1.as_mut_ptr().offset(50));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(52), x1.as_mut_ptr().offset(53));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(55), x1.as_mut_ptr().offset(54));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(56), x1.as_mut_ptr().offset(57));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(59), x1.as_mut_ptr().offset(58));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(60), x1.as_mut_ptr().offset(61));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(62));
-    // stage 10
-    btf_16_w16_avx2(
-        cospi_p63_p01,
-        cospi_m01_p63,
-        x1.as_mut_ptr().offset(32),
-        x1.as_mut_ptr().offset(63),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p31_p33,
-        cospi_m33_p31,
-        x1.as_mut_ptr().offset(33),
-        x1.as_mut_ptr().offset(62),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p47_p17,
-        cospi_m17_p47,
-        x1.as_mut_ptr().offset(34),
-        x1.as_mut_ptr().offset(61),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p15_p49,
-        cospi_m49_p15,
-        x1.as_mut_ptr().offset(35),
-        x1.as_mut_ptr().offset(60),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p55_p09,
-        cospi_m09_p55,
-        x1.as_mut_ptr().offset(36),
-        x1.as_mut_ptr().offset(59),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p23_p41,
-        cospi_m41_p23,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p39_p25,
-        cospi_m25_p39,
-        x1.as_mut_ptr().offset(38),
-        x1.as_mut_ptr().offset(57),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p07_p57,
-        cospi_m57_p07,
-        x1.as_mut_ptr().offset(39),
-        x1.as_mut_ptr().offset(56),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p59_p05,
-        cospi_m05_p59,
-        x1.as_mut_ptr().offset(40),
-        x1.as_mut_ptr().offset(55),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p27_p37,
-        cospi_m37_p27,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p43_p21,
-        cospi_m21_p43,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p11_p53,
-        cospi_m53_p11,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p51_p13,
-        cospi_m13_p51,
-        x1.as_mut_ptr().offset(44),
-        x1.as_mut_ptr().offset(51),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p19_p45,
-        cospi_m45_p19,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p35_p29,
-        cospi_m29_p35,
-        x1.as_mut_ptr().offset(46),
-        x1.as_mut_ptr().offset(49),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p03_p61,
-        cospi_m61_p03,
-        x1.as_mut_ptr().offset(47),
-        x1.as_mut_ptr().offset(48),
-        _r,
-        cos_bit as i32,
-    );
-    // stage 11
-    *output = x1[0];
-    *output.offset(1) = x1[32];
-    *output.offset(2) = x1[16];
-    *output.offset(3) = x1[48];
-    *output.offset(4) = x1[8];
-    *output.offset(5) = x1[40];
-    *output.offset(6) = x1[24];
-    *output.offset(7) = x1[56];
-    *output.offset(8) = x1[4];
-    *output.offset(9) = x1[36];
-    *output.offset(10) = x1[20];
-    *output.offset(11) = x1[52];
-    *output.offset(12) = x1[12];
-    *output.offset(13) = x1[44];
-    *output.offset(14) = x1[28];
-    *output.offset(15) = x1[60];
-    *output.offset(16) = x1[2];
-    *output.offset(17) = x1[34];
-    *output.offset(18) = x1[18];
-    *output.offset(19) = x1[50];
-    *output.offset(20) = x1[10];
-    *output.offset(21) = x1[42];
-    *output.offset(22) = x1[26];
-    *output.offset(23) = x1[58];
-    *output.offset(24) = x1[6];
-    *output.offset(25) = x1[38];
-    *output.offset(26) = x1[22];
-    *output.offset(27) = x1[54];
-    *output.offset(28) = x1[14];
-    *output.offset(29) = x1[46];
-    *output.offset(30) = x1[30];
-    *output.offset(31) = x1[62];
-    *output.offset(32) = x1[1];
-    *output.offset(33) = x1[33];
-    *output.offset(34) = x1[17];
-    *output.offset(35) = x1[49];
-    *output.offset(36) = x1[9];
-    *output.offset(37) = x1[41];
-    *output.offset(38) = x1[25];
-    *output.offset(39) = x1[57];
-    *output.offset(40) = x1[5];
-    *output.offset(41) = x1[37];
-    *output.offset(42) = x1[21];
-    *output.offset(43) = x1[53];
-    *output.offset(44) = x1[13];
-    *output.offset(45) = x1[45];
-    *output.offset(46) = x1[29];
-    *output.offset(47) = x1[61];
-    *output.offset(48) = x1[3];
-    *output.offset(49) = x1[35];
-    *output.offset(50) = x1[19];
-    *output.offset(51) = x1[51];
-    *output.offset(52) = x1[11];
-    *output.offset(53) = x1[43];
-    *output.offset(54) = x1[27];
-    *output.offset(55) = x1[59];
-    *output.offset(56) = x1[7];
-    *output.offset(57) = x1[39];
-    *output.offset(58) = x1[23];
-    *output.offset(59) = x1[55];
-    *output.offset(60) = x1[15];
-    *output.offset(61) = x1[47];
-    *output.offset(62) = x1[31];
-    *output.offset(63) = x1[63];
+    output[0] = x1[0];
+    output[1] = x1[16];
+    output[2] = x1[8];
+    output[3] = x1[24];
+    output[4] = x1[4];
+    output[5] = x1[20];
+    output[6] = x1[12];
+    output[7] = x1[28];
+    output[8] = x1[2];
+    output[9] = x1[18];
+    output[10] = x1[10];
+    output[11] = x1[26];
+    output[12] = x1[6];
+    output[13] = x1[22];
+    output[14] = x1[14];
+    output[15] = x1[30];
+    output[16] = x1[1];
+    output[17] = x1[17];
+    output[18] = x1[9];
+    output[19] = x1[25];
+    output[20] = x1[5];
+    output[21] = x1[21];
+    output[22] = x1[13];
+    output[23] = x1[29];
+    output[24] = x1[3];
+    output[25] = x1[19];
+    output[26] = x1[11];
+    output[27] = x1[27];
+    output[28] = x1[7];
+    output[29] = x1[23];
+    output[30] = x1[15];
+    output[31] = x1[31];
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fdct32_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut x1: [__m256i; 32] = core::mem::zeroed();
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m256i`), `output` (>= 32 `__m256i`).
+    let input_v: [__m256i; 32] = core::ptr::read(input as *const [__m256i; 32]);
+    fdct32_avx2_core(&input_v, &mut *(output as *mut [__m256i; 32]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fdct64_new_avx2_core(input: &[__m256i; 64], output: &mut [__m256i; 64], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let _r: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    // stage 0
+    let mut cospi_m32: __m256i = _mm256_set1_epi32(-cospi[32]);
+    let mut cospi_p32: __m256i = _mm256_set1_epi32(cospi[32]);
+    let mut cospi_m16: __m256i = _mm256_set1_epi32(-cospi[16]);
+    let mut cospi_p48: __m256i = _mm256_set1_epi32(cospi[48]);
+    let mut cospi_m48: __m256i = _mm256_set1_epi32(-cospi[48]);
+    let mut cospi_p16: __m256i = _mm256_set1_epi32(cospi[16]);
+    let mut cospi_m08: __m256i = _mm256_set1_epi32(-cospi[8]);
+    let mut cospi_p56: __m256i = _mm256_set1_epi32(cospi[56]);
+    let mut cospi_m56: __m256i = _mm256_set1_epi32(-cospi[56]);
+    let mut cospi_m40: __m256i = _mm256_set1_epi32(-cospi[40]);
+    let mut cospi_p24: __m256i = _mm256_set1_epi32(cospi[24]);
+    let mut cospi_m24: __m256i = _mm256_set1_epi32(-cospi[24]);
+    let mut cospi_p08: __m256i = _mm256_set1_epi32(cospi[8]);
+    let mut cospi_p40: __m256i = _mm256_set1_epi32(cospi[40]);
+    let mut cospi_p60: __m256i = _mm256_set1_epi32(cospi[60]);
+    let mut cospi_p04: __m256i = _mm256_set1_epi32(cospi[4]);
+    let mut cospi_p28: __m256i = _mm256_set1_epi32(cospi[28]);
+    let mut cospi_p36: __m256i = _mm256_set1_epi32(cospi[36]);
+    let mut cospi_p44: __m256i = _mm256_set1_epi32(cospi[44]);
+    let mut cospi_p20: __m256i = _mm256_set1_epi32(cospi[20]);
+    let mut cospi_p12: __m256i = _mm256_set1_epi32(cospi[12]);
+    let mut cospi_p52: __m256i = _mm256_set1_epi32(cospi[52]);
+    let mut cospi_m04: __m256i = _mm256_set1_epi32(-cospi[4]);
+    let mut cospi_m60: __m256i = _mm256_set1_epi32(-cospi[60]);
+    let mut cospi_m36: __m256i = _mm256_set1_epi32(-cospi[36]);
+    let mut cospi_m28: __m256i = _mm256_set1_epi32(-cospi[28]);
+    let mut cospi_m20: __m256i = _mm256_set1_epi32(-cospi[20]);
+    let mut cospi_m44: __m256i = _mm256_set1_epi32(-cospi[44]);
+    let mut cospi_m52: __m256i = _mm256_set1_epi32(-cospi[52]);
+    let mut cospi_m12: __m256i = _mm256_set1_epi32(-cospi[12]);
+    let mut cospi_p62: __m256i = _mm256_set1_epi32(cospi[62]);
+    let mut cospi_p02: __m256i = _mm256_set1_epi32(cospi[2]);
+    let mut cospi_p30: __m256i = _mm256_set1_epi32(cospi[30]);
+    let mut cospi_p34: __m256i = _mm256_set1_epi32(cospi[34]);
+    let mut cospi_p46: __m256i = _mm256_set1_epi32(cospi[46]);
+    let mut cospi_p18: __m256i = _mm256_set1_epi32(cospi[18]);
+    let mut cospi_p14: __m256i = _mm256_set1_epi32(cospi[14]);
+    let mut cospi_p50: __m256i = _mm256_set1_epi32(cospi[50]);
+    let mut cospi_p54: __m256i = _mm256_set1_epi32(cospi[54]);
+    let mut cospi_p10: __m256i = _mm256_set1_epi32(cospi[10]);
+    let mut cospi_p22: __m256i = _mm256_set1_epi32(cospi[22]);
+    let mut cospi_p42: __m256i = _mm256_set1_epi32(cospi[42]);
+    let mut cospi_p38: __m256i = _mm256_set1_epi32(cospi[38]);
+    let mut cospi_p26: __m256i = _mm256_set1_epi32(cospi[26]);
+    let mut cospi_p06: __m256i = _mm256_set1_epi32(cospi[6]);
+    let mut cospi_p58: __m256i = _mm256_set1_epi32(cospi[58]);
+    let mut cospi_p63: __m256i = _mm256_set1_epi32(cospi[63]);
+    let mut cospi_p01: __m256i = _mm256_set1_epi32(cospi[1]);
+    let mut cospi_p31: __m256i = _mm256_set1_epi32(cospi[31]);
+    let mut cospi_p33: __m256i = _mm256_set1_epi32(cospi[33]);
+    let mut cospi_p47: __m256i = _mm256_set1_epi32(cospi[47]);
+    let mut cospi_p17: __m256i = _mm256_set1_epi32(cospi[17]);
+    let mut cospi_p15: __m256i = _mm256_set1_epi32(cospi[15]);
+    let mut cospi_p49: __m256i = _mm256_set1_epi32(cospi[49]);
+    let mut cospi_p55: __m256i = _mm256_set1_epi32(cospi[55]);
+    let mut cospi_p09: __m256i = _mm256_set1_epi32(cospi[9]);
+    let mut cospi_p23: __m256i = _mm256_set1_epi32(cospi[23]);
+    let mut cospi_p41: __m256i = _mm256_set1_epi32(cospi[41]);
+    let mut cospi_p39: __m256i = _mm256_set1_epi32(cospi[39]);
+    let mut cospi_p25: __m256i = _mm256_set1_epi32(cospi[25]);
+    let mut cospi_p07: __m256i = _mm256_set1_epi32(cospi[7]);
+    let mut cospi_p57: __m256i = _mm256_set1_epi32(cospi[57]);
+    let mut cospi_p59: __m256i = _mm256_set1_epi32(cospi[59]);
+    let mut cospi_p05: __m256i = _mm256_set1_epi32(cospi[5]);
+    let mut cospi_p27: __m256i = _mm256_set1_epi32(cospi[27]);
+    let mut cospi_p37: __m256i = _mm256_set1_epi32(cospi[37]);
+    let mut cospi_p43: __m256i = _mm256_set1_epi32(cospi[43]);
+    let mut cospi_p21: __m256i = _mm256_set1_epi32(cospi[21]);
+    let mut cospi_p11: __m256i = _mm256_set1_epi32(cospi[11]);
+    let mut cospi_p53: __m256i = _mm256_set1_epi32(cospi[53]);
+    let mut cospi_p51: __m256i = _mm256_set1_epi32(cospi[51]);
+    let mut cospi_p13: __m256i = _mm256_set1_epi32(cospi[13]);
+    let mut cospi_p19: __m256i = _mm256_set1_epi32(cospi[19]);
+    let mut cospi_p45: __m256i = _mm256_set1_epi32(cospi[45]);
+    let mut cospi_p35: __m256i = _mm256_set1_epi32(cospi[35]);
+    let mut cospi_p29: __m256i = _mm256_set1_epi32(cospi[29]);
+    let mut cospi_p03: __m256i = _mm256_set1_epi32(cospi[3]);
+    let mut cospi_p61: __m256i = _mm256_set1_epi32(cospi[61]);
     // stage 1
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(31),
-        *input,
-        *input.offset(31),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(1),
-        x1.as_mut_ptr().offset(30),
-        *input.offset(1),
-        *input.offset(30),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(29),
-        *input.offset(2),
-        *input.offset(29),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(3),
-        x1.as_mut_ptr().offset(28),
-        *input.offset(3),
-        *input.offset(28),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(27),
-        *input.offset(4),
-        *input.offset(27),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(26),
-        *input.offset(5),
-        *input.offset(26),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(25),
-        *input.offset(6),
-        *input.offset(25),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(7),
-        x1.as_mut_ptr().offset(24),
-        *input.offset(7),
-        *input.offset(24),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(23),
-        *input.offset(8),
-        *input.offset(23),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(22),
-        *input.offset(9),
-        *input.offset(22),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(21),
-        *input.offset(10),
-        *input.offset(21),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(20),
-        *input.offset(11),
-        *input.offset(20),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(12),
-        x1.as_mut_ptr().offset(19),
-        *input.offset(12),
-        *input.offset(19),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(13),
-        x1.as_mut_ptr().offset(18),
-        *input.offset(13),
-        *input.offset(18),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(17),
-        *input.offset(14),
-        *input.offset(17),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(15),
-        x1.as_mut_ptr().offset(16),
-        *input.offset(15),
-        *input.offset(16),
-    );
+    let mut x1: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+    (x1[0], x1[63]) = btf_32_add_sub_avx2_val(input[0], input[63]);
+    (x1[1], x1[62]) = btf_32_add_sub_avx2_val(input[1], input[62]);
+    (x1[2], x1[61]) = btf_32_add_sub_avx2_val(input[2], input[61]);
+    (x1[3], x1[60]) = btf_32_add_sub_avx2_val(input[3], input[60]);
+    (x1[4], x1[59]) = btf_32_add_sub_avx2_val(input[4], input[59]);
+    (x1[5], x1[58]) = btf_32_add_sub_avx2_val(input[5], input[58]);
+    (x1[6], x1[57]) = btf_32_add_sub_avx2_val(input[6], input[57]);
+    (x1[7], x1[56]) = btf_32_add_sub_avx2_val(input[7], input[56]);
+    (x1[8], x1[55]) = btf_32_add_sub_avx2_val(input[8], input[55]);
+    (x1[9], x1[54]) = btf_32_add_sub_avx2_val(input[9], input[54]);
+    (x1[10], x1[53]) = btf_32_add_sub_avx2_val(input[10], input[53]);
+    (x1[11], x1[52]) = btf_32_add_sub_avx2_val(input[11], input[52]);
+    (x1[12], x1[51]) = btf_32_add_sub_avx2_val(input[12], input[51]);
+    (x1[13], x1[50]) = btf_32_add_sub_avx2_val(input[13], input[50]);
+    (x1[14], x1[49]) = btf_32_add_sub_avx2_val(input[14], input[49]);
+    (x1[15], x1[48]) = btf_32_add_sub_avx2_val(input[15], input[48]);
+    (x1[16], x1[47]) = btf_32_add_sub_avx2_val(input[16], input[47]);
+    (x1[17], x1[46]) = btf_32_add_sub_avx2_val(input[17], input[46]);
+    (x1[18], x1[45]) = btf_32_add_sub_avx2_val(input[18], input[45]);
+    (x1[19], x1[44]) = btf_32_add_sub_avx2_val(input[19], input[44]);
+    (x1[20], x1[43]) = btf_32_add_sub_avx2_val(input[20], input[43]);
+    (x1[21], x1[42]) = btf_32_add_sub_avx2_val(input[21], input[42]);
+    (x1[22], x1[41]) = btf_32_add_sub_avx2_val(input[22], input[41]);
+    (x1[23], x1[40]) = btf_32_add_sub_avx2_val(input[23], input[40]);
+    (x1[24], x1[39]) = btf_32_add_sub_avx2_val(input[24], input[39]);
+    (x1[25], x1[38]) = btf_32_add_sub_avx2_val(input[25], input[38]);
+    (x1[26], x1[37]) = btf_32_add_sub_avx2_val(input[26], input[37]);
+    (x1[27], x1[36]) = btf_32_add_sub_avx2_val(input[27], input[36]);
+    (x1[28], x1[35]) = btf_32_add_sub_avx2_val(input[28], input[35]);
+    (x1[29], x1[34]) = btf_32_add_sub_avx2_val(input[29], input[34]);
+    (x1[30], x1[33]) = btf_32_add_sub_avx2_val(input[30], input[33]);
+    (x1[31], x1[32]) = btf_32_add_sub_avx2_val(input[31], input[32]);
     // stage 2
-    btf_32_add_sub_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(15));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(14));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(13));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(12));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(11));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(10));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(6), x1.as_mut_ptr().offset(9));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(8));
-    btf_32_avx2_type0(
-        -*cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[0], x1[31]) = btf_32_add_sub_avx2_val(x1[0], x1[31]);
+    (x1[1], x1[30]) = btf_32_add_sub_avx2_val(x1[1], x1[30]);
+    (x1[2], x1[29]) = btf_32_add_sub_avx2_val(x1[2], x1[29]);
+    (x1[3], x1[28]) = btf_32_add_sub_avx2_val(x1[3], x1[28]);
+    (x1[4], x1[27]) = btf_32_add_sub_avx2_val(x1[4], x1[27]);
+    (x1[5], x1[26]) = btf_32_add_sub_avx2_val(x1[5], x1[26]);
+    (x1[6], x1[25]) = btf_32_add_sub_avx2_val(x1[6], x1[25]);
+    (x1[7], x1[24]) = btf_32_add_sub_avx2_val(x1[7], x1[24]);
+    (x1[8], x1[23]) = btf_32_add_sub_avx2_val(x1[8], x1[23]);
+    (x1[9], x1[22]) = btf_32_add_sub_avx2_val(x1[9], x1[22]);
+    (x1[10], x1[21]) = btf_32_add_sub_avx2_val(x1[10], x1[21]);
+    (x1[11], x1[20]) = btf_32_add_sub_avx2_val(x1[11], x1[20]);
+    (x1[12], x1[19]) = btf_32_add_sub_avx2_val(x1[12], x1[19]);
+    (x1[13], x1[18]) = btf_32_add_sub_avx2_val(x1[13], x1[18]);
+    (x1[14], x1[17]) = btf_32_add_sub_avx2_val(x1[14], x1[17]);
+    (x1[15], x1[16]) = btf_32_add_sub_avx2_val(x1[15], x1[16]);
+    (x1[40], x1[55]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[40], x1[55], _r, cos_bit as i32);
+    (x1[41], x1[54]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[41], x1[54], _r, cos_bit as i32);
+    (x1[42], x1[53]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[42], x1[53], _r, cos_bit as i32);
+    (x1[43], x1[52]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[43], x1[52], _r, cos_bit as i32);
+    (x1[44], x1[51]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[44], x1[51], _r, cos_bit as i32);
+    (x1[45], x1[50]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[45], x1[50], _r, cos_bit as i32);
+    (x1[46], x1[49]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[46], x1[49], _r, cos_bit as i32);
+    (x1[47], x1[48]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[47], x1[48], _r, cos_bit as i32);
     // stage 3
-    btf_32_add_sub_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(7));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(6));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(5));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(4));
-    btf_32_avx2_type0(
-        -*cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(23));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(22));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(18), x1.as_mut_ptr().offset(21));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(20));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(24));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(25));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(29), x1.as_mut_ptr().offset(26));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(27));
+    (x1[0], x1[15]) = btf_32_add_sub_avx2_val(x1[0], x1[15]);
+    (x1[1], x1[14]) = btf_32_add_sub_avx2_val(x1[1], x1[14]);
+    (x1[2], x1[13]) = btf_32_add_sub_avx2_val(x1[2], x1[13]);
+    (x1[3], x1[12]) = btf_32_add_sub_avx2_val(x1[3], x1[12]);
+    (x1[4], x1[11]) = btf_32_add_sub_avx2_val(x1[4], x1[11]);
+    (x1[5], x1[10]) = btf_32_add_sub_avx2_val(x1[5], x1[10]);
+    (x1[6], x1[9]) = btf_32_add_sub_avx2_val(x1[6], x1[9]);
+    (x1[7], x1[8]) = btf_32_add_sub_avx2_val(x1[7], x1[8]);
+    (x1[20], x1[27]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[20], x1[27], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[21], x1[26], _r, cos_bit as i32);
+    (x1[22], x1[25]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[22], x1[25], _r, cos_bit as i32);
+    (x1[23], x1[24]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[23], x1[24], _r, cos_bit as i32);
+    (x1[32], x1[47]) = btf_32_add_sub_avx2_val(x1[32], x1[47]);
+    (x1[33], x1[46]) = btf_32_add_sub_avx2_val(x1[33], x1[46]);
+    (x1[34], x1[45]) = btf_32_add_sub_avx2_val(x1[34], x1[45]);
+    (x1[35], x1[44]) = btf_32_add_sub_avx2_val(x1[35], x1[44]);
+    (x1[36], x1[43]) = btf_32_add_sub_avx2_val(x1[36], x1[43]);
+    (x1[37], x1[42]) = btf_32_add_sub_avx2_val(x1[37], x1[42]);
+    (x1[38], x1[41]) = btf_32_add_sub_avx2_val(x1[38], x1[41]);
+    (x1[39], x1[40]) = btf_32_add_sub_avx2_val(x1[39], x1[40]);
+    (x1[63], x1[48]) = btf_32_add_sub_avx2_val(x1[63], x1[48]);
+    (x1[62], x1[49]) = btf_32_add_sub_avx2_val(x1[62], x1[49]);
+    (x1[61], x1[50]) = btf_32_add_sub_avx2_val(x1[61], x1[50]);
+    (x1[60], x1[51]) = btf_32_add_sub_avx2_val(x1[60], x1[51]);
+    (x1[59], x1[52]) = btf_32_add_sub_avx2_val(x1[59], x1[52]);
+    (x1[58], x1[53]) = btf_32_add_sub_avx2_val(x1[58], x1[53]);
+    (x1[57], x1[54]) = btf_32_add_sub_avx2_val(x1[57], x1[54]);
+    (x1[56], x1[55]) = btf_32_add_sub_avx2_val(x1[56], x1[55]);
     // stage 4
-    btf_32_add_sub_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(3));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(2));
-    btf_32_avx2_type0(
-        -*cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(11));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(10));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(12));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(14), x1.as_mut_ptr().offset(13));
-    btf_32_avx2_type0(
-        -*cospi.offset(16),
-        *cospi.offset(48),
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(16),
-        *cospi.offset(48),
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(48),
-        -*cospi.offset(16),
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(48),
-        -*cospi.offset(16),
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[0], x1[7]) = btf_32_add_sub_avx2_val(x1[0], x1[7]);
+    (x1[1], x1[6]) = btf_32_add_sub_avx2_val(x1[1], x1[6]);
+    (x1[2], x1[5]) = btf_32_add_sub_avx2_val(x1[2], x1[5]);
+    (x1[3], x1[4]) = btf_32_add_sub_avx2_val(x1[3], x1[4]);
+    (x1[10], x1[13]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[10], x1[13], _r, cos_bit as i32);
+    (x1[11], x1[12]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[11], x1[12], _r, cos_bit as i32);
+    (x1[16], x1[23]) = btf_32_add_sub_avx2_val(x1[16], x1[23]);
+    (x1[17], x1[22]) = btf_32_add_sub_avx2_val(x1[17], x1[22]);
+    (x1[18], x1[21]) = btf_32_add_sub_avx2_val(x1[18], x1[21]);
+    (x1[19], x1[20]) = btf_32_add_sub_avx2_val(x1[19], x1[20]);
+    (x1[31], x1[24]) = btf_32_add_sub_avx2_val(x1[31], x1[24]);
+    (x1[30], x1[25]) = btf_32_add_sub_avx2_val(x1[30], x1[25]);
+    (x1[29], x1[26]) = btf_32_add_sub_avx2_val(x1[29], x1[26]);
+    (x1[28], x1[27]) = btf_32_add_sub_avx2_val(x1[28], x1[27]);
+    (x1[36], x1[59]) =
+        btf_32_avx2_type0_new_val(cospi_m16, cospi_p48, x1[36], x1[59], _r, cos_bit as i32);
+    (x1[37], x1[58]) =
+        btf_32_avx2_type0_new_val(cospi_m16, cospi_p48, x1[37], x1[58], _r, cos_bit as i32);
+    (x1[38], x1[57]) =
+        btf_32_avx2_type0_new_val(cospi_m16, cospi_p48, x1[38], x1[57], _r, cos_bit as i32);
+    (x1[39], x1[56]) =
+        btf_32_avx2_type0_new_val(cospi_m16, cospi_p48, x1[39], x1[56], _r, cos_bit as i32);
+    (x1[40], x1[55]) =
+        btf_32_avx2_type0_new_val(cospi_m48, cospi_m16, x1[40], x1[55], _r, cos_bit as i32);
+    (x1[41], x1[54]) =
+        btf_32_avx2_type0_new_val(cospi_m48, cospi_m16, x1[41], x1[54], _r, cos_bit as i32);
+    (x1[42], x1[53]) =
+        btf_32_avx2_type0_new_val(cospi_m48, cospi_m16, x1[42], x1[53], _r, cos_bit as i32);
+    (x1[43], x1[52]) =
+        btf_32_avx2_type0_new_val(cospi_m48, cospi_m16, x1[43], x1[52], _r, cos_bit as i32);
     // stage 5
-    btf_32_avx2_type0(
-        *cospi.offset(32),
-        *cospi.offset(32),
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(1),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(48),
-        *cospi.offset(16),
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(5));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(6));
-    btf_32_avx2_type0(
-        -*cospi.offset(16),
-        *cospi.offset(48),
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(48),
-        -*cospi.offset(16),
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(19));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(18));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(20));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(22), x1.as_mut_ptr().offset(21));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(27));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(25), x1.as_mut_ptr().offset(26));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(28));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(29));
+    (x1[0], x1[3]) = btf_32_add_sub_avx2_val(x1[0], x1[3]);
+    (x1[1], x1[2]) = btf_32_add_sub_avx2_val(x1[1], x1[2]);
+    (x1[5], x1[6]) =
+        btf_32_avx2_type0_new_val(cospi_m32, cospi_p32, x1[5], x1[6], _r, cos_bit as i32);
+    (x1[8], x1[11]) = btf_32_add_sub_avx2_val(x1[8], x1[11]);
+    (x1[9], x1[10]) = btf_32_add_sub_avx2_val(x1[9], x1[10]);
+    (x1[15], x1[12]) = btf_32_add_sub_avx2_val(x1[15], x1[12]);
+    (x1[14], x1[13]) = btf_32_add_sub_avx2_val(x1[14], x1[13]);
+    (x1[18], x1[29]) =
+        btf_32_avx2_type0_new_val(cospi_m16, cospi_p48, x1[18], x1[29], _r, cos_bit as i32);
+    (x1[19], x1[28]) =
+        btf_32_avx2_type0_new_val(cospi_m16, cospi_p48, x1[19], x1[28], _r, cos_bit as i32);
+    (x1[20], x1[27]) =
+        btf_32_avx2_type0_new_val(cospi_m48, cospi_m16, x1[20], x1[27], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type0_new_val(cospi_m48, cospi_m16, x1[21], x1[26], _r, cos_bit as i32);
+    (x1[32], x1[39]) = btf_32_add_sub_avx2_val(x1[32], x1[39]);
+    (x1[33], x1[38]) = btf_32_add_sub_avx2_val(x1[33], x1[38]);
+    (x1[34], x1[37]) = btf_32_add_sub_avx2_val(x1[34], x1[37]);
+    (x1[35], x1[36]) = btf_32_add_sub_avx2_val(x1[35], x1[36]);
+    (x1[47], x1[40]) = btf_32_add_sub_avx2_val(x1[47], x1[40]);
+    (x1[46], x1[41]) = btf_32_add_sub_avx2_val(x1[46], x1[41]);
+    (x1[45], x1[42]) = btf_32_add_sub_avx2_val(x1[45], x1[42]);
+    (x1[44], x1[43]) = btf_32_add_sub_avx2_val(x1[44], x1[43]);
+    (x1[48], x1[55]) = btf_32_add_sub_avx2_val(x1[48], x1[55]);
+    (x1[49], x1[54]) = btf_32_add_sub_avx2_val(x1[49], x1[54]);
+    (x1[50], x1[53]) = btf_32_add_sub_avx2_val(x1[50], x1[53]);
+    (x1[51], x1[52]) = btf_32_add_sub_avx2_val(x1[51], x1[52]);
+    (x1[63], x1[56]) = btf_32_add_sub_avx2_val(x1[63], x1[56]);
+    (x1[62], x1[57]) = btf_32_add_sub_avx2_val(x1[62], x1[57]);
+    (x1[61], x1[58]) = btf_32_add_sub_avx2_val(x1[61], x1[58]);
+    (x1[60], x1[59]) = btf_32_add_sub_avx2_val(x1[60], x1[59]);
     // stage 6
-    btf_32_avx2_type1(
-        *cospi.offset(56),
-        *cospi.offset(8),
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(7),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(24),
-        *cospi.offset(40),
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(9));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(10));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(13));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(14));
-    btf_32_avx2_type0(
-        -*cospi.offset(8),
-        *cospi.offset(56),
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(56),
-        -*cospi.offset(8),
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(40),
-        *cospi.offset(24),
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0(
-        -*cospi.offset(24),
-        -*cospi.offset(40),
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[0], x1[1]) =
+        btf_32_avx2_type0_new_val(cospi_p32, cospi_p32, x1[0], x1[1], _r, cos_bit as i32);
+    (x1[2], x1[3]) =
+        btf_32_avx2_type1_new_val(cospi_p48, cospi_p16, x1[2], x1[3], _r, cos_bit as i32);
+    (x1[4], x1[5]) = btf_32_add_sub_avx2_val(x1[4], x1[5]);
+    (x1[7], x1[6]) = btf_32_add_sub_avx2_val(x1[7], x1[6]);
+    (x1[9], x1[14]) =
+        btf_32_avx2_type0_new_val(cospi_m16, cospi_p48, x1[9], x1[14], _r, cos_bit as i32);
+    (x1[10], x1[13]) =
+        btf_32_avx2_type0_new_val(cospi_m48, cospi_m16, x1[10], x1[13], _r, cos_bit as i32);
+    (x1[16], x1[19]) = btf_32_add_sub_avx2_val(x1[16], x1[19]);
+    (x1[17], x1[18]) = btf_32_add_sub_avx2_val(x1[17], x1[18]);
+    (x1[23], x1[20]) = btf_32_add_sub_avx2_val(x1[23], x1[20]);
+    (x1[22], x1[21]) = btf_32_add_sub_avx2_val(x1[22], x1[21]);
+    (x1[24], x1[27]) = btf_32_add_sub_avx2_val(x1[24], x1[27]);
+    (x1[25], x1[26]) = btf_32_add_sub_avx2_val(x1[25], x1[26]);
+    (x1[31], x1[28]) = btf_32_add_sub_avx2_val(x1[31], x1[28]);
+    (x1[30], x1[29]) = btf_32_add_sub_avx2_val(x1[30], x1[29]);
+    (x1[34], x1[61]) =
+        btf_32_avx2_type0_new_val(cospi_m08, cospi_p56, x1[34], x1[61], _r, cos_bit as i32);
+    (x1[35], x1[60]) =
+        btf_32_avx2_type0_new_val(cospi_m08, cospi_p56, x1[35], x1[60], _r, cos_bit as i32);
+    (x1[36], x1[59]) =
+        btf_32_avx2_type0_new_val(cospi_m56, cospi_m08, x1[36], x1[59], _r, cos_bit as i32);
+    (x1[37], x1[58]) =
+        btf_32_avx2_type0_new_val(cospi_m56, cospi_m08, x1[37], x1[58], _r, cos_bit as i32);
+    (x1[42], x1[53]) =
+        btf_32_avx2_type0_new_val(cospi_m40, cospi_p24, x1[42], x1[53], _r, cos_bit as i32);
+    (x1[43], x1[52]) =
+        btf_32_avx2_type0_new_val(cospi_m40, cospi_p24, x1[43], x1[52], _r, cos_bit as i32);
+    (x1[44], x1[51]) =
+        btf_32_avx2_type0_new_val(cospi_m24, cospi_m40, x1[44], x1[51], _r, cos_bit as i32);
+    (x1[45], x1[50]) =
+        btf_32_avx2_type0_new_val(cospi_m24, cospi_m40, x1[45], x1[50], _r, cos_bit as i32);
     // stage 7
-    btf_32_avx2_type1(
-        *cospi.offset(60),
-        *cospi.offset(4),
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(15),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(28),
-        *cospi.offset(36),
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(44),
-        *cospi.offset(20),
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(12),
-        *cospi.offset(52),
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(17));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(18));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(20), x1.as_mut_ptr().offset(21));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(22));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(25));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(27), x1.as_mut_ptr().offset(26));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(29));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(30));
+    (x1[4], x1[7]) =
+        btf_32_avx2_type1_new_val(cospi_p56, cospi_p08, x1[4], x1[7], _r, cos_bit as i32);
+    (x1[5], x1[6]) =
+        btf_32_avx2_type1_new_val(cospi_p24, cospi_p40, x1[5], x1[6], _r, cos_bit as i32);
+    (x1[8], x1[9]) = btf_32_add_sub_avx2_val(x1[8], x1[9]);
+    (x1[11], x1[10]) = btf_32_add_sub_avx2_val(x1[11], x1[10]);
+    (x1[12], x1[13]) = btf_32_add_sub_avx2_val(x1[12], x1[13]);
+    (x1[15], x1[14]) = btf_32_add_sub_avx2_val(x1[15], x1[14]);
+    (x1[17], x1[30]) =
+        btf_32_avx2_type0_new_val(cospi_m08, cospi_p56, x1[17], x1[30], _r, cos_bit as i32);
+    (x1[18], x1[29]) =
+        btf_32_avx2_type0_new_val(cospi_m56, cospi_m08, x1[18], x1[29], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type0_new_val(cospi_m40, cospi_p24, x1[21], x1[26], _r, cos_bit as i32);
+    (x1[22], x1[25]) =
+        btf_32_avx2_type0_new_val(cospi_m24, cospi_m40, x1[22], x1[25], _r, cos_bit as i32);
+    (x1[32], x1[35]) = btf_32_add_sub_avx2_val(x1[32], x1[35]);
+    (x1[33], x1[34]) = btf_32_add_sub_avx2_val(x1[33], x1[34]);
+    (x1[39], x1[36]) = btf_32_add_sub_avx2_val(x1[39], x1[36]);
+    (x1[38], x1[37]) = btf_32_add_sub_avx2_val(x1[38], x1[37]);
+    (x1[40], x1[43]) = btf_32_add_sub_avx2_val(x1[40], x1[43]);
+    (x1[41], x1[42]) = btf_32_add_sub_avx2_val(x1[41], x1[42]);
+    (x1[47], x1[44]) = btf_32_add_sub_avx2_val(x1[47], x1[44]);
+    (x1[46], x1[45]) = btf_32_add_sub_avx2_val(x1[46], x1[45]);
+    (x1[48], x1[51]) = btf_32_add_sub_avx2_val(x1[48], x1[51]);
+    (x1[49], x1[50]) = btf_32_add_sub_avx2_val(x1[49], x1[50]);
+    (x1[55], x1[52]) = btf_32_add_sub_avx2_val(x1[55], x1[52]);
+    (x1[54], x1[53]) = btf_32_add_sub_avx2_val(x1[54], x1[53]);
+    (x1[56], x1[59]) = btf_32_add_sub_avx2_val(x1[56], x1[59]);
+    (x1[57], x1[58]) = btf_32_add_sub_avx2_val(x1[57], x1[58]);
+    (x1[63], x1[60]) = btf_32_add_sub_avx2_val(x1[63], x1[60]);
+    (x1[62], x1[61]) = btf_32_add_sub_avx2_val(x1[62], x1[61]);
     // stage 8
-    btf_32_avx2_type1(
-        *cospi.offset(62),
-        *cospi.offset(2),
-        x1.as_mut_ptr().offset(16),
-        x1.as_mut_ptr().offset(31),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(30),
-        *cospi.offset(34),
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(46),
-        *cospi.offset(18),
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(14),
-        *cospi.offset(50),
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(54),
-        *cospi.offset(10),
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(22),
-        *cospi.offset(42),
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(38),
-        *cospi.offset(26),
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1(
-        *cospi.offset(6),
-        *cospi.offset(58),
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
-        _r,
-        cos_bit as i32,
-    );
+    (x1[8], x1[15]) =
+        btf_32_avx2_type1_new_val(cospi_p60, cospi_p04, x1[8], x1[15], _r, cos_bit as i32);
+    (x1[9], x1[14]) =
+        btf_32_avx2_type1_new_val(cospi_p28, cospi_p36, x1[9], x1[14], _r, cos_bit as i32);
+    (x1[10], x1[13]) =
+        btf_32_avx2_type1_new_val(cospi_p44, cospi_p20, x1[10], x1[13], _r, cos_bit as i32);
+    (x1[11], x1[12]) =
+        btf_32_avx2_type1_new_val(cospi_p12, cospi_p52, x1[11], x1[12], _r, cos_bit as i32);
+    (x1[16], x1[17]) = btf_32_add_sub_avx2_val(x1[16], x1[17]);
+    (x1[19], x1[18]) = btf_32_add_sub_avx2_val(x1[19], x1[18]);
+    (x1[20], x1[21]) = btf_32_add_sub_avx2_val(x1[20], x1[21]);
+    (x1[23], x1[22]) = btf_32_add_sub_avx2_val(x1[23], x1[22]);
+    (x1[24], x1[25]) = btf_32_add_sub_avx2_val(x1[24], x1[25]);
+    (x1[27], x1[26]) = btf_32_add_sub_avx2_val(x1[27], x1[26]);
+    (x1[28], x1[29]) = btf_32_add_sub_avx2_val(x1[28], x1[29]);
+    (x1[31], x1[30]) = btf_32_add_sub_avx2_val(x1[31], x1[30]);
+    (x1[33], x1[62]) =
+        btf_32_avx2_type0_new_val(cospi_m04, cospi_p60, x1[33], x1[62], _r, cos_bit as i32);
+    (x1[34], x1[61]) =
+        btf_32_avx2_type0_new_val(cospi_m60, cospi_m04, x1[34], x1[61], _r, cos_bit as i32);
+    (x1[37], x1[58]) =
+        btf_32_avx2_type0_new_val(cospi_m36, cospi_p28, x1[37], x1[58], _r, cos_bit as i32);
+    (x1[38], x1[57]) =
+        btf_32_avx2_type0_new_val(cospi_m28, cospi_m36, x1[38], x1[57], _r, cos_bit as i32);
+    (x1[41], x1[54]) =
+        btf_32_avx2_type0_new_val(cospi_m20, cospi_p44, x1[41], x1[54], _r, cos_bit as i32);
+    (x1[42], x1[53]) =
+        btf_32_avx2_type0_new_val(cospi_m44, cospi_m20, x1[42], x1[53], _r, cos_bit as i32);
+    (x1[45], x1[50]) =
+        btf_32_avx2_type0_new_val(cospi_m52, cospi_p12, x1[45], x1[50], _r, cos_bit as i32);
+    (x1[46], x1[49]) =
+        btf_32_avx2_type0_new_val(cospi_m12, cospi_m52, x1[46], x1[49], _r, cos_bit as i32);
     // stage 9
-    *output = x1[0];
-    *output.offset(1) = x1[16];
-    *output.offset(2) = x1[8];
-    *output.offset(3) = x1[24];
-    *output.offset(4) = x1[4];
-    *output.offset(5) = x1[20];
-    *output.offset(6) = x1[12];
-    *output.offset(7) = x1[28];
-    *output.offset(8) = x1[2];
-    *output.offset(9) = x1[18];
-    *output.offset(10) = x1[10];
-    *output.offset(11) = x1[26];
-    *output.offset(12) = x1[6];
-    *output.offset(13) = x1[22];
-    *output.offset(14) = x1[14];
-    *output.offset(15) = x1[30];
-    *output.offset(16) = x1[1];
-    *output.offset(17) = x1[17];
-    *output.offset(18) = x1[9];
-    *output.offset(19) = x1[25];
-    *output.offset(20) = x1[5];
-    *output.offset(21) = x1[21];
-    *output.offset(22) = x1[13];
-    *output.offset(23) = x1[29];
-    *output.offset(24) = x1[3];
-    *output.offset(25) = x1[19];
-    *output.offset(26) = x1[11];
-    *output.offset(27) = x1[27];
-    *output.offset(28) = x1[7];
-    *output.offset(29) = x1[23];
-    *output.offset(30) = x1[15];
-    *output.offset(31) = x1[31];
+    (x1[16], x1[31]) =
+        btf_32_avx2_type1_new_val(cospi_p62, cospi_p02, x1[16], x1[31], _r, cos_bit as i32);
+    (x1[17], x1[30]) =
+        btf_32_avx2_type1_new_val(cospi_p30, cospi_p34, x1[17], x1[30], _r, cos_bit as i32);
+    (x1[18], x1[29]) =
+        btf_32_avx2_type1_new_val(cospi_p46, cospi_p18, x1[18], x1[29], _r, cos_bit as i32);
+    (x1[19], x1[28]) =
+        btf_32_avx2_type1_new_val(cospi_p14, cospi_p50, x1[19], x1[28], _r, cos_bit as i32);
+    (x1[20], x1[27]) =
+        btf_32_avx2_type1_new_val(cospi_p54, cospi_p10, x1[20], x1[27], _r, cos_bit as i32);
+    (x1[21], x1[26]) =
+        btf_32_avx2_type1_new_val(cospi_p22, cospi_p42, x1[21], x1[26], _r, cos_bit as i32);
+    (x1[22], x1[25]) =
+        btf_32_avx2_type1_new_val(cospi_p38, cospi_p26, x1[22], x1[25], _r, cos_bit as i32);
+    (x1[23], x1[24]) =
+        btf_32_avx2_type1_new_val(cospi_p06, cospi_p58, x1[23], x1[24], _r, cos_bit as i32);
+    (x1[32], x1[33]) = btf_32_add_sub_avx2_val(x1[32], x1[33]);
+    (x1[35], x1[34]) = btf_32_add_sub_avx2_val(x1[35], x1[34]);
+    (x1[36], x1[37]) = btf_32_add_sub_avx2_val(x1[36], x1[37]);
+    (x1[39], x1[38]) = btf_32_add_sub_avx2_val(x1[39], x1[38]);
+    (x1[40], x1[41]) = btf_32_add_sub_avx2_val(x1[40], x1[41]);
+    (x1[43], x1[42]) = btf_32_add_sub_avx2_val(x1[43], x1[42]);
+    (x1[44], x1[45]) = btf_32_add_sub_avx2_val(x1[44], x1[45]);
+    (x1[47], x1[46]) = btf_32_add_sub_avx2_val(x1[47], x1[46]);
+    (x1[48], x1[49]) = btf_32_add_sub_avx2_val(x1[48], x1[49]);
+    (x1[51], x1[50]) = btf_32_add_sub_avx2_val(x1[51], x1[50]);
+    (x1[52], x1[53]) = btf_32_add_sub_avx2_val(x1[52], x1[53]);
+    (x1[55], x1[54]) = btf_32_add_sub_avx2_val(x1[55], x1[54]);
+    (x1[56], x1[57]) = btf_32_add_sub_avx2_val(x1[56], x1[57]);
+    (x1[59], x1[58]) = btf_32_add_sub_avx2_val(x1[59], x1[58]);
+    (x1[60], x1[61]) = btf_32_add_sub_avx2_val(x1[60], x1[61]);
+    (x1[63], x1[62]) = btf_32_add_sub_avx2_val(x1[63], x1[62]);
+    // stage 10
+    (x1[32], x1[63]) =
+        btf_32_avx2_type1_new_val(cospi_p63, cospi_p01, x1[32], x1[63], _r, cos_bit as i32);
+    (x1[33], x1[62]) =
+        btf_32_avx2_type1_new_val(cospi_p31, cospi_p33, x1[33], x1[62], _r, cos_bit as i32);
+    (x1[34], x1[61]) =
+        btf_32_avx2_type1_new_val(cospi_p47, cospi_p17, x1[34], x1[61], _r, cos_bit as i32);
+    (x1[35], x1[60]) =
+        btf_32_avx2_type1_new_val(cospi_p15, cospi_p49, x1[35], x1[60], _r, cos_bit as i32);
+    (x1[36], x1[59]) =
+        btf_32_avx2_type1_new_val(cospi_p55, cospi_p09, x1[36], x1[59], _r, cos_bit as i32);
+    (x1[37], x1[58]) =
+        btf_32_avx2_type1_new_val(cospi_p23, cospi_p41, x1[37], x1[58], _r, cos_bit as i32);
+    (x1[38], x1[57]) =
+        btf_32_avx2_type1_new_val(cospi_p39, cospi_p25, x1[38], x1[57], _r, cos_bit as i32);
+    (x1[39], x1[56]) =
+        btf_32_avx2_type1_new_val(cospi_p07, cospi_p57, x1[39], x1[56], _r, cos_bit as i32);
+    (x1[40], x1[55]) =
+        btf_32_avx2_type1_new_val(cospi_p59, cospi_p05, x1[40], x1[55], _r, cos_bit as i32);
+    (x1[41], x1[54]) =
+        btf_32_avx2_type1_new_val(cospi_p27, cospi_p37, x1[41], x1[54], _r, cos_bit as i32);
+    (x1[42], x1[53]) =
+        btf_32_avx2_type1_new_val(cospi_p43, cospi_p21, x1[42], x1[53], _r, cos_bit as i32);
+    (x1[43], x1[52]) =
+        btf_32_avx2_type1_new_val(cospi_p11, cospi_p53, x1[43], x1[52], _r, cos_bit as i32);
+    (x1[44], x1[51]) =
+        btf_32_avx2_type1_new_val(cospi_p51, cospi_p13, x1[44], x1[51], _r, cos_bit as i32);
+    (x1[45], x1[50]) =
+        btf_32_avx2_type1_new_val(cospi_p19, cospi_p45, x1[45], x1[50], _r, cos_bit as i32);
+    (x1[46], x1[49]) =
+        btf_32_avx2_type1_new_val(cospi_p35, cospi_p29, x1[46], x1[49], _r, cos_bit as i32);
+    (x1[47], x1[48]) =
+        btf_32_avx2_type1_new_val(cospi_p03, cospi_p61, x1[47], x1[48], _r, cos_bit as i32);
+    // stage 11
+    output[0] = x1[0];
+    output[1] = x1[32];
+    output[2] = x1[16];
+    output[3] = x1[48];
+    output[4] = x1[8];
+    output[5] = x1[40];
+    output[6] = x1[24];
+    output[7] = x1[56];
+    output[8] = x1[4];
+    output[9] = x1[36];
+    output[10] = x1[20];
+    output[11] = x1[52];
+    output[12] = x1[12];
+    output[13] = x1[44];
+    output[14] = x1[28];
+    output[15] = x1[60];
+    output[16] = x1[2];
+    output[17] = x1[34];
+    output[18] = x1[18];
+    output[19] = x1[50];
+    output[20] = x1[10];
+    output[21] = x1[42];
+    output[22] = x1[26];
+    output[23] = x1[58];
+    output[24] = x1[6];
+    output[25] = x1[38];
+    output[26] = x1[22];
+    output[27] = x1[54];
+    output[28] = x1[14];
+    output[29] = x1[46];
+    output[30] = x1[30];
+    output[31] = x1[62];
+    output[32] = x1[1];
+    output[33] = x1[33];
+    output[34] = x1[17];
+    output[35] = x1[49];
+    output[36] = x1[9];
+    output[37] = x1[41];
+    output[38] = x1[25];
+    output[39] = x1[57];
+    output[40] = x1[5];
+    output[41] = x1[37];
+    output[42] = x1[21];
+    output[43] = x1[53];
+    output[44] = x1[13];
+    output[45] = x1[45];
+    output[46] = x1[29];
+    output[47] = x1[61];
+    output[48] = x1[3];
+    output[49] = x1[35];
+    output[50] = x1[19];
+    output[51] = x1[51];
+    output[52] = x1[11];
+    output[53] = x1[43];
+    output[54] = x1[27];
+    output[55] = x1[59];
+    output[56] = x1[7];
+    output[57] = x1[39];
+    output[58] = x1[23];
+    output[59] = x1[55];
+    output[60] = x1[15];
+    output[61] = x1[47];
+    output[62] = x1[31];
+    output[63] = x1[63];
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fdct64_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 64 `__m256i`), `output` (>= 64 `__m256i`).
+    let input_v: [__m256i; 64] = core::ptr::read(input as *const [__m256i; 64]);
+    fdct64_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 64]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fadst16x16_new_avx2_core(input: &[__m256i; 16], output: &mut [__m256i; 16], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
+    let __zero: __m256i = _mm256_setzero_si256();
     let _r: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32: __m256i = _mm256_set1_epi32(-*cospi.offset(32));
-    let mut cospi_p32: __m256i = _mm256_set1_epi32(*cospi.offset(32));
-    let mut cospi_m16: __m256i = _mm256_set1_epi32(-*cospi.offset(16));
-    let mut cospi_p48: __m256i = _mm256_set1_epi32(*cospi.offset(48));
-    let mut cospi_m48: __m256i = _mm256_set1_epi32(-*cospi.offset(48));
-    let mut cospi_p16: __m256i = _mm256_set1_epi32(*cospi.offset(16));
-    let mut cospi_m08: __m256i = _mm256_set1_epi32(-*cospi.offset(8));
-    let mut cospi_p56: __m256i = _mm256_set1_epi32(*cospi.offset(56));
-    let mut cospi_m56: __m256i = _mm256_set1_epi32(-*cospi.offset(56));
-    let mut cospi_m40: __m256i = _mm256_set1_epi32(-*cospi.offset(40));
-    let mut cospi_p24: __m256i = _mm256_set1_epi32(*cospi.offset(24));
-    let mut cospi_m24: __m256i = _mm256_set1_epi32(-*cospi.offset(24));
-    let mut cospi_p08: __m256i = _mm256_set1_epi32(*cospi.offset(8));
-    let mut cospi_p40: __m256i = _mm256_set1_epi32(*cospi.offset(40));
-    let mut cospi_p60: __m256i = _mm256_set1_epi32(*cospi.offset(60));
-    let mut cospi_p04: __m256i = _mm256_set1_epi32(*cospi.offset(4));
-    let mut cospi_p28: __m256i = _mm256_set1_epi32(*cospi.offset(28));
-    let mut cospi_p36: __m256i = _mm256_set1_epi32(*cospi.offset(36));
-    let mut cospi_p44: __m256i = _mm256_set1_epi32(*cospi.offset(44));
-    let mut cospi_p20: __m256i = _mm256_set1_epi32(*cospi.offset(20));
-    let mut cospi_p12: __m256i = _mm256_set1_epi32(*cospi.offset(12));
-    let mut cospi_p52: __m256i = _mm256_set1_epi32(*cospi.offset(52));
-    let mut cospi_m04: __m256i = _mm256_set1_epi32(-*cospi.offset(4));
-    let mut cospi_m60: __m256i = _mm256_set1_epi32(-*cospi.offset(60));
-    let mut cospi_m36: __m256i = _mm256_set1_epi32(-*cospi.offset(36));
-    let mut cospi_m28: __m256i = _mm256_set1_epi32(-*cospi.offset(28));
-    let mut cospi_m20: __m256i = _mm256_set1_epi32(-*cospi.offset(20));
-    let mut cospi_m44: __m256i = _mm256_set1_epi32(-*cospi.offset(44));
-    let mut cospi_m52: __m256i = _mm256_set1_epi32(-*cospi.offset(52));
-    let mut cospi_m12: __m256i = _mm256_set1_epi32(-*cospi.offset(12));
-    let mut cospi_p62: __m256i = _mm256_set1_epi32(*cospi.offset(62));
-    let mut cospi_p02: __m256i = _mm256_set1_epi32(*cospi.offset(2));
-    let mut cospi_p30: __m256i = _mm256_set1_epi32(*cospi.offset(30));
-    let mut cospi_p34: __m256i = _mm256_set1_epi32(*cospi.offset(34));
-    let mut cospi_p46: __m256i = _mm256_set1_epi32(*cospi.offset(46));
-    let mut cospi_p18: __m256i = _mm256_set1_epi32(*cospi.offset(18));
-    let mut cospi_p14: __m256i = _mm256_set1_epi32(*cospi.offset(14));
-    let mut cospi_p50: __m256i = _mm256_set1_epi32(*cospi.offset(50));
-    let mut cospi_p54: __m256i = _mm256_set1_epi32(*cospi.offset(54));
-    let mut cospi_p10: __m256i = _mm256_set1_epi32(*cospi.offset(10));
-    let mut cospi_p22: __m256i = _mm256_set1_epi32(*cospi.offset(22));
-    let mut cospi_p42: __m256i = _mm256_set1_epi32(*cospi.offset(42));
-    let mut cospi_p38: __m256i = _mm256_set1_epi32(*cospi.offset(38));
-    let mut cospi_p26: __m256i = _mm256_set1_epi32(*cospi.offset(26));
-    let mut cospi_p06: __m256i = _mm256_set1_epi32(*cospi.offset(6));
-    let mut cospi_p58: __m256i = _mm256_set1_epi32(*cospi.offset(58));
-    let mut cospi_p63: __m256i = _mm256_set1_epi32(*cospi.offset(63));
-    let mut cospi_p01: __m256i = _mm256_set1_epi32(*cospi.offset(1));
-    let mut cospi_p31: __m256i = _mm256_set1_epi32(*cospi.offset(31));
-    let mut cospi_p33: __m256i = _mm256_set1_epi32(*cospi.offset(33));
-    let mut cospi_p47: __m256i = _mm256_set1_epi32(*cospi.offset(47));
-    let mut cospi_p17: __m256i = _mm256_set1_epi32(*cospi.offset(17));
-    let mut cospi_p15: __m256i = _mm256_set1_epi32(*cospi.offset(15));
-    let mut cospi_p49: __m256i = _mm256_set1_epi32(*cospi.offset(49));
-    let mut cospi_p55: __m256i = _mm256_set1_epi32(*cospi.offset(55));
-    let mut cospi_p09: __m256i = _mm256_set1_epi32(*cospi.offset(9));
-    let mut cospi_p23: __m256i = _mm256_set1_epi32(*cospi.offset(23));
-    let mut cospi_p41: __m256i = _mm256_set1_epi32(*cospi.offset(41));
-    let mut cospi_p39: __m256i = _mm256_set1_epi32(*cospi.offset(39));
-    let mut cospi_p25: __m256i = _mm256_set1_epi32(*cospi.offset(25));
-    let mut cospi_p07: __m256i = _mm256_set1_epi32(*cospi.offset(7));
-    let mut cospi_p57: __m256i = _mm256_set1_epi32(*cospi.offset(57));
-    let mut cospi_p59: __m256i = _mm256_set1_epi32(*cospi.offset(59));
-    let mut cospi_p05: __m256i = _mm256_set1_epi32(*cospi.offset(5));
-    let mut cospi_p27: __m256i = _mm256_set1_epi32(*cospi.offset(27));
-    let mut cospi_p37: __m256i = _mm256_set1_epi32(*cospi.offset(37));
-    let mut cospi_p43: __m256i = _mm256_set1_epi32(*cospi.offset(43));
-    let mut cospi_p21: __m256i = _mm256_set1_epi32(*cospi.offset(21));
-    let mut cospi_p11: __m256i = _mm256_set1_epi32(*cospi.offset(11));
-    let mut cospi_p53: __m256i = _mm256_set1_epi32(*cospi.offset(53));
-    let mut cospi_p51: __m256i = _mm256_set1_epi32(*cospi.offset(51));
-    let mut cospi_p13: __m256i = _mm256_set1_epi32(*cospi.offset(13));
-    let mut cospi_p19: __m256i = _mm256_set1_epi32(*cospi.offset(19));
-    let mut cospi_p45: __m256i = _mm256_set1_epi32(*cospi.offset(45));
-    let mut cospi_p35: __m256i = _mm256_set1_epi32(*cospi.offset(35));
-    let mut cospi_p29: __m256i = _mm256_set1_epi32(*cospi.offset(29));
-    let mut cospi_p03: __m256i = _mm256_set1_epi32(*cospi.offset(3));
-    let mut cospi_p61: __m256i = _mm256_set1_epi32(*cospi.offset(61));
+    let mut cospi_p32_p32: __m256i = pair_set_w16_epi16(cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_m32: __m256i = pair_set_w16_epi16(cospi[32] as i16, -cospi[32] as i16);
+    let mut cospi_p16_p48: __m256i = pair_set_w16_epi16(cospi[16] as i16, cospi[48] as i16);
+    let mut cospi_p48_m16: __m256i = pair_set_w16_epi16(cospi[48] as i16, -cospi[16] as i16);
+    let mut cospi_m48_p16: __m256i = pair_set_w16_epi16(-cospi[48] as i16, cospi[16] as i16);
+    let mut cospi_p08_p56: __m256i = pair_set_w16_epi16(cospi[8] as i16, cospi[56] as i16);
+    let mut cospi_p56_m08: __m256i = pair_set_w16_epi16(cospi[56] as i16, -cospi[8] as i16);
+    let mut cospi_p40_p24: __m256i = pair_set_w16_epi16(cospi[40] as i16, cospi[24] as i16);
+    let mut cospi_p24_m40: __m256i = pair_set_w16_epi16(cospi[24] as i16, -cospi[40] as i16);
+    let mut cospi_m56_p08: __m256i = pair_set_w16_epi16(-cospi[56] as i16, cospi[8] as i16);
+    let mut cospi_m24_p40: __m256i = pair_set_w16_epi16(-cospi[24] as i16, cospi[40] as i16);
+    let mut cospi_p02_p62: __m256i = pair_set_w16_epi16(cospi[2] as i16, cospi[62] as i16);
+    let mut cospi_p62_m02: __m256i = pair_set_w16_epi16(cospi[62] as i16, -cospi[2] as i16);
+    let mut cospi_p10_p54: __m256i = pair_set_w16_epi16(cospi[10] as i16, cospi[54] as i16);
+    let mut cospi_p54_m10: __m256i = pair_set_w16_epi16(cospi[54] as i16, -cospi[10] as i16);
+    let mut cospi_p18_p46: __m256i = pair_set_w16_epi16(cospi[18] as i16, cospi[46] as i16);
+    let mut cospi_p46_m18: __m256i = pair_set_w16_epi16(cospi[46] as i16, -cospi[18] as i16);
+    let mut cospi_p26_p38: __m256i = pair_set_w16_epi16(cospi[26] as i16, cospi[38] as i16);
+    let mut cospi_p38_m26: __m256i = pair_set_w16_epi16(cospi[38] as i16, -cospi[26] as i16);
+    let mut cospi_p34_p30: __m256i = pair_set_w16_epi16(cospi[34] as i16, cospi[30] as i16);
+    let mut cospi_p30_m34: __m256i = pair_set_w16_epi16(cospi[30] as i16, -cospi[34] as i16);
+    let mut cospi_p42_p22: __m256i = pair_set_w16_epi16(cospi[42] as i16, cospi[22] as i16);
+    let mut cospi_p22_m42: __m256i = pair_set_w16_epi16(cospi[22] as i16, -cospi[42] as i16);
+    let mut cospi_p50_p14: __m256i = pair_set_w16_epi16(cospi[50] as i16, cospi[14] as i16);
+    let mut cospi_p14_m50: __m256i = pair_set_w16_epi16(cospi[14] as i16, -cospi[50] as i16);
+    let mut cospi_p58_p06: __m256i = pair_set_w16_epi16(cospi[58] as i16, cospi[6] as i16);
+    let mut cospi_p06_m58: __m256i = pair_set_w16_epi16(cospi[6] as i16, -cospi[58] as i16);
     // stage 1
-    let mut x1: [__m256i; 64] = core::mem::zeroed();
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(63),
-        *input,
-        *input.offset(63),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(1),
-        x1.as_mut_ptr().offset(62),
-        *input.offset(1),
-        *input.offset(62),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(61),
-        *input.offset(2),
-        *input.offset(61),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(3),
-        x1.as_mut_ptr().offset(60),
-        *input.offset(3),
-        *input.offset(60),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(59),
-        *input.offset(4),
-        *input.offset(59),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(58),
-        *input.offset(5),
-        *input.offset(58),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(57),
-        *input.offset(6),
-        *input.offset(57),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(7),
-        x1.as_mut_ptr().offset(56),
-        *input.offset(7),
-        *input.offset(56),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(55),
-        *input.offset(8),
-        *input.offset(55),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(54),
-        *input.offset(9),
-        *input.offset(54),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(53),
-        *input.offset(10),
-        *input.offset(53),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(52),
-        *input.offset(11),
-        *input.offset(52),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(12),
-        x1.as_mut_ptr().offset(51),
-        *input.offset(12),
-        *input.offset(51),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(13),
-        x1.as_mut_ptr().offset(50),
-        *input.offset(13),
-        *input.offset(50),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(49),
-        *input.offset(14),
-        *input.offset(49),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(15),
-        x1.as_mut_ptr().offset(48),
-        *input.offset(15),
-        *input.offset(48),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(16),
-        x1.as_mut_ptr().offset(47),
-        *input.offset(16),
-        *input.offset(47),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(46),
-        *input.offset(17),
-        *input.offset(46),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(45),
-        *input.offset(18),
-        *input.offset(45),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(44),
-        *input.offset(19),
-        *input.offset(44),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(43),
-        *input.offset(20),
-        *input.offset(43),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(42),
-        *input.offset(21),
-        *input.offset(42),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(41),
-        *input.offset(22),
-        *input.offset(41),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(40),
-        *input.offset(23),
-        *input.offset(40),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(24),
-        x1.as_mut_ptr().offset(39),
-        *input.offset(24),
-        *input.offset(39),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(25),
-        x1.as_mut_ptr().offset(38),
-        *input.offset(25),
-        *input.offset(38),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(26),
-        x1.as_mut_ptr().offset(37),
-        *input.offset(26),
-        *input.offset(37),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(27),
-        x1.as_mut_ptr().offset(36),
-        *input.offset(27),
-        *input.offset(36),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(28),
-        x1.as_mut_ptr().offset(35),
-        *input.offset(28),
-        *input.offset(35),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(29),
-        x1.as_mut_ptr().offset(34),
-        *input.offset(29),
-        *input.offset(34),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(30),
-        x1.as_mut_ptr().offset(33),
-        *input.offset(30),
-        *input.offset(33),
-    );
-    btf_32_add_sub_out_avx2(
-        x1.as_mut_ptr().offset(31),
-        x1.as_mut_ptr().offset(32),
-        *input.offset(31),
-        *input.offset(32),
-    );
+    let mut x1: [__m256i; 16] = [_mm256_setzero_si256(); 16];
+    x1[0] = input[0];
+    x1[1] = _mm256_subs_epi16(__zero, input[15]);
+    x1[2] = _mm256_subs_epi16(__zero, input[7]);
+    x1[3] = input[8];
+    x1[4] = _mm256_subs_epi16(__zero, input[3]);
+    x1[5] = input[12];
+    x1[6] = input[4];
+    x1[7] = _mm256_subs_epi16(__zero, input[11]);
+    x1[8] = _mm256_subs_epi16(__zero, input[1]);
+    x1[9] = input[14];
+    x1[10] = input[6];
+    x1[11] = _mm256_subs_epi16(__zero, input[9]);
+    x1[12] = input[2];
+    x1[13] = _mm256_subs_epi16(__zero, input[13]);
+    x1[14] = _mm256_subs_epi16(__zero, input[5]);
+    x1[15] = input[10];
     // stage 2
-    btf_32_add_sub_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(31));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(30));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(29));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(28));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(27));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(26));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(6), x1.as_mut_ptr().offset(25));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(24));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(23));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(22));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(10), x1.as_mut_ptr().offset(21));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(20));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(19));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(13), x1.as_mut_ptr().offset(18));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(14), x1.as_mut_ptr().offset(17));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(16));
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(40),
-        x1.as_mut_ptr().offset(55),
+    (x1[2], x1[3]) = btf_16_w16_avx2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x1[2],
+        x1[3],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
+    (x1[6], x1[7]) = btf_16_w16_avx2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x1[6],
+        x1[7],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
+    (x1[10], x1[11]) = btf_16_w16_avx2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x1[10],
+        x1[11],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(44),
-        x1.as_mut_ptr().offset(51),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(46),
-        x1.as_mut_ptr().offset(49),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(47),
-        x1.as_mut_ptr().offset(48),
+    (x1[14], x1[15]) = btf_16_w16_avx2_val(
+        cospi_p32_p32,
+        cospi_p32_m32,
+        x1[14],
+        x1[15],
         _r,
         cos_bit as i32,
     );
     // stage 3
-    btf_32_add_sub_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(15));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(14));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(13));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(12));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(11));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(10));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(6), x1.as_mut_ptr().offset(9));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(8));
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(47));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(33), x1.as_mut_ptr().offset(46));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(34), x1.as_mut_ptr().offset(45));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(35), x1.as_mut_ptr().offset(44));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(36), x1.as_mut_ptr().offset(43));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(37), x1.as_mut_ptr().offset(42));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(38), x1.as_mut_ptr().offset(41));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(39), x1.as_mut_ptr().offset(40));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(48));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(62), x1.as_mut_ptr().offset(49));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(61), x1.as_mut_ptr().offset(50));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(60), x1.as_mut_ptr().offset(51));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(59), x1.as_mut_ptr().offset(52));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(58), x1.as_mut_ptr().offset(53));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(57), x1.as_mut_ptr().offset(54));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(56), x1.as_mut_ptr().offset(55));
+    (x1[0], x1[2]) = btf_16_adds_subs_avx2_val(x1[0], x1[2]);
+    (x1[1], x1[3]) = btf_16_adds_subs_avx2_val(x1[1], x1[3]);
+    (x1[4], x1[6]) = btf_16_adds_subs_avx2_val(x1[4], x1[6]);
+    (x1[5], x1[7]) = btf_16_adds_subs_avx2_val(x1[5], x1[7]);
+    (x1[8], x1[10]) = btf_16_adds_subs_avx2_val(x1[8], x1[10]);
+    (x1[9], x1[11]) = btf_16_adds_subs_avx2_val(x1[9], x1[11]);
+    (x1[12], x1[14]) = btf_16_adds_subs_avx2_val(x1[12], x1[14]);
+    (x1[13], x1[15]) = btf_16_adds_subs_avx2_val(x1[13], x1[15]);
     // stage 4
-    btf_32_add_sub_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(7));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(6));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(5));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(4));
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+    (x1[4], x1[5]) = btf_16_w16_avx2_val(
+        cospi_p16_p48,
+        cospi_p48_m16,
+        x1[4],
+        x1[5],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
+    (x1[6], x1[7]) = btf_16_w16_avx2_val(
+        cospi_m48_p16,
+        cospi_p16_p48,
+        x1[6],
+        x1[7],
         _r,
         cos_bit as i32,
     );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(23));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(22));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(18), x1.as_mut_ptr().offset(21));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(20));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(24));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(25));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(29), x1.as_mut_ptr().offset(26));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(27));
-    btf_32_avx2_type0_new(
-        cospi_m16,
-        cospi_p48,
-        x1.as_mut_ptr().offset(36),
-        x1.as_mut_ptr().offset(59),
+    (x1[12], x1[13]) = btf_16_w16_avx2_val(
+        cospi_p16_p48,
+        cospi_p48_m16,
+        x1[12],
+        x1[13],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m16,
-        cospi_p48,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m16,
-        cospi_p48,
-        x1.as_mut_ptr().offset(38),
-        x1.as_mut_ptr().offset(57),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m16,
-        cospi_p48,
-        x1.as_mut_ptr().offset(39),
-        x1.as_mut_ptr().offset(56),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m48,
-        cospi_m16,
-        x1.as_mut_ptr().offset(40),
-        x1.as_mut_ptr().offset(55),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m48,
-        cospi_m16,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m48,
-        cospi_m16,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m48,
-        cospi_m16,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
+    (x1[14], x1[15]) = btf_16_w16_avx2_val(
+        cospi_m48_p16,
+        cospi_p16_p48,
+        x1[14],
+        x1[15],
         _r,
         cos_bit as i32,
     );
     // stage 5
-    btf_32_add_sub_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(3));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(2));
-    btf_32_avx2_type0_new(
-        cospi_m32,
-        cospi_p32,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(11));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(10));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(12));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(14), x1.as_mut_ptr().offset(13));
-    btf_32_avx2_type0_new(
-        cospi_m16,
-        cospi_p48,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m16,
-        cospi_p48,
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m48,
-        cospi_m16,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m48,
-        cospi_m16,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(39));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(33), x1.as_mut_ptr().offset(38));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(34), x1.as_mut_ptr().offset(37));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(35), x1.as_mut_ptr().offset(36));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(47), x1.as_mut_ptr().offset(40));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(46), x1.as_mut_ptr().offset(41));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(45), x1.as_mut_ptr().offset(42));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(44), x1.as_mut_ptr().offset(43));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(48), x1.as_mut_ptr().offset(55));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(49), x1.as_mut_ptr().offset(54));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(50), x1.as_mut_ptr().offset(53));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(51), x1.as_mut_ptr().offset(52));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(56));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(62), x1.as_mut_ptr().offset(57));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(61), x1.as_mut_ptr().offset(58));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(60), x1.as_mut_ptr().offset(59));
+    (x1[0], x1[4]) = btf_16_adds_subs_avx2_val(x1[0], x1[4]);
+    (x1[1], x1[5]) = btf_16_adds_subs_avx2_val(x1[1], x1[5]);
+    (x1[2], x1[6]) = btf_16_adds_subs_avx2_val(x1[2], x1[6]);
+    (x1[3], x1[7]) = btf_16_adds_subs_avx2_val(x1[3], x1[7]);
+    (x1[8], x1[12]) = btf_16_adds_subs_avx2_val(x1[8], x1[12]);
+    (x1[9], x1[13]) = btf_16_adds_subs_avx2_val(x1[9], x1[13]);
+    (x1[10], x1[14]) = btf_16_adds_subs_avx2_val(x1[10], x1[14]);
+    (x1[11], x1[15]) = btf_16_adds_subs_avx2_val(x1[11], x1[15]);
     // stage 6
-    btf_32_avx2_type0_new(
-        cospi_p32,
-        cospi_p32,
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(1),
+    (x1[8], x1[9]) = btf_16_w16_avx2_val(
+        cospi_p08_p56,
+        cospi_p56_m08,
+        x1[8],
+        x1[9],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type1_new(
-        cospi_p48,
-        cospi_p16,
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
+    (x1[10], x1[11]) = btf_16_w16_avx2_val(
+        cospi_p40_p24,
+        cospi_p24_m40,
+        x1[10],
+        x1[11],
         _r,
         cos_bit as i32,
     );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(5));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(6));
-    btf_32_avx2_type0_new(
-        cospi_m16,
-        cospi_p48,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
+    (x1[12], x1[13]) = btf_16_w16_avx2_val(
+        cospi_m56_p08,
+        cospi_p08_p56,
+        x1[12],
+        x1[13],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m48,
-        cospi_m16,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(19));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(17), x1.as_mut_ptr().offset(18));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(20));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(22), x1.as_mut_ptr().offset(21));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(27));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(25), x1.as_mut_ptr().offset(26));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(28));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(30), x1.as_mut_ptr().offset(29));
-    btf_32_avx2_type0_new(
-        cospi_m08,
-        cospi_p56,
-        x1.as_mut_ptr().offset(34),
-        x1.as_mut_ptr().offset(61),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m08,
-        cospi_p56,
-        x1.as_mut_ptr().offset(35),
-        x1.as_mut_ptr().offset(60),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m56,
-        cospi_m08,
-        x1.as_mut_ptr().offset(36),
-        x1.as_mut_ptr().offset(59),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m56,
-        cospi_m08,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m40,
-        cospi_p24,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m40,
-        cospi_p24,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m24,
-        cospi_m40,
-        x1.as_mut_ptr().offset(44),
-        x1.as_mut_ptr().offset(51),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m24,
-        cospi_m40,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
+    (x1[14], x1[15]) = btf_16_w16_avx2_val(
+        cospi_m24_p40,
+        cospi_p40_p24,
+        x1[14],
+        x1[15],
         _r,
         cos_bit as i32,
     );
     // stage 7
-    btf_32_avx2_type1_new(
-        cospi_p56,
-        cospi_p08,
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(7),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p24,
-        cospi_p40,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(9));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(10));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(13));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(15), x1.as_mut_ptr().offset(14));
-    btf_32_avx2_type0_new(
-        cospi_m08,
-        cospi_p56,
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m56,
-        cospi_m08,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m40,
-        cospi_p24,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m24,
-        cospi_m40,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(35));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(33), x1.as_mut_ptr().offset(34));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(39), x1.as_mut_ptr().offset(36));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(38), x1.as_mut_ptr().offset(37));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(40), x1.as_mut_ptr().offset(43));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(41), x1.as_mut_ptr().offset(42));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(47), x1.as_mut_ptr().offset(44));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(46), x1.as_mut_ptr().offset(45));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(48), x1.as_mut_ptr().offset(51));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(49), x1.as_mut_ptr().offset(50));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(55), x1.as_mut_ptr().offset(52));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(54), x1.as_mut_ptr().offset(53));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(56), x1.as_mut_ptr().offset(59));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(57), x1.as_mut_ptr().offset(58));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(60));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(62), x1.as_mut_ptr().offset(61));
+    (x1[0], x1[8]) = btf_16_adds_subs_avx2_val(x1[0], x1[8]);
+    (x1[1], x1[9]) = btf_16_adds_subs_avx2_val(x1[1], x1[9]);
+    (x1[2], x1[10]) = btf_16_adds_subs_avx2_val(x1[2], x1[10]);
+    (x1[3], x1[11]) = btf_16_adds_subs_avx2_val(x1[3], x1[11]);
+    (x1[4], x1[12]) = btf_16_adds_subs_avx2_val(x1[4], x1[12]);
+    (x1[5], x1[13]) = btf_16_adds_subs_avx2_val(x1[5], x1[13]);
+    (x1[6], x1[14]) = btf_16_adds_subs_avx2_val(x1[6], x1[14]);
+    (x1[7], x1[15]) = btf_16_adds_subs_avx2_val(x1[7], x1[15]);
     // stage 8
-    btf_32_avx2_type1_new(
-        cospi_p60,
-        cospi_p04,
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(15),
+    (x1[0], x1[1]) = btf_16_w16_avx2_val(
+        cospi_p02_p62,
+        cospi_p62_m02,
+        x1[0],
+        x1[1],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type1_new(
-        cospi_p28,
-        cospi_p36,
-        x1.as_mut_ptr().offset(9),
-        x1.as_mut_ptr().offset(14),
+    (x1[2], x1[3]) = btf_16_w16_avx2_val(
+        cospi_p10_p54,
+        cospi_p54_m10,
+        x1[2],
+        x1[3],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type1_new(
-        cospi_p44,
-        cospi_p20,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(13),
+    (x1[4], x1[5]) = btf_16_w16_avx2_val(
+        cospi_p18_p46,
+        cospi_p46_m18,
+        x1[4],
+        x1[5],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type1_new(
-        cospi_p12,
-        cospi_p52,
-        x1.as_mut_ptr().offset(11),
-        x1.as_mut_ptr().offset(12),
+    (x1[6], x1[7]) = btf_16_w16_avx2_val(
+        cospi_p26_p38,
+        cospi_p38_m26,
+        x1[6],
+        x1[7],
         _r,
         cos_bit as i32,
     );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(16), x1.as_mut_ptr().offset(17));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(19), x1.as_mut_ptr().offset(18));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(20), x1.as_mut_ptr().offset(21));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(23), x1.as_mut_ptr().offset(22));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(24), x1.as_mut_ptr().offset(25));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(27), x1.as_mut_ptr().offset(26));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(28), x1.as_mut_ptr().offset(29));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(31), x1.as_mut_ptr().offset(30));
-    btf_32_avx2_type0_new(
-        cospi_m04,
-        cospi_p60,
-        x1.as_mut_ptr().offset(33),
-        x1.as_mut_ptr().offset(62),
+    (x1[8], x1[9]) = btf_16_w16_avx2_val(
+        cospi_p34_p30,
+        cospi_p30_m34,
+        x1[8],
+        x1[9],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m60,
-        cospi_m04,
-        x1.as_mut_ptr().offset(34),
-        x1.as_mut_ptr().offset(61),
+    (x1[10], x1[11]) = btf_16_w16_avx2_val(
+        cospi_p42_p22,
+        cospi_p22_m42,
+        x1[10],
+        x1[11],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m36,
-        cospi_p28,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
+    (x1[12], x1[13]) = btf_16_w16_avx2_val(
+        cospi_p50_p14,
+        cospi_p14_m50,
+        x1[12],
+        x1[13],
         _r,
         cos_bit as i32,
     );
-    btf_32_avx2_type0_new(
-        cospi_m28,
-        cospi_m36,
-        x1.as_mut_ptr().offset(38),
-        x1.as_mut_ptr().offset(57),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m20,
-        cospi_p44,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m44,
-        cospi_m20,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m52,
-        cospi_p12,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type0_new(
-        cospi_m12,
-        cospi_m52,
-        x1.as_mut_ptr().offset(46),
-        x1.as_mut_ptr().offset(49),
+    (x1[14], x1[15]) = btf_16_w16_avx2_val(
+        cospi_p58_p06,
+        cospi_p06_m58,
+        x1[14],
+        x1[15],
         _r,
         cos_bit as i32,
     );
     // stage 9
-    btf_32_avx2_type1_new(
-        cospi_p62,
-        cospi_p02,
-        x1.as_mut_ptr().offset(16),
-        x1.as_mut_ptr().offset(31),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p30,
-        cospi_p34,
-        x1.as_mut_ptr().offset(17),
-        x1.as_mut_ptr().offset(30),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p46,
-        cospi_p18,
-        x1.as_mut_ptr().offset(18),
-        x1.as_mut_ptr().offset(29),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p14,
-        cospi_p50,
-        x1.as_mut_ptr().offset(19),
-        x1.as_mut_ptr().offset(28),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p54,
-        cospi_p10,
-        x1.as_mut_ptr().offset(20),
-        x1.as_mut_ptr().offset(27),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p22,
-        cospi_p42,
-        x1.as_mut_ptr().offset(21),
-        x1.as_mut_ptr().offset(26),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p38,
-        cospi_p26,
-        x1.as_mut_ptr().offset(22),
-        x1.as_mut_ptr().offset(25),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p06,
-        cospi_p58,
-        x1.as_mut_ptr().offset(23),
-        x1.as_mut_ptr().offset(24),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(32), x1.as_mut_ptr().offset(33));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(35), x1.as_mut_ptr().offset(34));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(36), x1.as_mut_ptr().offset(37));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(39), x1.as_mut_ptr().offset(38));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(40), x1.as_mut_ptr().offset(41));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(43), x1.as_mut_ptr().offset(42));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(44), x1.as_mut_ptr().offset(45));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(47), x1.as_mut_ptr().offset(46));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(48), x1.as_mut_ptr().offset(49));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(51), x1.as_mut_ptr().offset(50));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(52), x1.as_mut_ptr().offset(53));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(55), x1.as_mut_ptr().offset(54));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(56), x1.as_mut_ptr().offset(57));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(59), x1.as_mut_ptr().offset(58));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(60), x1.as_mut_ptr().offset(61));
-    btf_32_add_sub_avx2(x1.as_mut_ptr().offset(63), x1.as_mut_ptr().offset(62));
-    // stage 10
-    btf_32_avx2_type1_new(
-        cospi_p63,
-        cospi_p01,
-        x1.as_mut_ptr().offset(32),
-        x1.as_mut_ptr().offset(63),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p31,
-        cospi_p33,
-        x1.as_mut_ptr().offset(33),
-        x1.as_mut_ptr().offset(62),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p47,
-        cospi_p17,
-        x1.as_mut_ptr().offset(34),
-        x1.as_mut_ptr().offset(61),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p15,
-        cospi_p49,
-        x1.as_mut_ptr().offset(35),
-        x1.as_mut_ptr().offset(60),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p55,
-        cospi_p09,
-        x1.as_mut_ptr().offset(36),
-        x1.as_mut_ptr().offset(59),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p23,
-        cospi_p41,
-        x1.as_mut_ptr().offset(37),
-        x1.as_mut_ptr().offset(58),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p39,
-        cospi_p25,
-        x1.as_mut_ptr().offset(38),
-        x1.as_mut_ptr().offset(57),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p07,
-        cospi_p57,
-        x1.as_mut_ptr().offset(39),
-        x1.as_mut_ptr().offset(56),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p59,
-        cospi_p05,
-        x1.as_mut_ptr().offset(40),
-        x1.as_mut_ptr().offset(55),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p27,
-        cospi_p37,
-        x1.as_mut_ptr().offset(41),
-        x1.as_mut_ptr().offset(54),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p43,
-        cospi_p21,
-        x1.as_mut_ptr().offset(42),
-        x1.as_mut_ptr().offset(53),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p11,
-        cospi_p53,
-        x1.as_mut_ptr().offset(43),
-        x1.as_mut_ptr().offset(52),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p51,
-        cospi_p13,
-        x1.as_mut_ptr().offset(44),
-        x1.as_mut_ptr().offset(51),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p19,
-        cospi_p45,
-        x1.as_mut_ptr().offset(45),
-        x1.as_mut_ptr().offset(50),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p35,
-        cospi_p29,
-        x1.as_mut_ptr().offset(46),
-        x1.as_mut_ptr().offset(49),
-        _r,
-        cos_bit as i32,
-    );
-    btf_32_avx2_type1_new(
-        cospi_p03,
-        cospi_p61,
-        x1.as_mut_ptr().offset(47),
-        x1.as_mut_ptr().offset(48),
-        _r,
-        cos_bit as i32,
-    );
-    // stage 11
-    *output = x1[0];
-    *output.offset(1) = x1[32];
-    *output.offset(2) = x1[16];
-    *output.offset(3) = x1[48];
-    *output.offset(4) = x1[8];
-    *output.offset(5) = x1[40];
-    *output.offset(6) = x1[24];
-    *output.offset(7) = x1[56];
-    *output.offset(8) = x1[4];
-    *output.offset(9) = x1[36];
-    *output.offset(10) = x1[20];
-    *output.offset(11) = x1[52];
-    *output.offset(12) = x1[12];
-    *output.offset(13) = x1[44];
-    *output.offset(14) = x1[28];
-    *output.offset(15) = x1[60];
-    *output.offset(16) = x1[2];
-    *output.offset(17) = x1[34];
-    *output.offset(18) = x1[18];
-    *output.offset(19) = x1[50];
-    *output.offset(20) = x1[10];
-    *output.offset(21) = x1[42];
-    *output.offset(22) = x1[26];
-    *output.offset(23) = x1[58];
-    *output.offset(24) = x1[6];
-    *output.offset(25) = x1[38];
-    *output.offset(26) = x1[22];
-    *output.offset(27) = x1[54];
-    *output.offset(28) = x1[14];
-    *output.offset(29) = x1[46];
-    *output.offset(30) = x1[30];
-    *output.offset(31) = x1[62];
-    *output.offset(32) = x1[1];
-    *output.offset(33) = x1[33];
-    *output.offset(34) = x1[17];
-    *output.offset(35) = x1[49];
-    *output.offset(36) = x1[9];
-    *output.offset(37) = x1[41];
-    *output.offset(38) = x1[25];
-    *output.offset(39) = x1[57];
-    *output.offset(40) = x1[5];
-    *output.offset(41) = x1[37];
-    *output.offset(42) = x1[21];
-    *output.offset(43) = x1[53];
-    *output.offset(44) = x1[13];
-    *output.offset(45) = x1[45];
-    *output.offset(46) = x1[29];
-    *output.offset(47) = x1[61];
-    *output.offset(48) = x1[3];
-    *output.offset(49) = x1[35];
-    *output.offset(50) = x1[19];
-    *output.offset(51) = x1[51];
-    *output.offset(52) = x1[11];
-    *output.offset(53) = x1[43];
-    *output.offset(54) = x1[27];
-    *output.offset(55) = x1[59];
-    *output.offset(56) = x1[7];
-    *output.offset(57) = x1[39];
-    *output.offset(58) = x1[23];
-    *output.offset(59) = x1[55];
-    *output.offset(60) = x1[15];
-    *output.offset(61) = x1[47];
-    *output.offset(62) = x1[31];
-    *output.offset(63) = x1[63];
+    output[0] = x1[1];
+    output[1] = x1[14];
+    output[2] = x1[3];
+    output[3] = x1[12];
+    output[4] = x1[5];
+    output[5] = x1[10];
+    output[6] = x1[7];
+    output[7] = x1[8];
+    output[8] = x1[9];
+    output[9] = x1[6];
+    output[10] = x1[11];
+    output[11] = x1[4];
+    output[12] = x1[13];
+    output[13] = x1[2];
+    output[14] = x1[15];
+    output[15] = x1[0];
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fadst16x16_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
-    let __zero: __m256i = _mm256_setzero_si256();
-    let _r: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_p32_p32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_m32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, -*cospi.offset(32) as i16);
-    let mut cospi_p16_p48: __m256i =
-        pair_set_w16_epi16(*cospi.offset(16) as i16, *cospi.offset(48) as i16);
-    let mut cospi_p48_m16: __m256i =
-        pair_set_w16_epi16(*cospi.offset(48) as i16, -*cospi.offset(16) as i16);
-    let mut cospi_m48_p16: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(48) as i16, *cospi.offset(16) as i16);
-    let mut cospi_p08_p56: __m256i =
-        pair_set_w16_epi16(*cospi.offset(8) as i16, *cospi.offset(56) as i16);
-    let mut cospi_p56_m08: __m256i =
-        pair_set_w16_epi16(*cospi.offset(56) as i16, -*cospi.offset(8) as i16);
-    let mut cospi_p40_p24: __m256i =
-        pair_set_w16_epi16(*cospi.offset(40) as i16, *cospi.offset(24) as i16);
-    let mut cospi_p24_m40: __m256i =
-        pair_set_w16_epi16(*cospi.offset(24) as i16, -*cospi.offset(40) as i16);
-    let mut cospi_m56_p08: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(56) as i16, *cospi.offset(8) as i16);
-    let mut cospi_m24_p40: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(24) as i16, *cospi.offset(40) as i16);
-    let mut cospi_p02_p62: __m256i =
-        pair_set_w16_epi16(*cospi.offset(2) as i16, *cospi.offset(62) as i16);
-    let mut cospi_p62_m02: __m256i =
-        pair_set_w16_epi16(*cospi.offset(62) as i16, -*cospi.offset(2) as i16);
-    let mut cospi_p10_p54: __m256i =
-        pair_set_w16_epi16(*cospi.offset(10) as i16, *cospi.offset(54) as i16);
-    let mut cospi_p54_m10: __m256i =
-        pair_set_w16_epi16(*cospi.offset(54) as i16, -*cospi.offset(10) as i16);
-    let mut cospi_p18_p46: __m256i =
-        pair_set_w16_epi16(*cospi.offset(18) as i16, *cospi.offset(46) as i16);
-    let mut cospi_p46_m18: __m256i =
-        pair_set_w16_epi16(*cospi.offset(46) as i16, -*cospi.offset(18) as i16);
-    let mut cospi_p26_p38: __m256i =
-        pair_set_w16_epi16(*cospi.offset(26) as i16, *cospi.offset(38) as i16);
-    let mut cospi_p38_m26: __m256i =
-        pair_set_w16_epi16(*cospi.offset(38) as i16, -*cospi.offset(26) as i16);
-    let mut cospi_p34_p30: __m256i =
-        pair_set_w16_epi16(*cospi.offset(34) as i16, *cospi.offset(30) as i16);
-    let mut cospi_p30_m34: __m256i =
-        pair_set_w16_epi16(*cospi.offset(30) as i16, -*cospi.offset(34) as i16);
-    let mut cospi_p42_p22: __m256i =
-        pair_set_w16_epi16(*cospi.offset(42) as i16, *cospi.offset(22) as i16);
-    let mut cospi_p22_m42: __m256i =
-        pair_set_w16_epi16(*cospi.offset(22) as i16, -*cospi.offset(42) as i16);
-    let mut cospi_p50_p14: __m256i =
-        pair_set_w16_epi16(*cospi.offset(50) as i16, *cospi.offset(14) as i16);
-    let mut cospi_p14_m50: __m256i =
-        pair_set_w16_epi16(*cospi.offset(14) as i16, -*cospi.offset(50) as i16);
-    let mut cospi_p58_p06: __m256i =
-        pair_set_w16_epi16(*cospi.offset(58) as i16, *cospi.offset(6) as i16);
-    let mut cospi_p06_m58: __m256i =
-        pair_set_w16_epi16(*cospi.offset(6) as i16, -*cospi.offset(58) as i16);
-    // stage 1
-    let mut x1: [__m256i; 16] = core::mem::zeroed();
-    x1[0] = *input;
-    x1[1] = _mm256_subs_epi16(__zero, *input.offset(15));
-    x1[2] = _mm256_subs_epi16(__zero, *input.offset(7));
-    x1[3] = *input.offset(8);
-    x1[4] = _mm256_subs_epi16(__zero, *input.offset(3));
-    x1[5] = *input.offset(12);
-    x1[6] = *input.offset(4);
-    x1[7] = _mm256_subs_epi16(__zero, *input.offset(11));
-    x1[8] = _mm256_subs_epi16(__zero, *input.offset(1));
-    x1[9] = *input.offset(14);
-    x1[10] = *input.offset(6);
-    x1[11] = _mm256_subs_epi16(__zero, *input.offset(9));
-    x1[12] = *input.offset(2);
-    x1[13] = _mm256_subs_epi16(__zero, *input.offset(13));
-    x1[14] = _mm256_subs_epi16(__zero, *input.offset(5));
-    x1[15] = *input.offset(10);
-    // stage 2
-    btf_16_w16_avx2(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(7),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(11),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p32_p32,
-        cospi_p32_m32,
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(15),
-        _r,
-        cos_bit as i32,
-    );
-    // stage 3
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(2));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(3));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(6));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(7));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(11));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(12), x1.as_mut_ptr().offset(14));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(13), x1.as_mut_ptr().offset(15));
-    // stage 4
-    btf_16_w16_avx2(
-        cospi_p16_p48,
-        cospi_p48_m16,
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(5),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_p16,
-        cospi_p16_p48,
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(7),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p16_p48,
-        cospi_p48_m16,
-        x1.as_mut_ptr().offset(12),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m48_p16,
-        cospi_p16_p48,
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(15),
-        _r,
-        cos_bit as i32,
-    );
-    // stage 5
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(4));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(5));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(6));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(7));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(8), x1.as_mut_ptr().offset(12));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(9), x1.as_mut_ptr().offset(13));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(10), x1.as_mut_ptr().offset(14));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(11), x1.as_mut_ptr().offset(15));
-    // stage 6
-    btf_16_w16_avx2(
-        cospi_p08_p56,
-        cospi_p56_m08,
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(9),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p40_p24,
-        cospi_p24_m40,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(11),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m56_p08,
-        cospi_p08_p56,
-        x1.as_mut_ptr().offset(12),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_m24_p40,
-        cospi_p40_p24,
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(15),
-        _r,
-        cos_bit as i32,
-    );
-    // stage 7
-    btf_16_adds_subs_avx2(x1.as_mut_ptr(), x1.as_mut_ptr().offset(8));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(1), x1.as_mut_ptr().offset(9));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(2), x1.as_mut_ptr().offset(10));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(3), x1.as_mut_ptr().offset(11));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(4), x1.as_mut_ptr().offset(12));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(5), x1.as_mut_ptr().offset(13));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(6), x1.as_mut_ptr().offset(14));
-    btf_16_adds_subs_avx2(x1.as_mut_ptr().offset(7), x1.as_mut_ptr().offset(15));
-    // stage 8
-    btf_16_w16_avx2(
-        cospi_p02_p62,
-        cospi_p62_m02,
-        x1.as_mut_ptr(),
-        x1.as_mut_ptr().offset(1),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p10_p54,
-        cospi_p54_m10,
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p18_p46,
-        cospi_p46_m18,
-        x1.as_mut_ptr().offset(4),
-        x1.as_mut_ptr().offset(5),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p26_p38,
-        cospi_p38_m26,
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(7),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p34_p30,
-        cospi_p30_m34,
-        x1.as_mut_ptr().offset(8),
-        x1.as_mut_ptr().offset(9),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p42_p22,
-        cospi_p22_m42,
-        x1.as_mut_ptr().offset(10),
-        x1.as_mut_ptr().offset(11),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p50_p14,
-        cospi_p14_m50,
-        x1.as_mut_ptr().offset(12),
-        x1.as_mut_ptr().offset(13),
-        _r,
-        cos_bit as i32,
-    );
-    btf_16_w16_avx2(
-        cospi_p58_p06,
-        cospi_p06_m58,
-        x1.as_mut_ptr().offset(14),
-        x1.as_mut_ptr().offset(15),
-        _r,
-        cos_bit as i32,
-    );
-    // stage 9
-    *output = x1[1];
-    *output.offset(1) = x1[14];
-    *output.offset(2) = x1[3];
-    *output.offset(3) = x1[12];
-    *output.offset(4) = x1[5];
-    *output.offset(5) = x1[10];
-    *output.offset(6) = x1[7];
-    *output.offset(7) = x1[8];
-    *output.offset(8) = x1[9];
-    *output.offset(9) = x1[6];
-    *output.offset(10) = x1[11];
-    *output.offset(11) = x1[4];
-    *output.offset(12) = x1[13];
-    *output.offset(13) = x1[2];
-    *output.offset(14) = x1[15];
-    *output.offset(15) = x1[0];
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m256i`), `output` (>= 16 `__m256i`).
+    let input_v: [__m256i; 16] = core::ptr::read(input as *const [__m256i; 16]);
+    fadst16x16_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fidentity16x16_new_avx2_core(input: &[__m256i; 16], output: &mut [__m256i; 16], cos_bit: i8) {
+    let _ = cos_bit;
+    let one: __m256i = _mm256_set1_epi16(1);
+    for i in 0..16 {
+        let a_lo: __m256i = _mm256_unpacklo_epi16(input[i as usize], one);
+        let a_hi: __m256i = _mm256_unpackhi_epi16(input[i as usize], one);
+        let b_lo: __m256i = scale_round_avx2(a_lo, 2 * NewSqrt2);
+        let b_hi: __m256i = scale_round_avx2(a_hi, 2 * NewSqrt2);
+        output[i as usize] = _mm256_packs_epi32(b_lo, b_hi);
+    }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fidentity16x16_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m256i`), `output` (>= 16 `__m256i`).
+    let input_v: [__m256i; 16] = core::ptr::read(input as *const [__m256i; 16]);
+    fidentity16x16_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 16]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fidentity16x32_avx2_core(input: &[__m256i; 32], output: &mut [__m256i; 32], cos_bit: i8) {
     let _ = cos_bit;
-    let one: __m256i = _mm256_set1_epi16(1);
-    for i in 0..16 {
-        let a_lo: __m256i = _mm256_unpacklo_epi16(*input.offset(i as isize), one);
-        let a_hi: __m256i = _mm256_unpackhi_epi16(*input.offset(i as isize), one);
-        let b_lo: __m256i = scale_round_avx2(a_lo, 2 * NewSqrt2);
-        let b_hi: __m256i = scale_round_avx2(a_hi, 2 * NewSqrt2);
-        *output.offset(i as isize) = _mm256_packs_epi32(b_lo, b_hi);
+    for i in 0..32 {
+        output[i as usize] = _mm256_slli_epi16::<{ 2 }>(input[i as usize]);
     }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fidentity16x32_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let _ = cos_bit;
-    for i in 0..32 {
-        *output.offset(i as isize) = _mm256_slli_epi16::<{ 2 }>(*input.offset(i as isize));
-    }
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m256i`), `output` (>= 32 `__m256i`).
+    let input_v: [__m256i; 32] = core::ptr::read(input as *const [__m256i; 32]);
+    fidentity16x32_avx2_core(&input_v, &mut *(output as *mut [__m256i; 32]), cos_bit);
 }
 
 #[inline]
@@ -4079,6 +2946,7 @@ unsafe fn store_output_32bit_w16(
     stride: i32,
     out_size: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`out`, `in1`, `in2`) are valid for the region and alignment accessed by `store_output_32bit_w16`.
     for i in 0..out_size {
         _mm256_store_si256(
             out.offset((stride * i) as isize) as *mut __m256i,
@@ -4100,6 +2968,7 @@ unsafe fn store_buffer_16bit_to_32bit_w16_avx2(
     stride: i32,
     out_size: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_buffer_16bit_to_32bit_w16_avx2`.
     for i in 0..out_size {
         _mm256_store_si256(
             out as *mut __m256i,
@@ -4115,13 +2984,28 @@ unsafe fn store_buffer_16bit_to_32bit_w16_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn store_rect_16bit_to_32bit_avx2(a: __m256i, b: *mut i32) {
+fn store_rect_16bit_to_32bit_avx2_simd_1(
+    a: __m256i,
+    b_lo_out: &mut __m256i,
+    b_hi_out: &mut __m256i,
+) {
     let one: __m256i = _mm256_set1_epi16(1);
     let a_reoder: __m256i = _mm256_permute4x64_epi64::<0xd8>(a);
     let a_lo: __m256i = _mm256_unpacklo_epi16(a_reoder, one);
     let a_hi: __m256i = _mm256_unpackhi_epi16(a_reoder, one);
     let b_lo: __m256i = scale_round_avx2(a_lo, NewSqrt2);
     let b_hi: __m256i = scale_round_avx2(a_hi, NewSqrt2);
+    *b_lo_out = b_lo;
+    *b_hi_out = b_hi;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn store_rect_16bit_to_32bit_avx2(a: __m256i, b: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`b`) are valid for the region and alignment accessed by `store_rect_16bit_to_32bit_avx2`.
+    let mut b_lo: __m256i = _mm256_setzero_si256();
+    let mut b_hi: __m256i = _mm256_setzero_si256();
+    store_rect_16bit_to_32bit_avx2_simd_1(a, &mut b_lo, &mut b_hi);
     _mm256_store_si256(b as *mut __m256i, b_lo);
     _mm256_store_si256(b.offset(8) as *mut __m256i, b_hi);
 }
@@ -4134,6 +3018,7 @@ unsafe fn store_rect_buffer_16bit_to_32bit_w16_avx2(
     stride: i32,
     out_size: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_rect_buffer_16bit_to_32bit_w16_avx2`.
     for i in 0..out_size {
         store_rect_16bit_to_32bit_avx2(*in_.offset(i as isize), out.offset((i * stride) as isize));
     }
@@ -4281,49 +3166,68 @@ static row_txfm16x16_arr: [transform_1d_avx2; (TX_TYPES) as usize] = [
 // H_FLIPADST
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_buffer_and_round_shift(in_: *const i16, stride: i32, out: *mut __m128i, bit: i32) {
-    *out = _mm_load_si128(in_.offset((0 * stride) as isize) as *const __m128i);
-    *out.offset(1) = _mm_load_si128(in_.offset((1 * stride) as isize) as *const __m128i);
-    *out.offset(2) = _mm_load_si128(in_.offset((2 * stride) as isize) as *const __m128i);
-    *out.offset(3) = _mm_load_si128(in_.offset((3 * stride) as isize) as *const __m128i);
-    *out.offset(4) = _mm_load_si128(in_.offset((4 * stride) as isize) as *const __m128i);
-    *out.offset(5) = _mm_load_si128(in_.offset((5 * stride) as isize) as *const __m128i);
-    *out.offset(6) = _mm_load_si128(in_.offset((6 * stride) as isize) as *const __m128i);
-    *out.offset(7) = _mm_load_si128(in_.offset((7 * stride) as isize) as *const __m128i);
-    *out = _mm_sll_epi16(*out, _mm_cvtsi32_si128(bit));
-    *out.offset(1) = _mm_sll_epi16(*out.offset(1), _mm_cvtsi32_si128(bit));
-    *out.offset(2) = _mm_sll_epi16(*out.offset(2), _mm_cvtsi32_si128(bit));
-    *out.offset(3) = _mm_sll_epi16(*out.offset(3), _mm_cvtsi32_si128(bit));
-    *out.offset(4) = _mm_sll_epi16(*out.offset(4), _mm_cvtsi32_si128(bit));
-    *out.offset(5) = _mm_sll_epi16(*out.offset(5), _mm_cvtsi32_si128(bit));
-    *out.offset(6) = _mm_sll_epi16(*out.offset(6), _mm_cvtsi32_si128(bit));
-    *out.offset(7) = _mm_sll_epi16(*out.offset(7), _mm_cvtsi32_si128(bit));
+fn load_buffer_and_round_shift_simd_1(bit: i32, out: &mut [__m128i; 8]) {
+    out[0] = _mm_sll_epi16(out[0], _mm_cvtsi32_si128(bit));
+    out[1] = _mm_sll_epi16(out[1], _mm_cvtsi32_si128(bit));
+    out[2] = _mm_sll_epi16(out[2], _mm_cvtsi32_si128(bit));
+    out[3] = _mm_sll_epi16(out[3], _mm_cvtsi32_si128(bit));
+    out[4] = _mm_sll_epi16(out[4], _mm_cvtsi32_si128(bit));
+    out[5] = _mm_sll_epi16(out[5], _mm_cvtsi32_si128(bit));
+    out[6] = _mm_sll_epi16(out[6], _mm_cvtsi32_si128(bit));
+    out[7] = _mm_sll_epi16(out[7], _mm_cvtsi32_si128(bit));
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_buffer_and_flip_round_shift(
+unsafe fn load_buffer_and_round_shift_ref(
     in_: *const i16,
     stride: i32,
-    out: *mut __m128i,
+    out: &mut [__m128i; 8],
     bit: i32,
 ) {
-    *out.offset(7) = load_16bit_to_16bit(in_.offset((0 * stride) as isize));
-    *out.offset(6) = load_16bit_to_16bit(in_.offset((1 * stride) as isize));
-    *out.offset(5) = load_16bit_to_16bit(in_.offset((2 * stride) as isize));
-    *out.offset(4) = load_16bit_to_16bit(in_.offset((3 * stride) as isize));
-    *out.offset(3) = load_16bit_to_16bit(in_.offset((4 * stride) as isize));
-    *out.offset(2) = load_16bit_to_16bit(in_.offset((5 * stride) as isize));
-    *out.offset(1) = load_16bit_to_16bit(in_.offset((6 * stride) as isize));
-    *out = load_16bit_to_16bit(in_.offset((7 * stride) as isize));
-    *out.offset(7) = _mm_sll_epi16(*out.offset(7), _mm_cvtsi32_si128(bit));
-    *out.offset(6) = _mm_sll_epi16(*out.offset(6), _mm_cvtsi32_si128(bit));
-    *out.offset(5) = _mm_sll_epi16(*out.offset(5), _mm_cvtsi32_si128(bit));
-    *out.offset(4) = _mm_sll_epi16(*out.offset(4), _mm_cvtsi32_si128(bit));
-    *out.offset(3) = _mm_sll_epi16(*out.offset(3), _mm_cvtsi32_si128(bit));
-    *out.offset(2) = _mm_sll_epi16(*out.offset(2), _mm_cvtsi32_si128(bit));
-    *out.offset(1) = _mm_sll_epi16(*out.offset(1), _mm_cvtsi32_si128(bit));
-    *out = _mm_sll_epi16(*out, _mm_cvtsi32_si128(bit));
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`) are valid for the region and alignment accessed by `load_buffer_and_round_shift_ref`.
+    out[0] = _mm_load_si128(in_.offset((0 * stride) as isize) as *const __m128i);
+    out[1] = _mm_load_si128(in_.offset((1 * stride) as isize) as *const __m128i);
+    out[2] = _mm_load_si128(in_.offset((2 * stride) as isize) as *const __m128i);
+    out[3] = _mm_load_si128(in_.offset((3 * stride) as isize) as *const __m128i);
+    out[4] = _mm_load_si128(in_.offset((4 * stride) as isize) as *const __m128i);
+    out[5] = _mm_load_si128(in_.offset((5 * stride) as isize) as *const __m128i);
+    out[6] = _mm_load_si128(in_.offset((6 * stride) as isize) as *const __m128i);
+    out[7] = _mm_load_si128(in_.offset((7 * stride) as isize) as *const __m128i);
+    load_buffer_and_round_shift_simd_1(bit, out);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn load_buffer_and_flip_round_shift_simd_1(bit: i32, out: &mut [__m128i; 8]) {
+    out[7] = _mm_sll_epi16(out[7], _mm_cvtsi32_si128(bit));
+    out[6] = _mm_sll_epi16(out[6], _mm_cvtsi32_si128(bit));
+    out[5] = _mm_sll_epi16(out[5], _mm_cvtsi32_si128(bit));
+    out[4] = _mm_sll_epi16(out[4], _mm_cvtsi32_si128(bit));
+    out[3] = _mm_sll_epi16(out[3], _mm_cvtsi32_si128(bit));
+    out[2] = _mm_sll_epi16(out[2], _mm_cvtsi32_si128(bit));
+    out[1] = _mm_sll_epi16(out[1], _mm_cvtsi32_si128(bit));
+    out[0] = _mm_sll_epi16(out[0], _mm_cvtsi32_si128(bit));
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn load_buffer_and_flip_round_shift_ref(
+    in_: *const i16,
+    stride: i32,
+    out: &mut [__m128i; 8],
+    bit: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`) are valid for the region and alignment accessed by `load_buffer_and_flip_round_shift_ref`.
+    out[7] = load_16bit_to_16bit(in_.offset((0 * stride) as isize));
+    out[6] = load_16bit_to_16bit(in_.offset((1 * stride) as isize));
+    out[5] = load_16bit_to_16bit(in_.offset((2 * stride) as isize));
+    out[4] = load_16bit_to_16bit(in_.offset((3 * stride) as isize));
+    out[3] = load_16bit_to_16bit(in_.offset((4 * stride) as isize));
+    out[2] = load_16bit_to_16bit(in_.offset((5 * stride) as isize));
+    out[1] = load_16bit_to_16bit(in_.offset((6 * stride) as isize));
+    out[0] = load_16bit_to_16bit(in_.offset((7 * stride) as isize));
+    load_buffer_and_flip_round_shift_simd_1(bit, out);
 }
 
 // aa0:    00 10 01 11  02 12 03 13 | 40 50 41 51  42 52 43 53
@@ -4341,20 +3245,17 @@ unsafe fn load_buffer_and_flip_round_shift(
 // bb2: 06 16 26 36 46 56 66 76| 07 17 27 37 47 57 67 77
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn transpose_round_shift_flip_8x8(in_: *mut __m128i, out: *mut __m128i, mut bit: i32) {
+fn transpose_round_shift_flip_8x8_core(in_: &[__m128i; 8], out: &mut [__m128i; 8], mut bit: i32) {
     let mut c0: __m256i;
     let mut c1: __m256i;
     let mut c2: __m256i;
     let mut c3: __m256i;
     bit = -bit;
     let rounding: __m256i = _mm256_set1_epi16((1 << (bit - 1)) as i16);
-    let s04: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_), *in_.offset(4));
-    let s15: __m256i =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_.offset(1)), *in_.offset(5));
-    let s26: __m256i =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_.offset(2)), *in_.offset(6));
-    let s37: __m256i =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_.offset(3)), *in_.offset(7));
+    let s04: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[0]), in_[4]);
+    let s15: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[1]), in_[5]);
+    let s26: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[2]), in_[6]);
+    let s37: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[3]), in_[7]);
     let a0: __m256i = _mm256_adds_epi16(s04, rounding);
     let a1: __m256i = _mm256_adds_epi16(s15, rounding);
     let a2: __m256i = _mm256_adds_epi16(s26, rounding);
@@ -4377,62 +3278,75 @@ unsafe fn transpose_round_shift_flip_8x8(in_: *mut __m128i, out: *mut __m128i, m
     // out[2]: 05 15 25 35  45 55 65 75
     // out[1]: 06 16 26 36  46 56 66 76
     // out[0]: 07 17 27 37  47 57 67 77
-    *out.offset(7) = _mm256_castsi256_si128(c0);
-    *out.offset(6) = _mm256_extractf128_si256::<1>(c0);
-    *out.offset(5) = _mm256_castsi256_si128(c1);
-    *out.offset(4) = _mm256_extractf128_si256::<1>(c1);
-    *out.offset(3) = _mm256_castsi256_si128(c2);
-    *out.offset(2) = _mm256_extractf128_si256::<1>(c2);
-    *out.offset(1) = _mm256_castsi256_si128(c3);
-    *out = _mm256_extractf128_si256::<1>(c3);
+    out[7] = _mm256_castsi256_si128(c0);
+    out[6] = _mm256_extractf128_si256::<1>(c0);
+    out[5] = _mm256_castsi256_si128(c1);
+    out[4] = _mm256_extractf128_si256::<1>(c1);
+    out[3] = _mm256_castsi256_si128(c2);
+    out[2] = _mm256_extractf128_si256::<1>(c2);
+    out[1] = _mm256_castsi256_si128(c3);
+    out[0] = _mm256_extractf128_si256::<1>(c3);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn transpose_round_shift_flip_8x8(in_: *mut __m128i, out: *mut __m128i, mut bit: i32) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `in_` (>= 8 `__m128i`), `out` (>= 8 `__m128i`).
+    let in__v: [__m128i; 8] = core::ptr::read(in_ as *const [__m128i; 8]);
+    transpose_round_shift_flip_8x8_core(&in__v, &mut *(out as *mut [__m128i; 8]), bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn transpose_round_shift_8x8_core(in_: &[__m128i; 8], out: &mut [__m128i; 8], mut bit: i32) {
+    let mut c0: __m256i;
+    let mut c1: __m256i;
+    let mut c2: __m256i;
+    let mut c3: __m256i;
+    bit = -bit;
+    let rounding: __m256i = _mm256_set1_epi16((1 << (bit - 1)) as i16);
+    let s04: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[0]), in_[4]);
+    let s15: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[1]), in_[5]);
+    let s26: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[2]), in_[6]);
+    let s37: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(in_[3]), in_[7]);
+    let a0: __m256i = _mm256_adds_epi16(s04, rounding);
+    let a1: __m256i = _mm256_adds_epi16(s15, rounding);
+    let a2: __m256i = _mm256_adds_epi16(s26, rounding);
+    let a3: __m256i = _mm256_adds_epi16(s37, rounding);
+    // b0: 00 01 02 03  04 05 06 07 | 40 41 42 43  44 45 46 47
+    // b1: 10 11 12 13  14 15 16 17 | 50 51 52 53  54 55 56 57
+    // b2: 20 21 22 23  24 25 26 27 | 60 61 62 63  64 65 66 67
+    // b3: 30 31 32 33  34 35 36 37 | 70 71 72 73  74 75 76 77
+    let b0: __m256i = _mm256_sra_epi16(a0, _mm_cvtsi32_si128(bit));
+    let b1: __m256i = _mm256_sra_epi16(a1, _mm_cvtsi32_si128(bit));
+    let b2: __m256i = _mm256_sra_epi16(a2, _mm_cvtsi32_si128(bit));
+    let b3: __m256i = _mm256_sra_epi16(a3, _mm_cvtsi32_si128(bit));
+    TRANSPOSE_8X8_AVX2!(b0, b1, b2, b3, c0, c1, c2, c3);
+    // Unpack 64 bit elements resulting in:
+    // out[7]: 00 10 20 30  40 50 60 70
+    // out[6]: 01 11 21 31  41 51 61 71
+    // out[5]: 02 12 22 32  42 52 62 72
+    // out[4]: 03 13 23 33  43 53 63 73
+    // out[3]: 04 14 24 34  44 54 64 74
+    // out[2]: 05 15 25 35  45 55 65 75
+    // out[1]: 06 16 26 36  46 56 66 76
+    // out[0]: 07 17 27 37  47 57 67 77
+    out[0] = _mm256_castsi256_si128(c0);
+    out[1] = _mm256_extractf128_si256::<1>(c0);
+    out[2] = _mm256_castsi256_si128(c1);
+    out[3] = _mm256_extractf128_si256::<1>(c1);
+    out[4] = _mm256_castsi256_si128(c2);
+    out[5] = _mm256_extractf128_si256::<1>(c2);
+    out[6] = _mm256_castsi256_si128(c3);
+    out[7] = _mm256_extractf128_si256::<1>(c3);
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn transpose_round_shift_8x8(in_: *mut __m128i, out: *mut __m128i, mut bit: i32) {
-    let mut c0: __m256i;
-    let mut c1: __m256i;
-    let mut c2: __m256i;
-    let mut c3: __m256i;
-    bit = -bit;
-    let rounding: __m256i = _mm256_set1_epi16((1 << (bit - 1)) as i16);
-    let s04: __m256i = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_), *in_.offset(4));
-    let s15: __m256i =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_.offset(1)), *in_.offset(5));
-    let s26: __m256i =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_.offset(2)), *in_.offset(6));
-    let s37: __m256i =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*in_.offset(3)), *in_.offset(7));
-    let a0: __m256i = _mm256_adds_epi16(s04, rounding);
-    let a1: __m256i = _mm256_adds_epi16(s15, rounding);
-    let a2: __m256i = _mm256_adds_epi16(s26, rounding);
-    let a3: __m256i = _mm256_adds_epi16(s37, rounding);
-    // b0: 00 01 02 03  04 05 06 07 | 40 41 42 43  44 45 46 47
-    // b1: 10 11 12 13  14 15 16 17 | 50 51 52 53  54 55 56 57
-    // b2: 20 21 22 23  24 25 26 27 | 60 61 62 63  64 65 66 67
-    // b3: 30 31 32 33  34 35 36 37 | 70 71 72 73  74 75 76 77
-    let b0: __m256i = _mm256_sra_epi16(a0, _mm_cvtsi32_si128(bit));
-    let b1: __m256i = _mm256_sra_epi16(a1, _mm_cvtsi32_si128(bit));
-    let b2: __m256i = _mm256_sra_epi16(a2, _mm_cvtsi32_si128(bit));
-    let b3: __m256i = _mm256_sra_epi16(a3, _mm_cvtsi32_si128(bit));
-    TRANSPOSE_8X8_AVX2!(b0, b1, b2, b3, c0, c1, c2, c3);
-    // Unpack 64 bit elements resulting in:
-    // out[7]: 00 10 20 30  40 50 60 70
-    // out[6]: 01 11 21 31  41 51 61 71
-    // out[5]: 02 12 22 32  42 52 62 72
-    // out[4]: 03 13 23 33  43 53 63 73
-    // out[3]: 04 14 24 34  44 54 64 74
-    // out[2]: 05 15 25 35  45 55 65 75
-    // out[1]: 06 16 26 36  46 56 66 76
-    // out[0]: 07 17 27 37  47 57 67 77
-    *out = _mm256_castsi256_si128(c0);
-    *out.offset(1) = _mm256_extractf128_si256::<1>(c0);
-    *out.offset(2) = _mm256_castsi256_si128(c1);
-    *out.offset(3) = _mm256_extractf128_si256::<1>(c1);
-    *out.offset(4) = _mm256_castsi256_si128(c2);
-    *out.offset(5) = _mm256_extractf128_si256::<1>(c2);
-    *out.offset(6) = _mm256_castsi256_si128(c3);
-    *out.offset(7) = _mm256_extractf128_si256::<1>(c3);
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `in_` (>= 8 `__m128i`), `out` (>= 8 `__m128i`).
+    let in__v: [__m128i; 8] = core::ptr::read(in_ as *const [__m128i; 8]);
+    transpose_round_shift_8x8_core(&in__v, &mut *(out as *mut [__m128i; 8]), bit);
 }
 
 #[inline]
@@ -4443,12 +3357,24 @@ unsafe fn store_buffer_16bit_to_32bit_w8_avx2(
     stride: i32,
     out_size: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`in_`, `out`) are valid for the region and alignment accessed by `store_buffer_16bit_to_32bit_w8_avx2`.
     for i in 0..out_size {
         _mm256_store_si256(
             out.offset((i * stride) as isize) as *mut __m256i,
             _mm256_cvtepi16_epi32(*in_.offset(i as isize)),
         );
     }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_lowbd_fwd_txfm2d_8x8_avx2_simd_1(cos_bit_col_out: &mut i32, cos_bit_row_out: &mut i32) {
+    let txw_idx: i32 = get_txw_idx(TX_8X8 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_8X8 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
 }
 
 #[inline]
@@ -4460,15 +3386,15 @@ unsafe fn av1_lowbd_fwd_txfm2d_8x8_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm2d_8x8_avx2`.
     let _ = bd;
-    let mut buf0: [__m128i; 8] = core::mem::zeroed();
-    let mut buf1: [__m128i; 8] = core::mem::zeroed();
-    let mut buf: *mut __m128i;
+    let mut buf0: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf1: [__m128i; 8] = [_mm_setzero_si128(); 8];
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X8 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_8X8 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_8X8 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    av1_lowbd_fwd_txfm2d_8x8_avx2_simd_1(&mut cos_bit_col, &mut cos_bit_row);
     let col_txfm: transform_1d_sse2 = col_txfm8x8_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm8x8_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4478,9 +3404,9 @@ unsafe fn av1_lowbd_fwd_txfm2d_8x8_avx2(
     // that shift[0] will always be positive.
     debug_assert!((*shift as i32) > 0);
     if ud_flip != 0 {
-        load_buffer_and_flip_round_shift(input, stride, buf0.as_mut_ptr(), *shift as i32);
+        load_buffer_and_flip_round_shift_ref(input, stride, &mut buf0, *shift as i32);
     } else {
-        load_buffer_and_round_shift(input, stride, buf0.as_mut_ptr(), *shift as i32);
+        load_buffer_and_round_shift_ref(input, stride, &mut buf0, *shift as i32);
     }
     col_txfm.unwrap()(
         buf0.as_mut_ptr() as *const __m128i,
@@ -4513,6 +3439,24 @@ unsafe fn av1_lowbd_fwd_txfm2d_8x8_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_16x16_avx2_simd_1(
+    tx_size: u8,
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(tx_size);
+    let txh_idx: i32 = get_txh_idx(tx_size);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = tx_size_wide[tx_size as usize];
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_16x16_avx2(
     input: *const i16,
     output: *mut i32,
@@ -4520,16 +3464,16 @@ unsafe fn lowbd_fwd_txfm2d_16x16_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_16x16_avx2`.
     let _ = bd;
     let tx_size: u8 = TX_16X16 as u8;
-    let mut buf0: [__m256i; 16] = core::mem::zeroed();
-    let mut buf1: [__m256i; 16] = core::mem::zeroed();
+    let mut buf0: [__m256i; 16] = [_mm256_setzero_si256(); 16];
+    let mut buf1: [__m256i; 16] = [_mm256_setzero_si256(); 16];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = col_txfm16x16_arr[tx_type as usize];
     let row_txfm: transform_1d_avx2 = row_txfm16x16_arr[tx_type as usize];
@@ -4565,7 +3509,7 @@ unsafe fn lowbd_fwd_txfm2d_16x16_avx2(
             .offset((0 * width) as isize)
             .offset((16 * i) as isize),
     );
-    let mut buf: *mut __m256i;
+    let mut buf: *mut __m256i = core::ptr::null_mut();
     if lr_flip != 0 {
         buf = buf0.as_mut_ptr();
         flip_buf_avx2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4591,16 +3535,16 @@ unsafe fn lowbd_fwd_txfm2d_32x32_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_32x32_avx2`.
     let _ = bd;
     let tx_size: u8 = TX_32X32 as u8;
-    let mut buf0: [__m256i; 32] = core::mem::zeroed();
-    let mut buf1: [__m256i; 128] = core::mem::zeroed();
+    let mut buf0: [__m256i; 32] = [_mm256_setzero_si256(); 32];
+    let mut buf1: [__m256i; 128] = [_mm256_setzero_si256(); 128];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = col_txfm16x32_arr[tx_type as usize];
     let row_txfm: transform_1d_avx2 = row_txfm16x32_arr[tx_type as usize];
@@ -4644,7 +3588,7 @@ unsafe fn lowbd_fwd_txfm2d_32x32_avx2(
         );
     }
     for i in 0..2 {
-        let mut buf: *mut __m256i;
+        let mut buf: *mut __m256i = core::ptr::null_mut();
         if lr_flip != 0 {
             buf = buf0.as_mut_ptr();
             flip_buf_avx2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4664,6 +3608,16 @@ unsafe fn lowbd_fwd_txfm2d_32x32_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_64x64_avx2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_64X64 as u8;
+    *tx_size_out = tx_size;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_64x64_avx2(
     input: *const i16,
     output: *mut i32,
@@ -4671,18 +3625,16 @@ unsafe fn lowbd_fwd_txfm2d_64x64_avx2(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_64X64 as u8;
-    let mut buf0: [__m256i; 64] = core::mem::zeroed();
-    let mut buf1: [__m256i; 256] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_64x64_avx2`.
+    let mut tx_size: u8 = 0;
+    lowbd_fwd_txfm2d_64x64_avx2_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+    let mut buf1: [__m256i; 256] = [_mm256_setzero_si256(); 256];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = Some(fdct16x64_new_avx2);
     let width_div16: i32 = width >> 4;
@@ -4717,8 +3669,8 @@ unsafe fn lowbd_fwd_txfm2d_64x64_avx2(
     {
         let mut i: i32 = 0;
         while i < AOMMIN(2, height_div16) {
-            let mut bufA: [__m256i; 64] = core::mem::zeroed();
-            let mut bufB: [__m256i; 64] = core::mem::zeroed();
+            let mut bufA: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+            let mut bufB: [__m256i; 64] = [_mm256_setzero_si256(); 64];
             let mut buf: *mut __m128i =
                 buf1.as_mut_ptr().offset((width * i) as isize) as *mut __m128i;
             for j in 0..width {
@@ -4768,16 +3720,16 @@ unsafe fn lowbd_fwd_txfm2d_16x32_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_16x32_avx2`.
     let _ = bd;
     let tx_size: u8 = TX_16X32 as u8;
-    let mut buf0: [__m256i; 32] = core::mem::zeroed();
-    let mut buf1: [__m256i; 32] = core::mem::zeroed();
+    let mut buf0: [__m256i; 32] = [_mm256_setzero_si256(); 32];
+    let mut buf1: [__m256i; 32] = [_mm256_setzero_si256(); 32];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = col_txfm16x32_arr[tx_type as usize];
     let row_txfm: transform_1d_avx2 = row_txfm16x16_arr[tx_type as usize];
@@ -4802,7 +3754,7 @@ unsafe fn lowbd_fwd_txfm2d_16x32_avx2(
         buf1.as_mut_ptr().offset(16),
     );
     for i in 0..2 {
-        let mut buf: *mut __m256i;
+        let mut buf: *mut __m256i = core::ptr::null_mut();
         if lr_flip != 0 {
             buf = buf0.as_mut_ptr();
             flip_buf_avx2(buf1.as_mut_ptr().offset((width * i) as isize), buf, width);
@@ -4822,6 +3774,26 @@ unsafe fn lowbd_fwd_txfm2d_16x32_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_32x16_avx2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_32X16 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_32X16 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 32;
+    let height: i32 = 16;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_32x16_avx2(
     input: *const i16,
     output: *mut i32,
@@ -4829,16 +3801,16 @@ unsafe fn lowbd_fwd_txfm2d_32x16_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_32x16_avx2`.
     let _ = bd;
-    let mut buf0: [__m256i; 32] = core::mem::zeroed();
-    let mut buf1: [__m256i; 64] = core::mem::zeroed();
+    let mut buf0: [__m256i; 32] = [_mm256_setzero_si256(); 32];
+    let mut buf1: [__m256i; 64] = [_mm256_setzero_si256(); 64];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_32X16 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_32X16 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_32X16 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 32;
-    let height: i32 = 16;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    lowbd_fwd_txfm2d_32x16_avx2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width, &mut height);
     let col_txfm: transform_1d_avx2 = col_txfm16x16_arr[tx_type as usize];
     let row_txfm: transform_1d_avx2 = row_txfm16x32_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -4874,7 +3846,7 @@ unsafe fn lowbd_fwd_txfm2d_32x16_avx2(
                 .offset((16 * i) as isize),
         );
     }
-    let mut buf: *mut __m256i;
+    let mut buf: *mut __m256i = core::ptr::null_mut();
     if lr_flip != 0 {
         buf = buf0.as_mut_ptr();
         flip_buf_avx2(buf1.as_mut_ptr(), buf, width);
@@ -4895,16 +3867,16 @@ unsafe fn lowbd_fwd_txfm2d_64x32_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_64x32_avx2`.
     let _ = bd;
     let tx_size: u8 = TX_64X32 as u8;
-    let mut buf0: [__m256i; 64] = core::mem::zeroed();
-    let mut buf1: [__m256i; 256] = core::mem::zeroed();
+    let mut buf0: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+    let mut buf1: [__m256i; 256] = [_mm256_setzero_si256(); 256];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = col_txfm16x32_arr[tx_type as usize];
     let width_div16: i32 = width >> 4;
@@ -4940,8 +3912,8 @@ unsafe fn lowbd_fwd_txfm2d_64x32_avx2(
     {
         let mut i: i32 = 0;
         while i < AOMMIN(2, height_div16) {
-            let mut bufA: [__m256i; 64] = core::mem::zeroed();
-            let mut bufB: [__m256i; 64] = core::mem::zeroed();
+            let mut bufA: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+            let mut bufB: [__m256i; 64] = [_mm256_setzero_si256(); 64];
             let mut buf: *mut __m128i =
                 buf1.as_mut_ptr().offset((width * i) as isize) as *mut __m128i;
             for j in 0..width {
@@ -4986,6 +3958,16 @@ unsafe fn lowbd_fwd_txfm2d_64x32_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_32x64_avx2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_32X64 as u8;
+    *tx_size_out = tx_size;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_32x64_avx2(
     input: *const i16,
     output: *mut i32,
@@ -4993,18 +3975,16 @@ unsafe fn lowbd_fwd_txfm2d_32x64_avx2(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_32X64 as u8;
-    let mut buf0: [__m256i; 64] = core::mem::zeroed();
-    let mut buf1: [__m256i; 256] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_32x64_avx2`.
+    let mut tx_size: u8 = 0;
+    lowbd_fwd_txfm2d_32x64_avx2_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+    let mut buf1: [__m256i; 256] = [_mm256_setzero_si256(); 256];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = Some(fdct16x64_new_avx2);
     let width_div16: i32 = width >> 4;
@@ -5039,8 +4019,8 @@ unsafe fn lowbd_fwd_txfm2d_32x64_avx2(
     {
         let mut i: i32 = 0;
         while i < AOMMIN(2, height_div16) {
-            let mut bufA: [__m256i; 32] = core::mem::zeroed();
-            let mut bufB: [__m256i; 32] = core::mem::zeroed();
+            let mut bufA: [__m256i; 32] = [_mm256_setzero_si256(); 32];
+            let mut bufB: [__m256i; 32] = [_mm256_setzero_si256(); 32];
             let mut buf: *mut __m128i =
                 buf1.as_mut_ptr().offset((width * i) as isize) as *mut __m128i;
             for j in 0..width {
@@ -5085,6 +4065,16 @@ unsafe fn lowbd_fwd_txfm2d_32x64_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_16x64_avx2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_16X64 as u8;
+    *tx_size_out = tx_size;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_16x64_avx2(
     input: *const i16,
     output: *mut i32,
@@ -5092,18 +4082,16 @@ unsafe fn lowbd_fwd_txfm2d_16x64_avx2(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_16X64 as u8;
-    let mut buf0: [__m256i; 64] = core::mem::zeroed();
-    let mut buf1: [__m256i; 64] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_16x64_avx2`.
+    let mut tx_size: u8 = 0;
+    lowbd_fwd_txfm2d_16x64_avx2_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+    let mut buf1: [__m256i; 64] = [_mm256_setzero_si256(); 64];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = Some(fdct16x64_new_avx2);
     let row_txfm: transform_1d_avx2 = Some(fdct16x16_new_avx2);
@@ -5151,6 +4139,16 @@ unsafe fn lowbd_fwd_txfm2d_16x64_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_64x16_avx2_simd_1(bd: i32, tx_type: u8, tx_size_out: &mut u8) {
+    let _ = bd;
+    let _ = tx_type;
+    debug_assert!((tx_type as i32) == DCT_DCT);
+    let tx_size: u8 = TX_64X16 as u8;
+    *tx_size_out = tx_size;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_64x16_avx2(
     input: *const i16,
     output: *mut i32,
@@ -5158,18 +4156,16 @@ unsafe fn lowbd_fwd_txfm2d_64x16_avx2(
     tx_type: u8,
     bd: i32,
 ) {
-    let _ = bd;
-    let _ = tx_type;
-    debug_assert!((tx_type as i32) == DCT_DCT);
-    let tx_size: u8 = TX_64X16 as u8;
-    let mut buf0: [__m256i; 64] = core::mem::zeroed();
-    let mut buf1: [__m256i; 64] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_64x16_avx2`.
+    let mut tx_size: u8 = 0;
+    lowbd_fwd_txfm2d_64x16_avx2_simd_1(bd, tx_type, &mut tx_size);
+    let mut buf0: [__m256i; 64] = [_mm256_setzero_si256(); 64];
+    let mut buf1: [__m256i; 64] = [_mm256_setzero_si256(); 64];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[tx_size as usize];
-    let txw_idx: i32 = get_txw_idx(tx_size);
-    let txh_idx: i32 = get_txh_idx(tx_size);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = tx_size_wide[tx_size as usize];
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    lowbd_fwd_txfm2d_16x16_avx2_simd_1(tx_size, &mut cos_bit_col, &mut cos_bit_row, &mut width);
     let height: i32 = tx_size_high[tx_size as usize];
     let col_txfm: transform_1d_avx2 = Some(fdct16x16_new_avx2);
     let row_txfm: transform_1d_avx2 = Some(fdct16x64_new_avx2);
@@ -5219,32 +4215,32 @@ unsafe fn lowbd_fwd_txfm2d_64x16_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn btf_16_avx2(
-    w0: *mut __m256i,
-    w1: *mut __m256i,
-    in0: *mut __m256i,
-    in1: *mut __m256i,
-    out0: *mut __m128i,
-    out1: *mut __m128i,
-    out2: *mut __m128i,
-    out3: *mut __m128i,
-    __rounding: *const __m256i,
-    cos_bit: *mut i8,
+fn btf_16_avx2_core(
+    w0: __m256i,
+    w1: __m256i,
+    in0: __m256i,
+    in1: __m256i,
+    out0: &mut __m128i,
+    out1: &mut __m128i,
+    out2: &mut __m128i,
+    out3: &mut __m128i,
+    __rounding: __m256i,
+    cos_bit: i8,
 ) {
-    let mut t0: __m256i = _mm256_unpacklo_epi16(*in0, *in1);
-    let mut t1: __m256i = _mm256_unpackhi_epi16(*in0, *in1);
-    let mut u0: __m256i = _mm256_madd_epi16(t0, *w0);
-    let mut u1: __m256i = _mm256_madd_epi16(t1, *w0);
-    let mut v0: __m256i = _mm256_madd_epi16(t0, *w1);
-    let mut v1: __m256i = _mm256_madd_epi16(t1, *w1);
-    let mut a0: __m256i = _mm256_add_epi32(u0, *__rounding);
-    let mut a1: __m256i = _mm256_add_epi32(u1, *__rounding);
-    let mut b0: __m256i = _mm256_add_epi32(v0, *__rounding);
-    let mut b1: __m256i = _mm256_add_epi32(v1, *__rounding);
-    let mut c0: __m256i = _mm256_sra_epi32(a0, _mm_cvtsi32_si128(*cos_bit as i32));
-    let mut c1: __m256i = _mm256_sra_epi32(a1, _mm_cvtsi32_si128(*cos_bit as i32));
-    let mut d0: __m256i = _mm256_sra_epi32(b0, _mm_cvtsi32_si128(*cos_bit as i32));
-    let mut d1: __m256i = _mm256_sra_epi32(b1, _mm_cvtsi32_si128(*cos_bit as i32));
+    let mut t0: __m256i = _mm256_unpacklo_epi16(in0, in1);
+    let mut t1: __m256i = _mm256_unpackhi_epi16(in0, in1);
+    let mut u0: __m256i = _mm256_madd_epi16(t0, w0);
+    let mut u1: __m256i = _mm256_madd_epi16(t1, w0);
+    let mut v0: __m256i = _mm256_madd_epi16(t0, w1);
+    let mut v1: __m256i = _mm256_madd_epi16(t1, w1);
+    let mut a0: __m256i = _mm256_add_epi32(u0, __rounding);
+    let mut a1: __m256i = _mm256_add_epi32(u1, __rounding);
+    let mut b0: __m256i = _mm256_add_epi32(v0, __rounding);
+    let mut b1: __m256i = _mm256_add_epi32(v1, __rounding);
+    let mut c0: __m256i = _mm256_sra_epi32(a0, _mm_cvtsi32_si128(cos_bit as i32));
+    let mut c1: __m256i = _mm256_sra_epi32(a1, _mm_cvtsi32_si128(cos_bit as i32));
+    let mut d0: __m256i = _mm256_sra_epi32(b0, _mm_cvtsi32_si128(cos_bit as i32));
+    let mut d1: __m256i = _mm256_sra_epi32(b1, _mm_cvtsi32_si128(cos_bit as i32));
     let mut temp0: __m256i = _mm256_packs_epi32(c0, c1);
     let mut temp1: __m256i = _mm256_packs_epi32(d0, d1);
     *out0 = _mm256_castsi256_si128(temp0);
@@ -5255,49 +4251,40 @@ unsafe fn btf_16_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn fdct8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+fn fdct8x8_new_avx2_core(input: &[__m256i; 8], output: &mut [__m256i; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_m32_p32: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_p32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_m32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, -*cospi.offset(32) as i16);
-    let mut cospi_p48_p16: __m256i =
-        pair_set_w16_epi16(*cospi.offset(48) as i16, *cospi.offset(16) as i16);
-    let mut cospi_m16_p48: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(16) as i16, *cospi.offset(48) as i16);
-    let mut cospi_p56_p08: __m256i =
-        pair_set_w16_epi16(*cospi.offset(56) as i16, *cospi.offset(8) as i16);
-    let mut cospi_m08_p56: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(8) as i16, *cospi.offset(56) as i16);
-    let mut cospi_p24_p40: __m256i =
-        pair_set_w16_epi16(*cospi.offset(24) as i16, *cospi.offset(40) as i16);
-    let mut cospi_m40_p24: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(40) as i16, *cospi.offset(24) as i16);
+    let mut cospi_m32_p32: __m256i = pair_set_w16_epi16(-cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_p32: __m256i = pair_set_w16_epi16(cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_m32: __m256i = pair_set_w16_epi16(cospi[32] as i16, -cospi[32] as i16);
+    let mut cospi_p48_p16: __m256i = pair_set_w16_epi16(cospi[48] as i16, cospi[16] as i16);
+    let mut cospi_m16_p48: __m256i = pair_set_w16_epi16(-cospi[16] as i16, cospi[48] as i16);
+    let mut cospi_p56_p08: __m256i = pair_set_w16_epi16(cospi[56] as i16, cospi[8] as i16);
+    let mut cospi_m08_p56: __m256i = pair_set_w16_epi16(-cospi[8] as i16, cospi[56] as i16);
+    let mut cospi_p24_p40: __m256i = pair_set_w16_epi16(cospi[24] as i16, cospi[40] as i16);
+    let mut cospi_m40_p24: __m256i = pair_set_w16_epi16(-cospi[40] as i16, cospi[24] as i16);
     // stage 1
-    let mut x1: [__m256i; 8] = core::mem::zeroed();
-    x1[0] = _mm256_adds_epi16(*input, *input.offset(7));
-    x1[7] = _mm256_subs_epi16(*input, *input.offset(7));
-    x1[1] = _mm256_adds_epi16(*input.offset(1), *input.offset(6));
-    x1[6] = _mm256_subs_epi16(*input.offset(1), *input.offset(6));
-    x1[2] = _mm256_adds_epi16(*input.offset(2), *input.offset(5));
-    x1[5] = _mm256_subs_epi16(*input.offset(2), *input.offset(5));
-    x1[3] = _mm256_adds_epi16(*input.offset(3), *input.offset(4));
-    x1[4] = _mm256_subs_epi16(*input.offset(3), *input.offset(4));
+    let mut x1: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    x1[0] = _mm256_adds_epi16(input[0], input[7]);
+    x1[7] = _mm256_subs_epi16(input[0], input[7]);
+    x1[1] = _mm256_adds_epi16(input[1], input[6]);
+    x1[6] = _mm256_subs_epi16(input[1], input[6]);
+    x1[2] = _mm256_adds_epi16(input[2], input[5]);
+    x1[5] = _mm256_subs_epi16(input[2], input[5]);
+    x1[3] = _mm256_adds_epi16(input[3], input[4]);
+    x1[4] = _mm256_subs_epi16(input[3], input[4]);
     // stage 2
-    let mut x2: [__m256i; 8] = core::mem::zeroed();
+    let mut x2: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x2[0] = _mm256_adds_epi16(x1[0], x1[3]);
     x2[3] = _mm256_subs_epi16(x1[0], x1[3]);
     x2[1] = _mm256_adds_epi16(x1[1], x1[2]);
     x2[2] = _mm256_subs_epi16(x1[1], x1[2]);
     x2[4] = x1[4];
-    btf_16_w16_avx2(
+    (x1[5], x1[6]) = btf_16_w16_avx2_val(
         cospi_m32_p32,
         cospi_p32_p32,
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
+        x1[5],
+        x1[6],
         __rounding,
         cos_bit as i32,
     );
@@ -5305,22 +4292,22 @@ unsafe fn fdct8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit:
     x2[6] = x1[6];
     x2[7] = x1[7];
     // stage 3
-    let mut x3: [__m256i; 8] = core::mem::zeroed();
-    btf_16_w16_avx2(
+    let mut x3: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    (x2[0], x2[1]) = btf_16_w16_avx2_val(
         cospi_p32_p32,
         cospi_p32_m32,
-        x2.as_mut_ptr(),
-        x2.as_mut_ptr().offset(1),
+        x2[0],
+        x2[1],
         __rounding,
         cos_bit as i32,
     );
     x3[0] = x2[0];
     x3[1] = x2[1];
-    btf_16_w16_avx2(
+    (x2[2], x2[3]) = btf_16_w16_avx2_val(
         cospi_p48_p16,
         cospi_m16_p48,
-        x2.as_mut_ptr().offset(2),
-        x2.as_mut_ptr().offset(3),
+        x2[2],
+        x2[3],
         __rounding,
         cos_bit as i32,
     );
@@ -5331,93 +4318,88 @@ unsafe fn fdct8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit:
     x3[6] = _mm256_subs_epi16(x2[7], x2[6]);
     x3[7] = _mm256_adds_epi16(x2[7], x2[6]);
     // stage 4
-    let mut x4: [__m256i; 8] = core::mem::zeroed();
+    let mut x4: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x4[0] = x3[0];
     x4[1] = x3[1];
     x4[2] = x3[2];
     x4[3] = x3[3];
-    btf_16_w16_avx2(
+    (x3[4], x3[7]) = btf_16_w16_avx2_val(
         cospi_p56_p08,
         cospi_m08_p56,
-        x3.as_mut_ptr().offset(4),
-        x3.as_mut_ptr().offset(7),
+        x3[4],
+        x3[7],
         __rounding,
         cos_bit as i32,
     );
     x4[4] = x3[4];
     x4[7] = x3[7];
-    btf_16_w16_avx2(
+    (x3[5], x3[6]) = btf_16_w16_avx2_val(
         cospi_p24_p40,
         cospi_m40_p24,
-        x3.as_mut_ptr().offset(5),
-        x3.as_mut_ptr().offset(6),
+        x3[5],
+        x3[6],
         __rounding,
         cos_bit as i32,
     );
     x4[5] = x3[5];
     x4[6] = x3[6];
     // stage 5
-    *output = x4[0];
-    *output.offset(1) = x4[4];
-    *output.offset(2) = x4[2];
-    *output.offset(3) = x4[6];
-    *output.offset(4) = x4[1];
-    *output.offset(5) = x4[5];
-    *output.offset(6) = x4[3];
-    *output.offset(7) = x4[7];
+    output[0] = x4[0];
+    output[1] = x4[4];
+    output[2] = x4[2];
+    output[3] = x4[6];
+    output[4] = x4[1];
+    output[5] = x4[5];
+    output[6] = x4[3];
+    output[7] = x4[7];
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn fadst8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fdct8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m256i`), `output` (>= 8 `__m256i`).
+    let input_v: [__m256i; 8] = core::ptr::read(input as *const [__m256i; 8]);
+    fdct8x8_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 8]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fadst8x8_new_avx2_core(input: &[__m256i; 8], output: &mut [__m256i; 8], cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __zero: __m256i = _mm256_setzero_si256();
     let __rounding: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut cospi_p32_p32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, *cospi.offset(32) as i16);
-    let mut cospi_p32_m32: __m256i =
-        pair_set_w16_epi16(*cospi.offset(32) as i16, -*cospi.offset(32) as i16);
-    let mut cospi_p16_p48: __m256i =
-        pair_set_w16_epi16(*cospi.offset(16) as i16, *cospi.offset(48) as i16);
-    let mut cospi_p48_m16: __m256i =
-        pair_set_w16_epi16(*cospi.offset(48) as i16, -*cospi.offset(16) as i16);
-    let mut cospi_m48_p16: __m256i =
-        pair_set_w16_epi16(-*cospi.offset(48) as i16, *cospi.offset(16) as i16);
-    let mut cospi_p04_p60: __m256i =
-        pair_set_w16_epi16(*cospi.offset(4) as i16, *cospi.offset(60) as i16);
-    let mut cospi_p60_m04: __m256i =
-        pair_set_w16_epi16(*cospi.offset(60) as i16, -*cospi.offset(4) as i16);
-    let mut cospi_p20_p44: __m256i =
-        pair_set_w16_epi16(*cospi.offset(20) as i16, *cospi.offset(44) as i16);
-    let mut cospi_p44_m20: __m256i =
-        pair_set_w16_epi16(*cospi.offset(44) as i16, -*cospi.offset(20) as i16);
-    let mut cospi_p36_p28: __m256i =
-        pair_set_w16_epi16(*cospi.offset(36) as i16, *cospi.offset(28) as i16);
-    let mut cospi_p28_m36: __m256i =
-        pair_set_w16_epi16(*cospi.offset(28) as i16, -*cospi.offset(36) as i16);
-    let mut cospi_p52_p12: __m256i =
-        pair_set_w16_epi16(*cospi.offset(52) as i16, *cospi.offset(12) as i16);
-    let mut cospi_p12_m52: __m256i =
-        pair_set_w16_epi16(*cospi.offset(12) as i16, -*cospi.offset(52) as i16);
+    let mut cospi_p32_p32: __m256i = pair_set_w16_epi16(cospi[32] as i16, cospi[32] as i16);
+    let mut cospi_p32_m32: __m256i = pair_set_w16_epi16(cospi[32] as i16, -cospi[32] as i16);
+    let mut cospi_p16_p48: __m256i = pair_set_w16_epi16(cospi[16] as i16, cospi[48] as i16);
+    let mut cospi_p48_m16: __m256i = pair_set_w16_epi16(cospi[48] as i16, -cospi[16] as i16);
+    let mut cospi_m48_p16: __m256i = pair_set_w16_epi16(-cospi[48] as i16, cospi[16] as i16);
+    let mut cospi_p04_p60: __m256i = pair_set_w16_epi16(cospi[4] as i16, cospi[60] as i16);
+    let mut cospi_p60_m04: __m256i = pair_set_w16_epi16(cospi[60] as i16, -cospi[4] as i16);
+    let mut cospi_p20_p44: __m256i = pair_set_w16_epi16(cospi[20] as i16, cospi[44] as i16);
+    let mut cospi_p44_m20: __m256i = pair_set_w16_epi16(cospi[44] as i16, -cospi[20] as i16);
+    let mut cospi_p36_p28: __m256i = pair_set_w16_epi16(cospi[36] as i16, cospi[28] as i16);
+    let mut cospi_p28_m36: __m256i = pair_set_w16_epi16(cospi[28] as i16, -cospi[36] as i16);
+    let mut cospi_p52_p12: __m256i = pair_set_w16_epi16(cospi[52] as i16, cospi[12] as i16);
+    let mut cospi_p12_m52: __m256i = pair_set_w16_epi16(cospi[12] as i16, -cospi[52] as i16);
     // stage 1
-    let mut x1: [__m256i; 8] = core::mem::zeroed();
-    x1[0] = *input;
-    x1[1] = _mm256_subs_epi16(__zero, *input.offset(7));
-    x1[2] = _mm256_subs_epi16(__zero, *input.offset(3));
-    x1[3] = *input.offset(4);
-    x1[4] = _mm256_subs_epi16(__zero, *input.offset(1));
-    x1[5] = *input.offset(6);
-    x1[6] = *input.offset(2);
-    x1[7] = _mm256_subs_epi16(__zero, *input.offset(5));
+    let mut x1: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    x1[0] = input[0];
+    x1[1] = _mm256_subs_epi16(__zero, input[7]);
+    x1[2] = _mm256_subs_epi16(__zero, input[3]);
+    x1[3] = input[4];
+    x1[4] = _mm256_subs_epi16(__zero, input[1]);
+    x1[5] = input[6];
+    x1[6] = input[2];
+    x1[7] = _mm256_subs_epi16(__zero, input[5]);
     // stage 2
-    let mut x2: [__m256i; 8] = core::mem::zeroed();
+    let mut x2: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x2[0] = x1[0];
     x2[1] = x1[1];
-    btf_16_w16_avx2(
+    (x1[2], x1[3]) = btf_16_w16_avx2_val(
         cospi_p32_p32,
         cospi_p32_m32,
-        x1.as_mut_ptr().offset(2),
-        x1.as_mut_ptr().offset(3),
+        x1[2],
+        x1[3],
         __rounding,
         cos_bit as i32,
     );
@@ -5425,18 +4407,18 @@ unsafe fn fadst8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit
     x2[3] = x1[3];
     x2[4] = x1[4];
     x2[5] = x1[5];
-    btf_16_w16_avx2(
+    (x1[6], x1[7]) = btf_16_w16_avx2_val(
         cospi_p32_p32,
         cospi_p32_m32,
-        x1.as_mut_ptr().offset(6),
-        x1.as_mut_ptr().offset(7),
+        x1[6],
+        x1[7],
         __rounding,
         cos_bit as i32,
     );
     x2[6] = x1[6];
     x2[7] = x1[7];
     // stage 3
-    let mut x3: [__m256i; 8] = core::mem::zeroed();
+    let mut x3: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x3[0] = _mm256_adds_epi16(x2[0], x2[2]);
     x3[2] = _mm256_subs_epi16(x2[0], x2[2]);
     x3[1] = _mm256_adds_epi16(x2[1], x2[3]);
@@ -5446,33 +4428,33 @@ unsafe fn fadst8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit
     x3[5] = _mm256_adds_epi16(x2[5], x2[7]);
     x3[7] = _mm256_subs_epi16(x2[5], x2[7]);
     // stage 4
-    let mut x4: [__m256i; 8] = core::mem::zeroed();
+    let mut x4: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x4[0] = x3[0];
     x4[1] = x3[1];
     x4[2] = x3[2];
     x4[3] = x3[3];
-    btf_16_w16_avx2(
+    (x3[4], x3[5]) = btf_16_w16_avx2_val(
         cospi_p16_p48,
         cospi_p48_m16,
-        x3.as_mut_ptr().offset(4),
-        x3.as_mut_ptr().offset(5),
+        x3[4],
+        x3[5],
         __rounding,
         cos_bit as i32,
     );
     x4[4] = x3[4];
     x4[5] = x3[5];
-    btf_16_w16_avx2(
+    (x3[6], x3[7]) = btf_16_w16_avx2_val(
         cospi_m48_p16,
         cospi_p16_p48,
-        x3.as_mut_ptr().offset(6),
-        x3.as_mut_ptr().offset(7),
+        x3[6],
+        x3[7],
         __rounding,
         cos_bit as i32,
     );
     x4[6] = x3[6];
     x4[7] = x3[7];
     // stage 5
-    let mut x5: [__m256i; 8] = core::mem::zeroed();
+    let mut x5: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x5[0] = _mm256_adds_epi16(x4[0], x4[4]);
     x5[4] = _mm256_subs_epi16(x4[0], x4[4]);
     x5[1] = _mm256_adds_epi16(x4[1], x4[5]);
@@ -5482,103 +4464,119 @@ unsafe fn fadst8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit
     x5[3] = _mm256_adds_epi16(x4[3], x4[7]);
     x5[7] = _mm256_subs_epi16(x4[3], x4[7]);
     // stage 6
-    let mut x6: [__m256i; 8] = core::mem::zeroed();
-    btf_16_w16_avx2(
+    let mut x6: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    (x5[0], x5[1]) = btf_16_w16_avx2_val(
         cospi_p04_p60,
         cospi_p60_m04,
-        x5.as_mut_ptr(),
-        x5.as_mut_ptr().offset(1),
+        x5[0],
+        x5[1],
         __rounding,
         cos_bit as i32,
     );
     x6[0] = x5[0];
     x6[1] = x5[1];
-    btf_16_w16_avx2(
+    (x5[2], x5[3]) = btf_16_w16_avx2_val(
         cospi_p20_p44,
         cospi_p44_m20,
-        x5.as_mut_ptr().offset(2),
-        x5.as_mut_ptr().offset(3),
+        x5[2],
+        x5[3],
         __rounding,
         cos_bit as i32,
     );
     x6[2] = x5[2];
     x6[3] = x5[3];
-    btf_16_w16_avx2(
+    (x5[4], x5[5]) = btf_16_w16_avx2_val(
         cospi_p36_p28,
         cospi_p28_m36,
-        x5.as_mut_ptr().offset(4),
-        x5.as_mut_ptr().offset(5),
+        x5[4],
+        x5[5],
         __rounding,
         cos_bit as i32,
     );
     x6[4] = x5[4];
     x6[5] = x5[5];
-    btf_16_w16_avx2(
+    (x5[6], x5[7]) = btf_16_w16_avx2_val(
         cospi_p52_p12,
         cospi_p12_m52,
-        x5.as_mut_ptr().offset(6),
-        x5.as_mut_ptr().offset(7),
+        x5[6],
+        x5[7],
         __rounding,
         cos_bit as i32,
     );
     x6[6] = x5[6];
     x6[7] = x5[7];
     // stage 7
-    *output = x6[1];
-    *output.offset(1) = x6[6];
-    *output.offset(2) = x6[3];
-    *output.offset(3) = x6[4];
-    *output.offset(4) = x6[5];
-    *output.offset(5) = x6[2];
-    *output.offset(6) = x6[7];
-    *output.offset(7) = x6[0];
+    output[0] = x6[1];
+    output[1] = x6[6];
+    output[2] = x6[3];
+    output[3] = x6[4];
+    output[4] = x6[5];
+    output[5] = x6[2];
+    output[6] = x6[7];
+    output[7] = x6[0];
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn fadst8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m256i`), `output` (>= 8 `__m256i`).
+    let input_v: [__m256i; 8] = core::ptr::read(input as *const [__m256i; 8]);
+    fadst8x8_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 8]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fidentity8x8_new_avx2_core(input: &[__m256i; 8], output: &mut [__m256i; 8], cos_bit: i8) {
+    let _ = cos_bit;
+    output[0] = _mm256_adds_epi16(input[0], input[0]);
+    output[1] = _mm256_adds_epi16(input[1], input[1]);
+    output[2] = _mm256_adds_epi16(input[2], input[2]);
+    output[3] = _mm256_adds_epi16(input[3], input[3]);
+    output[4] = _mm256_adds_epi16(input[4], input[4]);
+    output[5] = _mm256_adds_epi16(input[5], input[5]);
+    output[6] = _mm256_adds_epi16(input[6], input[6]);
+    output[7] = _mm256_adds_epi16(input[7], input[7]);
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fidentity8x8_new_avx2(input: *const __m256i, output: *mut __m256i, cos_bit: i8) {
-    let _ = cos_bit;
-    *output = _mm256_adds_epi16(*input, *input);
-    *output.offset(1) = _mm256_adds_epi16(*input.offset(1), *input.offset(1));
-    *output.offset(2) = _mm256_adds_epi16(*input.offset(2), *input.offset(2));
-    *output.offset(3) = _mm256_adds_epi16(*input.offset(3), *input.offset(3));
-    *output.offset(4) = _mm256_adds_epi16(*input.offset(4), *input.offset(4));
-    *output.offset(5) = _mm256_adds_epi16(*input.offset(5), *input.offset(5));
-    *output.offset(6) = _mm256_adds_epi16(*input.offset(6), *input.offset(6));
-    *output.offset(7) = _mm256_adds_epi16(*input.offset(7), *input.offset(7));
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m256i`), `output` (>= 8 `__m256i`).
+    let input_v: [__m256i; 8] = core::ptr::read(input as *const [__m256i; 8]);
+    fidentity8x8_new_avx2_core(&input_v, &mut *(output as *mut [__m256i; 8]), cos_bit);
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn fdct8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+fn fdct8x16_new_avx2_core(input: &[__m128i; 16], output: &mut [__m128i; 16], mut cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __rounding_256: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut temp0: __m128i = core::mem::zeroed();
-    let mut temp1: __m128i = core::mem::zeroed();
-    let mut temp2: __m128i = core::mem::zeroed();
-    let mut temp3: __m128i = core::mem::zeroed();
-    let mut in0: __m256i = core::mem::zeroed();
-    let mut in1: __m256i = core::mem::zeroed();
-    let mut cospi_m32_p32: __m128i = pair_set_epi16(-*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p48_p16: __m128i = pair_set_epi16(*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_m16_p48: __m128i = pair_set_epi16(-*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_m48_m16: __m128i = pair_set_epi16(-*cospi.offset(48), -*cospi.offset(16));
-    let mut cospi_p56_p08: __m128i = pair_set_epi16(*cospi.offset(56), *cospi.offset(8));
-    let mut cospi_m08_p56: __m128i = pair_set_epi16(-*cospi.offset(8), *cospi.offset(56));
-    let mut cospi_p24_p40: __m128i = pair_set_epi16(*cospi.offset(24), *cospi.offset(40));
-    let mut cospi_m40_p24: __m128i = pair_set_epi16(-*cospi.offset(40), *cospi.offset(24));
-    let mut cospi_p60_p04: __m128i = pair_set_epi16(*cospi.offset(60), *cospi.offset(4));
-    let mut cospi_m04_p60: __m128i = pair_set_epi16(-*cospi.offset(4), *cospi.offset(60));
-    let mut cospi_p28_p36: __m128i = pair_set_epi16(*cospi.offset(28), *cospi.offset(36));
-    let mut cospi_m36_p28: __m128i = pair_set_epi16(-*cospi.offset(36), *cospi.offset(28));
-    let mut cospi_p44_p20: __m128i = pair_set_epi16(*cospi.offset(44), *cospi.offset(20));
-    let mut cospi_m20_p44: __m128i = pair_set_epi16(-*cospi.offset(20), *cospi.offset(44));
-    let mut cospi_p12_p52: __m128i = pair_set_epi16(*cospi.offset(12), *cospi.offset(52));
-    let mut cospi_m52_p12: __m128i = pair_set_epi16(-*cospi.offset(52), *cospi.offset(12));
-    let mut cospi_arr: [__m256i; 12] = core::mem::zeroed();
+    let mut temp0: __m128i = _mm_setzero_si128();
+    let mut temp1: __m128i = _mm_setzero_si128();
+    let mut temp2: __m128i = _mm_setzero_si128();
+    let mut temp3: __m128i = _mm_setzero_si128();
+    let mut in0: __m256i = _mm256_setzero_si256();
+    let mut in1: __m256i = _mm256_setzero_si256();
+    let mut cospi_m32_p32: __m128i = pair_set_epi16(-cospi[32], cospi[32]);
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p48_p16: __m128i = pair_set_epi16(cospi[48], cospi[16]);
+    let mut cospi_m16_p48: __m128i = pair_set_epi16(-cospi[16], cospi[48]);
+    let mut cospi_m48_m16: __m128i = pair_set_epi16(-cospi[48], -cospi[16]);
+    let mut cospi_p56_p08: __m128i = pair_set_epi16(cospi[56], cospi[8]);
+    let mut cospi_m08_p56: __m128i = pair_set_epi16(-cospi[8], cospi[56]);
+    let mut cospi_p24_p40: __m128i = pair_set_epi16(cospi[24], cospi[40]);
+    let mut cospi_m40_p24: __m128i = pair_set_epi16(-cospi[40], cospi[24]);
+    let mut cospi_p60_p04: __m128i = pair_set_epi16(cospi[60], cospi[4]);
+    let mut cospi_m04_p60: __m128i = pair_set_epi16(-cospi[4], cospi[60]);
+    let mut cospi_p28_p36: __m128i = pair_set_epi16(cospi[28], cospi[36]);
+    let mut cospi_m36_p28: __m128i = pair_set_epi16(-cospi[36], cospi[28]);
+    let mut cospi_p44_p20: __m128i = pair_set_epi16(cospi[44], cospi[20]);
+    let mut cospi_m20_p44: __m128i = pair_set_epi16(-cospi[20], cospi[44]);
+    let mut cospi_p12_p52: __m128i = pair_set_epi16(cospi[12], cospi[52]);
+    let mut cospi_m52_p12: __m128i = pair_set_epi16(-cospi[52], cospi[12]);
+    let mut cospi_arr: [__m256i; 12] = [_mm256_setzero_si256(); 12];
     cospi_arr[0] =
         _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(cospi_m32_p32), cospi_m32_p32);
     cospi_arr[1] =
@@ -5603,30 +4601,17 @@ unsafe fn fdct8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos
         _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(cospi_p44_p20), cospi_p12_p52);
     cospi_arr[11] =
         _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(cospi_m20_p44), cospi_m52_p12);
-    let mut x: [__m256i; 8] = core::mem::zeroed();
-    x[0] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input), *input.offset(1));
-    x[1] = _mm256_insertf128_si256::<0x1>(
-        _mm256_castsi128_si256(*input.offset(15)),
-        *input.offset(14),
-    );
-    x[2] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(2)), *input.offset(3));
-    x[3] = _mm256_insertf128_si256::<0x1>(
-        _mm256_castsi128_si256(*input.offset(13)),
-        *input.offset(12),
-    );
-    x[4] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(5)), *input.offset(4));
-    x[5] = _mm256_insertf128_si256::<0x1>(
-        _mm256_castsi128_si256(*input.offset(10)),
-        *input.offset(11),
-    );
-    x[6] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(7)), *input.offset(6));
-    x[7] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(8)), *input.offset(9));
+    let mut x: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    x[0] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[0]), input[1]);
+    x[1] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[15]), input[14]);
+    x[2] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[2]), input[3]);
+    x[3] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[13]), input[12]);
+    x[4] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[5]), input[4]);
+    x[5] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[10]), input[11]);
+    x[6] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[7]), input[6]);
+    x[7] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[8]), input[9]);
     // stage 1
-    let mut x1: [__m256i; 8] = core::mem::zeroed();
+    let mut x1: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x1[0] = _mm256_adds_epi16(x[0], x[1]);
     x1[7] = _mm256_subs_epi16(x[0], x[1]);
     x1[1] = _mm256_adds_epi16(x[2], x[3]);
@@ -5636,29 +4621,29 @@ unsafe fn fdct8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos
     x1[3] = _mm256_adds_epi16(x[6], x[7]);
     x1[4] = _mm256_subs_epi16(x[6], x[7]);
     // stage 2
-    let mut x2: [__m256i; 8] = core::mem::zeroed();
+    let mut x2: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x2[0] = _mm256_adds_epi16(x1[0], x1[3]);
     x2[7] = _mm256_subs_epi16(x1[0], x1[3]);
     x2[1] = _mm256_adds_epi16(x1[1], x1[2]);
     x2[6] = _mm256_subs_epi16(x1[1], x1[2]);
     x2[2] = x1[4];
     x2[3] = x1[7];
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr(),
-        cospi_arr.as_mut_ptr().offset(1),
-        x1.as_mut_ptr().offset(5),
-        x1.as_mut_ptr().offset(6),
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[0],
+        cospi_arr[1],
+        x1[5],
+        x1[6],
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x2[4] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp2), temp0);
     x2[5] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp3), temp1);
     // stage 3
-    let mut x3: [__m256i; 8] = core::mem::zeroed();
+    let mut x3: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x2[1] = _mm256_permute4x64_epi64::<0x4e>(x2[1]);
     x3[0] = _mm256_adds_epi16(x2[0], x2[1]);
     x3[1] = _mm256_subs_epi16(x2[0], x2[1]);
@@ -5679,57 +4664,77 @@ unsafe fn fdct8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos
     x3[5] = _mm256_adds_epi16(x2[3], x2[5]);
     x3[6] = _mm256_subs_epi16(x2[3], x2[5]);
     // stage 4
-    let mut x4: [__m256i; 8] = core::mem::zeroed();
+    let mut x4: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x4[0] = _mm256_blend_epi32::<0xf0>(x3[0], x3[1]);
     x4[1] = _mm256_permute2f128_si256::<0x21>(x3[0], x3[1]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(2),
-        cospi_arr.as_mut_ptr().offset(3),
-        x4.as_mut_ptr(),
-        x4.as_mut_ptr().offset(1),
-        output,
-        output.offset(8),
-        output.offset(4),
-        output.offset(12),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[2],
+            cospi_arr[3],
+            x4[0],
+            x4[1],
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[0] = _rw_4;
+        output[8] = _rw_5;
+        output[4] = _rw_6;
+        output[12] = _rw_7;
+    }
     x4[2] = _mm256_adds_epi16(x3[2], x3[7]);
     x4[3] = _mm256_subs_epi16(x3[2], x3[7]);
     x4[4] = _mm256_permute2f128_si256::<0x20>(x3[3], x3[4]);
     x4[5] = _mm256_permute2f128_si256::<0x20>(x3[6], x3[5]);
     in0 = _mm256_permute2f128_si256::<0x31>(x3[3], x3[4]);
     in1 = _mm256_permute2f128_si256::<0x31>(x3[5], x3[6]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(4),
-        cospi_arr.as_mut_ptr().offset(5),
-        &raw mut in0,
-        &raw mut in1,
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[4],
+        cospi_arr[5],
+        in0,
+        in1,
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x4[6] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp0), temp2);
     x4[7] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp3), temp1);
     // stage 5
-    let mut x5: [__m256i; 4] = core::mem::zeroed();
+    let mut x5: [__m256i; 4] = [_mm256_setzero_si256(); 4];
     in0 = _mm256_permute2f128_si256::<0x31>(x4[2], x4[3]);
     in1 = _mm256_permute2f128_si256::<0x20>(x4[2], x4[3]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(6),
-        cospi_arr.as_mut_ptr().offset(7),
-        &raw mut in0,
-        &raw mut in1,
-        output.offset(2),
-        output.offset(14),
-        output.offset(10),
-        output.offset(6),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[6],
+            cospi_arr[7],
+            in0,
+            in1,
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[2] = _rw_4;
+        output[14] = _rw_5;
+        output[10] = _rw_6;
+        output[6] = _rw_7;
+    }
     x5[0] = _mm256_adds_epi16(x4[4], x4[6]);
     x5[1] = _mm256_subs_epi16(x4[4], x4[6]);
     x5[2] = _mm256_adds_epi16(x4[5], x4[7]);
@@ -5737,74 +4742,102 @@ unsafe fn fdct8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos
     // stage 6
     in0 = _mm256_permute2f128_si256::<0x20>(x5[0], x5[1]);
     in1 = _mm256_permute2f128_si256::<0x31>(x5[2], x5[3]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(8),
-        cospi_arr.as_mut_ptr().offset(9),
-        &raw mut in0,
-        &raw mut in1,
-        output.offset(1),
-        output.offset(15),
-        output.offset(9),
-        output.offset(7),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[8],
+            cospi_arr[9],
+            in0,
+            in1,
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[1] = _rw_4;
+        output[15] = _rw_5;
+        output[9] = _rw_6;
+        output[7] = _rw_7;
+    }
     in0 = _mm256_permute2f128_si256::<0x31>(x5[1], x5[0]);
     in1 = _mm256_permute2f128_si256::<0x20>(x5[3], x5[2]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(10),
-        cospi_arr.as_mut_ptr().offset(11),
-        &raw mut in0,
-        &raw mut in1,
-        output.offset(5),
-        output.offset(11),
-        output.offset(13),
-        output.offset(3),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[10],
+            cospi_arr[11],
+            in0,
+            in1,
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[5] = _rw_4;
+        output[11] = _rw_5;
+        output[13] = _rw_6;
+        output[3] = _rw_7;
+    }
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn fadst8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos_bit: i8) {
-    let mut cospi: *const i32 = cospi_arr(cos_bit as i32);
+unsafe fn fdct8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    fdct8x16_new_avx2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fadst8x16_new_avx2_core(input: &[__m128i; 16], output: &mut [__m128i; 16], mut cos_bit: i8) {
+    let cospi: &[i32; 64] = cospi_slice(cos_bit as i32);
     let __zero: __m256i = _mm256_setzero_si256();
     let __rounding_256: __m256i = _mm256_set1_epi32(1 << (cos_bit as i32 - 1));
-    let mut in0: __m256i = core::mem::zeroed();
-    let mut in1: __m256i = core::mem::zeroed();
-    let mut temp0: __m128i = core::mem::zeroed();
-    let mut temp1: __m128i = core::mem::zeroed();
-    let mut temp2: __m128i = core::mem::zeroed();
-    let mut temp3: __m128i = core::mem::zeroed();
-    let mut cospi_p32_p32: __m128i = pair_set_epi16(*cospi.offset(32), *cospi.offset(32));
-    let mut cospi_p32_m32: __m128i = pair_set_epi16(*cospi.offset(32), -*cospi.offset(32));
-    let mut cospi_p16_p48: __m128i = pair_set_epi16(*cospi.offset(16), *cospi.offset(48));
-    let mut cospi_p48_m16: __m128i = pair_set_epi16(*cospi.offset(48), -*cospi.offset(16));
-    let mut cospi_m48_p16: __m128i = pair_set_epi16(-*cospi.offset(48), *cospi.offset(16));
-    let mut cospi_p08_p56: __m128i = pair_set_epi16(*cospi.offset(8), *cospi.offset(56));
-    let mut cospi_p56_m08: __m128i = pair_set_epi16(*cospi.offset(56), -*cospi.offset(8));
-    let mut cospi_p40_p24: __m128i = pair_set_epi16(*cospi.offset(40), *cospi.offset(24));
-    let mut cospi_p24_m40: __m128i = pair_set_epi16(*cospi.offset(24), -*cospi.offset(40));
-    let mut cospi_m56_p08: __m128i = pair_set_epi16(-*cospi.offset(56), *cospi.offset(8));
-    let mut cospi_m24_p40: __m128i = pair_set_epi16(-*cospi.offset(24), *cospi.offset(40));
-    let mut cospi_p02_p62: __m128i = pair_set_epi16(*cospi.offset(2), *cospi.offset(62));
-    let mut cospi_p62_m02: __m128i = pair_set_epi16(*cospi.offset(62), -*cospi.offset(2));
-    let mut cospi_p10_p54: __m128i = pair_set_epi16(*cospi.offset(10), *cospi.offset(54));
-    let mut cospi_p54_m10: __m128i = pair_set_epi16(*cospi.offset(54), -*cospi.offset(10));
-    let mut cospi_p18_p46: __m128i = pair_set_epi16(*cospi.offset(18), *cospi.offset(46));
-    let mut cospi_p46_m18: __m128i = pair_set_epi16(*cospi.offset(46), -*cospi.offset(18));
-    let mut cospi_p26_p38: __m128i = pair_set_epi16(*cospi.offset(26), *cospi.offset(38));
-    let mut cospi_p38_m26: __m128i = pair_set_epi16(*cospi.offset(38), -*cospi.offset(26));
-    let mut cospi_p34_p30: __m128i = pair_set_epi16(*cospi.offset(34), *cospi.offset(30));
-    let mut cospi_p30_m34: __m128i = pair_set_epi16(*cospi.offset(30), -*cospi.offset(34));
-    let mut cospi_p42_p22: __m128i = pair_set_epi16(*cospi.offset(42), *cospi.offset(22));
-    let mut cospi_p22_m42: __m128i = pair_set_epi16(*cospi.offset(22), -*cospi.offset(42));
-    let mut cospi_p50_p14: __m128i = pair_set_epi16(*cospi.offset(50), *cospi.offset(14));
-    let mut cospi_p14_m50: __m128i = pair_set_epi16(*cospi.offset(14), -*cospi.offset(50));
-    let mut cospi_p58_p06: __m128i = pair_set_epi16(*cospi.offset(58), *cospi.offset(6));
-    let mut cospi_p06_m58: __m128i = pair_set_epi16(*cospi.offset(6), -*cospi.offset(58));
-    let mut cospi_arr: [__m256i; 20] = core::mem::zeroed();
+    let mut in0: __m256i = _mm256_setzero_si256();
+    let mut in1: __m256i = _mm256_setzero_si256();
+    let mut temp0: __m128i = _mm_setzero_si128();
+    let mut temp1: __m128i = _mm_setzero_si128();
+    let mut temp2: __m128i = _mm_setzero_si128();
+    let mut temp3: __m128i = _mm_setzero_si128();
+    let mut cospi_p32_p32: __m128i = pair_set_epi16(cospi[32], cospi[32]);
+    let mut cospi_p32_m32: __m128i = pair_set_epi16(cospi[32], -cospi[32]);
+    let mut cospi_p16_p48: __m128i = pair_set_epi16(cospi[16], cospi[48]);
+    let mut cospi_p48_m16: __m128i = pair_set_epi16(cospi[48], -cospi[16]);
+    let mut cospi_m48_p16: __m128i = pair_set_epi16(-cospi[48], cospi[16]);
+    let mut cospi_p08_p56: __m128i = pair_set_epi16(cospi[8], cospi[56]);
+    let mut cospi_p56_m08: __m128i = pair_set_epi16(cospi[56], -cospi[8]);
+    let mut cospi_p40_p24: __m128i = pair_set_epi16(cospi[40], cospi[24]);
+    let mut cospi_p24_m40: __m128i = pair_set_epi16(cospi[24], -cospi[40]);
+    let mut cospi_m56_p08: __m128i = pair_set_epi16(-cospi[56], cospi[8]);
+    let mut cospi_m24_p40: __m128i = pair_set_epi16(-cospi[24], cospi[40]);
+    let mut cospi_p02_p62: __m128i = pair_set_epi16(cospi[2], cospi[62]);
+    let mut cospi_p62_m02: __m128i = pair_set_epi16(cospi[62], -cospi[2]);
+    let mut cospi_p10_p54: __m128i = pair_set_epi16(cospi[10], cospi[54]);
+    let mut cospi_p54_m10: __m128i = pair_set_epi16(cospi[54], -cospi[10]);
+    let mut cospi_p18_p46: __m128i = pair_set_epi16(cospi[18], cospi[46]);
+    let mut cospi_p46_m18: __m128i = pair_set_epi16(cospi[46], -cospi[18]);
+    let mut cospi_p26_p38: __m128i = pair_set_epi16(cospi[26], cospi[38]);
+    let mut cospi_p38_m26: __m128i = pair_set_epi16(cospi[38], -cospi[26]);
+    let mut cospi_p34_p30: __m128i = pair_set_epi16(cospi[34], cospi[30]);
+    let mut cospi_p30_m34: __m128i = pair_set_epi16(cospi[30], -cospi[34]);
+    let mut cospi_p42_p22: __m128i = pair_set_epi16(cospi[42], cospi[22]);
+    let mut cospi_p22_m42: __m128i = pair_set_epi16(cospi[22], -cospi[42]);
+    let mut cospi_p50_p14: __m128i = pair_set_epi16(cospi[50], cospi[14]);
+    let mut cospi_p14_m50: __m128i = pair_set_epi16(cospi[14], -cospi[50]);
+    let mut cospi_p58_p06: __m128i = pair_set_epi16(cospi[58], cospi[6]);
+    let mut cospi_p06_m58: __m128i = pair_set_epi16(cospi[6], -cospi[58]);
+    let mut cospi_arr: [__m256i; 20] = [_mm256_setzero_si256(); 20];
     cospi_arr[0] =
         _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(cospi_p32_p32), cospi_p32_p32);
     cospi_arr[1] =
@@ -5845,26 +4878,17 @@ unsafe fn fadst8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut co
         _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(cospi_p50_p14), cospi_p58_p06);
     cospi_arr[19] =
         _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(cospi_p14_m50), cospi_p06_m58);
-    let mut x: [__m256i; 8] = core::mem::zeroed();
-    x[0] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input), *input.offset(4));
-    x[1] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(2)), *input.offset(6));
-    x[2] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(8)), *input.offset(12));
-    x[3] = _mm256_insertf128_si256::<0x1>(
-        _mm256_castsi128_si256(*input.offset(10)),
-        *input.offset(14),
-    );
-    x[4] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(1)), *input.offset(9));
-    x[5] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(3)), *input.offset(11));
-    x[6] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(5)), *input.offset(13));
-    x[7] =
-        _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(*input.offset(7)), *input.offset(15));
+    let mut x: [__m256i; 8] = [_mm256_setzero_si256(); 8];
+    x[0] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[0]), input[4]);
+    x[1] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[2]), input[6]);
+    x[2] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[8]), input[12]);
+    x[3] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[10]), input[14]);
+    x[4] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[1]), input[9]);
+    x[5] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[3]), input[11]);
+    x[6] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[5]), input[13]);
+    x[7] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(input[7]), input[15]);
     // stage 1
-    let mut x1: [__m256i; 8] = core::mem::zeroed();
+    let mut x1: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x1[0] = x[0];
     x1[1] = _mm256_subs_epi16(__zero, x[7]);
     x1[2] = x[2];
@@ -5874,45 +4898,45 @@ unsafe fn fadst8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut co
     x1[6] = _mm256_subs_epi16(__zero, x[6]);
     x1[7] = x[1];
     // stage 2
-    let mut x2: [__m256i; 8] = core::mem::zeroed();
+    let mut x2: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x2[0] = _mm256_blend_epi32::<0xf0>(x1[0], x1[1]);
     x2[3] = _mm256_blend_epi32::<0xf0>(x1[3], x1[2]);
     x2[4] = _mm256_blend_epi32::<0xf0>(x1[4], x1[5]);
     x2[7] = _mm256_blend_epi32::<0xf0>(x1[7], x1[6]);
     in0 = _mm256_blend_epi32::<0xf0>(x1[1], x1[0]);
     in1 = _mm256_blend_epi32::<0xf0>(x1[2], x1[3]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr(),
-        cospi_arr.as_mut_ptr().offset(1),
-        &raw mut in0,
-        &raw mut in1,
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[0],
+        cospi_arr[1],
+        in0,
+        in1,
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x2[1] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp0), temp1);
     x2[2] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp2), temp3);
     in0 = _mm256_permute2f128_si256::<0x21>(x1[7], x1[6]);
     in1 = _mm256_permute2f128_si256::<0x21>(x1[4], x1[5]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(2),
-        cospi_arr.as_mut_ptr().offset(3),
-        &raw mut in0,
-        &raw mut in1,
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[2],
+        cospi_arr[3],
+        in0,
+        in1,
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x2[5] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp0), temp1);
     x2[6] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp2), temp3);
     // stage 3
-    let mut x3: [__m256i; 8] = core::mem::zeroed();
+    let mut x3: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x3[0] = _mm256_adds_epi16(x2[0], x2[1]);
     x3[1] = _mm256_subs_epi16(x2[0], x2[1]);
     x3[2] = _mm256_adds_epi16(x2[3], x2[2]);
@@ -5922,45 +4946,45 @@ unsafe fn fadst8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut co
     x3[6] = _mm256_adds_epi16(x2[7], x2[6]);
     x3[7] = _mm256_subs_epi16(x2[7], x2[6]);
     // stage 4
-    let mut x4: [__m256i; 8] = core::mem::zeroed();
+    let mut x4: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x4[0] = x3[0];
     x4[1] = x3[1];
     x4[4] = x3[4];
     x4[5] = x3[5];
     in0 = _mm256_permute2f128_si256::<0x20>(x3[2], x3[3]);
     in1 = _mm256_permute2f128_si256::<0x31>(x3[2], x3[3]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(4),
-        cospi_arr.as_mut_ptr().offset(5),
-        &raw mut in0,
-        &raw mut in1,
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[4],
+        cospi_arr[5],
+        in0,
+        in1,
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x4[2] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp0), temp1);
     x4[3] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp2), temp3);
     in0 = _mm256_permute2f128_si256::<0x20>(x3[6], x3[7]);
     in1 = _mm256_permute2f128_si256::<0x31>(x3[6], x3[7]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(6),
-        cospi_arr.as_mut_ptr().offset(7),
-        &raw mut in0,
-        &raw mut in1,
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[6],
+        cospi_arr[7],
+        in0,
+        in1,
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x4[6] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp0), temp1);
     x4[7] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp2), temp3);
     // stage 5
-    let mut x5: [__m256i; 8] = core::mem::zeroed();
+    let mut x5: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x5[0] = _mm256_adds_epi16(x4[0], x4[2]);
     x5[1] = _mm256_subs_epi16(x4[0], x4[2]);
     x5[2] = _mm256_adds_epi16(x4[1], x4[3]);
@@ -5970,45 +4994,45 @@ unsafe fn fadst8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut co
     x5[6] = _mm256_adds_epi16(x4[5], x4[7]);
     x5[7] = _mm256_subs_epi16(x4[5], x4[7]);
     // stage 6
-    let mut x6: [__m256i; 8] = core::mem::zeroed();
+    let mut x6: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x6[0] = x5[0];
     x6[1] = x5[2];
     x6[2] = x5[1];
     x6[3] = x5[3];
     in0 = _mm256_permute2f128_si256::<0x20>(x5[4], x5[6]);
     in1 = _mm256_permute2f128_si256::<0x31>(x5[4], x5[6]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(8),
-        cospi_arr.as_mut_ptr().offset(9),
-        &raw mut in0,
-        &raw mut in1,
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[8],
+        cospi_arr[9],
+        in0,
+        in1,
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x6[4] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp0), temp1);
     x6[5] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp2), temp3);
     in0 = _mm256_permute2f128_si256::<0x20>(x5[5], x5[7]);
     in1 = _mm256_permute2f128_si256::<0x31>(x5[5], x5[7]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(10),
-        cospi_arr.as_mut_ptr().offset(11),
-        &raw mut in0,
-        &raw mut in1,
-        &raw mut temp0,
-        &raw mut temp1,
-        &raw mut temp2,
-        &raw mut temp3,
-        &raw const __rounding_256,
-        &raw mut cos_bit,
+    btf_16_avx2_core(
+        cospi_arr[10],
+        cospi_arr[11],
+        in0,
+        in1,
+        &mut temp0,
+        &mut temp1,
+        &mut temp2,
+        &mut temp3,
+        __rounding_256,
+        cos_bit,
     );
     x6[6] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp0), temp1);
     x6[7] = _mm256_insertf128_si256::<0x1>(_mm256_castsi128_si256(temp2), temp3);
     // stage 7
-    let mut x7: [__m256i; 8] = core::mem::zeroed();
+    let mut x7: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     x7[0] = _mm256_adds_epi16(x6[0], x6[4]);
     x7[1] = _mm256_subs_epi16(x6[0], x6[4]);
     x7[2] = _mm256_adds_epi16(x6[1], x6[5]);
@@ -6020,78 +5044,135 @@ unsafe fn fadst8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut co
     // stage 8
     in0 = _mm256_permute2f128_si256::<0x20>(x7[0], x7[2]);
     in1 = _mm256_permute2f128_si256::<0x31>(x7[0], x7[2]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(12),
-        cospi_arr.as_mut_ptr().offset(13),
-        &raw mut in0,
-        &raw mut in1,
-        output.offset(15),
-        output,
-        output.offset(13),
-        output.offset(2),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[12],
+            cospi_arr[13],
+            in0,
+            in1,
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[15] = _rw_4;
+        output[0] = _rw_5;
+        output[13] = _rw_6;
+        output[2] = _rw_7;
+    }
     in0 = _mm256_permute2f128_si256::<0x20>(x7[4], x7[6]);
     in1 = _mm256_permute2f128_si256::<0x31>(x7[4], x7[6]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(14),
-        cospi_arr.as_mut_ptr().offset(15),
-        &raw mut in0,
-        &raw mut in1,
-        output.offset(11),
-        output.offset(4),
-        output.offset(9),
-        output.offset(6),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[14],
+            cospi_arr[15],
+            in0,
+            in1,
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[11] = _rw_4;
+        output[4] = _rw_5;
+        output[9] = _rw_6;
+        output[6] = _rw_7;
+    }
     in0 = _mm256_permute2f128_si256::<0x20>(x7[1], x7[3]);
     in1 = _mm256_permute2f128_si256::<0x31>(x7[1], x7[3]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(16),
-        cospi_arr.as_mut_ptr().offset(17),
-        &raw mut in0,
-        &raw mut in1,
-        output.offset(7),
-        output.offset(8),
-        output.offset(5),
-        output.offset(10),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[16],
+            cospi_arr[17],
+            in0,
+            in1,
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[7] = _rw_4;
+        output[8] = _rw_5;
+        output[5] = _rw_6;
+        output[10] = _rw_7;
+    }
     in0 = _mm256_permute2f128_si256::<0x20>(x7[5], x7[7]);
     in1 = _mm256_permute2f128_si256::<0x31>(x7[5], x7[7]);
-    btf_16_avx2(
-        cospi_arr.as_mut_ptr().offset(18),
-        cospi_arr.as_mut_ptr().offset(19),
-        &raw mut in0,
-        &raw mut in1,
-        output.offset(3),
-        output.offset(12),
-        output.offset(1),
-        output.offset(14),
-        &raw const __rounding_256,
-        &raw mut cos_bit,
-    );
+    {
+        let mut _rw_4 = _mm_setzero_si128();
+        let mut _rw_5 = _mm_setzero_si128();
+        let mut _rw_6 = _mm_setzero_si128();
+        let mut _rw_7 = _mm_setzero_si128();
+        btf_16_avx2_core(
+            cospi_arr[18],
+            cospi_arr[19],
+            in0,
+            in1,
+            &mut _rw_4,
+            &mut _rw_5,
+            &mut _rw_6,
+            &mut _rw_7,
+            __rounding_256,
+            cos_bit,
+        );
+        output[3] = _rw_4;
+        output[12] = _rw_5;
+        output[1] = _rw_6;
+        output[14] = _rw_7;
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn fadst8x16_new_avx2(input: *const __m128i, output: *mut __m128i, mut cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 16 `__m128i`), `output` (>= 16 `__m128i`).
+    let input_v: [__m128i; 16] = core::ptr::read(input as *const [__m128i; 16]);
+    fadst8x16_new_avx2_core(&input_v, &mut *(output as *mut [__m128i; 16]), cos_bit);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn fidentity8x16_new_avx2_simd_1(one: __m256i, temp_out: &mut __m256i) {
+    let mut temp: __m256i = *temp_out;
+    let a_lo: __m256i = _mm256_unpacklo_epi16(temp, one);
+    let a_hi: __m256i = _mm256_unpackhi_epi16(temp, one);
+    let b_lo: __m256i = scale_round_avx2(a_lo, 2 * NewSqrt2);
+    let b_hi: __m256i = scale_round_avx2(a_hi, 2 * NewSqrt2);
+    temp = _mm256_packs_epi32(b_lo, b_hi);
+    *temp_out = temp;
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn fidentity8x16_new_avx2(input: *const __m128i, output: *mut __m128i, cos_bit: i8) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `fidentity8x16_new_avx2`.
     let _ = cos_bit;
     let one: __m256i = _mm256_set1_epi16(1);
-    let mut temp: __m256i;
+    let mut temp: __m256i = _mm256_setzero_si256();
     for i in (0..16).step_by(2) {
         temp = _mm256_insertf128_si256::<0x1>(
             _mm256_castsi128_si256(*input.offset(i as isize)),
             *input.offset((i + 1) as isize),
         );
-        let a_lo: __m256i = _mm256_unpacklo_epi16(temp, one);
-        let a_hi: __m256i = _mm256_unpackhi_epi16(temp, one);
-        let b_lo: __m256i = scale_round_avx2(a_lo, 2 * NewSqrt2);
-        let b_hi: __m256i = scale_round_avx2(a_hi, 2 * NewSqrt2);
-        temp = _mm256_packs_epi32(b_lo, b_hi);
+        fidentity8x16_new_avx2_simd_1(one, &mut temp);
         *output.offset(i as isize) = _mm256_castsi256_si128(temp);
         *output.offset((i + 1) as isize) = _mm256_extractf128_si256::<0x1>(temp);
     }
@@ -6239,6 +5320,26 @@ static row_txfm16x8_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
 // H_FLIPADST
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_8x16_avx2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_8X16 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_8X16 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 8;
+    let height: i32 = 16;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_8x16_avx2(
     input: *const i16,
     output: *mut i32,
@@ -6246,17 +5347,17 @@ unsafe fn lowbd_fwd_txfm2d_8x16_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_8x16_avx2`.
     let _ = bd;
-    let mut buf0: [__m128i; 16] = core::mem::zeroed();
-    let mut buf1: [__m128i; 16] = core::mem::zeroed();
-    let mut buf2: [__m256i; 8] = core::mem::zeroed();
+    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf2: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_8X16 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_8X16 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_8X16 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 8;
-    let height: i32 = 16;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    lowbd_fwd_txfm2d_8x16_avx2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width, &mut height);
     let col_txfm: transform_1d_sse2 = col_txfm8x16_arr[tx_type as usize];
     let row_txfm: transform_1d_avx2 = row_txfm8x16_arr[tx_type as usize];
     let mut ud_flip: i32 = 0;
@@ -6279,8 +5380,8 @@ unsafe fn lowbd_fwd_txfm2d_8x16_avx2(
         buf0.as_mut_ptr().offset(8) as *const __m128i,
         buf1.as_mut_ptr().offset(8),
     );
-    let mut bufl: *mut __m128i;
-    let mut bufu: *mut __m128i;
+    let mut bufl: *mut __m128i = core::ptr::null_mut();
+    let mut bufu: *mut __m128i = core::ptr::null_mut();
     if lr_flip != 0 {
         bufl = buf0.as_mut_ptr();
         bufu = buf0.as_mut_ptr().offset(8);
@@ -6311,6 +5412,26 @@ unsafe fn lowbd_fwd_txfm2d_8x16_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn lowbd_fwd_txfm2d_16x8_avx2_simd_1(
+    cos_bit_col_out: &mut i32,
+    cos_bit_row_out: &mut i32,
+    width_out: &mut i32,
+    height_out: &mut i32,
+) {
+    let txw_idx: i32 = get_txw_idx(TX_16X8 as u8);
+    let txh_idx: i32 = get_txh_idx(TX_16X8 as u8);
+    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
+    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
+    let width: i32 = 16;
+    let height: i32 = 8;
+    *cos_bit_col_out = cos_bit_col;
+    *cos_bit_row_out = cos_bit_row;
+    *width_out = width;
+    *height_out = height;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn lowbd_fwd_txfm2d_16x8_avx2(
     input: *const i16,
     output: *mut i32,
@@ -6318,20 +5439,20 @@ unsafe fn lowbd_fwd_txfm2d_16x8_avx2(
     tx_type: u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `lowbd_fwd_txfm2d_16x8_avx2`.
     let _ = bd;
-    let mut buf0: [__m128i; 16] = core::mem::zeroed();
-    let mut buf1: [__m128i; 16] = core::mem::zeroed();
-    let mut buf2: [__m256i; 8] = core::mem::zeroed();
+    let mut buf0: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf1: [__m128i; 16] = [_mm_setzero_si128(); 16];
+    let mut buf2: [__m256i; 8] = [_mm256_setzero_si256(); 8];
     let mut shift: *const i8 = av1_fwd_txfm_shift_ls[TX_16X8 as usize];
-    let txw_idx: i32 = get_txw_idx(TX_16X8 as u8);
-    let txh_idx: i32 = get_txh_idx(TX_16X8 as u8);
-    let cos_bit_col: i32 = av1_fwd_cos_bit_col[txw_idx as usize][txh_idx as usize] as i32;
-    let cos_bit_row: i32 = av1_fwd_cos_bit_row[txw_idx as usize][txh_idx as usize] as i32;
-    let width: i32 = 16;
-    let height: i32 = 8;
+    let mut cos_bit_col: i32 = 0;
+    let mut cos_bit_row: i32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    lowbd_fwd_txfm2d_16x8_avx2_simd_1(&mut cos_bit_col, &mut cos_bit_row, &mut width, &mut height);
     let col_txfm: transform_1d_avx2 = col_txfm16x8_arr[tx_type as usize];
     let row_txfm: transform_1d_sse2 = row_txfm16x8_arr[tx_type as usize];
-    let mut buf: *mut __m128i;
+    let mut buf: *mut __m128i = core::ptr::null_mut();
     let mut ud_flip: i32 = 0;
     let mut lr_flip: i32 = 0;
     get_flip_cfg(tx_type, &raw mut ud_flip, &raw mut lr_flip);
@@ -6435,6 +5556,7 @@ pub unsafe extern "C-unwind" fn av1_lowbd_fwd_txfm_avx2(
     diff_stride: i32,
     txfm_param: *mut TxfmParam,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_diff`, `coeff`, `txfm_param`) are valid for the region and alignment accessed by `av1_lowbd_fwd_txfm_avx2`.
     let mut fwd_txfm2d_func: FwdTxfm2dFunc = fwd_txfm2d_func_ls[(*txfm_param).tx_size as usize];
     if (*txfm_param).lossless != 0 && ((*txfm_param).tx_size as i32) == TX_4X4 {
         av1_lowbd_fwd_txfm_c(src_diff, coeff, diff_stride, txfm_param);

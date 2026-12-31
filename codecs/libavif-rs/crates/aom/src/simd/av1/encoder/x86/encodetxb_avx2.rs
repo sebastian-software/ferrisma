@@ -47,6 +47,52 @@ const TX_PAD_BOTTOM: i32 = 4;
 // SSE2
 // SSE4.1
 // AVX2
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_txb_init_levels_avx2_simd_1(_in256: [__m256i; 3], res_out: &mut __m256i) {
+    let [c0, c1, y_zeros] = _in256;
+    let abs01: __m256i = _mm256_abs_epi16(_mm256_packs_epi32(c0, c1));
+    let abs01_8: __m256i = _mm256_packs_epi16(abs01, y_zeros);
+    let res_: __m256i = _mm256_shuffle_epi32::<0xd8>(abs01_8);
+    let res: __m256i = _mm256_permute4x64_epi64::<0xd8>(res_);
+    *res_out = res;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_txb_init_levels_avx2_simd_2(
+    _in256: [__m256i; 4],
+    res0_out: &mut __m128i,
+    res1_out: &mut __m128i,
+) {
+    let [coeffA, coeffB, coeffC, coeffD] = _in256;
+    let coeffAB: __m256i = _mm256_packs_epi32(coeffA, coeffB);
+    let coeffCD: __m256i = _mm256_packs_epi32(coeffC, coeffD);
+    let absAB: __m256i = _mm256_abs_epi16(coeffAB);
+    let absCD: __m256i = _mm256_abs_epi16(coeffCD);
+    let absABCD: __m256i = _mm256_packs_epi16(absAB, absCD);
+    let res_: __m256i = _mm256_permute4x64_epi64::<0xd8>(absABCD);
+    let res: __m256i = _mm256_shuffle_epi32::<0xd8>(res_);
+    let res0: __m128i = _mm256_castsi256_si128(res);
+    let res1: __m128i = _mm256_extracti128_si256::<1>(res);
+    *res0_out = res0;
+    *res1_out = res1;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn av1_txb_init_levels_avx2_simd_3(_in256: [__m256i; 4], res_out: &mut __m256i) {
+    let [coeffA, coeffB, coeffC, coeffD] = _in256;
+    let coeffAB: __m256i = _mm256_packs_epi32(coeffA, coeffB);
+    let coeffCD: __m256i = _mm256_packs_epi32(coeffC, coeffD);
+    let absAB: __m256i = _mm256_abs_epi16(coeffAB);
+    let absCD: __m256i = _mm256_abs_epi16(coeffCD);
+    let absABCD: __m256i = _mm256_packs_epi16(absAB, absCD);
+    let res_: __m256i = _mm256_permute4x64_epi64::<0xd8>(absABCD);
+    let res: __m256i = _mm256_shuffle_epi32::<0xd8>(res_);
+    *res_out = res;
+}
+
 #[target_feature(enable = "avx2")]
 pub unsafe extern "C-unwind" fn av1_txb_init_levels_avx2(
     coeff: *const i32,
@@ -54,6 +100,7 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_avx2(
     height: i32,
     levels: *mut u8,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`coeff`, `levels`) are valid for the region and alignment accessed by `av1_txb_init_levels_avx2`.
     let stride: i32 = height + TX_PAD_HOR;
     let y_zeros: __m256i = _mm256_setzero_si256();
     let bottom_len: i32 = (core::mem::size_of::<u8>() * (TX_PAD_BOTTOM * stride) as usize) as i32;
@@ -73,10 +120,8 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_avx2(
         loop {
             let c0: __m256i = yy_loadu_256(cf as *const core::ffi::c_void);
             let c1: __m256i = yy_loadu_256(cf.offset(8) as *const core::ffi::c_void);
-            let abs01: __m256i = _mm256_abs_epi16(_mm256_packs_epi32(c0, c1));
-            let abs01_8: __m256i = _mm256_packs_epi16(abs01, y_zeros);
-            let res_: __m256i = _mm256_shuffle_epi32::<0xd8>(abs01_8);
-            let res: __m256i = _mm256_permute4x64_epi64::<0xd8>(res_);
+            let mut res: __m256i = _mm256_setzero_si256();
+            av1_txb_init_levels_avx2_simd_1([c0, c1, y_zeros], &mut res);
             yy_storeu_256(ls as *mut core::ffi::c_void, res);
             ls = ls.offset(32);
             cf = cf.offset(16);
@@ -91,15 +136,9 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_avx2(
             let coeffB: __m256i = yy_loadu_256(cf.offset(8) as *const core::ffi::c_void);
             let coeffC: __m256i = yy_loadu_256(cf.offset(16) as *const core::ffi::c_void);
             let coeffD: __m256i = yy_loadu_256(cf.offset(24) as *const core::ffi::c_void);
-            let coeffAB: __m256i = _mm256_packs_epi32(coeffA, coeffB);
-            let coeffCD: __m256i = _mm256_packs_epi32(coeffC, coeffD);
-            let absAB: __m256i = _mm256_abs_epi16(coeffAB);
-            let absCD: __m256i = _mm256_abs_epi16(coeffCD);
-            let absABCD: __m256i = _mm256_packs_epi16(absAB, absCD);
-            let res_: __m256i = _mm256_permute4x64_epi64::<0xd8>(absABCD);
-            let res: __m256i = _mm256_shuffle_epi32::<0xd8>(res_);
-            let res0: __m128i = _mm256_castsi256_si128(res);
-            let res1: __m128i = _mm256_extracti128_si256::<1>(res);
+            let mut res0: __m128i = _mm_setzero_si128();
+            let mut res1: __m128i = _mm_setzero_si128();
+            av1_txb_init_levels_avx2_simd_2([coeffA, coeffB, coeffC, coeffD], &mut res0, &mut res1);
             xx_storel_64(ls as *mut core::ffi::c_void, res0);
             core::ptr::write_unaligned(ls.offset(height as isize) as *mut i32, 0);
             xx_storel_64(
@@ -139,13 +178,8 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_avx2(
             let coeffB: __m256i = yy_loadu_256(cf.offset(8) as *const core::ffi::c_void);
             let coeffC: __m256i = yy_loadu_256(cf.offset(16) as *const core::ffi::c_void);
             let coeffD: __m256i = yy_loadu_256(cf.offset(24) as *const core::ffi::c_void);
-            let coeffAB: __m256i = _mm256_packs_epi32(coeffA, coeffB);
-            let coeffCD: __m256i = _mm256_packs_epi32(coeffC, coeffD);
-            let absAB: __m256i = _mm256_abs_epi16(coeffAB);
-            let absCD: __m256i = _mm256_abs_epi16(coeffCD);
-            let absABCD: __m256i = _mm256_packs_epi16(absAB, absCD);
-            let res_: __m256i = _mm256_permute4x64_epi64::<0xd8>(absABCD);
-            let res: __m256i = _mm256_shuffle_epi32::<0xd8>(res_);
+            let mut res: __m256i = _mm256_setzero_si256();
+            av1_txb_init_levels_avx2_simd_3([coeffA, coeffB, coeffC, coeffD], &mut res);
             xx_storeu_128(ls as *mut core::ffi::c_void, _mm256_castsi256_si128(res));
             xx_storeu_128(
                 ls.offset(stride as isize) as *mut core::ffi::c_void,
@@ -169,13 +203,8 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_avx2(
             let coeffB: __m256i = yy_loadu_256(cf.offset(8) as *const core::ffi::c_void);
             let coeffC: __m256i = yy_loadu_256(cf.offset(16) as *const core::ffi::c_void);
             let coeffD: __m256i = yy_loadu_256(cf.offset(24) as *const core::ffi::c_void);
-            let coeffAB: __m256i = _mm256_packs_epi32(coeffA, coeffB);
-            let coeffCD: __m256i = _mm256_packs_epi32(coeffC, coeffD);
-            let absAB: __m256i = _mm256_abs_epi16(coeffAB);
-            let absCD: __m256i = _mm256_abs_epi16(coeffCD);
-            let absABCD: __m256i = _mm256_packs_epi16(absAB, absCD);
-            let res_: __m256i = _mm256_permute4x64_epi64::<0xd8>(absABCD);
-            let res: __m256i = _mm256_shuffle_epi32::<0xd8>(res_);
+            let mut res: __m256i = _mm256_setzero_si256();
+            av1_txb_init_levels_avx2_simd_3([coeffA, coeffB, coeffC, coeffD], &mut res);
             yy_storeu_256(ls as *mut core::ffi::c_void, res);
             cf = cf.offset(32);
             core::ptr::write_unaligned(ls.offset(height as isize) as *mut i32, 0);

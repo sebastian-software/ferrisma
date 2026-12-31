@@ -58,6 +58,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_avx2(
     thresh1: *const u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_14_dual_avx2`.
     aom_highbd_lpf_horizontal_14_dual_sse2(
         s, p, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
     );
@@ -75,6 +76,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_avx2(
     thresh1: *const u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_14_dual_avx2`.
     aom_highbd_lpf_vertical_14_dual_sse2(
         s, p, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
     );
@@ -92,6 +94,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_avx2(
     thresh1: *const u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_4_dual_avx2`.
     aom_highbd_lpf_horizontal_4_dual_sse2(
         s, p, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
     );
@@ -109,6 +112,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_avx2(
     thresh1: *const u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_horizontal_8_dual_avx2`.
     aom_highbd_lpf_horizontal_8_dual_sse2(
         s, p, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
     );
@@ -126,6 +130,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_avx2(
     thresh1: *const u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_4_dual_avx2`.
     aom_highbd_lpf_vertical_4_dual_sse2(
         s, p, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
     );
@@ -143,6 +148,7 @@ pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_avx2(
     thresh1: *const u8,
     bd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`s`, `blimit0`, `limit0`, `thresh0`, `blimit1`, `limit1`, `thresh1`) are valid for the region and alignment accessed by `aom_highbd_lpf_vertical_8_dual_avx2`.
     aom_highbd_lpf_vertical_8_dual_sse2(
         s, p, blimit0, limit0, thresh0, blimit1, limit1, thresh1, bd,
     );
