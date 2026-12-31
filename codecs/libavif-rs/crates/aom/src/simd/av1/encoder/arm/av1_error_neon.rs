@@ -11,29 +11,23 @@
 
 // Translated by hand from upstream/aom/av1/encoder/arm/av1_error_neon.c
 // (ADR 0056).
+use crate::simd::av1__encoder__arm__txfm_neon::{array_ref, load_s16x8, load_tran_low_s16q};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
-use crate::simd::aom_dsp__arm__mem_neon::*;
-use crate::simd::aom_dsp__arm__sum_neon::*;
-
-pub unsafe extern "C-unwind" fn av1_block_error_neon(
-    mut coeff: *const tran_low_t,
-    mut dqcoeff: *const tran_low_t,
-    mut block_size: isize,
-    ssz: *mut i64,
-) -> i64 {
+#[inline]
+#[target_feature(enable = "neon")]
+fn block_error_neon_impl(coeff: &[tran_low_t], dqcoeff: &[tran_low_t]) -> (i64, i64) {
     let mut err_u64 = vdupq_n_u64(0);
     let mut ssz_s64 = vdupq_n_s64(0);
 
-    debug_assert!(block_size >= 16);
-    debug_assert!(block_size % 16 == 0);
-
-    loop {
-        let c0 = load_tran_low_to_s16q(coeff);
-        let c1 = load_tran_low_to_s16q(coeff.add(8));
-        let d0 = load_tran_low_to_s16q(dqcoeff);
-        let d1 = load_tran_low_to_s16q(dqcoeff.add(8));
+    let (c_chunks, _) = coeff.as_chunks::<16>();
+    let (d_chunks, _) = dqcoeff.as_chunks::<16>();
+    for (c_chunk, d_chunk) in c_chunks.iter().zip(d_chunks.iter()) {
+        let c0 = load_tran_low_s16q(array_ref(c_chunk, 0));
+        let c1 = load_tran_low_s16q(array_ref(c_chunk, 8));
+        let d0 = load_tran_low_s16q(array_ref(d_chunk, 0));
+        let d1 = load_tran_low_s16q(array_ref(d_chunk, 8));
 
         let diff0 = vreinterpretq_u16_s16(vabdq_s16(c0, d0));
         let diff1 = vreinterpretq_u16_s16(vabdq_s16(c1, d1));
@@ -55,34 +49,42 @@ pub unsafe extern "C-unwind" fn av1_block_error_neon(
         let mut ssz1 = vmull_s16(vget_low_s16(c1), vget_low_s16(c1));
         ssz1 = vmlal_s16(ssz1, vget_high_s16(c1), vget_high_s16(c1));
         ssz_s64 = vpadalq_s32(ssz_s64, ssz1);
-
-        coeff = coeff.add(16);
-        dqcoeff = dqcoeff.add(16);
-        block_size -= 16;
-        if block_size == 0 {
-            break;
-        }
     }
 
-    *ssz = horizontal_add_s64x2(ssz_s64);
-    horizontal_add_u64x2(err_u64) as i64
+    (vaddvq_u64(err_u64) as i64, vaddvq_s64(ssz_s64))
 }
 
-pub unsafe extern "C-unwind" fn av1_block_error_lp_neon(
-    mut coeff: *const i16,
-    mut dqcoeff: *const i16,
-    mut block_size: isize,
+// SAFETY: caller guarantees `block_size >= 16` and `block_size % 16 == 0`,
+// `coeff` and `dqcoeff` each point to `block_size` readable `tran_low_t`
+// elements, and `ssz` is valid for writes.
+pub unsafe extern "C-unwind" fn av1_block_error_neon(
+    coeff: *const tran_low_t,
+    dqcoeff: *const tran_low_t,
+    block_size: isize,
+    ssz: *mut i64,
 ) -> i64 {
-    let mut err_u64 = vdupq_n_u64(0);
-
     debug_assert!(block_size >= 16);
     debug_assert!(block_size % 16 == 0);
+    let len = block_size as usize;
+    let coeff_slice = core::slice::from_raw_parts(coeff, len);
+    let dqcoeff_slice = core::slice::from_raw_parts(dqcoeff, len);
+    let (err, ssz_val) = block_error_neon_impl(coeff_slice, dqcoeff_slice);
+    *ssz = ssz_val;
+    err
+}
 
-    loop {
-        let c0 = vld1q_s16(coeff);
-        let c1 = vld1q_s16(coeff.add(8));
-        let d0 = vld1q_s16(dqcoeff);
-        let d1 = vld1q_s16(dqcoeff.add(8));
+#[inline]
+#[target_feature(enable = "neon")]
+fn block_error_lp_neon_impl(coeff: &[i16], dqcoeff: &[i16]) -> i64 {
+    let mut err_u64 = vdupq_n_u64(0);
+
+    let (c_chunks, _) = coeff.as_chunks::<16>();
+    let (d_chunks, _) = dqcoeff.as_chunks::<16>();
+    for (c_chunk, d_chunk) in c_chunks.iter().zip(d_chunks.iter()) {
+        let c0 = load_s16x8(array_ref(c_chunk, 0));
+        let c1 = load_s16x8(array_ref(c_chunk, 8));
+        let d0 = load_s16x8(array_ref(d_chunk, 0));
+        let d1 = load_s16x8(array_ref(d_chunk, 8));
 
         let diff0 = vreinterpretq_u16_s16(vabdq_s16(c0, d0));
         let diff1 = vreinterpretq_u16_s16(vabdq_s16(c1, d1));
@@ -94,14 +96,22 @@ pub unsafe extern "C-unwind" fn av1_block_error_lp_neon(
         err = vmlal_u16(err, vget_low_u16(diff1), vget_low_u16(diff1));
         err = vmlal_u16(err, vget_high_u16(diff1), vget_high_u16(diff1));
         err_u64 = vpadalq_u32(err_u64, err);
-
-        coeff = coeff.add(16);
-        dqcoeff = dqcoeff.add(16);
-        block_size -= 16;
-        if block_size == 0 {
-            break;
-        }
     }
 
-    horizontal_add_u64x2(err_u64) as i64
+    vaddvq_u64(err_u64) as i64
+}
+
+// SAFETY: caller guarantees `block_size >= 16` and `block_size % 16 == 0`, and
+// `coeff` and `dqcoeff` each point to `block_size` readable `i16` elements.
+pub unsafe extern "C-unwind" fn av1_block_error_lp_neon(
+    coeff: *const i16,
+    dqcoeff: *const i16,
+    block_size: isize,
+) -> i64 {
+    debug_assert!(block_size >= 16);
+    debug_assert!(block_size % 16 == 0);
+    let len = block_size as usize;
+    let coeff_slice = core::slice::from_raw_parts(coeff, len);
+    let dqcoeff_slice = core::slice::from_raw_parts(dqcoeff, len);
+    block_error_lp_neon_impl(coeff_slice, dqcoeff_slice)
 }
