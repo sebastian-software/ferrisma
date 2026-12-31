@@ -2998,8 +2998,16 @@ mod tests {
                 break;
             }
         }
+        // The lagged two-pass path calls `powf`, `exp` and `ln_1p`, whose last bits depend on the
+        // platform's math library. Both digests come from the code before the safe-Rust rewrite
+        // (`bc34aa7b7`), run on macOS (AArch64 and x86-64) and on Windows MSVC.
+        let (expected_bytes, expected_hash) = if cfg!(windows) {
+            (2128, 0x31e8_a163_a91a_a6b4)
+        } else {
+            (2103, 0x32fd_25c9_19af_87f4)
+        };
         assert_eq!(packets_seen, 12);
-        assert_eq!(total_bytes, 2103);
-        assert_eq!(hash, 0x32fd_25c9_19af_87f4);
+        assert_eq!(total_bytes, expected_bytes);
+        assert_eq!(hash, expected_hash);
     }
 }
