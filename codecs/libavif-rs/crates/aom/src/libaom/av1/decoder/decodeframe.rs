@@ -8393,10 +8393,9 @@ mod env {
                     assert!(
                         b_w >= 0
                             && b_h >= 0
-                            && pb.width >= 0
+                            && pb.width > 0
                             && pb.height > 0
-                            && row_off >= 0
-                            && row_off < pb.height
+                            && row_off == y0.clamp(0, pb.height - 1)
                             && !pb.buf0.is_null()
                     );
                     let sum = left
@@ -8404,13 +8403,18 @@ mod env {
                         .and_then(|v| v.checked_add(right))
                         .expect("mc border span overflow");
                     assert_eq!(sum, b_w as usize);
-                    let x_start = x0.max(0) as usize;
-                    assert!(x_start
-                        .checked_add(copy)
-                        .is_some_and(|e| e <= pb.width as usize));
-                    assert!((b_w as u64).checked_mul(b_h as u64).is_some_and(
-                        |n| n <= (2 * MAX_SB_SIZE as u64 + 16) * (2 * MAX_SB_SIZE as u64 + 16)
-                    ));
+                    if copy != 0 {
+                        let start = i64::from(x0)
+                            .checked_add(i64::try_from(left).expect("mc border left overflow"))
+                            .expect("mc border start overflow");
+                        assert!(start >= 0);
+                        assert!((start as usize)
+                            .checked_add(copy)
+                            .is_some_and(|e| e <= pb.width as usize));
+                    }
+                    assert!((b_w as u64)
+                        .checked_mul(b_h as u64)
+                        .is_some_and(|n| n <= MC_TEMP_BUF_PELS as u64));
                     let mp = McRowParams {
                         w: pb.width as usize,
                         h: pb.height,

@@ -25,8 +25,8 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 63.39 % |
-| Function-body lines | 264,296 |
-| Safe function-body lines | 167,546 |
+| Function-body lines | 264,300 |
+| Safe function-body lines | 167,550 |
 | `unsafe` function-body lines | 96,750 |
 | `unsafe` regions | 4,496 |
 | Regions without a `SAFETY:` comment | 0 |
@@ -4633,7 +4633,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/tile_common.rs` | 10 | 0 | 159 | 51 | translated C |
 | `libaom/av1/common/txb_common.rs` | 5 | 0 | 175 | 39 | translated C |
 | `libaom/av1/common/warped_motion.rs` | 8 | 0 | 455 | 265 | translated C |
-| `libaom/av1/decoder/decodeframe.rs` | 89 | 0 | 6,631 | 960 | translated C |
+| `libaom/av1/decoder/decodeframe.rs` | 89 | 0 | 6,635 | 960 | translated C |
 | `libaom/av1/decoder/decodemv.rs` | 16 | 0 | 2,023 | 258 | translated C |
 | `libaom/av1/decoder/decoder.rs` | 16 | 0 | 108 | 453 | translated C |
 | `libaom/av1/decoder/decodetxb.rs` | 1 | 0 | 611 | 82 | translated C |
