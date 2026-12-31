@@ -14,7 +14,7 @@
 
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
-use crate::platform::{c_assert, pthread_mutexattr_t};
+use crate::platform::{sync_op, SyncOp};
 use crate::types::*;
 
 pub const FAST_BARRIER: i32 = 18;
@@ -115,25 +115,49 @@ mod core {
             copied_corners
         }
     }
+
+    #[inline]
+    pub(super) fn assert_corners_non_null(non_null: bool, line: u32, func: &::core::ffi::CStr) {
+        c_assert!(
+            non_null,
+            c"corners",
+            c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
+            line,
+            func
+        );
+    }
+
+    #[inline]
+    pub(super) fn layer_dims(layer: &crate::types::PyramidLayer) -> (usize, usize, usize, usize) {
+        let (w, h, stride) = (
+            layer.width as usize,
+            layer.height as usize,
+            layer.stride as usize,
+        );
+        let len = if h > 0 && w > 0 {
+            (h - 1) * stride + w
+        } else {
+            0
+        };
+        (w, h, stride, len)
+    }
 }
 
 pub extern "C-unwind" fn av1_get_corner_list_size() -> usize {
     ::core::mem::size_of::<CornerList>()
 }
 
+use ::core::slice::{from_raw_parts as sl, from_raw_parts_mut as slm};
+
 // SAFETY: returned `CornerList` is zero-initialized with an initialized mutex
 // and must be freed with `av1_free_corner_list`.
 pub unsafe extern "C-unwind" fn av1_alloc_corner_list() -> *mut CornerList {
-    let corners = aom_calloc(1, ::core::mem::size_of::<CornerList>()) as *mut CornerList;
-    if corners.is_null() {
-        return ::core::ptr::null_mut();
+    let c = aom_calloc(1, ::core::mem::size_of::<CornerList>()) as *mut CornerList;
+    if !c.is_null() {
+        (*c).valid = false;
+        sync_op(SyncOp::MutexInit(&raw mut (*c).mutex, ::core::ptr::null()));
     }
-    (*corners).valid = false;
-    crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
-        &raw mut (*corners).mutex,
-        ::core::ptr::null::<pthread_mutexattr_t>(),
-    ));
-    corners
+    c
 }
 
 // SAFETY: caller guarantees `corners` points to an allocated `CornerList` and
@@ -142,99 +166,57 @@ pub unsafe extern "C-unwind" fn av1_alloc_corner_list() -> *mut CornerList {
 // without forming `&mut *corners`.
 pub unsafe extern "C-unwind" fn av1_compute_corner_list(
     frame: *const YV12_BUFFER_CONFIG,
-    bit_depth: i32,
-    downsample_level: i32,
-    corners: *mut CornerList,
+    bd: i32,
+    dl: i32,
+    c: *mut CornerList,
 ) -> bool {
-    c_assert!(
-        !corners.is_null(),
-        c"corners",
-        c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
-        122,
-        c"av1_compute_corner_list"
-    );
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
-        &raw mut (*corners).mutex,
-    ));
-    if !(*corners).valid {
-        let pyr = (*frame).y_pyramid;
-        let layers = aom_compute_pyramid(frame, bit_depth, downsample_level + 1, pyr);
-        let ok = if layers < 0 {
-            false
-        } else {
-            let level = layers - 1;
-            let layer = *(*pyr).layers.offset(level as isize);
-            let w = layer.width as usize;
-            let h = layer.height as usize;
-            let stride = layer.stride as usize;
-            let plane_len = if h > 0 && w > 0 {
-                (h - 1) * stride + w
-            } else {
-                0
-            };
-            let plane = ::core::slice::from_raw_parts(layer.buffer, plane_len);
-            let out_corners = ::core::slice::from_raw_parts_mut(
-                (&raw mut (*corners).corners).cast::<i32>(),
-                (2 * MAX_CORNERS) as usize,
-            );
-            match core::detect_and_select_corners(plane, w, h, stride, level, out_corners) {
-                Some(n) => {
-                    (*corners).num_corners = n;
-                    true
-                }
-                None => false,
-            }
-        };
-        (*corners).valid = ok;
+    core::assert_corners_non_null(!c.is_null(), 122, c"av1_compute_corner_list");
+    sync_op(SyncOp::MutexLock(&raw mut (*c).mutex));
+    if !(*c).valid {
+        let lvls = aom_compute_pyramid(frame, bd, dl + 1, (*frame).y_pyramid);
+        let res = (lvls >= 0)
+            .then(|| {
+                let l = *(*(*frame).y_pyramid).layers.offset((lvls - 1) as isize);
+                let (w, h, s, len) = core::layer_dims(&l);
+                let out = slm((&raw mut (*c).corners).cast(), (2 * MAX_CORNERS) as _);
+                core::detect_and_select_corners(sl(l.buffer, len), w, h, s, lvls - 1, out)
+            })
+            .flatten();
+        if let Some(n) = res {
+            (*c).num_corners = n;
+        }
+        (*c).valid = res.is_some();
     }
-    let valid = (*corners).valid;
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
-        &raw mut (*corners).mutex,
-    ));
+    let valid = (*c).valid;
+    sync_op(SyncOp::MutexUnlock(&raw mut (*c).mutex));
     valid
 }
 
 // SAFETY: caller guarantees `corners` points to an allocated `CornerList`.
-pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(corners: *mut CornerList) -> bool {
-    c_assert!(
-        !corners.is_null(),
-        c"corners",
-        c"upstream/aom/aom_dsp/flow_estimation/corner_detect.c",
-        148,
-        c"aom_is_corner_list_valid"
-    );
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
-        &raw mut (*corners).mutex,
-    ));
-    let valid = (*corners).valid;
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
-        &raw mut (*corners).mutex,
-    ));
+pub unsafe extern "C-unwind" fn aom_is_corner_list_valid(c: *mut CornerList) -> bool {
+    core::assert_corners_non_null(!c.is_null(), 148, c"aom_is_corner_list_valid");
+    sync_op(SyncOp::MutexLock(&raw mut (*c).mutex));
+    let valid = (*c).valid;
+    sync_op(SyncOp::MutexUnlock(&raw mut (*c).mutex));
     valid
 }
 
 // SAFETY: caller guarantees `corners` is either null or points to an allocated
 // `CornerList`.
-pub unsafe extern "C-unwind" fn av1_invalidate_corner_list(corners: *mut CornerList) {
-    if !corners.is_null() {
-        crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
-            &raw mut (*corners).mutex,
-        ));
-        (*corners).valid = false;
-        crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
-            &raw mut (*corners).mutex,
-        ));
+pub unsafe extern "C-unwind" fn av1_invalidate_corner_list(c: *mut CornerList) {
+    if !c.is_null() {
+        sync_op(SyncOp::MutexLock(&raw mut (*c).mutex));
+        (*c).valid = false;
+        sync_op(SyncOp::MutexUnlock(&raw mut (*c).mutex));
     }
 }
 
 // SAFETY: caller guarantees `corners` is either null or points to an exclusively
 // owned `CornerList` allocated by `av1_alloc_corner_list` with no concurrent users.
-pub unsafe extern "C-unwind" fn av1_free_corner_list(corners: *mut CornerList) {
-    if !corners.is_null() {
-        crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
-            &raw mut (*corners).mutex,
-        ));
-        aom_free(corners.cast());
+pub unsafe extern "C-unwind" fn av1_free_corner_list(c: *mut CornerList) {
+    if !c.is_null() {
+        sync_op(SyncOp::MutexDestroy(&raw mut (*c).mutex));
+        aom_free(c.cast());
     }
 }
 

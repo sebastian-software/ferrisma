@@ -11,6 +11,7 @@
 
 // Ported from upstream/aom/aom_dsp/loopfilter.c.
 
+use crate::aom_dsp::aom_convolve::Plane2DMut;
 use crate::aom_dsp::aom_dsp_common::clamp;
 
 trait LpfPixel: Copy + Default {
@@ -337,626 +338,597 @@ fn filter14<T: LpfPixel>(s: &mut [T; 14], limit: u8, blimit: u8, thresh: u8, bd:
     filter14_inner(mask, thresh, flat, flat2, s, bd);
 }
 
+#[inline]
+fn lpf_h_plane<T: LpfPixel, const N: usize, const COLS: usize>(
+    mut plane: Plane2DMut<'_, T>,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+    bd: i32,
+    filter: fn(&mut [T; N], u8, u8, u8, i32),
+) {
+    let write_start = if N == 4 { 0 } else { 1 };
+    let write_end = if N == 4 { 4 } else { N - 1 };
+    let mut rows = [[T::default(); COLS]; N];
+    for k in 0..N {
+        rows[k].copy_from_slice(plane.row_mut(k));
+    }
+    for col in 0..COLS {
+        let mut samples = [T::default(); N];
+        for k in 0..N {
+            samples[k] = rows[k][col];
+        }
+        filter(&mut samples, limit, blimit, thresh, bd);
+        for k in write_start..write_end {
+            rows[k][col] = samples[k];
+        }
+    }
+    for k in write_start..write_end {
+        plane.row_mut(k).copy_from_slice(&rows[k]);
+    }
+}
+
+#[inline]
+fn lpf_v_plane<T: LpfPixel, const N: usize, const ROWS: usize>(
+    mut plane: Plane2DMut<'_, T>,
+    blimit: u8,
+    limit: u8,
+    thresh: u8,
+    bd: i32,
+    filter: fn(&mut [T; N], u8, u8, u8, i32),
+) {
+    for row in 0..ROWS {
+        let samples: &mut [T; N] = plane.row_mut(row).try_into().unwrap();
+        filter(samples, limit, blimit, thresh, bd);
+    }
+}
+
 // SAFETY: caller guarantees `s` is properly aligned for `T` and points to
 // initialized elements across `N` rows centered at `-HALF..HALF` by stride `p`
-// for `COLS` columns (writable on the filtered inner rows), and `blimit`,
-// `limit`, `thresh` each point to an initialized readable `u8`.
+// for `COLS` columns (or `2 * COLS` when `t1` is `Some`), and threshold
+// pointers each point to an initialized readable `u8`.
 #[inline]
 unsafe fn lpf_h<T: LpfPixel, const N: usize, const HALF: usize, const COLS: usize>(
     s: *mut T,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    t0: (*const u8, *const u8, *const u8),
+    t1: Option<(*const u8, *const u8, *const u8)>,
     bd: i32,
-    filter: fn(&mut [T; N], u8, u8, u8, i32),
+    f: fn(&mut [T; N], u8, u8, u8, i32),
 ) {
-    let stride = p as isize;
-    let (blimit, limit, thresh) = (*blimit, *limit, *thresh);
-    let write_start = if N == 4 { 0 } else { 1 };
-    let write_end = if N == 4 { 4 } else { N - 1 };
-    for col in 0..COLS as isize {
-        let mut samples = [T::default(); N];
-        for (k, slot) in samples.iter_mut().enumerate() {
-            *slot = *s.offset((k as isize - HALF as isize) * stride + col);
-        }
-        filter(&mut samples, limit, blimit, thresh, bd);
-        for (k, &val) in samples.iter().enumerate().take(write_end).skip(write_start) {
-            *s.offset((k as isize - HALF as isize) * stride + col) = val;
-        }
+    let b = s.offset(-(HALF as isize) * p as isize);
+    let pl = Plane2DMut::from_raw(b, p as isize, COLS, N);
+    lpf_h_plane::<T, N, COLS>(pl, *t0.0, *t0.1, *t0.2, bd, f);
+    if let Some((b1, l1, t1)) = t1 {
+        let p2 = Plane2DMut::from_raw(b.add(COLS), p as isize, COLS, N);
+        lpf_h_plane::<T, N, COLS>(p2, *b1, *l1, *t1, bd, f);
     }
 }
 
 // SAFETY: caller guarantees `s` is properly aligned for `T` and points to
 // initialized, writable elements on the `N` contiguous pixels at
-// `row * pitch - HALF..row * pitch + HALF` for `row in 0..ROWS`, and `blimit`,
-// `limit`, `thresh` each point to an initialized readable `u8`.
+// `row * pitch - HALF..row * pitch + HALF` for `row in 0..ROWS` (or `0..2*ROWS`
+// when `t1` is `Some`), and threshold pointers are readable.
 #[inline]
 unsafe fn lpf_v<T: LpfPixel, const N: usize, const HALF: usize, const ROWS: usize>(
     s: *mut T,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    p: i32,
+    t0: (*const u8, *const u8, *const u8),
+    t1: Option<(*const u8, *const u8, *const u8)>,
     bd: i32,
-    filter: fn(&mut [T; N], u8, u8, u8, i32),
+    f: fn(&mut [T; N], u8, u8, u8, i32),
 ) {
-    let stride = pitch as isize;
-    let (blimit, limit, thresh) = (*blimit, *limit, *thresh);
-    for row in 0..ROWS as isize {
-        let base = s.offset(row * stride - HALF as isize);
-        let slice = core::slice::from_raw_parts_mut(base, N);
-        let samples: &mut [T; N] = slice.try_into().unwrap();
-        filter(samples, limit, blimit, thresh, bd);
+    let b = s.offset(-(HALF as isize));
+    let pl = Plane2DMut::from_raw(b, p as isize, N, ROWS);
+    lpf_v_plane::<T, N, ROWS>(pl, *t0.0, *t0.1, *t0.2, bd, f);
+    if let Some((b1, l1, t1)) = t1 {
+        let p2 = Plane2DMut::from_raw(b.offset(ROWS as isize * p as isize), p as isize, N, ROWS);
+        lpf_v_plane::<T, N, ROWS>(p2, *b1, *l1, *t1, bd, f);
     }
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized 4-tap horizontal edge window
-// (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized 4-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_c(
     s: *mut u8,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
 ) {
-    lpf_h::<u8, 4, 2, 4>(s, p, blimit, limit, thresh, 8, filter4);
+    lpf_h::<u8, 4, 2, 4>(s, p, (b, l, t), None, 8, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized dual 4-tap horizontal edge window
-// (rows `-2..2` at stride `p`, cols `0..8`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized dual 4-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_dual_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
 ) {
-    lpf_h::<u8, 4, 2, 4>(s, p, blimit0, limit0, thresh0, 8, filter4);
-    lpf_h::<u8, 4, 2, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter4);
+    lpf_h::<u8, 4, 2, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized quad 4-tap horizontal edge window
-// (rows `-2..2` at stride `p`, cols `0..16`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized quad 4-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_4_quad_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
 ) {
-    lpf_h::<u8, 4, 2, 16>(s, p, blimit0, limit0, thresh0, 8, filter4);
+    lpf_h::<u8, 4, 2, 16>(s, p, (b0, l0, t0), None, 8, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized 4-tap vertical edge window
-// (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized 4-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_c(
     s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
 ) {
-    lpf_v::<u8, 4, 2, 4>(s, pitch, blimit, limit, thresh, 8, filter4);
+    lpf_v::<u8, 4, 2, 4>(s, p, (b, l, t), None, 8, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized dual 4-tap vertical edge window
-// (cols `-2..2`, rows `0..8` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized dual 4-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_dual_c(
     s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
 ) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u8, 4, 2, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter4);
-    lpf_v::<u8, 4, 2, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter4);
+    lpf_v::<u8, 4, 2, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized quad 4-tap vertical edge window
-// (cols `-2..2`, rows `0..16` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized quad 4-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_4_quad_c(
     s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
 ) {
-    lpf_v::<u8, 4, 2, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter4);
+    lpf_v::<u8, 4, 2, 16>(s, p, (b0, l0, t0), None, 8, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized 6-tap horizontal edge window
-// (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized 6-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_c(
     s: *mut u8,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
 ) {
-    lpf_h::<u8, 6, 3, 4>(s, p, blimit, limit, thresh, 8, filter6);
+    lpf_h::<u8, 6, 3, 4>(s, p, (b, l, t), None, 8, filter6);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized dual 6-tap horizontal edge window
-// (rows `-3..3` at stride `p`, cols `0..8`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized dual 6-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_dual_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
 ) {
-    lpf_h::<u8, 6, 3, 4>(s, p, blimit0, limit0, thresh0, 8, filter6);
-    lpf_h::<u8, 6, 3, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter6);
+    lpf_h::<u8, 6, 3, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter6);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized quad 6-tap horizontal edge window
-// (rows `-3..3` at stride `p`, cols `0..16`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized quad 6-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_6_quad_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
 ) {
-    lpf_h::<u8, 6, 3, 16>(s, p, blimit0, limit0, thresh0, 8, filter6);
+    lpf_h::<u8, 6, 3, 16>(s, p, (b0, l0, t0), None, 8, filter6);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized 8-tap horizontal edge window
-// (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized 6-tap vertical edge window and readable thresholds.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_c(
+    s: *mut u8,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
+) {
+    lpf_v::<u8, 6, 3, 4>(s, p, (b, l, t), None, 8, filter6);
+}
+
+// SAFETY: caller guarantees `s` has a valid initialized dual 6-tap vertical edge window and readable thresholds.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_c(
+    s: *mut u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
+) {
+    lpf_v::<u8, 6, 3, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter6);
+}
+
+// SAFETY: caller guarantees `s` has a valid initialized quad 6-tap vertical edge window and readable thresholds.
+pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_c(
+    s: *mut u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+) {
+    lpf_v::<u8, 6, 3, 16>(s, p, (b0, l0, t0), None, 8, filter6);
+}
+
+// SAFETY: caller guarantees `s` has a valid initialized 8-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_c(
     s: *mut u8,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
 ) {
-    lpf_h::<u8, 8, 4, 4>(s, p, blimit, limit, thresh, 8, filter8);
+    lpf_h::<u8, 8, 4, 4>(s, p, (b, l, t), None, 8, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized dual 8-tap horizontal edge window
-// (rows `-4..4` at stride `p`, cols `0..8`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized dual 8-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_dual_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
 ) {
-    lpf_h::<u8, 8, 4, 4>(s, p, blimit0, limit0, thresh0, 8, filter8);
-    lpf_h::<u8, 8, 4, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter8);
+    lpf_h::<u8, 8, 4, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized quad 8-tap horizontal edge window
-// (rows `-4..4` at stride `p`, cols `0..16`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized quad 8-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_8_quad_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
 ) {
-    lpf_h::<u8, 8, 4, 16>(s, p, blimit0, limit0, thresh0, 8, filter8);
+    lpf_h::<u8, 8, 4, 16>(s, p, (b0, l0, t0), None, 8, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized 6-tap vertical edge window
-// (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_c(
-    s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-) {
-    lpf_v::<u8, 6, 3, 4>(s, pitch, blimit, limit, thresh, 8, filter6);
-}
-
-// SAFETY: caller guarantees `s` has a valid initialized dual 6-tap vertical edge window
-// (cols `-3..3`, rows `0..8` at `pitch`) and readable threshold pointers.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_dual_c(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u8, 6, 3, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter6);
-    lpf_v::<u8, 6, 3, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter6);
-}
-
-// SAFETY: caller guarantees `s` has a valid initialized quad 6-tap vertical edge window
-// (cols `-3..3`, rows `0..16` at `pitch`) and readable threshold pointers.
-pub unsafe extern "C-unwind" fn aom_lpf_vertical_6_quad_c(
-    s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-) {
-    lpf_v::<u8, 6, 3, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter6);
-}
-
-// SAFETY: caller guarantees `s` has a valid initialized 8-tap vertical edge window
-// (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized 8-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_c(
     s: *mut u8,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
 ) {
-    lpf_v::<u8, 8, 4, 4>(s, pitch, blimit, limit, thresh, 8, filter8);
+    lpf_v::<u8, 8, 4, 4>(s, p, (b, l, t), None, 8, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized dual 8-tap vertical edge window
-// (cols `-4..4`, rows `0..8` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized dual 8-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_dual_c(
     s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
 ) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u8, 8, 4, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter8);
-    lpf_v::<u8, 8, 4, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter8);
+    lpf_v::<u8, 8, 4, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized quad 8-tap vertical edge window
-// (cols `-4..4`, rows `0..16` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized quad 8-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_8_quad_c(
     s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
 ) {
-    lpf_v::<u8, 8, 4, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter8);
+    lpf_v::<u8, 8, 4, 16>(s, p, (b0, l0, t0), None, 8, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized 14-tap horizontal edge window
-// (rows `-7..7` at stride `p`, cols `0..4`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized 14-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_c(
     s: *mut u8,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
 ) {
-    lpf_h::<u8, 14, 7, 4>(s, p, blimit, limit, thresh, 8, filter14);
+    lpf_h::<u8, 14, 7, 4>(s, p, (b, l, t), None, 8, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized dual 14-tap horizontal edge window
-// (rows `-7..7` at stride `p`, cols `0..8`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized dual 14-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_dual_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
 ) {
-    lpf_h::<u8, 14, 7, 4>(s, p, blimit0, limit0, thresh0, 8, filter14);
-    lpf_h::<u8, 14, 7, 4>(s.add(4), p, blimit1, limit1, thresh1, 8, filter14);
+    lpf_h::<u8, 14, 7, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized quad 14-tap horizontal edge window
-// (rows `-7..7` at stride `p`, cols `0..16`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized quad 14-tap horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_horizontal_14_quad_c(
     s: *mut u8,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
 ) {
-    lpf_h::<u8, 14, 7, 16>(s, p, blimit0, limit0, thresh0, 8, filter14);
+    lpf_h::<u8, 14, 7, 16>(s, p, (b0, l0, t0), None, 8, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized 14-tap vertical edge window
-// (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized 14-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_c(
     s: *mut u8,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
 ) {
-    lpf_v::<u8, 14, 7, 4>(s, p, blimit, limit, thresh, 8, filter14);
+    lpf_v::<u8, 14, 7, 4>(s, p, (b, l, t), None, 8, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized dual 14-tap vertical edge window
-// (cols `-7..7`, rows `0..8` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized dual 14-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_dual_c(
     s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
 ) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u8, 14, 7, 4>(s, pitch, blimit0, limit0, thresh0, 8, filter14);
-    lpf_v::<u8, 14, 7, 4>(s1, pitch, blimit1, limit1, thresh1, 8, filter14);
+    lpf_v::<u8, 14, 7, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), 8, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a valid initialized quad 14-tap vertical edge window
-// (cols `-7..7`, rows `0..16` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a valid initialized quad 14-tap vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_lpf_vertical_14_quad_c(
     s: *mut u8,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
 ) {
-    lpf_v::<u8, 14, 7, 16>(s, pitch, blimit0, limit0, thresh0, 8, filter14);
+    lpf_v::<u8, 14, 7, 16>(s, p, (b0, l0, t0), None, 8, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 4-tap highbd horizontal edge window
-// (rows `-2..2` at stride `p`, cols `0..4`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a properly aligned initialized 4-tap highbd horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_c(
     s: *mut u16,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 4, 2, 4>(s, p, blimit, limit, thresh, bd, filter4);
+    lpf_h::<u16, 4, 2, 4>(s, p, (b, l, t), None, bd, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd horizontal edge
-// window (rows `-2..2` at stride `p`, cols `0..8`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 4-tap highbd horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_4_dual_c(
     s: *mut u16,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 4, 2, 4>(s, p, blimit0, limit0, thresh0, bd, filter4);
-    lpf_h::<u16, 4, 2, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter4);
+    lpf_h::<u16, 4, 2, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 4-tap highbd vertical edge window
-// (cols `-2..2`, rows `0..4` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a properly aligned initialized 4-tap highbd vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_c(
     s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
     bd: i32,
 ) {
-    lpf_v::<u16, 4, 2, 4>(s, pitch, blimit, limit, thresh, bd, filter4);
+    lpf_v::<u16, 4, 2, 4>(s, p, (b, l, t), None, bd, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 4-tap highbd vertical edge
-// window (cols `-2..2`, rows `0..8` at `pitch`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 4-tap highbd vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_4_dual_c(
     s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u16, 4, 2, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter4);
-    lpf_v::<u16, 4, 2, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter4);
-}
-
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 8-tap highbd horizontal edge window
-// (rows `-4..4` at stride `p`, cols `0..4`) and readable threshold pointers.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_c(
-    s: *mut u16,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 8, 4, 4>(s, p, blimit, limit, thresh, bd, filter8);
+    lpf_v::<u16, 4, 2, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter4);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 6-tap highbd horizontal edge window
-// (rows `-3..3` at stride `p`, cols `0..4`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a properly aligned initialized 6-tap highbd horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_c(
     s: *mut u16,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 6, 3, 4>(s, p, blimit, limit, thresh, bd, filter6);
+    lpf_h::<u16, 6, 3, 4>(s, p, (b, l, t), None, bd, filter6);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd horizontal edge
-// window (rows `-3..3` at stride `p`, cols `0..8`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 6-tap highbd horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_6_dual_c(
     s: *mut u16,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 6, 3, 4>(s, p, blimit0, limit0, thresh0, bd, filter6);
-    lpf_h::<u16, 6, 3, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter6);
+    lpf_h::<u16, 6, 3, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter6);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd horizontal edge
-// window (rows `-4..4` at stride `p`, cols `0..8`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized 6-tap highbd vertical edge window and readable thresholds.
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_c(
+    s: *mut u16,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
+    bd: i32,
+) {
+    lpf_v::<u16, 6, 3, 4>(s, p, (b, l, t), None, bd, filter6);
+}
+
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 6-tap highbd vertical edge window and readable thresholds.
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_c(
+    s: *mut u16,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
+    bd: i32,
+) {
+    lpf_v::<u16, 6, 3, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter6);
+}
+
+// SAFETY: caller guarantees `s` has a properly aligned initialized 8-tap highbd horizontal edge window and readable thresholds.
+pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_c(
+    s: *mut u16,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
+    bd: i32,
+) {
+    lpf_h::<u16, 8, 4, 4>(s, p, (b, l, t), None, bd, filter8);
+}
+
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 8-tap highbd horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_8_dual_c(
     s: *mut u16,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 8, 4, 4>(s, p, blimit0, limit0, thresh0, bd, filter8);
-    lpf_h::<u16, 8, 4, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter8);
+    lpf_h::<u16, 8, 4, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 6-tap highbd vertical edge window
-// (cols `-3..3`, rows `0..4` at `pitch`) and readable threshold pointers.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_c(
-    s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
-    bd: i32,
-) {
-    lpf_v::<u16, 6, 3, 4>(s, pitch, blimit, limit, thresh, bd, filter6);
-}
-
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 6-tap highbd vertical edge
-// window (cols `-3..3`, rows `0..8` at `pitch`) and readable thresholds.
-pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_6_dual_c(
-    s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
-    bd: i32,
-) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u16, 6, 3, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter6);
-    lpf_v::<u16, 6, 3, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter6);
-}
-
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 8-tap highbd vertical edge window
-// (cols `-4..4`, rows `0..4` at `pitch`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a properly aligned initialized 8-tap highbd vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_c(
     s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
     bd: i32,
 ) {
-    lpf_v::<u16, 8, 4, 4>(s, pitch, blimit, limit, thresh, bd, filter8);
+    lpf_v::<u16, 8, 4, 4>(s, p, (b, l, t), None, bd, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 8-tap highbd vertical edge
-// window (cols `-4..4`, rows `0..8` at `pitch`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 8-tap highbd vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_8_dual_c(
     s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
     bd: i32,
 ) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u16, 8, 4, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter8);
-    lpf_v::<u16, 8, 4, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter8);
+    lpf_v::<u16, 8, 4, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter8);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 14-tap highbd horizontal edge
-// window (rows `-7..7` at stride `pitch`, cols `0..4`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized 14-tap highbd horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_c(
     s: *mut u16,
-    pitch: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    p: i32,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 14, 7, 4>(s, pitch, blimit, limit, thresh, bd, filter14);
+    lpf_h::<u16, 14, 7, 4>(s, p, (b, l, t), None, bd, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd horizontal edge
-// window (rows `-7..7` at stride `p`, cols `0..8`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 14-tap highbd horizontal edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_horizontal_14_dual_c(
     s: *mut u16,
     p: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
     bd: i32,
 ) {
-    lpf_h::<u16, 14, 7, 4>(s, p, blimit0, limit0, thresh0, bd, filter14);
-    lpf_h::<u16, 14, 7, 4>(s.add(4), p, blimit1, limit1, thresh1, bd, filter14);
+    lpf_h::<u16, 14, 7, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized 14-tap highbd vertical edge window
-// (cols `-7..7`, rows `0..4` at `p`) and readable threshold pointers.
+// SAFETY: caller guarantees `s` has a properly aligned initialized 14-tap highbd vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_c(
     s: *mut u16,
     p: i32,
-    blimit: *const u8,
-    limit: *const u8,
-    thresh: *const u8,
+    b: *const u8,
+    l: *const u8,
+    t: *const u8,
     bd: i32,
 ) {
-    lpf_v::<u16, 14, 7, 4>(s, p, blimit, limit, thresh, bd, filter14);
+    lpf_v::<u16, 14, 7, 4>(s, p, (b, l, t), None, bd, filter14);
 }
 
-// SAFETY: caller guarantees `s` has a properly aligned, initialized dual 14-tap highbd vertical edge
-// window (cols `-7..7`, rows `0..8` at `pitch`) and readable thresholds.
+// SAFETY: caller guarantees `s` has a properly aligned initialized dual 14-tap highbd vertical edge window and readable thresholds.
 pub unsafe extern "C-unwind" fn aom_highbd_lpf_vertical_14_dual_c(
     s: *mut u16,
-    pitch: i32,
-    blimit0: *const u8,
-    limit0: *const u8,
-    thresh0: *const u8,
-    blimit1: *const u8,
-    limit1: *const u8,
-    thresh1: *const u8,
+    p: i32,
+    b0: *const u8,
+    l0: *const u8,
+    t0: *const u8,
+    b1: *const u8,
+    l1: *const u8,
+    t1: *const u8,
     bd: i32,
 ) {
-    let s1 = s.offset(4 * pitch as isize);
-    lpf_v::<u16, 14, 7, 4>(s, pitch, blimit0, limit0, thresh0, bd, filter14);
-    lpf_v::<u16, 14, 7, 4>(s1, pitch, blimit1, limit1, thresh1, bd, filter14);
+    lpf_v::<u16, 14, 7, 4>(s, p, (b0, l0, t0), Some((b1, l1, t1)), bd, filter14);
 }
 
 #[cfg(test)]
@@ -979,7 +951,7 @@ mod tests {
         ];
         unsafe {
             let edge = buf_h14.as_mut_ptr().add(16 * 32 + 8);
-            lpf_h::<u8, 14, 7, 16>(edge, 32, &blimit, &limit, &thresh, 8, filter14);
+            lpf_h::<u8, 14, 7, 16>(edge, 32, (&blimit, &limit, &thresh), None, 8, filter14);
         }
         for col in 8..24 {
             for (k, &exp) in expected_flat14.iter().enumerate() {
@@ -1001,9 +973,8 @@ mod tests {
             lpf_v::<u8, 14, 7, 16>(
                 buf_v14.as_mut_ptr().add(8 * 32 + 16),
                 32,
-                &blimit,
-                &limit,
-                &thresh,
+                (&blimit, &limit, &thresh),
+                None,
                 8,
                 filter14,
             );
@@ -1024,9 +995,8 @@ mod tests {
             lpf_v::<u8, 8, 4, 4>(
                 buf_v8.as_mut_ptr().add(8 * 32 + 16),
                 32,
-                &blimit,
-                &limit,
-                &thresh,
+                (&blimit, &limit, &thresh),
+                None,
                 8,
                 filter8,
             );
@@ -1052,9 +1022,8 @@ mod tests {
             lpf_h::<u8, 14, 7, 8>(
                 ext8.as_mut_ptr().add(16 * 32 + 8),
                 32,
-                &max_lim,
-                &max_lim,
-                &max_lim,
+                (&max_lim, &max_lim, &max_lim),
+                None,
                 8,
                 filter14,
             );
@@ -1078,9 +1047,8 @@ mod tests {
             lpf_v::<u16, 14, 7, 8>(
                 buf16.as_mut_ptr().add(8 * 32 + 16),
                 32,
-                &blimit,
-                &limit,
-                &thresh,
+                (&blimit, &limit, &thresh),
+                None,
                 12,
                 filter14,
             );
@@ -1100,9 +1068,8 @@ mod tests {
             lpf_v::<u16, 14, 7, 8>(
                 ext16.as_mut_ptr().add(8 * 32 + 16),
                 32,
-                &max_lim,
-                &max_lim,
-                &max_lim,
+                (&max_lim, &max_lim, &max_lim),
+                None,
                 12,
                 filter14,
             );

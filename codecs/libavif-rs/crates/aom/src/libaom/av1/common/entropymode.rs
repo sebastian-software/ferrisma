@@ -7971,6 +7971,16 @@ pub(crate) fn palette_color_index_context(
     (color_index_ctx, mapped_idx)
 }
 
+fn assert_palette_pos(r: i32, c: i32) {
+    c_assert!(
+        r > 0 || c > 0,
+        c"r > 0 || c > 0",
+        c"upstream/aom/av1/common/entropymode.c",
+        897,
+        c"av1_get_palette_color_index_context"
+    );
+}
+
 // SAFETY: caller guarantees `palette_size <= PALETTE_MAX_SIZE`, `r > 0 || c > 0`,
 // `color_map` points to initialized causal neighbor entries at `(r, c - 1)`
 // (when `c > 0`), `(r - 1, c - 1)` (when `r > 0 && c > 0`), `(r - 1, c)`
@@ -7979,40 +7989,25 @@ pub(crate) fn palette_color_index_context(
 // to `PALETTE_MAX_SIZE` writable `u8` entries, and `color_idx` is either null
 // or valid for writing an `i32`.
 pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
-    color_map: *const u8,
-    stride: i32,
+    cm: *const u8,
+    st: i32,
     r: i32,
     c: i32,
-    palette_size: i32,
-    color_order: *mut u8,
-    color_idx: *mut i32,
+    psz: i32,
+    ord: *mut u8,
+    idx: *mut i32,
 ) -> i32 {
-    c_assert!(
-        r > 0 || c > 0,
-        c"r > 0 || c > 0",
-        c"upstream/aom/av1/common/entropymode.c",
-        897,
-        c"av1_get_palette_color_index_context"
-    );
-    let stride = stride as isize;
-    let r = r as isize;
-    let c = c as isize;
-    let left = (c >= 1).then(|| *color_map.offset(r * stride + c - 1));
-    let top_left = (c >= 1 && r >= 1).then(|| *color_map.offset((r - 1) * stride + c - 1));
-    let top = (r >= 1).then(|| *color_map.offset((r - 1) * stride + c));
-    let current = (!color_idx.is_null()).then(|| *color_map.offset(r * stride + c));
+    assert_palette_pos(r, c);
+    let (s, r, c) = (st as isize, r as isize, c as isize);
+    let l = (c >= 1).then(|| *cm.offset(r * s + c - 1));
+    let tl = (c >= 1 && r >= 1).then(|| *cm.offset((r - 1) * s + c - 1));
+    let t = (r >= 1).then(|| *cm.offset((r - 1) * s + c));
+    let cur = (!idx.is_null()).then(|| *cm.offset(r * s + c));
     let mut order = [0u8; PALETTE_MAX_SIZE as usize];
-    let (ctx, mapped_idx) = palette_color_index_context(
-        left,
-        top_left,
-        top,
-        palette_size as usize,
-        &mut order,
-        current,
-    );
-    core::ptr::copy_nonoverlapping(order.as_ptr(), color_order, PALETTE_MAX_SIZE as usize);
-    if let Some(idx) = mapped_idx {
-        color_idx.write(idx);
+    let (ctx, m) = palette_color_index_context(l, tl, t, psz as usize, &mut order, cur);
+    core::ptr::write(ord.cast(), order);
+    if let Some(i) = m {
+        idx.write(i);
     }
     ctx
 }
@@ -8125,6 +8120,33 @@ fn set_default_lf_deltas(lf: &mut loopfilter) {
     av1_set_default_mode_deltas(&mut lf.mode_deltas);
 }
 
+fn copy_frame_context_to_pool(fc: &FRAME_CONTEXT, pool_bufs: &mut [RefCntBuffer]) {
+    for buf in pool_bufs {
+        buf.frame_context = *fc;
+    }
+}
+
+fn setup_past_independence_inner(
+    cur_frame: &mut RefCntBuffer,
+    seg_map: Option<&mut [u8]>,
+    lf: &mut loopfilter,
+    fc: &mut FRAME_CONTEXT,
+    base_qindex: i32,
+) {
+    if let Some(map) = seg_map {
+        map.fill(0);
+    }
+    av1_set_default_ref_deltas(&mut cur_frame.ref_deltas);
+    av1_set_default_mode_deltas(&mut cur_frame.mode_deltas);
+    set_default_lf_deltas(lf);
+    av1_default_coef_probs(fc, base_qindex);
+    av1_init_mode_probs(fc);
+    av1_init_mv_probs(fc);
+    fc.initialized = 1;
+}
+
+use core::slice::from_raw_parts_mut as slm;
+
 // SAFETY: caller guarantees `cm` is non-null and valid with initialized `cm.fc`
 // and `cm.default_frame_context`; when `cm.tiles.large_scale != 0`, any
 // non-null reference buffer returned by `get_ref_frame_buf` and all
@@ -8132,19 +8154,19 @@ fn set_default_lf_deltas(lf: &mut loopfilter) {
 // be valid for writing `frame_context`.
 pub unsafe extern "C-unwind" fn av1_setup_frame_contexts(cm: *mut AV1_COMMON) {
     *(*cm).default_frame_context = *(*cm).fc;
-    if (*cm).tiles.large_scale != 0 {
-        for i in LAST_FRAME..=ALTREF_FRAME {
-            let buf = get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME);
-            if !buf.is_null() {
-                (*buf).frame_context = *(*cm).fc;
-            }
-        }
-        let pool = (*cm).buffer_pool;
-        let count = usize::from((*pool).num_frame_bufs);
-        for i in 0..count {
-            (*(*pool).frame_bufs.add(i)).frame_context = *(*cm).fc;
-        }
+    if (*cm).tiles.large_scale == 0 {
+        return;
     }
+    for i in LAST_FRAME..=ALTREF_FRAME {
+        get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME)
+            .as_mut()
+            .map(|b| b.frame_context = *(*cm).fc);
+    }
+    let p = (*cm).buffer_pool;
+    copy_frame_context_to_pool(
+        &*(*cm).fc,
+        slm((*p).frame_bufs, usize::from((*p).num_frame_bufs)),
+    );
 }
 
 // SAFETY: caller guarantees `cm` is non-null and valid with initialized
@@ -8154,23 +8176,14 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_contexts(cm: *mut AV1_COMMON) {
 // `cm.buffer_pool` satisfies `av1_setup_frame_contexts`.
 pub unsafe extern "C-unwind" fn av1_setup_past_independence(cm: *mut AV1_COMMON) {
     av1_clearall_segfeatures(&raw mut (*cm).seg);
-    {
-        let cur_frame = &mut *(*cm).cur_frame;
-        if !cur_frame.seg_map.is_null() {
-            let len = (cur_frame.mi_rows * cur_frame.mi_cols) as usize;
-            core::ptr::write_bytes(cur_frame.seg_map, 0, len);
-        }
-        av1_set_default_ref_deltas(&mut cur_frame.ref_deltas);
-        av1_set_default_mode_deltas(&mut cur_frame.mode_deltas);
-    }
-    set_default_lf_deltas(&mut (*cm).lf);
-    {
-        let fc = &mut *(*cm).fc;
-        av1_default_coef_probs(fc, (*cm).quant_params.base_qindex);
-        av1_init_mode_probs(fc);
-        av1_init_mv_probs(fc);
-        fc.initialized = 1;
-    }
+    let cur = &mut *(*cm).cur_frame;
+    let map = (!cur.seg_map.is_null()).then(|| slm(cur.seg_map, (cur.mi_rows * cur.mi_cols) as _));
+    let (lf, fc, q) = (
+        &mut (*cm).lf,
+        &mut *(*cm).fc,
+        (*cm).quant_params.base_qindex,
+    );
+    setup_past_independence_inner(cur, map, lf, fc, q);
     av1_setup_frame_contexts(cm);
 }
 

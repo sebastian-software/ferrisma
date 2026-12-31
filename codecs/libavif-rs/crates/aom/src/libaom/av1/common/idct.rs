@@ -11,6 +11,7 @@
 
 // Ported from upstream/aom/av1/common/idct.c.
 
+use crate::aom_dsp::aom_convolve::Plane2DMut;
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::av1_inv_txfm2d::{
     add_residual_row, highbd_iwht4x4_16_residual, highbd_iwht4x4_1_residual, inv_txfm2d_add_raw,
@@ -34,16 +35,38 @@ pub extern "C-unwind" fn av1_get_tx_scale(tx_size: TX_SIZE) -> i32 {
 }
 
 #[inline]
-fn copy_u8_to_u16_row(src: &[u8], dst: &mut [u16]) {
-    for (d, &s) in dst.iter_mut().zip(src) {
-        *d = u16::from(s);
+fn copy_plane_u8_to_u16(mut src: Plane2DMut<'_, u8>, dst: &mut [u16; 4096]) {
+    let tmp_stride = MAX_TX_SIZE as usize;
+    let w = src.width();
+    for r in 0..src.height() {
+        for (d, &s) in dst[r * tmp_stride..r * tmp_stride + w]
+            .iter_mut()
+            .zip(src.row_mut(r).iter())
+        {
+            *d = u16::from(s);
+        }
     }
 }
 
 #[inline]
-fn copy_u16_to_u8_row(src: &[u16], dst: &mut [u8]) {
-    for (d, &s) in dst.iter_mut().zip(src) {
-        *d = s as u8;
+fn copy_u16_to_plane_u8(src: &[u16; 4096], mut dst: Plane2DMut<'_, u8>) {
+    let tmp_stride = MAX_TX_SIZE as usize;
+    let w = dst.width();
+    for r in 0..dst.height() {
+        for (d, &s) in dst
+            .row_mut(r)
+            .iter_mut()
+            .zip(&src[r * tmp_stride..r * tmp_stride + w])
+        {
+            *d = s as u8;
+        }
+    }
+}
+
+#[inline]
+fn add_residual_4x4_plane(mut dst: Plane2DMut<'_, u16>, residual: &[[tran_low_t; 4]; 4], bd: i32) {
+    for r in 0..4 {
+        add_residual_row(dst.row_mut(r), &residual[r], bd);
     }
 }
 
@@ -78,6 +101,43 @@ fn validate_highbd_txfm_param(param: &TxfmParam) -> bool {
     false
 }
 
+type InvTxfm2dAddFn = unsafe fn(*const i32, *mut u16, i32, TX_TYPE, TX_SIZE, i32);
+
+#[inline]
+fn select_inv_txfm2d_add(tx_size: TX_SIZE) -> Option<InvTxfm2dAddFn> {
+    match u32::from(tx_size) {
+        TX_4X4 => Some(inv_txfm2d_add_raw::<4, 4, 16>),
+        TX_8X8 => Some(inv_txfm2d_add_raw::<8, 8, 64>),
+        TX_16X16 => Some(inv_txfm2d_add_raw::<16, 16, 256>),
+        TX_32X32 => Some(inv_txfm2d_add_raw::<32, 32, 1024>),
+        TX_64X64 => Some(inv_txfm2d_add_raw::<64, 64, 4096>),
+        TX_4X8 => Some(inv_txfm2d_add_raw::<4, 8, 32>),
+        TX_8X4 => Some(inv_txfm2d_add_raw::<8, 4, 32>),
+        TX_8X16 => Some(inv_txfm2d_add_raw::<8, 16, 128>),
+        TX_16X8 => Some(inv_txfm2d_add_raw::<16, 8, 128>),
+        TX_16X32 => Some(inv_txfm2d_add_raw::<16, 32, 512>),
+        TX_32X16 => Some(inv_txfm2d_add_raw::<32, 16, 512>),
+        TX_32X64 => Some(inv_txfm2d_add_raw::<32, 64, 2048>),
+        TX_64X32 => Some(inv_txfm2d_add_raw::<64, 32, 2048>),
+        TX_4X16 => Some(inv_txfm2d_add_raw::<4, 16, 64>),
+        TX_16X4 => Some(inv_txfm2d_add_raw::<16, 4, 64>),
+        TX_8X32 => Some(inv_txfm2d_add_raw::<8, 32, 256>),
+        TX_32X8 => Some(inv_txfm2d_add_raw::<32, 8, 256>),
+        TX_16X64 => Some(inv_txfm2d_add_raw::<16, 64, 1024>),
+        TX_64X16 => Some(inv_txfm2d_add_raw::<64, 16, 1024>),
+        _ => {
+            c_assert!(
+                false,
+                c"0 && \"Invalid transform size\"",
+                c"upstream/aom/av1/common/idct.c",
+                292,
+                c"av1_highbd_inv_txfm_add_c"
+            );
+            None
+        }
+    }
+}
+
 #[inline]
 fn build_txfm_param(
     tx_size: TX_SIZE,
@@ -101,29 +161,91 @@ fn build_txfm_param(
     }
 }
 
+#[inline]
+fn prepare_inv_txfm_block(
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+    eob: i32,
+    lossless: i32,
+    bd: i32,
+    is_hbd: i32,
+    is_inter: i32,
+    reduced_tx_set: i32,
+) -> TxfmParam {
+    c_assert!(
+        eob <= av1_get_max_eob(tx_size),
+        c"eob <= av1_get_max_eob(tx_size)",
+        c"upstream/aom/av1/common/idct.c",
+        325,
+        c"av1_inverse_transform_block"
+    );
+    let param = build_txfm_param(
+        tx_size,
+        tx_type,
+        eob,
+        lossless,
+        bd,
+        is_hbd,
+        is_inter,
+        reduced_tx_set,
+    );
+    c_assert!(
+        av1_ext_tx_used[param.tx_set_type as usize][param.tx_type as usize] != 0,
+        c"av1_ext_tx_used[txfm_param.tx_set_type][txfm_param.tx_type]",
+        c"upstream/aom/av1/common/idct.c",
+        330,
+        c"av1_inverse_transform_block"
+    );
+    param
+}
+
+#[inline]
+fn tx_dims(tx_size: TX_SIZE) -> (usize, usize) {
+    (
+        tx_size_wide[tx_size as usize] as usize,
+        tx_size_high[tx_size as usize] as usize,
+    )
+}
+
+#[inline]
+fn prepare_inv_txfm_from_xd(
+    xd: &MACROBLOCKD,
+    mi0: &MB_MODE_INFO,
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+    eob: i32,
+    is_hbd: i32,
+    is_inter: i32,
+    reduced_tx_set: i32,
+) -> TxfmParam {
+    prepare_inv_txfm_block(
+        tx_size,
+        tx_type,
+        eob,
+        xd.lossless[mi0.segment_id() as usize],
+        xd.bd,
+        is_hbd,
+        is_inter,
+        reduced_tx_set,
+    )
+}
+
 // SAFETY: caller guarantees `input` points to 16 readable `tran_low_t`
 // coefficients when `eob > 1` (or 1 when `eob <= 1`), and `dest` is a
 // `CONVERT_TO_BYTEPTR`-encoded pointer to 4 readable and writable rows of 4
 // `u16` pixels at `stride`.
 pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_add(
-    input: *const tran_low_t,
+    inp: *const tran_low_t,
     dest: *mut u8,
-    stride: i32,
+    st: i32,
     eob: i32,
     bd: i32,
 ) {
-    let residual = if eob > 1 {
-        let coeffs = input.cast::<[tran_low_t; 16]>().read();
-        highbd_iwht4x4_16_residual(&coeffs)
-    } else {
-        highbd_iwht4x4_1_residual(input.read())
-    };
-    let dest16 = CONVERT_TO_SHORTPTR(dest);
-    let stride = stride as isize;
-    for r in 0..4usize {
-        let row = core::slice::from_raw_parts_mut(dest16.offset(r as isize * stride), 4);
-        add_residual_row(row, &residual[r], bd);
-    }
+    let r = (eob > 1)
+        .then(|| highbd_iwht4x4_16_residual(&*inp.cast()))
+        .unwrap_or_else(|| highbd_iwht4x4_1_residual(inp.read()));
+    let pl = Plane2DMut::from_raw(CONVERT_TO_SHORTPTR(dest), st as isize, 4, 4);
+    add_residual_4x4_plane(pl, &r, bd);
 }
 
 // SAFETY: caller guarantees `txfm_param` points to a valid `TxfmParam`, `input`
@@ -132,50 +254,23 @@ pub unsafe extern "C-unwind" fn av1_highbd_iwht4x4_add(
 // pointer to `tx_size_high` readable and writable rows of `tx_size_wide` `u16`
 // pixels at `stride`.
 pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_c(
-    input: *const tran_low_t,
+    inp: *const tran_low_t,
     dest: *mut u8,
-    stride: i32,
-    txfm_param: *const TxfmParam,
+    st: i32,
+    tp: *const TxfmParam,
 ) {
-    let param = *txfm_param;
-    if validate_highbd_txfm_param(&param) {
-        av1_highbd_iwht4x4_add(input, dest, stride, param.eob, param.bd);
-        return;
-    }
-    let src = cast_to_int32(input);
-    let dst16 = CONVERT_TO_SHORTPTR(dest);
-    let tx_type = param.tx_type;
-    let tx_size = param.tx_size;
-    let bd = param.bd;
-    match u32::from(tx_size) {
-        TX_4X4 => inv_txfm2d_add_raw::<4, 4, 16>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_8X8 => inv_txfm2d_add_raw::<8, 8, 64>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_16X16 => inv_txfm2d_add_raw::<16, 16, 256>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_32X32 => inv_txfm2d_add_raw::<32, 32, 1024>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_64X64 => inv_txfm2d_add_raw::<64, 64, 4096>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_4X8 => inv_txfm2d_add_raw::<4, 8, 32>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_8X4 => inv_txfm2d_add_raw::<8, 4, 32>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_8X16 => inv_txfm2d_add_raw::<8, 16, 128>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_16X8 => inv_txfm2d_add_raw::<16, 8, 128>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_16X32 => inv_txfm2d_add_raw::<16, 32, 512>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_32X16 => inv_txfm2d_add_raw::<32, 16, 512>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_32X64 => inv_txfm2d_add_raw::<32, 64, 2048>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_64X32 => inv_txfm2d_add_raw::<64, 32, 2048>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_4X16 => inv_txfm2d_add_raw::<4, 16, 64>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_16X4 => inv_txfm2d_add_raw::<16, 4, 64>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_8X32 => inv_txfm2d_add_raw::<8, 32, 256>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_32X8 => inv_txfm2d_add_raw::<32, 8, 256>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_16X64 => inv_txfm2d_add_raw::<16, 64, 1024>(src, dst16, stride, tx_type, tx_size, bd),
-        TX_64X16 => inv_txfm2d_add_raw::<64, 16, 1024>(src, dst16, stride, tx_type, tx_size, bd),
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Invalid transform size\"",
-                c"upstream/aom/av1/common/idct.c",
-                292,
-                c"av1_highbd_inv_txfm_add_c"
-            );
-        }
+    let p = *tp;
+    if validate_highbd_txfm_param(&p) {
+        av1_highbd_iwht4x4_add(inp, dest, st, p.eob, p.bd);
+    } else if let Some(f) = select_inv_txfm2d_add(p.tx_size) {
+        f(
+            cast_to_int32(inp),
+            CONVERT_TO_SHORTPTR(dest),
+            st,
+            p.tx_type,
+            p.tx_size,
+            p.bd,
+        );
     }
 }
 
@@ -185,31 +280,19 @@ pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_c(
 // rows of `tx_size_wide` `u8` pixels at `stride`, and `av1_highbd_inv_txfm_add`
 // has been initialized by RTCD setup.
 pub unsafe extern "C-unwind" fn av1_inv_txfm_add_c(
-    dqcoeff: *const tran_low_t,
+    dq: *const tran_low_t,
     dst: *mut u8,
-    stride: i32,
-    txfm_param: *const TxfmParam,
+    st: i32,
+    tp: *const TxfmParam,
 ) {
-    let tx_size = (*txfm_param).tx_size;
-    let mut tmp: crate::platform::Aligned32<[u16; 4096]> = crate::platform::Aligned32([0; 4096]);
-    let tmp_stride = MAX_TX_SIZE as usize;
-    let w = tx_size_wide[tx_size as usize] as usize;
-    let h = tx_size_high[tx_size as usize] as usize;
-    let stride = stride as isize;
-    for r in 0..h {
-        let src_row = core::slice::from_raw_parts(dst.offset(r as isize * stride), w);
-        copy_u8_to_u16_row(src_row, &mut tmp.0[r * tmp_stride..r * tmp_stride + w]);
-    }
-    av1_highbd_inv_txfm_add.expect("non-null function pointer")(
-        dqcoeff,
-        ((tmp.0.as_mut_ptr() as usize) >> 1) as *mut u8,
-        MAX_TX_SIZE,
-        txfm_param,
+    let ((w, h), mut tmp) = (
+        tx_dims((*tp).tx_size),
+        crate::platform::Aligned32([0u16; 4096]),
     );
-    for r in 0..h {
-        let dst_row = core::slice::from_raw_parts_mut(dst.offset(r as isize * stride), w);
-        copy_u16_to_u8_row(&tmp.0[r * tmp_stride..r * tmp_stride + w], dst_row);
-    }
+    copy_plane_u8_to_u16(Plane2DMut::from_raw(dst, st as isize, w, h), &mut tmp.0);
+    let bp = ((tmp.0.as_mut_ptr() as usize) >> 1) as *mut u8;
+    av1_highbd_inv_txfm_add.unwrap()(dq, bp, MAX_TX_SIZE, tp);
+    copy_u16_to_plane_u8(&tmp.0, Plane2DMut::from_raw(dst, st as isize, w, h));
 }
 
 // SAFETY: caller guarantees `xd` points to a valid `MACROBLOCKD` whose `mi[0]`
@@ -219,59 +302,27 @@ pub unsafe extern "C-unwind" fn av1_inv_txfm_add_c(
 // `u16` when high-bitdepth) at `stride`, and RTCD pointers are initialized.
 pub unsafe extern "C-unwind" fn av1_inverse_transform_block(
     xd: *const MACROBLOCKD,
-    dqcoeff: *const tran_low_t,
+    dq: *const tran_low_t,
     _plane: i32,
-    tx_type: TX_TYPE,
-    tx_size: TX_SIZE,
+    tt: TX_TYPE,
+    ts: TX_SIZE,
     dst: *mut u8,
-    stride: i32,
+    st: i32,
     eob: i32,
-    reduced_tx_set: i32,
+    red: i32,
 ) {
     if eob == 0 {
         return;
     }
-    c_assert!(
-        eob <= av1_get_max_eob(tx_size),
-        c"eob <= av1_get_max_eob(tx_size)",
-        c"upstream/aom/av1/common/idct.c",
-        325,
-        c"av1_inverse_transform_block"
-    );
-    let mi0 = *(*xd).mi.offset(0);
-    let lossless = (*xd).lossless[(*mi0).segment_id() as usize];
-    let txfm_param = build_txfm_param(
-        tx_size,
-        tx_type,
-        eob,
-        lossless,
-        (*xd).bd,
-        is_cur_buf_hbd(xd),
-        is_inter_block(mi0),
-        reduced_tx_set,
-    );
-    c_assert!(
-        av1_ext_tx_used[txfm_param.tx_set_type as usize][txfm_param.tx_type as usize] != 0,
-        c"av1_ext_tx_used[txfm_param.tx_set_type][txfm_param.tx_type]",
-        c"upstream/aom/av1/common/idct.c",
-        330,
-        c"av1_inverse_transform_block"
-    );
-    if txfm_param.is_hbd != 0 {
-        av1_highbd_inv_txfm_add.expect("non-null function pointer")(
-            dqcoeff,
-            dst,
-            stride,
-            &raw const txfm_param,
-        );
+    let m = *(*xd).mi;
+    let (hbd, inter) = (is_cur_buf_hbd(xd), is_inter_block(m));
+    let tp = prepare_inv_txfm_from_xd(&*xd, &*m, ts, tt, eob, hbd, inter, red);
+    let f = if tp.is_hbd != 0 {
+        *av1_highbd_inv_txfm_add
     } else {
-        av1_inv_txfm_add.expect("non-null function pointer")(
-            dqcoeff,
-            dst,
-            stride,
-            &raw const txfm_param,
-        );
-    }
+        *av1_inv_txfm_add
+    };
+    f.unwrap()(dq, dst, st, &raw const tp);
 }
 
 #[cfg(test)]

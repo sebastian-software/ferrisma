@@ -38,6 +38,18 @@ pub(crate) fn tile_init(
     tile_set_col(tile, tiles, mib_size_log2, mi_cols, col);
 }
 
+fn tile_init_cm(tile: &mut TileInfo, cm: &AV1_COMMON, seq: &SequenceHeader, row: i32, col: i32) {
+    tile_init(
+        tile,
+        &cm.tiles,
+        seq.mib_size_log2,
+        cm.mi_params.mi_rows,
+        cm.mi_params.mi_cols,
+        row,
+        col,
+    );
+}
+
 // SAFETY: caller guarantees `tile` is writable and `cm` (including
 // `cm.seq_params`) points to an initialized `AV1_COMMON`.
 pub unsafe extern "C-unwind" fn av1_tile_init(
@@ -46,16 +58,7 @@ pub unsafe extern "C-unwind" fn av1_tile_init(
     row: i32,
     col: i32,
 ) {
-    let cm_ref = &*cm;
-    tile_init(
-        &mut *tile,
-        &cm_ref.tiles,
-        (*cm_ref.seq_params).mib_size_log2,
-        cm_ref.mi_params.mi_rows,
-        cm_ref.mi_params.mi_cols,
-        row,
-        col,
-    );
+    tile_init_cm(&mut *tile, &*cm, &*(*cm).seq_params, row, col);
 }
 
 pub(crate) fn get_tile_limits(
@@ -77,17 +80,19 @@ pub(crate) fn get_tile_limits(
     tiles.min_log2 = tile_log2(max_tile_area_sb, sb_cols * sb_rows).max(tiles.min_log2_cols);
 }
 
+fn get_tile_limits_cm(cm: &mut AV1_COMMON, seq: &SequenceHeader) {
+    get_tile_limits(
+        seq,
+        cm.mi_params.mi_rows,
+        cm.mi_params.mi_cols,
+        &mut cm.tiles,
+    );
+}
+
 // SAFETY: caller guarantees `cm` (including `cm.seq_params`) points to an
 // initialized writable `AV1_COMMON`.
 pub unsafe extern "C-unwind" fn av1_get_tile_limits(cm: *mut AV1_COMMON) {
-    let cm_ref = &mut *cm;
-    let seq_params = &*cm_ref.seq_params;
-    get_tile_limits(
-        seq_params,
-        cm_ref.mi_params.mi_rows,
-        cm_ref.mi_params.mi_cols,
-        &mut cm_ref.tiles,
-    );
+    get_tile_limits_cm(&mut *cm, &*(*cm).seq_params);
 }
 
 pub(crate) fn calculate_tile_cols(
@@ -229,6 +234,16 @@ pub(crate) fn tile_set_row(
     );
 }
 
+fn tile_set_row_cm(tile: &mut TileInfo, cm: &AV1_COMMON, seq: &SequenceHeader, row: i32) {
+    tile_set_row(
+        tile,
+        &cm.tiles,
+        seq.mib_size_log2,
+        cm.mi_params.mi_rows,
+        row,
+    );
+}
+
 // SAFETY: caller guarantees `tile` is writable and `cm` (including
 // `cm.seq_params`) points to an initialized `AV1_COMMON`.
 pub unsafe extern "C-unwind" fn av1_tile_set_row(
@@ -236,14 +251,7 @@ pub unsafe extern "C-unwind" fn av1_tile_set_row(
     cm: *const AV1_COMMON,
     row: i32,
 ) {
-    let cm_ref = &*cm;
-    tile_set_row(
-        &mut *tile,
-        &cm_ref.tiles,
-        (*cm_ref.seq_params).mib_size_log2,
-        cm_ref.mi_params.mi_rows,
-        row,
-    );
+    tile_set_row_cm(&mut *tile, &*cm, &*(*cm).seq_params, row);
 }
 
 pub(crate) fn tile_set_col(
@@ -274,6 +282,16 @@ pub(crate) fn tile_set_col(
     );
 }
 
+fn tile_set_col_cm(tile: &mut TileInfo, cm: &AV1_COMMON, seq: &SequenceHeader, col: i32) {
+    tile_set_col(
+        tile,
+        &cm.tiles,
+        seq.mib_size_log2,
+        cm.mi_params.mi_cols,
+        col,
+    );
+}
+
 // SAFETY: caller guarantees `tile` is writable and `cm` (including
 // `cm.seq_params`) points to an initialized `AV1_COMMON`.
 pub unsafe extern "C-unwind" fn av1_tile_set_col(
@@ -281,14 +299,7 @@ pub unsafe extern "C-unwind" fn av1_tile_set_col(
     cm: *const AV1_COMMON,
     col: i32,
 ) {
-    let cm_ref = &*cm;
-    tile_set_col(
-        &mut *tile,
-        &cm_ref.tiles,
-        (*cm_ref.seq_params).mib_size_log2,
-        cm_ref.mi_params.mi_cols,
-        col,
-    );
+    tile_set_col_cm(&mut *tile, &*cm, &*(*cm).seq_params, col);
 }
 
 pub(crate) fn sb_rows_in_tile(mib_size_log2: i32, tile: &TileInfo) -> i32 {
@@ -354,6 +365,15 @@ pub(crate) fn uniform_tile_size(
     true
 }
 
+fn uniform_tile_cm(
+    cm: &AV1_COMMON,
+    seq: &SequenceHeader,
+    w: &mut MaybeUninit<i32>,
+    h: &mut MaybeUninit<i32>,
+) -> bool {
+    uniform_tile_size(&cm.tiles, seq.mib_size, w, h)
+}
+
 // SAFETY: caller guarantees `cm` (including `cm.seq_params`) points to an
 // initialized `AV1_COMMON` and `w`/`h` point to valid writable (possibly
 // uninitialized) `i32` slots.
@@ -362,13 +382,7 @@ pub unsafe extern "C-unwind" fn av1_get_uniform_tile_size(
     w: *mut i32,
     h: *mut i32,
 ) -> bool {
-    let cm_ref = &*cm;
-    uniform_tile_size(
-        &cm_ref.tiles,
-        (*cm_ref.seq_params).mib_size,
-        &mut *w.cast::<MaybeUninit<i32>>(),
-        &mut *h.cast::<MaybeUninit<i32>>(),
-    )
+    uniform_tile_cm(&*cm, &*(*cm).seq_params, &mut *w.cast(), &mut *h.cast())
 }
 
 pub(crate) fn is_min_tile_width_satisfied(tiles: &CommonTileParams, superres_scaled: bool) -> bool {
@@ -378,14 +392,14 @@ pub(crate) fn is_min_tile_width_satisfied(tiles: &CommonTileParams, superres_sca
     (tiles.min_inner_width << MI_SIZE_LOG2) >= (64 << i32::from(superres_scaled))
 }
 
+#[inline]
+fn min_tile_width_ok(cm: &AV1_COMMON, scaled: i32) -> i32 {
+    i32::from(cm.tiles.cols == 1 || is_min_tile_width_satisfied(&cm.tiles, scaled != 0))
+}
+
 // SAFETY: caller guarantees `cm` points to an initialized `AV1_COMMON`.
 pub unsafe extern "C-unwind" fn av1_is_min_tile_width_satisfied(cm: *const AV1_COMMON) -> i32 {
-    let tiles = &(*cm).tiles;
-    if tiles.cols == 1 {
-        return 1;
-    }
-    let superres_scaled = av1_superres_scaled(cm) != 0;
-    i32::from(is_min_tile_width_satisfied(tiles, superres_scaled))
+    min_tile_width_ok(&*cm, av1_superres_scaled(cm))
 }
 
 #[cfg(test)]

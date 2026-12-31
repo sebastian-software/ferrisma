@@ -36,16 +36,17 @@
 
 use ::core::ffi::CStr;
 
-use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
 use crate::types::*;
 
 #[forbid(unsafe_code)]
 mod core {
-    use ::core::ffi::CStr;
     use ::core::fmt::Write as _;
 
-    use crate::types::aom_film_grain_t;
+    use crate::types::{
+        aom_codec_err_t, aom_film_grain_t, aom_film_grain_table_entry_t, aom_internal_error_info,
+        AOM_CODEC_ERROR, AOM_CODEC_OK,
+    };
 
     const FILE_MAGIC: &[u8; 8] = b"filmgrn1";
 
@@ -76,28 +77,54 @@ mod core {
     }
 
     impl ParseError {
-        pub(super) fn c_message(self) -> (&'static CStr, Option<i32>) {
+        pub(super) fn format_message(self) -> String {
             match self {
-                Self::InvalidMagic => (c"Unable to read (or invalid) file magic", None),
-                Self::EntryHeader(n) => (c"Unable to read entry header. Read %d != 5", Some(n)),
-                Self::EntryParams(n) => (c"Unable to read entry params. Read %d != 12", Some(n)),
-                Self::NumYPoints => (c"Unable to read num y points", None),
-                Self::YScalingPoints => (c"Unable to read y scaling points", None),
-                Self::NumCbPoints => (c"Unable to read num cb points", None),
-                Self::CbScalingPoints => (c"Unable to read cb scaling points", None),
-                Self::NumCrPoints => (c"Unable to read num cr points", None),
-                Self::CrScalingPoints => (c"Unable to read cr scaling points", None),
-                Self::YCoeffsHeader => (c"Unable to read Y coeffs header (cY)", None),
-                Self::YCoeffs => (c"Unable to read Y coeffs", None),
-                Self::CbCoeffsHeader => (c"Unable to read Cb coeffs header (cCb)", None),
-                Self::CbCoeffs => (c"Unable to read Cb coeffs", None),
-                Self::CrCoeffsHeader => (c"Unable read to Cr coeffs header (cCr)", None),
-                Self::CrCoeffs => (c"Unable to read Cr coeffs", None),
+                Self::InvalidMagic => "Unable to read (or invalid) file magic".to_string(),
+                Self::EntryHeader(n) => format!("Unable to read entry header. Read {n} != 5"),
+                Self::EntryParams(n) => format!("Unable to read entry params. Read {n} != 12"),
+                Self::NumYPoints => "Unable to read num y points".to_string(),
+                Self::YScalingPoints => "Unable to read y scaling points".to_string(),
+                Self::NumCbPoints => "Unable to read num cb points".to_string(),
+                Self::CbScalingPoints => "Unable to read cb scaling points".to_string(),
+                Self::NumCrPoints => "Unable to read num cr points".to_string(),
+                Self::CrScalingPoints => "Unable to read cr scaling points".to_string(),
+                Self::YCoeffsHeader => "Unable to read Y coeffs header (cY)".to_string(),
+                Self::YCoeffs => "Unable to read Y coeffs".to_string(),
+                Self::CbCoeffsHeader => "Unable to read Cb coeffs header (cCb)".to_string(),
+                Self::CbCoeffs => "Unable to read Cb coeffs".to_string(),
+                Self::CrCoeffsHeader => "Unable read to Cr coeffs header (cCr)".to_string(),
+                Self::CrCoeffs => "Unable to read Cr coeffs".to_string(),
             }
         }
     }
 
-    #[cfg(test)]
+    pub(super) fn record_error(
+        err: &mut aom_internal_error_info,
+        code: aom_codec_err_t,
+        msg: &str,
+    ) -> aom_codec_err_t {
+        err.error_code = code;
+        err.has_detail = 1;
+        err.setjmp = 0;
+        let sz = err.detail.len();
+        if sz > 1 {
+            let max_bytes = sz - 2;
+            let mut written = 0usize;
+            for &b in msg.as_bytes() {
+                if b == 0 || written >= max_bytes {
+                    break;
+                }
+                err.detail[written] = b as ::core::ffi::c_char;
+                written += 1;
+            }
+            err.detail[written] = 0;
+            err.detail[sz - 1] = 0;
+        } else if sz == 1 {
+            err.detail[0] = 0;
+        }
+        code
+    }
+
     pub(super) fn zero_film_grain() -> aom_film_grain_t {
         aom_film_grain_t {
             apply_grain: 0,
@@ -554,58 +581,259 @@ mod core {
                 .map(std::path::PathBuf::from)
         }
     }
-    /// Drives incremental grain-table parsing so each entry slot is allocated
-    /// and linked before its contents are parsed (matching upstream
-    /// `grain_table.c`, where earlier valid entries survive a later parse error
-    /// or trailing garbage).
-    pub(super) fn parse_grain_table_stream<E>(
-        bytes: &[u8],
-        mut on_entry: impl FnMut(&mut GrainTableScanner<'_>) -> Result<(), E>,
-    ) -> Result<(), E>
-    where
-        E: From<ParseError>,
-    {
-        let mut scanner = GrainTableScanner::new(bytes)?;
+    pub(super) fn parse_grain_table_prefix(bytes: &[u8]) -> (Vec<ParsedEntry>, Option<ParseError>) {
+        let mut scanner = match GrainTableScanner::new(bytes) {
+            Ok(s) => s,
+            Err(e) => return (Vec::new(), Some(e)),
+        };
+        let mut entries = Vec::new();
         while !scanner.is_eof() {
-            on_entry(&mut scanner)?;
+            let mut entry = ParsedEntry {
+                start_time: 0,
+                end_time: 0,
+                params: zero_film_grain(),
+            };
+            let res = scanner.read_entry(
+                &mut entry.start_time,
+                &mut entry.end_time,
+                &mut entry.params,
+            );
+            entries.push(entry);
+            if let Err(e) = res {
+                return (entries, Some(e));
+            }
         }
-        Ok(())
+        (entries, None)
+    }
+
+    pub(super) fn read_table_file(
+        c_bytes: Option<&[u8]>,
+        error_info: &mut aom_internal_error_info,
+    ) -> Option<Vec<u8>> {
+        error_info.error_code = AOM_CODEC_OK;
+        let path = c_bytes.and_then(path_from_c_bytes);
+        let bytes = path.and_then(|p| std::fs::read(&p).ok());
+        if bytes.is_none() {
+            error_info.error_code = AOM_CODEC_ERROR;
+        }
+        bytes
+    }
+
+    pub(super) fn write_table_file(
+        c_bytes: Option<&[u8]>,
+        entries: &[ParsedEntry],
+        error_info: &mut aom_internal_error_info,
+    ) -> aom_codec_err_t {
+        error_info.error_code = AOM_CODEC_OK;
+        let Some(path) = c_bytes.and_then(path_from_c_bytes) else {
+            error_info.error_code = AOM_CODEC_ERROR;
+            return AOM_CODEC_ERROR;
+        };
+        let formatted = format_grain_table(entries);
+        if std::fs::write(&path, formatted.as_bytes()).is_err() {
+            error_info.error_code = AOM_CODEC_ERROR;
+        }
+        error_info.error_code
+    }
+
+    pub(super) fn try_coalesce_tail(
+        tail: &mut aom_film_grain_table_entry_t,
+        time_stamp: i64,
+        end_time: i64,
+        grain: &aom_film_grain_t,
+    ) -> bool {
+        if !film_grain_eq(grain, &tail.params) {
+            return false;
+        }
+        if end_time > tail.end_time {
+            tail.end_time = end_time;
+        }
+        if time_stamp < tail.start_time {
+            tail.start_time = time_stamp;
+        }
+        true
+    }
+
+    pub(super) fn make_table_entry(
+        start_time: i64,
+        end_time: i64,
+        params: aom_film_grain_t,
+        next: *mut aom_film_grain_table_entry_t,
+    ) -> aom_film_grain_table_entry_t {
+        aom_film_grain_table_entry_t {
+            start_time,
+            end_time,
+            params,
+            next,
+        }
+    }
+
+    pub(super) enum LookupStep {
+        NoMatch,
+        Done(Option<i64>),
+        UnlinkAndFree(Option<i64>),
+        Split {
+            head_end: i64,
+            tail_start: i64,
+            tail_end: i64,
+            params: aom_film_grain_t,
+            recurse: Option<i64>,
+        },
+    }
+
+    pub(super) fn lookup_step(
+        entry: &mut aom_film_grain_table_entry_t,
+        time_stamp: i64,
+        end_time: i64,
+        erase: i32,
+        grain: Option<&mut aom_film_grain_t>,
+        saved_seed: u16,
+    ) -> LookupStep {
+        if time_stamp < entry.start_time || time_stamp >= entry.end_time {
+            return LookupStep::NoMatch;
+        }
+        if let Some(g) = grain {
+            *g = entry.params;
+            if time_stamp != 0 {
+                g.random_seed = saved_seed;
+            }
+        }
+        if erase == 0 {
+            return LookupStep::Done(None);
+        }
+        let entry_end = entry.end_time;
+        let recurse = (end_time > entry_end).then_some(entry_end);
+        if time_stamp <= entry.start_time && end_time >= entry_end {
+            LookupStep::UnlinkAndFree(recurse)
+        } else if time_stamp <= entry.start_time {
+            entry.start_time = end_time;
+            LookupStep::Done(recurse)
+        } else if end_time >= entry_end {
+            entry.end_time = time_stamp;
+            LookupStep::Done(recurse)
+        } else {
+            LookupStep::Split {
+                head_end: time_stamp,
+                tail_start: end_time,
+                tail_end: entry_end,
+                params: entry.params,
+                recurse,
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn prepare_lookup_seed(grain: Option<&mut aom_film_grain_t>) -> u16 {
+        match grain {
+            Some(g) => {
+                let s = g.random_seed;
+                *g = zero_film_grain();
+                s
+            }
+            None => 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn link_append_tail(
+        t: &mut crate::types::aom_film_grain_table_t,
+        tail: Option<&mut aom_film_grain_table_entry_t>,
+        new_tail: *mut aom_film_grain_table_entry_t,
+    ) {
+        if let Some(prev) = tail {
+            prev.next = new_tail;
+        }
+        if t.head.is_null() {
+            t.head = new_tail;
+        }
+        t.tail = new_tail;
+    }
+
+    #[inline]
+    pub(super) fn link_read_node(
+        t: &mut crate::types::aom_film_grain_table_t,
+        prev: Option<&mut aom_film_grain_table_entry_t>,
+        node: *mut aom_film_grain_table_entry_t,
+    ) {
+        match prev {
+            Some(p) => p.next = node,
+            None if t.head.is_null() => t.head = node,
+            None => {}
+        }
+        t.tail = node;
+    }
+
+    #[inline]
+    pub(super) fn unlink_entry(
+        t: &mut crate::types::aom_film_grain_table_t,
+        prev: Option<&mut aom_film_grain_table_entry_t>,
+        entry: *mut aom_film_grain_table_entry_t,
+        prev_ptr: *mut aom_film_grain_table_entry_t,
+        next: *mut aom_film_grain_table_entry_t,
+    ) {
+        if t.tail == entry {
+            t.tail = prev_ptr;
+        }
+        match prev {
+            Some(p) => p.next = next,
+            None => t.head = next,
+        }
+    }
+
+    #[inline]
+    pub(super) fn link_split(
+        t: &mut crate::types::aom_film_grain_table_t,
+        entry: &mut aom_film_grain_table_entry_t,
+        entry_ptr: *mut aom_film_grain_table_entry_t,
+        new_node: *mut aom_film_grain_table_entry_t,
+        head_end: i64,
+    ) {
+        entry.next = new_node;
+        entry.end_time = head_end;
+        if t.tail == entry_ptr {
+            t.tail = new_node;
+        }
+    }
+
+    #[inline]
+    pub(super) fn push_parsed(entries: &mut Vec<ParsedEntry>, e: &aom_film_grain_table_entry_t) {
+        entries.push(ParsedEntry {
+            start_time: e.start_time,
+            end_time: e.end_time,
+            params: e.params,
+        });
+    }
+
+    #[inline]
+    pub(super) fn clear_table(t: &mut crate::types::aom_film_grain_table_t) {
+        t.head = ::core::ptr::null_mut();
+        t.tail = ::core::ptr::null_mut();
     }
 }
+
+use ::core::ptr::null_mut as nm;
+type Entry = aom_film_grain_table_entry_t;
+const ENTRY_SZ: usize = ::core::mem::size_of::<Entry>();
 
 // SAFETY: caller guarantees `t` points to a valid `aom_film_grain_table_t` and
 // `grain` points to an initialized `aom_film_grain_t`.
 pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
     t: *mut aom_film_grain_table_t,
-    time_stamp: i64,
-    end_time: i64,
-    grain: *const aom_film_grain_t,
+    ts: i64,
+    end: i64,
+    g: *const aom_film_grain_t,
 ) {
     let tail = (*t).tail;
-    if tail.is_null() || !core::film_grain_eq(&*grain, &(*tail).params) {
-        let new_tail = aom_malloc(::core::mem::size_of::<aom_film_grain_table_entry_t>())
-            as *mut aom_film_grain_table_entry_t;
-        if new_tail.is_null() {
-            return;
-        }
-        ::core::ptr::write_bytes(new_tail, 0, 1);
-        if !tail.is_null() {
-            (*tail).next = new_tail;
-        }
-        if (*t).head.is_null() {
-            (*t).head = new_tail;
-        }
-        (*t).tail = new_tail;
-        (*new_tail).start_time = time_stamp;
-        (*new_tail).end_time = end_time;
-        (*new_tail).params = *grain;
-    } else {
-        if end_time > (*tail).end_time {
-            (*tail).end_time = end_time;
-        }
-        if time_stamp < (*tail).start_time {
-            (*tail).start_time = time_stamp;
-        }
+    if tail
+        .as_mut()
+        .is_some_and(|e| core::try_coalesce_tail(e, ts, end, &*g))
+    {
+        return;
+    }
+    let ne = aom_malloc(ENTRY_SZ) as *mut Entry;
+    if !ne.is_null() {
+        ne.write(core::make_table_entry(ts, end, *g, nm()));
+        core::link_append_tail(&mut *t, tail.as_mut(), ne);
     }
 }
 
@@ -614,77 +842,47 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
 // `random_seed` field is initialized.
 pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
     t: *mut aom_film_grain_table_t,
-    time_stamp: i64,
-    end_time: i64,
+    ts: i64,
+    end: i64,
     erase: i32,
-    grain: *mut aom_film_grain_t,
+    g: *mut aom_film_grain_t,
 ) -> i32 {
-    let mut entry = (*t).head;
-    let mut prev_entry: *mut aom_film_grain_table_entry_t = ::core::ptr::null_mut();
-    let random_seed = if !grain.is_null() {
-        let seed = (&raw const (*grain).random_seed).read();
-        ::core::ptr::write_bytes(grain, 0, 1);
-        seed
-    } else {
-        0u16
-    };
-
-    while !entry.is_null() {
-        let next = (*entry).next;
-        if time_stamp >= (*entry).start_time && time_stamp < (*entry).end_time {
-            if !grain.is_null() {
-                *grain = (*entry).params;
-                if time_stamp != 0 {
-                    (*grain).random_seed = random_seed;
-                }
+    let seed = core::prepare_lookup_seed(g.as_mut());
+    let (mut cur, mut prev) = ((*t).head, nm::<Entry>());
+    while let Some(e) = cur.as_mut() {
+        let next = e.next;
+        let rec = match core::lookup_step(e, ts, end, erase, g.as_mut(), seed) {
+            core::LookupStep::NoMatch => {
+                prev = cur;
+                cur = next;
+                continue;
             }
-            if erase == 0 {
-                return 1;
+            core::LookupStep::Done(r) => r,
+            core::LookupStep::UnlinkAndFree(r) => {
+                core::unlink_entry(&mut *t, prev.as_mut(), cur, prev, next);
+                aom_free(cur.cast());
+                r
             }
-            let entry_end_time = (*entry).end_time;
-            if time_stamp <= (*entry).start_time && end_time >= (*entry).end_time {
-                if (*t).tail == entry {
-                    (*t).tail = prev_entry;
-                }
-                if !prev_entry.is_null() {
-                    (*prev_entry).next = next;
-                } else {
-                    (*t).head = next;
-                }
-                aom_free(entry.cast());
-            } else if time_stamp <= (*entry).start_time && end_time < (*entry).end_time {
-                (*entry).start_time = end_time;
-            } else if time_stamp > (*entry).start_time && end_time >= (*entry).end_time {
-                (*entry).end_time = time_stamp;
-            } else {
-                let new_entry = aom_malloc(::core::mem::size_of::<aom_film_grain_table_entry_t>())
-                    as *mut aom_film_grain_table_entry_t;
-                if new_entry.is_null() {
+            core::LookupStep::Split {
+                head_end: he,
+                tail_start: s,
+                tail_end: et,
+                params: p,
+                recurse: r,
+            } => {
+                let ne = aom_malloc(ENTRY_SZ) as *mut Entry;
+                if ne.is_null() {
                     return 0;
                 }
-                (*new_entry).next = next;
-                (*new_entry).start_time = end_time;
-                (*new_entry).end_time = (*entry).end_time;
-                (*new_entry).params = (*entry).params;
-                (*entry).next = new_entry;
-                (*entry).end_time = time_stamp;
-                if (*t).tail == entry {
-                    (*t).tail = new_entry;
-                }
+                ne.write(core::make_table_entry(s, et, p, next));
+                core::link_split(&mut *t, e, cur, ne, he);
+                r
             }
-            if end_time > entry_end_time {
-                aom_film_grain_table_lookup(
-                    t,
-                    entry_end_time,
-                    end_time,
-                    1,
-                    ::core::ptr::null_mut(),
-                );
-            }
-            return 1;
+        };
+        if let Some(s) = rec {
+            aom_film_grain_table_lookup(t, s, end, 1, nm());
         }
-        prev_entry = entry;
-        entry = next;
+        return 1;
     }
     0
 }
@@ -694,66 +892,38 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
 // to a valid `aom_internal_error_info`.
 pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
     t: *mut aom_film_grain_table_t,
-    filename: *const ::core::ffi::c_char,
-    error_info: *mut aom_internal_error_info,
+    fname: *const ::core::ffi::c_char,
+    err: *mut aom_internal_error_info,
 ) -> aom_codec_err_t {
-    (*error_info).error_code = AOM_CODEC_OK;
-    if filename.is_null() {
-        (*error_info).error_code = AOM_CODEC_ERROR;
-        return AOM_CODEC_ERROR;
-    }
-    let Some(path) = core::path_from_c_bytes(CStr::from_ptr(filename).to_bytes()) else {
-        (*error_info).error_code = AOM_CODEC_ERROR;
+    let f = (!fname.is_null()).then(|| CStr::from_ptr(fname).to_bytes());
+    let Some(bytes) = core::read_table_file(f, &mut *err) else {
         return AOM_CODEC_ERROR;
     };
-    let Ok(bytes) = std::fs::read(&path) else {
-        (*error_info).error_code = AOM_CODEC_ERROR;
-        return AOM_CODEC_ERROR;
-    };
-    (*error_info).setjmp = 1;
-    let _ = crate::jump::scope((&raw mut (*error_info).jmp).cast(), || {
-        let mut prev_entry: *mut aom_film_grain_table_entry_t = ::core::ptr::null_mut();
-        let res: Result<(), core::ParseError> = core::parse_grain_table_stream(&bytes, |scanner| {
-            // Allocate and link each entry incrementally before parsing, matching
-            // upstream `grain_table.c` so earlier valid entries survive if a later
-            // entry is malformed or followed by trailing garbage.
-            let entry = aom_malloc(::core::mem::size_of::<aom_film_grain_table_entry_t>())
-                as *mut aom_film_grain_table_entry_t;
-            if entry.is_null() {
-                aom_internal_error(
-                    error_info,
-                    AOM_CODEC_MEM_ERROR,
-                    c"Unable to allocate grain table entry".as_ptr(),
-                );
-            }
-            ::core::ptr::write_bytes(entry, 0, 1);
-            (*entry).next = ::core::ptr::null_mut();
-            if !prev_entry.is_null() {
-                (*prev_entry).next = entry;
-            }
-            if (*t).head.is_null() {
-                (*t).head = entry;
-            }
-            (*t).tail = entry;
-            prev_entry = entry;
-
-            let entry_ref = &mut *entry;
-            scanner.read_entry(
-                &mut entry_ref.start_time,
-                &mut entry_ref.end_time,
-                &mut entry_ref.params,
-            )
-        });
-        if let Err(err) = res {
-            let (msg, count) = err.c_message();
-            match count {
-                Some(n) => aom_internal_error(error_info, AOM_CODEC_ERROR, msg.as_ptr(), n),
-                None => aom_internal_error(error_info, AOM_CODEC_ERROR, msg.as_ptr()),
-            }
+    let (entries, perr) = core::parse_grain_table_prefix(&bytes);
+    let mut prev = nm::<Entry>();
+    for pe in entries {
+        let e = aom_malloc(ENTRY_SZ) as *mut Entry;
+        if e.is_null() {
+            return core::record_error(
+                &mut *err,
+                AOM_CODEC_MEM_ERROR,
+                "Unable to allocate grain table entry",
+            );
         }
-    });
-    (*error_info).setjmp = 0;
-    (*error_info).error_code
+        e.write(core::make_table_entry(
+            pe.start_time,
+            pe.end_time,
+            pe.params,
+            nm(),
+        ));
+        core::link_read_node(&mut *t, prev.as_mut(), e);
+        prev = e;
+    }
+    if let Some(e) = perr {
+        return core::record_error(&mut *err, AOM_CODEC_ERROR, &e.format_message());
+    }
+    (*err).setjmp = 0;
+    (*err).error_code
 }
 
 // SAFETY: caller guarantees `t` points to a valid `aom_film_grain_table_t`,
@@ -761,46 +931,28 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
 // to a valid `aom_internal_error_info`.
 pub unsafe extern "C-unwind" fn aom_film_grain_table_write(
     t: *const aom_film_grain_table_t,
-    filename: *const ::core::ffi::c_char,
-    error_info: *mut aom_internal_error_info,
+    fname: *const ::core::ffi::c_char,
+    err: *mut aom_internal_error_info,
 ) -> aom_codec_err_t {
-    (*error_info).error_code = AOM_CODEC_OK;
-    if filename.is_null() {
-        (*error_info).error_code = AOM_CODEC_ERROR;
-        return AOM_CODEC_ERROR;
+    let f = (!fname.is_null()).then(|| CStr::from_ptr(fname).to_bytes());
+    let (mut es, mut cur) = (Vec::new(), (*t).head);
+    while let Some(e) = cur.as_ref() {
+        core::push_parsed(&mut es, e);
+        cur = e.next;
     }
-    let Some(path) = core::path_from_c_bytes(CStr::from_ptr(filename).to_bytes()) else {
-        (*error_info).error_code = AOM_CODEC_ERROR;
-        return AOM_CODEC_ERROR;
-    };
-    let mut entries = Vec::new();
-    let mut cur = (*t).head;
-    while !cur.is_null() {
-        entries.push(core::ParsedEntry {
-            start_time: (*cur).start_time,
-            end_time: (*cur).end_time,
-            params: (*cur).params,
-        });
-        cur = (*cur).next;
-    }
-    let formatted = core::format_grain_table(&entries);
-    if std::fs::write(&path, formatted.as_bytes()).is_err() {
-        (*error_info).error_code = AOM_CODEC_ERROR;
-        return AOM_CODEC_ERROR;
-    }
-    (*error_info).error_code
+    core::write_table_file(f, &es, &mut *err)
 }
 
 // SAFETY: caller guarantees `t` points to a valid `aom_film_grain_table_t`
 // whose linked entries were allocated via `aom_malloc`.
 pub unsafe extern "C-unwind" fn aom_film_grain_table_free(t: *mut aom_film_grain_table_t) {
-    let mut entry = (*t).head;
-    while !entry.is_null() {
-        let next = (*entry).next;
-        aom_free(entry.cast());
-        entry = next;
+    let mut cur = (*t).head;
+    while !cur.is_null() {
+        let next = (*cur).next;
+        aom_free(cur.cast());
+        cur = next;
     }
-    ::core::ptr::write_bytes(t, 0, 1);
+    core::clear_table(&mut *t);
 }
 
 #[cfg(test)]
@@ -840,36 +992,31 @@ mod tests {
         unsafe { CStr::from_ptr(info.detail.as_ptr()).to_str().unwrap() }
     }
 
-    // SAFETY: test helper mirroring `aom_film_grain_table_read`'s in-memory parse loop
-    // so Miri can exercise incremental linking and `aom_malloc` without filesystem I/O
-    // or C `vsnprintf`.
+    // SAFETY: drives the live `core::parse_grain_table_prefix` and
+    // `core::link_read_node` helpers in memory so Miri can exercise the exact
+    // production parse and linking path without filesystem I/O.
     unsafe fn read_grain_table_bytes(
         t: *mut aom_film_grain_table_t,
         bytes: &[u8],
     ) -> Result<(), core::ParseError> {
-        let mut prev_entry: *mut aom_film_grain_table_entry_t = ::core::ptr::null_mut();
-        core::parse_grain_table_stream(bytes, |scanner| {
-            let entry = aom_malloc(::core::mem::size_of::<aom_film_grain_table_entry_t>())
-                as *mut aom_film_grain_table_entry_t;
-            assert!(!entry.is_null());
-            ::core::ptr::write_bytes(entry, 0, 1);
-            (*entry).next = ::core::ptr::null_mut();
-            if !prev_entry.is_null() {
-                (*prev_entry).next = entry;
-            }
-            if (*t).head.is_null() {
-                (*t).head = entry;
-            }
-            (*t).tail = entry;
-            prev_entry = entry;
-
-            let entry_ref = &mut *entry;
-            scanner.read_entry(
-                &mut entry_ref.start_time,
-                &mut entry_ref.end_time,
-                &mut entry_ref.params,
-            )
-        })
+        let (entries, perr) = core::parse_grain_table_prefix(bytes);
+        let mut prev = nm::<Entry>();
+        for pe in entries {
+            let e = aom_malloc(ENTRY_SZ) as *mut Entry;
+            assert!(!e.is_null());
+            e.write(core::make_table_entry(
+                pe.start_time,
+                pe.end_time,
+                pe.params,
+                nm(),
+            ));
+            core::link_read_node(&mut *t, prev.as_mut(), e);
+            prev = e;
+        }
+        match perr {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     #[test]
@@ -1022,21 +1169,21 @@ E 0 100 1 7391 1\n\
         }
 
         // EOF at entry header or params reports `Read -1`, matching C `fscanf` returning `EOF`.
-        for (input, expected_err, expected_fmt) in [
+        for (input, expected_err, expected_msg) in [
             (
                 "filmgrn1\nE",
                 core::ParseError::EntryHeader(-1),
-                c"Unable to read entry header. Read %d != 5",
+                "Unable to read entry header. Read -1 != 5",
             ),
             (
                 "filmgrn1\nE 0 10 1 7 1\n",
                 core::ParseError::EntryParams(-1),
-                c"Unable to read entry params. Read %d != 12",
+                "Unable to read entry params. Read -1 != 12",
             ),
             (
                 "filmgrn1\nE 0 10 1 7 1\np   ",
                 core::ParseError::EntryParams(-1),
-                c"Unable to read entry params. Read %d != 12",
+                "Unable to read entry params. Read -1 != 12",
             ),
         ] {
             let mut tbl = aom_film_grain_table_t {
@@ -1047,7 +1194,7 @@ E 0 100 1 7391 1\n\
             unsafe {
                 let err = read_grain_table_bytes(&raw mut tbl, input.as_bytes()).unwrap_err();
                 assert_eq!(err, expected_err);
-                assert_eq!(err.c_message(), (expected_fmt, Some(-1)));
+                assert_eq!(err.format_message(), expected_msg);
                 aom_film_grain_table_free(&raw mut tbl);
             }
         }
@@ -1221,5 +1368,87 @@ E 0 100 1 7391 1\n\
             aom_film_grain_table_free(&raw mut tbl);
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn split_preserves_entry_until_allocation_commits() {
+        let g = sample_grain();
+        let mut tbl = aom_film_grain_table_t {
+            head: ::core::ptr::null_mut(),
+            tail: ::core::ptr::null_mut(),
+        };
+        // SAFETY: valid local table and grain entry.
+        unsafe {
+            aom_film_grain_table_append(&raw mut tbl, 0, 100, &raw const g);
+            let mut out = core::zero_film_grain();
+            let step = core::lookup_step(&mut *tbl.head, 25, 75, 1, Some(&mut out), 0);
+            assert!(matches!(
+                step,
+                core::LookupStep::Split {
+                    head_end: 25,
+                    tail_start: 75,
+                    tail_end: 100,
+                    ..
+                }
+            ));
+            // Before `link_split` commits (e.g. if `aom_malloc` returns null),
+            // `(0, 100)` must remain intact and lookup at 80 must still match.
+            assert_eq!((*tbl.head).start_time, 0);
+            assert_eq!((*tbl.head).end_time, 100);
+            assert_eq!(
+                aom_film_grain_table_lookup(&raw mut tbl, 80, 90, 0, &raw mut out),
+                1
+            );
+            aom_film_grain_table_free(&raw mut tbl);
+        }
+    }
+
+    #[test]
+    fn append_after_double_read_and_erase_restores_head() {
+        let g1 = sample_grain();
+        let mut g2 = sample_grain();
+        g2.random_seed = 9999;
+
+        let first = core::format_grain_table(&[core::ParsedEntry {
+            start_time: 0,
+            end_time: 100,
+            params: g1,
+        }]);
+        let second = core::format_grain_table(&[core::ParsedEntry {
+            start_time: 100,
+            end_time: 200,
+            params: g1,
+        }]);
+
+        let mut tbl = aom_film_grain_table_t {
+            head: ::core::ptr::null_mut(),
+            tail: ::core::ptr::null_mut(),
+        };
+        // SAFETY: exercises `read -> read -> erase -> append(200..300) -> lookup(250)`
+        // matching upstream `grain_table.c`'s independent `tail` and `head` updates.
+        unsafe {
+            read_grain_table_bytes(&raw mut tbl, first.as_bytes()).unwrap();
+            read_grain_table_bytes(&raw mut tbl, second.as_bytes()).unwrap();
+            let detached_tail = tbl.tail;
+            assert_ne!(tbl.head, detached_tail);
+
+            let mut out = core::zero_film_grain();
+            assert_eq!(
+                aom_film_grain_table_lookup(&raw mut tbl, 0, 100, 1, &raw mut out),
+                1
+            );
+            assert!(tbl.head.is_null());
+            assert_eq!(tbl.tail, detached_tail);
+
+            aom_film_grain_table_append(&raw mut tbl, 200, 300, &raw const g2);
+            assert!(!tbl.head.is_null());
+            assert_eq!(
+                aom_film_grain_table_lookup(&raw mut tbl, 250, 260, 0, &raw mut out),
+                1
+            );
+
+            aom_film_grain_table_free(&raw mut tbl);
+            aom_free(detached_tail.cast());
+        }
     }
 }
