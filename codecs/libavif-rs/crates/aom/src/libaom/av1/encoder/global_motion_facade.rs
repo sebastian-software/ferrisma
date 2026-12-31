@@ -224,6 +224,9 @@ mod core {
                         GmCandidateRes::I64(v) => v,
                         _ => continue,
                     };
+                    if u32::from(tmp.wmtype) <= TRANSLATION {
+                        continue;
+                    }
                     let erroradvantage = (warp_err as f64) / (ref_err as f64);
                     let params_cost = gm_get_params_cost(&tmp, &ref_params_val, allow_hp);
                     if av1_is_enough_erroradvantage(erroradvantage, params_cost, tr) == 0 {
@@ -360,8 +363,8 @@ mod core {
         src_dims: Option<(i32, i32)>,
         ref_pruning_enabled: bool,
         arf_index: i32,
-        valid_gm_found: &[i32; 7],
         mut reset_valid: impl FnMut(),
+        read_valid: impl FnOnce() -> [i32; 7],
         mut prepare_ref: impl FnMut(
             i32,
             bool,
@@ -391,7 +394,8 @@ mod core {
             return None;
         }
         let cur_gm_disabled = if sf.gm_sf.disable_gm_search_based_on_stats != 0 {
-            disable_gm_search_based_on_stats(arf_index, valid_gm_found)
+            let valid_gm_found = read_valid();
+            disable_gm_search_based_on_stats(arf_index, &valid_gm_found)
         } else {
             false
         };
@@ -693,10 +697,7 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(cpi: *mut AV1_C
         1,
         i32::from(gfi),
     ) != 0;
-    let (vgm, arf) = (
-        (&raw const (*ppi).valid_gm_model_found).read(),
-        (&raw const (*gfg).arf_index).read(),
-    );
+    let arf = (&raw const (*gfg).arf_index).read();
     let prep = |f: i32, skip: bool, chk: bool| {
         let b = get_ref_frame_buf(cm, f as MV_REFERENCE_FRAME);
         if b.is_null() || skip {
@@ -729,6 +730,7 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(cpi: *mut AV1_C
         ))
     };
     let rst = || (&raw mut (*ppi).valid_gm_model_found).write([i32::MAX; 7]);
+    let rd_vgm = || (&raw const (*ppi).valid_gm_model_found).read();
     let plan = core::plan_facade_from_state(
         &(*cpi).oxcf,
         &(*cpi).sf,
@@ -741,8 +743,8 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(cpi: *mut AV1_C
         sdims,
         rpr,
         arf,
-        &vgm,
         rst,
+        rd_vgm,
         prep,
         |a, b| av1_encoder_get_relative_dist(a, b),
     );
@@ -785,6 +787,102 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_facade(cpi: *mut AV1_C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn b1_plan_facade_reads_valid_gm_stats_after_gop_reset() {
+        // SAFETY: zeroed encoder state structs are valid for unit testing.
+        let mut oxcf: AV1EncoderConfig = unsafe { ::core::mem::zeroed() };
+        oxcf.tool_cfg.enable_global_motion = true;
+        let mut sf: SPEED_FEATURES = unsafe { ::core::mem::zeroed() };
+        sf.gm_sf.gm_search_type = GM_FULL_SEARCH as GM_SEARCH_TYPE;
+        sf.gm_sf.disable_gm_search_based_on_stats = 1;
+        let mt_info: MultiThreadInfo = unsafe { ::core::mem::zeroed() };
+        let gm_info: GlobalMotionInfo = unsafe { ::core::mem::zeroed() };
+        let mut cur_frame: CurrentFrame = unsafe { ::core::mem::zeroed() };
+        cur_frame.frame_type = INTER_FRAME as FRAME_TYPE;
+        let mut cur_buf: RefCntBuffer = unsafe { ::core::mem::zeroed() };
+        cur_buf.pyramid_level = 2;
+        cur_buf.display_order_hint = 10;
+
+        // Simulate prior GOP finishing with all-zero `valid_gm_model_found`,
+        // followed by a new GOP (`gf_frame_index == 0`) with `arf_index >= 0`.
+        let valid_gm_model_found = ::core::cell::Cell::new([0i32; 7]);
+        let plan = core::plan_facade_from_state(
+            &oxcf,
+            &sf,
+            &mt_info,
+            &gm_info,
+            &cur_frame,
+            &cur_buf,
+            0,
+            !0,
+            Some((64, 64)),
+            false,
+            1,
+            || valid_gm_model_found.set([i32::MAX; 7]),
+            || valid_gm_model_found.get(),
+            |frame, _, _| {
+                (frame == LAST_FRAME).then_some((
+                    ptr::null_mut(),
+                    core::RefCandidateInfo {
+                        y_crop_width: 64,
+                        y_crop_height: 64,
+                        pyramid_level: 1,
+                        display_order_hint: 8,
+                        pruned: false,
+                    },
+                ))
+            },
+            |a, b| a - b,
+        )
+        .expect("plan should be produced for inter frame with GM enabled");
+
+        assert_eq!(valid_gm_model_found.get(), [i32::MAX; 7]);
+        assert!(
+            plan.has_refs,
+            "new GOP at gf_frame_index==0 must see reset valid_gm_model_found"
+        );
+        assert_eq!(plan.num_ref_frames[0], 1);
+    }
+
+    #[test]
+    fn b2_compute_gm_rejects_model_demoted_to_translation_or_identity_after_refine() {
+        use self::core::{GmCandidateOp as O, GmCandidateRes as R};
+        for demoted in [
+            TRANSLATION as TransformationType,
+            IDENTITY as TransformationType,
+        ] {
+            let mut models = [MotionModel {
+                params: [0.0; 6],
+                inliers: ptr::null_mut(),
+                num_inliers: 16,
+            }; RANSAC_NUM_MOTIONS as usize];
+            let best = core::compute_gm_for_ref_frame(
+                true,
+                0,
+                default_warp_params,
+                1,
+                &mut models,
+                |op| match op {
+                    O::Estimate(_, _, _) => R::Bool(true),
+                    O::ReportMemErr => R::Unit,
+                    O::ConvertAndShear(_, tmp) => {
+                        tmp.wmtype = ROTZOOM as TransformationType;
+                        R::I32(1)
+                    }
+                    O::SegmentAndError(_, _) => R::I64(10_000),
+                    O::Refine(tmp, _, _) => {
+                        tmp.wmtype = demoted;
+                        R::I64(1)
+                    }
+                },
+            );
+            assert!(
+                best.is_none(),
+                "refined model demoted to {demoted} must be rejected"
+            );
+        }
+    }
 
     #[test]
     fn reference_frame_sorting_and_closest_clamp() {

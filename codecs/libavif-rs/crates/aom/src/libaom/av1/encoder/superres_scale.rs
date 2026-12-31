@@ -494,8 +494,9 @@ mod env {
             };
         }
         // SAFETY: `c` is non-null and satisfies `SuperresEnv::new` (single-threaded
-        // frame setup; `ppi` is read only via disjoint leaf-field raw projections).
-        let (ox, sf, rc, sq, c0, c1, s) = unsafe {
+        // frame setup; `ppi` and `seq_params` are read only via disjoint leaf-field
+        // raw projections, never `&*seq_params`).
+        let (ox, sf, rc, sq_fields, c0, c1, s) = unsafe {
             let (cm, pp, sr) = (
                 &raw const (*c).common,
                 (&raw const (*c).ppi).read(),
@@ -521,6 +522,15 @@ mod env {
                     (&raw const (*pp).use_svc).read() != 0,
                 )
             };
+            let sq = (&raw const (*cm).seq_params).read();
+            let sq_fields = if sq.is_null() {
+                (0, 0)
+            } else {
+                (
+                    (&raw const (*sq).reduced_still_picture_hdr).read(),
+                    (&raw const (*sq).enable_superres).read(),
+                )
+            };
             let c0 = (
                 (*cm).width,
                 (*cm).height,
@@ -537,15 +547,7 @@ mod env {
                 ut,
                 (*c).td.mb.e_mbd.bd,
             );
-            (
-                &(*c).oxcf,
-                &(*c).sf,
-                &(*c).rc,
-                &*(*cm).seq_params,
-                c0,
-                c1,
-                s,
-            )
+            (&(*c).oxcf, &(*c).sf, &(*c).rc, sq_fields, c0, c1, s)
         };
         SizeSnap {
             frm_w: ox.frm_dim_cfg.width,
@@ -557,14 +559,14 @@ mod env {
             is_stat_gen: c1.2,
             pending_w: c1.3.width,
             pending_h: c1.3.height,
-            reduced_still_hdr: sq.reduced_still_picture_hdr != 0,
+            reduced_still_hdr: sq_fields.0 != 0,
             resize_mode: ox.resize_cfg.resize_mode,
             frame_type: c0.2,
             resize_kf_denom: ox.resize_cfg.resize_kf_scale_denominator,
             resize_denom: ox.resize_cfg.resize_scale_denominator,
             superres_cfg_mode: ox.superres_cfg.superres_mode,
             cpi_superres_mode: c1.4,
-            enable_superres: sq.enable_superres,
+            enable_superres: sq_fields.1,
             rc_mode: ox.rc_cfg.mode,
             allow_sct: c0.3,
             superres_kf_denom: ox.superres_cfg.superres_kf_scale_denominator,

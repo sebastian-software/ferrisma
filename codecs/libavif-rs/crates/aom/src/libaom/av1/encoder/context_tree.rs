@@ -433,35 +433,32 @@ mod safe {
     }
 
     #[inline]
-    pub(super) fn init_sms_tree_nodes(
-        nodes: &mut [SIMPLE_MOTION_DATA_TREE],
+    pub(super) fn init_sms_tree_plan(
+        len: usize,
         is_sb_128: bool,
         stat_gen: bool,
-    ) -> *mut SIMPLE_MOTION_DATA_TREE {
-        let base = nodes.as_mut_ptr();
+        mut set_node: impl FnMut(usize, BLOCK_SIZE, Option<[usize; 4]>),
+    ) -> usize {
         if stat_gen {
-            nodes[0].block_size = square[2];
-            return base.wrapping_add(nodes.len() - 1);
+            set_node(0, square[2], None);
+            return len - 1;
         }
         let leaf_nodes = if is_sb_128 { 1024 } else { 256 };
-        for n in &mut nodes[..leaf_nodes] {
-            n.block_size = square[0];
+        for idx in 0..leaf_nodes {
+            set_node(idx, square[0], None);
         }
         let (mut idx, mut cc, mut sq, mut count) = (leaf_nodes, 0usize, 1usize, leaf_nodes >> 2);
         while count > 0 {
             let bsize = square[sq];
             for _ in 0..count {
-                nodes[idx].block_size = bsize;
-                for j in 0..4 {
-                    nodes[idx].split[j] = base.wrapping_add(cc + j);
-                }
+                set_node(idx, bsize, Some([cc, cc + 1, cc + 2, cc + 3]));
                 cc += 4;
                 idx += 1;
             }
             sq += 1;
             count >>= 2;
         }
-        base.wrapping_add(nodes.len() - 1)
+        len - 1
     }
 }
 
@@ -632,11 +629,16 @@ pub unsafe extern "C-unwind" fn av1_setup_sms_tree(cpi: *mut AV1_COMP, td: *mut 
     if base.is_null() {
         return -1;
     }
-    (*td).sms_root = safe::init_sms_tree_nodes(
-        core::slice::from_raw_parts_mut(base, n),
-        sb128 != 0,
-        sg != 0,
-    );
+    let root_idx = safe::init_sms_tree_plan(n, sb128 != 0, sg != 0, |idx, bsize, kids| {
+        let node = base.add(idx);
+        (&raw mut (*node).block_size).write(bsize);
+        if let Some(c) = kids {
+            for j in 0..4 {
+                (&raw mut (*node).split[j]).write(base.add(c[j]));
+            }
+        }
+    });
+    (*td).sms_root = base.add(root_idx);
     0
 }
 
@@ -659,15 +661,39 @@ mod tests {
         assert_eq!(av1_get_pc_tree_nodes(1, 0), 1365);
         assert_eq!(av1_get_pc_tree_nodes(1, 1), 1);
 
-        let mut nodes: Vec<SIMPLE_MOTION_DATA_TREE> =
-            vec![unsafe { MaybeUninit::zeroed().assume_init() }; 341];
-        let root = safe::init_sms_tree_nodes(&mut nodes, false, false);
-        let base = nodes.as_ptr();
-        assert_eq!(root as *const _, unsafe { base.add(340) });
-        assert_eq!(nodes[0].block_size, BLOCK_4X4);
-        assert_eq!(nodes[340].block_size, BLOCK_64X64);
-        assert_eq!(nodes[256].split[0] as *const _, base);
-        assert_eq!(nodes[256].split[3] as *const _, unsafe { base.add(3) });
+        // Exercise `av1_setup_sms_tree` directly and dereference `sms_root` and
+        // its `split[]` children/descendants under Miri Stacked & Tree Borrows.
+        // SAFETY: zeroed encoder/thread structs are valid initial states.
+        let mut seq: SequenceHeader = unsafe { MaybeUninit::zeroed().assume_init() };
+        seq.sb_size = BLOCK_64X64 as BLOCK_SIZE;
+        let mut ppi: Box<AV1_PRIMARY> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut cpi: Box<AV1_COMP> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        cpi.ppi = &raw mut *ppi;
+        cpi.oxcf.kf_cfg.key_freq_max = 10;
+        cpi.common.seq_params = &raw mut seq;
+        let mut td: Box<ThreadData> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        // SAFETY: `cpi` and `td` are valid and exclusively owned.
+        unsafe {
+            assert_eq!(av1_setup_sms_tree(&raw mut *cpi, &raw mut *td), 0);
+            assert!(!td.sms_tree.is_null());
+            assert_eq!(td.sms_root, td.sms_tree.add(340));
+            assert_eq!((*td.sms_root).block_size, BLOCK_64X64);
+            for i in 0..4 {
+                let child = (*td.sms_root).split[i];
+                assert_eq!((*child).block_size, BLOCK_32X32);
+                for j in 0..4 {
+                    let gc = (*child).split[j];
+                    assert_eq!((*gc).block_size, BLOCK_16X16);
+                    let ggc = (*gc).split[0];
+                    assert_eq!((*ggc).block_size, BLOCK_8X8);
+                    let leaf = (*ggc).split[0];
+                    assert_eq!((*leaf).block_size, BLOCK_4X4);
+                }
+            }
+            av1_free_sms_tree(&raw mut *td);
+            assert!(td.sms_tree.is_null());
+            assert!(td.sms_root.is_null());
+        }
     }
 
     #[test]

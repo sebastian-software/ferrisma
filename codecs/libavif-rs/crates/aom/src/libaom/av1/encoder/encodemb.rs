@@ -833,6 +833,27 @@ mod env {
     use core::mem::MaybeUninit;
 
     use super::*;
+    use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
+
+    fn compute_plane_bounds(
+        bsize: BLOCK_SIZE,
+        ss: [(i32, i32); 3],
+    ) -> ([usize; 3], [(i32, i32); 3]) {
+        let mut eob_lens = [0usize; 3];
+        let mut plane_mi_dims = [(0i32, 0i32); 3];
+        if (bsize as usize) < BLOCK_SIZES_ALL as usize {
+            for p in 0..3 {
+                let pb = get_plane_block_size(bsize, ss[p].0, ss[p].1);
+                if (pb as usize) < BLOCK_SIZES_ALL as usize {
+                    let mw = i32::from(mi_size_wide[pb as usize]);
+                    let mh = i32::from(mi_size_high[pb as usize]);
+                    plane_mi_dims[p] = (mh, mw);
+                    eob_lens[p] = (mh as usize) * (mw as usize);
+                }
+            }
+        }
+        (eob_lens, plane_mi_dims)
+    }
 
     #[derive(Clone, Copy)]
     pub(super) struct WalkMeta {
@@ -867,6 +888,8 @@ mod env {
     pub(super) struct MbEnv {
         cpi: *const AV1_COMP,
         x: *mut MACROBLOCK,
+        eob_lens: [usize; 3],
+        plane_mi_dims: [(i32, i32); 3],
     }
 
     #[derive(Clone, Copy)]
@@ -926,20 +949,45 @@ mod env {
         SbPlane((BLOCK_SIZE, i32, i32, TX_SIZE, i32, i32, TX_SIZE, [u8; 16])),
     }
 
-    // SAFETY: `cpi` and `x` satisfy `MbEnv::new`; all `cpi`/`common` accesses use
-    // disjoint leaf-field raw projections (never whole-struct `&*cpi`/`&*cm`/`&mut *x`/`&mut *xd`),
-    // and plane/segment/context indices are bounds-checked before dereferencing.
+    // Invariant: `cpi` and `x` satisfy `MbEnv::new`; all `cpi`/`common` accesses
+    // use disjoint leaf-field raw projections (never whole-struct `&*cpi`/`&*cm`/
+    // `&mut *x`/`&mut *xd`), and every safe method validates plane, block-index
+    // (against `eob_lens[plane]`), `(r, c) + tx_size` (against `plane_mi_dims[plane]`
+    // and the 32-entry context arrays), `tx_size`, and `bsize` before dereferencing.
     impl MbEnv {
         // SAFETY: caller guarantees `cpi` is valid for concurrent read-only
         // field access across tile workers and `x` is a valid thread-local
-        // `MACROBLOCK` whose buffers satisfy the calling entrypoint's contract.
+        // `MACROBLOCK` whose per-plane `eobs`/`txb_entropy_ctx` buffers hold at
+        // least `mi_size_wide[plane_bsize] * mi_size_high[plane_bsize]` entries
+        // and whose transform/prediction buffers cover `bsize`.
         #[inline]
-        pub(super) unsafe fn new(cpi: *const AV1_COMP, x: *mut MACROBLOCK) -> Self {
-            Self { cpi, x }
+        pub(super) unsafe fn new(
+            cpi: *const AV1_COMP,
+            x: *mut MACROBLOCK,
+            bsize: BLOCK_SIZE,
+        ) -> Self {
+            let (eob_lens, plane_mi_dims) = if !cpi.is_null() && !x.is_null() {
+                let ss = core::array::from_fn(|p| {
+                    let pd = &raw const (*x).e_mbd.plane[p];
+                    (
+                        (&raw const (*pd).subsampling_x).read(),
+                        (&raw const (*pd).subsampling_y).read(),
+                    )
+                });
+                compute_plane_bounds(bsize, ss)
+            } else {
+                ([0; 3], [(0, 0); 3])
+            };
+            Self {
+                cpi,
+                x,
+                eob_lens,
+                plane_mi_dims,
+            }
         }
 
         fn exec(&mut self, op: Op<'_>) -> Res {
-            exec_op(self.cpi, self.x, op)
+            exec_op(self, op)
         }
 
         #[inline]
@@ -1138,17 +1186,14 @@ mod env {
         }
     }
 
-    fn exec_op(cpi: *const AV1_COMP, x: *mut MACROBLOCK, op: Op<'_>) -> Res {
+    fn exec_op(e: &MbEnv, op: Op<'_>) -> Res {
         use crate::av1::common::idct::av1_inverse_transform_block as inv_txfm;
         use crate::av1::common::reconintra::av1_predict_intra_block_facade as pred_intra;
         use crate::av1::encoder::rd::av1_get_entropy_contexts as get_ectx;
         use core_impl::{block_plane_offset as bpo, build_quant_param as mk_qp};
-        let bad_blk = |blk: i32| blk < 0 || (blk as usize) >= 1024;
-        let bad_pl = |pl: i32| !(0..3).contains(&pl);
-        let bad_tx = |txs: TX_SIZE| (txs as usize) >= TX_SIZES_ALL as usize;
-        let bad_bs = |bs: BLOCK_SIZE| (bs as usize) >= BLOCK_SIZES_ALL as usize;
-        let guard_ret = if cpi.is_null() || x.is_null() {
-            Some(match op {
+        let (cpi, x) = (e.cpi, e.x);
+        if cpi.is_null() || x.is_null() {
+            return match op {
                 Op::BeginSb => Res::Sb(None),
                 Op::WalkMeta(..) => Res::Walk(None),
                 Op::SbPlaneMeta(..) => Res::SbPlane((
@@ -1165,80 +1210,79 @@ mod env {
                 Op::PredictIntra(..) => Res::BoolPair(false, false),
                 Op::XformQuantTxb(..) => Res::TxType(DCT_DCT as TX_TYPE),
                 _ => Res::Unit,
-            })
-        } else {
-            match &op {
-                Op::SubtractPlaneY(bs) if bad_bs(*bs) => Some(Res::Unit),
-                Op::WalkMeta(pl, bs, _) if bad_pl(*pl) || bad_bs(*bs) => Some(Res::Walk(None)),
-                Op::EncodePass1(blk, r, c, pb, txs)
-                    if bad_blk(*blk) || *r < 0 || *c < 0 || bad_bs(*pb) || bad_tx(*txs) =>
-                {
-                    Some(Res::Unit)
-                }
-                Op::SbPlaneMeta(pl, bs) if bad_pl(*pl) || bad_bs(*bs) => Some(Res::SbPlane((
-                    BLOCK_4X4,
-                    0,
-                    0,
-                    TX_4X4 as TX_SIZE,
-                    0,
-                    0,
-                    TX_4X4 as TX_SIZE,
-                    [0; 16],
-                ))),
-                Op::GetEntropyCtx(pl, pb, _, _) if bad_pl(*pl) || bad_bs(*pb) => Some(Res::Unit),
-                Op::XformQuantTxb(a, _, _)
-                    if bad_pl(a.pl)
-                        || bad_blk(a.blk)
-                        || a.r < 0
-                        || a.c < 0
-                        || bad_bs(a.pb)
-                        || bad_tx(a.txs) =>
-                {
-                    Some(Res::TxType(DCT_DCT as TX_TYPE))
-                }
-                Op::ClearEob(pl, blk) if bad_pl(*pl) || bad_blk(*blk) => Some(Res::Unit),
-                Op::ReadEob(pl, blk) if bad_pl(*pl) || bad_blk(*blk) => Some(Res::U16(0)),
-                Op::SetTxbCtxReadEob(pl, blk, _, _, txs, _, _)
-                    if bad_pl(*pl) || bad_blk(*blk) || bad_tx(*txs) =>
-                {
-                    Some(Res::U16(0))
-                }
-                Op::InvTxfm(pl, blk, r, c, txs, _, _, _)
-                    if bad_pl(*pl) || bad_blk(*blk) || *r < 0 || *c < 0 || bad_tx(*txs) =>
-                {
-                    Some(Res::Unit)
-                }
-                Op::OnZeroEob(pl, r, c, txs, _)
-                    if bad_pl(*pl) || *r < 0 || *c < 0 || bad_tx(*txs) =>
-                {
-                    Some(Res::Unit)
-                }
-                Op::PredictIntra(pl, r, c, txs)
-                    if bad_pl(*pl) || *r < 0 || *c < 0 || bad_tx(*txs) =>
-                {
-                    Some(Res::BoolPair(false, false))
-                }
-                Op::StoreCfl(r, c, txs, pb) if *r < 0 || *c < 0 || bad_tx(*txs) || bad_bs(*pb) => {
-                    Some(Res::Unit)
-                }
-                _ => None,
-            }
-        };
-        if let Some(r) = guard_ret {
-            return r;
+            };
         }
-        let ctx_ok = |r: i32, c: i32, txs: TX_SIZE| {
-            let (w, h) = (
-                tx_size_wide_unit[txs as usize] as usize,
-                tx_size_high_unit[txs as usize] as usize,
-            );
-            c >= 0
-                && r >= 0
-                && (c as usize).saturating_add(w) <= 32
-                && (r as usize).saturating_add(h) <= 32
+        let chk_pl = |pl: i32| assert!((0..3).contains(&pl), "plane {pl} out of range 0..3");
+        let chk_bs = |bs: BLOCK_SIZE| {
+            assert!(
+                (bs as usize) < BLOCK_SIZES_ALL as usize,
+                "bsize {bs} out of range"
+            )
         };
-        // SAFETY: `cpi` and `x` are non-null and satisfy `MbEnv::new`; all
-        // `cpi`/`common` reads use disjoint leaf-field raw projections.
+        let chk_tx = |txs: TX_SIZE| {
+            assert!(
+                (txs as usize) < TX_SIZES_ALL as usize,
+                "tx_size {txs} out of range"
+            )
+        };
+        let chk_blk = |pl: i32, blk: i32| {
+            chk_pl(pl);
+            let len = e.eob_lens[pl as usize];
+            assert!(
+                blk >= 0 && (blk as usize) < len,
+                "block {blk} out of range 0..{len} for plane {pl}"
+            );
+        };
+        let chk_rc = |pl: i32, r: i32, c: i32, txs: TX_SIZE| {
+            chk_pl(pl);
+            chk_tx(txs);
+            let (max_r, max_c) = e.plane_mi_dims[pl as usize];
+            let (tw, th) = (
+                i32::from(tx_size_wide_unit[txs as usize]),
+                i32::from(tx_size_high_unit[txs as usize]),
+            );
+            assert!(
+                r >= 0
+                    && c >= 0
+                    && r.checked_add(th).is_some_and(|y| y <= max_r && y <= 32)
+                    && c.checked_add(tw).is_some_and(|x| x <= max_c && x <= 32),
+                "tx ({r},{c})+({th},{tw}) out of plane {pl} bounds ({max_r},{max_c})"
+            );
+        };
+        match &op {
+            Op::SubtractPlaneY(bs) => chk_bs(*bs),
+            Op::WalkMeta(pl, bs, _) | Op::SbPlaneMeta(pl, bs) | Op::GetEntropyCtx(pl, bs, _, _) => {
+                chk_pl(*pl);
+                chk_bs(*bs);
+            }
+            Op::EncodePass1(blk, r, c, pb, txs) => {
+                chk_bs(*pb);
+                chk_rc(0, *r, *c, *txs);
+                chk_blk(0, *blk);
+            }
+            Op::BeginSb => {}
+            Op::XformQuantTxb(a, _, _) => {
+                chk_bs(a.pb);
+                chk_rc(a.pl, a.r, a.c, a.txs);
+                chk_blk(a.pl, a.blk);
+            }
+            Op::ClearEob(pl, blk) | Op::ReadEob(pl, blk) => chk_blk(*pl, *blk),
+            Op::SetTxbCtxReadEob(pl, blk, r, c, txs, _, _)
+            | Op::InvTxfm(pl, blk, r, c, txs, _, _, _) => {
+                chk_rc(*pl, *r, *c, *txs);
+                chk_blk(*pl, *blk);
+            }
+            Op::OnZeroEob(pl, r, c, txs, _) | Op::PredictIntra(pl, r, c, txs) => {
+                chk_rc(*pl, *r, *c, *txs);
+            }
+            Op::StoreCfl(r, c, txs, pb) => {
+                chk_bs(*pb);
+                chk_rc(0, *r, *c, *txs);
+            }
+        }
+        // SAFETY: `cpi` and `x` are non-null and satisfy `MbEnv::new`; all plane,
+        // block, coordinate, transform-width, and context-array bounds were verified
+        // above; all `cpi`/`common` reads use disjoint leaf-field raw projections.
         unsafe {
             let (cm, xd) = (&raw const (*cpi).common, &raw mut (*x).e_mbd);
             match op {
@@ -1365,12 +1409,7 @@ mod env {
                         tp.as_mut_ptr(),
                         &raw const qp,
                     );
-                    if a.ut != 0
-                        && a.c >= 0
-                        && a.r >= 0
-                        && (a.c as usize) < 32
-                        && (a.r as usize) < 32
-                    {
+                    if a.ut != 0 {
                         let (mut tc, mut dum) = (core::mem::zeroed::<txb_ctx>(), 0i32);
                         let (ap, lp) =
                             (ta.as_ptr().add(a.c as usize), tl.as_ptr().add(a.r as usize));
@@ -1380,31 +1419,29 @@ mod env {
                     Res::TxType(tt)
                 }
                 Op::ClearEob(pl, blk) => {
-                    let p = &raw mut (*x).plane[(pl as usize).min(2)];
-                    if blk >= 0 && !(*p).eobs.is_null() && !(*p).txb_entropy_ctx.is_null() {
+                    let p = &raw mut (*x).plane[pl as usize];
+                    if !(*p).eobs.is_null() && !(*p).txb_entropy_ctx.is_null() {
                         *(*p).eobs.add(blk as usize) = 0;
                         *(*p).txb_entropy_ctx.add(blk as usize) = 0;
                     }
                     Res::Unit
                 }
                 Op::ReadEob(pl, blk) => {
-                    let ep = (*x).plane[(pl as usize).min(2)].eobs;
-                    Res::U16(if blk >= 0 && !ep.is_null() {
+                    let ep = (*x).plane[pl as usize].eobs;
+                    Res::U16(if !ep.is_null() {
                         *ep.add(blk as usize)
                     } else {
                         0
                     })
                 }
                 Op::SetTxbCtxReadEob(pl, blk, r, c, txs, ta, tl) => {
-                    if blk >= 0 && ctx_ok(r, c, txs) {
-                        let (ap, lp) = (
-                            ta.as_mut_ptr().add(c as usize),
-                            tl.as_mut_ptr().add(r as usize),
-                        );
-                        av1_set_txb_context(x, pl, blk, txs, ap, lp);
-                    }
-                    let ep = (*x).plane[(pl as usize).min(2)].eobs;
-                    Res::U16(if blk >= 0 && !ep.is_null() {
+                    let (ap, lp) = (
+                        ta.as_mut_ptr().add(c as usize),
+                        tl.as_mut_ptr().add(r as usize),
+                    );
+                    av1_set_txb_context(x, pl, blk, txs, ap, lp);
+                    let ep = (*x).plane[pl as usize].eobs;
+                    Res::U16(if !ep.is_null() {
                         *ep.add(blk as usize)
                     } else {
                         0
@@ -1894,7 +1931,7 @@ pub unsafe extern "C-unwind" fn av1_encode_sby_pass1(
     x: *mut MACROBLOCK,
     bsize: BLOCK_SIZE,
 ) {
-    let mut e = env::MbEnv::new(cpi, x);
+    let mut e = env::MbEnv::new(cpi, x, bsize);
     core_impl::encode_sby_pass1_safe(&mut e, bsize);
 }
 
@@ -1906,7 +1943,7 @@ pub unsafe extern "C-unwind" fn av1_encode_sb(
     bsize: BLOCK_SIZE,
     dry_run: RUN_TYPE,
 ) {
-    let mut e = env::MbEnv::new(cpi, x);
+    let mut e = env::MbEnv::new(cpi, x, bsize);
     core_impl::encode_sb_safe(&mut e, bsize, dry_run);
 }
 
@@ -1920,7 +1957,7 @@ pub unsafe extern "C-unwind" fn av1_encode_intra_block_plane(
     dry_run: RUN_TYPE,
     enable_optimize_b: TRELLIS_OPT_TYPE,
 ) {
-    let mut e = env::MbEnv::new(cpi, x);
+    let mut e = env::MbEnv::new(cpi, x, bsize);
     core_impl::encode_intra_block_plane_safe(&mut e, bsize, plane, dry_run, enable_optimize_b);
 }
 
@@ -2043,7 +2080,7 @@ mod tests {
 
     #[test]
     fn mb_env_null_and_bounds_guards_miri() {
-        let mut e = unsafe { env::MbEnv::new(core::ptr::null(), core::ptr::null_mut()) };
+        let mut e = unsafe { env::MbEnv::new(core::ptr::null(), core::ptr::null_mut(), BLOCK_8X8) };
         assert!(e.begin_encode_sb().is_none());
         assert!(e.intra_plane_meta(0, BLOCK_8X8).is_none());
         assert!(e.intra_plane_meta(5, BLOCK_8X8).is_none());
@@ -2057,6 +2094,70 @@ mod tests {
         assert_eq!(
             e.set_txb_ctx_and_read_eob(0, 0, 31, 31, TX_16X16 as TX_SIZE, &mut ta, &mut tl),
             0
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range 0..4")]
+    fn mb_env_read_block_eob_oob_panics_miri() {
+        // SAFETY: zeroed structs with 4-entry `eobs` for `BLOCK_8X8`.
+        let cpi: Box<AV1_COMP> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut eobs = [7u16; 4];
+        x.plane[0].eobs = eobs.as_mut_ptr();
+        let mut e = unsafe { env::MbEnv::new(&raw const *cpi, &raw mut *x, BLOCK_8X8) };
+        assert_eq!(e.read_block_eob(0, 3), 7);
+        let _ = e.read_block_eob(0, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range 0..4")]
+    fn mb_env_clear_block_eob_oob_panics_miri() {
+        // SAFETY: zeroed structs with 4-entry `eobs`/`txb_entropy_ctx` for `BLOCK_8X8`.
+        let cpi: Box<AV1_COMP> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut eobs = [7u16; 4];
+        let mut ctx = [3u8; 4];
+        x.plane[0].eobs = eobs.as_mut_ptr();
+        x.plane[0].txb_entropy_ctx = ctx.as_mut_ptr();
+        let mut e = unsafe { env::MbEnv::new(&raw const *cpi, &raw mut *x, BLOCK_8X8) };
+        e.clear_block_eob(0, 3);
+        assert_eq!(eobs[3], 0);
+        e.clear_block_eob(0, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of plane 0 bounds")]
+    fn mb_env_oob_rc_panics_miri() {
+        // SAFETY: zeroed structs for `BLOCK_8X8` (`2x2` 4x4 units).
+        let cpi: Box<AV1_COMP> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut e = unsafe { env::MbEnv::new(&raw const *cpi, &raw mut *x, BLOCK_8X8) };
+        e.on_zero_eob(0, 2, 0, TX_4X4 as TX_SIZE, false);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of plane 0 bounds")]
+    fn mb_env_xform_quant_oob_width_panics_miri() {
+        // SAFETY: zeroed structs for `BLOCK_128X128` (`32x32` 4x4 units);
+        // `c = 31` + `TX_16X16` width `4` = `35 > 32` must panic before deref.
+        let cpi: Box<AV1_COMP> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut e = unsafe { env::MbEnv::new(&raw const *cpi, &raw mut *x, BLOCK_128X128) };
+        let mut ta = [0 as ENTROPY_CONTEXT; 32];
+        let mut tl = [0 as ENTROPY_CONTEXT; 32];
+        let _ = e.xform_quant_txb(
+            0,
+            0,
+            0,
+            31,
+            BLOCK_128X128,
+            TX_16X16 as TX_SIZE,
+            1,
+            0,
+            false,
+            &mut ta,
+            &mut tl,
         );
     }
 }

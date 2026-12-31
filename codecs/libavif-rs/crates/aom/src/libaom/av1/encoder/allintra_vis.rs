@@ -33,8 +33,8 @@ mod safe {
     use super::VAR_BOOST_MAX_BOOST;
     use crate::aom_dsp::aom_dsp_common::fclamp;
     use crate::av1::common::common_data::{
-        block_size_high, block_size_wide, max_txsize_lookup, mi_size_high, mi_size_wide,
-        num_pels_log2_lookup, tx_size_wide, txsize_to_bsize,
+        block_size_high, block_size_wide, mi_size_high, mi_size_wide, num_pels_log2_lookup,
+        txsize_to_bsize,
     };
     use crate::av1::encoder::ratectrl::{av1_convert_q_to_qindex, av1_convert_qindex_to_q};
     use crate::av1::encoder::types::{WeberStats, AV1_PROB_COST_SHIFT, AV1_XFORM_QUANT_FP};
@@ -722,44 +722,6 @@ mod safe {
         }
     }
 
-    #[derive(Clone, Copy)]
-    pub(super) struct WienerRowLayout {
-        pub(super) tx_size: TX_SIZE,
-        pub(super) block_size: i32,
-        pub(super) coeff_count: i32,
-        pub(super) mb_step: i32,
-        pub(super) mi_width: i32,
-        pub(super) mi_height: i32,
-        pub(super) pix_num: i32,
-        pub(super) mt_thread_id: i32,
-        pub(super) mt_unit_step: i32,
-        pub(super) mt_unit_cols: i32,
-    }
-
-    #[inline]
-    pub(super) fn wiener_row_layout(
-        bsize: BLOCK_SIZE,
-        mi_row: i32,
-        mi_cols: i32,
-    ) -> WienerRowLayout {
-        let tx_size = max_txsize_lookup[bsize as usize];
-        let block_size = tx_size_wide[tx_size as usize];
-        let mb_step = mi_size_wide[bsize as usize] as i32;
-        let mt_unit_step = mi_size_wide[BLOCK_64X64 as usize] as i32;
-        WienerRowLayout {
-            tx_size,
-            block_size,
-            coeff_count: block_size * block_size,
-            mb_step,
-            mi_width: mb_step,
-            mi_height: mi_size_high[bsize as usize] as i32,
-            pix_num: 1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32,
-            mt_thread_id: mi_row / mb_step,
-            mt_unit_step,
-            mt_unit_cols: (mi_cols + (mt_unit_step >> 1)) / mt_unit_step,
-        }
-    }
-
     pub(super) fn load_ext_rate_distribution(
         path: Option<&str>,
         mi_rows: i32,
@@ -888,16 +850,16 @@ mod safe {
         sum_rate: &mut f64,
     ) {
         let s = e.read_setup();
-        let layout = wiener_row_layout(s.weber_bsize, mi_row, s.mi_cols);
+        let layout = super::env::WienerRowLayout::new(s.weber_bsize, mi_row, s.mi_cols);
         let mut mt_unit_col = 0i32;
         let mut mi_col = 0i32;
         while mi_col < s.mi_cols {
-            if mi_col % layout.mt_unit_step == 0
-                && e.row_sync_read(layout.mt_thread_id, mt_unit_col)
+            if mi_col % layout.mt_unit_step() == 0
+                && e.row_sync_read(layout.mt_thread_id(), mt_unit_col)
             {
                 break;
             }
-            e.row_setup_block(mi_row, mi_col, layout.mi_width, layout.mi_height);
+            e.row_setup_block(mi_row, mi_col, layout.mi_width(), layout.mi_height());
             let mut best_mode = DC_PRED as PREDICTION_MODE;
             let mut best_intra_cost = i32::MAX;
             let mut mode = INTRA_MODE_START as PREDICTION_MODE;
@@ -911,10 +873,10 @@ mod safe {
             }
             let _ = e.row_predict_txfm(mi_row, mi_col, &layout, best_mode);
             let grid_offset =
-                (mi_row / layout.mb_step * s.frame_mi_cols + mi_col / layout.mb_step) as usize;
+                (mi_row / layout.mb_step() * s.frame_mi_cols + mi_col / layout.mb_step()) as usize;
             if grid_offset < s.frame_grid_len {
                 let mut qp = crate::av1::encoder::encodemb::core_impl::build_quant_param(
-                    layout.tx_size,
+                    layout.tx_size(),
                     0,
                     AV1_XFORM_QUANT_FP as i32,
                     0,
@@ -924,10 +886,10 @@ mod safe {
                     e.store_prep_rate(grid_offset, rate);
                 }
                 let mut acc = WeberBlockAccum::new();
-                e.row_accum_block(mi_row, mi_col, layout.block_size as usize, &mut acc);
+                e.row_accum_block(mi_row, mi_col, layout.block_size() as usize, &mut acc);
                 if s.auto_intra_tools_off {
                     *sum_dist += acc.distortion as f64;
-                    *sum_rate += e.model_rd_est_rate(acc.distortion, layout.pix_num) as f64;
+                    *sum_rate += e.model_rd_est_rate(acc.distortion, layout.pix_num()) as f64;
                 }
                 let mut ws = WeberStats {
                     rec_pix_max: 0,
@@ -941,19 +903,19 @@ mod safe {
                 };
                 acc.write_into(
                     &mut ws,
-                    layout.pix_num as i64,
+                    layout.pix_num() as i64,
                     best_intra_cost as i64,
-                    &mut qcoeff[..layout.coeff_count as usize],
+                    &mut qcoeff[..layout.coeff_count() as usize],
                 );
                 e.store_weber_stats(grid_offset, ws);
             }
-            if (mi_col + layout.mb_step) % layout.mt_unit_step == 0
-                || mi_col + layout.mb_step >= s.mi_cols
+            if (mi_col + layout.mb_step()) % layout.mt_unit_step() == 0
+                || mi_col + layout.mb_step() >= s.mi_cols
             {
-                e.row_sync_write(layout.mt_thread_id, mt_unit_col, layout.mt_unit_cols);
+                e.row_sync_write(layout.mt_thread_id(), mt_unit_col, layout.mt_unit_cols());
                 mt_unit_col += 1;
             }
-            mi_col += layout.mb_step;
+            mi_col += layout.mb_step();
         }
     }
 
@@ -1130,7 +1092,106 @@ mod env {
     use core::ffi::CStr;
 
     use super::*;
-    use safe::WienerRowLayout;
+    use crate::av1::common::common_data::{
+        max_txsize_lookup, mi_size_high, mi_size_wide, num_pels_log2_lookup, tx_size_wide,
+        txsize_to_bsize,
+    };
+
+    #[derive(Clone, Copy)]
+    pub(super) struct WienerRowLayout {
+        tx_size: TX_SIZE,
+        block_size: i32,
+        coeff_count: i32,
+        mb_step: i32,
+        mi_width: i32,
+        mi_height: i32,
+        pix_num: i32,
+        mt_thread_id: i32,
+        mt_unit_step: i32,
+        mt_unit_cols: i32,
+    }
+
+    impl WienerRowLayout {
+        #[inline]
+        pub(super) fn new(bsize: BLOCK_SIZE, mi_row: i32, mi_cols: i32) -> Self {
+            assert!(
+                (bsize as usize) < BLOCK_SIZES_ALL as usize,
+                "weber_bsize {bsize} out of range"
+            );
+            let tx_size = max_txsize_lookup[bsize as usize];
+            assert!(
+                (tx_size as usize) < TX_SIZES_ALL as usize,
+                "tx_size {tx_size} out of range"
+            );
+            let block_size = tx_size_wide[tx_size as usize];
+            let coeff_count = block_size * block_size;
+            let pix_num =
+                1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32;
+            assert!(
+                block_size > 0
+                    && block_size <= MB_WIENER_PRED_BUF_STRIDE
+                    && coeff_count > 0
+                    && coeff_count <= 1024
+                    && pix_num > 0
+                    && pix_num <= 1024,
+                "weber block layout exceeds scratch capacity"
+            );
+            let mb_step = mi_size_wide[bsize as usize] as i32;
+            let mt_unit_step = mi_size_wide[BLOCK_64X64 as usize] as i32;
+            Self {
+                tx_size,
+                block_size,
+                coeff_count,
+                mb_step,
+                mi_width: mb_step,
+                mi_height: mi_size_high[bsize as usize] as i32,
+                pix_num,
+                mt_thread_id: mi_row / mb_step,
+                mt_unit_step,
+                mt_unit_cols: (mi_cols + (mt_unit_step >> 1)) / mt_unit_step,
+            }
+        }
+        #[inline]
+        pub(super) fn tx_size(&self) -> TX_SIZE {
+            self.tx_size
+        }
+        #[inline]
+        pub(super) fn block_size(&self) -> i32 {
+            self.block_size
+        }
+        #[inline]
+        pub(super) fn coeff_count(&self) -> i32 {
+            self.coeff_count
+        }
+        #[inline]
+        pub(super) fn mb_step(&self) -> i32 {
+            self.mb_step
+        }
+        #[inline]
+        pub(super) fn mi_width(&self) -> i32 {
+            self.mi_width
+        }
+        #[inline]
+        pub(super) fn mi_height(&self) -> i32 {
+            self.mi_height
+        }
+        #[inline]
+        pub(super) fn pix_num(&self) -> i32 {
+            self.pix_num
+        }
+        #[inline]
+        pub(super) fn mt_thread_id(&self) -> i32 {
+            self.mt_thread_id
+        }
+        #[inline]
+        pub(super) fn mt_unit_step(&self) -> i32 {
+            self.mt_unit_step
+        }
+        #[inline]
+        pub(super) fn mt_unit_cols(&self) -> i32 {
+            self.mt_unit_cols
+        }
+    }
 
     #[derive(Clone, Copy)]
     pub(super) struct SetupSnap {
@@ -1232,8 +1293,23 @@ mod env {
         }
     }
 
+    #[derive(Clone, Copy, Default)]
+    struct EnvCaps {
+        mb_delta_q_cap: usize,
+        weber_stats_cap: usize,
+        prep_rate_cap: usize,
+        ext_rate_cap: usize,
+        mi_rows: i32,
+        mi_cols: i32,
+        src_max_y: i64,
+        src_max_x: i64,
+        sync_rows: i32,
+        num_workers: i32,
+    }
+
     pub(super) struct AllIntraEnv {
         p: EnvPtrs,
+        caps: EnvCaps,
         ur_q0: *mut i32,
         ur_q1: *mut i32,
         ur_len: usize,
@@ -1337,9 +1413,10 @@ mod env {
             };
         }
         // SAFETY: `c` is non-null and satisfies `AllIntraEnv::new`; only immutable
-        // sub-structs (`oxcf`/`frame_info`/`quant_params`/`delta_q_info`/`seq_params`)
-        // and disjoint leaf raw fields are read (never `&*cpi`/`&*cm`).
-        let (ox, fi, qp, dq, sq, r0, r1, fl) = unsafe {
+        // sub-structs (`oxcf`/`frame_info`/`quant_params`/`delta_q_info`) and
+        // disjoint leaf raw fields (including `seq_params`) are read (never
+        // `&*cpi`/`&*cm`/`&*seq_params`).
+        let (ox, fi, qp, dq, sq_fields, r0, r1, fl) = unsafe {
             let (cm, mt) = (&raw const (*c).common, &raw const (*c).mt_info);
             let nw = (&raw const (*mt).num_mod_workers[MOD_AI as usize])
                 .read()
@@ -1363,12 +1440,20 @@ mod env {
                 !(&raw const (*c).mb_delta_q).read().is_null(),
             );
             let s = (&raw const (*cm).seq_params).read();
+            let sq_fields = if s.is_null() {
+                (BLOCK_64X64, AOM_BITS_8)
+            } else {
+                (
+                    (&raw const (*s).sb_size).read(),
+                    (&raw const (*s).bit_depth).read(),
+                )
+            };
             (
                 &(*c).oxcf,
                 &(*c).frame_info,
                 &(*cm).quant_params,
                 &(*cm).delta_q_info,
-                &*s,
+                sq_fields,
                 r0,
                 r1,
                 fl,
@@ -1376,7 +1461,7 @@ mod env {
         };
         SetupSnap {
             weber_bsize: r0.0,
-            sb_size: sq.sb_size,
+            sb_size: sq_fields.0,
             mi_rows: r0.1,
             mi_cols: r0.2,
             cm_w: r0.3,
@@ -1386,7 +1471,7 @@ mod env {
             frame_grid_len: (fi.mi_rows.max(0) as usize).saturating_mul(fi.mi_cols.max(0) as usize),
             ur_mb_len: (fi.mb_rows.max(0) as usize).saturating_mul(fi.mb_cols.max(0) as usize),
             base_qindex: qp.base_qindex,
-            bit_depth: sq.bit_depth,
+            bit_depth: sq_fields.1,
             delta_q_res: dq.delta_q_res,
             cq_level: ox.rc_cfg.cq_level,
             deltaq_strength: ox.q_cfg.deltaq_strength,
@@ -1403,13 +1488,37 @@ mod env {
     }
 
     fn exec_op(e: &mut AllIntraEnv, op: Op<'_>) -> Res {
-        let (p, c) = (&e.p, e.p.cpi);
+        let (p, c, caps) = (e.p, e.p.cpi, e.caps);
         let hbd_dst = |h: bool, pb: *mut u8| {
             if h {
                 ((pb as *mut u16) as usize >> 1) as *mut u8
             } else {
                 pb
             }
+        };
+        let chk_mi_block = |r: i32, col: i32, bs: usize| {
+            assert!(
+                r >= 0 && col >= 0 && r < caps.mi_rows && col < caps.mi_cols,
+                "MI coord ({r}, {col}) out of frame bounds ({}, {})",
+                caps.mi_rows,
+                caps.mi_cols
+            );
+            assert!(
+                bs > 0 && bs <= MB_WIENER_PRED_BUF_STRIDE as usize,
+                "block size {bs} out of range"
+            );
+            let py = i64::from(r)
+                .checked_mul(i64::from(MI_SIZE))
+                .and_then(|v| v.checked_add(bs as i64));
+            let px = i64::from(col)
+                .checked_mul(i64::from(MI_SIZE))
+                .and_then(|v| v.checked_add(bs as i64));
+            assert!(
+                py.is_some_and(|v| v <= caps.src_max_y) && px.is_some_and(|v| v <= caps.src_max_x),
+                "block ({r},{col}) size {bs} exceeds source bounds ({},{})",
+                caps.src_max_y,
+                caps.src_max_x
+            );
         };
         let null_ret = match &op {
             Op::AllocPredBuf if p.cm.is_null() || p.td.is_null() => Some(Res::Alloc(false, 0)),
@@ -1434,18 +1543,13 @@ mod env {
             Op::RowQuantInvTxfm(_, _, _) => None,
             Op::AllocZeroedSlot(_, _) if c.is_null() => Some(Res::Alloc(false, 0)),
             Op::RowSyncRead(_, _) | Op::WienerFrameSetup if c.is_null() => Some(Res::Bool(false)),
-            Op::RowPredictTxfm(r, col, l, _)
+            Op::RowPredictTxfm(_, _, _, _)
                 if c.is_null()
                     || p.x.is_null()
                     || p.xd.is_null()
                     || p.src_diff.is_null()
                     || p.coeff.is_null()
-                    || p.pred_buffer.is_null()
-                    || *r < 0
-                    || *col < 0
-                    || l.block_size <= 0
-                    || l.block_size > MB_WIENER_PRED_BUF_STRIDE
-                    || (l.tx_size as usize) >= TX_SIZES_ALL as usize =>
+                    || p.pred_buffer.is_null() =>
             {
                 Some(Res::I32(0))
             }
@@ -1465,14 +1569,8 @@ mod env {
             {
                 Some(Res::Unit)
             }
-            Op::RowAccumBlock(r, col, bs, _)
-                if c.is_null()
-                    || p.xd.is_null()
-                    || p.pred_buffer.is_null()
-                    || *r < 0
-                    || *col < 0
-                    || *bs == 0
-                    || *bs > MB_WIENER_PRED_BUF_STRIDE as usize =>
+            Op::RowAccumBlock(_, _, _, _)
+                if c.is_null() || p.xd.is_null() || p.pred_buffer.is_null() =>
             {
                 Some(Res::Unit)
             }
@@ -1482,6 +1580,39 @@ mod env {
         if let Some(r) = null_ret {
             return r;
         }
+        match &op {
+            Op::StorePrepRate(off, _) => {
+                assert!(
+                    *off < caps.prep_rate_cap,
+                    "prep_rate_estimates index {off} out of range 0..{}",
+                    caps.prep_rate_cap
+                );
+            }
+            Op::StoreWeberStats(off, _) => {
+                assert!(
+                    *off < caps.weber_stats_cap,
+                    "mb_weber_stats index {off} out of range 0..{}",
+                    caps.weber_stats_cap
+                );
+            }
+            Op::RowAccumBlock(r, col, bs, _) => chk_mi_block(*r, *col, *bs),
+            Op::RowPredictTxfm(r, col, l, _) => chk_mi_block(*r, *col, l.block_size as usize),
+            Op::RowSyncRead(tid, col) | Op::RowSyncWrite(tid, col, _) => {
+                assert!(
+                    *tid >= 0 && *col >= 0 && *tid < caps.mi_rows,
+                    "row_sync tid={tid} col={col} out of range 0..{}",
+                    caps.mi_rows
+                );
+                if caps.sync_rows > 0 || caps.num_workers > 1 {
+                    assert!(
+                        *tid < caps.sync_rows,
+                        "row_sync tid={tid} out of allocated sync rows 0..{}",
+                        caps.sync_rows
+                    );
+                }
+            }
+            _ => {}
+        }
         let slot_sz = |s: u8| {
             [
                 size_of::<WeberStats>(),
@@ -1490,7 +1621,6 @@ mod env {
                 size_of::<i32>(),
             ][(s as usize).min(3)]
         };
-        let mul_n = |a: i32, b: i32| (a.max(0) as usize).saturating_mul(b.max(0) as usize);
         let mk_b2d = |buf, stride| buf_2d {
             buf,
             buf0: nul(),
@@ -1498,8 +1628,10 @@ mod env {
             height: 0,
             stride,
         };
-        // SAFETY: all required pointers were null-checked above and satisfy
-        // `AllIntraEnv::new`; shared `cpi`/`cm`/`ppi` use disjoint raw projections.
+        // SAFETY: all required pointers were null-checked and all indices,
+        // capacities, and frame coordinates were validated above against
+        // `AllIntraEnv`'s stored capacities/dims; shared `cpi`/`cm`/`ppi` use
+        // disjoint raw projections.
         unsafe {
             match op {
                 Op::AllocPredBuf => {
@@ -1533,17 +1665,29 @@ mod env {
                     Res::Unit
                 }
                 Op::UrFinalizeFree(avg, cq, st) => {
-                    if !e.ur_q0.is_null() && !e.ur_q1.is_null() {
-                        let (n, dst) =
-                            (e.ur_len, if c.is_null() { nul() } else { (*c).mb_delta_q });
+                    let q0 = core::mem::replace(&mut e.ur_q0, nul());
+                    let q1 = core::mem::replace(&mut e.ur_q1, nul());
+                    let n = core::mem::replace(&mut e.ur_len, 0);
+                    if !q0.is_null() && !q1.is_null() {
+                        let dst = if c.is_null() {
+                            nul()
+                        } else {
+                            (&raw const (*c).mb_delta_q).read()
+                        };
                         if !dst.is_null() {
-                            let (a, b, d) =
-                                (rslice(e.ur_q0, n), rslice(e.ur_q1, n), rslice_mut(dst, n));
+                            if n > e.caps.mb_delta_q_cap {
+                                aom_free(q0.cast());
+                                aom_free(q1.cast());
+                                panic!(
+                                    "ur_finalize_and_free: ur_len {n} exceeds mb_delta_q capacity {}",
+                                    e.caps.mb_delta_q_cap
+                                );
+                            }
+                            let (a, b, d) = (rslice(q0, n), rslice(q1, n), rslice_mut(dst, n));
                             safe::finalize_ur_delta_q_map(a, b, avg, cq, st, d);
                         }
-                        aom_free(core::mem::replace(&mut e.ur_q0, nul()).cast());
-                        aom_free(core::mem::replace(&mut e.ur_q1, nul()).cast());
-                        e.ur_len = 0;
+                        aom_free(q0.cast());
+                        aom_free(q1.cast());
                     }
                     Res::Unit
                 }
@@ -1554,20 +1698,49 @@ mod env {
                 Op::AllocZeroedSlot(s, n) => {
                     let sj = (*(&raw const (*c).common.error).read()).setjmp;
                     let q = aom_calloc(n, slot_sz(s));
+                    let cap = if q.is_null() { 0 } else { n };
                     match s {
-                        0 => (&raw mut (*c).mb_weber_stats).write(q.cast()),
-                        1 => (&raw mut (*c).prep_rate_estimates).write(q.cast()),
-                        2 => (&raw mut (*c).ext_rate_distribution).write(q.cast()),
-                        _ => (&raw mut (*c).mb_delta_q).write(q.cast()),
+                        0 => {
+                            (&raw mut (*c).mb_weber_stats).write(q.cast());
+                            e.caps.weber_stats_cap = cap;
+                        }
+                        1 => {
+                            (&raw mut (*c).prep_rate_estimates).write(q.cast());
+                            e.caps.prep_rate_cap = cap;
+                        }
+                        2 => {
+                            (&raw mut (*c).ext_rate_distribution).write(q.cast());
+                            e.caps.ext_rate_cap = cap;
+                        }
+                        _ => {
+                            (&raw mut (*c).mb_delta_q).write(q.cast());
+                            e.caps.mb_delta_q_cap = cap;
+                        }
                     }
                     Res::Alloc(!q.is_null(), sj)
                 }
                 Op::RowSyncRead(tid, col) => {
-                    let sy = &raw mut (*(&raw const (*c).ppi).read()).intra_row_mt_sync;
+                    let pp = (&raw const (*c).ppi).read();
                     let mt = &raw const (*c).mt_info;
-                    (&raw const (*mt).intra_mt.intra_sync_read_ptr)
+                    let f = (&raw const (*mt).intra_mt.intra_sync_read_ptr)
                         .read()
-                        .unwrap()(sy, tid, col);
+                        .unwrap();
+                    if !core::ptr::fn_addr_eq(
+                        f,
+                        sync_rd_dummy as unsafe extern "C-unwind" fn(_, _, _),
+                    ) {
+                        assert!(
+                            !pp.is_null() && tid < e.caps.sync_rows,
+                            "row_sync_read tid={tid} out of sync bounds 0..{}",
+                            e.caps.sync_rows
+                        );
+                    }
+                    let sy = if pp.is_null() {
+                        nul()
+                    } else {
+                        &raw mut (*pp).intra_row_mt_sync
+                    };
+                    f(sy, tid, col);
                     let w0 = (&raw const (*mt).num_mod_workers[MOD_AI as usize]).read();
                     let mut ex = false;
                     if w0.min((&raw const (*mt).num_workers).read()) > 1 {
@@ -1579,10 +1752,25 @@ mod env {
                     Res::Bool(ex)
                 }
                 Op::RowSyncWrite(tid, col, cols) => {
-                    let sy = &raw mut (*(&raw const (*c).ppi).read()).intra_row_mt_sync;
+                    let pp = (&raw const (*c).ppi).read();
                     let f = (&raw const (*c).mt_info.intra_mt.intra_sync_write_ptr)
                         .read()
                         .unwrap();
+                    if !core::ptr::fn_addr_eq(
+                        f,
+                        sync_wr_dummy as unsafe extern "C-unwind" fn(_, _, _, _),
+                    ) {
+                        assert!(
+                            !pp.is_null() && tid < e.caps.sync_rows,
+                            "row_sync_write tid={tid} out of sync bounds 0..{}",
+                            e.caps.sync_rows
+                        );
+                    }
+                    let sy = if pp.is_null() {
+                        nul()
+                    } else {
+                        &raw mut (*pp).intra_row_mt_sync
+                    };
                     f(sy, tid, col, cols);
                     Res::Unit
                 }
@@ -1713,13 +1901,8 @@ mod env {
                     Res::I32(rt)
                 }
                 Op::StorePrepRate(off, rate) => {
-                    let fi = &raw const (*c).frame_info;
-                    let n = mul_n(
-                        (&raw const (*fi).mi_rows).read(),
-                        (&raw const (*fi).mi_cols).read(),
-                    );
                     let q = (&raw const (*c).prep_rate_estimates).read();
-                    if !q.is_null() && off < n {
+                    if !q.is_null() {
                         q.add(off).write(rate);
                     }
                     Res::Unit
@@ -1734,7 +1917,12 @@ mod env {
                         return Res::Unit;
                     }
                     let st = (&raw const (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride).read();
-                    let mb = yb.wrapping_offset((r * MI_SIZE * st + col * MI_SIZE) as isize);
+                    let base_off = (r as isize)
+                        .checked_mul(MI_SIZE as isize)
+                        .and_then(|v| v.checked_mul(st as isize))
+                        .and_then(|v| v.checked_add(col as isize * MI_SIZE as isize))
+                        .expect("row_accum_block offset overflow");
+                    let mb = yb.offset(base_off);
                     let h = is_cur_buf_hbd(p.xd) != 0;
                     let dst = hbd_dst(h, p.pred_buffer);
                     for row in 0..bs {
@@ -1762,13 +1950,8 @@ mod env {
                     Res::I32(er)
                 }
                 Op::StoreWeberStats(off, ws) => {
-                    let fi = &raw const (*c).frame_info;
-                    let n = mul_n(
-                        (&raw const (*fi).mi_rows).read(),
-                        (&raw const (*fi).mi_cols).read(),
-                    );
                     let q = (&raw const (*c).mb_weber_stats).read();
-                    if !q.is_null() && off < n {
+                    if !q.is_null() {
                         q.add(off).write(ws);
                     }
                     Res::Unit
@@ -1836,11 +2019,7 @@ mod env {
                     Res::Unit
                 }
                 Op::LoadExtRateDist(mr, mc, wb) => {
-                    let fi = &raw const (*c).frame_info;
-                    let n = mul_n(
-                        (&raw const (*fi).mi_rows).read(),
-                        (&raw const (*fi).mi_cols).read(),
-                    );
+                    let n = e.caps.prep_rate_cap.min(e.caps.ext_rate_cap);
                     let (f, prp, exp) = (
                         (*c).oxcf.rate_distribution_info,
                         (*c).prep_rate_estimates,
@@ -1895,13 +2074,8 @@ mod env {
                     Res::U32(pp_var(c, xd, &raw mut b, BLOCK_8X8, AOM_PLANE_Y))
                 }
                 Op::ReadMbDeltaQ(i) => {
-                    let fi = &raw const (*c).frame_info;
-                    let n = mul_n(
-                        (&raw const (*fi).mb_rows).read(),
-                        (&raw const (*fi).mb_cols).read(),
-                    );
                     let q = (&raw const (*c).mb_delta_q).read();
-                    Res::I32(if !q.is_null() && i < n {
+                    Res::I32(if !q.is_null() && i < e.caps.mb_delta_q_cap {
                         q.add(i).read()
                     } else {
                         0
@@ -1912,14 +2086,93 @@ mod env {
         }
     }
 
+    fn build_caps(
+        fi_mi: (i32, i32),
+        fi_mb: (i32, i32),
+        has: [bool; 4],
+        cm_mi: (i32, i32),
+        src_whb: (i32, i32, i32),
+        sync_rows: i32,
+        num_workers: i32,
+    ) -> EnvCaps {
+        let grid_cap = (fi_mi.0.max(0) as usize).saturating_mul(fi_mi.1.max(0) as usize);
+        let ur_cap = (fi_mb.0.max(0) as usize).saturating_mul(fi_mb.1.max(0) as usize);
+        let b = i64::from(src_whb.2.max(0));
+        EnvCaps {
+            weber_stats_cap: if has[0] { grid_cap } else { 0 },
+            prep_rate_cap: if has[1] { grid_cap } else { 0 },
+            ext_rate_cap: if has[2] { grid_cap } else { 0 },
+            mb_delta_q_cap: if has[3] { ur_cap } else { 0 },
+            mi_rows: cm_mi.0,
+            mi_cols: cm_mi.1,
+            src_max_x: i64::from(src_whb.0.max(0)).saturating_add(b),
+            src_max_y: i64::from(src_whb.1.max(0)).saturating_add(b),
+            sync_rows,
+            num_workers,
+        }
+    }
+
     impl AllIntraEnv {
         // SAFETY: caller guarantees every non-null pointer in `p` satisfies the
         // preconditions of the `pub unsafe extern "C-unwind" fn` entrypoint
         // constructing this adapter, with concurrent workers touching only
         // disjoint per-row slots and thread-local scratch buffers.
         pub(super) unsafe fn new(p: EnvPtrs) -> Self {
+            let caps = if p.cpi.is_null() {
+                EnvCaps::default()
+            } else {
+                let (c, cm, fi, mt) = (
+                    p.cpi,
+                    &raw const (*p.cpi).common,
+                    &raw const (*p.cpi).frame_info,
+                    &raw const (*p.cpi).mt_info,
+                );
+                let src = (&raw const (*c).source).read();
+                let swh = if src.is_null() {
+                    (0, 0, 0)
+                } else {
+                    (
+                        (&raw const (*src).c2rust_unnamed.c2rust_unnamed.y_width).read(),
+                        (&raw const (*src).c2rust_unnamed_0.c2rust_unnamed.y_height).read(),
+                        (&raw const (*src).border).read(),
+                    )
+                };
+                let pp = (&raw const (*c).ppi).read();
+                let sr = if pp.is_null() {
+                    0
+                } else {
+                    (&raw const (*pp).intra_row_mt_sync.rows).read()
+                };
+                let nw = (&raw const (*mt).num_mod_workers[MOD_AI as usize])
+                    .read()
+                    .min((&raw const (*mt).num_workers).read());
+                build_caps(
+                    (
+                        (&raw const (*fi).mi_rows).read(),
+                        (&raw const (*fi).mi_cols).read(),
+                    ),
+                    (
+                        (&raw const (*fi).mb_rows).read(),
+                        (&raw const (*fi).mb_cols).read(),
+                    ),
+                    [
+                        !(&raw const (*c).mb_weber_stats).read().is_null(),
+                        !(&raw const (*c).prep_rate_estimates).read().is_null(),
+                        !(&raw const (*c).ext_rate_distribution).read().is_null(),
+                        !(&raw const (*c).mb_delta_q).read().is_null(),
+                    ],
+                    (
+                        (&raw const (*cm).mi_params.mi_rows).read(),
+                        (&raw const (*cm).mi_params.mi_cols).read(),
+                    ),
+                    swh,
+                    sr,
+                    nw,
+                )
+            };
             Self {
                 p,
+                caps,
                 ur_q0: nul(),
                 ur_q1: nul(),
                 ur_len: 0,
@@ -2102,6 +2355,7 @@ mod env {
         pub(super) fn deltaq_offset(&self, bd: aom_bit_depth_t, base_q: i32, beta: f64) -> i32 {
             let mut copy = Self {
                 p: EnvPtrs { ..self.p },
+                caps: self.caps,
                 ur_q0: core::ptr::null_mut(),
                 ur_q1: core::ptr::null_mut(),
                 ur_len: 0,
@@ -2132,6 +2386,7 @@ mod env {
         pub(super) fn read_mb_delta_q(&self, idx: usize) -> i32 {
             let mut copy = Self {
                 p: EnvPtrs { ..self.p },
+                caps: self.caps,
                 ur_q0: core::ptr::null_mut(),
                 ur_q1: core::ptr::null_mut(),
                 ur_len: 0,
@@ -2144,6 +2399,7 @@ mod env {
         pub(super) fn variance_boost_block_var(&self) -> u32 {
             let mut copy = Self {
                 p: EnvPtrs { ..self.p },
+                caps: self.caps,
                 ur_q0: core::ptr::null_mut(),
                 ur_q1: core::ptr::null_mut(),
                 ur_len: 0,
@@ -2282,8 +2538,8 @@ pub unsafe extern "C-unwind" fn av1_get_sbq_variance_boost(
 
 #[cfg(test)]
 mod tests {
-    use super::safe;
-    use crate::av1::encoder::types::WeberStats;
+    use super::{aom_free, safe};
+    use crate::av1::encoder::types::{WeberStats, AV1_COMP, MACROBLOCK};
     use crate::types::*;
     use core::mem::MaybeUninit;
 
@@ -2351,7 +2607,7 @@ mod tests {
         assert_eq!(e.read_mb_delta_q(0), 0);
         assert_eq!(e.read_mb_delta_q(usize::MAX), 0);
         assert_eq!(e.ur_block_var(-1, -1), 0);
-        let l = safe::wiener_row_layout(BLOCK_8X8, 0, 16);
+        let l = super::env::WienerRowLayout::new(BLOCK_8X8, 0, 16);
         let mut qp: crate::av1::encoder::types::QUANT_PARAM = unsafe { core::mem::zeroed() };
         assert_eq!(e.row_predict_txfm(-1, 0, &l, DC_PRED as PREDICTION_MODE), 0);
         assert_eq!(e.row_quant_and_inv_txfm(&l, &mut qp, true), 0);
@@ -2365,5 +2621,143 @@ mod tests {
             g.stats.len()
         });
         assert_eq!(len, 0);
+    }
+
+    struct CpiSlotCleanup(Box<AV1_COMP>);
+    impl Drop for CpiSlotCleanup {
+        fn drop(&mut self) {
+            // SAFETY: frees any test-allocated slot pointers owned by `self.0`.
+            unsafe {
+                aom_free(
+                    core::mem::replace(&mut self.0.mb_weber_stats, core::ptr::null_mut()).cast(),
+                );
+                aom_free(
+                    core::mem::replace(&mut self.0.prep_rate_estimates, core::ptr::null_mut())
+                        .cast(),
+                );
+                aom_free(
+                    core::mem::replace(&mut self.0.ext_rate_distribution, core::ptr::null_mut())
+                        .cast(),
+                );
+                aom_free(core::mem::replace(&mut self.0.mb_delta_q, core::ptr::null_mut()).cast());
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds mb_delta_q capacity 4")]
+    fn allintra_env_ur_finalize_exceeds_map_capacity_panics_miri() {
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut guard = CpiSlotCleanup(Box::new(unsafe { core::mem::zeroed() }));
+        guard.0.common.error = &raw mut err;
+        guard.0.frame_info.mb_rows = 2;
+        guard.0.frame_info.mb_cols = 2;
+        let mut e =
+            unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *guard.0)) };
+        assert_eq!(e.alloc_zeroed_slot(3, 4), (true, 1));
+        assert!(e.ur_alloc(64).is_ok());
+        e.ur_finalize_and_free([0, 0], 100, 100);
+    }
+
+    #[test]
+    #[should_panic(expected = "prep_rate_estimates index 5 out of range 0..1")]
+    fn allintra_env_store_prep_rate_oob_panics_miri() {
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut guard = CpiSlotCleanup(Box::new(unsafe { core::mem::zeroed() }));
+        guard.0.common.error = &raw mut err;
+        guard.0.frame_info.mi_rows = 16;
+        guard.0.frame_info.mi_cols = 16;
+        let mut e =
+            unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *guard.0)) };
+        assert_eq!(e.alloc_zeroed_slot(1, 1), (true, 1));
+        e.store_prep_rate(5, 42);
+    }
+
+    #[test]
+    #[should_panic(expected = "mb_weber_stats index 2 out of range 0..1")]
+    fn allintra_env_store_weber_stats_oob_panics_miri() {
+        let mut err: aom_internal_error_info = unsafe { core::mem::zeroed() };
+        err.setjmp = 1;
+        let mut guard = CpiSlotCleanup(Box::new(unsafe { core::mem::zeroed() }));
+        guard.0.common.error = &raw mut err;
+        guard.0.frame_info.mi_rows = 16;
+        guard.0.frame_info.mi_cols = 16;
+        let mut e =
+            unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *guard.0)) };
+        assert_eq!(e.alloc_zeroed_slot(0, 1), (true, 1));
+        let ws: WeberStats = unsafe { core::mem::zeroed() };
+        e.store_weber_stats(2, ws);
+    }
+
+    #[test]
+    #[should_panic(expected = "MI coord (100, 0) out of frame bounds (16, 16)")]
+    fn allintra_env_row_accum_block_oob_panics_miri() {
+        let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
+        let mut src: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
+        src.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+        src.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+        cpi.common.mi_params.mi_rows = 16;
+        cpi.common.mi_params.mi_cols = 16;
+        cpi.source = &raw mut src;
+        let mut xd: Box<MACROBLOCKD> = Box::new(unsafe { core::mem::zeroed() });
+        let mut pred = [0u8; 64];
+        let mut e = unsafe {
+            super::env::AllIntraEnv::new(super::env::EnvPtrs::row(
+                &raw mut *cpi,
+                core::ptr::null_mut(),
+                &raw mut *xd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                pred.as_mut_ptr(),
+            ))
+        };
+        let mut acc = safe::WeberBlockAccum::new();
+        e.row_accum_block(100, 0, 8, &mut acc);
+    }
+
+    #[test]
+    #[should_panic(expected = "MI coord (100, 0) out of frame bounds (16, 16)")]
+    fn allintra_env_row_predict_txfm_oob_panics_miri() {
+        let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
+        let mut src: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
+        src.c2rust_unnamed.c2rust_unnamed.y_width = 64;
+        src.c2rust_unnamed_0.c2rust_unnamed.y_height = 64;
+        cpi.common.mi_params.mi_rows = 16;
+        cpi.common.mi_params.mi_cols = 16;
+        cpi.source = &raw mut src;
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { core::mem::zeroed() });
+        let mut xd: Box<MACROBLOCKD> = Box::new(unsafe { core::mem::zeroed() });
+        let mut sd = [0i16; 64];
+        let mut co = [0 as tran_low_t; 64];
+        let mut pred = [0u8; 64];
+        let mut e = unsafe {
+            super::env::AllIntraEnv::new(super::env::EnvPtrs::row(
+                &raw mut *cpi,
+                &raw mut *x,
+                &raw mut *xd,
+                sd.as_mut_ptr(),
+                co.as_mut_ptr(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                pred.as_mut_ptr(),
+            ))
+        };
+        let l = super::env::WienerRowLayout::new(BLOCK_8X8, 0, 16);
+        let _ = e.row_predict_txfm(100, 0, &l, DC_PRED as PREDICTION_MODE);
+    }
+
+    #[test]
+    #[should_panic(expected = "row_sync tid=20")]
+    fn allintra_env_row_sync_oob_tid_panics_miri() {
+        let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
+        cpi.common.mi_params.mi_rows = 16;
+        cpi.common.mi_params.mi_cols = 16;
+        let mut e =
+            unsafe { super::env::AllIntraEnv::new(super::env::EnvPtrs::cpi(&raw mut *cpi)) };
+        let _ = e.row_sync_read(20, 0);
     }
 }

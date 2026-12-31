@@ -1234,35 +1234,6 @@ fn init_plane_quantizers_core(
     *x_prev_seg = segment_id;
 }
 
-#[allow(clippy::too_many_arguments)]
-fn set_quantizer_from_seq(
-    qp: &mut CommonQuantParams,
-    seq: &mut SequenceHeader,
-    delta_q_present: i32,
-    min_qm: i32,
-    max_qm: i32,
-    q: i32,
-    chroma_dq: i32,
-    hdr_dq: i32,
-    allintra: bool,
-    tuning: aom_tune_metric,
-) {
-    set_quantizer_core(
-        qp,
-        delta_q_present,
-        seq.subsampling_x,
-        seq.subsampling_y,
-        &mut seq.separate_uv_delta_q,
-        min_qm,
-        max_qm,
-        q,
-        chroma_dq,
-        hdr_dq,
-        allintra,
-        tuning,
-    );
-}
-
 // SAFETY: caller upholds the quantize facade contract (`FP`/`B`/`DC`, lowbd/highbd)
 // including valid `p`, `sc` (when `KIND != 2`), `qparam`, aligned buffers, and RTCD init.
 #[allow(clippy::too_many_arguments)]
@@ -1738,8 +1709,11 @@ pub unsafe extern "C-unwind" fn av1_frame_init_quantizer(cpi: *mut AV1_COMP) {
     av1_init_plane_quantizers(cpi, x, (**(*x).e_mbd.mi).segment_id() as i32, 1);
 }
 
-// SAFETY: caller guarantees `cm` points to a valid mutable `AV1_COMMON` whose
-// `seq_params` points to a valid mutable `SequenceHeader`.
+// SAFETY: caller guarantees `cm` points to a valid `AV1_COMMON` whose
+// `quant_params` is exclusively writable and `seq_params` points to a valid
+// `SequenceHeader`. Uses single-field raw reads/writes on `seq_params` (never
+// `&mut *seq_params`) so concurrent FPMT threads reading immutable fields such
+// as `bit_depth` never race under Stacked/Tree Borrows.
 pub unsafe extern "C-unwind" fn av1_set_quantizer(
     cm: *mut AV1_COMMON,
     min_qm: i32,
@@ -1750,10 +1724,15 @@ pub unsafe extern "C-unwind" fn av1_set_quantizer(
     ai: bool,
     tn: aom_tune_metric,
 ) {
-    set_quantizer_from_seq(
+    let seq = (&raw const (*cm).seq_params).read();
+    let orig_sep_uv = (&raw const (*seq).separate_uv_delta_q).read();
+    let mut sep_uv = orig_sep_uv;
+    set_quantizer_core(
         &mut (*cm).quant_params,
-        &mut *(*cm).seq_params,
-        (*cm).delta_q_info.delta_q_present_flag,
+        (&raw const (*cm).delta_q_info.delta_q_present_flag).read(),
+        (&raw const (*seq).subsampling_x).read(),
+        (&raw const (*seq).subsampling_y).read(),
+        &mut sep_uv,
         min_qm,
         max_qm,
         q,
@@ -1762,6 +1741,9 @@ pub unsafe extern "C-unwind" fn av1_set_quantizer(
         ai,
         tn,
     );
+    if sep_uv != orig_sep_uv {
+        (&raw mut (*seq).separate_uv_delta_q).write(sep_uv);
+    }
 }
 
 #[cfg(test)]
@@ -2003,6 +1985,56 @@ mod tests {
                 assert_eq!(dqc_dc[i].assume_init(), 0);
             }
         }
+    }
+
+    #[test]
+    fn concurrent_set_quantizer_and_seq_bit_depth_read_miri() {
+        use core::mem::MaybeUninit;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct SendSeqPtr(*mut SequenceHeader);
+        // SAFETY: test threads access only disjoint fields of `SequenceHeader`
+        // (`bit_depth` read-only on worker vs `subsampling_{x,y}` read-only and
+        // `separate_uv_delta_q` write on main thread) via raw leaf projections.
+        unsafe impl Send for SendSeqPtr {}
+
+        // SAFETY: zeroed structs are valid initial states.
+        let mut seq: Box<SequenceHeader> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        seq.bit_depth = AOM_BITS_10;
+        seq.subsampling_x = 1;
+        seq.subsampling_y = 1;
+        let seq_ptr = &raw mut *seq;
+
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        cm.seq_params = seq_ptr;
+
+        let done = Arc::new(AtomicBool::new(false));
+        let done_reader = Arc::clone(&done);
+        let reader_ptr = SendSeqPtr(seq_ptr);
+        let reader = std::thread::spawn(move || {
+            let p = reader_ptr;
+            let mut reads = 0usize;
+            while !done_reader.load(Ordering::Acquire) || reads < 4 {
+                // SAFETY: `bit_depth` is immutable and disjoint from `separate_uv_delta_q`.
+                let bd = unsafe { (&raw const (*p.0).bit_depth).read() };
+                assert_eq!(bd, AOM_BITS_10);
+                reads += 1;
+                std::thread::yield_now();
+            }
+        });
+
+        for q in [20, 60, 120, 180] {
+            // SAFETY: `cm` is owned by this thread; `seq_params` is accessed via
+            // leaf-field raw projections without forming `&mut SequenceHeader`.
+            unsafe {
+                av1_set_quantizer(&raw mut *cm, 5, 9, q, 1, 1, true, AOM_TUNE_PSNR);
+            }
+            std::thread::yield_now();
+        }
+        done.store(true, Ordering::Release);
+        reader.join().expect("reader thread panicked");
+        assert_eq!(seq.bit_depth, AOM_BITS_10);
     }
 
     #[test]
