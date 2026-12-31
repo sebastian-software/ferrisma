@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 48.99 % |
-| Function-body lines | 266,740 |
-| Safe function-body lines | 130,676 |
-| `unsafe` function-body lines | 136,064 |
-| `unsafe` regions | 5,311 |
-| Regions without a `SAFETY:` comment | 1,139 |
+| Safe share of function-body lines | 53.25 % |
+| Function-body lines | 259,633 |
+| Safe function-body lines | 138,272 |
+| `unsafe` function-body lines | 121,361 |
+| `unsafe` regions | 5,224 |
+| Regions without a `SAFETY:` comment | 1,028 |
 | Modules | 324 |
 | Modules without an `unsafe` region | 43 |
 | Modules under `#![forbid(unsafe_code)]` | 41 |
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,446 | 1,027 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 2,359 | 916 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,860 | 112 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -3976,6 +3976,30 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/cfl_ssse3.rs` | `fn cfl_get_predict_hbd_fn_ssse3` | SIMD kernel | Caller guarantees x86-64 `ssse3` is available and all invariants of `cfl_get_predict_hbd_fn_ssse3` hold. |
 | `simd/av1/common/x86/filterintra_sse4.rs` | `fn filter_4xh_sse4_1` | SIMD kernel | caller guarantees `height` is in `{4, 8, 16}`, `above` is readable and initialized for `-1..4`, `left` is readable and initialized for `0..height`, and `dst` has `height` writable rows of 4 `u8` samples at `stride`. |
 | `simd/av1/common/x86/filterintra_sse4.rs` | `fn av1_filter_intra_predictor_sse4_1` | SIMD kernel | caller guarantees `tx_size` has `bw, bh <= 32` (multiples of 4), `mode` in `0..5`, `above` is readable and initialized for `-1..bw`, `left` is readable and initialized for `0..bh`, and `dst` has `bh` writable rows of `bw` `u8` samples at `stride` not overlapping `above` or `left`. |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_write_buffer_16xn_avx2` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 16 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= 2 * height`. |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_write_buffer_8xn_avx2` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= height`. |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn load_buffer_32bit_input_avx2` | SIMD kernel | caller guarantees `in_` points to `out.len()` readable strips of 8 initialized `i32` coefficients spaced by `stride` elements. |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_inv_txfm2d_add_no_identity_with_bufs_avx2` | SIMD kernel | caller guarantees `input` points to the initialized `min(32, width) x min(32, height)` coefficient grid at stride `plan.input_stride`, `output` points to `plan.txfm_size_row` initialized readable and writable rows of `plan.txfm_size_col` `u16` pixels at `stride` elements (which may be negative) not overlapping `input`, `buf0.len() >= plan.txfm_size_col`, and `buf1.len() >= plan.buf_size_w_div8 * plan.txfm_size_row`. |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn highbd_inv_txfm2d_add_no_identity_avx2` | SIMD kernel | caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `tx_type` is a non-identity transform type, `eob >= 1`, `input` points to the initialized `min(32, width) x min(32, height)` coefficient block, and `output` points to `height` initialized readable and writable rows of `width` `u16` pixels at `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn av1_highbd_inv_txfm2d_add_universe_avx2` | SIMD kernel | caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `eob >= 1`, `input` points to the initialized `min(32, width) x min(32, height)` coefficient block, and `output` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels at `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | `fn av1_highbd_inv_txfm_add_avx2` | SIMD kernel | caller guarantees `txfm_param` points to an initialized `TxfmParam` with valid `tx_size`, `tx_type`, `tx_set_type`, `bd`, and `eob >= 1`; `input` points to the initialized `min(32, width) x min(32, height)` coefficient block; and `dest` is a `CONVERT_TO_BYTEPTR`- encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_write_buffer_4xn_sse4_1` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 4 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= height`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_write_buffer_8xn_sse4_1` | SIMD kernel | caller guarantees `output` points to `height` readable and writable rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be negative), and `in_.len() >= 2 * height`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn load_buffer_32bit_input` | SIMD kernel | caller guarantees `in_` points to `out.len()` readable strips of 4 initialized `i32` coefficients spaced by `stride` elements. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn load_buffer_4x4` | SIMD kernel | caller guarantees `coeff` points to 16 initialized `i32` coefficients. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn load_buffer_8x8` | SIMD kernel | caller guarantees `coeff` points to 64 initialized `i32` coefficients. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn write_buffer_4x4` | SIMD kernel | caller guarantees `output` points to 4 readable and writable rows of 4 initialized `u16` pixels spaced by `stride` elements (which may be negative). |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn write_buffer_8x8` | SIMD kernel | caller guarantees `output` points to 8 readable and writable rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be negative). |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_highbd_iwht4x4_16_add_sse4_1` | SIMD kernel | caller guarantees `input` points to 16 initialized `tran_low_t` coefficients and `dest8` is a `CONVERT_TO_BYTEPTR`-encoded pointer to 4 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_inv_txfm2d_add_4x4_sse4_1` | SIMD kernel | caller guarantees `input` points to 16 initialized `i32` coefficients and `output` points to 4 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_inv_txfm2d_add_8x8_sse4_1` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients and `output` points to 8 initialized readable and writable rows of 8 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_universe_with_bufs_sse4` | SIMD kernel | caller guarantees `input` points to the initialized `min(32, width) x min(32, height)` coefficient grid at stride `plan.input_stride`, `output` points to `plan.txfm_size_row` initialized readable and writable rows of `plan.txfm_size_col` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`, `buf0.len() >= plan.txfm_size_col`, and `buf1.len() >= plan.buf_size_w_div4 * plan.txfm_size_row`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_4x8_sse41` | SIMD kernel | caller guarantees `input` points to 32 initialized `i32` coefficients (4 columns of 8 at stride 8), and `output` points to 8 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_8x4_sse41` | SIMD kernel | caller guarantees `input` points to 32 initialized `i32` coefficients (8 columns of 4 at stride 4), and `output` points to 4 initialized readable and writable rows of 8 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_4x16_sse4_1` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients (4 columns of 16 at stride 16), and `output` points to 16 initialized readable and writable rows of 4 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn highbd_inv_txfm2d_add_16x4_sse4_1` | SIMD kernel | caller guarantees `input` points to 64 initialized `i32` coefficients (16 columns of 4 at stride 4), and `output` points to 4 initialized readable and writable rows of 16 `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_highbd_inv_txfm2d_add_universe_sse4_1` | SIMD kernel | caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `eob >= 1`, `input` points to the initialized `min(32, width) x min(32, height)` coefficient block, and `output` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | `fn av1_highbd_inv_txfm_add_sse4_1` | SIMD kernel | caller guarantees `txfm_param` points to an initialized `TxfmParam` with valid `tx_size`, `tx_type`, `tx_set_type`, `bd`, `lossless`, and `eob >= 1`; `input` points to the initialized `min(32, width) x min(32, height)` coefficient block; and `dest` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` initialized readable and writable rows of `width` `u16` pixels spaced by `stride` elements (which may be negative) not overlapping `input`. |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_8x8` | SIMD kernel | caller guarantees `in_` points to 16 initialized `__m128i` values and `out` points to 16 writable `__m128i` slots (may alias `in_`). Diagonal 4x4 blocks are read before written; the off-diagonal pair is read from both slots before either is written. |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_16x16` | SIMD kernel | caller guarantees `in_` points to 64 initialized `__m128i` values and `out` points to 64 writable `__m128i` slots (may alias `in_`). Diagonal 4x4 blocks are read before written; each symmetric off-diagonal pair is read from both slots before writing. |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | `fn transpose_8nx8n` | SIMD kernel | caller guarantees `width >= 0` and `height >= 0` are multiples of 4, `input` points to `(height / 4) * width` initialized `__m128i` values, and `output` points to `(width / 4) * height` writable `__m128i` slots not overlapping `input`. |
@@ -4470,8 +4494,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/cfl_sse2.rs` | 16 | 0 | 17 | 118 | SIMD kernel |
 | `simd/av1/common/x86/cfl_ssse3.rs` | 131 | 0 | 3 | 646 | SIMD kernel |
 | `simd/av1/common/x86/filterintra_sse4.rs` | 2 | 0 | 30 | 187 | SIMD kernel |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 43 | 43 | 26 | 6,712 | SIMD kernel |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 68 | 68 | 45 | 8,416 | SIMD kernel |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 7 | 0 | 3,290 | 140 | SIMD kernel |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 17 | 0 | 4,377 | 285 | SIMD kernel |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | 5 | 0 | 16 | 79 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_avx2.rs` | 1 | 0 | 67 | 144 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_ssse3.rs` | 1 | 0 | 14 | 171 | SIMD kernel |
