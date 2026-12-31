@@ -1354,7 +1354,14 @@ mod env {
             }
             (OP_STORE_CFL, Op::StoreCfl(r, c, txs, pb)) => {
                 chk_pb(0, *pb);
-                let _ = chk_rc(0, *r, *c, *txs);
+                let (tw, th) = chk_rc(0, *r, *c, *txs);
+                if e.plane_mi_w[0] > 8
+                    || e.plane_mi_h[0] > 8
+                    || (*r as usize) + th > 8
+                    || (*c as usize) + tw > 8
+                {
+                    invalid_mb_arg("cfl store exceeds 32x32 CfL buffer");
+                }
             }
             _ => unreachable!(),
         }
@@ -2307,5 +2314,14 @@ mod tests {
         let mut x: Box<MACROBLOCK> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
         let mut e = unsafe { env::MbEnv::new(&raw const *cpi, &raw mut *x, BLOCK_8X8) };
         e.store_cfl(0, 0, TX_4X4 as TX_SIZE, BLOCK_128X128);
+    }
+
+    #[test]
+    #[should_panic(expected = "cfl store exceeds 32x32 CfL buffer")]
+    fn mb_env_store_cfl_exceeds_32x32_panics_miri() {
+        let cpi: Box<AV1_COMP> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+        let mut e = unsafe { env::MbEnv::new(&raw const *cpi, &raw mut *x, BLOCK_128X128) };
+        e.store_cfl(28, 28, TX_16X16 as TX_SIZE, BLOCK_128X128);
     }
 }

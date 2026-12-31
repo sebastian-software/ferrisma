@@ -37,7 +37,7 @@ mod safe {
         txsize_to_bsize,
     };
     use crate::av1::encoder::ratectrl::{av1_convert_q_to_qindex, av1_convert_qindex_to_q};
-    use crate::av1::encoder::types::{WeberStats, AV1_PROB_COST_SHIFT, AV1_XFORM_QUANT_FP};
+    use crate::av1::encoder::types::{WeberStats, AV1_PROB_COST_SHIFT};
     use crate::platform::c_assert;
     use crate::types::*;
 
@@ -875,13 +875,7 @@ mod safe {
             let grid_offset =
                 (mi_row / layout.mb_step() * s.frame_mi_cols + mi_col / layout.mb_step()) as usize;
             if grid_offset < s.frame_grid_len {
-                let mut qp = crate::av1::encoder::encodemb::core_impl::build_quant_param(
-                    layout.tx_size(),
-                    0,
-                    AV1_XFORM_QUANT_FP as i32,
-                    0,
-                );
-                let rate = e.row_quant_and_inv_txfm(&layout, &mut qp, s.enable_rg);
+                let rate = e.row_quant_and_inv_txfm(&layout, s.enable_rg);
                 if s.enable_rg {
                     e.store_prep_rate(grid_offset, rate);
                 }
@@ -1152,10 +1146,6 @@ mod env {
             }
         }
         #[inline]
-        pub(super) fn tx_size(&self) -> TX_SIZE {
-            self.tx_size
-        }
-        #[inline]
         pub(super) fn block_size(&self) -> i32 {
             self.block_size
         }
@@ -1357,7 +1347,7 @@ mod env {
         RowSyncWrite(i32, i32, i32),
         RowSetupBlock(i32, i32, i32, i32),
         RowPredictTxfm(i32, i32, WienerRowLayout, PREDICTION_MODE),
-        RowQuantInvTxfm(WienerRowLayout, &'a mut QUANT_PARAM, bool),
+        RowQuantInvTxfm(WienerRowLayout, bool),
         StorePrepRate(usize, i32),
         RowAccumBlock(i32, i32, usize, &'a mut safe::WeberBlockAccum),
         ModelRdRate(i64, i32),
@@ -1556,7 +1546,7 @@ mod env {
                 | OP_UR_FINALIZE_FREE,
                 _,
             ) => None,
-            (OP_ROW_QUANT_INV_TXFM, Op::RowQuantInvTxfm(l, _, _))
+            (OP_ROW_QUANT_INV_TXFM, Op::RowQuantInvTxfm(l, _))
                 if p.x.is_null()
                     || p.xd.is_null()
                     || p.coeff.is_null()
@@ -1813,9 +1803,36 @@ mod env {
                         (&raw const (*mp).mi_rows).read(),
                         (&raw const (*mp).mi_cols).read(),
                     );
-                    if r >= mr || col >= mc {
-                        return Res::Unit;
-                    }
+                    validate_mi_setup(
+                        r,
+                        col,
+                        w,
+                        h,
+                        (
+                            !(&raw const (*mp).mi_grid_base).read().is_null(),
+                            !(&raw const (*mp).tx_type_map).read().is_null(),
+                            !(&raw const (*mp).mi_alloc).read().is_null(),
+                            !(&raw const (*ext).frame_base).read().is_null(),
+                        ),
+                        (
+                            (&raw const (*mp).mi_stride).read(),
+                            (&raw const (*mp).mi_grid_size).read(),
+                            (&raw const (*mp).mi_alloc_stride).read(),
+                            (&raw const (*mp).mi_alloc_size).read(),
+                            (&raw const (*mp).mi_alloc_bsize).read(),
+                        ),
+                        (
+                            (&raw const (*ext).stride).read(),
+                            (&raw const (*ext).alloc_size).read(),
+                        ),
+                        (
+                            (&raw const (*xd).mi_stride).read(),
+                            (&raw const (*xd).tile.mi_row_start).read(),
+                            (&raw const (*xd).tile.mi_col_start).read(),
+                            (&raw const (*xd).plane[1].subsampling_x).read(),
+                            (&raw const (*xd).plane[1].subsampling_y).read(),
+                        ),
+                    );
                     set_mi_off(mp, ext, p.x, xd, r, col);
                     set_mi_row_col(
                         xd,
@@ -1890,7 +1907,13 @@ mod env {
                     quick_txfm(0, t, get_bit_depth_info(xd), p.src_diff, b, p.coeff);
                     Res::I32(aom_satd_c(p.coeff, l.coeff_count))
                 }
-                (OP_ROW_QUANT_INV_TXFM, Op::RowQuantInvTxfm(l, qp, rg)) => {
+                (OP_ROW_QUANT_INV_TXFM, Op::RowQuantInvTxfm(l, rg)) => {
+                    let qp = crate::av1::encoder::encodemb::core_impl::build_quant_param(
+                        l.tx_size,
+                        0,
+                        AV1_XFORM_QUANT_FP as i32,
+                        0,
+                    );
                     let (h, xd, mut eob) = (is_cur_buf_hbd(p.xd) != 0, p.xd, 0u16);
                     let (d, pl0) = (hbd_dst(h, p.pred_buffer), &raw const (*p.x).plane[0]);
                     let so = (&raw const av1_scan_orders)
@@ -1906,7 +1929,7 @@ mod env {
                         p.dqcoeff,
                         &raw mut eob,
                         sc,
-                        qp,
+                        &raw const qp,
                     );
                     inv_txfm(
                         xd,
@@ -2125,17 +2148,142 @@ mod env {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn validate_mi_setup(
+        r: i32,
+        col: i32,
+        bw: i32,
+        bh: i32,
+        non_null: (bool, bool, bool, bool),
+        mp: (i32, i32, i32, i32, BLOCK_SIZE),
+        ext: (i32, i32),
+        xd: (i32, i32, i32, i32, i32),
+    ) {
+        let (has_grid, has_tx, has_alloc, has_ext) = non_null;
+        let (mi_stride, mi_grid_size, mi_alloc_stride, mi_alloc_size, mi_alloc_bsize) = mp;
+        if !has_grid
+            || !has_tx
+            || !has_alloc
+            || (mi_alloc_bsize as usize) >= BLOCK_SIZES_ALL as usize
+        {
+            invalid_allintra_arg("row_setup_block uninitialized MI tables");
+        }
+        let s1d = i32::from(mi_size_wide[mi_alloc_bsize as usize]);
+        let g = i64::from(r)
+            .checked_mul(i64::from(mi_stride))
+            .and_then(|v| v.checked_add(i64::from(col)));
+        let a = i64::from(r / s1d)
+            .checked_mul(i64::from(mi_alloc_stride))
+            .and_then(|v| v.checked_add(i64::from(col / s1d)));
+        let grid_sz = i64::from(mi_grid_size);
+        let Some(g) = g.filter(|&v| v >= 0 && v < grid_sz) else {
+            invalid_allintra_arg("row_setup_block MI grid coord out of allocation");
+        };
+        if a.is_none_or(|v| v < 0 || v >= i64::from(mi_alloc_size)) {
+            invalid_allintra_arg("row_setup_block MI alloc coord out of allocation");
+        }
+        let ext_off = i64::from(r / s1d)
+            .checked_mul(i64::from(ext.0))
+            .and_then(|v| v.checked_add(i64::from(col / s1d)));
+        if has_ext {
+            if ext_off.is_none_or(|v| v < 0 || v >= i64::from(ext.1)) {
+                invalid_allintra_arg("row_setup_block ext MI coord out of allocation");
+            }
+        } else if ext_off != Some(0) {
+            invalid_allintra_arg("row_setup_block null ext MI base");
+        }
+        let (xd_stride_i32, tile_r0, tile_c0, ss_x, ss_y) = xd;
+        let xs = i64::from(xd_stride_i32);
+        let up = r > tile_r0;
+        let left = col > tile_c0;
+        if (up && (g - xs < 0 || g - xs >= grid_sz)) || (left && g < 1) {
+            invalid_allintra_arg("row_setup_block neighbor MI coord out of bounds");
+        }
+        let chroma_ref = ((r & 1) != 0 || (bh & 1) == 0 || ss_y == 0)
+            && ((col & 1) != 0 || (bw & 1) == 0 || ss_x == 0);
+        if chroma_ref {
+            let cu = if ss_y != 0 && bh < i32::from(mi_size_high[BLOCK_8X8 as usize]) {
+                r - 1 > tile_r0
+            } else {
+                up
+            };
+            let cl = if ss_x != 0 && bw < i32::from(mi_size_wide[BLOCK_8X8 as usize]) {
+                col - 1 > tile_c0
+            } else {
+                left
+            };
+            let base = g - i64::from(r & ss_y) * xs - i64::from(col & ss_x);
+            if cu {
+                let idx = base - xs + i64::from(ss_x);
+                if idx < 0 || idx >= grid_sz {
+                    invalid_allintra_arg("row_setup_block chroma_above MI out of bounds");
+                }
+            }
+            if cl {
+                let idx = base + i64::from(ss_y) * xs - 1;
+                if idx < 0 || idx >= grid_sz {
+                    invalid_allintra_arg("row_setup_block chroma_left MI out of bounds");
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub(super) fn compute_src_bounds(
+        y_width: i32,
+        y_height: i32,
+        y_stride: i32,
+        border: i32,
+        flags: i32,
+        buffer_alloc: usize,
+        buffer_alloc_sz: usize,
+        y_buffer: usize,
+    ) -> (i64, i64) {
+        let b = i64::from(border.max(0));
+        let base_x = i64::from(y_width.max(0)).saturating_add(b);
+        let base_y = i64::from(y_height.max(0)).saturating_add(b);
+        if buffer_alloc != 0 && y_buffer != 0 && buffer_alloc_sz > 0 && y_stride > 0 {
+            let sample_bytes = if (flags & YV12_FLAG_HIGHBITDEPTH) != 0 {
+                2usize
+            } else {
+                1usize
+            };
+            let y_addr = if sample_bytes == 2 {
+                y_buffer.wrapping_shl(1)
+            } else {
+                y_buffer
+            };
+            if y_addr >= buffer_alloc && y_addr - buffer_alloc <= buffer_alloc_sz {
+                let avail_samples = (buffer_alloc_sz - (y_addr - buffer_alloc)) / sample_bytes;
+                let stride = y_stride as usize;
+                let border_u = border.max(0) as usize;
+                if stride > border_u {
+                    let alloc_x = (stride - border_u) as i64;
+                    let alloc_y = if avail_samples >= stride - border_u {
+                        (avail_samples.saturating_add(border_u) / stride) as i64
+                    } else {
+                        0
+                    };
+                    return (alloc_x, alloc_y);
+                }
+                return (0, 0);
+            }
+        }
+        (base_x, base_y)
+    }
+
     fn build_caps(
         fi_mi: (i32, i32),
         fi_mb: (i32, i32),
         has: [bool; 4],
         cm_mi: (i32, i32),
-        src_whb: (i32, i32, i32),
+        src_max: (i64, i64),
         sync_rows: i32,
     ) -> EnvCaps {
         let grid_cap = (fi_mi.0.max(0) as usize).saturating_mul(fi_mi.1.max(0) as usize);
         let ur_cap = (fi_mb.0.max(0) as usize).saturating_mul(fi_mb.1.max(0) as usize);
-        let b = i64::from(src_whb.2.max(0));
         EnvCaps {
             weber_stats_cap: if has[0] { grid_cap } else { 0 },
             prep_rate_cap: if has[1] { grid_cap } else { 0 },
@@ -2143,8 +2291,8 @@ mod env {
             mb_delta_q_cap: if has[3] { ur_cap } else { 0 },
             mi_rows: fi_mi.0.max(cm_mi.0),
             mi_cols: fi_mi.1.max(cm_mi.1),
-            src_max_x: i64::from(src_whb.0.max(0)).saturating_add(b),
-            src_max_y: i64::from(src_whb.1.max(0)).saturating_add(b),
+            src_max_x: src_max.0,
+            src_max_y: src_max.1,
             sync_rows,
         }
     }
@@ -2164,13 +2312,20 @@ mod env {
                     &raw const (*p.cpi).frame_info,
                 );
                 let src = (&raw const (*c).source).read();
-                let swh = if src.is_null() {
-                    (0, 0, 0)
+                let s_max = if src.is_null() {
+                    (0, 0)
                 } else {
-                    (
+                    compute_src_bounds(
                         (&raw const (*src).c2rust_unnamed.c2rust_unnamed.y_width).read(),
                         (&raw const (*src).c2rust_unnamed_0.c2rust_unnamed.y_height).read(),
+                        (&raw const (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride).read(),
                         (&raw const (*src).border).read(),
+                        (&raw const (*src).flags).read(),
+                        (&raw const (*src).buffer_alloc).read().addr(),
+                        (&raw const (*src).buffer_alloc_sz).read(),
+                        (&raw const (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer)
+                            .read()
+                            .addr(),
                     )
                 };
                 let pp = (&raw const (*c).ppi).read();
@@ -2198,7 +2353,7 @@ mod env {
                         (&raw const (*cm).mi_params.mi_rows).read(),
                         (&raw const (*cm).mi_params.mi_cols).read(),
                     ),
-                    swh,
+                    s_max,
                     sr,
                 )
             };
@@ -2237,9 +2392,10 @@ mod env {
                     None,
                 );
             }
-            // SAFETY: `self.p.cpi` is non-null and each slice length is derived
-            // from `self.caps`'s actual allocated slot capacity (`weber_stats_cap`,
-            // `ext_rate_cap`, `prep_rate_cap`), never trusting unchecked `frame_info`.
+            // SAFETY: `self.p.cpi` is non-null and each slice length uses `self.caps`'s
+            // tracked slot capacity (`weber_stats_cap`, `ext_rate_cap`, `prep_rate_cap`),
+            // which is initialized from `frame_info` under `AllIntraEnv::new`'s caller
+            // contract and updated on every `alloc_zeroed_slot` call.
             let (st, mc, wb, mr, mcol, ext, prep) = unsafe {
                 let (c, cm) = (self.p.cpi, &raw const (*self.p.cpi).common);
                 let mc = (&raw const (*c).frame_info.mi_cols).read().max(0) as usize;
@@ -2332,10 +2488,9 @@ mod env {
         pub(super) fn row_quant_and_inv_txfm(
             &mut self,
             l: &WienerRowLayout,
-            qp: &mut QUANT_PARAM,
             enable_rg: bool,
         ) -> i32 {
-            match self.exec::<OP_ROW_QUANT_INV_TXFM>(Op::RowQuantInvTxfm(*l, qp, enable_rg)) {
+            match self.exec::<OP_ROW_QUANT_INV_TXFM>(Op::RowQuantInvTxfm(*l, enable_rg)) {
                 Res::I32(v) => v,
                 _ => unreachable!(),
             }
@@ -2670,9 +2825,8 @@ mod tests {
         assert_eq!(e.read_mb_delta_q(usize::MAX), 0);
         assert_eq!(e.ur_block_var(-1, -1), 0);
         let l = super::env::WienerRowLayout::new(BLOCK_8X8, 0, 16);
-        let mut qp: crate::av1::encoder::types::QUANT_PARAM = unsafe { core::mem::zeroed() };
         assert_eq!(e.row_predict_txfm(-1, 0, &l, DC_PRED as PREDICTION_MODE), 0);
-        assert_eq!(e.row_quant_and_inv_txfm(&l, &mut qp, true), 0);
+        assert_eq!(e.row_quant_and_inv_txfm(&l, true), 0);
         let mut acc = safe::WeberBlockAccum::new();
         e.row_accum_block(-1, 0, 256, &mut acc);
         e.row_setup_block(-1, 0, 0, 0);
@@ -2940,5 +3094,328 @@ mod tests {
             .expect("decoded frame");
         assert_eq!(pic.width(), width as u32);
         assert_eq!(pic.height(), height as u32);
+    }
+
+    #[test]
+    fn allintra_env_compute_src_bounds_shrink_miri() {
+        // Original 256x256 YV12 allocation (border=32, stride=320, 4:2:0) shrunk
+        // to y_width=64, y_height=64 in lookahead: `compute_src_bounds` reflects
+        // the real backing allocation rather than the shrunk crop dimensions.
+        let stride = 320i32;
+        let border = 32i32;
+        let y_plane_sz = (256usize + 2 * border as usize) * stride as usize;
+        let total_sz = y_plane_sz + y_plane_sz / 2;
+        let base_addr = 0x10_0000usize;
+        let y_buf_addr = base_addr + (border as usize) * (stride as usize) + (border as usize);
+        let (max_x, max_y) = super::env::compute_src_bounds(
+            64, 64, stride, border, 0, base_addr, total_sz, y_buf_addr,
+        );
+        assert_eq!(max_x, i64::from(stride - border));
+        assert!(max_y >= 256 + i64::from(border));
+
+        // High-bitdepth (`YV12_FLAG_HIGHBITDEPTH`, 2 bytes/sample, halved y_buffer addr).
+        let hbd_total_sz = total_sz * 2;
+        let hbd_y_buf_addr =
+            (base_addr >> 1) + (border as usize) * (stride as usize) + (border as usize);
+        let (hbd_x, hbd_y) = super::env::compute_src_bounds(
+            64,
+            64,
+            stride,
+            border,
+            YV12_FLAG_HIGHBITDEPTH,
+            base_addr,
+            hbd_total_sz,
+            hbd_y_buf_addr,
+        );
+        assert_eq!(hbd_x, max_x);
+        assert_eq!(hbd_y, max_y);
+    }
+
+    #[test]
+    #[should_panic(expected = "row_setup_block MI grid coord out of allocation")]
+    fn allintra_env_row_setup_block_oob_mi_panics_miri() {
+        let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { core::mem::zeroed() });
+        let mut xd: Box<MACROBLOCKD> = Box::new(unsafe { core::mem::zeroed() });
+        let mut mi_alloc: [MB_MODE_INFO; 4] = unsafe { core::mem::zeroed() };
+        let mut mi_grid: [*mut MB_MODE_INFO; 4] = [core::ptr::null_mut(); 4];
+        let mut tx_map: [TX_TYPE; 4] = [0; 4];
+        cpi.common.mi_params.mi_rows = 2;
+        cpi.common.mi_params.mi_cols = 2;
+        cpi.common.mi_params.mi_stride = 2;
+        cpi.common.mi_params.mi_grid_size = 4;
+        cpi.common.mi_params.mi_alloc_size = 4;
+        cpi.common.mi_params.mi_alloc_stride = 2;
+        cpi.common.mi_params.mi_alloc_bsize = BLOCK_4X4;
+        cpi.common.mi_params.mi_grid_base = mi_grid.as_mut_ptr();
+        cpi.common.mi_params.mi_alloc = mi_alloc.as_mut_ptr();
+        cpi.common.mi_params.tx_type_map = tx_map.as_mut_ptr();
+        let mut e = unsafe {
+            super::env::AllIntraEnv::new(super::env::EnvPtrs::row(
+                &raw mut *cpi,
+                &raw mut *x,
+                &raw mut *xd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            ))
+        };
+        e.row_setup_block(10, 0, 2, 2);
+    }
+
+    #[test]
+    fn allintra_env_row_quant_and_inv_txfm_builds_null_qmatrix_miri() {
+        crate::av1::common::av1_rtcd::av1_rtcd();
+        let mut cpi: Box<AV1_COMP> = Box::new(unsafe { core::mem::zeroed() });
+        let mut x: Box<MACROBLOCK> = Box::new(unsafe { core::mem::zeroed() });
+        let mut xd: Box<MACROBLOCKD> = Box::new(unsafe { core::mem::zeroed() });
+        let cur_buf: YV12_BUFFER_CONFIG = unsafe { core::mem::zeroed() };
+        let mut mi: MB_MODE_INFO = unsafe { core::mem::zeroed() };
+        let mut mi_ptr: *mut MB_MODE_INFO = &raw mut mi;
+        xd.cur_buf = &raw const cur_buf;
+        xd.mi = &raw mut mi_ptr;
+        xd.bd = 8;
+        let mut zbin = [0i16; 8];
+        let mut round_fp = [8i16; 8];
+        let mut quant_fp = [16384i16; 8];
+        let mut quant_shift = [0i16; 8];
+        let mut dequant = [8i16; 8];
+        x.plane[0].zbin_QTX = zbin.as_mut_ptr();
+        x.plane[0].round_fp_QTX = round_fp.as_mut_ptr();
+        x.plane[0].quant_fp_QTX = quant_fp.as_mut_ptr();
+        x.plane[0].quant_shift_QTX = quant_shift.as_mut_ptr();
+        x.plane[0].dequant_QTX = dequant.as_mut_ptr();
+
+        let mut coeff = [0 as tran_low_t; 1024];
+        coeff[0] = 64;
+        let mut qcoeff = [0 as tran_low_t; 1024];
+        let mut dqcoeff = [0 as tran_low_t; 1024];
+        let mut pred = [128u8; 32 * 32];
+        let mut e = unsafe {
+            super::env::AllIntraEnv::new(super::env::EnvPtrs::row(
+                &raw mut *cpi,
+                &raw mut *x,
+                &raw mut *xd,
+                core::ptr::null_mut(),
+                coeff.as_mut_ptr(),
+                qcoeff.as_mut_ptr(),
+                dqcoeff.as_mut_ptr(),
+                pred.as_mut_ptr(),
+            ))
+        };
+        let layout = super::env::WienerRowLayout::new(BLOCK_8X8, 0, 16);
+        let rate = e.row_quant_and_inv_txfm(&layout, true);
+        assert!(rate > 0);
+        assert_ne!(qcoeff[0], 0);
+    }
+
+    // Upstream libaom's `reconintra.c:1260` has a debug-only `c_assert!(n_left_px >= 0)`
+    // when `frame_info.mi_rows > cm.mi_params.mi_rows`, so this shrink test matches
+    // upstream release behavior.
+    #[cfg(all(
+        not(miri),
+        not(debug_assertions),
+        feature = "encode",
+        feature = "decode"
+    ))]
+    #[test]
+    fn allintra_shrink_256_to_64_deltaq3_roundtrip() {
+        use crate::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, Usage,
+        };
+
+        let make_frame = |w: usize, h: usize, seed: usize| {
+            let cw = w / 2;
+            let ch = h / 2;
+            let mut y = vec![0u8; w * h];
+            for r in 0..h {
+                for c in 0..w {
+                    y[r * w + c] = ((r * 3 + c * 5 + seed * 17) & 0xff) as u8;
+                }
+            }
+            let u = vec![128u8; cw * ch];
+            let v = vec![128u8; cw * ch];
+            (y, u, v)
+        };
+
+        for (threads, auto_off) in [(1u32, false), (4u32, true)] {
+            let mut cfg = EncodeConfig::default_for(Usage::AllIntra).expect("default allintra");
+            cfg.set_size(256, 256).set_limit(2).set_threads(threads);
+
+            let mut enc = Encoder::open(&cfg).expect("open encoder");
+            enc.set_control(EncoderControl::CpuUsed(6))
+                .expect("cpu_used");
+            enc.set_control(EncoderControl::DeltaqMode(3))
+                .expect("deltaq_mode=3");
+            if auto_off {
+                enc.set_option("auto-intra-tools-off", "1")
+                    .expect("auto-intra-tools-off=1");
+            }
+
+            let mut packets = Vec::new();
+            let (y0, u0, v0) = make_frame(256, 256, 0);
+            let f0 = Frame::from_u8(
+                256,
+                256,
+                PixelFormat::I420,
+                [&y0, &u0, &v0],
+                [256, 128, 128],
+            )
+            .expect("frame0");
+            {
+                let mut pkts = enc.encode(&f0, 0, 1, EncodeFlags::NONE).expect("encode 0");
+                while let Some(pkt) = pkts.next_packet() {
+                    if let Packet::Frame(fp) = pkt {
+                        packets.push(fp.data.to_vec());
+                    }
+                }
+            }
+
+            cfg.set_size(64, 64);
+            enc.set_config(&cfg).expect("set_config shrink 256->64");
+            let (y1, u1, v1) = make_frame(64, 64, 1);
+            let f1 = Frame::from_u8(64, 64, PixelFormat::I420, [&y1, &u1, &v1], [64, 32, 32])
+                .expect("frame1");
+            {
+                let mut pkts = enc.encode(&f1, 1, 1, EncodeFlags::NONE).expect("encode 1");
+                while let Some(pkt) = pkts.next_packet() {
+                    if let Packet::Frame(fp) = pkt {
+                        packets.push(fp.data.to_vec());
+                    }
+                }
+            }
+            loop {
+                let mut emitted = 0usize;
+                {
+                    let mut pkts = enc.flush(-1, 0, EncodeFlags::NONE).expect("flush");
+                    while let Some(pkt) = pkts.next_packet() {
+                        if let Packet::Frame(fp) = pkt {
+                            packets.push(fp.data.to_vec());
+                            emitted += 1;
+                        }
+                    }
+                }
+                if emitted == 0 {
+                    break;
+                }
+            }
+            drop(enc);
+            assert_eq!(packets.len(), 2, "threads={threads} auto_off={auto_off}");
+
+            let mut dec = Decoder::open(DecodeConfig {
+                threads: 1,
+                allow_lowbitdepth: true,
+            })
+            .expect("open decoder");
+            for (idx, (pkt, expected)) in
+                packets.iter().zip([(256u32, 256u32), (64, 64)]).enumerate()
+            {
+                dec.decode(pkt).expect("decode shrunk packet");
+                let pic = dec
+                    .next_picture()
+                    .expect("next picture")
+                    .expect("decoded frame");
+                assert_eq!(
+                    (pic.width(), pic.height()),
+                    expected,
+                    "frame {idx} threads={threads}"
+                );
+            }
+        }
+    }
+
+    // Upstream libaom's `reconintra.c:1260` has a debug-only `c_assert!(n_left_px >= 0)`
+    // when `rc_resize_mode=2` shrinks a frame below `frame_info.mi_rows`, so this test
+    // verifies release-mode encoding and decoding across random downscales.
+    #[cfg(all(
+        not(miri),
+        not(debug_assertions),
+        feature = "encode",
+        feature = "decode"
+    ))]
+    #[test]
+    fn allintra_rc_resize_mode_2_deltaq3_roundtrip() {
+        use crate::aom::aom_encoder::{enc_config_default, enc_encode, enc_next_packet, enc_open};
+        use crate::aom::aom_image::{build_frame_image, PlaneRef};
+        use crate::{DecodeConfig, Decoder, Packet, PixelFormat, Usage};
+
+        let w = 160usize;
+        let h = 128usize;
+        let cw = w / 2;
+        let ch = h / 2;
+        let mut cfg = enc_config_default(Usage::AllIntra as u32).expect("default allintra");
+        cfg.0.g_w = w as u32;
+        cfg.0.g_h = h as u32;
+        cfg.0.g_limit = 4;
+        cfg.0.g_threads = 1;
+        cfg.0.rc_resize_mode = 2;
+
+        let mut ctx = enc_open(&cfg.0, 0).expect("open resize encoder");
+        ctx.control_int(AOME_SET_CPUUSED as i32, 6)
+            .expect("cpu_used");
+        ctx.control_uint(AV1E_SET_DELTAQ_MODE as i32, 3)
+            .expect("deltaq_mode=3");
+
+        let mut packets = Vec::new();
+        for i in 0..4usize {
+            let mut y = vec![0u8; w * h];
+            for r in 0..h {
+                for c in 0..w {
+                    y[r * w + c] = ((r * 7 + c * 11 + i * 29) & 0xff) as u8;
+                }
+            }
+            let u = vec![128u8; cw * ch];
+            let v = vec![128u8; cw * ch];
+            let img = build_frame_image(
+                w as u32,
+                h as u32,
+                false,
+                PixelFormat::I420,
+                [
+                    Some(PlaneRef::from_u8(&y, w)),
+                    Some(PlaneRef::from_u8(&u, cw)),
+                    Some(PlaneRef::from_u8(&v, cw)),
+                ],
+            );
+            enc_encode(&mut ctx, Some(&img), i as i64, 1, 0).expect("encode resize frame");
+            while let Some(pkt) = enc_next_packet(&mut ctx) {
+                if let Packet::Frame(fp) = pkt {
+                    packets.push(fp.data.to_vec());
+                }
+            }
+        }
+        loop {
+            let mut emitted = 0usize;
+            enc_encode(&mut ctx, None, -1, 0, 0).expect("flush");
+            while let Some(pkt) = enc_next_packet(&mut ctx) {
+                if let Packet::Frame(fp) = pkt {
+                    packets.push(fp.data.to_vec());
+                    emitted += 1;
+                }
+            }
+            if emitted == 0 {
+                break;
+            }
+        }
+        drop(ctx);
+        assert_eq!(packets.len(), 4);
+
+        let mut dec = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .expect("open decoder");
+        for pkt in &packets {
+            dec.decode(pkt).expect("decode resize packet");
+            let pic = dec
+                .next_picture()
+                .expect("next picture")
+                .expect("decoded frame");
+            assert!(pic.width() > 0 && pic.width() <= w as u32);
+            assert!(pic.height() > 0 && pic.height() <= h as u32);
+        }
     }
 }
