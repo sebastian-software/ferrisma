@@ -124,6 +124,7 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace('LazyLock::new(|| test_rtcd_table().foo)', 'LazyLock::new(|| test_rtcd_table().bar)'),
             UNIT.replace('pub static foo:', 'static foo:'),
             UNIT + 'pub static mut bar: Option<fn()> = None;\n',
+            UNIT + 'fn sneaky() {\n    static mut S: i32 = 0;\n}\n',
             UNIT.replace('fn setup_rtcd_internal', '/*\nfn setup_rtcd_internal')
             + '*/\nfn setup_rtcd_internal() -> TestRtcd {}\n',
             UNIT.replace('*const u8', '*mut u8'),

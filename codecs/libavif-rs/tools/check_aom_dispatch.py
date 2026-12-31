@@ -11,10 +11,11 @@ requires that
    `crates/aom/rtcd/*.pl`;
 2. each `setup_rtcd_internal` holds exactly the assignments of its header, in
    order and with the same CPU guard, and nothing else; the unit imports each
-   kernel once, by its own name, and exports exactly the dispatched functions as
-   empty pointers with the type of the scalar definition; exactly one function
-   of the crate has the name of a kernel; every `HAS_*` flag has the value of
-   the original header;
+   kernel once, by its own name, exports exactly the dispatched functions as
+   `OnceLock`-backed `LazyLock` dispatch slots with the type of the scalar
+   definition, and contains no `static mut`; exactly one function of the crate
+   has the name of a kernel; every `HAS_*` flag has the value of the original
+   header;
 3. no other unit and no shared module uses the scalar `<function>_c` of a
    dispatched function, except where the original C unit uses that scalar
    function itself. The SIMD kernels may call it, but not pass it on by another name.
@@ -68,7 +69,7 @@ RUST_ASSIGN = re.compile(r'rtcd\.(\w+)=Some\((\w+)\);')
 
 IMPORT = re.compile(r'(?m)^use (crate(?:::\w+)+)::(\{[^{}]*\}|\w+);$')
 RENAMED_IMPORT = re.compile(r'\buse\b[^;]*\bas\b[^;]*;')
-MUT_STATIC = re.compile(r'(?m)^(?:pub(?:\([^)]*\))?\s+)?static\s+mut\b')
+MUT_STATIC = re.compile(r'\bstatic\s+mut\b')
 POINTER = re.compile(r'(?m)^pub static (\w+)\s*:')
 LAZY_POINTER = re.compile(
     r'(?m)^pub static (\w+):\s*LazyLock<\s*Option<\s*(unsafe extern "C-unwind" fn\([^;={}]*)\s*>,?\s*>\s*=\s*'
@@ -282,10 +283,11 @@ def rust_setup(source, label):
 def setup_problems(source, header, label, types):
     """How a projected RTCD unit differs from its generated header."""
     expected_caps, expected = header_setup(header)
+    raw_source = source
     source = clean(source)
     caps, table_type, actual = rust_setup(source, label)
     problems = []
-    if MUT_STATIC.search(source):
+    if MUT_STATIC.search(clean(raw_source, literals=True)):
         problems.append(f'{label}: RTCD unit must not contain `static mut`')
     if caps != expected_caps:
         problems.append(f'{label}: CPU flags come from {caps}, the header uses {expected_caps}')

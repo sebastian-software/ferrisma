@@ -49,8 +49,9 @@ const SEED_GENERATOR_DESCRIPTION: &str =
 const FLOATING_POINT_DESCRIPTION: &str =
     "Rust default non-contracting IEEE-754 code generation (ADR 0021, ADR 0024); floating-point SIMD kernels with vector reduction order differing from _c are checked against _c within upstream test tolerances";
 
-/// Initialize the RTCD dispatch tables before running golden checks.
-pub(crate) fn init_scalar_rtcd_pointers() {
+/// Initialize the process RTCD dispatch tables (`OnceLock`-backed) before
+/// running golden checks.
+pub(crate) fn init_rtcd_tables() {
     aom::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
     aom::av1::common::av1_rtcd::av1_rtcd();
 }
@@ -563,7 +564,7 @@ fn init_x86_intra_filter_rtcd_pointers() {
 
 #[test]
 fn dsp_roles_match_golden_hashes() {
-    init_scalar_rtcd_pointers();
+    init_rtcd_tables();
 
     let mut rec = GoldenRecorder::new();
     convolve::run(&mut rec);

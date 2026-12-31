@@ -1827,7 +1827,6 @@ pub unsafe extern "C-unwind" fn av1_filter_block_plane_horz_opt_chroma(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(miri))]
     use crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd;
 
     #[test]

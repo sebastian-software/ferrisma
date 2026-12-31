@@ -411,10 +411,14 @@ the kernel that the original's Neon build runs, and
 | `av1_get_nz_map_contexts` | writes context positions that `_c` leaves untouched | the original's Neon build does the same; its callers read only the positions below `eob` |
 | `av1_round_shift_array` | wraps on left shifts where `_c` saturates | the original's arm64 build resolves every call to the Neon kernel, including those in `av1_inv_txfm_neon.c`; the translated inverse transform now calls the RTCD pointer as the original calls the RTCD name |
 
-The transform transcriptions call the C references without the
-`av1_rtcd()` of the original test main. With `av1_round_shift_array`
-dispatched, `scalar_round_shift_reference()` in `tests/simd.rs` selects the
-`_c` round shift for them, as `AOM_SIMD_CAPS_MASK=0` does.
+The transform transcriptions originally called the C references without the
+`av1_rtcd()` of the original test main; with `av1_round_shift_array`
+dispatched, `tests/simd.rs` initially pinned that `static mut` pointer to `_c`
+(as `AOM_SIMD_CAPS_MASK=0` does). When Phase L8 (2026-12-31, issue #743)
+replaced the `static mut` RTCD tables with immutable `OnceLock`/`LazyLock`
+dispatch tables, `init_av1_rtcd()` in `tests/simd.rs` replaced that pointer
+mutation with a direct `av1_rtcd()` call so tests initialize the process RTCD
+table cleanly without data races.
 
 `aom_quantize_b_helper` stays on `_c`. The original declares it as an RTCD
 function with a Neon specialization, but libaom calls only

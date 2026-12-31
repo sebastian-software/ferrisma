@@ -149,7 +149,7 @@ enum Target {
 /// AV1LbdInvTxfm2d::RunAV1InvTxfm2dTest with run_times = 1; returns the
 /// number of compared blocks.
 fn run_av1_inv_txfm2d_test(target: Target, tx_type: u8, tx_size: u8, gt_int16: bool) -> usize {
-    super::scalar_round_shift_reference();
+    super::init_av1_rtcd();
     let fwd_func = FWD_TXFM_FUNC_LS[tx_size as usize];
     let ref_func = INV_TXFM_FUNC_LS[tx_size as usize];
     let bd = 8;
@@ -324,15 +324,9 @@ fn lowbd_inv_txfm2d_gt_int16_avx2() {
     eprintln!("AVX2/AV1LbdInvTxfm2d.gt_int16: {compared} blocks compared");
 }
 
-/// Initialize `av1_rtcd` before calling `av1_inv_txfm_add_c`, which dispatches
-/// `av1_highbd_inv_txfm_add` through RTCD.
-fn scalar_highbd_inv_txfm_reference() {
-    aom::av1::common::av1_rtcd::av1_rtcd();
-}
-
 /// Supplementary: one RTCD-dispatched entry against av1_inv_txfm_add_c.
 fn dispatched_entry(name: &str, simd: InvTxfmAddFunc) {
-    scalar_highbd_inv_txfm_reference();
+    super::init_av1_rtcd();
     let target = Target::Add { simd, lossless: 0 };
     let compared = av1_lbd_inv_txfm2d_match(target) + av1_lbd_inv_txfm2d_gt_int16(target);
     // Lossless coding uses only TX_4X4 with WHT_WHT (signalled as DCT_DCT);

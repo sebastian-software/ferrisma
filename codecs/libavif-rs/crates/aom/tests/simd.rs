@@ -67,10 +67,10 @@ mod restoration;
 #[path = "simd/cfl.rs"]
 mod cfl;
 
-/// Initialize the `av1_rtcd` dispatch table (idempotent via `OnceLock`) so
-/// reference functions that call `av1_round_shift_array` through RTCD work
-/// cleanly without manually mutating dispatch slots.
-pub(crate) fn scalar_round_shift_reference() {
+/// Initialize the `av1_rtcd` dispatch table (idempotent via `OnceLock`) for
+/// the current process CPU/environment configuration before calling functions
+/// that invoke `av1_round_shift_array` or `av1_highbd_inv_txfm_add` via RTCD.
+pub(crate) fn init_av1_rtcd() {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         aom::av1::common::av1_rtcd::av1_rtcd();
