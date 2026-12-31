@@ -8182,7 +8182,14 @@ mod env {
                     }
                     F::InitParams8x8(a, _, _, _, fl) => init_args = Some((a, sf_i, pre_i, fl)),
                     F::InitComp => f_ic(ipp),
-                    F::DistWtd(mi, ic) => f_dw(cm, mi, fwd, bck, udw, ic),
+                    F::DistWtd(mi, ic) => {
+                        if (*(&raw const (*cm).seq_params)).is_null()
+                            || (*(&raw const (*cm).cur_frame)).is_null()
+                        {
+                            oob_panic("DistWtd null seq_params or cur_frame");
+                        }
+                        f_dw(cm, mi, fwd, bck, udw, ic);
+                    }
                     F::GlobalMv(mi, rf, o) => *o = f_gm(mi, (*xd_gm.add(rf)).wmtype),
                     F::InitWarp(wt, ri, mi) => f_iw(ipp, wt, ri, xd, mi),
                     F::ScaleMv(mv, a, o) => {
@@ -12125,7 +12132,9 @@ mod tests {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
         let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
         cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
         let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
         let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
         dcb.xd.cur_buf = &raw mut cur_buf;
@@ -12181,7 +12190,9 @@ mod tests {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
         let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
         cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
         let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
         let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
         dcb.xd.cur_buf = &raw mut cur_buf;
@@ -12234,7 +12245,9 @@ mod tests {
         use super::core::{PredCmd, PredOps};
         let mut cm: Box<AV1_COMMON> = box_zeroed();
         let mut seq: Box<SequenceHeader> = box_zeroed();
+        let mut cf: Box<RefCntBuffer> = box_zeroed();
         cm.seq_params = &raw mut *seq;
+        cm.cur_frame = &raw mut *cf;
         let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
         let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
         dcb.xd.cur_buf = &raw mut cur_buf;
