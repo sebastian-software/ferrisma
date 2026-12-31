@@ -14,7 +14,6 @@
 use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::av1::common::convolve::get_conv_params;
 use crate::av1::common::warped_motion::{av1_get_shear_params, highbd_warp_plane, warp_plane};
-use crate::platform::{c_assert, Aligned32};
 use crate::types::*;
 
 pub const ERRORADV_BORDER: i32 = 0;
@@ -349,6 +348,232 @@ mod core {
             map.fill(1);
         }
     }
+
+    pub(super) struct SegFrameDims {
+        pub pw: usize,
+        pub ph: usize,
+        pub r_stride: usize,
+        pub d_stride: usize,
+        pub seg_stride: usize,
+        pub seg_len: usize,
+        pub r_len: usize,
+        pub d_len: usize,
+    }
+
+    pub(super) fn segmented_frame_dims(
+        p_width: i32,
+        p_height: i32,
+        ref_stride: i32,
+        dst_stride: i32,
+        segment_map_stride: i32,
+    ) -> Option<SegFrameDims> {
+        if p_width <= 0 || p_height <= 0 {
+            return None;
+        }
+        let pw = usize::try_from(p_width).expect("p_width > 0");
+        let ph = usize::try_from(p_height).expect("p_height > 0");
+        let r_stride = usize::try_from(ref_stride).expect("ref_stride >= 0");
+        let d_stride = usize::try_from(dst_stride).expect("dst_stride >= 0");
+        let seg_stride = usize::try_from(segment_map_stride).expect("seg_stride >= 0");
+        let seg_rows = ((ph - 1) >> (WARP_ERROR_BLOCK_LOG as usize)) + 1;
+        let seg_cols = ((pw - 1) >> (WARP_ERROR_BLOCK_LOG as usize)) + 1;
+        let seg_len = (seg_rows - 1)
+            .checked_mul(seg_stride)
+            .and_then(|v| v.checked_add(seg_cols))
+            .expect("seg_len overflow");
+        let r_len = (ph - 1)
+            .checked_mul(r_stride)
+            .and_then(|v| v.checked_add(pw))
+            .expect("r_len overflow");
+        let d_len = (ph - 1)
+            .checked_mul(d_stride)
+            .and_then(|v| v.checked_add(pw))
+            .expect("d_len overflow");
+        Some(SegFrameDims {
+            pw,
+            ph,
+            r_stride,
+            d_stride,
+            seg_stride,
+            seg_len,
+            r_len,
+            d_len,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn eval_warp_grid(
+        p_col: i32,
+        p_row: i32,
+        p_width: i32,
+        p_height: i32,
+        ref_width: i32,
+        ref_height: i32,
+        best_error: i64,
+        seg_map: &[u8],
+        seg_stride: i32,
+        mut eval_block: impl FnMut(i32, i32, i32, i32) -> i32,
+    ) -> i64 {
+        let error_bsize_w = p_width.min(WARP_ERROR_BLOCK);
+        let error_bsize_h = p_height.min(WARP_ERROR_BLOCK);
+        let mut gm_sumerr = 0i64;
+        let mut i = p_row;
+        while i < p_row + p_height {
+            let mut j = p_col;
+            while j < p_col + p_width {
+                let seg_idx = ((i >> WARP_ERROR_BLOCK_LOG) * seg_stride
+                    + (j >> WARP_ERROR_BLOCK_LOG)) as usize;
+                if seg_map[seg_idx] != 0 {
+                    let warp_w = error_bsize_w.min(p_col + ref_width - j);
+                    let warp_h = error_bsize_h.min(p_row + ref_height - i);
+                    gm_sumerr += i64::from(eval_block(j, i, warp_w, warp_h));
+                    if gm_sumerr > best_error {
+                        return i64::MAX;
+                    }
+                }
+                j += WARP_ERROR_BLOCK;
+            }
+            i += WARP_ERROR_BLOCK;
+        }
+        gm_sumerr
+    }
+
+    pub(super) fn seg_frame_err_u8(r: &[u8], dst: &[u8], seg: &[u8], d: &SegFrameDims) -> i64 {
+        segmented_frame_error_u8(
+            r,
+            d.r_stride,
+            dst,
+            d.d_stride,
+            d.pw,
+            d.ph,
+            seg,
+            d.seg_stride,
+        )
+    }
+
+    pub(super) fn seg_frame_err_u16(r: &[u16], dst: &[u16], seg: &[u8], d: &SegFrameDims) -> i64 {
+        segmented_frame_error_u16(
+            r,
+            d.r_stride,
+            dst,
+            d.d_stride,
+            d.pw,
+            d.ph,
+            seg,
+            d.seg_stride,
+        )
+    }
+
+    pub(super) fn eval_warp_grid_u16<'a>(
+        s: &super::WarpEvalSpec,
+        best_error: i64,
+        seg_map: &[u8],
+        mut warp: impl FnMut(&mut [u16; 1024], i32, i32, i32, i32),
+        mut dst_slice: impl FnMut(isize, usize) -> &'a [u16],
+    ) -> i64 {
+        let ds = s.d_st as usize;
+        let bs = WARP_ERROR_BLOCK as usize;
+        let mut tmp = crate::platform::Aligned32([0u16; 1024]);
+        eval_warp_grid_spec(s, best_error, seg_map, |j, i, ww, wh| {
+            warp(&mut tmp.0, j, i, ww, wh);
+            if ww <= 0 || wh <= 0 {
+                return 0;
+            }
+            let (w, h) = (ww as usize, wh as usize);
+            let dp = dst_slice((i * s.d_st + j) as isize, (h - 1) * ds + w);
+            block_sad_u16(&tmp.0, bs, dp, ds, w, h)
+        })
+    }
+
+    pub(super) fn eval_warp_grid_u8<'a>(
+        s: &super::WarpEvalSpec,
+        best_error: i64,
+        seg_map: &[u8],
+        mut warp: impl FnMut(&mut [u8; 1024], i32, i32, i32, i32),
+        mut dst_slice: impl FnMut(isize, usize) -> &'a [u8],
+    ) -> i64 {
+        let ds = s.d_st as usize;
+        let bs = WARP_ERROR_BLOCK as usize;
+        let mut tmp = crate::platform::Aligned32([0u8; 1024]);
+        eval_warp_grid_spec(s, best_error, seg_map, |j, i, ww, wh| {
+            warp(&mut tmp.0, j, i, ww, wh);
+            if ww <= 0 || wh <= 0 {
+                return 0;
+            }
+            let (w, h) = (ww as usize, wh as usize);
+            let dp = dst_slice((i * s.d_st + j) as isize, (h - 1) * ds + w);
+            block_sad_u8(&tmp.0, bs, dp, ds, w, h)
+        })
+    }
+
+    pub(super) fn eval_warp_grid_spec(
+        s: &super::WarpEvalSpec,
+        best_error: i64,
+        seg_map: &[u8],
+        eval_block: impl FnMut(i32, i32, i32, i32) -> i32,
+    ) -> i64 {
+        eval_warp_grid(
+            s.p_col, s.p_row, s.p_w, s.p_h, s.r_w, s.r_h, best_error, seg_map, s.seg_st, eval_block,
+        )
+    }
+
+    pub(super) fn warp_seg_len(
+        p_col: i32,
+        p_row: i32,
+        p_width: i32,
+        p_height: i32,
+        seg_stride: i32,
+    ) -> usize {
+        if p_width <= 0 || p_height <= 0 {
+            return 0;
+        }
+        let stride = usize::try_from(seg_stride).expect("warp_seg_len: seg_stride >= 0");
+        let max_y =
+            usize::try_from((i64::from(p_row) + i64::from(p_height) - 1) >> WARP_ERROR_BLOCK_LOG)
+                .expect("warp_seg_len: max_y >= 0");
+        let max_x =
+            usize::try_from((i64::from(p_col) + i64::from(p_width) - 1) >> WARP_ERROR_BLOCK_LOG)
+                .expect("warp_seg_len: max_x >= 0");
+        max_y
+            .checked_mul(stride)
+            .and_then(|v| v.checked_add(max_x))
+            .and_then(|v| v.checked_add(1))
+            .expect("warp_seg_len overflow")
+    }
+
+    pub(super) fn assert_shear_valid(ok: bool) {
+        if !ok {
+            crate::platform::c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/global_motion.c",
+                476,
+                c"av1_refine_integerized_param"
+            );
+        }
+    }
+
+    pub(super) fn seg_map_dims(
+        width: i32,
+        height: i32,
+        num_inliers: i32,
+    ) -> Option<(usize, usize, usize, usize)> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let w = usize::try_from(width).expect("w > 0");
+        let h = usize::try_from(height).expect("h > 0");
+        let len = w.checked_mul(h).expect("seg map len overflow");
+        let n_in = if num_inliers > 0 {
+            usize::try_from(num_inliers)
+                .expect("n > 0")
+                .checked_mul(2)
+                .expect("inliers overflow")
+        } else {
+            0
+        };
+        Some((w, h, len, n_in))
+    }
 }
 
 pub extern "C-unwind" fn av1_is_enough_erroradvantage(
@@ -366,11 +591,9 @@ pub unsafe extern "C-unwind" fn av1_convert_model_to_params(
     params: *const f64,
     model: *mut WarpedMotionParams,
 ) {
-    let params_arr = &*params.cast::<[f64; 6]>();
-    let wmmat = core::convert_to_params(params_arr);
-    let wmtype = core::get_wmtype(&wmmat);
+    let wmmat = core::convert_to_params(&*params.cast::<[f64; 6]>());
     (&raw mut (*model).wmmat).write(wmmat);
-    (&raw mut (*model).wmtype).write(wmtype);
+    (&raw mut (*model).wmtype).write(core::get_wmtype(&wmmat));
     (&raw mut (*model).invalid).write(0);
 }
 
@@ -391,181 +614,124 @@ pub unsafe extern "C-unwind" fn av1_segmented_frame_error(
     segment_map: *mut u8,
     segment_map_stride: i32,
 ) -> i64 {
-    if p_width <= 0 || p_height <= 0 {
+    let (rs, ds, ss) = (ref_stride, dst_stride, segment_map_stride);
+    let Some(d) = core::segmented_frame_dims(p_width, p_height, rs, ds, ss) else {
         return 0;
-    }
-    let pw = p_width as usize;
-    let ph = p_height as usize;
-    let r_stride = ref_stride as usize;
-    let d_stride = dst_stride as usize;
-    let seg_stride = segment_map_stride as usize;
-    let seg_rows = ((ph - 1) >> (WARP_ERROR_BLOCK_LOG as usize)) + 1;
-    let seg_cols = ((pw - 1) >> (WARP_ERROR_BLOCK_LOG as usize)) + 1;
-    let seg_len = (seg_rows - 1) * seg_stride + seg_cols;
-    let seg_slice = ::core::slice::from_raw_parts(segment_map, seg_len);
-    let r_len = (ph - 1) * r_stride + pw;
-    let d_len = (ph - 1) * d_stride + pw;
-
+    };
+    let seg = ::core::slice::from_raw_parts(segment_map, d.seg_len);
     if use_hbd != 0 {
-        let ref16 = ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(ref_0) as *const u16, r_len);
-        let dst16 = ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(dst) as *const u16, d_len);
-        core::segmented_frame_error_u16(
-            ref16, r_stride, dst16, d_stride, pw, ph, seg_slice, seg_stride,
-        )
+        let r = ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(ref_0) as *const u16, d.r_len);
+        let p = ::core::slice::from_raw_parts(CONVERT_TO_SHORTPTR(dst) as *const u16, d.d_len);
+        core::seg_frame_err_u16(r, p, seg, &d)
     } else {
-        let ref8 = ::core::slice::from_raw_parts(ref_0, r_len);
-        let dst8 = ::core::slice::from_raw_parts(dst, d_len);
-        core::segmented_frame_error_u8(
-            ref8, r_stride, dst8, d_stride, pw, ph, seg_slice, seg_stride,
-        )
+        let r = ::core::slice::from_raw_parts(ref_0, d.r_len);
+        let p = ::core::slice::from_raw_parts(dst, d.d_len);
+        core::seg_frame_err_u8(r, p, seg, &d)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WarpEvalSpec {
+    use_hbd: bool,
+    bd: i32,
+    r_w: i32,
+    r_h: i32,
+    r_st: i32,
+    d_st: i32,
+    p_col: i32,
+    p_row: i32,
+    p_w: i32,
+    p_h: i32,
+    seg_st: i32,
+    seg_len: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_warp_eval_spec(
+    use_hbd: i32,
+    bd: i32,
+    r_w: i32,
+    r_h: i32,
+    r_st: i32,
+    d_w: i32,
+    d_h: i32,
+    d_st: i32,
+    seg_st: i32,
+) -> WarpEvalSpec {
+    let b = ERRORADV_BORDER;
+    let (p_w, p_h) = (d_w - 2 * b, d_h - 2 * b);
+    WarpEvalSpec {
+        use_hbd: use_hbd != 0,
+        bd,
+        r_w,
+        r_h,
+        r_st,
+        d_st,
+        p_col: b,
+        p_row: b,
+        p_w,
+        p_h,
+        seg_st,
+        seg_len: core::warp_seg_len(b, b, p_w, p_h, seg_st),
     }
 }
 
 // SAFETY: caller guarantees `wm` is initialized, `ref_0` and `dst` cover the
-// declared reference and destination dimensions at `r_stride`/`d_stride`
-// (`CONVERT_TO_BYTEPTR`-encoded when `use_hbd != 0`), and `segment_map` covers
-// the block grid at `segment_map_stride`.
+// declared reference and destination dimensions at `spec.r_st`/`spec.d_st`
+// (`CONVERT_TO_BYTEPTR`-encoded when `spec.use_hbd`), and `segment_map` covers
+// the block grid at `spec.seg_st`.
 unsafe fn eval_warp_error(
     wm: &mut WarpedMotionParams,
-    use_hbd: i32,
-    bd: i32,
+    s: &WarpEvalSpec,
     ref_0: *const u8,
-    ref_width: i32,
-    ref_height: i32,
-    ref_stride: i32,
     dst: *const u8,
-    dst_stride: i32,
-    p_col: i32,
-    p_row: i32,
-    p_width: i32,
-    p_height: i32,
     best_error: i64,
     segment_map: *const u8,
-    segment_map_stride: i32,
 ) -> i64 {
     if av1_get_shear_params(wm) == 0 {
         return i64::MAX;
     }
-    let error_bsize_w = p_width.min(WARP_ERROR_BLOCK);
-    let error_bsize_h = p_height.min(WARP_ERROR_BLOCK);
-    let mut gm_sumerr = 0i64;
-
-    if use_hbd != 0 {
-        let ref16 = CONVERT_TO_SHORTPTR(ref_0) as *const u16;
-        let dst16 = CONVERT_TO_SHORTPTR(dst) as *const u16;
-        let mut tmp = Aligned32([0u16; 1024]);
-        let mut conv_params = get_conv_params(0, 0, bd);
-        conv_params.use_dist_wtd_comp_avg = 0;
-
-        let mut i = p_row;
-        while i < p_row + p_height {
-            let mut j = p_col;
-            while j < p_col + p_width {
-                let seg_x = j >> WARP_ERROR_BLOCK_LOG;
-                let seg_y = i >> WARP_ERROR_BLOCK_LOG;
-                if *segment_map.offset((seg_y * segment_map_stride + seg_x) as isize) != 0 {
-                    let warp_w = error_bsize_w.min(p_col + ref_width - j);
-                    let warp_h = error_bsize_h.min(p_row + ref_height - i);
-                    highbd_warp_plane(
-                        wm,
-                        ref16,
-                        ref_width,
-                        ref_height,
-                        ref_stride,
-                        tmp.0.as_mut_ptr(),
-                        j,
-                        i,
-                        warp_w,
-                        warp_h,
-                        WARP_ERROR_BLOCK,
-                        0,
-                        0,
-                        bd,
-                        &raw mut conv_params,
-                    );
-                    if warp_w > 0 && warp_h > 0 {
-                        let d_stride = dst_stride as usize;
-                        let w = warp_w as usize;
-                        let h = warp_h as usize;
-                        let dst_patch = ::core::slice::from_raw_parts(
-                            dst16.offset((i * dst_stride + j) as isize),
-                            (h - 1) * d_stride + w,
-                        );
-                        gm_sumerr += i64::from(core::block_sad_u16(
-                            &tmp.0,
-                            WARP_ERROR_BLOCK as usize,
-                            dst_patch,
-                            d_stride,
-                            w,
-                            h,
-                        ));
-                    }
-                    if gm_sumerr > best_error {
-                        return i64::MAX;
-                    }
-                }
-                j += WARP_ERROR_BLOCK;
-            }
-            i += WARP_ERROR_BLOCK;
-        }
+    let seg = if s.seg_len == 0 {
+        &[][..]
     } else {
-        let mut tmp = Aligned32([0u8; 1024]);
-        let mut conv_params = get_conv_params(0, 0, 8);
-        conv_params.use_dist_wtd_comp_avg = 0;
-
-        let mut i = p_row;
-        while i < p_row + p_height {
-            let mut j = p_col;
-            while j < p_col + p_width {
-                let seg_x = j >> WARP_ERROR_BLOCK_LOG;
-                let seg_y = i >> WARP_ERROR_BLOCK_LOG;
-                if *segment_map.offset((seg_y * segment_map_stride + seg_x) as isize) != 0 {
-                    let warp_w = error_bsize_w.min(p_col + ref_width - j);
-                    let warp_h = error_bsize_h.min(p_row + ref_height - i);
-                    warp_plane(
-                        wm,
-                        ref_0,
-                        ref_width,
-                        ref_height,
-                        ref_stride,
-                        tmp.0.as_mut_ptr(),
-                        j,
-                        i,
-                        warp_w,
-                        warp_h,
-                        WARP_ERROR_BLOCK,
-                        0,
-                        0,
-                        &raw mut conv_params,
-                    );
-                    if warp_w > 0 && warp_h > 0 {
-                        let d_stride = dst_stride as usize;
-                        let w = warp_w as usize;
-                        let h = warp_h as usize;
-                        let dst_patch = ::core::slice::from_raw_parts(
-                            dst.offset((i * dst_stride + j) as isize),
-                            (h - 1) * d_stride + w,
-                        );
-                        gm_sumerr += i64::from(core::block_sad_u8(
-                            &tmp.0,
-                            WARP_ERROR_BLOCK as usize,
-                            dst_patch,
-                            d_stride,
-                            w,
-                            h,
-                        ));
-                    }
-                    if gm_sumerr > best_error {
-                        return i64::MAX;
-                    }
-                }
-                j += WARP_ERROR_BLOCK;
-            }
-            i += WARP_ERROR_BLOCK;
-        }
+        ::core::slice::from_raw_parts(segment_map, s.seg_len)
+    };
+    let (rw, rh, rs, bd, b) = (s.r_w, s.r_h, s.r_st, s.bd, WARP_ERROR_BLOCK);
+    let mut cp = get_conv_params(0, 0, if s.use_hbd { bd } else { 8 });
+    cp.use_dist_wtd_comp_avg = 0;
+    if s.use_hbd {
+        let r16 = CONVERT_TO_SHORTPTR(ref_0) as *const u16;
+        let d16 = CONVERT_TO_SHORTPTR(dst) as *const u16;
+        let w = |t: &mut [u16; 1024], j, i, ww, wh| {
+            let p = t.as_mut_ptr();
+            highbd_warp_plane(
+                wm,
+                r16,
+                rw,
+                rh,
+                rs,
+                p,
+                j,
+                i,
+                ww,
+                wh,
+                b,
+                0,
+                0,
+                bd,
+                &raw mut cp,
+            );
+        };
+        let d = |o, n| ::core::slice::from_raw_parts(d16.offset(o), n);
+        core::eval_warp_grid_u16(s, best_error, seg, w, d)
+    } else {
+        let w = |t: &mut [u8; 1024], j, i, ww, wh| {
+            let p = t.as_mut_ptr();
+            warp_plane(wm, ref_0, rw, rh, rs, p, j, i, ww, wh, b, 0, 0, &raw mut cp);
+        };
+        let d = |o, n| ::core::slice::from_raw_parts(dst.offset(o), n);
+        core::eval_warp_grid_u8(s, best_error, seg, w, d)
     }
-
-    gm_sumerr
 }
 
 // SAFETY: caller guarantees `wm` points to an initialized `WarpedMotionParams`,
@@ -591,52 +757,18 @@ pub unsafe extern "C-unwind" fn av1_refine_integerized_param(
     segment_map_stride: i32,
     gm_erroradv_tr: f64,
 ) -> i64 {
-    let border = ERRORADV_BORDER;
-    let dst_shifted = dst
-        .offset((border * d_stride) as isize)
-        .offset(border as isize);
-    let p_width = d_width - 2 * border;
-    let p_height = d_height - 2 * border;
-    let wm_ref = &mut *wm;
-
-    let (best_error, need_shear_check) = core::refine_integerized_param(
-        wm_ref,
-        wmtype,
-        n_refinements,
-        ref_frame_error,
-        gm_erroradv_tr,
-        |cand, thresh| {
-            eval_warp_error(
-                cand,
-                use_hbd,
-                bd,
-                ref_0,
-                r_width,
-                r_height,
-                r_stride,
-                dst_shifted,
-                d_stride,
-                border,
-                border,
-                p_width,
-                p_height,
-                thresh,
-                segment_map,
-                segment_map_stride,
-            )
-        },
-    );
-
-    if need_shear_check && av1_get_shear_params(wm_ref) == 0 {
-        c_assert!(
-            false,
-            c"0",
-            c"upstream/aom/av1/encoder/global_motion.c",
-            476,
-            c"av1_refine_integerized_param"
-        );
+    let (rw, rh, rs) = (r_width, r_height, r_stride);
+    let (dw, dh, ds, ss) = (d_width, d_height, d_stride, segment_map_stride);
+    let spec = build_warp_eval_spec(use_hbd, bd, rw, rh, rs, dw, dh, ds, ss);
+    let dst_s = dst.offset((ERRORADV_BORDER * ds + ERRORADV_BORDER) as isize);
+    let w = &mut *wm;
+    let f = |c: &mut _, t| eval_warp_error(c, &spec, ref_0, dst_s, t, segment_map);
+    let (nr, re, tr) = (n_refinements, ref_frame_error, gm_erroradv_tr);
+    let (best, chk) = core::refine_integerized_param(w, wmtype, nr, re, tr, f);
+    if chk {
+        core::assert_shear_valid(av1_get_shear_params(w) != 0);
     }
-    best_error
+    best
 }
 
 // SAFETY: caller guarantees `width >= 0`, `height >= 0`, `segment_map` points
@@ -650,22 +782,17 @@ pub unsafe extern "C-unwind" fn av1_compute_feature_segmentation_map(
     inliers: *mut i32,
     num_inliers: i32,
 ) {
-    if width <= 0 || height <= 0 {
+    let Some((w, h, len, n)) = core::seg_map_dims(width, height, num_inliers) else {
         return;
-    }
-    let w = width as usize;
-    let h = height as usize;
-    let len = w * h;
-    // Zero-initialize before slicing so uninitialized `aom_malloc` storage is
-    // sound under `-Zmiri-recursive-validation`.
+    };
     segment_map.write_bytes(0, len);
-    let seg_slice = ::core::slice::from_raw_parts_mut(segment_map, len);
-    let inlier_slice = if num_inliers > 0 {
-        ::core::slice::from_raw_parts(inliers, (num_inliers as usize) * 2)
+    let seg = ::core::slice::from_raw_parts_mut(segment_map, len);
+    let inl = if n > 0 {
+        ::core::slice::from_raw_parts(inliers, n)
     } else {
         &[]
     };
-    core::compute_feature_segmentation_map(seg_slice, w, h, inlier_slice);
+    core::compute_feature_segmentation_map(seg, w, h, inl);
 }
 
 #[cfg(test)]
@@ -741,5 +868,23 @@ mod tests {
         assert_eq!(av1_is_enough_erroradvantage(0.5, 1000, 0.65), 1);
         assert_eq!(av1_is_enough_erroradvantage(0.7, 1000, 0.65), 0);
         assert_eq!(av1_is_enough_erroradvantage(0.5, 50_000, 0.65), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "ref_stride >= 0")]
+    fn segmented_frame_dims_rejects_negative_stride() {
+        let _ = core::segmented_frame_dims(32, 32, -1, 32, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "warp_seg_len: seg_stride >= 0")]
+    fn warp_seg_len_rejects_negative_stride() {
+        let _ = core::warp_seg_len(0, 0, 64, 64, -1);
+    }
+
+    #[test]
+    fn warp_seg_len_handles_large_i32_without_overflow() {
+        let len = core::warp_seg_len(0, i32::MAX - 10, 64, 64, 1);
+        assert!(len > 0);
     }
 }

@@ -204,6 +204,93 @@ mod core {
             ne.level = noise_estimate_extract_level(ne.value, ne.thresh);
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn should_run_noise_estimate(
+        ne: &mut NOISE_ESTIMATE,
+        oxcf: &AV1EncoderConfig,
+        rc: &RATE_CONTROL,
+        svc: &SVC,
+        use_hbd: i32,
+        resize_pending: bool,
+        use_svc: i32,
+        has_last_source: bool,
+        frame_number: u32,
+        width: i32,
+        height: i32,
+    ) -> bool {
+        ne.enabled = should_enable_noise_estimation(
+            use_hbd,
+            oxcf.pass,
+            oxcf.rc_cfg.mode,
+            oxcf.q_cfg.aq_mode,
+            oxcf.speed,
+            resize_pending,
+            use_svc,
+            oxcf.tune_cfg.content,
+            width,
+            height,
+        );
+        let frame_counter = if svc.number_spatial_layers > 1 {
+            svc.current_superframe as i32
+        } else {
+            frame_number as i32
+        };
+        if ne.enabled == 0
+            || frame_counter % FRAME_PERIOD != 0
+            || !has_last_source
+            || (svc.number_spatial_layers == 1 && (ne.last_w != width || ne.last_h != height))
+        {
+            if has_last_source {
+                ne.last_w = width;
+                ne.last_h = height;
+            }
+            return false;
+        }
+        let low_res = width <= 352 && height <= 288;
+        if frame_counter > 60
+            && svc.num_encoded_top_layer > 1
+            && rc.frames_since_key > svc.number_spatial_layers
+            && svc.spatial_layer_id == svc.number_spatial_layers - 1
+            && rc.avg_frame_low_motion < if low_res { 60 } else { 40 }
+        {
+            ne.level = kLowLow;
+            ne.count = 0;
+            ne.num_frames_estimate = 10;
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn run_noise_estimate_hist(
+        ne: &mut NOISE_ESTIMATE,
+        consec_zero_mv: &[u8],
+        high_source_sad: bool,
+        width: i32,
+        height: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+        mut eval_var_16x16: impl FnMut(i32, i32) -> u32,
+    ) {
+        let mut hist = [0u32; MAX_VAR_HIST_BINS as usize];
+        let half_cols = (mi_cols >> 1) as usize;
+        if is_frame_low_motion(consec_zero_mv, mi_rows, mi_cols) && !high_source_sad {
+            let mut mi_row = 0i32;
+            while mi_row < mi_rows - 3 {
+                let mut mi_col = 0i32;
+                while mi_col < mi_cols - 3 {
+                    if min_consec_zeromv_16x16(consec_zero_mv, mi_row, mi_col, half_cols)
+                        > THRESH_CONSEC_ZEROMV
+                    {
+                        record_variance_bin(&mut hist, eval_var_16x16(mi_row, mi_col));
+                    }
+                    mi_col += 8;
+                }
+                mi_row += 8;
+            }
+        }
+        finalize_noise_estimate(ne, &mut hist, width, height);
+    }
 }
 
 // SAFETY: caller guarantees `ne` is valid for writes (it may be uninitialized).
@@ -219,7 +306,7 @@ pub unsafe extern "C-unwind" fn av1_noise_estimate_init(
 pub unsafe extern "C-unwind" fn av1_noise_estimate_extract_level(
     ne: *mut NOISE_ESTIMATE,
 ) -> NOISE_LEVEL {
-    core::noise_estimate_extract_level((*ne).value, (*ne).thresh)
+    core::noise_estimate_extract_level(*(&raw const (*ne).value), *(&raw const (*ne).thresh))
 }
 
 // SAFETY: caller guarantees `cpi` points to an initialized `AV1_COMP` with valid
@@ -227,111 +314,39 @@ pub unsafe extern "C-unwind" fn av1_noise_estimate_extract_level(
 // `(mi_rows * mi_cols) >> 2` initialized entries when active), and valid
 // `last_source` y-plane when non-null.
 pub unsafe extern "C-unwind" fn av1_update_noise_estimate(cpi: *mut AV1_COMP) {
-    let resize_pending = is_frame_resize_pending(cpi) != 0;
-    let cm = &raw const (*cpi).common;
-    let mi_rows = (*cm).mi_params.mi_rows;
-    let mi_cols = (*cm).mi_params.mi_cols;
-    let width = (*cm).width;
-    let height = (*cm).height;
-    let enabled = core::should_enable_noise_estimation(
-        i32::from((*(*cm).seq_params).use_highbitdepth),
-        (*cpi).oxcf.pass,
-        (*cpi).oxcf.rc_cfg.mode,
-        (*cpi).oxcf.q_cfg.aq_mode,
-        (*cpi).oxcf.speed,
-        resize_pending,
-        (*(*cpi).ppi).use_svc,
-        (*cpi).oxcf.tune_cfg.content,
-        width,
-        height,
-    );
-
-    let ne = &mut (*cpi).noise_estimate;
-    ne.enabled = enabled;
-
-    let last_source = (*cpi).last_source;
-    let frame_counter = if (*cpi).svc.number_spatial_layers > 1 {
-        (*cpi).svc.current_superframe as i32
-    } else {
-        (*cm).current_frame.frame_number as i32
-    };
-
-    if ne.enabled == 0
-        || frame_counter % core::FRAME_PERIOD != 0
-        || last_source.is_null()
-        || ((*cpi).svc.number_spatial_layers == 1 && (ne.last_w != width || ne.last_h != height))
-    {
-        if !last_source.is_null() {
-            ne.last_w = width;
-            ne.last_h = height;
-        }
+    let rp = is_frame_resize_pending(cpi) != 0;
+    let (cm, ppi) = (&raw const (*cpi).common, *(&raw const (*cpi).ppi));
+    let ls = *(&raw const (*cpi).last_source);
+    let ne = &mut *(&raw mut (*cpi).noise_estimate);
+    let (w, h) = (*(&raw const (*cm).width), *(&raw const (*cm).height));
+    let (ox, rc) = (&*(&raw const (*cpi).oxcf), &*(&raw const (*cpi).rc));
+    let svc = &*(&raw const (*cpi).svc);
+    let hbd = i32::from(*(&raw const (**(&raw const (*cm).seq_params)).use_highbitdepth));
+    let usvc = *(&raw const (*ppi).use_svc);
+    let fno = *(&raw const (*cm).current_frame.frame_number);
+    if !core::should_run_noise_estimate(ne, ox, rc, svc, hbd, rp, usvc, !ls.is_null(), fno, w, h) {
         return;
     }
-
-    let low_res = width <= 352 && height <= 288;
-    if frame_counter > 60
-        && (*cpi).svc.num_encoded_top_layer > 1
-        && (*cpi).rc.frames_since_key > (*cpi).svc.number_spatial_layers
-        && (*cpi).svc.spatial_layer_id == (*cpi).svc.number_spatial_layers - 1
-        && (*cpi).rc.avg_frame_low_motion < if low_res { 60 } else { 40 }
-    {
-        ne.level = kLowLow;
-        ne.count = 0;
-        ne.num_frames_estimate = 10;
-        return;
-    }
-
-    let mut hist = [0u32; MAX_VAR_HIST_BINS as usize];
-    let half_cols = (mi_cols >> 1) as usize;
-    let consec_len = ((mi_rows * mi_cols) >> 2) as usize;
-    let consec_zero_mv = if consec_len > 0 {
-        ::core::slice::from_raw_parts((*cpi).consec_zero_mv, consec_len)
+    let mr = *(&raw const (*cm).mi_params.mi_rows);
+    let mc = *(&raw const (*cm).mi_params.mi_cols);
+    let n = usize::try_from((i64::from(mr) * i64::from(mc)) >> 2).expect("consec_zero_mv len");
+    let cz = if n > 0 {
+        ::core::slice::from_raw_parts(*(&raw const (*cpi).consec_zero_mv), n)
     } else {
         &[]
     };
-    let frame_low_motion = core::is_frame_low_motion(consec_zero_mv, mi_rows, mi_cols);
-    let high_source_sad = (*cpi).rc.high_source_sad != 0;
-
-    if frame_low_motion && !high_source_sad {
-        let src_y_base = (*(*cpi).source).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-        let src_ystride = (*(*cpi).source).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-        let last_src_y_base = (*last_source).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
-        let last_src_ystride = (*last_source).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-        let vf = (*(*cpi).ppi).fn_ptr[BLOCK_16X16 as usize]
-            .vf
-            .expect("non-null function pointer");
-
-        let mut mi_row = 0i32;
-        while mi_row < mi_rows - 3 {
-            let mut mi_col = 0i32;
-            while mi_col < mi_cols - 3 {
-                let consec_zeromv =
-                    core::min_consec_zeromv_16x16(consec_zero_mv, mi_row, mi_col, half_cols);
-                if consec_zeromv > core::THRESH_CONSEC_ZEROMV {
-                    let src_y = src_y_base.offset(
-                        ((mi_row as isize) * 4) * (src_ystride as isize) + (mi_col as isize) * 4,
-                    );
-                    let last_src_y = last_src_y_base.offset(
-                        ((mi_row as isize) * 4) * (last_src_ystride as isize)
-                            + (mi_col as isize) * 4,
-                    );
-                    let mut sse = 0u32;
-                    let variance = vf(
-                        src_y,
-                        src_ystride,
-                        last_src_y,
-                        last_src_ystride,
-                        &raw mut sse,
-                    );
-                    core::record_variance_bin(&mut hist, variance);
-                }
-                mi_col += 8;
-            }
-            mi_row += 8;
-        }
-    }
-
-    core::finalize_noise_estimate(ne, &mut hist, width, height);
+    let src = *(&raw const (*cpi).source);
+    let vf = (*(&raw const (*ppi).fn_ptr[BLOCK_16X16 as usize].vf)).expect("non-null");
+    let sb = (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
+    let ss = (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+    let lb = (*ls).c2rust_unnamed_4.c2rust_unnamed.y_buffer;
+    let ls_ = (*ls).c2rust_unnamed_3.c2rust_unnamed.y_stride;
+    core::run_noise_estimate_hist(ne, cz, rc.high_source_sad != 0, w, h, mr, mc, |r, c| {
+        let (mut sse, r4, c4) = (0u32, r as isize * 4, c as isize * 4);
+        let sp = sb.offset(r4 * ss as isize + c4);
+        let lp = lb.offset(r4 * ls_ as isize + c4);
+        vf(sp, ss, lp, ls_, &raw mut sse)
+    });
 }
 
 #[cfg(test)]

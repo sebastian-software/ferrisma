@@ -15,7 +15,7 @@ use core::mem::MaybeUninit;
 
 use crate::av1::common::av1_txfm::{
     av1_txfm_stage_num_list, av1_txfm_type_ls, flip_cfg, get_rect_tx_log_ratio, get_txh_idx,
-    get_txw_idx, round_shift, round_shift_array, set_flip_cfg, NewSqrt2,
+    get_txw_idx, round_shift, round_shift_array, NewSqrt2,
 };
 use crate::av1::common::common_data::{htx_tab, tx_size_high, tx_size_wide, vtx_tab};
 use crate::av1::encoder::av1_fwd_txfm1d::{
@@ -351,50 +351,27 @@ pub(crate) fn fwd_txfm2d_slice(
     );
 }
 
-// SAFETY: caller guarantees `cfg` points to a readable `TXFM_2D_FLIP_CFG`
-// whose `shift` points to at least 2 readable `i8` values, `stage_range_col`
-// points to at least `cfg.stage_num_col.min(MAX_TXFM_STAGE_NUM)` writable
-// (possibly uninitialized) `i8` values, and `stage_range_row` points to at
-// least `cfg.stage_num_row.min(MAX_TXFM_STAGE_NUM)` writable `i8` values.
-pub unsafe extern "C-unwind" fn av1_gen_fwd_stage_range(
-    stage_range_col: *mut i8,
-    stage_range_row: *mut i8,
-    cfg: *const TXFM_2D_FLIP_CFG,
+fn gen_fwd_stage_range_slices(
+    stage_range_col: &mut [MaybeUninit<i8>],
+    stage_range_row: &mut [MaybeUninit<i8>],
+    shift: [i8; 2],
+    cfg_col: &[i8],
+    cfg_row: &[i8],
     bd: i32,
 ) {
-    let c = &*cfg;
-    let shift0 = i32::from(c.shift.read());
-    let shift1 = i32::from(c.shift.add(1).read());
-    let n_col = c.stage_num_col.clamp(0, MAX_TXFM_STAGE_NUM) as usize;
-    let n_row = c.stage_num_row.clamp(0, MAX_TXFM_STAGE_NUM) as usize;
-    for i in 0..n_col {
-        stage_range_col
-            .add(i)
-            .write((i32::from(c.stage_range_col[i]) + shift0 + bd + 1) as i8);
+    let shift0 = i32::from(shift[0]);
+    let shift1 = i32::from(shift[1]);
+    for (dst, &src) in stage_range_col.iter_mut().zip(cfg_col) {
+        dst.write((i32::from(src) + shift0 + bd + 1) as i8);
     }
-    for i in 0..n_row {
-        stage_range_row
-            .add(i)
-            .write((i32::from(c.stage_range_row[i]) + shift0 + shift1 + bd + 1) as i8);
+    for (dst, &src) in stage_range_row.iter_mut().zip(cfg_row) {
+        dst.write((i32::from(src) + shift0 + shift1 + bd + 1) as i8);
     }
 }
 
-// SAFETY: caller guarantees `cfg` is a non-null, writable (possibly
-// uninitialized) pointer to `TXFM_2D_FLIP_CFG`.
-pub unsafe extern "C-unwind" fn av1_get_fwd_txfm_cfg(
-    tx_type: TX_TYPE,
-    tx_size: TX_SIZE,
-    cfg: *mut TXFM_2D_FLIP_CFG,
-) {
-    c_assert!(
-        !cfg.is_null(),
-        c"cfg != NULL",
-        c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
-        412,
-        c"av1_get_fwd_txfm_cfg"
-    );
+fn build_raw_fwd_txfm_cfg(tx_type: TX_TYPE, tx_size: TX_SIZE) -> TXFM_2D_FLIP_CFG {
     let safe_cfg = get_fwd_txfm_cfg(tx_type, tx_size);
-    cfg.write(TXFM_2D_FLIP_CFG {
+    TXFM_2D_FLIP_CFG {
         tx_size: safe_cfg.tx_size,
         ud_flip: i32::from(safe_cfg.ud_flip),
         lr_flip: i32::from(safe_cfg.lr_flip),
@@ -407,8 +384,49 @@ pub unsafe extern "C-unwind" fn av1_get_fwd_txfm_cfg(
         txfm_type_row: safe_cfg.txfm_type_row,
         stage_num_col: safe_cfg.stage_num_col as i32,
         stage_num_row: safe_cfg.stage_num_row as i32,
-    });
-    set_flip_cfg(tx_type, cfg);
+    }
+}
+
+#[inline(always)]
+fn assert_cfg_non_null(non_null: bool) {
+    c_assert!(
+        non_null,
+        c"cfg != NULL",
+        c"upstream/aom/av1/encoder/av1_fwd_txfm2d.c",
+        412,
+        c"av1_get_fwd_txfm_cfg"
+    );
+}
+
+// SAFETY: caller guarantees `cfg` points to a readable `TXFM_2D_FLIP_CFG`
+// whose `shift` points to at least 2 readable `i8` values, `stage_range_col`
+// points to at least `cfg.stage_num_col.min(MAX_TXFM_STAGE_NUM)` writable
+// (possibly uninitialized) `i8` values, and `stage_range_row` points to at
+// least `cfg.stage_num_row.min(MAX_TXFM_STAGE_NUM)` writable `i8` values.
+pub unsafe extern "C-unwind" fn av1_gen_fwd_stage_range(
+    stage_range_col: *mut i8,
+    stage_range_row: *mut i8,
+    cfg: *const TXFM_2D_FLIP_CFG,
+    bd: i32,
+) {
+    let (c, m) = (&*cfg, MAX_TXFM_STAGE_NUM);
+    let nc = c.stage_num_col.clamp(0, m) as usize;
+    let nr = c.stage_num_row.clamp(0, m) as usize;
+    let dc = core::slice::from_raw_parts_mut(stage_range_col.cast(), nc);
+    let dr = core::slice::from_raw_parts_mut(stage_range_row.cast(), nr);
+    let sh = c.shift.cast::<[i8; 2]>().read();
+    gen_fwd_stage_range_slices(dc, dr, sh, &c.stage_range_col, &c.stage_range_row, bd);
+}
+
+// SAFETY: caller guarantees `cfg` is a non-null, writable (possibly
+// uninitialized) pointer to `TXFM_2D_FLIP_CFG`.
+pub unsafe extern "C-unwind" fn av1_get_fwd_txfm_cfg(
+    tx_type: TX_TYPE,
+    tx_size: TX_SIZE,
+    cfg: *mut TXFM_2D_FLIP_CFG,
+) {
+    assert_cfg_non_null(!cfg.is_null());
+    cfg.write(build_raw_fwd_txfm_cfg(tx_type, tx_size));
 }
 
 // SAFETY: caller guarantees `input` points to `H` readable rows of `W` `i16`
@@ -424,20 +442,12 @@ unsafe fn fwd_txfm2d_raw<const W: usize, const H: usize, const N: usize, const B
     tx_size: TX_SIZE,
     bd: i32,
 ) {
-    debug_assert_eq!(W * H, N);
-    let out_w = W.min(32);
-    let out_h = H.min(32);
-    debug_assert_eq!(W * out_h, BUF_N);
-
-    let mut src = [0i16; N];
-    let stride = stride as isize;
+    let (mut src, mut buf) = ([0i16; N], [0i32; BUF_N]);
     for r in 0..H {
-        let row = core::slice::from_raw_parts(input.offset(r as isize * stride), W);
-        src[r * W..(r + 1) * W].copy_from_slice(row);
+        let p = input.offset(r as isize * stride as isize);
+        src[r * W..(r + 1) * W].copy_from_slice(core::slice::from_raw_parts(p, W));
     }
-
-    let mut buf = [0i32; BUF_N];
-    let out = core::slice::from_raw_parts_mut(output.cast::<MaybeUninit<i32>>(), out_w * out_h);
+    let out = core::slice::from_raw_parts_mut(output.cast(), W.min(32) * H.min(32));
     fwd_txfm2d_compute_with_buf(&src, W, out, &mut buf, tx_type, tx_size, bd);
 }
 

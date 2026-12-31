@@ -22,7 +22,6 @@ use crate::aom_scale::generic::yv12config::{
 };
 use crate::av1::encoder::extend::av1_copy_and_extend_frame;
 use crate::av1::encoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
@@ -30,8 +29,12 @@ mod core_impl {
     use core::ffi::CStr;
 
     use crate::aom_dsp::aom_dsp_common::clamp;
-    use crate::av1::encoder::types::{MAX_PRE_FRAMES, MAX_TOTAL_BUFFERS};
+    use crate::av1::encoder::types::{
+        lookahead_ctx, lookahead_entry, COMPRESSOR_STAGE, ENCODE_STAGE, LAP_STAGE, MAX_PRE_FRAMES,
+        MAX_TOTAL_BUFFERS,
+    };
     use crate::platform::c_assert;
+    use crate::types::aom_enc_frame_flags_t;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) struct LookaheadInitPlan {
@@ -216,6 +219,102 @@ mod core_impl {
         );
         value
     }
+
+    #[inline]
+    pub(super) fn assert_ctx_non_null(non_null: bool, line: u32, func: &CStr) {
+        c_assert!(
+            non_null,
+            c"ctx != NULL",
+            c"upstream/aom/av1/encoder/lookahead.c",
+            line,
+            func
+        );
+    }
+
+    pub(super) fn init_ctx_fields(ctx: &mut lookahead_ctx, plan: &LookaheadInitPlan) {
+        ctx.max_sz = plan.max_sz;
+        ctx.push_frame_count = 0;
+        ctx.max_pre_frames = plan.max_pre_frames;
+        ctx.read_ctxs[ENCODE_STAGE as usize].pop_sz = plan.encode_pop_sz;
+        ctx.read_ctxs[ENCODE_STAGE as usize].valid = 1;
+        if plan.lap_valid != 0 {
+            ctx.read_ctxs[LAP_STAGE as usize].pop_sz = plan.lap_pop_sz;
+            ctx.read_ctxs[LAP_STAGE as usize].valid = 1;
+        }
+    }
+
+    pub(super) fn reserve_push_slot(ctx: &mut lookahead_ctx) -> Option<usize> {
+        let enc = &ctx.read_ctxs[ENCODE_STAGE as usize];
+        if !can_push(enc.valid, enc.sz, ctx.max_pre_frames, ctx.max_sz) {
+            return None;
+        }
+        ctx.read_ctxs[ENCODE_STAGE as usize].sz += 1;
+        if ctx.read_ctxs[LAP_STAGE as usize].valid != 0 {
+            ctx.read_ctxs[LAP_STAGE as usize].sz += 1;
+        }
+        let (slot, next_write_idx) = advance_ring_index(ctx.write_idx, ctx.max_sz);
+        ctx.write_idx = next_write_idx;
+        Some(slot)
+    }
+
+    pub(super) fn write_push_meta(
+        entry: &mut lookahead_entry,
+        ts_start: i64,
+        ts_end: i64,
+        flags: aom_enc_frame_flags_t,
+        push_frame_count: &mut i32,
+    ) {
+        entry.ts_start = ts_start;
+        entry.ts_end = ts_end;
+        entry.display_idx = *push_frame_count;
+        entry.flags = flags;
+        *push_frame_count += 1;
+    }
+
+    pub(super) fn pop_slot_from_ctx(
+        ctx: &mut lookahead_ctx,
+        drain: i32,
+        stage: COMPRESSOR_STAGE,
+    ) -> Option<usize> {
+        let r = &mut ctx.read_ctxs[stage as usize];
+        let (slot, next_read_idx, next_sz) =
+            plan_pop(r.valid, r.sz, r.pop_sz, r.read_idx, ctx.max_sz, drain)?;
+        r.read_idx = next_read_idx;
+        r.sz = next_sz;
+        Some(slot)
+    }
+
+    pub(super) fn peek_slot_from_ctx(
+        ctx: &lookahead_ctx,
+        index: i32,
+        stage: COMPRESSOR_STAGE,
+    ) -> Option<usize> {
+        let r = &ctx.read_ctxs[stage as usize];
+        peek_slot(
+            r.valid,
+            r.sz,
+            r.read_idx,
+            ctx.max_sz,
+            ctx.max_pre_frames,
+            index,
+        )
+    }
+
+    pub(super) fn depth_from_ctx(ctx: Option<&lookahead_ctx>, stage: COMPRESSOR_STAGE) -> i32 {
+        assert_ctx_non_null(ctx.is_some(), 209, c"av1_lookahead_depth");
+        let r = &ctx.unwrap().read_ctxs[stage as usize];
+        checked_read_ctx_value(r.valid, r.sz, 212, c"av1_lookahead_depth")
+    }
+
+    pub(super) fn pop_sz_from_ctx(ctx: Option<&lookahead_ctx>, stage: COMPRESSOR_STAGE) -> i32 {
+        assert_ctx_non_null(ctx.is_some(), 217, c"av1_lookahead_pop_sz");
+        let r = &ctx.unwrap().read_ctxs[stage as usize];
+        checked_read_ctx_value(r.valid, r.pop_sz, 220, c"av1_lookahead_pop_sz")
+    }
+}
+
+fn classify_yv12_dims(s: [i32; 4], d: [i32; 4]) -> core_impl::DimChange {
+    core_impl::classify_dim_change(s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3])
 }
 
 // SAFETY: caller guarantees `ctx` is either null or was allocated by `av1_lookahead_init`
@@ -224,10 +323,9 @@ pub unsafe extern "C-unwind" fn av1_lookahead_destroy(ctx: *mut lookahead_ctx) {
     if ctx.is_null() {
         return;
     }
-    let buf = (&raw const (*ctx).buf).read();
+    let buf = *(&raw const (*ctx).buf);
     if !buf.is_null() {
-        let max_sz = (&raw const (*ctx).max_sz).read();
-        for i in 0..max_sz as usize {
+        for i in 0..*(&raw const (*ctx).max_sz) as usize {
             aom_free_frame_buffer(&raw mut (*buf.add(i)).img);
         }
         aom_free(buf.cast());
@@ -256,51 +354,32 @@ pub unsafe extern "C-unwind" fn av1_lookahead_init(
     if ctx.is_null() {
         return ptr::null_mut();
     }
-    (&raw mut (*ctx).max_sz).write(plan.max_sz);
-    (&raw mut (*ctx).push_frame_count).write(0);
-    (&raw mut (*ctx).max_pre_frames).write(plan.max_pre_frames);
-    (&raw mut (*ctx).read_ctxs[ENCODE_STAGE as usize].pop_sz).write(plan.encode_pop_sz);
-    (&raw mut (*ctx).read_ctxs[ENCODE_STAGE as usize].valid).write(1);
-    if plan.lap_valid != 0 {
-        (&raw mut (*ctx).read_ctxs[LAP_STAGE as usize].pop_sz).write(plan.lap_pop_sz);
-        (&raw mut (*ctx).read_ctxs[LAP_STAGE as usize].valid).write(1);
-    }
-    let buf =
-        aom_calloc(plan.max_sz as usize, size_of::<lookahead_entry>()) as *mut lookahead_entry;
-    (&raw mut (*ctx).buf).write(buf);
+    core_impl::init_ctx_fields(&mut *ctx, &plan);
+    let n = plan.max_sz as usize;
+    let buf = aom_calloc(n, size_of::<lookahead_entry>()) as *mut lookahead_entry;
+    *(&raw mut (*ctx).buf) = buf;
     if buf.is_null() {
         av1_lookahead_destroy(ctx);
         return ptr::null_mut();
     }
-    for i in 0..plan.max_sz as usize {
-        if aom_realloc_frame_buffer(
-            &raw mut (*buf.add(i)).img,
-            width,
-            height,
-            subsampling_x,
-            subsampling_y,
-            use_highbitdepth,
-            border_in_pixels,
-            byte_alignment,
-            ptr::null_mut(),
-            None,
-            ptr::null_mut(),
-            alloc_pyramid,
-            0,
-        ) != 0
-        {
-            av1_lookahead_destroy(ctx);
-            return ptr::null_mut();
-        }
+    let (w, h, sx, sy) = (width, height, subsampling_x, subsampling_y);
+    let (hbd, bp) = (use_highbitdepth, border_in_pixels);
+    let (ba, ap) = (byte_alignment, alloc_pyramid);
+    let (n0, n1) = (ptr::null_mut(), ptr::null_mut());
+    if !(0..n).all(|i| {
+        let img = &raw mut (*buf.add(i)).img;
+        aom_realloc_frame_buffer(img, w, h, sx, sy, hbd, bp, ba, n0, None, n1, ap, 0) == 0
+    }) {
+        av1_lookahead_destroy(ctx);
+        return ptr::null_mut();
     }
     ctx
 }
 
 // SAFETY: caller guarantees `ctx` points to an initialized `lookahead_ctx`.
 pub unsafe extern "C-unwind" fn av1_lookahead_full(ctx: *const lookahead_ctx) -> i32 {
-    let sz = (&raw const (*ctx).read_ctxs[ENCODE_STAGE as usize].sz).read();
-    let pop_sz = (&raw const (*ctx).read_ctxs[ENCODE_STAGE as usize].pop_sz).read();
-    core_impl::is_full(sz, pop_sz)
+    let r = &raw const (*ctx).read_ctxs[ENCODE_STAGE as usize];
+    core_impl::is_full(*(&raw const (*r).sz), *(&raw const (*r).pop_sz))
 }
 
 // SAFETY: caller guarantees `ctx` points to an initialized `lookahead_ctx` with
@@ -315,94 +394,52 @@ pub unsafe extern "C-unwind" fn av1_lookahead_push(
     alloc_pyramid: bool,
     flags: aom_enc_frame_flags_t,
 ) -> i32 {
-    let width = (&raw const (*src).c2rust_unnamed_1.c2rust_unnamed.y_crop_width).read();
-    let height = (&raw const (*src).c2rust_unnamed_2.c2rust_unnamed.y_crop_height).read();
-    let uv_width = (&raw const (*src).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width).read();
-    let uv_height = (&raw const (*src).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height).read();
-    let subsampling_x = (&raw const (*src).subsampling_x).read();
-    let subsampling_y = (&raw const (*src).subsampling_y).read();
-
-    let encode_valid = (&raw const (*ctx).read_ctxs[ENCODE_STAGE as usize].valid).read();
-    let encode_sz = (&raw const (*ctx).read_ctxs[ENCODE_STAGE as usize].sz).read();
-    let max_pre_frames = (&raw const (*ctx).max_pre_frames).read();
-    let max_sz = (&raw const (*ctx).max_sz).read();
-    if !core_impl::can_push(encode_valid, encode_sz, max_pre_frames, max_sz) {
+    let Some(slot) = core_impl::reserve_push_slot(&mut *ctx) else {
         return 1;
-    }
-
-    (&raw mut (*ctx).read_ctxs[ENCODE_STAGE as usize].sz).write(encode_sz + 1);
-    if (&raw const (*ctx).read_ctxs[LAP_STAGE as usize].valid).read() != 0 {
-        let lap_sz = (&raw const (*ctx).read_ctxs[LAP_STAGE as usize].sz).read();
-        (&raw mut (*ctx).read_ctxs[LAP_STAGE as usize].sz).write(lap_sz + 1);
-    }
-
-    let write_idx = (&raw const (*ctx).write_idx).read();
-    let (slot, next_write_idx) = core_impl::advance_ring_index(write_idx, max_sz);
-    (&raw mut (*ctx).write_idx).write(next_write_idx);
-    let buf = (&raw const (*ctx).buf).read().add(slot);
-
-    let dst_w = (&raw const (*buf).img.c2rust_unnamed_1.c2rust_unnamed.y_crop_width).read();
-    let dst_h = (&raw const (*buf).img.c2rust_unnamed_2.c2rust_unnamed.y_crop_height).read();
-    let dst_uv_w = (&raw const (*buf).img.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width).read();
-    let dst_uv_h = (&raw const (*buf).img.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height).read();
-
-    match core_impl::classify_dim_change(
-        width, height, uv_width, uv_height, dst_w, dst_h, dst_uv_w, dst_uv_h,
-    ) {
+    };
+    let buf = (*(&raw const (*ctx).buf)).add(slot);
+    let (s, d) = (&*src, &raw mut (*buf).img);
+    let sw = s.c2rust_unnamed_1.c2rust_unnamed;
+    let sh = s.c2rust_unnamed_2.c2rust_unnamed;
+    let dw = (*d).c2rust_unnamed_1.c2rust_unnamed;
+    let dh = (*d).c2rust_unnamed_2.c2rust_unnamed;
+    let sd = [
+        sw.y_crop_width,
+        sh.y_crop_height,
+        sw.uv_crop_width,
+        sh.uv_crop_height,
+    ];
+    let dd = [
+        dw.y_crop_width,
+        dh.y_crop_height,
+        dw.uv_crop_width,
+        dh.uv_crop_height,
+    ];
+    match classify_yv12_dims(sd, dd) {
         core_impl::DimChange::Larger => {
-            let mut new_img: YV12_BUFFER_CONFIG = MaybeUninit::zeroed().assume_init();
-            if aom_alloc_frame_buffer(
-                &raw mut new_img,
-                width,
-                height,
-                subsampling_x,
-                subsampling_y,
-                use_highbitdepth,
-                AOM_BORDER_IN_PIXELS,
-                0,
-                alloc_pyramid,
-                0,
-            ) != 0
-            {
+            let mut ni: YV12_BUFFER_CONFIG = MaybeUninit::zeroed().assume_init();
+            let (w, h) = (sw.y_crop_width, sh.y_crop_height);
+            let (sx, sy) = (s.subsampling_x, s.subsampling_y);
+            let (hbd, ap, bp) = (use_highbitdepth, alloc_pyramid, AOM_BORDER_IN_PIXELS);
+            if aom_alloc_frame_buffer(&raw mut ni, w, h, sx, sy, hbd, bp, 0, ap, 0) != 0 {
                 return 1;
             }
-            aom_free_frame_buffer(&raw mut (*buf).img);
-            (&raw mut (*buf).img).write(new_img);
+            (aom_free_frame_buffer(d), d.write(ni));
         }
         core_impl::DimChange::SmallerOrEqual => {
-            (&raw mut (*buf).img.c2rust_unnamed.c2rust_unnamed.y_width)
-                .write((&raw const (*src).c2rust_unnamed.c2rust_unnamed.y_width).read());
-            (&raw mut (*buf).img.c2rust_unnamed_0.c2rust_unnamed.y_height)
-                .write((&raw const (*src).c2rust_unnamed_0.c2rust_unnamed.y_height).read());
-            (&raw mut (*buf).img.c2rust_unnamed.c2rust_unnamed.uv_width)
-                .write((&raw const (*src).c2rust_unnamed.c2rust_unnamed.uv_width).read());
-            (&raw mut (*buf).img.c2rust_unnamed_0.c2rust_unnamed.uv_height)
-                .write((&raw const (*src).c2rust_unnamed_0.c2rust_unnamed.uv_height).read());
-            (&raw mut (*buf).img.c2rust_unnamed_1.c2rust_unnamed.y_crop_width).write(width);
-            (&raw mut (*buf).img.c2rust_unnamed_2.c2rust_unnamed.y_crop_height).write(height);
-            (&raw mut (*buf).img.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width).write(uv_width);
-            (&raw mut (*buf).img.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height).write(uv_height);
-            (&raw mut (*buf).img.subsampling_x).write(subsampling_x);
-            (&raw mut (*buf).img.subsampling_y).write(subsampling_y);
+            (*d).c2rust_unnamed.c2rust_unnamed = s.c2rust_unnamed.c2rust_unnamed;
+            (*d).c2rust_unnamed_0.c2rust_unnamed = s.c2rust_unnamed_0.c2rust_unnamed;
+            (*d).c2rust_unnamed_1.c2rust_unnamed = s.c2rust_unnamed_1.c2rust_unnamed;
+            (*d).c2rust_unnamed_2.c2rust_unnamed = s.c2rust_unnamed_2.c2rust_unnamed;
+            ((*d).subsampling_x, (*d).subsampling_y) = (s.subsampling_x, s.subsampling_y);
         }
         core_impl::DimChange::Same => {}
     }
-
-    av1_copy_and_extend_frame(src, &raw mut (*buf).img);
-    let push_frame_count = (&raw const (*ctx).push_frame_count).read();
-    (&raw mut (*buf).ts_start).write(ts_start);
-    (&raw mut (*buf).ts_end).write(ts_end);
-    (&raw mut (*buf).display_idx).write(push_frame_count);
-    (&raw mut (*buf).flags).write(flags);
-    (&raw mut (*ctx).push_frame_count).write(push_frame_count + 1);
-    aom_remove_metadata_from_frame_buffer(&raw mut (*buf).img);
-    let src_metadata = (&raw const (*src).metadata).read();
-    if !src_metadata.is_null()
-        && aom_copy_metadata_to_frame_buffer(&raw mut (*buf).img, src_metadata) != 0
-    {
-        return 1;
-    }
-    0
+    av1_copy_and_extend_frame(src, d);
+    let pfc = &mut *(&raw mut (*ctx).push_frame_count);
+    core_impl::write_push_meta(&mut *buf, ts_start, ts_end, flags, pfc);
+    aom_remove_metadata_from_frame_buffer(d);
+    i32::from(!s.metadata.is_null() && aom_copy_metadata_to_frame_buffer(d, s.metadata) != 0)
 }
 
 // SAFETY: caller guarantees `ctx` is either null or points to an initialized
@@ -412,23 +449,10 @@ pub unsafe extern "C-unwind" fn av1_lookahead_pop(
     drain: i32,
     stage: COMPRESSOR_STAGE,
 ) -> *mut lookahead_entry {
-    if ctx.is_null() {
+    let Some(c) = ctx.as_mut() else {
         return ptr::null_mut();
-    }
-    let stage_idx = stage as usize;
-    let valid = (&raw const (*ctx).read_ctxs[stage_idx].valid).read();
-    let sz = (&raw const (*ctx).read_ctxs[stage_idx].sz).read();
-    let pop_sz = (&raw const (*ctx).read_ctxs[stage_idx].pop_sz).read();
-    let read_idx = (&raw const (*ctx).read_ctxs[stage_idx].read_idx).read();
-    let max_sz = (&raw const (*ctx).max_sz).read();
-    match core_impl::plan_pop(valid, sz, pop_sz, read_idx, max_sz, drain) {
-        Some((slot, next_read_idx, next_sz)) => {
-            (&raw mut (*ctx).read_ctxs[stage_idx].read_idx).write(next_read_idx);
-            (&raw mut (*ctx).read_ctxs[stage_idx].sz).write(next_sz);
-            (&raw const (*ctx).buf).read().add(slot)
-        }
-        None => ptr::null_mut(),
-    }
+    };
+    core_impl::pop_slot_from_ctx(c, drain, stage).map_or(ptr::null_mut(), |s| c.buf.add(s))
 }
 
 // SAFETY: caller guarantees `ctx` is either null or points to an initialized
@@ -438,19 +462,10 @@ pub unsafe extern "C-unwind" fn av1_lookahead_peek(
     index: i32,
     stage: COMPRESSOR_STAGE,
 ) -> *mut lookahead_entry {
-    if ctx.is_null() {
+    let Some(c) = ctx.as_ref() else {
         return ptr::null_mut();
-    }
-    let stage_idx = stage as usize;
-    let valid = (&raw const (*ctx).read_ctxs[stage_idx].valid).read();
-    let sz = (&raw const (*ctx).read_ctxs[stage_idx].sz).read();
-    let read_idx = (&raw const (*ctx).read_ctxs[stage_idx].read_idx).read();
-    let max_sz = (&raw const (*ctx).max_sz).read();
-    let max_pre_frames = (&raw const (*ctx).max_pre_frames).read();
-    match core_impl::peek_slot(valid, sz, read_idx, max_sz, max_pre_frames, index) {
-        Some(slot) => (&raw const (*ctx).buf).read().add(slot),
-        None => ptr::null_mut(),
-    }
+    };
+    core_impl::peek_slot_from_ctx(c, index, stage).map_or(ptr::null_mut(), |s| c.buf.add(s))
 }
 
 // SAFETY: caller guarantees `ctx` points to an initialized `lookahead_ctx`
@@ -459,17 +474,7 @@ pub unsafe extern "C-unwind" fn av1_lookahead_depth(
     ctx: *mut lookahead_ctx,
     stage: COMPRESSOR_STAGE,
 ) -> i32 {
-    c_assert!(
-        !ctx.is_null(),
-        c"ctx != NULL",
-        c"upstream/aom/av1/encoder/lookahead.c",
-        209,
-        c"av1_lookahead_depth"
-    );
-    let stage_idx = stage as usize;
-    let valid = (&raw const (*ctx).read_ctxs[stage_idx].valid).read();
-    let sz = (&raw const (*ctx).read_ctxs[stage_idx].sz).read();
-    core_impl::checked_read_ctx_value(valid, sz, 212, c"av1_lookahead_depth")
+    core_impl::depth_from_ctx(ctx.as_ref(), stage)
 }
 
 // SAFETY: caller guarantees `ctx` points to an initialized `lookahead_ctx`
@@ -478,17 +483,7 @@ pub unsafe extern "C-unwind" fn av1_lookahead_pop_sz(
     ctx: *mut lookahead_ctx,
     stage: COMPRESSOR_STAGE,
 ) -> i32 {
-    c_assert!(
-        !ctx.is_null(),
-        c"ctx != NULL",
-        c"upstream/aom/av1/encoder/lookahead.c",
-        217,
-        c"av1_lookahead_pop_sz"
-    );
-    let stage_idx = stage as usize;
-    let valid = (&raw const (*ctx).read_ctxs[stage_idx].valid).read();
-    let pop_sz = (&raw const (*ctx).read_ctxs[stage_idx].pop_sz).read();
-    core_impl::checked_read_ctx_value(valid, pop_sz, 220, c"av1_lookahead_pop_sz")
+    core_impl::pop_sz_from_ctx(ctx.as_ref(), stage)
 }
 
 #[cfg(test)]

@@ -12,8 +12,9 @@
 // Ported from upstream/aom/av1/decoder/obu.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use ::core::ffi::c_void;
-use ::core::mem::{size_of, MaybeUninit};
+#[cfg(test)]
+use ::core::mem::size_of;
+use ::core::mem::MaybeUninit;
 use ::core::{ptr, slice};
 
 use crate::aom::aom_codec::aom_internal_error;
@@ -34,7 +35,6 @@ use crate::av1::decoder::decodeframe::{
 };
 use crate::av1::decoder::decoder::av1_set_reference_dec;
 use crate::av1::decoder::types::*;
-use crate::platform::c_assert;
 use crate::types::*;
 use libc::realloc;
 
@@ -43,8 +43,10 @@ pub const CONFIG_NORMAL_TILE_MODE: i32 = 0;
 
 #[forbid(unsafe_code)]
 pub(crate) mod core {
+    use ::core::ffi::CStr;
     use ::core::mem::MaybeUninit;
 
+    use super::env::{ObuEnv, ObuOp, ObuOut};
     use super::CONFIG_MAX_DECODE_PROFILE;
     use crate::aom::aom_integer::aom_uleb_decode;
     use crate::av1::common::av1_common_int::is_valid_seq_level_idx;
@@ -253,6 +255,117 @@ pub(crate) mod core {
         ItutT35BadTrailingByte(u8),
         HdrCllBadSize,
         HdrMdcvBadSize,
+        UnsupportedSubsampling(i32, i32),
+        MemError(&'static CStr),
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct FormattedObuError {
+        pub(super) code: aom_codec_err_t,
+        pub(super) fmt: Option<&'static CStr>,
+        pub(super) args: [i32; 2],
+        pub(super) nargs: u8,
+    }
+
+    pub(super) fn format_obu_error(err: ObuError) -> FormattedObuError {
+        let mk = |code, fmt: &'static CStr| FormattedObuError {
+            code,
+            fmt: Some(fmt),
+            args: [0, 0],
+            nargs: 0,
+        };
+        match err {
+            ObuError::CodeOnly(code) => FormattedObuError {
+                code,
+                fmt: None,
+                args: [0, 0],
+                nargs: 0,
+            },
+            ObuError::TruncatedPacket => mk(AOM_CODEC_CORRUPT_FRAME, c"Truncated packet"),
+            ObuError::NonZeroByteAlignment => mk(
+                AOM_CODEC_CORRUPT_FRAME,
+                c"byte_alignment() is not all 0 bits",
+            ),
+            ObuError::InvalidTimingZero => mk(
+                AOM_CODEC_UNSUP_BITSTREAM,
+                c"num_units_in_display_tick and time_scale must be greater than 0.",
+            ),
+            ObuError::InvalidTimingMaxTicks => mk(
+                AOM_CODEC_UNSUP_BITSTREAM,
+                c"num_ticks_per_picture_minus_1 cannot be (1 << 32) - 1.",
+            ),
+            ObuError::UndefinedSeqLevel { level, index } => FormattedObuError {
+                code: AOM_CODEC_UNSUP_BITSTREAM,
+                fmt: Some(c"Value %d of seq_level_idx[%d] is not yet defined"),
+                args: [level, index],
+                nargs: 2,
+            },
+            ObuError::UnsupportedProfileLevelTier => mk(
+                AOM_CODEC_UNSUP_BITSTREAM,
+                c"AV1 does not support this combination of profile, level, and tier.",
+            ),
+            ObuError::ExcessInitialDisplayDelay => mk(
+                AOM_CODEC_UNSUP_BITSTREAM,
+                c"AV1 does not support more than 10 decoded frames delay",
+            ),
+            ObuError::TileStartAndEndPresentInFrameObu => mk(
+                AOM_CODEC_UNSUP_BITSTREAM,
+                c"For OBU_FRAME type obu tile_start_and_end_present_flag must be 0",
+            ),
+            ObuError::TileGroupStartMismatch { start, expected } => FormattedObuError {
+                code: AOM_CODEC_CORRUPT_FRAME,
+                fmt: Some(c"tg_start (%d) must be equal to %d"),
+                args: [start, expected],
+                nargs: 2,
+            },
+            ObuError::TileGroupEndBeforeStart { end, start } => FormattedObuError {
+                code: AOM_CODEC_CORRUPT_FRAME,
+                fmt: Some(c"tg_end (%d) must be greater than or equal to tg_start (%d)"),
+                args: [end, start],
+                nargs: 2,
+            },
+            ObuError::TileGroupEndOutOfRange { end, num_tiles } => FormattedObuError {
+                code: AOM_CODEC_CORRUPT_FRAME,
+                fmt: Some(c"tg_end (%d) must be less than NumTiles (%d)"),
+                args: [end, num_tiles],
+                nargs: 2,
+            },
+            ObuError::ItutT35MissingCountryCode => mk(
+                AOM_CODEC_CORRUPT_FRAME,
+                c"itu_t_t35_country_code is missing",
+            ),
+            ObuError::ItutT35MissingCountryCodeExt => mk(
+                AOM_CODEC_CORRUPT_FRAME,
+                c"itu_t_t35_country_code_extension_byte is missing",
+            ),
+            ObuError::ItutT35MissingTrailingBits => mk(
+                AOM_CODEC_CORRUPT_FRAME,
+                c"No trailing bits found in ITU-T T.35 metadata OBU",
+            ),
+            ObuError::ItutT35BadTrailingByte(byte) => FormattedObuError {
+                code: AOM_CODEC_CORRUPT_FRAME,
+                fmt: Some(
+                    c"The last nonzero byte of the ITU-T T.35 metadata OBU is 0x%02x, should be 0x80.",
+                ),
+                args: [byte as i32, 0],
+                nargs: 1,
+            },
+            ObuError::HdrCllBadSize => mk(
+                AOM_CODEC_CORRUPT_FRAME,
+                c"Incorrect HDR CLL metadata payload size",
+            ),
+            ObuError::HdrMdcvBadSize => mk(
+                AOM_CODEC_CORRUPT_FRAME,
+                c"Incorrect HDR MDCV metadata payload size",
+            ),
+            ObuError::UnsupportedSubsampling(sx, sy) => FormattedObuError {
+                code: AOM_CODEC_UNSUP_BITSTREAM,
+                fmt: Some(c"Only 4:4:4, 4:2:2 and 4:2:0 are currently supported, %d %d subsampling is not supported.\n"),
+                args: [sx, sy],
+                nargs: 2,
+            },
+            ObuError::MemError(msg) => mk(AOM_CODEC_MEM_ERROR, msg),
+        }
     }
 
     pub(crate) fn parse_obu_header_and_size(
@@ -661,6 +774,7 @@ pub(crate) mod core {
         pub(super) is_last_tg: bool,
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_tile_group_header(
         cursor: &mut BitCursor<'_>,
         large_scale: u32,
@@ -733,8 +847,6 @@ pub(crate) mod core {
         })
     }
 
-    /// Reads and stores tile-list header fields incrementally before validating
-    /// bounds, matching upstream `obu.c:498-515`.
     pub(super) fn read_tile_list_header_fields(
         cursor: &mut BitCursor<'_>,
         out_w_tiles_minus_1: &mut i32,
@@ -768,8 +880,6 @@ pub(crate) mod core {
         Ok(ref_idx)
     }
 
-    /// Reads and stores `dec_tile_row` and `dec_tile_col` incrementally before
-    /// checking them against `tile_rows` and `tile_cols`, matching `obu.c:544-550`.
     pub(super) fn read_tile_list_coords(
         cursor: &mut BitCursor<'_>,
         dec_tile_row: &mut i32,
@@ -810,6 +920,7 @@ pub(crate) mod core {
         pub(super) vstart2: i32,
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) const fn tile_list_copy_rect(
         tile_idx: i32,
         out_w_tiles_minus_1: i32,
@@ -837,6 +948,169 @@ pub(crate) mod core {
             hstart2: tc * w,
             vstart2: tr * h,
         }
+    }
+
+    pub(super) struct HbdTileCopyPlan {
+        pub(super) s_off: usize,
+        pub(super) s_len: usize,
+        pub(super) s_str: usize,
+        pub(super) d_off: usize,
+        pub(super) d_len: usize,
+        pub(super) d_str: usize,
+        pub(super) w: usize,
+        pub(super) h: usize,
+    }
+
+    /// Validates a `TileCopyRect` against source and destination plane dimensions
+    /// including frame borders and strides using overflow-safe `i64` arithmetic.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn validate_tile_copy_rect(
+        src_w: i32,
+        src_h: i32,
+        src_stride: i32,
+        src_border_w: i32,
+        src_border_h: i32,
+        dst_w: i32,
+        dst_h: i32,
+        dst_stride: i32,
+        dst_border_w: i32,
+        dst_border_h: i32,
+        rect: TileCopyRect,
+    ) {
+        let (hs1, he1, vs1, ve1, hs2, vs2) = (
+            i64::from(rect.hstart1),
+            i64::from(rect.hend1),
+            i64::from(rect.vstart1),
+            i64::from(rect.vend1),
+            i64::from(rect.hstart2),
+            i64::from(rect.vstart2),
+        );
+        let (sw, sh, ss, sbw, sbh) = (
+            i64::from(src_w),
+            i64::from(src_h),
+            i64::from(src_stride),
+            i64::from(src_border_w),
+            i64::from(src_border_h),
+        );
+        let (dw, dh, ds, dbw, dbh) = (
+            i64::from(dst_w),
+            i64::from(dst_h),
+            i64::from(dst_stride),
+            i64::from(dst_border_w),
+            i64::from(dst_border_h),
+        );
+        assert!(
+            sw >= 0
+                && sh >= 0
+                && sbw >= 0
+                && sbh >= 0
+                && ss >= sw
+                && dw >= 0
+                && dh >= 0
+                && dbw >= 0
+                && dbh >= 0
+                && ds >= dw
+        );
+        let src_avail_w = (sw + sbw).min(ss);
+        let src_avail_h = sh + sbh;
+        let dst_avail_w = (dw + dbw).min(ds);
+        let dst_avail_h = dh + dbh;
+        assert!(0 <= hs1 && hs1 <= he1 && he1 <= src_avail_w);
+        assert!(0 <= vs1 && vs1 <= ve1 && ve1 <= src_avail_h);
+        assert!(0 <= hs2 && hs2 + (he1 - hs1) <= dst_avail_w);
+        assert!(0 <= vs2 && vs2 + (ve1 - vs1) <= dst_avail_h);
+    }
+
+    pub(super) fn plan_hbd_tile_copy(
+        src_flags: i32,
+        dst_flags: i32,
+        src_stride: i32,
+        dst_stride: i32,
+        rect: TileCopyRect,
+    ) -> Option<HbdTileCopyPlan> {
+        assert!(
+            src_flags & YV12_FLAG_HIGHBITDEPTH != 0,
+            "hbd tile copy requires highbitdepth src buffer"
+        );
+        assert!(
+            dst_flags & YV12_FLAG_HIGHBITDEPTH == 0,
+            "hbd tile copy requires lowbitdepth dst buffer"
+        );
+        let s_str = usize::try_from(src_stride).expect("non-negative src stride");
+        let d_str = usize::try_from(dst_stride).expect("non-negative dst stride");
+        let w = usize::try_from(i64::from(rect.hend1) - i64::from(rect.hstart1)).unwrap_or(0);
+        let h = usize::try_from(i64::from(rect.vend1) - i64::from(rect.vstart1)).unwrap_or(0);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        assert!(rect.vstart1 >= 0 && rect.hstart1 >= 0 && rect.vstart2 >= 0 && rect.hstart2 >= 0);
+        let s_off = (rect.vstart1 as usize)
+            .checked_mul(s_str)
+            .and_then(|v| v.checked_add(rect.hstart1 as usize))
+            .expect("src offset");
+        let d_off = (rect.vstart2 as usize)
+            .checked_mul(d_str)
+            .and_then(|v| v.checked_add(rect.hstart2 as usize))
+            .expect("dst offset");
+        let s_len = (h - 1)
+            .checked_mul(s_str)
+            .and_then(|v| v.checked_add(w))
+            .expect("src span");
+        let d_len = (h - 1)
+            .checked_mul(d_str)
+            .and_then(|v| v.checked_add(w))
+            .expect("dst span");
+        Some(HbdTileCopyPlan {
+            s_off,
+            s_len,
+            s_str,
+            d_off,
+            d_len,
+            d_str,
+            w,
+            h,
+        })
+    }
+
+    pub(super) const fn new_read_bit_buffer(
+        bit_buffer: *const u8,
+        bit_buffer_end: *const u8,
+    ) -> aom_read_bit_buffer {
+        aom_read_bit_buffer {
+            bit_buffer,
+            bit_buffer_end,
+            bit_offset: 0,
+            error_handler_data: ::core::ptr::null_mut(),
+            error_handler: None,
+        }
+    }
+
+    pub(super) fn write_num_layers(
+        operating_point_idc: i32,
+        spatial: Option<&mut u32>,
+        temporal: Option<&mut u32>,
+    ) -> aom_codec_err_t {
+        let (Some(s), Some(t)) = (spatial, temporal) else {
+            return AOM_CODEC_INVALID_PARAM;
+        };
+        let (ns, nt) = num_layers_from_operating_point_idc(operating_point_idc);
+        *s = ns;
+        *t = nt;
+        AOM_CODEC_OK
+    }
+
+    pub(super) fn metadata_err_msg(code: i32) -> Option<&'static CStr> {
+        match code {
+            1 => Some(c"Failed to allocate metadata array"),
+            2 => Some(c"Error allocating metadata"),
+            3 => Some(c"Error growing metadata array"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn metadata_grow_bytes(sz: usize) -> Option<usize> {
+        sz.checked_add(1)?
+            .checked_mul(::core::mem::size_of::<*mut aom_metadata_t>())
     }
 
     pub(super) fn copy_hbd_tile_rows_to_lbd(
@@ -1127,6 +1401,1251 @@ pub(crate) mod core {
             type_length.wrapping_add((cursor.bit_offset() >> 3) as usize),
         ))
     }
+
+    fn report_error(env: &mut ObuEnv<'_>, err: ObuError) {
+        env.op(ObuOp::ReportError(format_obu_error(err)));
+    }
+
+    fn read_sequence_header_obu(env: &mut ObuEnv<'_>, payload: &[u8]) -> u32 {
+        let saved_bit_offset = env.rb_bit_offset();
+        c_assert!(
+            env.rb_has_error_handler(),
+            c"rb->error_handler",
+            c"upstream/aom/av1/decoder/obu.c",
+            110,
+            c"read_sequence_header_obu"
+        );
+        let (mut sh, operating_point) = env.with_pbi(|p| (*p.seq_params, *p.operating_point));
+        let mut cursor = BitCursor::with_offset(payload, saved_bit_offset);
+        let outcome = match parse_sequence_header_prefix(&mut cursor, &mut sh, operating_point) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                report_error(env, err);
+                return 0;
+            }
+        };
+        env.set_rb_bit_offset(cursor.bit_offset());
+        env.with_pbi(|p| {
+            *p.current_operating_point = outcome.current_operating_point;
+            *p.number_spatial_layers = outcome.number_spatial_layers;
+            *p.number_temporal_layers = outcome.number_temporal_layers;
+        });
+        env.op(ObuOp::ReadSeqHeaderAndColor(&mut sh));
+        if !is_supported_subsampling(sh.subsampling_x, sh.subsampling_y) {
+            report_error(
+                env,
+                ObuError::UnsupportedSubsampling(sh.subsampling_x, sh.subsampling_y),
+            );
+        }
+        let ObuOut::Bool(trailing_ok) = env.op(ObuOp::FinishSeqHeader(&mut sh)) else {
+            unreachable!();
+        };
+        if !trailing_ok {
+            return 0;
+        }
+        env.with_pbi(|p| {
+            if *p.sequence_header_ready != 0 && !are_seq_headers_consistent(p.seq_params, &sh) {
+                *p.sequence_header_changed = 1;
+            }
+            *p.seq_params = sh;
+            *p.sequence_header_ready = 1;
+        });
+        env.rb_bit_offset()
+            .wrapping_sub(saved_bit_offset)
+            .wrapping_add(7)
+            >> 3
+    }
+
+    pub(super) fn read_and_decode_one_tile_list(
+        env: &mut ObuEnv<'_>,
+        payload_pos: usize,
+        payload_len: usize,
+        frame_decoding_finished: &mut i32,
+    ) -> u32 {
+        let (num_tiles, mut out_w_tiles_minus_1, mut out_h_tiles_minus_1, mut tile_count_minus_1) =
+            env.with_pbi(|p| {
+                (
+                    p.tiles_cols * p.tiles_rows,
+                    *p.output_frame_width_in_tiles_minus_1,
+                    *p.output_frame_height_in_tiles_minus_1,
+                    *p.tile_count_minus_1,
+                )
+            });
+        let start_tile = 0;
+        let end_tile = num_tiles - 1;
+        let payload = &env.input()[payload_pos..payload_pos + payload_len];
+        let mut cursor = BitCursor::with_offset(payload, env.rb_bit_offset());
+        let hdr_res = read_tile_list_header_fields(
+            &mut cursor,
+            &mut out_w_tiles_minus_1,
+            &mut out_h_tiles_minus_1,
+            &mut tile_count_minus_1,
+        );
+        env.set_rb_bit_offset(cursor.bit_offset());
+        env.with_pbi(|p| {
+            *p.output_frame_width_in_tiles_minus_1 = out_w_tiles_minus_1;
+            *p.output_frame_height_in_tiles_minus_1 = out_h_tiles_minus_1;
+            *p.tile_count_minus_1 = tile_count_minus_1;
+        });
+        if let Err(err) = hdr_res {
+            report_error(env, err);
+            return 0;
+        }
+
+        let ObuOut::OptPair(tile_dims) = env.op(ObuOp::GetUniformTileSize) else {
+            unreachable!();
+        };
+        let Some((tile_width, tile_height)) = tile_dims else {
+            env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+            return 0;
+        };
+        let tile_width_in_pixels = tile_width * MI_SIZE;
+        let tile_height_in_pixels = tile_height * MI_SIZE;
+        let output_frame_width = (out_w_tiles_minus_1 + 1) * tile_width_in_pixels;
+        let output_frame_height = (out_h_tiles_minus_1 + 1) * tile_height_in_pixels;
+        let (ssx, ssy, use_hbd, byte_align) = env.with_pbi(|p| {
+            (
+                p.seq_params.subsampling_x,
+                p.seq_params.subsampling_y,
+                i32::from(
+                    p.seq_params.use_highbitdepth != 0 && p.seq_params.bit_depth > AOM_BITS_8,
+                ),
+                p.byte_alignment,
+            )
+        });
+        let ObuOut::Bool(outbuf_ok) = env.op(ObuOp::AllocTileListOutbuf {
+            w: output_frame_width,
+            h: output_frame_height,
+            ssx,
+            ssy,
+            use_hbd,
+            byte_align,
+        }) else {
+            unreachable!();
+        };
+        if !outbuf_ok {
+            report_error(
+                env,
+                ObuError::MemError(c"Failed to allocate the tile list output buffer"),
+            );
+        }
+
+        const TILE_LIST_INFO_BYTES: usize = 4;
+        const TILE_INFO_BYTES: usize = 5;
+        let mut tile_list_payload_size: u32 = TILE_LIST_INFO_BYTES as u32;
+        let mut offset = TILE_LIST_INFO_BYTES;
+
+        for tile_idx in 0..=tile_count_minus_1 {
+            env.op(ObuOp::SetRbBufferAt(payload_pos + offset.min(payload_len)));
+            let rem = env.input()[payload_pos..payload_pos + payload_len]
+                .get(offset..)
+                .unwrap_or(&[]);
+            let mut entry_cursor = BitCursor::new(rem);
+
+            let ref_idx = match read_tile_list_ref_idx(&mut entry_cursor) {
+                Ok(idx) => {
+                    env.set_rb_bit_offset(entry_cursor.bit_offset());
+                    idx
+                }
+                Err(err) => {
+                    env.set_rb_bit_offset(entry_cursor.bit_offset());
+                    report_error(env, err);
+                    return 0;
+                }
+            };
+            env.op(ObuOp::SetTileListRef(ref_idx));
+
+            let (mut dec_tile_row, mut dec_tile_col, tile_rows, tile_cols) =
+                env.with_pbi(|p| (*p.dec_tile_row, *p.dec_tile_col, p.tiles_rows, p.tiles_cols));
+            let coord_res = read_tile_list_coords(
+                &mut entry_cursor,
+                &mut dec_tile_row,
+                &mut dec_tile_col,
+                tile_rows,
+                tile_cols,
+            );
+            env.set_rb_bit_offset(entry_cursor.bit_offset());
+            env.with_pbi(|p| {
+                *p.dec_tile_row = dec_tile_row;
+                *p.dec_tile_col = dec_tile_col;
+            });
+            if let Err(err) = coord_res {
+                report_error(env, err);
+                return 0;
+            }
+
+            let coded_tile_data_size = match read_tile_list_coded_size(&mut entry_cursor) {
+                Ok(sz) => {
+                    env.set_rb_bit_offset(entry_cursor.bit_offset());
+                    sz
+                }
+                Err(err) => {
+                    env.set_rb_bit_offset(entry_cursor.bit_offset());
+                    report_error(env, err);
+                    return 0;
+                }
+            };
+            env.with_pbi(|p| *p.coded_tile_data_size = coded_tile_data_size);
+
+            offset += TILE_INFO_BYTES;
+            if payload_len.saturating_sub(offset) < coded_tile_data_size as usize {
+                env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                return 0;
+            }
+            let ObuOut::TileDecoded {
+                payload_size: tile_payload_size,
+                end_offset,
+                within_payload,
+            } = env.op(ObuOp::DecodeTgTiles {
+                start: payload_pos + offset,
+                end: payload_pos + offset + coded_tile_data_size as usize,
+                payload_base: payload_pos,
+                payload_end: payload_pos + payload_len,
+                start_tile,
+                end_tile,
+                is_first: 0,
+            })
+            else {
+                unreachable!();
+            };
+            c_assert!(
+                within_payload,
+                c"data <= data_end",
+                c"upstream/aom/av1/decoder/obu.c",
+                573,
+                c"read_and_decode_one_tile_list"
+            );
+            tile_list_payload_size = tile_list_payload_size
+                .wrapping_add((TILE_INFO_BYTES as u32).wrapping_add(tile_payload_size as u32));
+            offset = end_offset;
+
+            let (ssx, ssy, is_hbd_8bit) = env.with_pbi(|p| {
+                (
+                    p.seq_params.subsampling_x,
+                    p.seq_params.subsampling_y,
+                    p.seq_params.use_highbitdepth != 0 && p.seq_params.bit_depth == AOM_BITS_8,
+                )
+            });
+            let ObuOut::I32(num_planes) = env.op(ObuOp::NumPlanes) else {
+                unreachable!();
+            };
+            for plane in 0..num_planes {
+                let rect = tile_list_copy_rect(
+                    tile_idx,
+                    out_w_tiles_minus_1,
+                    dec_tile_row,
+                    dec_tile_col,
+                    tile_width_in_pixels,
+                    tile_height_in_pixels,
+                    ssx,
+                    ssy,
+                    plane,
+                );
+                env.op(ObuOp::CopyTilePlane {
+                    rect,
+                    plane,
+                    is_hbd_8bit,
+                });
+            }
+        }
+        *frame_decoding_finished = 1;
+        tile_list_payload_size
+    }
+
+    pub(super) fn decode_frame_from_obus(env: &mut ObuEnv<'_>, range_valid: bool) -> i32 {
+        let mut frame_decoding_finished: i32 = 0;
+        let mut is_first_tg_obu_received: i32 = 1;
+        let mut frame_header_range: (usize, usize) = (0, 0);
+        let mut frame_header_size: u32 = 0;
+
+        let setjmp_armed = env.with_pbi(|p| {
+            *p.seen_frame_header = 0;
+            *p.next_start_tile = 0;
+            *p.num_tile_groups = 0;
+            p.setjmp_armed
+        });
+        c_assert!(
+            setjmp_armed,
+            c"pbi->error.setjmp",
+            c"upstream/aom/av1/decoder/obu.c",
+            889,
+            c"aom_decode_frame_from_obus"
+        );
+        if !range_valid {
+            env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+            return -1;
+        }
+        env.with_pbi(|p| {
+            if *p.tiles_large_scale == 0 {
+                *p.camera_frame_header_ready = 0;
+            }
+        });
+
+        let total_len = env.input().len();
+        let mut pos: usize = 0;
+        while frame_decoding_finished == 0 && env.with_pbi(|p| *p.error_code) == AOM_CODEC_OK {
+            let remaining = &env.input()[pos..];
+            let (seen_hdr, is_annexb) =
+                env.with_pbi(|p| (*p.seen_frame_header != 0, *p.is_annexb != 0));
+            if remaining.is_empty() && !seen_hdr {
+                env.op(ObuOp::SetDataEndOffset(pos));
+                env.with_pbi(|p| *p.error_code = AOM_CODEC_OK);
+                break;
+            }
+            let (obu_header, payload_size, bytes_read) =
+                match parse_obu_header_and_size(remaining, is_annexb) {
+                    Ok(parsed) => parsed,
+                    Err(status) => {
+                        env.with_pbi(|p| *p.error_code = status);
+                        return -1;
+                    }
+                };
+            env.op(ObuOp::SetObuSizeHdr {
+                offset: pos + obu_header.size,
+                size: bytes_read.wrapping_sub(obu_header.size),
+            });
+            pos += bytes_read;
+            let Some(payload_end) = pos
+                .checked_add(payload_size)
+                .filter(|&end| end <= total_len)
+            else {
+                env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                return -1;
+            };
+            let payload_pos = pos;
+
+            let cur_op = env.with_pbi(|p| {
+                *p.temporal_layer_id = obu_header.temporal_layer_id;
+                *p.spatial_layer_id = obu_header.spatial_layer_id;
+                *p.current_operating_point
+            });
+            if obu_header.type_0 != OBU_TEMPORAL_DELIMITER
+                && obu_header.type_0 != OBU_SEQUENCE_HEADER
+                && !is_obu_in_current_operating_point(cur_op, &obu_header)
+            {
+                pos += payload_size;
+                continue;
+            }
+
+            env.op(ObuOp::InitReadBitBuffer {
+                start: payload_pos,
+                end: payload_end,
+            });
+
+            let mut decoded_payload_size: usize = 0;
+            let mut obu_payload_offset: usize = 0;
+            let mut decode_tile_group = false;
+
+            match obu_header.type_0 {
+                OBU_TEMPORAL_DELIMITER => {
+                    decoded_payload_size = 0;
+                    if env.with_pbi(|p| *p.seen_frame_header != 0) {
+                        env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                        return -1;
+                    }
+                }
+                OBU_SEQUENCE_HEADER => {
+                    let payload = &env.input()[payload_pos..payload_end];
+                    decoded_payload_size = read_sequence_header_obu(env, payload) as usize;
+                    let (err_code, seq_changed, seen_hdr) = env.with_pbi(|p| {
+                        (
+                            *p.error_code,
+                            *p.sequence_header_changed != 0,
+                            *p.seen_frame_header != 0,
+                        )
+                    });
+                    if err_code != AOM_CODEC_OK {
+                        return -1;
+                    }
+                    if seq_changed && seen_hdr {
+                        env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                        return -1;
+                    }
+                }
+                OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER | OBU_FRAME => {
+                    let (seen_hdr, large_scale, cam_ready, ext_tile_debug) = env.with_pbi(|p| {
+                        (
+                            *p.seen_frame_header != 0,
+                            *p.tiles_large_scale != 0,
+                            *p.camera_frame_header_ready != 0,
+                            *p.ext_tile_debug != 0,
+                        )
+                    });
+                    if obu_header.type_0 == OBU_REDUNDANT_FRAME_HEADER {
+                        if !seen_hdr {
+                            env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                            return -1;
+                        }
+                    } else if seen_hdr {
+                        env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                        return -1;
+                    }
+                    if !seen_hdr
+                        || (large_scale
+                            && !cam_ready
+                            && obu_header.type_0 != OBU_REDUNDANT_FRAME_HEADER)
+                    {
+                        let ObuOut::U32(hdr_size) = env.op(ObuOp::DecodeFrameHeadersAndSetup {
+                            is_not_frame: obu_header.type_0 != OBU_FRAME,
+                        }) else {
+                            unreachable!();
+                        };
+                        if env.with_pbi(|p| p.show_existing_frame != 0) {
+                            env.op(ObuOp::SetDataEndOffset(payload_pos + hdr_size as usize));
+                        }
+                        frame_header_size = hdr_size;
+                        let hdr_end = payload_pos + (hdr_size as usize).min(payload_size);
+                        frame_header_range = (payload_pos, hdr_end);
+                        env.with_pbi(|p| {
+                            *p.seen_frame_header = 1;
+                            if *p.ext_tile_debug == 0 && *p.tiles_large_scale != 0 {
+                                *p.camera_frame_header_ready = 1;
+                            }
+                        });
+                    } else {
+                        let input = env.input();
+                        let payload = &input[payload_pos..payload_end];
+                        let prev_header = &input[frame_header_range.0..frame_header_range.1];
+                        if frame_header_size as usize > payload_size
+                            || !validate_redundant_frame_header(payload, prev_header)
+                        {
+                            env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                            return -1;
+                        }
+                        c_assert!(
+                            env.rb_bit_offset() == 0,
+                            c"rb.bit_offset == 0",
+                            c"upstream/aom/av1/decoder/obu.c",
+                            1007,
+                            c"aom_decode_frame_from_obus"
+                        );
+                        env.set_rb_bit_offset(8u32.wrapping_mul(frame_header_size));
+                    }
+                    decoded_payload_size = frame_header_size as usize;
+                    env.with_pbi(|p| *p.frame_header_size = frame_header_size as usize);
+                    env.op(ObuOp::SetCurFrameLayerIds {
+                        temporal: obu_header.temporal_layer_id,
+                        spatial: obu_header.spatial_layer_id,
+                    });
+                    let (show_existing, show_frame, enable_oh, cam_ready_now) = env.with_pbi(|p| {
+                        (
+                            p.show_existing_frame != 0,
+                            p.show_frame != 0,
+                            p.seq_params.order_hint_info.enable_order_hint != 0,
+                            *p.camera_frame_header_ready != 0,
+                        )
+                    });
+                    if show_existing {
+                        if obu_header.type_0 == OBU_FRAME {
+                            env.with_pbi(|p| *p.error_code = AOM_CODEC_UNSUP_BITSTREAM);
+                            return -1;
+                        }
+                        frame_decoding_finished = 1;
+                        env.with_pbi(|p| {
+                            *p.seen_frame_header = 0;
+                            if show_frame && !enable_oh {
+                                *p.frame_number = p.frame_number.wrapping_add(1);
+                            }
+                        });
+                    } else if !ext_tile_debug && cam_ready_now {
+                        frame_decoding_finished = 1;
+                        decoded_payload_size = payload_size;
+                        env.op(ObuOp::SetDataEndOffset(total_len));
+                    } else if obu_header.type_0 == OBU_FRAME {
+                        obu_payload_offset = frame_header_size as usize;
+                        let mut align_cursor = BitCursor::with_offset(
+                            &env.input()[payload_pos..payload_end],
+                            env.rb_bit_offset(),
+                        );
+                        if let Err(err) = align_cursor.byte_alignment_checked() {
+                            report_error(env, err);
+                        }
+                        env.set_rb_bit_offset(align_cursor.bit_offset());
+                        decode_tile_group = true;
+                    }
+                }
+                OBU_TILE_GROUP => {
+                    decode_tile_group = true;
+                }
+                OBU_METADATA => {
+                    let parsed = parse_metadata_obu(
+                        &env.input()[payload_pos..payload_end],
+                        obu_header.has_extension != 0,
+                    );
+                    match parsed {
+                        Ok(ParsedMetadata::Ignored(consumed)) => decoded_payload_size = consumed,
+                        Ok(ParsedMetadata::Attach {
+                            metadata_type,
+                            payload: meta_payload,
+                            insert_flag,
+                            trailing_valid,
+                            consumed,
+                        }) => {
+                            let meta_start = payload_pos
+                                + (meta_payload.as_ptr() as usize
+                                    - env.input()[payload_pos..payload_end].as_ptr() as usize);
+                            let meta_len = meta_payload.len();
+                            let ObuOut::I32(err_code) = env.op(ObuOp::AllocReadMetadata {
+                                kind: metadata_type,
+                                start: meta_start,
+                                len: meta_len,
+                                insert_flag,
+                            }) else {
+                                unreachable!();
+                            };
+                            if let Some(msg) = metadata_err_msg(err_code) {
+                                report_error(env, ObuError::MemError(msg));
+                            }
+                            if !trailing_valid {
+                                env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                                return -1;
+                            }
+                            decoded_payload_size = consumed;
+                        }
+                        Err(err) => {
+                            report_error(env, err);
+                            return -1;
+                        }
+                    }
+                    if env.with_pbi(|p| *p.error_code) != AOM_CODEC_OK {
+                        return -1;
+                    }
+                }
+                OBU_TILE_LIST => {
+                    if env.with_pbi(|p| *p.camera_frame_header_ready == 0) {
+                        env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                        return -1;
+                    }
+                    env.with_pbi(|p| *p.tiles_large_scale = 1);
+                    env.op(ObuOp::SetSingleTileDecodingMode);
+                    decoded_payload_size = read_and_decode_one_tile_list(
+                        env,
+                        payload_pos,
+                        payload_size,
+                        &mut frame_decoding_finished,
+                    ) as usize;
+                    if env.with_pbi(|p| *p.error_code) != AOM_CODEC_OK {
+                        return -1;
+                    }
+                }
+                OBU_PADDING => match validate_padding_obu(&env.input()[payload_pos..payload_end]) {
+                    Ok(consumed) => decoded_payload_size = consumed,
+                    Err(code) => {
+                        env.with_pbi(|p| *p.error_code = code);
+                        return -1;
+                    }
+                },
+                _ => {
+                    let payload = &env.input()[payload_pos..payload_end];
+                    if !payload.is_empty() && last_nonzero_byte(payload) == 0 {
+                        env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                        return -1;
+                    }
+                    decoded_payload_size = payload_size;
+                }
+            }
+
+            if decode_tile_group {
+                if env.with_pbi(|p| *p.seen_frame_header == 0) || obu_payload_offset > payload_size
+                {
+                    env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                    return -1;
+                }
+                c_assert!(
+                    env.rb_bit_offset() & 7 == 0,
+                    c"(rb->bit_offset & 7) == 0",
+                    c"upstream/aom/av1/decoder/obu.c",
+                    357,
+                    c"read_one_tile_group_obu"
+                );
+                let ObuOut::Bool(rb_aligned) =
+                    env.op(ObuOp::CheckRbAtOffset(payload_pos + obu_payload_offset))
+                else {
+                    unreachable!();
+                };
+                c_assert!(
+                    rb_aligned,
+                    c"rb->bit_buffer + aom_rb_bytes_read(rb) == data",
+                    c"upstream/aom/av1/decoder/obu.c",
+                    358,
+                    c"read_one_tile_group_obu"
+                );
+                let (large_scale, tile_rows, tile_cols, log2_rows, log2_cols, next_start_tile) =
+                    env.with_pbi(|p| {
+                        (
+                            *p.tiles_large_scale,
+                            p.tiles_rows,
+                            p.tiles_cols,
+                            p.tiles_log2_rows,
+                            p.tiles_log2_cols,
+                            *p.next_start_tile,
+                        )
+                    });
+                let mut tg_cursor = BitCursor::with_offset(
+                    &env.input()[payload_pos..payload_end],
+                    env.rb_bit_offset(),
+                );
+                let tg_info = match parse_tile_group_header(
+                    &mut tg_cursor,
+                    large_scale,
+                    tile_rows,
+                    tile_cols,
+                    log2_rows,
+                    log2_cols,
+                    next_start_tile,
+                    obu_header.type_0 == OBU_FRAME,
+                ) {
+                    Ok(info) => info,
+                    Err(err) => {
+                        report_error(env, err);
+                        return -1;
+                    }
+                };
+                env.set_rb_bit_offset(tg_cursor.bit_offset());
+                env.with_pbi(|p| *p.next_start_tile = tg_info.next_start_tile);
+                let tg_start = payload_pos + obu_payload_offset + tg_info.header_size as usize;
+                let ObuOut::TileDecoded {
+                    payload_size: tg_payload_size,
+                    within_payload,
+                    ..
+                } = env.op(ObuOp::DecodeTgTiles {
+                    start: tg_start,
+                    end: payload_end,
+                    payload_base: payload_pos,
+                    payload_end,
+                    start_tile: tg_info.start_tile,
+                    end_tile: tg_info.end_tile,
+                    is_first: is_first_tg_obu_received,
+                })
+                else {
+                    unreachable!();
+                };
+                c_assert!(
+                    within_payload,
+                    c"data <= data_end",
+                    c"upstream/aom/av1/decoder/obu.c",
+                    573,
+                    c"read_and_decode_one_tile_list"
+                );
+                frame_decoding_finished = i32::from(tg_info.is_last_tg);
+                decoded_payload_size =
+                    decoded_payload_size.wrapping_add(
+                        tg_info.header_size.wrapping_add(tg_payload_size as u32) as usize,
+                    );
+                is_first_tg_obu_received = 0;
+                env.with_pbi(|p| {
+                    if frame_decoding_finished != 0 {
+                        *p.seen_frame_header = 0;
+                        *p.next_start_tile = 0;
+                    }
+                    *p.num_tile_groups += 1;
+                });
+            }
+
+            if !validate_obu_trailing_zeros(
+                &env.input()[payload_pos..payload_end],
+                decoded_payload_size,
+            ) {
+                env.with_pbi(|p| *p.error_code = AOM_CODEC_CORRUPT_FRAME);
+                return -1;
+            }
+            pos += payload_size;
+        }
+
+        if env.with_pbi(|p| *p.error_code) != AOM_CODEC_OK {
+            return -1;
+        }
+        frame_decoding_finished
+    }
+}
+
+mod env {
+    use super::core::{FormattedObuError, TileCopyRect};
+    use super::*;
+
+    pub(super) struct ObuPbi<'a> {
+        pub seq_params: &'a mut SequenceHeader,
+        pub tiles_rows: i32,
+        pub tiles_cols: i32,
+        pub tiles_log2_rows: i32,
+        pub tiles_log2_cols: i32,
+        pub tiles_large_scale: &'a mut u32,
+        pub byte_alignment: i32,
+        pub temporal_layer_id: &'a mut i32,
+        pub spatial_layer_id: &'a mut i32,
+        pub show_existing_frame: i32,
+        pub show_frame: i32,
+        pub frame_number: &'a mut u32,
+        pub error_code: &'a mut aom_codec_err_t,
+        pub setjmp_armed: bool,
+        pub seen_frame_header: &'a mut i32,
+        pub next_start_tile: &'a mut i32,
+        pub num_tile_groups: &'a mut i32,
+        pub camera_frame_header_ready: &'a mut i32,
+        pub is_annexb: &'a mut i32,
+        pub current_operating_point: &'a mut i32,
+        pub operating_point: &'a mut i32,
+        pub number_spatial_layers: &'a mut u32,
+        pub number_temporal_layers: &'a mut u32,
+        pub sequence_header_ready: &'a mut i32,
+        pub sequence_header_changed: &'a mut i32,
+        pub ext_tile_debug: &'a mut u32,
+        pub frame_header_size: &'a mut usize,
+        pub output_frame_width_in_tiles_minus_1: &'a mut i32,
+        pub output_frame_height_in_tiles_minus_1: &'a mut i32,
+        pub tile_count_minus_1: &'a mut i32,
+        pub dec_tile_row: &'a mut i32,
+        pub dec_tile_col: &'a mut i32,
+        pub coded_tile_data_size: &'a mut u32,
+    }
+
+    pub(super) enum ObuOp<'b> {
+        ReportError(FormattedObuError),
+        SetDataEndOffset(usize),
+        SetObuSizeHdr {
+            offset: usize,
+            size: usize,
+        },
+        InitReadBitBuffer {
+            start: usize,
+            end: usize,
+        },
+        SetRbBufferAt(usize),
+        CheckRbAtOffset(usize),
+        ReadSeqHeaderAndColor(&'b mut SequenceHeader),
+        FinishSeqHeader(&'b mut SequenceHeader),
+        DecodeFrameHeadersAndSetup {
+            is_not_frame: bool,
+        },
+        SetCurFrameLayerIds {
+            temporal: i32,
+            spatial: i32,
+        },
+        AllocReadMetadata {
+            kind: OBU_METADATA_TYPE,
+            start: usize,
+            len: usize,
+            insert_flag: aom_metadata_insert_flags_t,
+        },
+        SetSingleTileDecodingMode,
+        GetUniformTileSize,
+        AllocTileListOutbuf {
+            w: i32,
+            h: i32,
+            ssx: i32,
+            ssy: i32,
+            use_hbd: i32,
+            byte_align: i32,
+        },
+        SetTileListRef(i32),
+        DecodeTgTiles {
+            start: usize,
+            end: usize,
+            payload_base: usize,
+            payload_end: usize,
+            start_tile: i32,
+            end_tile: i32,
+            is_first: i32,
+        },
+        NumPlanes,
+        CopyTilePlane {
+            rect: TileCopyRect,
+            plane: i32,
+            is_hbd_8bit: bool,
+        },
+    }
+
+    pub(super) enum ObuOut {
+        Unit,
+        Bool(bool),
+        I32(i32),
+        U32(u32),
+        OptPair(Option<(i32, i32)>),
+        TileDecoded {
+            payload_size: usize,
+            end_offset: usize,
+            within_payload: bool,
+        },
+    }
+
+    pub(super) struct ObuEnv<'a> {
+        pbi: *mut AV1Decoder,
+        data: *const u8,
+        input: &'a [u8],
+        p_data_end: *mut *const u8,
+        rb: aom_read_bit_buffer,
+        rb_start: usize,
+        rb_end: usize,
+    }
+
+    impl<'a> ObuEnv<'a> {
+        // SAFETY: `pbi` must point to a live, exclusively accessible
+        // `AV1Decoder` for `'a` whose `common.seq_params == &raw mut (*pbi).seq_params`,
+        // `p_data_end` must be valid for writes, and when `data <= data_end`,
+        // `data..data_end` must be a valid readable byte slice for `'a`.
+        pub(super) unsafe fn new(
+            pbi: *mut AV1Decoder,
+            data: *const u8,
+            data_end: *const u8,
+            p_data_end: *mut *const u8,
+        ) -> (Self, bool) {
+            assert!(!pbi.is_null() && !p_data_end.is_null());
+            let ok = data <= data_end;
+            let input = if ok && data < data_end {
+                slice::from_raw_parts(data, data_end.offset_from(data) as usize)
+            } else {
+                &[]
+            };
+            let rb = super::core::new_read_bit_buffer(data, if ok { data_end } else { data });
+            let rb_end = input.len();
+            (
+                Self {
+                    pbi,
+                    data,
+                    input,
+                    p_data_end,
+                    rb,
+                    rb_start: 0,
+                    rb_end,
+                },
+                ok,
+            )
+        }
+
+        #[inline]
+        pub(super) fn input(&self) -> &'a [u8] {
+            self.input
+        }
+
+        #[inline]
+        pub(super) fn rb_bit_offset(&self) -> u32 {
+            self.rb.bit_offset
+        }
+
+        #[inline]
+        pub(super) fn set_rb_bit_offset(&mut self, off: u32) {
+            let max_bits = ((self.rb_end - self.rb_start) as u64).saturating_mul(8);
+            assert!(u64::from(off) <= max_bits, "rb bit offset out of bounds");
+            self.rb.bit_offset = off;
+        }
+
+        #[inline]
+        pub(super) fn rb_has_error_handler(&self) -> bool {
+            self.rb.error_handler.is_some()
+        }
+
+        #[inline]
+        pub(super) fn with_pbi<R>(&mut self, f: impl FnOnce(ObuPbi<'_>) -> R) -> R {
+            // SAFETY: `self.pbi` is live and exclusively accessible; only
+            // disjoint scalar fields (and pure-scalar `seq_params`) are
+            // projected via `&raw mut`, excluding `error.detail` and all raw
+            // pointers, and all borrows end before return.
+            unsafe {
+                let p = self.pbi;
+                let cm = &raw mut (*p).common;
+                f(ObuPbi {
+                    seq_params: &mut *(&raw mut (*p).seq_params),
+                    tiles_rows: (*cm).tiles.rows,
+                    tiles_cols: (*cm).tiles.cols,
+                    tiles_log2_rows: (*cm).tiles.log2_rows,
+                    tiles_log2_cols: (*cm).tiles.log2_cols,
+                    tiles_large_scale: &mut *(&raw mut (*cm).tiles.large_scale),
+                    byte_alignment: (*cm).features.byte_alignment,
+                    temporal_layer_id: &mut *(&raw mut (*cm).temporal_layer_id),
+                    spatial_layer_id: &mut *(&raw mut (*cm).spatial_layer_id),
+                    show_existing_frame: (*cm).show_existing_frame,
+                    show_frame: (*cm).show_frame,
+                    frame_number: &mut *(&raw mut (*cm).current_frame.frame_number),
+                    error_code: &mut *(&raw mut (*p).error.error_code),
+                    setjmp_armed: (*p).error.setjmp != 0,
+                    seen_frame_header: &mut *(&raw mut (*p).seen_frame_header),
+                    next_start_tile: &mut *(&raw mut (*p).next_start_tile),
+                    num_tile_groups: &mut *(&raw mut (*p).num_tile_groups),
+                    camera_frame_header_ready: &mut *(&raw mut (*p).camera_frame_header_ready),
+                    is_annexb: &mut *(&raw mut (*p).is_annexb),
+                    current_operating_point: &mut *(&raw mut (*p).current_operating_point),
+                    operating_point: &mut *(&raw mut (*p).operating_point),
+                    number_spatial_layers: &mut *(&raw mut (*p).number_spatial_layers),
+                    number_temporal_layers: &mut *(&raw mut (*p).number_temporal_layers),
+                    sequence_header_ready: &mut *(&raw mut (*p).sequence_header_ready),
+                    sequence_header_changed: &mut *(&raw mut (*p).sequence_header_changed),
+                    ext_tile_debug: &mut *(&raw mut (*p).ext_tile_debug),
+                    frame_header_size: &mut *(&raw mut (*p).frame_header_size),
+                    output_frame_width_in_tiles_minus_1: &mut *(&raw mut (*p)
+                        .output_frame_width_in_tiles_minus_1),
+                    output_frame_height_in_tiles_minus_1: &mut *(&raw mut (*p)
+                        .output_frame_height_in_tiles_minus_1),
+                    tile_count_minus_1: &mut *(&raw mut (*p).tile_count_minus_1),
+                    dec_tile_row: &mut *(&raw mut (*p).dec_tile_row),
+                    dec_tile_col: &mut *(&raw mut (*p).dec_tile_col),
+                    coded_tile_data_size: &mut *(&raw mut (*p).coded_tile_data_size),
+                })
+            }
+        }
+
+        pub(super) fn op(&mut self, op: ObuOp<'_>) -> ObuOut {
+            use ObuOp as O;
+            use ObuOut as R;
+            let len = self.input.len();
+            let meta_slice: Option<&[u8]> = match &op {
+                O::CheckRbAtOffset(off) => {
+                    assert!(*off <= len);
+                    return R::Bool(
+                        self.rb_start
+                            .checked_add(aom_rb_bytes_read(&self.rb))
+                            .is_some_and(|pos| pos == *off),
+                    );
+                }
+                O::SetDataEndOffset(off) | O::SetObuSizeHdr { offset: off, .. } => {
+                    assert!(*off <= len);
+                    None
+                }
+                O::SetRbBufferAt(off) => {
+                    assert!(*off <= self.rb_end && *off <= len);
+                    self.rb_start = *off;
+                    None
+                }
+                O::InitReadBitBuffer { start, end } => {
+                    assert!(*start <= *end && *end <= len);
+                    self.rb_start = *start;
+                    self.rb_end = *end;
+                    None
+                }
+                O::AllocReadMetadata {
+                    start, len: mlen, ..
+                } => {
+                    let end = start.checked_add(*mlen).expect("overflow");
+                    Some(self.input.get(*start..end).expect("bounds"))
+                }
+                O::AllocTileListOutbuf {
+                    w,
+                    h,
+                    ssx,
+                    ssy,
+                    byte_align,
+                    ..
+                } => {
+                    assert!(
+                        *w > 0
+                            && *h > 0
+                            && (0..=1).contains(ssx)
+                            && (0..=1).contains(ssy)
+                            && *byte_align >= 0
+                    );
+                    None
+                }
+                O::SetTileListRef(ref_idx) => {
+                    let idx = usize::try_from(*ref_idx).expect("ref_idx >= 0");
+                    assert!(idx < MAX_EXTERNAL_REFERENCES as usize);
+                    None
+                }
+                O::DecodeTgTiles {
+                    payload_base,
+                    start,
+                    end,
+                    payload_end,
+                    start_tile,
+                    end_tile,
+                    ..
+                } => {
+                    assert!(
+                        *payload_base <= *start
+                            && *start <= *end
+                            && *end <= *payload_end
+                            && *payload_end <= len
+                            && *start_tile >= 0
+                            && *end_tile >= *start_tile,
+                        "invalid tile group range"
+                    );
+                    None
+                }
+                O::CopyTilePlane { plane, .. } => {
+                    assert!((0..3).contains(plane));
+                    None
+                }
+                _ => None,
+            };
+            let copy_fn = match &op {
+                O::CopyTilePlane { plane: 0, .. } => aom_yv12_partial_copy_y_c,
+                O::CopyTilePlane { plane: 1, .. } => aom_yv12_partial_copy_u_c,
+                _ => aom_yv12_partial_copy_v_c,
+            };
+            let (pbi, d, pe) = (self.pbi, self.data, self.p_data_end);
+            // SAFETY: `ObuEnv::new` guarantees `pbi`, `data..data+len`, and
+            // `p_data_end` are valid; every offset, index, and slice bound was
+            // validated above, and no whole-struct borrow is held across FFI.
+            unsafe {
+                let (cm, rb) = (&raw mut (*pbi).common, &raw mut self.rb);
+                match op {
+                    O::CheckRbAtOffset(_) => unreachable!(),
+                    O::ReportError(e) => {
+                        let err = &raw mut (*pbi).error;
+                        match (e.fmt, e.nargs) {
+                            (None, _) => (*err).error_code = e.code,
+                            (Some(f), 0) => aom_internal_error(err, e.code, f.as_ptr()),
+                            (Some(f), 1) => aom_internal_error(err, e.code, f.as_ptr(), e.args[0]),
+                            (Some(f), _) => {
+                                aom_internal_error(err, e.code, f.as_ptr(), e.args[0], e.args[1])
+                            }
+                        }
+                        R::Unit
+                    }
+                    O::SetDataEndOffset(o) => {
+                        *pe = d.add(o);
+                        R::Unit
+                    }
+                    O::SetObuSizeHdr { offset: o, size } => {
+                        ((*pbi).obu_size_hdr.data, (*pbi).obu_size_hdr.size) = (d.add(o), size);
+                        R::Unit
+                    }
+                    O::InitReadBitBuffer { start, end } => {
+                        av1_init_read_bit_buffer(pbi, rb, d.add(start), d.add(end));
+                        R::Unit
+                    }
+                    O::SetRbBufferAt(o) => {
+                        ((*rb).bit_offset, (*rb).bit_buffer) = (0, d.add(o));
+                        R::Unit
+                    }
+                    O::ReadSeqHeaderAndColor(sh) => {
+                        av1_read_sequence_header(cm, rb, sh);
+                        av1_read_color_config(
+                            rb,
+                            (*pbi).allow_lowbitdepth,
+                            sh,
+                            &raw mut (*pbi).error,
+                        );
+                        R::Unit
+                    }
+                    O::FinishSeqHeader(sh) => {
+                        sh.film_grain_params_present = aom_rb_read_bit(rb) as u8;
+                        R::Bool(av1_check_trailing_bits(pbi, rb) == 0)
+                    }
+                    O::DecodeFrameHeadersAndSetup { is_not_frame } => R::U32(
+                        av1_decode_frame_headers_and_setup(pbi, rb, i32::from(is_not_frame)),
+                    ),
+                    O::SetCurFrameLayerIds { temporal, spatial } => {
+                        let cf = (*cm).cur_frame.as_mut().expect("cf");
+                        (cf.temporal_id, cf.spatial_id) = (temporal, spatial);
+                        R::Unit
+                    }
+                    O::AllocReadMetadata {
+                        kind, insert_flag, ..
+                    } => {
+                        let s = meta_slice.expect("validated");
+                        if (*pbi).metadata.is_null() {
+                            (*pbi).metadata = aom_img_metadata_array_alloc(0);
+                        }
+                        if (*pbi).metadata.is_null() {
+                            return R::I32(1);
+                        }
+                        let m =
+                            aom_img_metadata_alloc(kind as u32, s.as_ptr(), s.len(), insert_flag);
+                        if m.is_null() {
+                            return R::I32(2);
+                        }
+                        let arr = (*pbi).metadata;
+                        let new_arr = super::core::metadata_grow_bytes((*arr).sz).map_or(
+                            ptr::null_mut(),
+                            |b| {
+                                realloc((*arr).metadata_array.cast(), b)
+                                    .cast::<*mut aom_metadata_t>()
+                            },
+                        );
+                        if new_arr.is_null() {
+                            aom_img_metadata_free(m);
+                            return R::I32(3);
+                        }
+                        (*arr).metadata_array = new_arr;
+                        *new_arr.add((*arr).sz) = m;
+                        (*arr).sz = (*arr).sz.wrapping_add(1);
+                        R::I32(0)
+                    }
+                    O::SetSingleTileDecodingMode => {
+                        av1_set_single_tile_decoding_mode(cm);
+                        R::Unit
+                    }
+                    O::GetUniformTileSize => {
+                        let (mut w, mut h) = (0, 0);
+                        R::OptPair(
+                            av1_get_uniform_tile_size(cm, &raw mut w, &raw mut h).then_some((w, h)),
+                        )
+                    }
+                    O::AllocTileListOutbuf {
+                        w,
+                        h,
+                        ssx,
+                        ssy,
+                        use_hbd,
+                        byte_align,
+                    } => R::Bool(
+                        aom_alloc_frame_buffer(
+                            &raw mut (*pbi).tile_list_outbuf,
+                            w,
+                            h,
+                            ssx,
+                            ssy,
+                            use_hbd,
+                            0,
+                            byte_align,
+                            false,
+                            0,
+                        ) == 0,
+                    ),
+                    O::SetTileListRef(i) => {
+                        av1_set_reference_dec(
+                            cm,
+                            (*cm).remapped_ref_idx[0],
+                            1,
+                            (&raw mut (*pbi).ext_refs.refs)
+                                .cast::<YV12_BUFFER_CONFIG>()
+                                .add(i as usize),
+                        );
+                        R::Unit
+                    }
+                    O::DecodeTgTiles {
+                        start,
+                        end,
+                        payload_base,
+                        payload_end,
+                        start_tile,
+                        end_tile,
+                        is_first,
+                    } => {
+                        let num_tiles = i64::from((*cm).tiles.rows)
+                            .checked_mul(i64::from((*cm).tiles.cols))
+                            .unwrap_or(0);
+                        assert!(
+                            num_tiles > 0 && i64::from(end_tile) < num_tiles,
+                            "end_tile exceeds frame tile count"
+                        );
+                        let tp = d.add(start);
+                        av1_decode_tg_tiles_and_wrapup(
+                            pbi,
+                            tp,
+                            d.add(end),
+                            pe,
+                            start_tile,
+                            end_tile,
+                            is_first,
+                        );
+                        let ep = *pe;
+                        assert!(ep >= tp);
+                        R::TileDecoded {
+                            payload_size: ep.offset_from(tp) as usize,
+                            end_offset: ep.offset_from(d.add(payload_base)) as usize,
+                            within_payload: ep <= d.add(payload_end),
+                        }
+                    }
+                    O::NumPlanes => R::I32(av1_num_planes(cm)),
+                    O::CopyTilePlane {
+                        rect: r,
+                        plane,
+                        is_hbd_8bit,
+                    } => {
+                        let (s, dst) = (
+                            &raw mut (*(*cm).cur_frame.as_mut().expect("cf")).buf,
+                            &raw mut (*pbi).tile_list_outbuf,
+                        );
+                        let uv = usize::from(plane > 0);
+                        assert!(
+                            !(*s).c2rust_unnamed_4.buffers[plane as usize].is_null()
+                                && !(*dst).c2rust_unnamed_4.buffers[plane as usize].is_null()
+                        );
+                        let plane_border = |b: *const YV12_BUFFER_CONFIG| {
+                            if plane > 0 {
+                                assert!(
+                                    (0..=1).contains(&(*b).subsampling_x)
+                                        && (0..=1).contains(&(*b).subsampling_y)
+                                );
+                                (
+                                    (*b).border >> (*b).subsampling_x,
+                                    (*b).border >> (*b).subsampling_y,
+                                )
+                            } else {
+                                ((*b).border, (*b).border)
+                            }
+                        };
+                        let (sbw, sbh) = plane_border(s);
+                        let (dbw, dbh) = plane_border(dst);
+                        super::core::validate_tile_copy_rect(
+                            (*s).c2rust_unnamed.widths[uv],
+                            (*s).c2rust_unnamed_0.heights[uv],
+                            (*s).c2rust_unnamed_3.strides[uv],
+                            sbw,
+                            sbh,
+                            (*dst).c2rust_unnamed.widths[uv],
+                            (*dst).c2rust_unnamed_0.heights[uv],
+                            (*dst).c2rust_unnamed_3.strides[uv],
+                            dbw,
+                            dbh,
+                            r,
+                        );
+                        let src_hbd = (*s).flags & YV12_FLAG_HIGHBITDEPTH != 0;
+                        let dst_hbd = (*dst).flags & YV12_FLAG_HIGHBITDEPTH != 0;
+                        if is_hbd_8bit {
+                            assert!(
+                                src_hbd && !dst_hbd,
+                                "hbd-8bit tile copy requires highbitdepth src and lowbitdepth dst"
+                            );
+                            assert!(
+                                (*cm).seq_params.as_ref().is_some_and(|sp| {
+                                    sp.use_highbitdepth != 0 && sp.bit_depth == AOM_BITS_8
+                                }),
+                                "hbd-8bit tile copy requires highbitdepth 8-bit sequence"
+                            );
+                            copy_hbd_yv12_tile_to_lbd(s, dst, r, plane);
+                        } else {
+                            assert!(
+                                src_hbd == dst_hbd,
+                                "tile copy requires matching src and dst bit-depth flags"
+                            );
+                            copy_fn(
+                                s, r.hstart1, r.hend1, r.vstart1, r.vend1, dst, r.hstart2,
+                                r.vstart2,
+                            );
+                        }
+                        R::Unit
+                    }
+                }
+            }
+        }
+    }
+
+    // SAFETY: caller guarantees `src` is a valid HBD `YV12_BUFFER_CONFIG` with
+    // exposed plane provenance, `dst` is a valid LBD `YV12_BUFFER_CONFIG`, and
+    // `rect` lies within both buffers for `plane`.
+    pub(super) unsafe fn copy_hbd_yv12_tile_to_lbd(
+        src: *const YV12_BUFFER_CONFIG,
+        dst: *mut YV12_BUFFER_CONFIG,
+        rect: TileCopyRect,
+        plane: i32,
+    ) {
+        let uv = usize::from(plane > 0);
+        let (sf, df, ss, ds) = (
+            (*src).flags,
+            (*dst).flags,
+            (*src).c2rust_unnamed_3.strides[uv],
+            (*dst).c2rust_unnamed_3.strides[uv],
+        );
+        let Some(p) = super::core::plan_hbd_tile_copy(sf, df, ss, ds, rect) else {
+            return;
+        };
+        let sa = (*src).c2rust_unnamed_4.buffers[plane as usize]
+            .addr()
+            .checked_mul(2)
+            .expect("hbd");
+        let sb = slice::from_raw_parts(
+            ptr::with_exposed_provenance::<u16>(sa).add(p.s_off),
+            p.s_len,
+        );
+        let db = slice::from_raw_parts_mut(
+            (*dst).c2rust_unnamed_4.buffers[plane as usize]
+                .add(p.d_off)
+                .cast::<MaybeUninit<u8>>(),
+            p.d_len,
+        );
+        super::core::copy_hbd_tile_rows_to_lbd(sb, p.s_str, db, p.d_str, p.w, p.h);
+    }
 }
 
 // SAFETY: caller guarantees `number_spatial_layers` and `number_temporal_layers`
@@ -1137,550 +2656,11 @@ pub unsafe extern "C-unwind" fn aom_get_num_layers_from_operating_point_idc(
     number_spatial_layers: *mut u32,
     number_temporal_layers: *mut u32,
 ) -> aom_codec_err_t {
-    if number_spatial_layers.is_null() || number_temporal_layers.is_null() {
-        return AOM_CODEC_INVALID_PARAM;
-    }
-    let (spatial, temporal) = core::num_layers_from_operating_point_idc(operating_point_idc);
-    *number_spatial_layers = spatial;
-    *number_temporal_layers = temporal;
-    AOM_CODEC_OK
-}
-
-// SAFETY: caller guarantees `error_info` points to a valid
-// `aom_internal_error_info` whose `jmp` slot is armed when `setjmp != 0`.
-unsafe fn report_obu_error(error_info: *mut aom_internal_error_info, err: core::ObuError) {
-    use core::ObuError;
-    match err {
-        ObuError::CodeOnly(code) => {
-            (*error_info).error_code = code;
-        }
-        ObuError::TruncatedPacket => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"Truncated packet".as_ptr(),
-            );
-        }
-        ObuError::NonZeroByteAlignment => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"byte_alignment() is not all 0 bits".as_ptr(),
-            );
-        }
-        ObuError::InvalidTimingZero => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_UNSUP_BITSTREAM,
-                c"num_units_in_display_tick and time_scale must be greater than 0.".as_ptr(),
-            );
-        }
-        ObuError::InvalidTimingMaxTicks => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_UNSUP_BITSTREAM,
-                c"num_ticks_per_picture_minus_1 cannot be (1 << 32) - 1.".as_ptr(),
-            );
-        }
-        ObuError::UndefinedSeqLevel { level, index } => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_UNSUP_BITSTREAM,
-                c"Value %d of seq_level_idx[%d] is not yet defined".as_ptr(),
-                level,
-                index,
-            );
-        }
-        ObuError::UnsupportedProfileLevelTier => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_UNSUP_BITSTREAM,
-                c"AV1 does not support this combination of profile, level, and tier.".as_ptr(),
-            );
-        }
-        ObuError::ExcessInitialDisplayDelay => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_UNSUP_BITSTREAM,
-                c"AV1 does not support more than 10 decoded frames delay".as_ptr(),
-            );
-        }
-        ObuError::TileStartAndEndPresentInFrameObu => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_UNSUP_BITSTREAM,
-                c"For OBU_FRAME type obu tile_start_and_end_present_flag must be 0".as_ptr(),
-            );
-        }
-        ObuError::TileGroupStartMismatch { start, expected } => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"tg_start (%d) must be equal to %d".as_ptr(),
-                start,
-                expected,
-            );
-        }
-        ObuError::TileGroupEndBeforeStart { end, start } => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"tg_end (%d) must be greater than or equal to tg_start (%d)".as_ptr(),
-                end,
-                start,
-            );
-        }
-        ObuError::TileGroupEndOutOfRange { end, num_tiles } => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"tg_end (%d) must be less than NumTiles (%d)".as_ptr(),
-                end,
-                num_tiles,
-            );
-        }
-        ObuError::ItutT35MissingCountryCode => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"itu_t_t35_country_code is missing".as_ptr(),
-            );
-        }
-        ObuError::ItutT35MissingCountryCodeExt => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"itu_t_t35_country_code_extension_byte is missing".as_ptr(),
-            );
-        }
-        ObuError::ItutT35MissingTrailingBits => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"No trailing bits found in ITU-T T.35 metadata OBU".as_ptr(),
-            );
-        }
-        ObuError::ItutT35BadTrailingByte(byte) => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"The last nonzero byte of the ITU-T T.35 metadata OBU is 0x%02x, should be 0x80."
-                    .as_ptr(),
-                byte as i32,
-            );
-        }
-        ObuError::HdrCllBadSize => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"Incorrect HDR CLL metadata payload size".as_ptr(),
-            );
-        }
-        ObuError::HdrMdcvBadSize => {
-            aom_internal_error(
-                error_info,
-                AOM_CODEC_CORRUPT_FRAME,
-                c"Incorrect HDR MDCV metadata payload size".as_ptr(),
-            );
-        }
-    }
-}
-
-// SAFETY: caller guarantees `pbi` is an initialized `AV1Decoder` with
-// `pbi->error.setjmp != 0`, `rb` was initialized over `payload` by
-// `av1_init_read_bit_buffer`, and `payload` matches `rb.bit_buffer..rb.bit_buffer_end`.
-unsafe fn read_sequence_header_obu(
-    pbi: *mut AV1Decoder,
-    rb: *mut aom_read_bit_buffer,
-    payload: &[u8],
-) -> u32 {
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    let saved_bit_offset = (*rb).bit_offset;
-    c_assert!(
-        (*rb).error_handler.is_some(),
-        c"rb->error_handler",
-        c"upstream/aom/av1/decoder/obu.c",
-        110,
-        c"read_sequence_header_obu"
-    );
-    let mut sh: SequenceHeader = *(*cm).seq_params;
-    let mut cursor = core::BitCursor::with_offset(payload, saved_bit_offset);
-    let outcome =
-        match core::parse_sequence_header_prefix(&mut cursor, &mut sh, (*pbi).operating_point) {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                report_obu_error(&raw mut (*pbi).error, err);
-                return 0;
-            }
-        };
-    (*rb).bit_offset = cursor.bit_offset();
-    (*pbi).current_operating_point = outcome.current_operating_point;
-    (*pbi).number_spatial_layers = outcome.number_spatial_layers;
-    (*pbi).number_temporal_layers = outcome.number_temporal_layers;
-    av1_read_sequence_header(cm, rb, &raw mut sh);
-    av1_read_color_config(
-        rb,
-        (*pbi).allow_lowbitdepth,
-        &raw mut sh,
-        &raw mut (*pbi).error,
-    );
-    if !core::is_supported_subsampling(sh.subsampling_x, sh.subsampling_y) {
-        aom_internal_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_UNSUP_BITSTREAM,
-            c"Only 4:4:4, 4:2:2 and 4:2:0 are currently supported, %d %d subsampling is not supported.\n"
-                .as_ptr(),
-            sh.subsampling_x,
-            sh.subsampling_y,
-        );
-    }
-    sh.film_grain_params_present = aom_rb_read_bit(rb) as u8;
-    if av1_check_trailing_bits(pbi, rb) != 0 {
-        return 0;
-    }
-    if (*pbi).sequence_header_ready != 0
-        && !core::are_seq_headers_consistent(&*(*cm).seq_params, &sh)
-    {
-        (*pbi).sequence_header_changed = 1;
-    }
-    *(*cm).seq_params = sh;
-    (*pbi).sequence_header_ready = 1;
-    (*rb)
-        .bit_offset
-        .wrapping_sub(saved_bit_offset)
-        .wrapping_add(7)
-        >> 3
-}
-
-// SAFETY: caller guarantees `pbi` is an initialized `AV1Decoder` with
-// `pbi->error.setjmp != 0`.
-unsafe fn alloc_read_metadata(
-    pbi: *mut AV1Decoder,
-    metadata_type: OBU_METADATA_TYPE,
-    payload: &[u8],
-    insert_flag: aom_metadata_insert_flags_t,
-) {
-    if (*pbi).metadata.is_null() {
-        (*pbi).metadata = aom_img_metadata_array_alloc(0);
-        if (*pbi).metadata.is_null() {
-            aom_internal_error(
-                &raw mut (*pbi).error,
-                AOM_CODEC_MEM_ERROR,
-                c"Failed to allocate metadata array".as_ptr(),
-            );
-        }
-    }
-    let metadata = aom_img_metadata_alloc(
-        metadata_type as u32,
-        payload.as_ptr(),
-        payload.len(),
-        insert_flag,
-    );
-    if metadata.is_null() {
-        aom_internal_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_MEM_ERROR,
-            c"Error allocating metadata".as_ptr(),
-        );
-    }
-    let arr = (*pbi).metadata;
-    let new_bytes = (*arr)
-        .sz
-        .checked_add(1)
-        .and_then(|n| n.checked_mul(size_of::<*mut aom_metadata_t>()));
-    let metadata_array = match new_bytes {
-        Some(bytes) => {
-            realloc((*arr).metadata_array.cast::<c_void>(), bytes).cast::<*mut aom_metadata_t>()
-        }
-        None => ptr::null_mut(),
-    };
-    if metadata_array.is_null() {
-        aom_img_metadata_free(metadata);
-        aom_internal_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_MEM_ERROR,
-            c"Error growing metadata array".as_ptr(),
-        );
-    }
-    (*arr).metadata_array = metadata_array;
-    *(*arr).metadata_array.add((*arr).sz) = metadata;
-    (*arr).sz = (*arr).sz.wrapping_add(1);
-}
-
-// SAFETY: caller guarantees `src` is a valid high-bit-depth `YV12_BUFFER_CONFIG`
-// whose plane allocation provenance was exposed (for example via
-// `aom_alloc_frame_buffer`, which stores halved plane addresses via
-// `without_provenance_mut`), `dst` is a valid 8-bit `YV12_BUFFER_CONFIG`, and
-// `rect` lies within both buffers' allocated plane regions for `plane`.
-unsafe fn copy_hbd_yv12_tile_to_lbd(
-    src: *const YV12_BUFFER_CONFIG,
-    dst: *mut YV12_BUFFER_CONFIG,
-    rect: core::TileCopyRect,
-    plane: i32,
-) {
-    c_assert!(
-        (*src).flags & YV12_FLAG_HIGHBITDEPTH != 0,
-        c"src->flags & YV12_FLAG_HIGHBITDEPTH",
-        c"upstream/aom/av1/decoder/obu.c",
-        412,
-        c"yv12_tile_copy"
-    );
-    c_assert!(
-        (*dst).flags & YV12_FLAG_HIGHBITDEPTH == 0,
-        c"!(dst->flags & YV12_FLAG_HIGHBITDEPTH)",
-        c"upstream/aom/av1/decoder/obu.c",
-        413,
-        c"yv12_tile_copy"
-    );
-    let src_stride = if plane > 0 {
-        (*src).c2rust_unnamed_3.strides[1]
-    } else {
-        (*src).c2rust_unnamed_3.strides[0]
-    } as usize;
-    let dst_stride = if plane > 0 {
-        (*dst).c2rust_unnamed_3.strides[1]
-    } else {
-        (*dst).c2rust_unnamed_3.strides[0]
-    } as usize;
-    let width = (rect.hend1 - rect.hstart1) as usize;
-    let height = (rect.vend1 - rect.vstart1) as usize;
-    if width > 0 && height > 0 {
-        // Recover the exposed provenance of the HBD frame allocation (halved
-        // addresses are stored with `without_provenance_mut` in `yv12config.rs`).
-        let src_base = ptr::with_exposed_provenance::<u16>(
-            (*src).c2rust_unnamed_4.buffers[plane as usize].addr() << 1,
-        );
-        let src_start =
-            src_base.offset(rect.vstart1 as isize * src_stride as isize + rect.hstart1 as isize);
-        let dst_start = (*dst).c2rust_unnamed_4.buffers[plane as usize]
-            .offset(rect.vstart2 as isize * dst_stride as isize + rect.hstart2 as isize)
-            .cast::<MaybeUninit<u8>>();
-        let src_len = (height - 1) * src_stride + width;
-        let dst_len = (height - 1) * dst_stride + width;
-        core::copy_hbd_tile_rows_to_lbd(
-            slice::from_raw_parts(src_start, src_len),
-            src_stride,
-            slice::from_raw_parts_mut(dst_start, dst_len),
-            dst_stride,
-            width,
-            height,
-        );
-    }
-}
-
-// SAFETY: caller guarantees `pbi` is an initialized `AV1Decoder` with
-// `pbi->error.setjmp != 0`, `data..data_end` matches `payload`, and
-// `p_data_end` / `frame_decoding_finished` are valid writable pointers.
-unsafe fn read_and_decode_one_tile_list(
-    pbi: *mut AV1Decoder,
-    rb: *mut aom_read_bit_buffer,
-    payload: &[u8],
-    data_base: *const u8,
-    data_end: *const u8,
-    p_data_end: *mut *const u8,
-    frame_decoding_finished: *mut i32,
-) -> u32 {
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    let num_tiles = (*cm).tiles.cols * (*cm).tiles.rows;
-    let start_tile = 0;
-    let end_tile = num_tiles - 1;
-    let mut cursor = core::BitCursor::with_offset(payload, (*rb).bit_offset);
-    let mut out_w_tiles_minus_1 = (*pbi).output_frame_width_in_tiles_minus_1;
-    let mut out_h_tiles_minus_1 = (*pbi).output_frame_height_in_tiles_minus_1;
-    let mut tile_count_minus_1 = (*pbi).tile_count_minus_1;
-    let hdr_res = core::read_tile_list_header_fields(
-        &mut cursor,
-        &mut out_w_tiles_minus_1,
-        &mut out_h_tiles_minus_1,
-        &mut tile_count_minus_1,
-    );
-    (*rb).bit_offset = cursor.bit_offset();
-    (*pbi).output_frame_width_in_tiles_minus_1 = out_w_tiles_minus_1;
-    (*pbi).output_frame_height_in_tiles_minus_1 = out_h_tiles_minus_1;
-    (*pbi).tile_count_minus_1 = tile_count_minus_1;
-    if let Err(err) = hdr_res {
-        report_obu_error(&raw mut (*pbi).error, err);
-        return 0;
-    }
-
-    let mut tile_width = 0i32;
-    let mut tile_height = 0i32;
-    if !av1_get_uniform_tile_size(cm, &raw mut tile_width, &raw mut tile_height) {
-        (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-        return 0;
-    }
-    let tile_width_in_pixels = tile_width * MI_SIZE;
-    let tile_height_in_pixels = tile_height * MI_SIZE;
-    let output_frame_width = (out_w_tiles_minus_1 + 1) * tile_width_in_pixels;
-    let output_frame_height = (out_h_tiles_minus_1 + 1) * tile_height_in_pixels;
-    let seq = (*cm).seq_params;
-    if aom_alloc_frame_buffer(
-        &raw mut (*pbi).tile_list_outbuf,
-        output_frame_width,
-        output_frame_height,
-        (*seq).subsampling_x,
-        (*seq).subsampling_y,
-        ((*seq).use_highbitdepth != 0 && (*seq).bit_depth > AOM_BITS_8) as i32,
-        0,
-        (*cm).features.byte_alignment,
-        false,
-        0,
-    ) != 0
-    {
-        aom_internal_error(
-            &raw mut (*pbi).error,
-            AOM_CODEC_MEM_ERROR,
-            c"Failed to allocate the tile list output buffer".as_ptr(),
-        );
-    }
-
-    const TILE_LIST_INFO_BYTES: usize = 4;
-    const TILE_INFO_BYTES: usize = 5;
-    let mut tile_list_payload_size: u32 = TILE_LIST_INFO_BYTES as u32;
-    let mut offset = TILE_LIST_INFO_BYTES;
-
-    for tile_idx in 0..=tile_count_minus_1 {
-        (*rb).bit_offset = 0;
-        (*rb).bit_buffer = data_base.add(offset);
-        let rem = payload.get(offset..).unwrap_or(&[]);
-        let mut entry_cursor = core::BitCursor::new(rem);
-
-        let ref_idx = match core::read_tile_list_ref_idx(&mut entry_cursor) {
-            Ok(idx) => {
-                (*rb).bit_offset = entry_cursor.bit_offset();
-                idx
-            }
-            Err(err) => {
-                (*rb).bit_offset = entry_cursor.bit_offset();
-                report_obu_error(&raw mut (*pbi).error, err);
-                return 0;
-            }
-        };
-        let ext_ref = (&raw mut (*pbi).ext_refs.refs)
-            .cast::<YV12_BUFFER_CONFIG>()
-            .add(ref_idx as usize);
-        av1_set_reference_dec(cm, (*cm).remapped_ref_idx[0], 1, ext_ref);
-
-        let mut dec_tile_row = (*pbi).dec_tile_row;
-        let mut dec_tile_col = (*pbi).dec_tile_col;
-        let coord_res = core::read_tile_list_coords(
-            &mut entry_cursor,
-            &mut dec_tile_row,
-            &mut dec_tile_col,
-            (*cm).tiles.rows,
-            (*cm).tiles.cols,
-        );
-        (*rb).bit_offset = entry_cursor.bit_offset();
-        (*pbi).dec_tile_row = dec_tile_row;
-        (*pbi).dec_tile_col = dec_tile_col;
-        if let Err(err) = coord_res {
-            report_obu_error(&raw mut (*pbi).error, err);
-            return 0;
-        }
-
-        let coded_tile_data_size = match core::read_tile_list_coded_size(&mut entry_cursor) {
-            Ok(sz) => {
-                (*rb).bit_offset = entry_cursor.bit_offset();
-                sz
-            }
-            Err(err) => {
-                (*rb).bit_offset = entry_cursor.bit_offset();
-                report_obu_error(&raw mut (*pbi).error, err);
-                return 0;
-            }
-        };
-        (*pbi).coded_tile_data_size = coded_tile_data_size;
-
-        offset += TILE_INFO_BYTES;
-        if payload.len().saturating_sub(offset) < coded_tile_data_size as usize {
-            (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-            return 0;
-        }
-        let tile_ptr = data_base.add(offset);
-        av1_decode_tg_tiles_and_wrapup(
-            pbi,
-            tile_ptr,
-            tile_ptr.add(coded_tile_data_size as usize),
-            p_data_end,
-            start_tile,
-            end_tile,
-            0,
-        );
-        let tile_payload_size = (*p_data_end).offset_from(tile_ptr) as usize;
-        tile_list_payload_size = tile_list_payload_size
-            .wrapping_add((TILE_INFO_BYTES as u32).wrapping_add(tile_payload_size as u32));
-        c_assert!(
-            *p_data_end <= data_end,
-            c"data <= data_end",
-            c"upstream/aom/av1/decoder/obu.c",
-            573,
-            c"read_and_decode_one_tile_list"
-        );
-        offset = (*p_data_end).offset_from(data_base) as usize;
-
-        let num_planes = av1_num_planes(cm);
-        let cur_frame: *mut YV12_BUFFER_CONFIG = &raw mut (*(*cm).cur_frame).buf;
-        let out_buf: *mut YV12_BUFFER_CONFIG = &raw mut (*pbi).tile_list_outbuf;
-        let is_hbd_8bit = (*seq).use_highbitdepth != 0 && (*seq).bit_depth == AOM_BITS_8;
-        for plane in 0..num_planes {
-            let rect = core::tile_list_copy_rect(
-                tile_idx,
-                out_w_tiles_minus_1,
-                dec_tile_row,
-                dec_tile_col,
-                tile_width_in_pixels,
-                tile_height_in_pixels,
-                (*seq).subsampling_x,
-                (*seq).subsampling_y,
-                plane,
-            );
-            if is_hbd_8bit {
-                copy_hbd_yv12_tile_to_lbd(cur_frame, out_buf, rect, plane);
-            } else {
-                match plane {
-                    0 => aom_yv12_partial_copy_y_c(
-                        cur_frame,
-                        rect.hstart1,
-                        rect.hend1,
-                        rect.vstart1,
-                        rect.vend1,
-                        out_buf,
-                        rect.hstart2,
-                        rect.vstart2,
-                    ),
-                    1 => aom_yv12_partial_copy_u_c(
-                        cur_frame,
-                        rect.hstart1,
-                        rect.hend1,
-                        rect.vstart1,
-                        rect.vend1,
-                        out_buf,
-                        rect.hstart2,
-                        rect.vstart2,
-                    ),
-                    2 => aom_yv12_partial_copy_v_c(
-                        cur_frame,
-                        rect.hstart1,
-                        rect.hend1,
-                        rect.vstart1,
-                        rect.vend1,
-                        out_buf,
-                        rect.hstart2,
-                        rect.vstart2,
-                    ),
-                    _ => c_assert!(
-                        false,
-                        c"0",
-                        c"upstream/aom/av1/decoder/obu.c",
-                        474,
-                        c"copy_decoded_tile_to_tile_list_buffer"
-                    ),
-                }
-            }
-        }
-    }
-    *frame_decoding_finished = 1;
-    tile_list_payload_size
+    core::write_num_layers(
+        operating_point_idc,
+        number_spatial_layers.as_mut(),
+        number_temporal_layers.as_mut(),
+    )
 }
 
 // SAFETY: caller guarantees `pbi` is an initialized `AV1Decoder` with
@@ -1692,329 +2672,19 @@ pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
     data_end: *const u8,
     p_data_end: *mut *const u8,
 ) -> i32 {
-    let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
-    let mut frame_decoding_finished: i32 = 0;
-    let mut is_first_tg_obu_received: i32 = 1;
-    let mut frame_header_slice: &[u8] = &[];
-    let mut frame_header_size: u32 = 0;
-    c_assert!(
-        (*pbi).error.setjmp != 0,
-        c"pbi->error.setjmp",
-        c"upstream/aom/av1/decoder/obu.c",
-        889,
-        c"aom_decode_frame_from_obus"
-    );
-    (*pbi).seen_frame_header = 0;
-    (*pbi).next_start_tile = 0;
-    (*pbi).num_tile_groups = 0;
-    if data_end < data {
-        (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-        return -1;
-    }
-    let total_len = data_end.offset_from(data) as usize;
-    let input: &[u8] = if total_len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(data, total_len)
-    };
-    if (*cm).tiles.large_scale == 0 {
-        (*pbi).camera_frame_header_ready = 0;
-    }
-
-    let mut pos: usize = 0;
-    while frame_decoding_finished == 0 && (*pbi).error.error_code == AOM_CODEC_OK {
-        let remaining = &input[pos..];
-        if remaining.is_empty() && (*pbi).seen_frame_header == 0 {
-            *p_data_end = data.add(pos);
-            (*pbi).error.error_code = AOM_CODEC_OK;
-            break;
-        }
-        let (obu_header, payload_size, bytes_read) =
-            match core::parse_obu_header_and_size(remaining, (*pbi).is_annexb != 0) {
-                Ok(parsed) => parsed,
-                Err(status) => {
-                    (*pbi).error.error_code = status;
-                    return -1;
-                }
-            };
-        (*pbi).obu_size_hdr.data = data.add(pos + obu_header.size);
-        (*pbi).obu_size_hdr.size = bytes_read.wrapping_sub(obu_header.size);
-        pos += bytes_read;
-        let Some(payload) = pos
-            .checked_add(payload_size)
-            .and_then(|end| input.get(pos..end))
-        else {
-            (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-            return -1;
-        };
-        let payload_ptr = data.add(pos);
-        let payload_end_ptr = payload_ptr.add(payload_size);
-
-        (*cm).temporal_layer_id = obu_header.temporal_layer_id;
-        (*cm).spatial_layer_id = obu_header.spatial_layer_id;
-        if obu_header.type_0 != OBU_TEMPORAL_DELIMITER
-            && obu_header.type_0 != OBU_SEQUENCE_HEADER
-            && !core::is_obu_in_current_operating_point((*pbi).current_operating_point, &obu_header)
-        {
-            pos += payload_size;
-            continue;
-        }
-
-        let mut rb = aom_read_bit_buffer {
-            bit_buffer: ptr::null(),
-            bit_buffer_end: ptr::null(),
-            bit_offset: 0,
-            error_handler_data: ptr::null_mut(),
-            error_handler: None,
-        };
-        av1_init_read_bit_buffer(pbi, &raw mut rb, payload_ptr, payload_end_ptr);
-
-        let mut decoded_payload_size: usize = 0;
-        let mut obu_payload_offset: usize = 0;
-        let mut decode_tile_group = false;
-
-        match obu_header.type_0 {
-            OBU_TEMPORAL_DELIMITER => {
-                decoded_payload_size = 0;
-                if (*pbi).seen_frame_header != 0 {
-                    (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                    return -1;
-                }
-            }
-            OBU_SEQUENCE_HEADER => {
-                decoded_payload_size = read_sequence_header_obu(pbi, &raw mut rb, payload) as usize;
-                if (*pbi).error.error_code != AOM_CODEC_OK {
-                    return -1;
-                }
-                if (*pbi).sequence_header_changed != 0 && (*pbi).seen_frame_header != 0 {
-                    (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                    return -1;
-                }
-            }
-            OBU_FRAME_HEADER | OBU_REDUNDANT_FRAME_HEADER | OBU_FRAME => {
-                if obu_header.type_0 == OBU_REDUNDANT_FRAME_HEADER {
-                    if (*pbi).seen_frame_header == 0 {
-                        (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                        return -1;
-                    }
-                } else if (*pbi).seen_frame_header != 0 {
-                    (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                    return -1;
-                }
-                if (*pbi).seen_frame_header == 0
-                    || ((*cm).tiles.large_scale != 0
-                        && (*pbi).camera_frame_header_ready == 0
-                        && obu_header.type_0 != OBU_REDUNDANT_FRAME_HEADER)
-                {
-                    let hdr_size = av1_decode_frame_headers_and_setup(
-                        pbi,
-                        &raw mut rb,
-                        (obu_header.type_0 != OBU_FRAME) as i32,
-                    );
-                    if (*cm).show_existing_frame != 0 {
-                        *p_data_end = payload_ptr.add(hdr_size as usize);
-                    }
-                    frame_header_size = hdr_size;
-                    frame_header_slice = payload.get(..hdr_size as usize).unwrap_or(&[]);
-                    (*pbi).seen_frame_header = 1;
-                    if (*pbi).ext_tile_debug == 0 && (*cm).tiles.large_scale != 0 {
-                        (*pbi).camera_frame_header_ready = 1;
-                    }
-                } else {
-                    if frame_header_size as usize > payload_size
-                        || !core::validate_redundant_frame_header(payload, frame_header_slice)
-                    {
-                        (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                        return -1;
-                    }
-                    c_assert!(
-                        rb.bit_offset == 0,
-                        c"rb.bit_offset == 0",
-                        c"upstream/aom/av1/decoder/obu.c",
-                        1007,
-                        c"aom_decode_frame_from_obus"
-                    );
-                    rb.bit_offset = 8u32.wrapping_mul(frame_header_size);
-                }
-                decoded_payload_size = frame_header_size as usize;
-                (*pbi).frame_header_size = frame_header_size as usize;
-                (*(*cm).cur_frame).temporal_id = obu_header.temporal_layer_id;
-                (*(*cm).cur_frame).spatial_id = obu_header.spatial_layer_id;
-                if (*cm).show_existing_frame != 0 {
-                    if obu_header.type_0 == OBU_FRAME {
-                        (*pbi).error.error_code = AOM_CODEC_UNSUP_BITSTREAM;
-                        return -1;
-                    }
-                    frame_decoding_finished = 1;
-                    (*pbi).seen_frame_header = 0;
-                    if (*cm).show_frame != 0
-                        && (*(*cm).seq_params).order_hint_info.enable_order_hint == 0
-                    {
-                        (*cm).current_frame.frame_number =
-                            (*cm).current_frame.frame_number.wrapping_add(1);
-                    }
-                } else if (*pbi).ext_tile_debug == 0 && (*pbi).camera_frame_header_ready != 0 {
-                    frame_decoding_finished = 1;
-                    decoded_payload_size = payload_size;
-                    *p_data_end = data_end;
-                } else if obu_header.type_0 == OBU_FRAME {
-                    obu_payload_offset = frame_header_size as usize;
-                    let mut align_cursor = core::BitCursor::with_offset(payload, rb.bit_offset);
-                    if let Err(err) = align_cursor.byte_alignment_checked() {
-                        report_obu_error(&raw mut (*pbi).error, err);
-                    }
-                    rb.bit_offset = align_cursor.bit_offset();
-                    decode_tile_group = true;
-                }
-            }
-            OBU_TILE_GROUP => {
-                decode_tile_group = true;
-            }
-            OBU_METADATA => {
-                match core::parse_metadata_obu(payload, obu_header.has_extension != 0) {
-                    Ok(core::ParsedMetadata::Ignored(consumed)) => {
-                        decoded_payload_size = consumed;
-                    }
-                    Ok(core::ParsedMetadata::Attach {
-                        metadata_type,
-                        payload: meta_payload,
-                        insert_flag,
-                        trailing_valid,
-                        consumed,
-                    }) => {
-                        alloc_read_metadata(pbi, metadata_type, meta_payload, insert_flag);
-                        if !trailing_valid {
-                            (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                            return -1;
-                        }
-                        decoded_payload_size = consumed;
-                    }
-                    Err(err) => {
-                        report_obu_error(&raw mut (*pbi).error, err);
-                        return -1;
-                    }
-                }
-                if (*pbi).error.error_code != AOM_CODEC_OK {
-                    return -1;
-                }
-            }
-            OBU_TILE_LIST => {
-                if (*pbi).camera_frame_header_ready == 0 {
-                    (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                    return -1;
-                }
-                (*cm).tiles.large_scale = 1;
-                av1_set_single_tile_decoding_mode(cm);
-                decoded_payload_size = read_and_decode_one_tile_list(
-                    pbi,
-                    &raw mut rb,
-                    payload,
-                    payload_ptr,
-                    payload_end_ptr,
-                    p_data_end,
-                    &raw mut frame_decoding_finished,
-                ) as usize;
-                if (*pbi).error.error_code != AOM_CODEC_OK {
-                    return -1;
-                }
-            }
-            OBU_PADDING => match core::validate_padding_obu(payload) {
-                Ok(consumed) => decoded_payload_size = consumed,
-                Err(code) => {
-                    (*pbi).error.error_code = code;
-                    return -1;
-                }
-            },
-            _ => {
-                if !payload.is_empty() && core::last_nonzero_byte(payload) == 0 {
-                    (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                    return -1;
-                }
-                decoded_payload_size = payload_size;
-            }
-        }
-
-        if decode_tile_group {
-            if (*pbi).seen_frame_header == 0 || obu_payload_offset > payload_size {
-                (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-                return -1;
-            }
-            c_assert!(
-                rb.bit_offset & 7 == 0,
-                c"(rb->bit_offset & 7) == 0",
-                c"upstream/aom/av1/decoder/obu.c",
-                357,
-                c"read_one_tile_group_obu"
-            );
-            c_assert!(
-                rb.bit_buffer.add(aom_rb_bytes_read(&rb)) == payload_ptr.add(obu_payload_offset),
-                c"rb->bit_buffer + aom_rb_bytes_read(rb) == data",
-                c"upstream/aom/av1/decoder/obu.c",
-                358,
-                c"read_one_tile_group_obu"
-            );
-            let mut tg_cursor = core::BitCursor::with_offset(payload, rb.bit_offset);
-            let tg_info = match core::parse_tile_group_header(
-                &mut tg_cursor,
-                (*cm).tiles.large_scale,
-                (*cm).tiles.rows,
-                (*cm).tiles.cols,
-                (*cm).tiles.log2_rows,
-                (*cm).tiles.log2_cols,
-                (*pbi).next_start_tile,
-                obu_header.type_0 == OBU_FRAME,
-            ) {
-                Ok(info) => info,
-                Err(err) => {
-                    report_obu_error(&raw mut (*pbi).error, err);
-                    return -1;
-                }
-            };
-            rb.bit_offset = tg_cursor.bit_offset();
-            (*pbi).next_start_tile = tg_info.next_start_tile;
-            let tg_data = payload_ptr.add(obu_payload_offset + tg_info.header_size as usize);
-            av1_decode_tg_tiles_and_wrapup(
-                pbi,
-                tg_data,
-                payload_end_ptr,
-                p_data_end,
-                tg_info.start_tile,
-                tg_info.end_tile,
-                is_first_tg_obu_received,
-            );
-            let tg_payload_size = (*p_data_end).offset_from(tg_data) as u32;
-            frame_decoding_finished = i32::from(tg_info.is_last_tg);
-            decoded_payload_size = decoded_payload_size
-                .wrapping_add(tg_info.header_size.wrapping_add(tg_payload_size) as usize);
-            is_first_tg_obu_received = 0;
-            if frame_decoding_finished != 0 {
-                (*pbi).seen_frame_header = 0;
-                (*pbi).next_start_tile = 0;
-            }
-            (*pbi).num_tile_groups += 1;
-        }
-
-        if !core::validate_obu_trailing_zeros(payload, decoded_payload_size) {
-            (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
-            return -1;
-        }
-        pos += payload_size;
-    }
-
-    if (*pbi).error.error_code != AOM_CODEC_OK {
-        return -1;
-    }
-    frame_decoding_finished
+    let (mut env, range_valid) = env::ObuEnv::new(pbi, data, data_end, p_data_end);
+    core::decode_frame_from_obus(&mut env, range_valid)
 }
 
 #[cfg(test)]
 mod tests {
+    use ::core::ffi::c_void;
+
     use super::*;
     use crate::av1::common::obu_util::aom_read_obu_header_and_size;
 
     #[test]
     fn parse_obu_header_matches_upstream_util_and_rejects_malformed() {
-        // Non-annexb OBU_SEQUENCE_HEADER with size field = 3 bytes payload.
         let valid = [0x0au8, 0x03, 0xaa, 0xbb, 0xcc];
         let (hdr, payload_sz, bytes_read) =
             core::parse_obu_header_and_size(&valid, false).expect("valid OBU");
@@ -2025,7 +2695,6 @@ mod tests {
         assert_eq!(payload_sz, 3);
         assert_eq!(bytes_read, 2);
 
-        // Cross-check exact parity with `aom_read_obu_header_and_size`.
         let mut util_hdr: ObuHeader = ObuHeader {
             size: 0,
             type_0: 0,
@@ -2051,9 +2720,6 @@ mod tests {
         assert_eq!(util_payload, payload_sz);
         assert_eq!(util_read, bytes_read);
 
-        // Extension header with temporal=5, spatial=2.
-        // Byte 0: forbidden=0, type=6 (OBU_FRAME), ext=1, has_size=1, res=0 -> 0b0_0110_110 = 0x36
-        // Byte 1: temporal=5 (101), spatial=2 (10), res=000 -> 0b101_10_000 = 0xb0
         let ext_obu = [0x36u8, 0xb0, 0x01, 0x42];
         let (ehdr, epayload, eread) =
             core::parse_obu_header_and_size(&ext_obu, false).expect("valid ext OBU");
@@ -2065,7 +2731,6 @@ mod tests {
         assert_eq!(epayload, 1);
         assert_eq!(eread, 3);
 
-        // Annex-B without size field: obu_size=4, header(1 byte, type=2, no size) -> payload=3.
         let annexb = [0x04u8, 0x10, 0x01, 0x02, 0x03];
         let (ahdr, apayload, aread) =
             core::parse_obu_header_and_size(&annexb, true).expect("valid annexb");
@@ -2074,8 +2739,6 @@ mod tests {
         assert_eq!(apayload, 3);
         assert_eq!(aread, 2);
 
-        // Malformed cases: empty, forbidden bit set, missing size field in non-annexb,
-        // truncated extension header, truncated ULEB size, annexb obu_size < header.size.
         assert_eq!(
             core::parse_obu_header_and_size(&[], false).err(),
             Some(AOM_CODEC_CORRUPT_FRAME)
@@ -2105,7 +2768,6 @@ mod tests {
     #[test]
     fn operating_point_layers_and_filtering() {
         assert_eq!(core::num_layers_from_operating_point_idc(0), (1, 1));
-        // Spatial layers 0 and 2 (bits 8, 10), temporal layers 0, 1, 2 (bits 0, 1, 2).
         let idc = (1 << 8) | (1 << 10) | 0b111;
         assert_eq!(core::num_layers_from_operating_point_idc(idc), (2, 3));
 
@@ -2125,7 +2787,6 @@ mod tests {
         assert!(!core::is_obu_in_current_operating_point(idc, &hdr_out));
         assert!(core::is_obu_in_current_operating_point(0, &hdr_out));
 
-        // Null pointer validation on the C shim.
         let mut s = 0u32;
         let mut t = 0u32;
         // SAFETY: passing null and valid local pointers to test parameter validation.
@@ -2144,7 +2805,6 @@ mod tests {
 
     #[test]
     fn metadata_and_padding_parsing_valid_and_corrupt() {
-        // Padding OBU: empty or ends in 0x80 (+ optional zeros).
         assert_eq!(core::validate_padding_obu(&[]), Ok(0));
         assert_eq!(core::validate_padding_obu(&[0x12, 0x80, 0x00]), Ok(3));
         assert_eq!(
@@ -2156,7 +2816,6 @@ mod tests {
             Err(AOM_CODEC_CORRUPT_FRAME)
         );
 
-        // ITU-T T.35 valid (country code 0xb5 + payload + 0x80 trailing byte).
         let t35 = [
             OBU_METADATA_TYPE_ITUT_T35 as u8,
             0xb5,
@@ -2165,18 +2824,16 @@ mod tests {
             0x80,
             0x00,
         ];
-        let parsed = core::parse_metadata_obu(&t35, false).expect("valid T.35");
         assert_eq!(
-            parsed,
-            core::ParsedMetadata::Attach {
+            core::parse_metadata_obu(&t35, false),
+            Ok(core::ParsedMetadata::Attach {
                 metadata_type: OBU_METADATA_TYPE_ITUT_T35,
                 payload: &[0xb5, 0x00, 0x3c],
                 insert_flag: AOM_MIF_ANY_FRAME,
                 trailing_valid: true,
                 consumed: t35.len(),
-            }
+            })
         );
-        // ITU-T T.35 truncated / bad trailing byte.
         assert_eq!(
             core::parse_metadata_obu(&[OBU_METADATA_TYPE_ITUT_T35 as u8], false),
             Err(core::ObuError::ItutT35MissingCountryCode)
@@ -2190,7 +2847,6 @@ mod tests {
             Err(core::ObuError::ItutT35BadTrailingByte(0x40))
         );
 
-        // HDR CLL valid (4 bytes + 0x80) and short (3 bytes).
         let cll = [
             OBU_METADATA_TYPE_HDR_CLL as u8,
             0x03,
@@ -2213,14 +2869,10 @@ mod tests {
             core::parse_metadata_obu(&[OBU_METADATA_TYPE_HDR_CLL as u8, 1, 2, 3], false),
             Err(core::ObuError::HdrCllBadSize)
         );
-
-        // HDR MDCV short (< 24 bytes).
         assert_eq!(
             core::parse_metadata_obu(&[OBU_METADATA_TYPE_HDR_MDCV as u8, 0, 1], false),
             Err(core::ObuError::HdrMdcvBadSize)
         );
-
-        // Unknown metadata type (>= 6) with nonzero trailing byte vs all zeros.
         assert_eq!(
             core::parse_metadata_obu(&[7, 0x80], false),
             Ok(core::ParsedMetadata::Ignored(2))
@@ -2229,13 +2881,10 @@ mod tests {
             core::parse_metadata_obu(&[7, 0x00], false),
             Err(core::ObuError::CodeOnly(AOM_CODEC_CORRUPT_FRAME))
         );
-
-        // Scalability metadata (non-SS mode 0 + trailing 0x80).
         assert_eq!(
             core::parse_metadata_obu(&[OBU_METADATA_TYPE_SCALABILITY as u8, 0x00, 0x80], false),
             Ok(core::ParsedMetadata::Ignored(3))
         );
-        // Truncated scalability metadata.
         assert_eq!(
             core::parse_metadata_obu(&[OBU_METADATA_TYPE_SCALABILITY as u8], false),
             Err(core::ObuError::TruncatedPacket)
@@ -2244,8 +2893,6 @@ mod tests {
 
     #[test]
     fn sequence_header_prefix_and_tile_group_header_parsing() {
-        // Reduced still picture header: profile=0 (000), still=1 (1), reduced=1 (1),
-        // level=0 (00000) -> 0b0001_1000 = 0x18, 0b0000_0000 = 0x00.
         // SAFETY: `SequenceHeader` is a plain C struct valid zeroed.
         let mut sh: SequenceHeader = unsafe { ::core::mem::zeroed() };
         let mut cursor = core::BitCursor::new(&[0x18u8, 0x00]);
@@ -2258,22 +2905,17 @@ mod tests {
         assert_eq!(res.number_temporal_layers, 1);
         assert_eq!(cursor.bit_offset(), 10);
 
-        // Invalid: still_picture=0 with reduced_still_picture_hdr=1 -> UNSUP_BITSTREAM.
         let mut cursor_bad = core::BitCursor::new(&[0x08u8, 0x00]);
         assert_eq!(
             core::parse_sequence_header_prefix(&mut cursor_bad, &mut sh, 0),
             Err(core::ObuError::CodeOnly(AOM_CODEC_UNSUP_BITSTREAM))
         );
 
-        // Consistency check compares the full pre-op_params prefix safely.
         let mut sh2 = sh;
         assert!(core::are_seq_headers_consistent(&sh, &sh2));
         sh2.tier[0] = 1;
         assert!(!core::are_seq_headers_consistent(&sh, &sh2));
 
-        // Tile group header: 2x2 tiles (log2_rows=1, log2_cols=1 -> tile_bits=2),
-        // tile_start_and_end_present=1, start=0 (00), end=1 (01), align zeros (000)
-        // -> 0b1_00_01_000 = 0x88.
         let mut tg_cursor = core::BitCursor::new(&[0x88u8]);
         let tg = core::parse_tile_group_header(&mut tg_cursor, 0, 2, 2, 1, 1, 0, false)
             .expect("valid tile group");
@@ -2283,7 +2925,6 @@ mod tests {
         assert_eq!(tg.header_size, 1);
         assert!(!tg.is_last_tg);
 
-        // OBU_FRAME with tile_start_and_end_present=1 must fail with UNSUP_BITSTREAM.
         let mut tg_bad = core::BitCursor::new(&[0x88u8]);
         assert_eq!(
             core::parse_tile_group_header(&mut tg_bad, 0, 2, 2, 1, 1, 0, true),
@@ -2346,9 +2987,6 @@ mod tests {
                 0
             );
 
-            // Populate Y, U, V planes in the real HBD allocation (whose halved
-            // addresses were stored with `without_provenance_mut` after exposing
-            // provenance in `yv12config.rs`).
             for plane in 0..3i32 {
                 let is_uv = usize::from(plane > 0);
                 let w = if is_uv == 0 { 32usize } else { 16usize };
@@ -2367,10 +3005,9 @@ mod tests {
                 }
             }
 
-            // Copy a non-zero tile slice into a non-zero destination offset on all 3 planes.
             for plane in 0..3i32 {
                 let rect = core::tile_list_copy_rect(1, 1, 1, 0, 16, 16, 1, 1, plane);
-                copy_hbd_yv12_tile_to_lbd(&raw const src, &raw mut dst, rect, plane);
+                env::copy_hbd_yv12_tile_to_lbd(&raw const src, &raw mut dst, rect, plane);
 
                 let is_uv = usize::from(plane > 0);
                 let dst_stride = dst.c2rust_unnamed_3.strides[is_uv] as usize;
@@ -2416,33 +3053,30 @@ mod tests {
             (*(*cm).seq_params).subsampling_y = 1;
             (*(*cm).seq_params).bit_depth = AOM_BITS_8;
             (*cm).tiles.uniform_spacing = 1;
-            (*cm).tiles.width = 4; // 16 px
-            (*cm).tiles.height = 4; // 16 px
+            (*cm).tiles.width = 4;
+            (*cm).tiles.height = 4;
             (*cm).tiles.rows = 2;
             (*cm).tiles.cols = 2;
 
             let run_tile_list = |pbi: *mut AV1Decoder, payload: &[u8]| -> Option<u32> {
                 (*pbi).error.error_code = AOM_CODEC_OK;
                 (*pbi).error.has_detail = 0;
-                let mut rb = aom_read_bit_buffer {
-                    bit_buffer: payload.as_ptr(),
-                    bit_buffer_end: payload.as_ptr().add(payload.len()),
-                    bit_offset: 0,
-                    error_handler_data: ptr::null_mut(),
-                    error_handler: None,
-                };
                 let mut p_data_end: *const u8 = ptr::null();
                 let mut finished = 0i32;
+                let (mut env, ok) = env::ObuEnv::new(
+                    pbi,
+                    payload.as_ptr(),
+                    payload.as_ptr().add(payload.len()),
+                    &raw mut p_data_end,
+                );
+                assert!(ok);
                 let res = crate::jump::scope((&raw mut (*pbi).error.jmp).cast(), || {
                     (*pbi).error.setjmp = 1;
-                    let sz = read_and_decode_one_tile_list(
-                        pbi,
-                        &raw mut rb,
-                        payload,
-                        payload.as_ptr(),
-                        payload.as_ptr().add(payload.len()),
-                        &raw mut p_data_end,
-                        &raw mut finished,
+                    let sz = core::read_and_decode_one_tile_list(
+                        &mut env,
+                        0,
+                        payload.len(),
+                        &mut finished,
                     );
                     (*pbi).error.setjmp = 0;
                     sz
@@ -2451,8 +3085,6 @@ mod tests {
                 res
             };
 
-            // 1) Malformed header: `tile_count_minus_1` (5) exceeds (0+1)*(0+1) = 1.
-            // Must store header fields BEFORE returning `AOM_CODEC_CORRUPT_FRAME`.
             let bad_hdr = [0u8, 0, 0, 5];
             assert_eq!(run_tile_list(pbi, &bad_hdr), Some(0));
             assert_eq!((*pbi).error.error_code, AOM_CODEC_CORRUPT_FRAME);
@@ -2460,7 +3092,6 @@ mod tests {
             assert_eq!((*pbi).output_frame_height_in_tiles_minus_1, 0);
             assert_eq!((*pbi).tile_count_minus_1, 5);
 
-            // Set up a valid reference frame buffer and matching external reference.
             assert_eq!(
                 aom_alloc_frame_buffer(&raw mut (*ref_buf).buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
                 0
@@ -2469,16 +3100,12 @@ mod tests {
             (*cm).remapped_ref_idx[0] = 0;
             (*pbi).ext_refs.refs[0] = (*ref_buf).buf;
 
-            // 2) Valid reference + bad row: `dec_tile_row` (7) and `dec_tile_col` (1)
-            // must BOTH be stored before returning `AOM_CODEC_CORRUPT_FRAME`.
             let bad_row = [0u8, 0, 0, 0, 0, 7, 1, 0, 0];
             assert_eq!(run_tile_list(pbi, &bad_row), Some(0));
             assert_eq!((*pbi).error.error_code, AOM_CODEC_CORRUPT_FRAME);
             assert_eq!((*pbi).dec_tile_row, 7);
             assert_eq!((*pbi).dec_tile_col, 1);
 
-            // 3) Valid reference + bad column: `dec_tile_row` (1) and `dec_tile_col` (8)
-            // must BOTH be stored before returning `AOM_CODEC_CORRUPT_FRAME`.
             let bad_col = [0u8, 0, 0, 0, 0, 1, 8, 0, 0];
             assert_eq!(run_tile_list(pbi, &bad_col), Some(0));
             assert_eq!((*pbi).error.error_code, AOM_CODEC_CORRUPT_FRAME);
@@ -2492,8 +3119,6 @@ mod tests {
         }
     }
 
-    // `av1_set_reference_dec` reports errors through `aom_internal_error` ->
-    // foreign `vsnprintf`, which Miri cannot execute on macOS.
     #[cfg(not(miri))]
     #[test]
     fn malformed_tile_list_unset_reference_precedes_coord_check() {
@@ -2523,35 +3148,25 @@ mod tests {
             (*pbi).dec_tile_row = -1;
             (*pbi).dec_tile_col = -1;
 
-            // Header: out_w=0, out_h=0, tile_count_minus_1=0; entry: ref=0, row=9, col=3, size=0.
             let payload = [0u8, 0, 0, 0, 0, 9, 3, 0, 0];
-            let mut rb = aom_read_bit_buffer {
-                bit_buffer: payload.as_ptr(),
-                bit_buffer_end: payload.as_ptr().add(payload.len()),
-                bit_offset: 0,
-                error_handler_data: ptr::null_mut(),
-                error_handler: None,
-            };
             let mut p_data_end: *const u8 = ptr::null();
             let mut finished = 0i32;
+            let (mut env, ok) = env::ObuEnv::new(
+                pbi,
+                payload.as_ptr(),
+                payload.as_ptr().add(payload.len()),
+                &raw mut p_data_end,
+            );
+            assert!(ok);
             let res = crate::jump::scope((&raw mut (*pbi).error.jmp).cast(), || {
                 (*pbi).error.setjmp = 1;
-                let sz = read_and_decode_one_tile_list(
-                    pbi,
-                    &raw mut rb,
-                    &payload,
-                    payload.as_ptr(),
-                    payload.as_ptr().add(payload.len()),
-                    &raw mut p_data_end,
-                    &raw mut finished,
-                );
+                let sz =
+                    core::read_and_decode_one_tile_list(&mut env, 0, payload.len(), &mut finished);
                 (*pbi).error.setjmp = 0;
                 sz
             });
             (*pbi).error.setjmp = 0;
 
-            // `av1_set_reference_dec` must raise `AOM_CODEC_ERROR` ("No reference frame")
-            // BEFORE reading or storing `dec_tile_row` / `dec_tile_col`.
             assert_eq!(res, None);
             assert_eq!((*pbi).error.error_code, AOM_CODEC_ERROR);
             assert_eq!((*pbi).error.has_detail, 1);
@@ -2565,5 +3180,437 @@ mod tests {
             aom_free_frame_buffer(&raw mut (*pbi).tile_list_outbuf);
             aom_free(pbi.cast::<c_void>());
         }
+    }
+
+    fn boxed_zeroed<T>() -> Box<T> {
+        let layout = ::std::alloc::Layout::new::<T>();
+        // SAFETY: `T` is a plain C struct valid when all-zero; `layout` is non-zero sized.
+        unsafe {
+            let ptr = ::std::alloc::alloc_zeroed(layout).cast::<T>();
+            assert!(!ptr.is_null());
+            Box::from_raw(ptr)
+        }
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_env_rejects_out_of_bounds_offset() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi`, `data`, and `p_end` are valid local allocations.
+        let (mut env, ok) = unsafe {
+            env::ObuEnv::new(
+                &raw mut *pbi,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        env.op(env::ObuOp::SetDataEndOffset(data.len() + 1));
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_env_rejects_metadata_slice_overflow() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi`, `data`, and `p_end` are valid local allocations.
+        let (mut env, ok) = unsafe {
+            env::ObuEnv::new(
+                &raw mut *pbi,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::AllocReadMetadata {
+            kind: OBU_METADATA_TYPE_HDR_CLL,
+            start: 2,
+            len: usize::MAX,
+            insert_flag: AOM_MIF_ANY_FRAME,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_env_rejects_negative_tile_list_ref() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi`, `data`, and `p_end` are valid local allocations.
+        let (mut env, ok) = unsafe {
+            env::ObuEnv::new(
+                &raw mut *pbi,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::SetTileListRef(-1));
+    }
+
+    #[test]
+    fn obu_metadata_grow_bytes_and_hbd_plan_reject_overflow() {
+        assert_eq!(core::metadata_grow_bytes(usize::MAX), None);
+        assert_eq!(
+            core::metadata_grow_bytes(0),
+            Some(::core::mem::size_of::<*mut aom_metadata_t>())
+        );
+        let empty = core::TileCopyRect {
+            hstart1: 4,
+            hend1: 4,
+            vstart1: 0,
+            vend1: 4,
+            hstart2: 0,
+            vstart2: 0,
+        };
+        assert!(core::plan_hbd_tile_copy(YV12_FLAG_HIGHBITDEPTH, 0, 16, 16, empty).is_none());
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_env_rejects_out_of_bounds_rb_bit_offset() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi`, `data`, and `p_end` are valid local allocations.
+        let (mut env, ok) = unsafe {
+            env::ObuEnv::new(
+                &raw mut *pbi,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        env.set_rb_bit_offset(u32::MAX);
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_env_rejects_invalid_tile_range() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi`, `data`, and `p_end` are valid local allocations.
+        let (mut env, ok) = unsafe {
+            env::ObuEnv::new(
+                &raw mut *pbi,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::DecodeTgTiles {
+            start: 0,
+            end: 4,
+            payload_base: 0,
+            payload_end: 4,
+            start_tile: 3,
+            end_tile: 1,
+            is_first: 1,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_validate_tile_copy_rect_rejects_overflow() {
+        core::validate_tile_copy_rect(
+            16,
+            16,
+            16,
+            0,
+            0,
+            16,
+            16,
+            16,
+            0,
+            0,
+            core::TileCopyRect {
+                hstart1: 0,
+                hend1: 8,
+                vstart1: 0,
+                vend1: 8,
+                hstart2: i32::MAX,
+                vstart2: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn obu_validate_tile_copy_rect_allows_narrow_last_tile_with_border() {
+        // 100 px wide frame (aligned_w = 104, border = 32, stride = 192) with 64 px tiles:
+        // col 1 spans [64..128), extending into the right border (<= 104 + 32 = 136).
+        core::validate_tile_copy_rect(
+            104,
+            64,
+            192,
+            32,
+            32,
+            64,
+            64,
+            64,
+            0,
+            0,
+            core::TileCopyRect {
+                hstart1: 64,
+                hend1: 128,
+                vstart1: 0,
+                vend1: 64,
+                hstart2: 0,
+                vstart2: 0,
+            },
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn obu_validate_tile_copy_rect_rejects_beyond_border() {
+        core::validate_tile_copy_rect(
+            104,
+            64,
+            192,
+            32,
+            32,
+            128,
+            64,
+            128,
+            0,
+            0,
+            core::TileCopyRect {
+                hstart1: 64,
+                hend1: 137,
+                vstart1: 0,
+                vend1: 64,
+                hstart2: 0,
+                vstart2: 0,
+            },
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "end_tile exceeds frame tile count")]
+    fn obu_env_decode_tg_tiles_enforces_frame_tile_count_above_512() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        pbi.common.tiles.rows = 24;
+        pbi.common.tiles.cols = 22;
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi`, `data`, and `p_end` are valid local allocations.
+        let (mut env, ok) = unsafe {
+            env::ObuEnv::new(
+                &raw mut *pbi,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::DecodeTgTiles {
+            start: 0,
+            end: 4,
+            payload_base: 0,
+            payload_end: 4,
+            start_tile: 0,
+            end_tile: 528,
+            is_first: 1,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "hbd-8bit tile copy requires highbitdepth src and lowbitdepth dst")]
+    fn obu_env_copy_tile_plane_rejects_hbd_8bit_on_lbd_frame() {
+        use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
+
+        struct FbGuard(*mut YV12_BUFFER_CONFIG, *mut YV12_BUFFER_CONFIG);
+        impl Drop for FbGuard {
+            fn drop(&mut self) {
+                // SAFETY: both pointers refer to live test `YV12_BUFFER_CONFIG`s.
+                unsafe {
+                    aom_free_frame_buffer(self.0);
+                    aom_free_frame_buffer(self.1);
+                }
+            }
+        }
+
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut cur: Box<RefCntBuffer> = boxed_zeroed();
+        let pbi_ptr = &raw mut *pbi;
+        let cur_ptr = &raw mut *cur;
+        // SAFETY: `pbi` and `cur` are exclusively owned local allocations.
+        let _guard = unsafe {
+            let cur_buf = &raw mut (*cur_ptr).buf;
+            let out_buf = &raw mut (*pbi_ptr).tile_list_outbuf;
+            assert_eq!(
+                aom_alloc_frame_buffer(cur_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            assert_eq!(
+                aom_alloc_frame_buffer(out_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            FbGuard(cur_buf, out_buf)
+        };
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi_ptr`, `cur_ptr`, `data`, and `p_end` are live for this test.
+        let (mut env, ok) = unsafe {
+            (*pbi_ptr).common.cur_frame = cur_ptr;
+            (*pbi_ptr).common.seq_params = &raw mut (*pbi_ptr).seq_params;
+            (*pbi_ptr).seq_params.bit_depth = AOM_BITS_8;
+            (*pbi_ptr).seq_params.use_highbitdepth = 0;
+            env::ObuEnv::new(
+                pbi_ptr,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::CopyTilePlane {
+            rect: core::TileCopyRect {
+                hstart1: 0,
+                hend1: 16,
+                vstart1: 0,
+                vend1: 16,
+                hstart2: 0,
+                vstart2: 0,
+            },
+            plane: 0,
+            is_hbd_8bit: true,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "tile copy requires matching src and dst bit-depth flags")]
+    fn obu_env_copy_tile_plane_rejects_mismatched_hbd_flags() {
+        use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
+
+        struct FbGuard(*mut YV12_BUFFER_CONFIG, *mut YV12_BUFFER_CONFIG);
+        impl Drop for FbGuard {
+            fn drop(&mut self) {
+                // SAFETY: both pointers refer to live test `YV12_BUFFER_CONFIG`s.
+                unsafe {
+                    aom_free_frame_buffer(self.0);
+                    aom_free_frame_buffer(self.1);
+                }
+            }
+        }
+
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut cur: Box<RefCntBuffer> = boxed_zeroed();
+        let pbi_ptr = &raw mut *pbi;
+        let cur_ptr = &raw mut *cur;
+        // SAFETY: `pbi` and `cur` are exclusively owned local allocations.
+        let _guard = unsafe {
+            let cur_buf = &raw mut (*cur_ptr).buf;
+            let out_buf = &raw mut (*pbi_ptr).tile_list_outbuf;
+            assert_eq!(
+                aom_alloc_frame_buffer(cur_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            (*cur_buf).flags = YV12_FLAG_HIGHBITDEPTH;
+            assert_eq!(
+                aom_alloc_frame_buffer(out_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            FbGuard(cur_buf, out_buf)
+        };
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi_ptr`, `cur_ptr`, `data`, and `p_end` are live for this test.
+        let (mut env, ok) = unsafe {
+            (*pbi_ptr).common.cur_frame = cur_ptr;
+            env::ObuEnv::new(
+                pbi_ptr,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::CopyTilePlane {
+            rect: core::TileCopyRect {
+                hstart1: 0,
+                hend1: 16,
+                vstart1: 0,
+                vend1: 16,
+                hstart2: 0,
+                vstart2: 0,
+            },
+            plane: 0,
+            is_hbd_8bit: false,
+        });
+    }
+
+    #[cfg(all(feature = "encode", not(miri)))]
+    #[test]
+    fn decode_valid_frame_with_over_512_tiles() {
+        use crate::api::{
+            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
+            Packet, PixelFormat, SuperblockSize, Usage,
+        };
+
+        // 2048x2048 with 64x64 superblocks and log2(tile_cols)=5, log2(tile_rows)=5
+        // produces 32x32 = 1,024 uniform tiles (> MAX_TILES = 512).
+        let (w, h) = (2048u32, 2048u32);
+        let mut enc_cfg = EncodeConfig::default_for(Usage::AllIntra).unwrap();
+        enc_cfg.set_size(w, h).set_limit(1).set_lag_in_frames(0);
+        let mut encoder = Encoder::open(&enc_cfg).unwrap();
+        encoder.set_control(EncoderControl::CpuUsed(9)).unwrap();
+        encoder
+            .set_control(EncoderControl::SuperblockSize(SuperblockSize::Size64x64))
+            .unwrap();
+        encoder.set_control(EncoderControl::TileColumns(5)).unwrap();
+        encoder.set_control(EncoderControl::TileRows(5)).unwrap();
+
+        let y = vec![128u8; (w * h) as usize];
+        let u = vec![128u8; ((w / 2) * (h / 2)) as usize];
+        let v = vec![128u8; ((w / 2) * (h / 2)) as usize];
+        let frame = Frame::from_u8(
+            w,
+            h,
+            PixelFormat::I420,
+            [&y, &u, &v],
+            [w as usize, (w / 2) as usize, (w / 2) as usize],
+        )
+        .unwrap();
+
+        let mut bitstream = Vec::new();
+        {
+            let mut packets = encoder.encode(&frame, 0, 1, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
+            }
+        }
+        {
+            let mut packets = encoder.flush(-1, 0, EncodeFlags::NONE).unwrap();
+            while let Some(pkt) = packets.next_packet() {
+                if let Packet::Frame(fp) = pkt {
+                    bitstream.extend_from_slice(fp.data);
+                }
+            }
+        }
+        assert!(!bitstream.is_empty());
+
+        let mut decoder = Decoder::open(DecodeConfig {
+            threads: 1,
+            allow_lowbitdepth: true,
+        })
+        .unwrap();
+        decoder.decode(&bitstream).unwrap();
+        let pic = decoder
+            .next_picture()
+            .unwrap()
+            .expect("decoded 528-tile picture");
+        assert_eq!((pic.width(), pic.height()), (w, h));
     }
 }

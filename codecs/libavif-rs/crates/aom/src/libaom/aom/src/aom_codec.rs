@@ -17,10 +17,9 @@
 // Ported from upstream/aom/aom/src/aom_codec.c.
 
 use ::core::ffi::CStr;
-use ::core::mem;
 
+use crate::aom::aom_image::zeroed_image;
 use crate::api::Error;
-use crate::platform::c_assert;
 use crate::platform::libm::vsnprintf;
 use crate::types::*;
 
@@ -150,6 +149,50 @@ mod core {
     pub(super) fn merge_corrupted_flag(corrupted: &mut i32, value: i32) {
         *corrupted |= value;
     }
+
+    #[inline]
+    pub(super) fn prepare_error_format(
+        info: &mut aom_internal_error_info,
+        error: aom_codec_err_t,
+        has_fmt: bool,
+    ) -> Option<(&mut [::core::ffi::c_char], usize)> {
+        info.error_code = error;
+        info.has_detail = 0;
+        if has_fmt {
+            let sz = info.detail.len();
+            info.has_detail = 1;
+            Some((&mut info.detail, sz - 1))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn assert_not_setjmp(info: &aom_internal_error_info) {
+        c_assert!(
+            info.setjmp == 0,
+            c"!info->setjmp",
+            c"upstream/aom/aom/src/aom_codec.c",
+            156,
+            c"aom_set_error"
+        );
+    }
+
+    #[inline]
+    pub(super) fn assert_distinct_error_info(same_addr: bool) {
+        c_assert!(
+            !same_addr,
+            c"info != src",
+            c"upstream/aom/aom/src/aom_codec.c",
+            172,
+            c"aom_internal_error_copy"
+        );
+    }
+
+    #[inline]
+    pub(super) fn finalize_error_jmp(info: &aom_internal_error_info) -> Option<i32> {
+        (info.setjmp != 0).then_some(info.error_code as i32)
+    }
 }
 
 pub(crate) use self::core::err_code_to_str;
@@ -208,25 +251,20 @@ impl CodecContext {
 
     #[cfg(feature = "encode")]
     pub(crate) fn set_option(&mut self, name: &CStr, value: &CStr) -> Result<(), Error> {
-        // SAFETY: `self.ctx` is initialized and `name`/`value` are valid
-        // NUL-terminated strings for the duration of the call.
-        let err = unsafe {
-            let ctx = &raw mut self.ctx;
-            if (*ctx).iface.is_null()
-                || (*ctx).priv_0.is_null()
-                || (*(*ctx).iface).set_option.is_none()
-            {
-                (*ctx).err = AOM_CODEC_ERROR;
-                AOM_CODEC_ERROR
-            } else {
-                (*ctx).err = ((*(*ctx).iface).set_option).expect("non-null function pointer")(
-                    (*ctx).priv_0 as *mut aom_codec_alg_priv_t,
-                    name.as_ptr(),
-                    value.as_ptr(),
-                );
-                (*ctx).err
-            }
-        };
+        if self.ctx.iface.is_null() || self.ctx.priv_0.is_null() {
+            self.ctx.err = AOM_CODEC_ERROR;
+            return Err(self.error(AOM_CODEC_ERROR));
+        }
+        let (iface, p, n, v) = (
+            self.ctx.iface,
+            self.ctx.priv_0.cast(),
+            name.as_ptr(),
+            value.as_ptr(),
+        );
+        // SAFETY: `self.ctx` is initialized, `iface` and `priv_0` are non-null,
+        // and `name`/`value` are valid NUL-terminated strings for the call.
+        let err = unsafe { (*iface).set_option.map_or(AOM_CODEC_ERROR, |f| f(p, n, v)) };
+        self.ctx.err = err;
         if err == AOM_CODEC_OK {
             Ok(())
         } else {
@@ -235,17 +273,14 @@ impl CodecContext {
     }
 
     pub(crate) fn new_frame_image(&mut self) -> Result<aom_image_t, Error> {
-        // SAFETY: `self.ctx` is initialized, `aom_image_t` is valid zeroed, and
-        // `AV1_GET_NEW_FRAME_IMAGE` writes an image view into `img`.
-        let (err, img) = unsafe {
-            let mut img: aom_image_t = mem::zeroed();
-            let err = aom_codec_control(
-                &raw mut self.ctx,
-                AV1_GET_NEW_FRAME_IMAGE as i32,
-                &raw mut img,
-            );
-            (err, img)
-        };
+        let mut img = zeroed_image();
+        let (ctx, id, dst) = (
+            &raw mut self.ctx,
+            AV1_GET_NEW_FRAME_IMAGE as i32,
+            &raw mut img,
+        );
+        // SAFETY: `self.ctx` is initialized and `AV1_GET_NEW_FRAME_IMAGE` writes into `img`.
+        let err = unsafe { aom_codec_control(ctx, id, dst) };
         if err == AOM_CODEC_OK {
             Ok(img)
         } else {
@@ -256,34 +291,29 @@ impl CodecContext {
 
 impl Drop for CodecContext {
     fn drop(&mut self) {
-        // SAFETY: `self.ctx` was initialized by libaom and is owned exclusively
-        // by `self`.
+        let ctx = &raw mut self.ctx;
+        // SAFETY: `self.ctx` was initialized by libaom and is owned exclusively by `self`.
         unsafe {
-            aom_codec_destroy(&raw mut self.ctx);
+            aom_codec_destroy(ctx);
         }
     }
 }
 
 /// Captures the error code and optional detail string from `ctx`.
 pub(crate) fn error_from_ctx(ctx: &aom_codec_ctx_t, code: aom_codec_err_t) -> Error {
-    // SAFETY: `ctx.err_detail` and `(*ctx.priv_0).err_detail`, when non-null,
-    // point to NUL-terminated error strings owned by the context or static
-    // storage.
+    if code == AOM_CODEC_OK {
+        return core::build_error(code, None);
+    }
+    let (priv_0, err_detail) = (ctx.priv_0, ctx.err_detail);
+    // SAFETY: `err_detail` and `(*priv_0).err_detail`, when non-null, point to
+    // NUL-terminated error strings owned by the context or static storage.
     let detail = unsafe {
-        let ptr = if code != AOM_CODEC_OK {
-            if !ctx.priv_0.is_null() {
-                (*ctx.priv_0).err_detail
-            } else {
-                ctx.err_detail
-            }
+        let p = if priv_0.is_null() {
+            err_detail
         } else {
-            ::core::ptr::null()
+            (*priv_0).err_detail
         };
-        if ptr.is_null() {
-            None
-        } else {
-            Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
-        }
+        (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
     };
     core::build_error(code, detail)
 }
@@ -294,17 +324,15 @@ pub(crate) fn error_from_ctx(ctx: &aom_codec_ctx_t, code: aom_codec_err_t) -> Er
 pub(crate) unsafe extern "C-unwind" fn aom_codec_destroy(
     ctx: *mut aom_codec_ctx_t,
 ) -> aom_codec_err_t {
-    if ctx.is_null() {
+    let Some(c) = ctx.as_mut() else {
         return AOM_CODEC_INVALID_PARAM;
-    }
-    let iface = (*ctx).iface;
-    let priv_0 = (*ctx).priv_0;
-    if iface.is_null() || priv_0.is_null() {
-        (*ctx).err = AOM_CODEC_ERROR;
+    };
+    if c.iface.is_null() || c.priv_0.is_null() {
+        c.err = AOM_CODEC_ERROR;
         return AOM_CODEC_ERROR;
     }
-    ((*iface).destroy).expect("non-null function pointer")(priv_0 as *mut aom_codec_alg_priv_t);
-    core::clear_destroyed_ctx(&mut *ctx);
+    ((*c.iface).destroy).expect("non-null")(c.priv_0.cast());
+    core::clear_destroyed_ctx(c);
     AOM_CODEC_OK
 }
 
@@ -316,34 +344,27 @@ pub(crate) unsafe extern "C-unwind" fn aom_codec_control(
     ctrl_id: i32,
     args: ...
 ) -> aom_codec_err_t {
-    if ctx.is_null() {
+    let Some(c) = ctx.as_mut() else {
         return AOM_CODEC_INVALID_PARAM;
-    }
+    };
     if ctrl_id == 0 {
-        (*ctx).err = AOM_CODEC_INVALID_PARAM;
+        c.err = AOM_CODEC_INVALID_PARAM;
         return AOM_CODEC_INVALID_PARAM;
     }
-    let iface = (*ctx).iface;
-    let priv_0 = (*ctx).priv_0;
-    if iface.is_null() || priv_0.is_null() || (*iface).ctrl_maps.is_null() {
-        (*ctx).err = AOM_CODEC_ERROR;
+    if c.iface.is_null() || c.priv_0.is_null() || (*c.iface).ctrl_maps.is_null() {
+        c.err = AOM_CODEC_ERROR;
         return AOM_CODEC_ERROR;
     }
-    let mut entry: *const aom_codec_ctrl_fn_map_t = (*iface).ctrl_maps;
-    while !((*entry).ctrl_id == 0 && (*entry).fn_0.is_none()) {
+    let mut entry = (*c.iface).ctrl_maps;
+    while (*entry).ctrl_id != 0 || (*entry).fn_0.is_some() {
         if (*entry).ctrl_id == ctrl_id {
-            let ap: ::core::ffi::VaList<'_> = args.clone();
-            let err = ((*entry).fn_0).expect("non-null function pointer")(
-                priv_0 as *mut aom_codec_alg_priv_t,
-                ap,
-            );
-            (*ctx).err = err;
-            return err;
+            c.err = ((*entry).fn_0).expect("non-null")(c.priv_0.cast(), args.clone());
+            return c.err;
         }
         entry = entry.add(1);
     }
-    (*ctx).err = AOM_CODEC_ERROR;
-    (*priv_0).err_detail = c"Invalid control ID".as_ptr();
+    c.err = AOM_CODEC_ERROR;
+    (*c.priv_0).err_detail = c"Invalid control ID".as_ptr();
     AOM_CODEC_ERROR
 }
 
@@ -355,22 +376,12 @@ pub unsafe extern "C-unwind" fn aom_set_error(
     fmt: *const ::core::ffi::c_char,
     args: ...
 ) {
-    let ap: ::core::ffi::VaList<'_> = args.clone();
-    (*info).error_code = error;
-    (*info).has_detail = 0;
-    if !fmt.is_null() {
-        let sz = (*info).detail.len();
-        (*info).has_detail = 1;
-        vsnprintf((*info).detail.as_mut_ptr(), sz - 1, fmt, ap);
-        (*info).detail[sz - 1] = 0;
+    let info_ref = &mut *info;
+    if let Some((detail, max_len)) = core::prepare_error_format(info_ref, error, !fmt.is_null()) {
+        vsnprintf(detail.as_mut_ptr(), max_len, fmt, args.clone());
+        detail[max_len] = 0;
     }
-    c_assert!(
-        (*info).setjmp == 0,
-        c"!info->setjmp",
-        c"upstream/aom/aom/src/aom_codec.c",
-        156,
-        c"aom_set_error"
-    );
+    core::assert_not_setjmp(info_ref);
 }
 
 // SAFETY: caller guarantees `info` points to a valid `aom_internal_error_info`
@@ -382,20 +393,17 @@ pub unsafe extern "C-unwind" fn aom_internal_error(
     fmt: *const ::core::ffi::c_char,
     args: ...
 ) {
-    let ap: ::core::ffi::VaList<'_> = args.clone();
-    (*info).error_code = error;
-    (*info).has_detail = 0;
-    if !fmt.is_null() {
-        let sz = (*info).detail.len();
-        (*info).has_detail = 1;
-        vsnprintf((*info).detail.as_mut_ptr(), sz - 1, fmt, ap);
-        (*info).detail[sz - 1] = 0;
-    }
-    if (*info).setjmp != 0 {
-        crate::jump::raise(
-            (&raw mut (*info).jmp).cast::<usize>(),
-            (*info).error_code as i32,
-        );
+    let jmp = {
+        let info_ref = &mut *info;
+        if let Some((detail, max_len)) = core::prepare_error_format(info_ref, error, !fmt.is_null())
+        {
+            vsnprintf(detail.as_mut_ptr(), max_len, fmt, args.clone());
+            detail[max_len] = 0;
+        }
+        core::finalize_error_jmp(info_ref)
+    };
+    if let Some(c) = jmp {
+        crate::jump::raise((&raw mut (*info).jmp).cast::<usize>(), c);
     }
 }
 
@@ -409,9 +417,8 @@ pub(crate) unsafe fn aom_internal_error_static(
     error: aom_codec_err_t,
     msg: Option<&[u8]>,
 ) {
-    let raise_code = core::set_error_static(&mut *info, error, msg);
-    if let Some(code) = raise_code {
-        crate::jump::raise((&raw mut (*info).jmp).cast::<usize>(), code);
+    if let Some(c) = core::set_error_static(&mut *info, error, msg) {
+        crate::jump::raise((&raw mut (*info).jmp).cast::<usize>(), c);
     }
 }
 
@@ -422,16 +429,9 @@ pub unsafe extern "C-unwind" fn aom_internal_error_copy(
     info: *mut aom_internal_error_info,
     src: *const aom_internal_error_info,
 ) {
-    c_assert!(
-        info != src.cast_mut(),
-        c"info != src",
-        c"upstream/aom/aom/src/aom_codec.c",
-        172,
-        c"aom_internal_error_copy"
-    );
-    let raise_code = core::copy_error_info(&mut *info, &*src);
-    if let Some(code) = raise_code {
-        crate::jump::raise((&raw mut (*info).jmp).cast::<usize>(), code);
+    core::assert_distinct_error_info(info == src.cast_mut());
+    if let Some(c) = core::copy_error_info(&mut *info, &*src) {
+        crate::jump::raise((&raw mut (*info).jmp).cast::<usize>(), c);
     }
 }
 
@@ -439,13 +439,6 @@ pub unsafe extern "C-unwind" fn aom_internal_error_copy(
 // `i32`.
 pub unsafe extern "C-unwind" fn aom_merge_corrupted_flag(corrupted: *mut i32, value: i32) {
     core::merge_corrupted_flag(&mut *corrupted, value);
-}
-
-// SAFETY: caller guarantees `ctx` points to a valid `aom_codec_ctx_t`.
-pub(crate) unsafe extern "C-unwind" fn get_alg_priv(
-    ctx: *mut aom_codec_ctx_t,
-) -> *mut aom_codec_alg_priv_t {
-    (*ctx).priv_0 as *mut aom_codec_alg_priv_t
 }
 
 #[cfg(test)]
@@ -594,8 +587,8 @@ mod tests {
         };
 
         // SAFETY: `aom_codec_priv_t` and `aom_codec_ctx_t` are plain C structs valid zeroed.
-        let mut priv_state: aom_codec_priv_t = unsafe { mem::zeroed() };
-        let mut ctx: aom_codec_ctx_t = unsafe { mem::zeroed() };
+        let mut priv_state: aom_codec_priv_t = unsafe { ::core::mem::zeroed() };
+        let mut ctx: aom_codec_ctx_t = unsafe { ::core::mem::zeroed() };
         ctx.iface = &raw const iface;
         ctx.name = iface.name;
         ctx.priv_0 = &raw mut priv_state;
