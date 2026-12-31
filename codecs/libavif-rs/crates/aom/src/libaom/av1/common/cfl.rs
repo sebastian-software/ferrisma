@@ -1122,10 +1122,8 @@ unsafe fn cfl_store(
     hbd: bool,
 ) {
     let m = core::subsampling_mode(cfl.subsampling_x, cfl.subsampling_y);
-    let out = cfl
-        .recon_buf_q3
-        .as_mut_ptr()
-        .add(core::store_prepare(cfl, r, c, ts));
+    let off = core::store_prepare(cfl, r, c, ts);
+    let out = cfl.recon_buf_q3.as_mut_ptr().add(off);
     if hbd {
         let f = [
             *cfl_get_luma_subsampling_420_hbd,
