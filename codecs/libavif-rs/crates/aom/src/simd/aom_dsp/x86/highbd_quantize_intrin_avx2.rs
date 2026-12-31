@@ -218,107 +218,46 @@ fn highbd_quantize_b_slice_avx2<const LOG_SCALE: i32, const SHIFT: i32>(
     get_max_eob(eob)
 }
 
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_avx2(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    // SAFETY: caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan`
-    // each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/
-    // `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr`
-    // and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t`
-    // slots not aliasing each other or inputs, and `eob_ptr` is valid for a write.
-    let n = n_coeffs.max(0) as usize;
-    *eob_ptr = highbd_quantize_b_slice_avx2::<0, 16>(
-        core::slice::from_raw_parts(coeff_ptr, n),
-        &*(zbin_ptr as *const [i16; 8]),
-        &*(round_ptr as *const [i16; 8]),
-        &*(quant_ptr as *const [i16; 8]),
-        &*(quant_shift_ptr as *const [i16; 8]),
-        core::slice::from_raw_parts_mut(qcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        core::slice::from_raw_parts_mut(dqcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        &*(dequant_ptr as *const [i16; 8]),
-        core::slice::from_raw_parts(iscan, n),
-    );
+macro_rules! highbd_quantize_b_entry_avx2 {
+    ($name:ident, $log_scale:literal, $shift:expr) => {
+        #[target_feature(enable = "avx2")]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C-unwind" fn $name(
+            coeff_ptr: *const tran_low_t,
+            n_coeffs: isize,
+            zbin_ptr: *const i16,
+            round_ptr: *const i16,
+            quant_ptr: *const i16,
+            quant_shift_ptr: *const i16,
+            qcoeff_ptr: *mut tran_low_t,
+            dqcoeff_ptr: *mut tran_low_t,
+            dequant_ptr: *const i16,
+            eob_ptr: *mut u16,
+            _scan: *const i16,
+            iscan: *const i16,
+        ) {
+            // SAFETY: caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and
+            // `iscan` each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/
+            // `quant_ptr`/`quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16`
+            // values, `qcoeff_ptr` and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly
+            // uninitialized) `tran_low_t` slots not aliasing each other or inputs, and `eob_ptr`
+            // is valid for a write.
+            let n = n_coeffs.max(0) as usize;
+            *eob_ptr = highbd_quantize_b_slice_avx2::<$log_scale, $shift>(
+                core::slice::from_raw_parts(coeff_ptr, n),
+                &*(zbin_ptr as *const [i16; 8]),
+                &*(round_ptr as *const [i16; 8]),
+                &*(quant_ptr as *const [i16; 8]),
+                &*(quant_shift_ptr as *const [i16; 8]),
+                core::slice::from_raw_parts_mut(qcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
+                core::slice::from_raw_parts_mut(dqcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
+                &*(dequant_ptr as *const [i16; 8]),
+                core::slice::from_raw_parts(iscan, n),
+            );
+        }
+    };
 }
 
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_avx2(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    // SAFETY: caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan`
-    // each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/
-    // `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr`
-    // and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t`
-    // slots not aliasing each other or inputs, and `eob_ptr` is valid for a write.
-    let n = n_coeffs.max(0) as usize;
-    *eob_ptr = highbd_quantize_b_slice_avx2::<1, { 16 - 1 }>(
-        core::slice::from_raw_parts(coeff_ptr, n),
-        &*(zbin_ptr as *const [i16; 8]),
-        &*(round_ptr as *const [i16; 8]),
-        &*(quant_ptr as *const [i16; 8]),
-        &*(quant_shift_ptr as *const [i16; 8]),
-        core::slice::from_raw_parts_mut(qcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        core::slice::from_raw_parts_mut(dqcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        &*(dequant_ptr as *const [i16; 8]),
-        core::slice::from_raw_parts(iscan, n),
-    );
-}
-
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_avx2(
-    coeff_ptr: *const tran_low_t,
-    n_coeffs: isize,
-    zbin_ptr: *const i16,
-    round_ptr: *const i16,
-    quant_ptr: *const i16,
-    quant_shift_ptr: *const i16,
-    qcoeff_ptr: *mut tran_low_t,
-    dqcoeff_ptr: *mut tran_low_t,
-    dequant_ptr: *const i16,
-    eob_ptr: *mut u16,
-    _scan: *const i16,
-    iscan: *const i16,
-) {
-    // SAFETY: caller guarantees `n_coeffs >= 8` is a multiple of 8, `coeff_ptr` and `iscan`
-    // each point to `n_coeffs` initialized elements, `zbin_ptr`/`round_ptr`/`quant_ptr`/
-    // `quant_shift_ptr`/`dequant_ptr` each point to 8 initialized `i16` values, `qcoeff_ptr`
-    // and `dqcoeff_ptr` each point to `n_coeffs` writable (possibly uninitialized) `tran_low_t`
-    // slots not aliasing each other or inputs, and `eob_ptr` is valid for a write.
-    let n = n_coeffs.max(0) as usize;
-    *eob_ptr = highbd_quantize_b_slice_avx2::<2, { 16 - 2 }>(
-        core::slice::from_raw_parts(coeff_ptr, n),
-        &*(zbin_ptr as *const [i16; 8]),
-        &*(round_ptr as *const [i16; 8]),
-        &*(quant_ptr as *const [i16; 8]),
-        &*(quant_shift_ptr as *const [i16; 8]),
-        core::slice::from_raw_parts_mut(qcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        core::slice::from_raw_parts_mut(dqcoeff_ptr as *mut MaybeUninit<tran_low_t>, n),
-        &*(dequant_ptr as *const [i16; 8]),
-        core::slice::from_raw_parts(iscan, n),
-    );
-}
+highbd_quantize_b_entry_avx2!(aom_highbd_quantize_b_avx2, 0, 16);
+highbd_quantize_b_entry_avx2!(aom_highbd_quantize_b_32x32_avx2, 1, { 16 - 1 });
+highbd_quantize_b_entry_avx2!(aom_highbd_quantize_b_64x64_avx2, 2, { 16 - 2 });

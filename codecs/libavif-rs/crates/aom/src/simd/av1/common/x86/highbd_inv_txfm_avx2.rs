@@ -212,26 +212,26 @@ fn highbd_get_recon_16x8_avx2(pred: __m256i, res0: __m256i, res1: __m256i, bd: i
     highbd_clamp_epi16_avx2(x0, bd)
 }
 
-// SAFETY: caller guarantees `output` points to `height` readable and writable
-// rows of 16 initialized `u16` pixels spaced by `stride` elements (which may
-// be negative), and `in_.len() >= 2 * height`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_write_buffer_16xn_avx2(
+#[allow(clippy::too_many_arguments)]
+fn highbd_write_buffer_16xn_avx2(
     in_: &[__m256i],
-    output: *mut u16,
+    col_off: isize,
     stride: isize,
     flipud: i32,
     height: usize,
     bd: i32,
+    load_out16: &mut impl FnMut(isize) -> __m256i,
+    store_out16: &mut impl FnMut(isize, __m256i),
 ) {
     let in_ = &in_[..height * 2];
     for i in 0..height {
         let j = if flipud != 0 { height - 1 - i } else { i };
-        let row_ptr = output.offset((i as isize) * stride);
-        let v: __m256i = _mm256_loadu_si256(row_ptr as *const __m256i);
+        let off = (i as isize) * stride + col_off;
+        let v: __m256i = load_out16(off);
         let u: __m256i = highbd_get_recon_16x8_avx2(v, in_[j], in_[j + height], bd);
-        _mm256_storeu_si256(row_ptr as *mut __m256i, u);
+        store_out16(off, u);
     }
 }
 
@@ -245,28 +245,26 @@ fn highbd_get_recon_8x8_avx2(pred: __m256i, res: __m256i, bd: i32) -> __m256i {
     highbd_clamp_epi16_avx2(x0, bd)
 }
 
-// SAFETY: caller guarantees `output` points to `height` readable and writable
-// rows of 8 initialized `u16` pixels spaced by `stride` elements (which may be
-// negative), and `in_.len() >= height`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_write_buffer_8xn_avx2(
+fn highbd_write_buffer_8xn_avx2(
     in_: &[__m256i],
-    output: *mut u16,
     stride: isize,
     flipud: i32,
     height: usize,
     bd: i32,
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
     let in_ = &in_[..height];
     for i in 0..height {
         let j = if flipud != 0 { height - 1 - i } else { i };
-        let row_ptr = output.offset((i as isize) * stride);
-        let temp: __m128i = _mm_loadu_si128(row_ptr as *const __m128i);
+        let off = (i as isize) * stride;
+        let temp: __m128i = load_out8(off);
         let v: __m256i = _mm256_cvtepi16_epi32(temp);
         let u: __m256i = highbd_get_recon_8x8_avx2(v, in_[j], bd);
         let u1: __m128i = _mm256_castsi256_si128(u);
-        _mm_storeu_si128(row_ptr as *mut __m128i, u1);
+        store_out8(off, u1);
     }
 }
 
@@ -366,13 +364,16 @@ fn transpose_8x8_flip_avx2(in_: &[__m256i; 8], out: &mut [__m256i; 8]) {
     out[7] = _mm256_permute2f128_si256::<0x31>(x0, x1);
 }
 
-// SAFETY: caller guarantees `in_` points to `out.len()` readable strips of 8
-// initialized `i32` coefficients spaced by `stride` elements.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_buffer_32bit_input_avx2(in_: *const i32, stride: isize, out: &mut [__m256i]) {
+fn load_buffer_32bit_input_avx2(
+    base: isize,
+    stride: isize,
+    out: &mut [__m256i],
+    load_in: &mut impl FnMut(isize) -> __m256i,
+) {
     for (i, dst) in out.iter_mut().enumerate() {
-        *dst = _mm256_loadu_si256(in_.offset((i as isize) * stride) as *const __m256i);
+        *dst = load_in(base + (i as isize) * stride);
     }
 }
 
@@ -4552,28 +4553,28 @@ fn stage2_col_txfm_avx2(buf1: &mut [__m256i], plan: &NoIdentityPlanAvx2, bd: i32
     }
 }
 
-// SAFETY: caller guarantees `input` points to the initialized `min(32, width) x min(32, height)`
-// coefficient grid at stride `plan.input_stride`, `output` points to `plan.txfm_size_row`
-// initialized readable and writable rows of `plan.txfm_size_col` `u16` pixels at `stride`
-// elements (which may be negative) not overlapping `input`, `buf0.len() >= plan.txfm_size_col`,
-// and `buf1.len() >= plan.buf_size_w_div8 * plan.txfm_size_row`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-    input: *const i32,
-    output: *mut u16,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
     stride: isize,
     plan: &NoIdentityPlanAvx2,
     bd: i32,
     buf0: &mut [__m256i],
     buf1: &mut [__m256i],
+    load_in: &mut impl FnMut(isize) -> __m256i,
+    load_out16: &mut impl FnMut(isize) -> __m256i,
+    store_out16: &mut impl FnMut(isize, __m256i),
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
     // 1st stage: row transform + 8x8 transpose
     for i in 0..plan.buf_size_nonzero_h_div8 {
         load_buffer_32bit_input_avx2(
-            input.add(i * 8),
+            (i * 8) as isize,
             plan.input_stride,
             &mut buf0[..plan.buf_size_nonzero_w],
+            load_in,
         );
         stage1_row_txfm_and_transpose_avx2(buf0, buf1, i, plan, bd);
     }
@@ -4585,33 +4586,42 @@ unsafe fn highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
         for i in 0..(plan.txfm_size_col >> 4) {
             highbd_write_buffer_16xn_avx2(
                 &buf1[i * plan.txfm_size_row * 2..],
-                output.add(16 * i),
+                (16 * i) as isize,
                 stride,
                 plan.ud_flip,
                 plan.txfm_size_row,
                 bd,
+                load_out16,
+                store_out16,
             );
         }
     } else if plan.txfm_size_col == 8 {
-        highbd_write_buffer_8xn_avx2(buf1, output, stride, plan.ud_flip, plan.txfm_size_row, bd);
+        highbd_write_buffer_8xn_avx2(
+            buf1,
+            stride,
+            plan.ud_flip,
+            plan.txfm_size_row,
+            bd,
+            load_out8,
+            store_out8,
+        );
     }
 }
 
-// SAFETY: caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `tx_type` is a
-// non-identity transform type, `eob >= 1`, `input` points to the initialized `min(32, width) x
-// min(32, height)` coefficient block, and `output` points to `height` initialized readable and
-// writable rows of `width` `u16` pixels at `stride` elements (which may be negative) not
-// overlapping `input`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_inv_txfm2d_add_no_identity_avx2(
-    input: *const i32,
-    output: *mut u16,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm2d_add_no_identity_avx2(
     stride: i32,
     tx_type: TX_TYPE,
     tx_size: TX_SIZE,
     eob: i32,
     bd: i32,
+    load_in: &mut impl FnMut(isize) -> __m256i,
+    load_out16: &mut impl FnMut(isize) -> __m256i,
+    store_out16: &mut impl FnMut(isize, __m256i),
+    load_out8: &mut impl FnMut(isize) -> __m128i,
+    store_out8: &mut impl FnMut(isize, __m128i),
 ) {
     let plan = plan_no_identity_avx2(tx_type, tx_size, eob);
     let stride = stride as isize;
@@ -4622,91 +4632,102 @@ unsafe fn highbd_inv_txfm2d_add_no_identity_avx2(
             let mut buf0 = [zero; 8];
             let mut buf1 = [zero; 8];
             highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out16, store_out16,
+                load_out8, store_out8,
             );
         }
         16 => {
             let mut buf0 = [zero; 16];
             let mut buf1 = [zero; 16];
             highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out16, store_out16,
+                load_out8, store_out8,
             );
         }
         32 => {
             let mut buf0 = [zero; 32];
             let mut buf1 = [zero; 32];
             highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out16, store_out16,
+                load_out8, store_out8,
             );
         }
         64 => {
             let mut buf0 = [zero; 32];
             let mut buf1 = [zero; 64];
             highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out16, store_out16,
+                load_out8, store_out8,
             );
         }
         128 => {
             let mut buf0 = [zero; 64];
             let mut buf1 = [zero; 128];
             highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out16, store_out16,
+                load_out8, store_out8,
             );
         }
         256 => {
             let mut buf0 = [zero; 64];
             let mut buf1 = [zero; 256];
             highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out16, store_out16,
+                load_out8, store_out8,
             );
         }
         _ => {
             let mut buf0 = [zero; 64];
             let mut buf1 = [zero; 64 * 8];
             highbd_inv_txfm2d_add_no_identity_with_bufs_avx2(
-                input, output, stride, &plan, bd, &mut buf0, &mut buf1,
+                stride, &plan, bd, &mut buf0, &mut buf1, load_in, load_out16, store_out16,
+                load_out8, store_out8,
             );
         }
     }
 }
 
-// SAFETY: caller guarantees `tx_size` is a valid non-4xN/Nx4 transform size, `eob >= 1`,
-// `input` points to the initialized `min(32, width) x min(32, height)` coefficient block,
-// and `output` is a `CONVERT_TO_BYTEPTR`-encoded pointer to `height` initialized readable and
-// writable rows of `width` `u16` pixels at `stride` elements (which may be negative) not
-// overlapping `input`.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn av1_highbd_inv_txfm2d_add_universe_avx2(
-    input: *const i32,
-    output: *mut u8,
+#[allow(clippy::too_many_arguments)]
+fn highbd_inv_txfm_add_core_avx2(
+    param: &TxfmParam,
     stride: i32,
-    tx_type: TX_TYPE,
-    tx_size: TX_SIZE,
-    eob: i32,
-    bd: i32,
+    mut load_in: impl FnMut(isize) -> __m256i,
+    mut load_out16: impl FnMut(isize) -> __m256i,
+    mut store_out16: impl FnMut(isize, __m256i),
+    mut load_out8: impl FnMut(isize) -> __m128i,
+    mut store_out8: impl FnMut(isize, __m128i),
+    fallback_sse4_add: impl FnOnce(),
+    fallback_sse4_universe: impl FnOnce(),
 ) {
-    match tx_type as i32 {
-        DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST | FLIPADST_DCT | DCT_FLIPADST
-        | FLIPADST_FLIPADST | ADST_FLIPADST | FLIPADST_ADST => {
-            highbd_inv_txfm2d_add_no_identity_avx2(
-                input,
-                CONVERT_TO_SHORTPTR(output),
-                stride,
-                tx_type,
-                tx_size,
-                eob,
-                bd,
-            );
-        }
-        IDTX | H_DCT | H_ADST | H_FLIPADST | V_DCT | V_ADST | V_FLIPADST => {
-            av1_highbd_inv_txfm2d_add_universe_sse4_1(
-                input, output, stride, tx_type, tx_size, eob, bd,
-            );
-        }
-        _ => {
-            debug_assert!(false);
-        }
+    debug_assert!(av1_ext_tx_used[param.tx_set_type as usize][param.tx_type as usize] != 0);
+    let tx_size: TX_SIZE = param.tx_size;
+    match tx_size as i32 {
+        TX_4X8 | TX_8X4 | TX_4X4 | TX_16X4 | TX_4X16 => fallback_sse4_add(),
+        _ => match param.tx_type as i32 {
+            DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST | FLIPADST_DCT | DCT_FLIPADST
+            | FLIPADST_FLIPADST | ADST_FLIPADST | FLIPADST_ADST => {
+                highbd_inv_txfm2d_add_no_identity_avx2(
+                    stride,
+                    param.tx_type,
+                    tx_size,
+                    param.eob,
+                    param.bd,
+                    &mut load_in,
+                    &mut load_out16,
+                    &mut store_out16,
+                    &mut load_out8,
+                    &mut store_out8,
+                );
+            }
+            IDTX | H_DCT | H_ADST | H_FLIPADST | V_DCT | V_ADST | V_FLIPADST => {
+                fallback_sse4_universe();
+            }
+            _ => {
+                debug_assert!(false);
+            }
+        },
     }
 }
 
@@ -4723,22 +4744,16 @@ pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_avx2(
     txfm_param: *const TxfmParam,
 ) {
     let param = &*txfm_param;
-    debug_assert!(av1_ext_tx_used[param.tx_set_type as usize][param.tx_type as usize] != 0);
-    let tx_size: TX_SIZE = param.tx_size;
-    match tx_size as i32 {
-        TX_4X8 | TX_8X4 | TX_4X4 | TX_16X4 | TX_4X16 => {
-            av1_highbd_inv_txfm_add_sse4_1(input, dest, stride, txfm_param);
-        }
-        _ => {
-            av1_highbd_inv_txfm2d_add_universe_avx2(
-                input,
-                dest,
-                stride,
-                param.tx_type,
-                param.tx_size,
-                param.eob,
-                param.bd,
-            );
-        }
-    }
+    let out16 = CONVERT_TO_SHORTPTR(dest);
+    highbd_inv_txfm_add_core_avx2(
+        param,
+        stride,
+        |off| _mm256_loadu_si256(input.offset(off) as *const __m256i),
+        |off| _mm256_loadu_si256(out16.offset(off) as *const __m256i),
+        |off, v| _mm256_storeu_si256(out16.offset(off) as *mut __m256i, v),
+        |off| _mm_loadu_si128(out16.offset(off) as *const __m128i),
+        |off, v| _mm_storeu_si128(out16.offset(off) as *mut __m128i, v),
+        || av1_highbd_inv_txfm_add_sse4_1(input, dest, stride, txfm_param),
+        || av1_highbd_inv_txfm2d_add_universe_sse4_1(input, dest, stride, param.tx_type, param.tx_size, param.eob, param.bd),
+    );
 }
