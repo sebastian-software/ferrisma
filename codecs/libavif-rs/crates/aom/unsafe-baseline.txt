@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 164882 98718
+lines 165509 98169
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -210,12 +210,12 @@ module simd/aom_dsp/arm/highbd_sse_neon.rs 1 0
 module simd/aom_dsp/arm/highbd_variance_neon.rs 5 0
 module simd/aom_dsp/arm/intrapred_neon.rs 22 0
 module simd/aom_dsp/arm/loopfilter_neon.rs 24 0
-module simd/aom_dsp/arm/mem_neon.rs 107 107
+module simd/aom_dsp/arm/mem_neon.rs 107 0
 module simd/aom_dsp/arm/sse_neon.rs 1 0
 module simd/aom_dsp/arm/subtract_neon.rs 2 0
-module simd/aom_dsp/arm/sum_neon.rs 25 25
+module simd/aom_dsp/arm/sum_neon.rs 0 0 forbid
 module simd/aom_dsp/arm/sum_squares_neon.rs 5 0
-module simd/aom_dsp/arm/transpose_neon.rs 44 44
+module simd/aom_dsp/arm/transpose_neon.rs 0 0 forbid
 module simd/aom_dsp/arm/variance_neon.rs 8 0
 module simd/aom_dsp/simd/v128_intrinsics_x86.rs 3 0
 module simd/aom_dsp/simd/v256_intrinsics_v128.rs 0 0 forbid
@@ -265,7 +265,7 @@ module simd/aom_dsp/x86/txfm_common_sse2.rs 0 0 forbid
 module simd/aom_dsp/x86/variance_avx2.rs 38 0
 module simd/aom_dsp/x86/variance_sse2.rs 46 0
 module simd/aom_ports/aarch64_cpudetect.rs 0 0 forbid
-module simd/av1/common/arm/av1_inv_txfm_neon.rs 5 0
+module simd/av1/common/arm/av1_inv_txfm_neon.rs 4 0
 module simd/av1/common/arm/av1_txfm_neon.rs 1 0
 module simd/av1/common/arm/cdef_block_neon.rs 6 0
 module simd/av1/common/arm/cfl_neon.rs 17 0

@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 62.55 % |
-| Function-body lines | 263,600 |
-| Safe function-body lines | 164,882 |
-| `unsafe` function-body lines | 98,718 |
-| `unsafe` regions | 4,612 |
-| Regions without a `SAFETY:` comment | 288 |
+| Safe share of function-body lines | 62.76 % |
+| Function-body lines | 263,678 |
+| Safe function-body lines | 165,509 |
+| `unsafe` function-body lines | 98,169 |
+| `unsafe` regions | 4,542 |
+| Regions without a `SAFETY:` comment | 112 |
 | Modules | 324 |
-| Modules without an `unsafe` region | 45 |
-| Modules under `#![forbid(unsafe_code)]` | 43 |
+| Modules without an `unsafe` region | 47 |
+| Modules under `#![forbid(unsafe_code)]` | 45 |
 
 ## Categories
 
@@ -46,7 +46,7 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 5 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 0 | 0 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 1,823 | 176 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| SIMD kernel | 1,753 | 0 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
 | translated C | 2,784 | 112 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
@@ -1345,7 +1345,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/resize.rs` | `fn down2_symeven` | translated C | caller guarantees `input` points to `length` readable initialized `u8` samples, and when `length > start_offset`, `output` points to `(length - start_offset + 1) / 2` writable (possibly uninitialized) `u8` samples not aliasing `input`. |
 | `libaom/av1/common/resize.rs` | `fn new` | translated C | caller guarantees `src` covers `src.3` readable rows of `src.2` elements at `src.1` stride (plus `borders.0`/`borders.1` readable border elements), `dst` covers `dst.3` writable (possibly uninitialized) rows of `dst.2` elements at `dst.1` stride, not aliasing `src`, and `bd` matches `T` (`8` for `u8`, `8..=12` for `u16`). |
 | `libaom/av1/common/resize.rs` | `unsafe` block in `exec` | translated C | non-null pointers, overflow-checked row/column/border bounds, matching `src_h == dst_h`, positive `x_step_qn`, tap reach across `0..dst_w`, `left_pad` within `padded`, and `self.bit_depth` were validated above against `PlaneIo::new`. |
-| `libaom/av1/common/resize.rs` | `fn new` | translated C | caller guarantees any non-null pointers among `ptrs` and `rows` are valid for the operations invoked by the corresponding resize/superres entrypoint. |
+| `libaom/av1/common/resize.rs` | `fn new` | translated C | caller guarantees any non-null pointers among `ptrs` and `rows` are valid for the operations invoked by the corresponding resize/superres entrypoint. When `rows.0` (`rows_src`) is non-null for `upscale_tile`, it must cover `rows.4` readable rows at stride `rows.1`, including at least `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable right-border samples beyond `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when interior tile columns have `pad_right == 0`. |
 | `libaom/av1/common/resize.rs` | `unsafe` block in `ffi` | translated C | required `cm`/`src`/`dst`/`pool`/plane pointers, overflow-checked source and destination extents (including tap borders for `ScaleTile`), tile/plane/filter indices, and `copy_buf` allocation state were validated above; `CopyFrameToCopyBuf` and `UpscaleCurFramePlane` also assert matching `cur_frame` and `copy_buf` geometry below. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_vert_dir_c` | translated C | caller guarantees `intbuf` covers `height` readable rows of `width2` `u8` samples, and `output` covers `height2` writable (possibly uninitialized) rows of `width2` `u8` samples at `out_stride` (at columns `start_col..width2`) not aliasing `intbuf`. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_horz_dir_c` | translated C | caller guarantees `input` covers `height` readable rows of `filtered_length` `u8` at `in_stride`, and `intbuf` covers `height` writable rows of `width2` `u8` at stride `width2` not aliasing `input`. |
@@ -1353,7 +1353,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/resize.rs` | `fn av1_resize_plane` | translated C | caller guarantees `input` and `output` cover `height x width` readable and `height2 x width2` writable `u8` samples at `in_stride`/`out_stride` without aliasing. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_and_extend_frame_c` | translated C | caller guarantees `src` and `dst` point to valid initialized `YV12_BUFFER_CONFIG` buffers with sufficient borders for `aom_scaled_2d_c` and `aom_extend_frame_borders_c`, and `filter` is `BILINEAR`, `EIGHTTAP_SMOOTH`, or `EIGHTTAP_REGULAR`. |
 | `libaom/av1/common/resize.rs` | `fn av1_resize_and_extend_frame_nonnormative` | translated C | caller guarantees `src` and `dst` point to valid initialized `YV12_BUFFER_CONFIG` buffers matching bit depth `bd` and `num_planes`. |
-| `libaom/av1/common/resize.rs` | `fn av1_upscale_normative_rows` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid, `src` covers `rows` readable downscaled rows for `plane` at `src_stride`, and `dst` covers `rows` writable upscaled rows at `dst_stride` not aliasing `src`. |
+| `libaom/av1/common/resize.rs` | `fn av1_upscale_normative_rows` | translated C | caller guarantees `cm` and `(*cm).seq_params` are valid, `src` covers `rows` readable downscaled rows for `plane` at `src_stride` (including at least `UPSCALE_NORMATIVE_TAPS / 2 + 1` readable right-border samples beyond `cm.mi_params.mi_cols << (MI_SIZE_LOG2 - ss_x)` when multiple tile columns exist), and `dst` covers `rows` writable upscaled rows at `dst_stride` not aliasing `src`. |
 | `libaom/av1/common/resize.rs` | `fn av1_realloc_and_scale_if_required` | translated C | caller guarantees `cm`, `unscaled`, and `scaled` are valid pointers with `cm.error` initialized for error reporting. |
 | `libaom/av1/common/resize.rs` | `fn av1_calculate_scaled_size` | translated C | caller guarantees `width` and `height` are valid writable `i32` pointers. |
 | `libaom/av1/common/resize.rs` | `fn av1_calculate_scaled_superres_size` | translated C | caller guarantees `width` is a valid writable `i32` pointer. |
@@ -2852,6 +2852,113 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_4_neon` | SIMD kernel | caller guarantees `src` allows reading and writing 4 bytes at rows `[-2, +2)` separated by `stride`, and `blimit`, `limit`, and `thresh` each point to 1 readable `u8`. |
 | `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_4_dual_neon` | SIMD kernel | caller guarantees `s` allows two adjacent 4-column horizontal-4 filter spans at columns `0..4` and `4..8`, and each threshold pointer is readable. |
 | `simd/aom_dsp/arm/loopfilter_neon.rs` | `fn aom_lpf_horizontal_4_quad_neon` | SIMD kernel | caller guarantees `s` allows 16 columns across rows `[-2, +2)` at `pitch`, and each threshold pointer is readable. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn vld1_lane_u32_unaligned` | SIMD kernel | caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=1`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn vld1q_lane_u32_unaligned` | SIMD kernel | caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=3`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_8x2` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..2` stays within the same allocation and each row points to 8 exclusively writable `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x2` | SIMD kernel | caller guarantees `s` and `s.offset(p)` lie within the same allocation and each points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_4x1` | SIMD kernel | caller guarantees `p` is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_4x2` | SIMD kernel | caller guarantees `p` and `p.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_2x2` | SIMD kernel | caller guarantees `p` and `p.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte (2 `u16`) read of initialized memory. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x8` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x7` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x6` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x3` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_4x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_4x6` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_4x7` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_4x8` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_4x14` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..14` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x2` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..2` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_8x2` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..2` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_8x3` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_8x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x12` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..12` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x11` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_4x11` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x8` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x7` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x6` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x5` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_4x5` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x5` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_8x5` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_4x3` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 4 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_8x8` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 exclusively writable `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_8x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 exclusively writable `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_16x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 16 exclusively writable `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_8x8` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..8` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_4x3` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..3` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_4x4` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_4x6` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..6` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_4x12` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..12` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_8x2` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..2` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_8x3` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..3` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_8x4` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16_8x8` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..8` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16_4x4` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16_4x8` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..8` stays within the same allocation and each row points to 4 exclusively writable, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16_8x4` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16_8x2` | SIMD kernel | caller guarantees `s.offset(r * dst_stride)` for `r in 0..2` stays within the same allocation and each row points to 8 exclusively writable, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_8x11` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 8 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x10` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..10` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x11` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x12` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..12` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_8x11` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..11` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x8` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_8x7` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x7` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..7` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x6` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..6` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x5` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s16_8x3` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `i16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u32_2x1_lane` | SIMD kernel | caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=1`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u32_4x1_lane` | SIMD kernel | caller guarantees `p` is valid for an unaligned 4-byte (`u32`) read of initialized memory and `LANE` is in `0..=3`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8` | SIMD kernel | caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8q` | SIMD kernel | caller guarantees `buf.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements (16 contiguous bytes when `stride == 4`). |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8_2x2` | SIMD kernel | caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 2-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8_4x1` | SIMD kernel | caller guarantees `buf` is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_dup_u8_4x2` | SIMD kernel | caller guarantees `buf` is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_dup_u8_2x4` | SIMD kernel | caller guarantees `buf` is valid for an unaligned 2-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8_4x2` | SIMD kernel | caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8_4x4` | SIMD kernel | caller guarantees `buf.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8_3x8` | SIMD kernel | caller guarantees `buf.offset(r * stride)` for `r in 0..6` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u8_4x8` | SIMD kernel | caller guarantees `buf.offset(r * stride)` for `r in 0..8` stays within the same allocation and each row is valid for an unaligned 4-byte read of initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_16x8` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 16 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_16x5` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..5` stays within the same allocation and each row points to 16 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_16x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 16 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_16x3` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..3` stays within the same allocation and each row points to 16 initialized `u8` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_8x8` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..8` stays within the same allocation and each row points to 8 initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u16_16x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 16 contiguous, initialized, 2-byte-aligned `u16` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u16_2x2` | SIMD kernel | caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 4-byte (2 `u16`) read of initialized memory. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u16_4x1` | SIMD kernel | caller guarantees `buf` is valid for an unaligned 8-byte (4 `u16`) read of initialized memory. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u16_4x2` | SIMD kernel | caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 8-byte (4 `u16`) read of initialized memory. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_s16_4x2` | SIMD kernel | caller guarantees `buf` and `buf.offset(stride)` lie within the same allocation and each is valid for an unaligned 8-byte (4 `i16`) read of initialized memory. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_unaligned_u16_4x4` | SIMD kernel | caller guarantees `buf.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is valid for an unaligned 8-byte (4 `u16`) read of initialized memory. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_s32_4x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 4-byte-aligned `i32` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s32_4x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 4-byte-aligned `i32` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u32_4x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 initialized, 4-byte-aligned `u32` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u32_4x4` | SIMD kernel | caller guarantees `s.offset(r * p)` for `r in 0..4` stays within the same allocation and each row points to 4 exclusively writable, 4-byte-aligned `u32` elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_tran_low_to_s16q` | SIMD kernel | caller guarantees `buf` points to 8 contiguous, initialized, 4-byte-aligned `tran_low_t` (`i32`) elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16q_to_tran_low` | SIMD kernel | caller guarantees `buf` points to 8 contiguous, exclusively writable, 4-byte-aligned `tran_low_t` (`i32`) elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16_to_tran_low` | SIMD kernel | caller guarantees `buf` points to 4 contiguous, exclusively writable, 4-byte-aligned `tran_low_t` (`i32`) elements. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn load_u8_gather_s16_x8` | SIMD kernel | caller guarantees `src.offset(indices[k] as isize)` for each lane `k in 0..8` lies within the same allocation as `src` and points to an initialized `u8`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_2x1_lane` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 2-byte (`u16`) store and `LANE` is in `0..=3`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_4x1_lane` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 4-byte (`u32`) store and `LANE` is in `0..=1`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_2x1_lane` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 4-byte (2 `u16`) store and `LANE` is in `0..=1`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_4x1_lane` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 8-byte (4 `u16`) store and `LANE` is in `0..=1`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16_4x1_lane` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 8-byte (4 `i16`) store and `LANE` is in `0..=1`. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_2x1` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 2-byte (`u8`) store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8_4x1` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 4-byte (`u8`) store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8x2_strided_x2` | SIMD kernel | caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 2-byte store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8x2_strided_x4` | SIMD kernel | caller guarantees `dst.offset(r * dst_stride)` for `r in 0..4` stays within the same allocation and each row is exclusively writable for an unaligned 2-byte store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8x4_strided_x2` | SIMD kernel | caller guarantees `dst` and `dst.offset(stride)` lie within the same allocation and each is exclusively writable for an unaligned 4-byte store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u8x4_strided_x4` | SIMD kernel | caller guarantees `dst.offset(r * stride)` for `r in 0..4` stays within the same allocation and each row is exclusively writable for an unaligned 4-byte store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16_2x1` | SIMD kernel | caller guarantees `dst` is exclusively writable for an unaligned 4-byte (2 `u16`) store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16x2_strided_x2` | SIMD kernel | caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 4-byte (2 `u16`) store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_u16x4_strided_x2` | SIMD kernel | caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 8-byte (4 `u16`) store. |
+| `simd/aom_dsp/arm/mem_neon.rs` | `fn store_s16x4_strided_x2` | SIMD kernel | caller guarantees `dst` and `dst.offset(dst_stride)` lie within the same allocation and each is exclusively writable for an unaligned 8-byte (4 `i16`) store. |
 | `simd/aom_dsp/arm/sse_neon.rs` | `fn aom_sse_neon` | SIMD kernel | caller guarantees `width > 0` and `height > 0` (even when `width == 4`, `width == 16`, or `(width & 7) in 1..=4`), and `src`/`ref_` each point to `height` readable rows at `src_stride`/`ref_stride` covering at least: - `width` bytes when `width` is in `{4, 8, 16, 32, 64, 128}` or `(width & 7) == 0` or `4`, - `width` rounded up to a 4-byte block when `width > 4` and `(width & 7)` is `1..=3` (the trailing `load_4x2` reads a 4-byte block past `width`), - `width` rounded up to an 8-byte block when `(width & 7) >= 5`, - `12` bytes per row if `width < 4`. |
 | `simd/aom_dsp/arm/subtract_neon.rs` | `fn aom_subtract_block_neon` | SIMD kernel | caller guarantees `rows > 0`, `cols > 0` (multiple of 32 when > 16, 16 when > 8, 8 when > 4), `src` and `pred` each point to `rows` readable rows of `cols` `u8` values at their strides, and `diff` points to `rows` writable rows of `cols` `i16` values at `diff_stride`. |
 | `simd/aom_dsp/arm/subtract_neon.rs` | `fn aom_highbd_subtract_block_neon` | SIMD kernel | caller guarantees `rows > 0` (even when `cols <= 8`), `cols` is 4, 8, 16, or a positive multiple of 16, `src8` and `pred8` encode valid `u16` pointers (via `CONVERT_TO_SHORTPTR`) to `rows` readable rows of `cols` `u16` values at their strides, and `diff` points to `rows` writable rows of `cols` `i16` values at `diff_stride`. |
@@ -3655,7 +3762,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn mse_8xh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_8xh_16bit_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse_wxh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_sse2`. |
 | `simd/aom_dsp/x86/variance_sse2.rs` | `fn aom_mse_16xh_16bit_sse2` | SIMD kernel | Caller guarantees x86-64 `sse2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_16xh_16bit_sse2`. |
-| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `unsafe` block in `transpose_s16_8x8` | SIMD kernel | `src` and `dst` are fixed-size 8-element `int16x8_t` arrays and Rust's aliasing rules guarantee they do not overlap. |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn lowbd_inv_txfm2d_add_small` | SIMD kernel | caller guarantees `input` points to `N` (`W * H`) initialized `i32` coefficients and `output` covers `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`. |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn lowbd_inv_txfm2d_add_sized` | SIMD kernel | caller guarantees `input` points to an initialized `min(32, W) * min(32, H)` block of `i32` coefficients, and `output` covers `H` rows of `W` initialized, writable `u8` pixels at row stride `stride`. |
 | `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `fn av1_lowbd_inv_txfm2d_add_neon` | SIMD kernel | caller guarantees `input` points to at least the full initialized `min(32, tx_size_wide[tx_size]) * min(32, tx_size_high[tx_size])` block of `i32` coefficients, `output` covers `tx_size_high[tx_size]` rows of `tx_size_wide[tx_size]` initialized, writable `u8` pixels at row stride `stride`, and `tx_size`, `tx_type`, and `eob` are valid AV1 transform parameters. |
@@ -4453,8 +4559,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/quant_common.rs` | 5 | 0 | 92 | 25 | translated C |
 | `libaom/av1/common/reconinter.rs` | 37 | 0 | 932 | 484 | translated C |
 | `libaom/av1/common/reconintra.rs` | 26 | 0 | 2,419 | 286 | translated C |
-| `libaom/av1/common/resize.rs` | 17 | 0 | 1,329 | 225 | translated C |
-| `libaom/av1/common/restoration.rs` | 26 | 0 | 1,586 | 375 | translated C |
+| `libaom/av1/common/resize.rs` | 17 | 0 | 1,354 | 225 | translated C |
+| `libaom/av1/common/restoration.rs` | 26 | 0 | 1,595 | 384 | translated C |
 | `libaom/av1/common/scale.rs` | 6 | 0 | 41 | 20 | translated C |
 | `libaom/av1/common/seg_common.rs` | 8 | 0 | 48 | 20 | translated C |
 | `libaom/av1/common/thread_common.rs` | 33 | 0 | 1,200 | 938 | translated C |
@@ -4551,12 +4657,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/arm/highbd_variance_neon.rs` | 5 | 0 | 174 | 50 | SIMD kernel |
 | `simd/aom_dsp/arm/intrapred_neon.rs` | 22 | 0 | 1,175 | 189 | SIMD kernel |
 | `simd/aom_dsp/arm/loopfilter_neon.rs` | 24 | 0 | 460 | 184 | SIMD kernel |
-| `simd/aom_dsp/arm/mem_neon.rs` | 107 | 107 | 0 | 896 | SIMD kernel |
+| `simd/aom_dsp/arm/mem_neon.rs` | 107 | 0 | 0 | 896 | SIMD kernel |
 | `simd/aom_dsp/arm/sse_neon.rs` | 1 | 0 | 144 | 20 | SIMD kernel |
 | `simd/aom_dsp/arm/subtract_neon.rs` | 2 | 0 | 231 | 23 | SIMD kernel |
-| `simd/aom_dsp/arm/sum_neon.rs` | 25 | 25 | 0 | 71 | SIMD kernel |
 | `simd/aom_dsp/arm/sum_squares_neon.rs` | 5 | 0 | 442 | 43 | SIMD kernel |
-| `simd/aom_dsp/arm/transpose_neon.rs` | 44 | 44 | 0 | 484 | SIMD kernel |
 | `simd/aom_dsp/arm/variance_neon.rs` | 8 | 0 | 226 | 77 | SIMD kernel |
 | `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 3 | 0 | 44 | 3 | SIMD kernel |
 | `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 4 | 0 | 3 | 4 | SIMD kernel |
@@ -4602,7 +4706,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 0 | 154 | 63 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 38 | 0 | 278 | 503 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 46 | 0 | 119 | 504 | SIMD kernel |
-| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 5 | 0 | 3,119 | 116 | SIMD kernel |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 4 | 0 | 3,120 | 113 | SIMD kernel |
 | `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 0 | 17 | 6 | SIMD kernel |
 | `simd/av1/common/arm/cdef_block_neon.rs` | 6 | 0 | 450 | 82 | SIMD kernel |
 | `simd/av1/common/arm/cfl_neon.rs` | 17 | 0 | 316 | 92 | SIMD kernel |
@@ -4706,6 +4810,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/third_party/fastfeat/fast_9.rs` | 124 | yes |
 | `libaom/third_party/fastfeat/nonmax.rs` | 107 | yes |
 | `libaom/types.rs` | 18 | yes |
+| `simd/aom_dsp/arm/sum_neon.rs` | 71 | yes |
+| `simd/aom_dsp/arm/transpose_neon.rs` | 521 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | yes |
 | `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 21 | yes |
 | `simd/aom_dsp/x86/txfm_common_sse2.rs` | 6 | yes |
