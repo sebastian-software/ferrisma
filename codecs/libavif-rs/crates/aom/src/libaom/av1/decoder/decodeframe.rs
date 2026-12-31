@@ -10346,8 +10346,8 @@ mod env {
                             && eff_w <= i64::from(pw)
                             && eff_w <= i64::from(db.stride)
                             && eff_h <= i64::from(ph)
-                            && eff_w <= 32
-                            && eff_h <= 32
+                            && matches!(eff_w, 4 | 8 | 16 | 32)
+                            && matches!(eff_h, 4 | 8 | 16 | 32)
                             && eff_w <= 4 * eff_h
                             && eff_h <= 4 * eff_w)
                         {
@@ -12799,6 +12799,66 @@ mod tests {
         assert_eq!(td.dcb.xd.cfl.buf_width, 8);
         assert_eq!(td.dcb.xd.cfl.buf_height, 8);
         assert_eq!(td.dcb.xd.cfl.recon_buf_q3[0], 42 << 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_non_pow2_width_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 16 * 8];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.mb_to_right_edge = -32;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 16;
+        td.dcb.xd.plane[0].width = 16;
+        td.dcb.xd.plane[0].height = 8;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_16X8 as BLOCK_SIZE,
+            TX_4X4 as TX_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "CflStoreBlock dst or cfl buffer bounds invalid")]
+    fn tile_env_rejects_non_pow2_height_on_cfl_store_block() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dst = [0u8; 8 * 16];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.cur_buf = &raw mut cur_buf;
+        td.dcb.xd.mb_to_bottom_edge = -32;
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 8;
+        td.dcb.xd.plane[0].height = 16;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::CflStoreBlock(
+            BLOCK_8X16 as BLOCK_SIZE,
+            TX_4X4 as TX_SIZE,
+        ));
     }
 
     #[test]
