@@ -10,7 +10,8 @@
  */
 
 // Ported from upstream/aom/av1/common/entropymv.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#![forbid(unsafe_code)]
 
 use crate::types::*;
 
@@ -256,19 +257,86 @@ static default_nmv_context: nmv_context = {
     };
     init
 };
-pub unsafe extern "C-unwind" fn av1_init_mv_probs(cm: *mut AV1_COMMON) {
-    (*(*cm).fc).nmvc = default_nmv_context;
-    (*(*cm).fc).ndvc = default_nmv_context;
+/// Initializes the motion-vector (`nmvc`) and IntraBC displacement-vector (`ndvc`)
+/// CDF contexts to their AV1 default probability tables.
+pub fn av1_init_mv_probs(fc: &mut FRAME_CONTEXT) {
+    fc.nmvc = default_nmv_context;
+    fc.ndvc = default_nmv_context;
 }
 
 #[inline]
-pub(crate) extern "C-unwind" fn mv_joint_horizontal(type_0: MV_JOINT_TYPE) -> i32 {
-    return (type_0 as i32 == MV_JOINT_HNZVZ as i32 || type_0 as i32 == MV_JOINT_HNZVNZ as i32)
-        as i32;
+pub(crate) fn mv_joint_horizontal(type_0: MV_JOINT_TYPE) -> i32 {
+    i32::from(type_0 as u32 == MV_JOINT_HNZVZ || type_0 as u32 == MV_JOINT_HNZVNZ)
 }
 
 #[inline]
-pub(crate) extern "C-unwind" fn mv_joint_vertical(type_0: MV_JOINT_TYPE) -> i32 {
-    return (type_0 as i32 == MV_JOINT_HZVNZ as i32 || type_0 as i32 == MV_JOINT_HNZVNZ as i32)
-        as i32;
+pub(crate) fn mv_joint_vertical(type_0: MV_JOINT_TYPE) -> i32 {
+    i32::from(type_0 as u32 == MV_JOINT_HZVNZ || type_0 as u32 == MV_JOINT_HNZVNZ)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::av1::common::entropy::test_zeroed_frame_context;
+
+    #[test]
+    fn init_mv_probs_populates_nmvc_and_ndvc_identically() {
+        let mut fc = test_zeroed_frame_context();
+        av1_init_mv_probs(&mut fc);
+
+        assert_eq!(fc.nmvc.joints_cdf, default_nmv_context.joints_cdf);
+        assert_eq!(fc.ndvc.joints_cdf, default_nmv_context.joints_cdf);
+        for c in 0..2 {
+            assert_eq!(
+                fc.nmvc.comps[c].classes_cdf,
+                default_nmv_context.comps[c].classes_cdf
+            );
+            assert_eq!(
+                fc.nmvc.comps[c].class0_fp_cdf,
+                default_nmv_context.comps[c].class0_fp_cdf
+            );
+            assert_eq!(fc.nmvc.comps[c].fp_cdf, default_nmv_context.comps[c].fp_cdf);
+            assert_eq!(
+                fc.nmvc.comps[c].sign_cdf,
+                default_nmv_context.comps[c].sign_cdf
+            );
+            assert_eq!(
+                fc.nmvc.comps[c].class0_hp_cdf,
+                default_nmv_context.comps[c].class0_hp_cdf
+            );
+            assert_eq!(fc.nmvc.comps[c].hp_cdf, default_nmv_context.comps[c].hp_cdf);
+            assert_eq!(
+                fc.nmvc.comps[c].class0_cdf,
+                default_nmv_context.comps[c].class0_cdf
+            );
+            assert_eq!(
+                fc.nmvc.comps[c].bits_cdf,
+                default_nmv_context.comps[c].bits_cdf
+            );
+
+            assert_eq!(
+                fc.ndvc.comps[c].classes_cdf,
+                default_nmv_context.comps[c].classes_cdf
+            );
+            assert_eq!(
+                fc.ndvc.comps[c].bits_cdf,
+                default_nmv_context.comps[c].bits_cdf
+            );
+        }
+    }
+
+    #[test]
+    fn mv_joint_predicates_match_all_four_joint_types() {
+        assert_eq!(mv_joint_horizontal(MV_JOINT_ZERO as MV_JOINT_TYPE), 0);
+        assert_eq!(mv_joint_vertical(MV_JOINT_ZERO as MV_JOINT_TYPE), 0);
+
+        assert_eq!(mv_joint_horizontal(MV_JOINT_HNZVZ as MV_JOINT_TYPE), 1);
+        assert_eq!(mv_joint_vertical(MV_JOINT_HNZVZ as MV_JOINT_TYPE), 0);
+
+        assert_eq!(mv_joint_horizontal(MV_JOINT_HZVNZ as MV_JOINT_TYPE), 0);
+        assert_eq!(mv_joint_vertical(MV_JOINT_HZVNZ as MV_JOINT_TYPE), 1);
+
+        assert_eq!(mv_joint_horizontal(MV_JOINT_HNZVNZ as MV_JOINT_TYPE), 1);
+        assert_eq!(mv_joint_vertical(MV_JOINT_HNZVNZ as MV_JOINT_TYPE), 1);
+    }
 }

@@ -10,7 +10,6 @@
  */
 
 // Ported from upstream/aom/av1/common/entropymode.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::common::av1_common_int::get_ref_frame_buf;
 use crate::av1::common::entropy::av1_default_coef_probs;
@@ -18,7 +17,6 @@ use crate::av1::common::entropymv::av1_init_mv_probs;
 use crate::av1::common::seg_common::av1_clearall_segfeatures;
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::{memcpy, memset};
 
 static default_kf_y_mode_cdf: [[[aom_cdf_prob; 14]; 5]; 5] = [
     [
@@ -7872,99 +7870,74 @@ static default_tx_size_cdf: [[[aom_cdf_prob; 4]; 3]; 4] = [
     ],
 ];
 pub static av1_palette_color_index_context_lookup: [i32; 9] = [-1, -1, 0, -1, -1, 4, 3, 2, 1];
-pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
-    color_map: *const u8,
-    stride: i32,
-    r: i32,
-    c: i32,
-    palette_size: i32,
-    color_order: *mut u8,
-    color_idx: *mut i32,
-) -> i32 {
+/// Computes the palette color-index context, sorted neighbor-priority `color_order`,
+/// and optional remapped index for `current_color` from the up-to-three causal
+/// neighbor colors (`left`, `top_left`, `top`).
+pub(crate) fn palette_color_index_context(
+    left: Option<u8>,
+    top_left: Option<u8>,
+    top: Option<u8>,
+    palette_size: usize,
+    color_order: &mut [u8; PALETTE_MAX_SIZE as usize],
+    current_color: Option<u8>,
+) -> (i32, Option<i32>) {
     c_assert!(
-        palette_size <= 8,
+        palette_size <= PALETTE_MAX_SIZE as usize,
         c"palette_size <= PALETTE_MAX_SIZE",
         c"upstream/aom/av1/common/entropymode.c",
         896,
         c"av1_get_palette_color_index_context"
     );
-    c_assert!(
-        r > 0 || c > 0,
-        c"r > 0 || c > 0",
-        c"upstream/aom/av1/common/entropymode.c",
-        897,
-        c"av1_get_palette_color_index_context"
-    );
-    let mut color_neighbors: [i32; 3] = [0; 3];
-    color_neighbors[0] = if c - 1 >= 0 {
-        *color_map.offset((r * stride + c - 1) as isize) as i32
-    } else {
-        -1
-    };
-    color_neighbors[1] = if c - 1 >= 0 && r - 1 >= 0 {
-        *color_map.offset(((r - 1) * stride + c - 1) as isize) as i32
-    } else {
-        -1
-    };
-    color_neighbors[2] = if r - 1 >= 0 {
-        *color_map.offset(((r - 1) * stride + c) as isize) as i32
-    } else {
-        -1
-    };
-    let mut scores: [i32; 18] = [0; 18];
-    let mut i: i32 = 0;
-    static weights: [i32; 3] = [2, 1, 2];
-    i = 0;
-    while i < NUM_PALETTE_NEIGHBORS {
-        if color_neighbors[i as usize] >= 0 {
-            scores[color_neighbors[i as usize] as usize] += weights[i as usize];
+    const WEIGHTS: [i32; NUM_PALETTE_NEIGHBORS as usize] = [2, 1, 2];
+    const HASH_MULTIPLIERS: [i32; NUM_PALETTE_NEIGHBORS as usize] = [1, 2, 2];
+
+    let mut scores = [0i32; PALETTE_MAX_SIZE as usize];
+    for (neighbor, &weight) in [left, top_left, top].into_iter().zip(&WEIGHTS) {
+        if let Some(color) = neighbor {
+            scores[usize::from(color)] += weight;
         }
-        i += 1;
     }
-    let mut inverse_color_order: [i32; 8] = [0; 8];
-    i = 0;
-    while i < PALETTE_MAX_SIZE {
-        *color_order.offset(i as isize) = i as u8;
-        inverse_color_order[i as usize] = i;
-        i += 1;
+
+    let mut inverse_color_order = [0i32; PALETTE_MAX_SIZE as usize];
+    for i in 0..PALETTE_MAX_SIZE as usize {
+        color_order[i] = i as u8;
+        inverse_color_order[i] = i as i32;
     }
-    i = 0;
-    while i < NUM_PALETTE_NEIGHBORS {
-        let mut max: i32 = scores[i as usize];
-        let mut max_idx: i32 = i;
-        let mut j: i32 = i + 1;
-        while j < palette_size {
-            if scores[j as usize] > max {
-                max = scores[j as usize];
+
+    // Extract the top `NUM_PALETTE_NEIGHBORS` scores in descending order with
+    // stable tie-breaking, matching upstream's insertion-shift order exactly.
+    for i in 0..NUM_PALETTE_NEIGHBORS as usize {
+        let mut max = scores[i];
+        let mut max_idx = i;
+        for (j, &score) in scores.iter().enumerate().take(palette_size).skip(i + 1) {
+            if score > max {
+                max = score;
                 max_idx = j;
             }
-            j += 1;
         }
         if max_idx != i {
-            let max_score: i32 = scores[max_idx as usize];
-            let max_color_order: u8 = *color_order.offset(max_idx as isize);
-            let mut k: i32 = max_idx;
-            while k > i {
-                scores[k as usize] = scores[(k - 1) as usize];
-                *color_order.offset(k as isize) = *color_order.offset((k - 1) as isize);
-                inverse_color_order[*color_order.offset(k as isize) as usize] = k;
-                k -= 1;
+            let max_score = scores[max_idx];
+            let max_color_order = color_order[max_idx];
+            for k in (i + 1..=max_idx).rev() {
+                scores[k] = scores[k - 1];
+                color_order[k] = color_order[k - 1];
+                inverse_color_order[usize::from(color_order[k])] = k as i32;
             }
-            scores[i as usize] = max_score;
-            *color_order.offset(i as isize) = max_color_order;
-            inverse_color_order[*color_order.offset(i as isize) as usize] = i;
+            scores[i] = max_score;
+            color_order[i] = max_color_order;
+            inverse_color_order[usize::from(color_order[i])] = i as i32;
         }
-        i += 1;
     }
-    if !color_idx.is_null() {
-        *color_idx = inverse_color_order[*color_map.offset((r * stride + c) as isize) as usize];
-    }
-    let mut color_index_ctx_hash: i32 = 0;
-    static hash_multipliers: [i32; 3] = [1, 2, 2];
-    i = 0;
-    while i < NUM_PALETTE_NEIGHBORS {
-        color_index_ctx_hash += scores[i as usize] * hash_multipliers[i as usize];
-        i += 1;
+
+    let mapped_idx = current_color.map(|c| inverse_color_order[usize::from(c)]);
+
+    let mut color_index_ctx_hash = 0i32;
+    for (&score, &mult) in scores
+        .iter()
+        .take(NUM_PALETTE_NEIGHBORS as usize)
+        .zip(&HASH_MULTIPLIERS)
+    {
+        color_index_ctx_hash += score * mult;
     }
     c_assert!(
         color_index_ctx_hash > 0,
@@ -7980,8 +7953,7 @@ pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
         960,
         c"av1_get_palette_color_index_context"
     );
-    let color_index_ctx: i32 =
-        av1_palette_color_index_context_lookup[color_index_ctx_hash as usize];
+    let color_index_ctx = av1_palette_color_index_context_lookup[color_index_ctx_hash as usize];
     c_assert!(
         color_index_ctx >= 0,
         c"color_index_ctx >= 0",
@@ -7990,401 +7962,215 @@ pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
         c"av1_get_palette_color_index_context"
     );
     c_assert!(
-        color_index_ctx < 5,
+        color_index_ctx < PALETTE_COLOR_INDEX_CONTEXTS,
         c"color_index_ctx < PALETTE_COLOR_INDEX_CONTEXTS",
         c"upstream/aom/av1/common/entropymode.c",
         966,
         c"av1_get_palette_color_index_context"
     );
-    return color_index_ctx;
+    (color_index_ctx, mapped_idx)
 }
-pub unsafe extern "C-unwind" fn av1_init_mode_probs(fc: *mut FRAME_CONTEXT) {
-    memcpy(
-        ((*fc).palette_y_size_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_palette_y_size_cdf).cast::<[aom_cdf_prob; 8]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 8]; 7]>() as usize,
+
+// SAFETY: caller guarantees `palette_size <= PALETTE_MAX_SIZE`, `r > 0 || c > 0`,
+// `color_map` points to initialized causal neighbor entries at `(r, c - 1)`
+// (when `c > 0`), `(r - 1, c - 1)` (when `r > 0 && c > 0`), `(r - 1, c)`
+// (when `r > 0`), and `(r, c)` (when `color_idx` is non-null) with row stride
+// `stride`, all neighbor indices are `< PALETTE_MAX_SIZE`, `color_order` points
+// to `PALETTE_MAX_SIZE` writable `u8` entries, and `color_idx` is either null
+// or valid for writing an `i32`.
+pub unsafe extern "C-unwind" fn av1_get_palette_color_index_context(
+    color_map: *const u8,
+    stride: i32,
+    r: i32,
+    c: i32,
+    palette_size: i32,
+    color_order: *mut u8,
+    color_idx: *mut i32,
+) -> i32 {
+    c_assert!(
+        r > 0 || c > 0,
+        c"r > 0 || c > 0",
+        c"upstream/aom/av1/common/entropymode.c",
+        897,
+        c"av1_get_palette_color_index_context"
     );
-    memcpy(
-        ((*fc).palette_uv_size_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_palette_uv_size_cdf).cast::<[aom_cdf_prob; 8]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 8]; 7]>() as usize,
+    let stride = stride as isize;
+    let r = r as isize;
+    let c = c as isize;
+    let left = (c >= 1).then(|| *color_map.offset(r * stride + c - 1));
+    let top_left = (c >= 1 && r >= 1).then(|| *color_map.offset((r - 1) * stride + c - 1));
+    let top = (r >= 1).then(|| *color_map.offset((r - 1) * stride + c));
+    let current = (!color_idx.is_null()).then(|| *color_map.offset(r * stride + c));
+    let mut order = [0u8; PALETTE_MAX_SIZE as usize];
+    let (ctx, mapped_idx) = palette_color_index_context(
+        left,
+        top_left,
+        top,
+        palette_size as usize,
+        &mut order,
+        current,
     );
-    memcpy(
-        ((*fc).palette_y_color_index_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_palette_y_color_index_cdf).cast::<[[aom_cdf_prob; 9]; 5]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 9]; 5]; 7]>() as usize,
-    );
-    memcpy(
-        ((*fc).palette_uv_color_index_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_palette_uv_color_index_cdf).cast::<[[aom_cdf_prob; 9]; 5]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 9]; 5]; 7]>() as usize,
-    );
-    memcpy(
-        ((*fc).kf_y_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_kf_y_mode_cdf).cast::<[[aom_cdf_prob; 14]; 5]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 14]; 5]; 5]>() as usize,
-    );
-    memcpy(
-        ((*fc).angle_delta_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_angle_delta_cdf).cast::<[aom_cdf_prob; 8]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 8]; 8]>() as usize,
-    );
-    memcpy(
-        ((*fc).comp_inter_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_comp_inter_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 5]>() as usize,
-    );
-    memcpy(
-        ((*fc).comp_ref_type_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_comp_ref_type_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 5]>() as usize,
-    );
-    memcpy(
-        ((*fc).uni_comp_ref_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_uni_comp_ref_cdf).cast::<[[aom_cdf_prob; 3]; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).palette_y_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_palette_y_mode_cdf).cast::<[[aom_cdf_prob; 3]; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 7]>() as usize,
-    );
-    memcpy(
-        ((*fc).palette_uv_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_palette_uv_mode_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 2]>() as usize,
-    );
-    memcpy(
-        ((*fc).comp_ref_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_comp_ref_cdf).cast::<[[aom_cdf_prob; 3]; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).comp_bwdref_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_comp_bwdref_cdf).cast::<[[aom_cdf_prob; 3]; 2]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 3]; 2]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).single_ref_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_single_ref_cdf).cast::<[[aom_cdf_prob; 3]; 6]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 3]; 6]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).txfm_partition_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_txfm_partition_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 21]>() as usize,
-    );
-    memcpy(
-        ((*fc).compound_index_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_compound_idx_cdfs).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as usize,
-    );
-    memcpy(
-        ((*fc).comp_group_idx_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_comp_group_idx_cdfs).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as usize,
-    );
-    memcpy(
-        ((*fc).newmv_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_newmv_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as usize,
-    );
-    memcpy(
-        ((*fc).zeromv_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_zeromv_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 2]>() as usize,
-    );
-    memcpy(
-        ((*fc).refmv_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_refmv_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as usize,
-    );
-    memcpy(
-        ((*fc).drl_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_drl_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).motion_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_motion_mode_cdf).cast::<[aom_cdf_prob; 4]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 4]; 22]>() as usize,
-    );
-    memcpy(
-        ((*fc).obmc_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_obmc_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as usize,
-    );
-    memcpy(
-        ((*fc).inter_compound_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_inter_compound_mode_cdf).cast::<[aom_cdf_prob; 9]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 9]; 8]>() as usize,
-    );
-    memcpy(
-        ((*fc).compound_type_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_compound_type_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as usize,
-    );
-    memcpy(
-        ((*fc).wedge_idx_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_wedge_idx_cdf).cast::<[aom_cdf_prob; 17]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 17]; 22]>() as usize,
-    );
-    memcpy(
-        ((*fc).interintra_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_interintra_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 4]>() as usize,
-    );
-    memcpy(
-        ((*fc).wedge_interintra_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_wedge_interintra_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as usize,
-    );
-    memcpy(
-        ((*fc).interintra_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_interintra_mode_cdf).cast::<[aom_cdf_prob; 5]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 5]; 4]>() as usize,
-    );
-    memcpy(
-        ((*fc).seg.pred_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_segment_pred_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).filter_intra_cdfs).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_filter_intra_cdfs).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as usize,
-    );
-    memcpy(
-        ((*fc).filter_intra_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_filter_intra_mode_cdf).cast::<aom_cdf_prob>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 6]>() as usize,
-    );
-    memcpy(
-        ((*fc).switchable_restore_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_switchable_restore_cdf).cast::<aom_cdf_prob>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 4]>() as usize,
-    );
-    memcpy(
-        ((*fc).wiener_restore_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_wiener_restore_cdf).cast::<aom_cdf_prob>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).sgrproj_restore_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_sgrproj_restore_cdf).cast::<aom_cdf_prob>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).y_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_if_y_mode_cdf).cast::<[aom_cdf_prob; 14]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 14]; 4]>() as usize,
-    );
-    memcpy(
-        ((*fc).uv_mode_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_uv_mode_cdf).cast::<[[aom_cdf_prob; 15]; 13]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 15]; 13]; 2]>() as usize,
-    );
-    memcpy(
-        ((*fc).switchable_interp_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_switchable_interp_cdf).cast::<[aom_cdf_prob; 4]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 4]; 16]>() as usize,
-    );
-    memcpy(
-        ((*fc).partition_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_partition_cdf).cast::<[aom_cdf_prob; 11]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 11]; 20]>() as usize,
-    );
-    memcpy(
-        ((*fc).intra_ext_tx_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_intra_ext_tx_cdf).cast::<[[[aom_cdf_prob; 17]; 13]; 4]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[[aom_cdf_prob; 17]; 13]; 4]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).inter_ext_tx_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_inter_ext_tx_cdf).cast::<[[aom_cdf_prob; 17]; 4]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 17]; 4]; 4]>() as usize,
-    );
-    memcpy(
-        ((*fc).skip_mode_cdfs).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_skip_mode_cdfs).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).skip_txfm_cdfs).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_skip_txfm_cdfs).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as usize,
-    );
-    memcpy(
-        ((*fc).intra_inter_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_intra_inter_cdf).cast::<[aom_cdf_prob; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 3]; 4]>() as usize,
-    );
-    let mut i: i32 = 0;
-    while i < SPATIAL_PREDICTION_PROBS {
-        memcpy(
-            ((*fc).seg.spatial_pred_seg_cdf[i as usize]).as_mut_ptr() as *mut core::ffi::c_void,
-            (default_spatial_pred_seg_tree_cdf[i as usize]).as_ptr() as *const core::ffi::c_void,
-            ::core::mem::size_of::<[aom_cdf_prob; 9]>() as usize,
-        );
-        i += 1;
+    core::ptr::copy_nonoverlapping(order.as_ptr(), color_order, PALETTE_MAX_SIZE as usize);
+    if let Some(idx) = mapped_idx {
+        color_idx.write(idx);
     }
-    memcpy(
-        ((*fc).tx_size_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_tx_size_cdf).cast::<[[aom_cdf_prob; 4]; 3]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 4]; 3]; 4]>() as usize,
-    );
-    memcpy(
-        ((*fc).delta_q_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_delta_q_cdf).cast::<aom_cdf_prob>() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 5]>() as usize,
-    );
-    memcpy(
-        ((*fc).delta_lf_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_delta_lf_cdf).cast::<aom_cdf_prob>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 5]>() as usize,
-    );
-    memcpy(
-        ((*fc).delta_lf_multi_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_delta_lf_multi_cdf).cast::<[aom_cdf_prob; 5]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 5]; 4]>() as usize,
-    );
-    memcpy(
-        ((*fc).cfl_sign_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_cfl_sign_cdf).cast::<aom_cdf_prob>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 9]>() as usize,
-    );
-    memcpy(
-        ((*fc).cfl_alpha_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_cfl_alpha_cdf).cast::<[aom_cdf_prob; 17]>()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[aom_cdf_prob; 17]; 6]>() as usize,
-    );
-    memcpy(
-        ((*fc).intrabc_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        core::ptr::addr_of!(default_intrabc_cdf).cast::<aom_cdf_prob>() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[aom_cdf_prob; 3]>() as usize,
-    );
+    ctx
 }
-pub unsafe extern "C-unwind" fn av1_set_default_ref_deltas(ref_deltas: *mut i8) {
-    c_assert!(
-        !ref_deltas.is_null(),
-        c"ref_deltas != NULL",
-        c"upstream/aom/av1/common/entropymode.c",
-        1028,
-        c"av1_set_default_ref_deltas"
-    );
-    *ref_deltas.offset(INTRA_FRAME as i32 as isize) = 1 as i8;
-    *ref_deltas.offset(LAST_FRAME as i32 as isize) = 0 as i8;
-    *ref_deltas.offset(LAST2_FRAME as i32 as isize) =
-        *ref_deltas.offset(LAST_FRAME as i32 as isize);
-    *ref_deltas.offset(LAST3_FRAME as i32 as isize) =
-        *ref_deltas.offset(LAST_FRAME as i32 as isize);
-    *ref_deltas.offset(BWDREF_FRAME as i32 as isize) =
-        *ref_deltas.offset(LAST_FRAME as i32 as isize);
-    *ref_deltas.offset(GOLDEN_FRAME as i32 as isize) = -1 as i8;
-    *ref_deltas.offset(ALTREF2_FRAME as i32 as isize) = -1 as i8;
-    *ref_deltas.offset(ALTREF_FRAME as i32 as isize) = -1 as i8;
+
+/// Initializes all non-coefficient, non-MV mode and partition CDF tables in `fc`
+/// to their AV1 defaults.
+pub fn av1_init_mode_probs(fc: &mut FRAME_CONTEXT) {
+    fc.palette_y_size_cdf
+        .copy_from_slice(&default_palette_y_size_cdf);
+    fc.palette_uv_size_cdf
+        .copy_from_slice(&default_palette_uv_size_cdf);
+    fc.palette_y_color_index_cdf
+        .copy_from_slice(&default_palette_y_color_index_cdf);
+    fc.palette_uv_color_index_cdf
+        .copy_from_slice(&default_palette_uv_color_index_cdf);
+    fc.kf_y_cdf.copy_from_slice(&default_kf_y_mode_cdf);
+    fc.angle_delta_cdf.copy_from_slice(&default_angle_delta_cdf);
+    fc.comp_inter_cdf.copy_from_slice(&default_comp_inter_cdf);
+    fc.comp_ref_type_cdf
+        .copy_from_slice(&default_comp_ref_type_cdf);
+    fc.uni_comp_ref_cdf
+        .copy_from_slice(&default_uni_comp_ref_cdf);
+    fc.palette_y_mode_cdf
+        .copy_from_slice(&default_palette_y_mode_cdf);
+    fc.palette_uv_mode_cdf
+        .copy_from_slice(&default_palette_uv_mode_cdf);
+    fc.comp_ref_cdf.copy_from_slice(&default_comp_ref_cdf);
+    fc.comp_bwdref_cdf.copy_from_slice(&default_comp_bwdref_cdf);
+    fc.single_ref_cdf.copy_from_slice(&default_single_ref_cdf);
+    fc.txfm_partition_cdf
+        .copy_from_slice(&default_txfm_partition_cdf);
+    fc.compound_index_cdf
+        .copy_from_slice(&default_compound_idx_cdfs);
+    fc.comp_group_idx_cdf
+        .copy_from_slice(&default_comp_group_idx_cdfs);
+    fc.newmv_cdf.copy_from_slice(&default_newmv_cdf);
+    fc.zeromv_cdf.copy_from_slice(&default_zeromv_cdf);
+    fc.refmv_cdf.copy_from_slice(&default_refmv_cdf);
+    fc.drl_cdf.copy_from_slice(&default_drl_cdf);
+    fc.motion_mode_cdf.copy_from_slice(&default_motion_mode_cdf);
+    fc.obmc_cdf.copy_from_slice(&default_obmc_cdf);
+    fc.inter_compound_mode_cdf
+        .copy_from_slice(&default_inter_compound_mode_cdf);
+    fc.compound_type_cdf
+        .copy_from_slice(&default_compound_type_cdf);
+    fc.wedge_idx_cdf.copy_from_slice(&default_wedge_idx_cdf);
+    fc.interintra_cdf.copy_from_slice(&default_interintra_cdf);
+    fc.wedge_interintra_cdf
+        .copy_from_slice(&default_wedge_interintra_cdf);
+    fc.interintra_mode_cdf
+        .copy_from_slice(&default_interintra_mode_cdf);
+    fc.seg.pred_cdf.copy_from_slice(&default_segment_pred_cdf);
+    fc.filter_intra_cdfs
+        .copy_from_slice(&default_filter_intra_cdfs);
+    fc.filter_intra_mode_cdf
+        .copy_from_slice(&default_filter_intra_mode_cdf);
+    fc.switchable_restore_cdf
+        .copy_from_slice(&default_switchable_restore_cdf);
+    fc.wiener_restore_cdf
+        .copy_from_slice(&default_wiener_restore_cdf);
+    fc.sgrproj_restore_cdf
+        .copy_from_slice(&default_sgrproj_restore_cdf);
+    fc.y_mode_cdf.copy_from_slice(&default_if_y_mode_cdf);
+    fc.uv_mode_cdf.copy_from_slice(&default_uv_mode_cdf);
+    fc.switchable_interp_cdf
+        .copy_from_slice(&default_switchable_interp_cdf);
+    fc.partition_cdf.copy_from_slice(&default_partition_cdf);
+    fc.intra_ext_tx_cdf
+        .copy_from_slice(&default_intra_ext_tx_cdf);
+    fc.inter_ext_tx_cdf
+        .copy_from_slice(&default_inter_ext_tx_cdf);
+    fc.skip_mode_cdfs.copy_from_slice(&default_skip_mode_cdfs);
+    fc.skip_txfm_cdfs.copy_from_slice(&default_skip_txfm_cdfs);
+    fc.intra_inter_cdf.copy_from_slice(&default_intra_inter_cdf);
+    fc.seg
+        .spatial_pred_seg_cdf
+        .copy_from_slice(&default_spatial_pred_seg_tree_cdf);
+    fc.tx_size_cdf.copy_from_slice(&default_tx_size_cdf);
+    fc.delta_q_cdf.copy_from_slice(&default_delta_q_cdf);
+    fc.delta_lf_cdf.copy_from_slice(&default_delta_lf_cdf);
+    fc.delta_lf_multi_cdf
+        .copy_from_slice(&default_delta_lf_multi_cdf);
+    fc.cfl_sign_cdf.copy_from_slice(&default_cfl_sign_cdf);
+    fc.cfl_alpha_cdf.copy_from_slice(&default_cfl_alpha_cdf);
+    fc.intrabc_cdf.copy_from_slice(&default_intrabc_cdf);
 }
-pub unsafe extern "C-unwind" fn av1_set_default_mode_deltas(mode_deltas: *mut i8) {
-    c_assert!(
-        !mode_deltas.is_null(),
-        c"mode_deltas != NULL",
-        c"upstream/aom/av1/common/entropymode.c",
-        1041,
-        c"av1_set_default_mode_deltas"
-    );
-    *mode_deltas.offset(0) = 0 as i8;
-    *mode_deltas.offset(1) = 0 as i8;
+
+/// Sets loop-filter reference-frame deltas to the AV1 defaults.
+pub fn av1_set_default_ref_deltas(ref_deltas: &mut [i8; REF_FRAMES as usize]) {
+    ref_deltas[INTRA_FRAME as usize] = 1;
+    ref_deltas[LAST_FRAME as usize] = 0;
+    ref_deltas[LAST2_FRAME as usize] = ref_deltas[LAST_FRAME as usize];
+    ref_deltas[LAST3_FRAME as usize] = ref_deltas[LAST_FRAME as usize];
+    ref_deltas[BWDREF_FRAME as usize] = ref_deltas[LAST_FRAME as usize];
+    ref_deltas[GOLDEN_FRAME as usize] = -1;
+    ref_deltas[ALTREF2_FRAME as usize] = -1;
+    ref_deltas[ALTREF_FRAME as usize] = -1;
 }
-unsafe extern "C-unwind" fn set_default_lf_deltas(lf: *mut loopfilter) {
-    (*lf).mode_ref_delta_enabled = 1 as u8;
-    (*lf).mode_ref_delta_update = 1 as u8;
-    av1_set_default_ref_deltas(((*lf).ref_deltas).as_mut_ptr());
-    av1_set_default_mode_deltas(((*lf).mode_deltas).as_mut_ptr());
+
+/// Sets loop-filter mode deltas to the AV1 defaults.
+pub fn av1_set_default_mode_deltas(mode_deltas: &mut [i8; MAX_MODE_LF_DELTAS as usize]) {
+    mode_deltas[0] = 0;
+    mode_deltas[1] = 0;
 }
+
+fn set_default_lf_deltas(lf: &mut loopfilter) {
+    lf.mode_ref_delta_enabled = 1;
+    lf.mode_ref_delta_update = 1;
+    av1_set_default_ref_deltas(&mut lf.ref_deltas);
+    av1_set_default_mode_deltas(&mut lf.mode_deltas);
+}
+
+// SAFETY: caller guarantees `cm` is non-null and valid with initialized `cm.fc`
+// and `cm.default_frame_context`; when `cm.tiles.large_scale != 0`, any
+// non-null reference buffer returned by `get_ref_frame_buf` and all
+// `cm.buffer_pool.num_frame_bufs` entries in `cm.buffer_pool.frame_bufs` must
+// be valid for writing `frame_context`.
 pub unsafe extern "C-unwind" fn av1_setup_frame_contexts(cm: *mut AV1_COMMON) {
     *(*cm).default_frame_context = *(*cm).fc;
     if (*cm).tiles.large_scale != 0 {
-        let mut i: i32 = LAST_FRAME as i32;
-        while i <= ALTREF_FRAME as i32 {
-            let buf: *mut RefCntBuffer =
-                get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME) as *mut RefCntBuffer;
+        for i in LAST_FRAME..=ALTREF_FRAME {
+            let buf = get_ref_frame_buf(cm, i as MV_REFERENCE_FRAME);
             if !buf.is_null() {
                 (*buf).frame_context = *(*cm).fc;
             }
-            i += 1;
         }
-        let mut i_0: i32 = 0;
-        while i_0 < (*(*cm).buffer_pool).num_frame_bufs as i32 {
-            (*((*(*cm).buffer_pool).frame_bufs).offset(i_0 as isize)).frame_context = *(*cm).fc;
-            i_0 += 1;
+        let pool = (*cm).buffer_pool;
+        let count = usize::from((*pool).num_frame_bufs);
+        for i in 0..count {
+            (*(*pool).frame_bufs.add(i)).frame_context = *(*cm).fc;
         }
     }
 }
+
+// SAFETY: caller guarantees `cm` is non-null and valid with initialized
+// `cm.cur_frame`, `cm.fc`, and `cm.default_frame_context`; when
+// `cm.cur_frame.seg_map` is non-null, it points to at least
+// `mi_rows * mi_cols` writable bytes; and when `cm.tiles.large_scale != 0`,
+// `cm.buffer_pool` satisfies `av1_setup_frame_contexts`.
 pub unsafe extern "C-unwind" fn av1_setup_past_independence(cm: *mut AV1_COMMON) {
     av1_clearall_segfeatures(&raw mut (*cm).seg);
-    if !((*(*cm).cur_frame).seg_map).is_null() {
-        memset(
-            (*(*cm).cur_frame).seg_map as *mut core::ffi::c_void,
-            0,
-            ((*(*cm).cur_frame).mi_rows * (*(*cm).cur_frame).mi_cols) as usize,
-        );
+    {
+        let cur_frame = &mut *(*cm).cur_frame;
+        if !cur_frame.seg_map.is_null() {
+            let len = (cur_frame.mi_rows * cur_frame.mi_cols) as usize;
+            core::ptr::write_bytes(cur_frame.seg_map, 0, len);
+        }
+        av1_set_default_ref_deltas(&mut cur_frame.ref_deltas);
+        av1_set_default_mode_deltas(&mut cur_frame.mode_deltas);
     }
-    av1_set_default_ref_deltas(((*(*cm).cur_frame).ref_deltas).as_mut_ptr());
-    av1_set_default_mode_deltas(((*(*cm).cur_frame).mode_deltas).as_mut_ptr());
-    set_default_lf_deltas(&raw mut (*cm).lf);
-    av1_default_coef_probs(cm as *mut AV1Common);
-    av1_init_mode_probs((*cm).fc);
-    av1_init_mv_probs(cm as *mut AV1Common);
-    (*(*cm).fc).initialized = 1;
+    set_default_lf_deltas(&mut (*cm).lf);
+    {
+        let fc = &mut *(*cm).fc;
+        av1_default_coef_probs(fc, (*cm).quant_params.base_qindex);
+        av1_init_mode_probs(fc);
+        av1_init_mv_probs(fc);
+        fc.initialized = 1;
+    }
     av1_setup_frame_contexts(cm);
 }
 
@@ -8405,3 +8191,93 @@ pub(crate) static av1_ext_tx_inv: [[i32; 16]; 6] = [
     [9, 10, 11, 0, 1, 2, 4, 5, 3, 6, 7, 8, 0, 0, 0, 0],
     [9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 4, 5, 3, 6, 7, 8],
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::av1::common::entropy::test_zeroed_frame_context;
+
+    #[test]
+    fn init_mode_probs_and_default_deltas_match_spec() {
+        let mut fc = test_zeroed_frame_context();
+        av1_init_mode_probs(&mut fc);
+        assert_eq!(fc.kf_y_cdf, default_kf_y_mode_cdf);
+        assert_eq!(fc.partition_cdf, default_partition_cdf);
+        assert_eq!(fc.uv_mode_cdf, default_uv_mode_cdf);
+        assert_eq!(
+            fc.seg.spatial_pred_seg_cdf,
+            default_spatial_pred_seg_tree_cdf
+        );
+        assert_eq!(fc.cfl_alpha_cdf, default_cfl_alpha_cdf);
+        assert_eq!(fc.intrabc_cdf, default_intrabc_cdf);
+
+        let mut lf = loopfilter {
+            filter_level: [0; 2],
+            filter_level_u: 0,
+            filter_level_v: 0,
+            backup_filter_level: [0; 2],
+            backup_filter_level_u: 0,
+            backup_filter_level_v: 0,
+            sharpness_level: 0,
+            mode_ref_delta_enabled: 0,
+            mode_ref_delta_update: 0,
+            ref_deltas: [42; 8],
+            mode_deltas: [42; 2],
+        };
+        set_default_lf_deltas(&mut lf);
+        assert_eq!(lf.mode_ref_delta_enabled, 1);
+        assert_eq!(lf.mode_ref_delta_update, 1);
+        assert_eq!(lf.ref_deltas, [1, 0, 0, 0, -1, 0, -1, -1]);
+        assert_eq!(lf.mode_deltas, [0, 0]);
+    }
+
+    #[test]
+    fn palette_color_index_context_ranks_neighbors_and_hashes_correctly() {
+        let mut order = [0u8; PALETTE_MAX_SIZE as usize];
+        // Only left neighbor (= 3): score(3) = 2 -> hash = 2 -> ctx = 0.
+        let (ctx, mapped) =
+            palette_color_index_context(Some(3), None, None, 5, &mut order, Some(3));
+        assert_eq!(ctx, 0);
+        assert_eq!(mapped, Some(0));
+        assert_eq!(order[0], 3);
+        assert_eq!(&order[1..5], &[0, 1, 2, 4]);
+
+        // All three neighbors equal (= 2): score(2) = 5 -> hash = 5 -> ctx = 4.
+        let (ctx, mapped) =
+            palette_color_index_context(Some(2), Some(2), Some(2), 4, &mut order, Some(0));
+        assert_eq!(ctx, 4);
+        assert_eq!(order[0], 2);
+        assert_eq!(order[1], 0);
+        assert_eq!(mapped, Some(1));
+
+        // Three distinct neighbors (left=4 w=2, top_left=1 w=1, top=3 w=2):
+        // top scores: 2, 2, 1 -> hash = 2*1 + 2*2 + 1*2 = 8 -> ctx = 1.
+        // Tie-breaking keeps smaller color index (3 before 4).
+        let (ctx, mapped) =
+            palette_color_index_context(Some(4), Some(1), Some(3), 6, &mut order, Some(1));
+        assert_eq!(ctx, 1);
+        assert_eq!(&order[..3], &[3, 4, 1]);
+        assert_eq!(mapped, Some(2));
+
+        // Verify the raw-pointer shim matches the safe core.
+        let color_map: [u8; 4] = [1, 3, 4, 1];
+        let mut raw_order = [0u8; PALETTE_MAX_SIZE as usize];
+        let mut raw_idx = -1i32;
+        // SAFETY: `color_map` is a 2x2 initialized array with stride 2; `raw_order`
+        // has `PALETTE_MAX_SIZE` writable bytes and `raw_idx` is valid for writes.
+        let raw_ctx = unsafe {
+            av1_get_palette_color_index_context(
+                color_map.as_ptr(),
+                2,
+                1,
+                1,
+                6,
+                raw_order.as_mut_ptr(),
+                &raw mut raw_idx,
+            )
+        };
+        assert_eq!(raw_ctx, ctx);
+        assert_eq!(raw_order, order);
+        assert_eq!(raw_idx, 2);
+    }
+}

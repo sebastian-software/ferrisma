@@ -1941,9 +1941,9 @@ pub unsafe extern "C-unwind" fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: 
     set_mi_offsets(mi_params, xd, 0, 0);
     (*xd).cfl.store_y = 0;
     av1_frame_init_quantizer(cpi);
-    av1_default_coef_probs(cm);
-    av1_init_mode_probs((*cm).fc);
-    av1_init_mv_probs(cm);
+    av1_default_coef_probs(&mut *(*cm).fc, (*cm).quant_params.base_qindex);
+    av1_init_mode_probs(&mut *(*cm).fc);
+    av1_init_mv_probs(&mut *(*cm).fc);
     av1_initialize_rd_consts(cpi);
 
     (*enc_row_mt).sync_read_ptr = Some(av1_row_mt_sync_read_dummy);

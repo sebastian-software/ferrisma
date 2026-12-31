@@ -3316,8 +3316,8 @@ unsafe extern "C-unwind" fn setup_loopfilter(cm: *mut AV1_COMMON, rb: *mut aom_r
     let num_planes: i32 = av1_num_planes(cm) as i32;
     let lf: *mut loopfilter = &raw mut (*cm).lf;
     if (*cm).features.allow_intrabc as i32 != 0 || (*cm).features.coded_lossless as i32 != 0 {
-        av1_set_default_ref_deltas(((*(*cm).cur_frame).ref_deltas).as_mut_ptr());
-        av1_set_default_mode_deltas(((*(*cm).cur_frame).mode_deltas).as_mut_ptr());
+        av1_set_default_ref_deltas(&mut (*(*cm).cur_frame).ref_deltas);
+        av1_set_default_mode_deltas(&mut (*(*cm).cur_frame).mode_deltas);
         return;
     }
     c_assert!(
@@ -3339,8 +3339,8 @@ unsafe extern "C-unwind" fn setup_loopfilter(cm: *mut AV1_COMMON, rb: *mut aom_r
             MAX_MODE_LF_DELTAS as usize,
         );
     } else {
-        av1_set_default_ref_deltas(((*lf).ref_deltas).as_mut_ptr());
-        av1_set_default_mode_deltas(((*lf).mode_deltas).as_mut_ptr());
+        av1_set_default_ref_deltas(&mut (*lf).ref_deltas);
+        av1_set_default_mode_deltas(&mut (*lf).mode_deltas);
     }
     (*lf).filter_level[0] = aom_rb_read_literal(rb, 6);
     (*lf).filter_level[1] = aom_rb_read_literal(rb, 6);
@@ -8519,7 +8519,7 @@ pub unsafe extern "C-unwind" fn av1_decode_tg_tiles_and_wrapup(
                 c"av1_decode_tg_tiles_and_wrapup"
             );
             *(*cm).fc = (*((*pbi).tile_data).offset((*pbi).context_update_tile_id as isize)).tctx;
-            av1_reset_cdf_symbol_counters((*cm).fc as *mut frame_contexts);
+            av1_reset_cdf_symbol_counters(&mut *(*cm).fc);
         }
     } else {
         aom_internal_error(

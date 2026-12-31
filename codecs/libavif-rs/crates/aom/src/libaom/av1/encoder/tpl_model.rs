@@ -2856,7 +2856,7 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
         (*cm).height,
     );
     if u32::from((*frame_params).frame_type) == KEY_FRAME {
-        av1_init_mv_probs(cm);
+        av1_init_mv_probs(&mut *(*cm).fc);
     }
     av1_fill_mv_costs(
         &raw mut (*(*cm).fc).nmvc,

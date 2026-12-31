@@ -3475,8 +3475,8 @@ unsafe extern "C-unwind" fn encode_frame_internal(cpi: *mut AV1_COMP) {
         (*cm).last_frame_seg_map = 0 as *mut u8;
     }
     if (*features).allow_intrabc as i32 != 0 || (*features).coded_lossless as i32 != 0 {
-        av1_set_default_ref_deltas(((*cm).lf.ref_deltas).as_mut_ptr());
-        av1_set_default_mode_deltas(((*cm).lf.mode_deltas).as_mut_ptr());
+        av1_set_default_ref_deltas(&mut (*cm).lf.ref_deltas);
+        av1_set_default_mode_deltas(&mut (*cm).lf.mode_deltas);
     } else if !((*cm).prev_frame).is_null() {
         memcpy(
             ((*cm).lf.ref_deltas).as_mut_ptr() as *mut core::ffi::c_void,

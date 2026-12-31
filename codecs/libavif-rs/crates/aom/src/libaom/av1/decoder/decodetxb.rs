@@ -112,7 +112,7 @@ unsafe extern "C-unwind" fn get_lower_levels_ctx_2d(
         3
     };
     let ctx: i32 = if (mag + 1 >> 1) < 4 { mag + 1 >> 1 } else { 4 };
-    return ctx + *(av1_nz_map_ctx_offset[tx_size as usize]).offset(coeff_idx as isize) as i32;
+    return ctx + i32::from(av1_nz_map_ctx_offset[tx_size as usize][coeff_idx as usize]);
 }
 unsafe extern "C-unwind" fn read_golomb(xd: *mut MACROBLOCKD, r: *mut aom_reader) -> i32 {
     let mut x: i32 = 1;
@@ -500,7 +500,7 @@ unsafe extern "C-unwind" fn read_coeffs_txb(
     } else {
         cul_level
     };
-    set_dc_sign(&raw mut cul_level, dc_val);
+    set_dc_sign(&mut cul_level, dc_val);
     return cul_level as u8;
 }
 pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(

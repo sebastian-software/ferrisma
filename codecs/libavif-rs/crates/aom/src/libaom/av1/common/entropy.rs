@@ -10,12 +10,14 @@
  */
 
 // Ported from upstream/aom/av1/common/entropy.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::av1::common::common_data::{txsize_sqr_map, txsize_sqr_up_map};
+#![forbid(unsafe_code)]
+
+use crate::av1::common::common_data::{
+    tx_size_high_unit, tx_size_wide_unit, txsize_sqr_map, txsize_sqr_up_map,
+};
 use crate::platform::c_assert;
 use crate::types::*;
-use libc::memcpy;
 
 static av1_default_dc_sign_cdfs: [[[[aom_cdf_prob; 3]; 3]; 2]; 4] = [
     [
@@ -23847,832 +23849,479 @@ static av1_default_coeff_base_eob_multi_cdfs: [[[[[aom_cdf_prob; 4]; 4]; 2]; 5];
         ],
     ],
 ];
-extern "C-unwind" fn get_q_ctx(q: i32) -> i32 {
+#[inline]
+fn get_q_ctx(q: i32) -> usize {
     if q <= 20 {
-        return 0;
+        0
+    } else if q <= 60 {
+        1
+    } else if q <= 120 {
+        2
+    } else {
+        3
     }
-    if q <= 60 {
-        return 1;
-    }
-    if q <= 120 {
-        return 2;
-    }
-    return 3;
 }
-pub unsafe extern "C-unwind" fn av1_default_coef_probs(cm: *mut AV1_COMMON) {
-    let index: i32 = get_q_ctx((*cm).quant_params.base_qindex) as i32;
-    memcpy(
-        ((*(*cm).fc).txb_skip_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_txb_skip_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 3]; 13]; 5]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_extra_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_extra_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[[aom_cdf_prob; 3]; 9]; 2]; 5]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).dc_sign_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_dc_sign_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 2]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).coeff_br_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_coeff_lps_multi_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[[aom_cdf_prob; 5]; 21]; 2]; 5]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).coeff_base_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_coeff_base_multi_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[[aom_cdf_prob; 5]; 42]; 2]; 5]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).coeff_base_eob_cdf).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_coeff_base_eob_multi_cdfs[index as usize]).as_ptr()
-            as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[[aom_cdf_prob; 4]; 4]; 2]; 5]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_flag_cdf16).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_multi16_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 6]; 2]; 2]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_flag_cdf32).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_multi32_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 7]; 2]; 2]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_flag_cdf64).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_multi64_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 8]; 2]; 2]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_flag_cdf128).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_multi128_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 9]; 2]; 2]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_flag_cdf256).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_multi256_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 10]; 2]; 2]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_flag_cdf512).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_multi512_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 11]; 2]; 2]>() as usize,
-    );
-    memcpy(
-        ((*(*cm).fc).eob_flag_cdf1024).as_mut_ptr() as *mut core::ffi::c_void,
-        (av1_default_eob_multi1024_cdfs[index as usize]).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[[[aom_cdf_prob; 12]; 2]; 2]>() as usize,
-    );
+
+/// Initializes all transform-block coefficient CDF tables in `fc` to the AV1
+/// defaults selected by `base_qindex`.
+pub fn av1_default_coef_probs(fc: &mut FRAME_CONTEXT, base_qindex: i32) {
+    let index = get_q_ctx(base_qindex);
+    fc.txb_skip_cdf
+        .copy_from_slice(&av1_default_txb_skip_cdfs[index]);
+    fc.eob_extra_cdf
+        .copy_from_slice(&av1_default_eob_extra_cdfs[index]);
+    fc.dc_sign_cdf
+        .copy_from_slice(&av1_default_dc_sign_cdfs[index]);
+    fc.coeff_br_cdf
+        .copy_from_slice(&av1_default_coeff_lps_multi_cdfs[index]);
+    fc.coeff_base_cdf
+        .copy_from_slice(&av1_default_coeff_base_multi_cdfs[index]);
+    fc.coeff_base_eob_cdf
+        .copy_from_slice(&av1_default_coeff_base_eob_multi_cdfs[index]);
+    fc.eob_flag_cdf16
+        .copy_from_slice(&av1_default_eob_multi16_cdfs[index]);
+    fc.eob_flag_cdf32
+        .copy_from_slice(&av1_default_eob_multi32_cdfs[index]);
+    fc.eob_flag_cdf64
+        .copy_from_slice(&av1_default_eob_multi64_cdfs[index]);
+    fc.eob_flag_cdf128
+        .copy_from_slice(&av1_default_eob_multi128_cdfs[index]);
+    fc.eob_flag_cdf256
+        .copy_from_slice(&av1_default_eob_multi256_cdfs[index]);
+    fc.eob_flag_cdf512
+        .copy_from_slice(&av1_default_eob_multi512_cdfs[index]);
+    fc.eob_flag_cdf1024
+        .copy_from_slice(&av1_default_eob_multi1024_cdfs[index]);
 }
+
 #[inline]
-unsafe extern "C-unwind" fn reset_cdf_symbol_counter(
-    cdf_ptr: *mut aom_cdf_prob,
-    num_cdfs: i32,
-    cdf_stride: i32,
-    nsymbs: i32,
+fn reset_cdf_1d<const N: usize>(cdf: &mut [aom_cdf_prob; N], nsymbs: usize) {
+    cdf[nsymbs] = 0;
+}
+
+#[inline]
+fn reset_cdf_2d<const D0: usize, const N: usize>(
+    cdfs: &mut [[aom_cdf_prob; N]; D0],
+    nsymbs: usize,
 ) {
-    let mut i: i32 = 0;
-    while i < num_cdfs {
-        *cdf_ptr.offset((i * cdf_stride + nsymbs) as isize) = 0 as aom_cdf_prob;
-        i += 1;
+    for cdf in cdfs {
+        cdf[nsymbs] = 0;
     }
 }
+
 #[inline]
-unsafe extern "C-unwind" fn reset_nmv_counter(nmv: *mut nmv_context) {
-    let cdf_ptr: *mut aom_cdf_prob = ((*nmv).joints_cdf).as_mut_ptr();
-    let array_size: i32 = (::core::mem::size_of::<[aom_cdf_prob; 5]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs: i32 = array_size / (4 + 1);
-    reset_cdf_symbol_counter(cdf_ptr, num_cdfs, 4 + 1, 4);
-    let mut i: i32 = 0;
-    while i < 2 {
-        let cdf_ptr_0: *mut aom_cdf_prob = ((*nmv).comps[i as usize].classes_cdf).as_mut_ptr();
-        let array_size_0: i32 = (::core::mem::size_of::<[aom_cdf_prob; 12]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_0: i32 = array_size_0 / (11 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_0, num_cdfs_0, 11 + 1, 11);
-        let cdf_ptr_1: *mut aom_cdf_prob =
-            ((*nmv).comps[i as usize].class0_fp_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-        let array_size_1: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 5]; 2]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_1: i32 = array_size_1 / (4 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_1, num_cdfs_1, 4 + 1, 4);
-        let cdf_ptr_2: *mut aom_cdf_prob = ((*nmv).comps[i as usize].fp_cdf).as_mut_ptr();
-        let array_size_2: i32 = (::core::mem::size_of::<[aom_cdf_prob; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_2: i32 = array_size_2 / (4 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_2, num_cdfs_2, 4 + 1, 4);
-        let cdf_ptr_3: *mut aom_cdf_prob = ((*nmv).comps[i as usize].sign_cdf).as_mut_ptr();
-        let array_size_3: i32 = (::core::mem::size_of::<[aom_cdf_prob; 3]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_3: i32 = array_size_3 / (2 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_3, num_cdfs_3, 2 + 1, 2);
-        let cdf_ptr_4: *mut aom_cdf_prob = ((*nmv).comps[i as usize].class0_hp_cdf).as_mut_ptr();
-        let array_size_4: i32 = (::core::mem::size_of::<[aom_cdf_prob; 3]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_4: i32 = array_size_4 / (2 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_4, num_cdfs_4, 2 + 1, 2);
-        let cdf_ptr_5: *mut aom_cdf_prob = ((*nmv).comps[i as usize].hp_cdf).as_mut_ptr();
-        let array_size_5: i32 = (::core::mem::size_of::<[aom_cdf_prob; 3]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_5: i32 = array_size_5 / (2 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_5, num_cdfs_5, 2 + 1, 2);
-        let cdf_ptr_6: *mut aom_cdf_prob = ((*nmv).comps[i as usize].class0_cdf).as_mut_ptr();
-        let array_size_6: i32 = (::core::mem::size_of::<[aom_cdf_prob; 3]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_6: i32 = array_size_6 / ((1 << 1) + 1);
-        reset_cdf_symbol_counter(cdf_ptr_6, num_cdfs_6, (1 << 1) + 1, 1 << 1);
-        let cdf_ptr_7: *mut aom_cdf_prob =
-            ((*nmv).comps[i as usize].bits_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-        let array_size_7: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 10]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_7: i32 = array_size_7 / (2 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_7, num_cdfs_7, 2 + 1, 2);
-        i += 1;
+fn reset_cdf_3d<const D0: usize, const D1: usize, const N: usize>(
+    cdfs: &mut [[[aom_cdf_prob; N]; D1]; D0],
+    nsymbs: usize,
+) {
+    for row in cdfs {
+        reset_cdf_2d(row, nsymbs);
     }
 }
-pub unsafe extern "C-unwind" fn av1_reset_cdf_symbol_counters(fc: *mut FRAME_CONTEXT) {
-    let cdf_ptr: *mut aom_cdf_prob = ((*fc).txb_skip_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 13]; 5]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs: i32 = array_size / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr, num_cdfs, 2 + 1, 2);
-    let cdf_ptr_0: *mut aom_cdf_prob = ((*fc).eob_extra_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_0: i32 =
-        (::core::mem::size_of::<[[[[aom_cdf_prob; 3]; 9]; 2]; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize) as i32;
-    let num_cdfs_0: i32 = array_size_0 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_0, num_cdfs_0, 2 + 1, 2);
-    let cdf_ptr_1: *mut aom_cdf_prob = ((*fc).dc_sign_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_1: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_1: i32 = array_size_1 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_1, num_cdfs_1, 2 + 1, 2);
-    let cdf_ptr_2: *mut aom_cdf_prob = ((*fc).eob_flag_cdf16).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_2: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 6]; 2]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_2: i32 = array_size_2 / (5 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_2, num_cdfs_2, 5 + 1, 5);
-    let cdf_ptr_3: *mut aom_cdf_prob = ((*fc).eob_flag_cdf32).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_3: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 7]; 2]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_3: i32 = array_size_3 / (6 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_3, num_cdfs_3, 6 + 1, 6);
-    let cdf_ptr_4: *mut aom_cdf_prob = ((*fc).eob_flag_cdf64).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_4: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 8]; 2]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_4: i32 = array_size_4 / (7 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_4, num_cdfs_4, 7 + 1, 7);
-    let cdf_ptr_5: *mut aom_cdf_prob = ((*fc).eob_flag_cdf128).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_5: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 9]; 2]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_5: i32 = array_size_5 / (8 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_5, num_cdfs_5, 8 + 1, 8);
-    let cdf_ptr_6: *mut aom_cdf_prob = ((*fc).eob_flag_cdf256).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_6: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 10]; 2]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_6: i32 = array_size_6 / (9 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_6, num_cdfs_6, 9 + 1, 9);
-    let cdf_ptr_7: *mut aom_cdf_prob = ((*fc).eob_flag_cdf512).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_7: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 11]; 2]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_7: i32 = array_size_7 / (10 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_7, num_cdfs_7, 10 + 1, 10);
-    let cdf_ptr_8: *mut aom_cdf_prob = ((*fc).eob_flag_cdf1024).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_8: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 12]; 2]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_8: i32 = array_size_8 / (11 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_8, num_cdfs_8, 11 + 1, 11);
-    let cdf_ptr_9: *mut aom_cdf_prob = ((*fc).coeff_base_eob_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_9: i32 =
-        (::core::mem::size_of::<[[[[aom_cdf_prob; 4]; 4]; 2]; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize) as i32;
-    let num_cdfs_9: i32 = array_size_9 / (3 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_9, num_cdfs_9, 3 + 1, 3);
-    let cdf_ptr_10: *mut aom_cdf_prob = ((*fc).coeff_base_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_10: i32 =
-        (::core::mem::size_of::<[[[[aom_cdf_prob; 5]; 42]; 2]; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize) as i32;
-    let num_cdfs_10: i32 = array_size_10 / (4 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_10, num_cdfs_10, 4 + 1, 4);
-    let cdf_ptr_11: *mut aom_cdf_prob = ((*fc).coeff_br_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_11: i32 =
-        (::core::mem::size_of::<[[[[aom_cdf_prob; 5]; 21]; 2]; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize) as i32;
-    let num_cdfs_11: i32 = array_size_11 / (4 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_11, num_cdfs_11, 4 + 1, 4);
-    let cdf_ptr_12: *mut aom_cdf_prob = ((*fc).newmv_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_12: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_12: i32 = array_size_12 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_12, num_cdfs_12, 2 + 1, 2);
-    let cdf_ptr_13: *mut aom_cdf_prob = ((*fc).zeromv_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_13: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_13: i32 = array_size_13 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_13, num_cdfs_13, 2 + 1, 2);
-    let cdf_ptr_14: *mut aom_cdf_prob = ((*fc).refmv_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_14: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_14: i32 = array_size_14 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_14, num_cdfs_14, 2 + 1, 2);
-    let cdf_ptr_15: *mut aom_cdf_prob = ((*fc).drl_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_15: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_15: i32 = array_size_15 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_15, num_cdfs_15, 2 + 1, 2);
-    let cdf_ptr_16: *mut aom_cdf_prob =
-        ((*fc).inter_compound_mode_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_16: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 9]; 8]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_16: i32 = array_size_16 / (1 + NEW_NEWMV as i32 - NEAREST_NEARESTMV as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_16,
-        num_cdfs_16,
-        1 + NEW_NEWMV as i32 - NEAREST_NEARESTMV as i32 + 1,
-        1 + NEW_NEWMV as i32 - NEAREST_NEARESTMV as i32,
-    );
-    let cdf_ptr_17: *mut aom_cdf_prob = ((*fc).compound_type_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_17: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_17: i32 = array_size_17 / (MASKED_COMPOUND_TYPES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_17,
-        num_cdfs_17,
-        MASKED_COMPOUND_TYPES as i32 + 1,
-        MASKED_COMPOUND_TYPES as i32,
-    );
-    let cdf_ptr_18: *mut aom_cdf_prob = ((*fc).wedge_idx_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_18: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 17]; 22]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_18: i32 = array_size_18 / (16 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_18, num_cdfs_18, 16 + 1, 16);
-    let cdf_ptr_19: *mut aom_cdf_prob = ((*fc).interintra_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_19: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_19: i32 = array_size_19 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_19, num_cdfs_19, 2 + 1, 2);
-    let cdf_ptr_20: *mut aom_cdf_prob =
-        ((*fc).wedge_interintra_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_20: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_20: i32 = array_size_20 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_20, num_cdfs_20, 2 + 1, 2);
-    let cdf_ptr_21: *mut aom_cdf_prob =
-        ((*fc).interintra_mode_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_21: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 5]; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_21: i32 = array_size_21 / (INTERINTRA_MODES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_21,
-        num_cdfs_21,
-        INTERINTRA_MODES as i32 + 1,
-        INTERINTRA_MODES as i32,
-    );
-    let cdf_ptr_22: *mut aom_cdf_prob = ((*fc).motion_mode_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_22: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 4]; 22]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_22: i32 = array_size_22 / (MOTION_MODES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_22,
-        num_cdfs_22,
-        MOTION_MODES as i32 + 1,
-        MOTION_MODES as i32,
-    );
-    let cdf_ptr_23: *mut aom_cdf_prob = ((*fc).obmc_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_23: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_23: i32 = array_size_23 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_23, num_cdfs_23, 2 + 1, 2);
-    let cdf_ptr_24: *mut aom_cdf_prob =
-        ((*fc).palette_y_size_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_24: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 8]; 7]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_24: i32 = array_size_24 / (PALETTE_SIZES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_24,
-        num_cdfs_24,
-        PALETTE_SIZES as i32 + 1,
-        PALETTE_SIZES as i32,
-    );
-    let cdf_ptr_25: *mut aom_cdf_prob =
-        ((*fc).palette_uv_size_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_25: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 8]; 7]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_25: i32 = array_size_25 / (PALETTE_SIZES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_25,
-        num_cdfs_25,
-        PALETTE_SIZES as i32 + 1,
-        PALETTE_SIZES as i32,
-    );
-    let mut j: i32 = 0;
-    while j < PALETTE_SIZES as i32 {
-        let nsymbs: i32 = j + PALETTE_MIN_SIZE;
-        let cdf_ptr_26: *mut aom_cdf_prob =
-            ((*fc).palette_y_color_index_cdf[j as usize]).as_mut_ptr() as *mut aom_cdf_prob;
-        let array_size_26: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 9]; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_26: i32 = array_size_26 / (PALETTE_COLORS as i32 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_26, num_cdfs_26, PALETTE_COLORS as i32 + 1, nsymbs);
-        let cdf_ptr_27: *mut aom_cdf_prob =
-            ((*fc).palette_uv_color_index_cdf[j as usize]).as_mut_ptr() as *mut aom_cdf_prob;
-        let array_size_27: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 9]; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_27: i32 = array_size_27 / (PALETTE_COLORS as i32 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_27, num_cdfs_27, PALETTE_COLORS as i32 + 1, nsymbs);
-        j += 1;
+
+#[inline]
+fn reset_cdf_4d<const D0: usize, const D1: usize, const D2: usize, const N: usize>(
+    cdfs: &mut [[[[aom_cdf_prob; N]; D2]; D1]; D0],
+    nsymbs: usize,
+) {
+    for plane in cdfs {
+        reset_cdf_3d(plane, nsymbs);
     }
-    let cdf_ptr_28: *mut aom_cdf_prob =
-        ((*fc).palette_y_mode_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_28: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 7]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_28: i32 = array_size_28 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_28, num_cdfs_28, 2 + 1, 2);
-    let cdf_ptr_29: *mut aom_cdf_prob =
-        ((*fc).palette_uv_mode_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_29: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 2]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_29: i32 = array_size_29 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_29, num_cdfs_29, 2 + 1, 2);
-    let cdf_ptr_30: *mut aom_cdf_prob = ((*fc).comp_inter_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_30: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 5]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_30: i32 = array_size_30 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_30, num_cdfs_30, 2 + 1, 2);
-    let cdf_ptr_31: *mut aom_cdf_prob = ((*fc).single_ref_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_31: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 6]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_31: i32 = array_size_31 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_31, num_cdfs_31, 2 + 1, 2);
-    let cdf_ptr_32: *mut aom_cdf_prob = ((*fc).comp_ref_type_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_32: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 5]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_32: i32 = array_size_32 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_32, num_cdfs_32, 2 + 1, 2);
-    let cdf_ptr_33: *mut aom_cdf_prob = ((*fc).uni_comp_ref_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_33: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_33: i32 = array_size_33 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_33, num_cdfs_33, 2 + 1, 2);
-    let cdf_ptr_34: *mut aom_cdf_prob = ((*fc).comp_ref_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_34: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 3]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_34: i32 = array_size_34 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_34, num_cdfs_34, 2 + 1, 2);
-    let cdf_ptr_35: *mut aom_cdf_prob = ((*fc).comp_bwdref_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_35: i32 = (::core::mem::size_of::<[[[aom_cdf_prob; 3]; 2]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_35: i32 = array_size_35 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_35, num_cdfs_35, 2 + 1, 2);
-    let cdf_ptr_36: *mut aom_cdf_prob =
-        ((*fc).txfm_partition_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_36: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 21]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_36: i32 = array_size_36 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_36, num_cdfs_36, 2 + 1, 2);
-    let cdf_ptr_37: *mut aom_cdf_prob =
-        ((*fc).compound_index_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_37: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_37: i32 = array_size_37 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_37, num_cdfs_37, 2 + 1, 2);
-    let cdf_ptr_38: *mut aom_cdf_prob =
-        ((*fc).comp_group_idx_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_38: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 6]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_38: i32 = array_size_38 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_38, num_cdfs_38, 2 + 1, 2);
-    let cdf_ptr_39: *mut aom_cdf_prob = ((*fc).skip_mode_cdfs).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_39: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_39: i32 = array_size_39 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_39, num_cdfs_39, 2 + 1, 2);
-    let cdf_ptr_40: *mut aom_cdf_prob = ((*fc).skip_txfm_cdfs).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_40: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_40: i32 = array_size_40 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_40, num_cdfs_40, 2 + 1, 2);
-    let cdf_ptr_41: *mut aom_cdf_prob = ((*fc).intra_inter_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_41: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_41: i32 = array_size_41 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_41, num_cdfs_41, 2 + 1, 2);
-    reset_nmv_counter(&raw mut (*fc).nmvc);
-    reset_nmv_counter(&raw mut (*fc).ndvc);
-    let cdf_ptr_42: *mut aom_cdf_prob = ((*fc).intrabc_cdf).as_mut_ptr();
-    let array_size_42: i32 = (::core::mem::size_of::<[aom_cdf_prob; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_42: i32 = array_size_42 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_42, num_cdfs_42, 2 + 1, 2);
-    let cdf_ptr_43: *mut aom_cdf_prob = ((*fc).seg.pred_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_43: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_43: i32 = array_size_43 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_43, num_cdfs_43, 2 + 1, 2);
-    let cdf_ptr_44: *mut aom_cdf_prob =
-        ((*fc).seg.spatial_pred_seg_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_44: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 9]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_44: i32 = array_size_44 / (8 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_44, num_cdfs_44, 8 + 1, 8);
-    let cdf_ptr_45: *mut aom_cdf_prob = ((*fc).filter_intra_cdfs).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_45: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 3]; 22]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_45: i32 = array_size_45 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_45, num_cdfs_45, 2 + 1, 2);
-    let cdf_ptr_46: *mut aom_cdf_prob = ((*fc).filter_intra_mode_cdf).as_mut_ptr();
-    let array_size_46: i32 = (::core::mem::size_of::<[aom_cdf_prob; 6]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_46: i32 = array_size_46 / (FILTER_INTRA_MODES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_46,
-        num_cdfs_46,
-        FILTER_INTRA_MODES as i32 + 1,
-        FILTER_INTRA_MODES as i32,
+}
+
+#[inline]
+fn reset_nmv_counter(nmv: &mut nmv_context) {
+    reset_cdf_1d(&mut nmv.joints_cdf, 4);
+    for comp in &mut nmv.comps {
+        reset_cdf_1d(&mut comp.classes_cdf, 11);
+        reset_cdf_2d(&mut comp.class0_fp_cdf, 4);
+        reset_cdf_1d(&mut comp.fp_cdf, 4);
+        reset_cdf_1d(&mut comp.sign_cdf, 2);
+        reset_cdf_1d(&mut comp.class0_hp_cdf, 2);
+        reset_cdf_1d(&mut comp.hp_cdf, 2);
+        reset_cdf_1d(&mut comp.class0_cdf, CLASS0_SIZE as usize);
+        reset_cdf_2d(&mut comp.bits_cdf, 2);
+    }
+}
+
+/// Resets the adaptation symbol counters (`cdf[nsymbs]`) across all CDF tables
+/// in `fc` while leaving the learned probability entries intact.
+pub fn av1_reset_cdf_symbol_counters(fc: &mut FRAME_CONTEXT) {
+    reset_cdf_3d(&mut fc.txb_skip_cdf, 2);
+    reset_cdf_4d(&mut fc.eob_extra_cdf, 2);
+    reset_cdf_3d(&mut fc.dc_sign_cdf, 2);
+    reset_cdf_3d(&mut fc.eob_flag_cdf16, 5);
+    reset_cdf_3d(&mut fc.eob_flag_cdf32, 6);
+    reset_cdf_3d(&mut fc.eob_flag_cdf64, 7);
+    reset_cdf_3d(&mut fc.eob_flag_cdf128, 8);
+    reset_cdf_3d(&mut fc.eob_flag_cdf256, 9);
+    reset_cdf_3d(&mut fc.eob_flag_cdf512, 10);
+    reset_cdf_3d(&mut fc.eob_flag_cdf1024, 11);
+    reset_cdf_4d(&mut fc.coeff_base_eob_cdf, 3);
+    reset_cdf_4d(&mut fc.coeff_base_cdf, 4);
+    reset_cdf_4d(&mut fc.coeff_br_cdf, 4);
+
+    reset_cdf_2d(&mut fc.newmv_cdf, 2);
+    reset_cdf_2d(&mut fc.zeromv_cdf, 2);
+    reset_cdf_2d(&mut fc.refmv_cdf, 2);
+    reset_cdf_2d(&mut fc.drl_cdf, 2);
+    reset_cdf_2d(
+        &mut fc.inter_compound_mode_cdf,
+        (1 + NEW_NEWMV - NEAREST_NEARESTMV) as usize,
     );
-    let cdf_ptr_47: *mut aom_cdf_prob = ((*fc).switchable_restore_cdf).as_mut_ptr();
-    let array_size_47: i32 = (::core::mem::size_of::<[aom_cdf_prob; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_47: i32 = array_size_47 / (RESTORE_SWITCHABLE_TYPES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_47,
-        num_cdfs_47,
-        RESTORE_SWITCHABLE_TYPES as i32 + 1,
-        RESTORE_SWITCHABLE_TYPES as i32,
+    reset_cdf_2d(&mut fc.compound_type_cdf, MASKED_COMPOUND_TYPES as usize);
+    reset_cdf_2d(&mut fc.wedge_idx_cdf, 16);
+    reset_cdf_2d(&mut fc.interintra_cdf, 2);
+    reset_cdf_2d(&mut fc.wedge_interintra_cdf, 2);
+    reset_cdf_2d(&mut fc.interintra_mode_cdf, INTERINTRA_MODES as usize);
+    reset_cdf_2d(&mut fc.motion_mode_cdf, MOTION_MODES as usize);
+    reset_cdf_2d(&mut fc.obmc_cdf, 2);
+    reset_cdf_2d(&mut fc.palette_y_size_cdf, PALETTE_SIZES as usize);
+    reset_cdf_2d(&mut fc.palette_uv_size_cdf, PALETTE_SIZES as usize);
+    for j in 0..PALETTE_SIZES as usize {
+        let nsymbs = j + PALETTE_MIN_SIZE as usize;
+        reset_cdf_2d(&mut fc.palette_y_color_index_cdf[j], nsymbs);
+        reset_cdf_2d(&mut fc.palette_uv_color_index_cdf[j], nsymbs);
+    }
+    reset_cdf_3d(&mut fc.palette_y_mode_cdf, 2);
+    reset_cdf_2d(&mut fc.palette_uv_mode_cdf, 2);
+    reset_cdf_2d(&mut fc.comp_inter_cdf, 2);
+    reset_cdf_3d(&mut fc.single_ref_cdf, 2);
+    reset_cdf_2d(&mut fc.comp_ref_type_cdf, 2);
+    reset_cdf_3d(&mut fc.uni_comp_ref_cdf, 2);
+    reset_cdf_3d(&mut fc.comp_ref_cdf, 2);
+    reset_cdf_3d(&mut fc.comp_bwdref_cdf, 2);
+    reset_cdf_2d(&mut fc.txfm_partition_cdf, 2);
+    reset_cdf_2d(&mut fc.compound_index_cdf, 2);
+    reset_cdf_2d(&mut fc.comp_group_idx_cdf, 2);
+    reset_cdf_2d(&mut fc.skip_mode_cdfs, 2);
+    reset_cdf_2d(&mut fc.skip_txfm_cdfs, 2);
+    reset_cdf_2d(&mut fc.intra_inter_cdf, 2);
+
+    reset_nmv_counter(&mut fc.nmvc);
+    reset_nmv_counter(&mut fc.ndvc);
+
+    reset_cdf_1d(&mut fc.intrabc_cdf, 2);
+    reset_cdf_2d(&mut fc.seg.pred_cdf, 2);
+    reset_cdf_2d(&mut fc.seg.spatial_pred_seg_cdf, 8);
+    reset_cdf_2d(&mut fc.filter_intra_cdfs, 2);
+    reset_cdf_1d(&mut fc.filter_intra_mode_cdf, FILTER_INTRA_MODES as usize);
+    reset_cdf_1d(
+        &mut fc.switchable_restore_cdf,
+        RESTORE_SWITCHABLE_TYPES as usize,
     );
-    let cdf_ptr_48: *mut aom_cdf_prob = ((*fc).wiener_restore_cdf).as_mut_ptr();
-    let array_size_48: i32 = (::core::mem::size_of::<[aom_cdf_prob; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_48: i32 = array_size_48 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_48, num_cdfs_48, 2 + 1, 2);
-    let cdf_ptr_49: *mut aom_cdf_prob = ((*fc).sgrproj_restore_cdf).as_mut_ptr();
-    let array_size_49: i32 = (::core::mem::size_of::<[aom_cdf_prob; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_49: i32 = array_size_49 / (2 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_49, num_cdfs_49, 2 + 1, 2);
-    let cdf_ptr_50: *mut aom_cdf_prob = ((*fc).y_mode_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_50: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 14]; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_50: i32 = array_size_50 / (INTRA_MODES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_50,
-        num_cdfs_50,
-        INTRA_MODES as i32 + 1,
-        INTRA_MODES as i32,
-    );
-    let cdf_ptr_51: *mut aom_cdf_prob = ((*fc).uv_mode_cdf[0]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_51: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 15]; 13]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_51: i32 = array_size_51 / (UV_INTRA_MODES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_51,
-        num_cdfs_51,
-        UV_INTRA_MODES as i32 + 1,
-        UV_INTRA_MODES as i32 - 1,
-    );
-    let cdf_ptr_52: *mut aom_cdf_prob = ((*fc).uv_mode_cdf[1]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_52: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 15]; 13]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_52: i32 = array_size_52 / (UV_INTRA_MODES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_52,
-        num_cdfs_52,
-        UV_INTRA_MODES as i32 + 1,
-        UV_INTRA_MODES as i32,
-    );
-    let mut i: i32 = 0;
-    while i < PARTITION_CONTEXTS {
-        if i < 4 {
-            let cdf_ptr_53: *mut aom_cdf_prob = ((*fc).partition_cdf[i as usize]).as_mut_ptr();
-            let array_size_53: i32 = (::core::mem::size_of::<[aom_cdf_prob; 11]>() as i32 as usize)
-                .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-                as i32;
-            let num_cdfs_53: i32 = array_size_53 / (10 + 1);
-            reset_cdf_symbol_counter(cdf_ptr_53, num_cdfs_53, 10 + 1, 4);
+    reset_cdf_1d(&mut fc.wiener_restore_cdf, 2);
+    reset_cdf_1d(&mut fc.sgrproj_restore_cdf, 2);
+    reset_cdf_2d(&mut fc.y_mode_cdf, INTRA_MODES as usize);
+    reset_cdf_2d(&mut fc.uv_mode_cdf[0], UV_INTRA_MODES as usize - 1);
+    reset_cdf_2d(&mut fc.uv_mode_cdf[1], UV_INTRA_MODES as usize);
+    for i in 0..PARTITION_CONTEXTS as usize {
+        let nsymbs = if i < 4 {
+            4
         } else if i < 16 {
-            let cdf_ptr_54: *mut aom_cdf_prob = ((*fc).partition_cdf[i as usize]).as_mut_ptr();
-            let array_size_54: i32 = (::core::mem::size_of::<[aom_cdf_prob; 11]>() as i32 as usize)
-                .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-                as i32;
-            let num_cdfs_54: i32 = array_size_54 / (10 + 1);
-            reset_cdf_symbol_counter(cdf_ptr_54, num_cdfs_54, 10 + 1, 10);
+            10
         } else {
-            let cdf_ptr_55: *mut aom_cdf_prob = ((*fc).partition_cdf[i as usize]).as_mut_ptr();
-            let array_size_55: i32 = (::core::mem::size_of::<[aom_cdf_prob; 11]>() as i32 as usize)
-                .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-                as i32;
-            let num_cdfs_55: i32 = array_size_55 / (10 + 1);
-            reset_cdf_symbol_counter(cdf_ptr_55, num_cdfs_55, 10 + 1, 8);
-        }
-        i += 1;
+            8
+        };
+        reset_cdf_1d(&mut fc.partition_cdf[i], nsymbs);
     }
-    let cdf_ptr_56: *mut aom_cdf_prob =
-        ((*fc).switchable_interp_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_56: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 4]; 16]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_56: i32 = array_size_56 / (SWITCHABLE_FILTERS as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_56,
-        num_cdfs_56,
-        SWITCHABLE_FILTERS as i32 + 1,
-        SWITCHABLE_FILTERS as i32,
-    );
-    let cdf_ptr_57: *mut aom_cdf_prob = ((*fc).kf_y_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_57: i32 =
-        (::core::mem::size_of::<[[[aom_cdf_prob; 14]; 5]; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize) as i32;
-    let num_cdfs_57: i32 = array_size_57 / (INTRA_MODES as i32 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_57,
-        num_cdfs_57,
-        INTRA_MODES as i32 + 1,
-        INTRA_MODES as i32,
-    );
-    let cdf_ptr_58: *mut aom_cdf_prob = ((*fc).angle_delta_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_58: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 8]; 8]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_58: i32 = array_size_58 / (2 * 3 + 1 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_58, num_cdfs_58, 2 * 3 + 1 + 1, 2 * 3 + 1);
-    let cdf_ptr_59: *mut aom_cdf_prob = ((*fc).tx_size_cdf[0]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_59: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 4]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_59: i32 = array_size_59 / (2 + 1 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_59, num_cdfs_59, 2 + 1 + 1, 2);
-    let cdf_ptr_60: *mut aom_cdf_prob = ((*fc).tx_size_cdf[1]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_60: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 4]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_60: i32 = array_size_60 / (2 + 1 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_60, num_cdfs_60, 2 + 1 + 1, 2 + 1);
-    let cdf_ptr_61: *mut aom_cdf_prob = ((*fc).tx_size_cdf[2]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_61: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 4]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_61: i32 = array_size_61 / (2 + 1 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_61, num_cdfs_61, 2 + 1 + 1, 2 + 1);
-    let cdf_ptr_62: *mut aom_cdf_prob = ((*fc).tx_size_cdf[3]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_62: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 4]; 3]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_62: i32 = array_size_62 / (2 + 1 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_62, num_cdfs_62, 2 + 1 + 1, 2 + 1);
-    let cdf_ptr_63: *mut aom_cdf_prob = ((*fc).delta_q_cdf).as_mut_ptr();
-    let array_size_63: i32 = (::core::mem::size_of::<[aom_cdf_prob; 5]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_63: i32 = array_size_63 / (3 + 1 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_63, num_cdfs_63, 3 + 1 + 1, 3 + 1);
-    let cdf_ptr_64: *mut aom_cdf_prob = ((*fc).delta_lf_cdf).as_mut_ptr();
-    let array_size_64: i32 = (::core::mem::size_of::<[aom_cdf_prob; 5]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_64: i32 = array_size_64 / (3 + 1 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_64, num_cdfs_64, 3 + 1 + 1, 3 + 1);
-    let mut i_0: i32 = 0;
-    while i_0 < FRAME_LF_COUNT {
-        let cdf_ptr_65: *mut aom_cdf_prob = ((*fc).delta_lf_multi_cdf[i_0 as usize]).as_mut_ptr();
-        let array_size_65: i32 = (::core::mem::size_of::<[aom_cdf_prob; 5]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-            as i32;
-        let num_cdfs_65: i32 = array_size_65 / (3 + 1 + 1);
-        reset_cdf_symbol_counter(cdf_ptr_65, num_cdfs_65, 3 + 1 + 1, 3 + 1);
-        i_0 += 1;
+    reset_cdf_2d(&mut fc.switchable_interp_cdf, SWITCHABLE_FILTERS as usize);
+    reset_cdf_3d(&mut fc.kf_y_cdf, INTRA_MODES as usize);
+    reset_cdf_2d(&mut fc.angle_delta_cdf, 2 * 3 + 1);
+    reset_cdf_2d(&mut fc.tx_size_cdf[0], 2);
+    reset_cdf_2d(&mut fc.tx_size_cdf[1], 3);
+    reset_cdf_2d(&mut fc.tx_size_cdf[2], 3);
+    reset_cdf_2d(&mut fc.tx_size_cdf[3], 3);
+    reset_cdf_1d(&mut fc.delta_q_cdf, 4);
+    reset_cdf_1d(&mut fc.delta_lf_cdf, 4);
+    for i in 0..FRAME_LF_COUNT as usize {
+        reset_cdf_1d(&mut fc.delta_lf_multi_cdf[i], 4);
     }
-    let cdf_ptr_66: *mut aom_cdf_prob =
-        ((*fc).intra_ext_tx_cdf[1]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_66: i32 =
-        (::core::mem::size_of::<[[[aom_cdf_prob; 17]; 13]; 4]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize) as i32;
-    let num_cdfs_66: i32 = array_size_66 / (TX_TYPES as i32 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_66, num_cdfs_66, TX_TYPES as i32 + 1, 7);
-    let cdf_ptr_67: *mut aom_cdf_prob =
-        ((*fc).intra_ext_tx_cdf[2]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_67: i32 =
-        (::core::mem::size_of::<[[[aom_cdf_prob; 17]; 13]; 4]>() as i32 as usize)
-            .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize) as i32;
-    let num_cdfs_67: i32 = array_size_67 / (TX_TYPES as i32 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_67, num_cdfs_67, TX_TYPES as i32 + 1, 5);
-    let cdf_ptr_68: *mut aom_cdf_prob =
-        ((*fc).inter_ext_tx_cdf[1]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_68: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 17]; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_68: i32 = array_size_68 / (TX_TYPES as i32 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_68, num_cdfs_68, TX_TYPES as i32 + 1, 16);
-    let cdf_ptr_69: *mut aom_cdf_prob =
-        ((*fc).inter_ext_tx_cdf[2]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_69: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 17]; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_69: i32 = array_size_69 / (TX_TYPES as i32 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_69, num_cdfs_69, TX_TYPES as i32 + 1, 12);
-    let cdf_ptr_70: *mut aom_cdf_prob =
-        ((*fc).inter_ext_tx_cdf[3]).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_70: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 17]; 4]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_70: i32 = array_size_70 / (TX_TYPES as i32 + 1);
-    reset_cdf_symbol_counter(cdf_ptr_70, num_cdfs_70, TX_TYPES as i32 + 1, 2);
-    let cdf_ptr_71: *mut aom_cdf_prob = ((*fc).cfl_sign_cdf).as_mut_ptr();
-    let array_size_71: i32 = (::core::mem::size_of::<[aom_cdf_prob; 9]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_71: i32 = array_size_71 / (CFL_SIGNS as i32 * CFL_SIGNS as i32 - 1 + 1);
-    reset_cdf_symbol_counter(
-        cdf_ptr_71,
-        num_cdfs_71,
-        CFL_SIGNS as i32 * CFL_SIGNS as i32 - 1 + 1,
-        CFL_SIGNS as i32 * CFL_SIGNS as i32 - 1,
-    );
-    let cdf_ptr_72: *mut aom_cdf_prob = ((*fc).cfl_alpha_cdf).as_mut_ptr() as *mut aom_cdf_prob;
-    let array_size_72: i32 = (::core::mem::size_of::<[[aom_cdf_prob; 17]; 6]>() as i32 as usize)
-        .wrapping_div(::core::mem::size_of::<aom_cdf_prob>() as usize)
-        as i32;
-    let num_cdfs_72: i32 = array_size_72 / ((1 << 4) + 1);
-    reset_cdf_symbol_counter(cdf_ptr_72, num_cdfs_72, (1 << 4) + 1, 1 << 4);
+    reset_cdf_3d(&mut fc.intra_ext_tx_cdf[1], 7);
+    reset_cdf_3d(&mut fc.intra_ext_tx_cdf[2], 5);
+    reset_cdf_2d(&mut fc.inter_ext_tx_cdf[1], 16);
+    reset_cdf_2d(&mut fc.inter_ext_tx_cdf[2], 12);
+    reset_cdf_2d(&mut fc.inter_ext_tx_cdf[3], 2);
+    reset_cdf_1d(&mut fc.cfl_sign_cdf, (CFL_SIGNS * CFL_SIGNS - 1) as usize);
+    reset_cdf_2d(&mut fc.cfl_alpha_cdf, 1 << 4);
 }
 
 #[inline]
-pub(crate) extern "C-unwind" fn combine_entropy_contexts(
-    a: ENTROPY_CONTEXT,
-    b: ENTROPY_CONTEXT,
-) -> i32 {
-    return (a as i32 != 0) as i32 + (b as i32 != 0) as i32;
+pub(crate) fn combine_entropy_contexts(a: ENTROPY_CONTEXT, b: ENTROPY_CONTEXT) -> i32 {
+    i32::from(a != 0) + i32::from(b != 0)
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_entropy_context(
+pub(crate) fn get_entropy_context(
     tx_size: TX_SIZE,
-    a: *const ENTROPY_CONTEXT,
-    l: *const ENTROPY_CONTEXT,
+    a: &[ENTROPY_CONTEXT],
+    l: &[ENTROPY_CONTEXT],
 ) -> i32 {
-    let mut above_ec: ENTROPY_CONTEXT = 0 as ENTROPY_CONTEXT;
-    let mut left_ec: ENTROPY_CONTEXT = 0 as ENTROPY_CONTEXT;
-    match tx_size as i32 {
-        0 => {
-            above_ec = (*a.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*l.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        5 => {
-            above_ec = (*a.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        6 => {
-            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*l.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        7 => {
-            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        8 => {
-            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        9 => {
-            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        10 => {
-            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        1 => {
-            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        2 => {
-            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        3 => {
-            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        4 => {
-            above_ec =
-                (*(a as *const u64) | *(a.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec =
-                (*(l as *const u64) | *(l.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        11 => {
-            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec =
-                (*(l as *const u64) | *(l.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        12 => {
-            above_ec =
-                (*(a as *const u64) | *(a.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        13 => {
-            above_ec = (*a.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        14 => {
-            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*l.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        15 => {
-            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        16 => {
-            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        17 => {
-            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec =
-                (*(l as *const u64) | *(l.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        18 => {
-            above_ec =
-                (*(a as *const u64) | *(a.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
-            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
-        }
-        _ => {
-            c_assert!(
-                false,
-                c"0 && \"Invalid transform size.\"",
-                c"upstream/aom/av1/common/entropy.h",
-                168,
-                c"get_entropy_context"
+    c_assert!(
+        (tx_size as u32) < TX_SIZES_ALL,
+        c"0 && \"Invalid transform size.\"",
+        c"upstream/aom/av1/common/entropy.h",
+        168,
+        c"get_entropy_context"
+    );
+    let w = tx_size_wide_unit[tx_size as usize] as usize;
+    let h = tx_size_high_unit[tx_size as usize] as usize;
+    let above_ec = i32::from(a[..w].iter().any(|&v| v != 0)) as ENTROPY_CONTEXT;
+    let left_ec = i32::from(l[..h].iter().any(|&v| v != 0)) as ENTROPY_CONTEXT;
+    combine_entropy_contexts(above_ec, left_ec)
+}
+
+#[inline]
+pub(crate) fn get_txsize_entropy_ctx(txsize: TX_SIZE) -> TX_SIZE {
+    ((txsize_sqr_map[txsize as usize] as i32 + txsize_sqr_up_map[txsize as usize] as i32 + 1) >> 1)
+        as TX_SIZE
+}
+
+#[cfg(test)]
+pub(crate) fn test_zeroed_frame_context() -> FRAME_CONTEXT {
+    let zero_comp = nmv_component {
+        classes_cdf: [0; 12],
+        class0_fp_cdf: [[0; 5]; 2],
+        fp_cdf: [0; 5],
+        sign_cdf: [0; 3],
+        class0_hp_cdf: [0; 3],
+        hp_cdf: [0; 3],
+        class0_cdf: [0; 3],
+        bits_cdf: [[0; 3]; 10],
+    };
+    let zero_nmv = nmv_context {
+        joints_cdf: [0; 5],
+        comps: [zero_comp; 2],
+    };
+    FRAME_CONTEXT {
+        txb_skip_cdf: [[[0; 3]; 13]; 5],
+        eob_extra_cdf: [[[[0; 3]; 9]; 2]; 5],
+        dc_sign_cdf: [[[0; 3]; 3]; 2],
+        eob_flag_cdf16: [[[0; 6]; 2]; 2],
+        eob_flag_cdf32: [[[0; 7]; 2]; 2],
+        eob_flag_cdf64: [[[0; 8]; 2]; 2],
+        eob_flag_cdf128: [[[0; 9]; 2]; 2],
+        eob_flag_cdf256: [[[0; 10]; 2]; 2],
+        eob_flag_cdf512: [[[0; 11]; 2]; 2],
+        eob_flag_cdf1024: [[[0; 12]; 2]; 2],
+        coeff_base_eob_cdf: [[[[0; 4]; 4]; 2]; 5],
+        coeff_base_cdf: [[[[0; 5]; 42]; 2]; 5],
+        coeff_br_cdf: [[[[0; 5]; 21]; 2]; 5],
+        newmv_cdf: [[0; 3]; 6],
+        zeromv_cdf: [[0; 3]; 2],
+        refmv_cdf: [[0; 3]; 6],
+        drl_cdf: [[0; 3]; 3],
+        inter_compound_mode_cdf: [[0; 9]; 8],
+        compound_type_cdf: [[0; 3]; 22],
+        wedge_idx_cdf: [[0; 17]; 22],
+        interintra_cdf: [[0; 3]; 4],
+        wedge_interintra_cdf: [[0; 3]; 22],
+        interintra_mode_cdf: [[0; 5]; 4],
+        motion_mode_cdf: [[0; 4]; 22],
+        obmc_cdf: [[0; 3]; 22],
+        palette_y_size_cdf: [[0; 8]; 7],
+        palette_uv_size_cdf: [[0; 8]; 7],
+        palette_y_color_index_cdf: [[[0; 9]; 5]; 7],
+        palette_uv_color_index_cdf: [[[0; 9]; 5]; 7],
+        palette_y_mode_cdf: [[[0; 3]; 3]; 7],
+        palette_uv_mode_cdf: [[0; 3]; 2],
+        comp_inter_cdf: [[0; 3]; 5],
+        single_ref_cdf: [[[0; 3]; 6]; 3],
+        comp_ref_type_cdf: [[0; 3]; 5],
+        uni_comp_ref_cdf: [[[0; 3]; 3]; 3],
+        comp_ref_cdf: [[[0; 3]; 3]; 3],
+        comp_bwdref_cdf: [[[0; 3]; 2]; 3],
+        txfm_partition_cdf: [[0; 3]; 21],
+        compound_index_cdf: [[0; 3]; 6],
+        comp_group_idx_cdf: [[0; 3]; 6],
+        skip_mode_cdfs: [[0; 3]; 3],
+        skip_txfm_cdfs: [[0; 3]; 3],
+        intra_inter_cdf: [[0; 3]; 4],
+        nmvc: zero_nmv,
+        ndvc: zero_nmv,
+        intrabc_cdf: [0; 3],
+        seg: segmentation_probs {
+            pred_cdf: [[0; 3]; 3],
+            spatial_pred_seg_cdf: [[0; 9]; 3],
+        },
+        filter_intra_cdfs: [[0; 3]; 22],
+        filter_intra_mode_cdf: [0; 6],
+        switchable_restore_cdf: [0; 4],
+        wiener_restore_cdf: [0; 3],
+        sgrproj_restore_cdf: [0; 3],
+        y_mode_cdf: [[0; 14]; 4],
+        uv_mode_cdf: [[[0; 15]; 13]; 2],
+        partition_cdf: [[0; 11]; 20],
+        switchable_interp_cdf: [[0; 4]; 16],
+        kf_y_cdf: [[[0; 14]; 5]; 5],
+        angle_delta_cdf: [[0; 8]; 8],
+        tx_size_cdf: [[[0; 4]; 3]; 4],
+        delta_q_cdf: [0; 5],
+        delta_lf_multi_cdf: [[0; 5]; 4],
+        delta_lf_cdf: [0; 5],
+        intra_ext_tx_cdf: [[[[0; 17]; 13]; 4]; 3],
+        inter_ext_tx_cdf: [[[0; 17]; 4]; 4],
+        cfl_sign_cdf: [0; 9],
+        cfl_alpha_cdf: [[0; 17]; 6],
+        initialized: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_coef_probs_selects_q_context_buckets() {
+        for (q, expected_idx) in [
+            (0, 0),
+            (20, 0),
+            (21, 1),
+            (60, 1),
+            (61, 2),
+            (120, 2),
+            (121, 3),
+            (255, 3),
+        ] {
+            let mut fc = test_zeroed_frame_context();
+            av1_default_coef_probs(&mut fc, q);
+            assert_eq!(fc.txb_skip_cdf, av1_default_txb_skip_cdfs[expected_idx]);
+            assert_eq!(fc.eob_extra_cdf, av1_default_eob_extra_cdfs[expected_idx]);
+            assert_eq!(fc.dc_sign_cdf, av1_default_dc_sign_cdfs[expected_idx]);
+            assert_eq!(
+                fc.coeff_br_cdf,
+                av1_default_coeff_lps_multi_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.coeff_base_cdf,
+                av1_default_coeff_base_multi_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.coeff_base_eob_cdf,
+                av1_default_coeff_base_eob_multi_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.eob_flag_cdf16,
+                av1_default_eob_multi16_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.eob_flag_cdf32,
+                av1_default_eob_multi32_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.eob_flag_cdf64,
+                av1_default_eob_multi64_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.eob_flag_cdf128,
+                av1_default_eob_multi128_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.eob_flag_cdf256,
+                av1_default_eob_multi256_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.eob_flag_cdf512,
+                av1_default_eob_multi512_cdfs[expected_idx]
+            );
+            assert_eq!(
+                fc.eob_flag_cdf1024,
+                av1_default_eob_multi1024_cdfs[expected_idx]
             );
         }
     }
-    return combine_entropy_contexts(above_ec, left_ec);
-}
 
-#[inline]
-pub(crate) extern "C-unwind" fn get_txsize_entropy_ctx(txsize: TX_SIZE) -> TX_SIZE {
-    return (txsize_sqr_map[txsize as usize] as i32 + txsize_sqr_up_map[txsize as usize] as i32 + 1
-        >> 1) as TX_SIZE;
+    #[test]
+    fn reset_cdf_symbol_counters_clears_exact_counter_slots() {
+        let mut fc = test_zeroed_frame_context();
+        av1_default_coef_probs(&mut fc, 100);
+        crate::av1::common::entropymode::av1_init_mode_probs(&mut fc);
+        crate::av1::common::entropymv::av1_init_mv_probs(&mut fc);
+
+        // Mark non-zero symbol counters across standard and variable-nsymbs tables.
+        let prob_sentinel = fc.txb_skip_cdf[0][0][0];
+        fc.txb_skip_cdf[0][0][2] = 17;
+        fc.eob_flag_cdf1024[1][1][11] = 29;
+        fc.nmvc.joints_cdf[4] = 11;
+        fc.nmvc.comps[1].bits_cdf[9][2] = 23;
+        fc.ndvc.comps[0].classes_cdf[11] = 19;
+        fc.uv_mode_cdf[0][0][13] = 31;
+        fc.uv_mode_cdf[0][0][14] = 77;
+        fc.uv_mode_cdf[1][0][14] = 32;
+        fc.partition_cdf[3][4] = 15;
+        fc.partition_cdf[3][10] = 88;
+        fc.partition_cdf[15][10] = 16;
+        fc.partition_cdf[19][8] = 17;
+        fc.partition_cdf[19][10] = 99;
+        fc.tx_size_cdf[0][2][2] = 12;
+        fc.tx_size_cdf[0][2][3] = 66;
+        fc.tx_size_cdf[3][2][3] = 13;
+        fc.palette_y_color_index_cdf[0][4][2] = 14;
+        fc.palette_y_color_index_cdf[6][4][8] = 15;
+        fc.intra_ext_tx_cdf[0][0][0][16] = 55;
+        fc.intra_ext_tx_cdf[1][3][12][7] = 21;
+        fc.intra_ext_tx_cdf[2][3][12][5] = 22;
+        fc.inter_ext_tx_cdf[0][0][16] = 44;
+        fc.inter_ext_tx_cdf[1][3][16] = 24;
+        fc.inter_ext_tx_cdf[2][3][12] = 25;
+        fc.inter_ext_tx_cdf[3][3][2] = 26;
+        fc.cfl_sign_cdf[8] = 27;
+        fc.cfl_alpha_cdf[5][16] = 28;
+
+        av1_reset_cdf_symbol_counters(&mut fc);
+
+        // Learned probability entries remain untouched; counters are cleared.
+        assert_eq!(fc.txb_skip_cdf[0][0][0], prob_sentinel);
+        assert_eq!(fc.txb_skip_cdf[0][0][2], 0);
+        assert_eq!(fc.eob_flag_cdf1024[1][1][11], 0);
+        assert_eq!(fc.nmvc.joints_cdf[4], 0);
+        assert_eq!(fc.nmvc.comps[1].bits_cdf[9][2], 0);
+        assert_eq!(fc.ndvc.comps[0].classes_cdf[11], 0);
+        assert_eq!(fc.uv_mode_cdf[0][0][13], 0);
+        assert_eq!(fc.uv_mode_cdf[0][0][14], 77);
+        assert_eq!(fc.uv_mode_cdf[1][0][14], 0);
+        assert_eq!(fc.partition_cdf[3][4], 0);
+        assert_eq!(fc.partition_cdf[3][10], 88);
+        assert_eq!(fc.partition_cdf[15][10], 0);
+        assert_eq!(fc.partition_cdf[19][8], 0);
+        assert_eq!(fc.partition_cdf[19][10], 99);
+        assert_eq!(fc.tx_size_cdf[0][2][2], 0);
+        assert_eq!(fc.tx_size_cdf[0][2][3], 66);
+        assert_eq!(fc.tx_size_cdf[3][2][3], 0);
+        assert_eq!(fc.palette_y_color_index_cdf[0][4][2], 0);
+        assert_eq!(fc.palette_y_color_index_cdf[6][4][8], 0);
+        assert_eq!(fc.intra_ext_tx_cdf[0][0][0][16], 55);
+        assert_eq!(fc.intra_ext_tx_cdf[1][3][12][7], 0);
+        assert_eq!(fc.intra_ext_tx_cdf[2][3][12][5], 0);
+        assert_eq!(fc.inter_ext_tx_cdf[0][0][16], 44);
+        assert_eq!(fc.inter_ext_tx_cdf[1][3][16], 0);
+        assert_eq!(fc.inter_ext_tx_cdf[2][3][12], 0);
+        assert_eq!(fc.inter_ext_tx_cdf[3][3][2], 0);
+        assert_eq!(fc.cfl_sign_cdf[8], 0);
+        assert_eq!(fc.cfl_alpha_cdf[5][16], 0);
+    }
+
+    #[test]
+    fn entropy_context_checks_exact_unit_spans_for_all_tx_sizes() {
+        for tx_size in 0..TX_SIZES_ALL as TX_SIZE {
+            let w = tx_size_wide_unit[tx_size as usize] as usize;
+            let h = tx_size_high_unit[tx_size as usize] as usize;
+            let mut above = [0 as ENTROPY_CONTEXT; 17];
+            let mut left = [0 as ENTROPY_CONTEXT; 17];
+            // Non-zero sentinel strictly beyond the unit span must be ignored.
+            above[w] = 1;
+            left[h] = 1;
+            assert_eq!(get_entropy_context(tx_size, &above, &left), 0);
+
+            // Setting the last byte inside `above[..w]` sets context to 1.
+            above[w - 1] = 1;
+            assert_eq!(get_entropy_context(tx_size, &above, &left), 1);
+
+            // Setting the last byte inside `left[..h]` sets context to 2.
+            left[h - 1] = 1;
+            assert_eq!(get_entropy_context(tx_size, &above, &left), 2);
+        }
+        assert_eq!(get_txsize_entropy_ctx(TX_4X4 as TX_SIZE), TX_4X4 as TX_SIZE);
+        assert_eq!(get_txsize_entropy_ctx(TX_4X8 as TX_SIZE), TX_8X8 as TX_SIZE);
+    }
 }

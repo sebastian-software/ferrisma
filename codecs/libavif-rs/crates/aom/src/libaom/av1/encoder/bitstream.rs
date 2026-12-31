@@ -5158,8 +5158,8 @@ unsafe fn write_frame_header_obu(
                 let mut last_mode_deltas = [0i8; 2];
                 let buf = get_primary_ref_frame_buf(cm);
                 if buf.is_null() {
-                    av1_set_default_ref_deltas(last_ref_deltas.as_mut_ptr());
-                    av1_set_default_mode_deltas(last_mode_deltas.as_mut_ptr());
+                    av1_set_default_ref_deltas(&mut last_ref_deltas);
+                    av1_set_default_mode_deltas(&mut last_mode_deltas);
                 } else {
                     last_ref_deltas = (*buf).ref_deltas;
                     last_mode_deltas = (*buf).mode_deltas;
