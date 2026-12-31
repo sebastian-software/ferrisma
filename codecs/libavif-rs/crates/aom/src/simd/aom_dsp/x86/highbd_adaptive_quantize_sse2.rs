@@ -90,19 +90,19 @@ fn highbd_calculate_qcoeff<const LOG_SCALE: i32, const QSHIFT: i32>(
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn load_aq_sse2_i16x8(s: &[i16]) -> __m128i {
+fn load_aq_sse2_i16x8(s: &[i16; 8]) -> __m128i {
     _mm_setr_epi16(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn load_aq_sse2_i32x4(s: &[i32]) -> __m128i {
+fn load_aq_sse2_i32x4(s: &[i32; 4]) -> __m128i {
     _mm_setr_epi32(s[0], s[1], s[2], s[3])
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn store_aq_sse2_i32x4(dst: &mut [MaybeUninit<tran_low_t>], v: __m128i) {
+fn store_aq_sse2_i32x4(dst: &mut [MaybeUninit<tran_low_t>; 4], v: __m128i) {
     dst[0].write(_mm_cvtsi128_si32(v));
     dst[1].write(_mm_cvtsi128_si32(_mm_srli_si128::<4>(v)));
     dst[2].write(_mm_cvtsi128_si32(_mm_srli_si128::<8>(v)));
@@ -128,7 +128,7 @@ fn aq_sse2_non_zero_count(mask: __m128i) -> i32 {
 #[target_feature(enable = "sse2")]
 fn highbd_update_mask1(
     cmp_mask0: __m128i,
-    iscan_chunk: &[i16],
+    iscan_chunk: &[i16; 8],
     is_found: &mut i32,
     mask: &mut __m128i,
 ) {
@@ -147,7 +147,7 @@ fn highbd_update_mask0(
     qcoeff0: __m128i,
     qcoeff1: __m128i,
     threshold: &[__m128i; 2],
-    iscan_chunk: &[i16],
+    iscan_chunk: &[i16; 8],
     is_found: &mut i32,
     mask: &mut __m128i,
 ) {
@@ -222,10 +222,10 @@ fn highbd_quantize_b_64x64_adaptive_loop_sse2(
     zbin = _mm_sub_epi32(_mm_srli_epi32::<LOG_SCALE>(_mm_add_epi32(zbin, log_scale_vec)), one);
     round = _mm_srli_epi32::<LOG_SCALE>(_mm_add_epi32(round, log_scale_vec));
 
-    let mut c_chunks = coeff.chunks_exact(8);
-    let mut q_chunks = qcoeff.chunks_exact_mut(8);
-    let mut dq_chunks = dqcoeff.chunks_exact_mut(8);
-    let mut i_chunks = iscan.chunks_exact(8);
+    let mut c_chunks = coeff.as_chunks::<8>().0.iter();
+    let mut q_chunks = qcoeff.as_chunks_mut::<8>().0.iter_mut();
+    let mut dq_chunks = dqcoeff.as_chunks_mut::<8>().0.iter_mut();
+    let mut i_chunks = iscan.as_chunks::<8>().0.iter();
 
     // Do DC and first 7 AC.
     if let (Some(c), Some(q), Some(dq), Some(isc)) = (
@@ -234,8 +234,11 @@ fn highbd_quantize_b_64x64_adaptive_loop_sse2(
         dq_chunks.next(),
         i_chunks.next(),
     ) {
-        let coeff0 = load_aq_sse2_i32x4(&c[0..4]);
-        let coeff1 = load_aq_sse2_i32x4(&c[4..8]);
+        let (c_halves, _) = c.as_chunks::<4>();
+        let (q_halves, _) = q.as_chunks_mut::<4>();
+        let (dq_halves, _) = dq.as_chunks_mut::<4>();
+        let coeff0 = load_aq_sse2_i32x4(&c_halves[0]);
+        let coeff1 = load_aq_sse2_i32x4(&c_halves[1]);
         let coeff0_sign = _mm_srai_epi32::<31>(coeff0);
         let coeff1_sign = _mm_srai_epi32::<31>(coeff1);
         let mut qcoeff0 = aq_sse2_invert_sign_32(coeff0, coeff0_sign);
@@ -252,10 +255,10 @@ fn highbd_quantize_b_64x64_adaptive_loop_sse2(
         threshold[0] = threshold[1];
         let all_zero = _mm_or_si128(cmp_mask0, cmp_mask1);
         if _mm_movemask_epi8(all_zero) == 0 {
-            store_aq_sse2_i32x4(&mut q[0..4], zero);
-            store_aq_sse2_i32x4(&mut q[4..8], zero);
-            store_aq_sse2_i32x4(&mut dq[0..4], zero);
-            store_aq_sse2_i32x4(&mut dq[4..8], zero);
+            store_aq_sse2_i32x4(&mut q_halves[0], zero);
+            store_aq_sse2_i32x4(&mut q_halves[1], zero);
+            store_aq_sse2_i32x4(&mut dq_halves[0], zero);
+            store_aq_sse2_i32x4(&mut dq_halves[1], zero);
 
             round = _mm_unpackhi_epi64(round, round);
             quant = _mm_unpackhi_epi64(quant, quant);
@@ -280,21 +283,24 @@ fn highbd_quantize_b_64x64_adaptive_loop_sse2(
 
             qcoeff0 = _mm_and_si128(aq_sse2_invert_sign_32(qcoeff0, coeff0_sign), cmp_mask0);
             qcoeff1 = _mm_and_si128(aq_sse2_invert_sign_32(qcoeff1, coeff1_sign), cmp_mask1);
-            store_aq_sse2_i32x4(&mut q[0..4], qcoeff0);
-            store_aq_sse2_i32x4(&mut q[4..8], qcoeff1);
+            store_aq_sse2_i32x4(&mut q_halves[0], qcoeff0);
+            store_aq_sse2_i32x4(&mut q_halves[1], qcoeff1);
 
             let dq0 = highbd_calculate_dqcoeff::<LOG_SCALE>(qcoeff0, dequant);
             dequant = _mm_unpackhi_epi64(dequant, dequant);
             let dq1 = highbd_calculate_dqcoeff::<LOG_SCALE>(qcoeff1, dequant);
-            store_aq_sse2_i32x4(&mut dq[0..4], dq0);
-            store_aq_sse2_i32x4(&mut dq[4..8], dq1);
+            store_aq_sse2_i32x4(&mut dq_halves[0], dq0);
+            store_aq_sse2_i32x4(&mut dq_halves[1], dq1);
         }
     }
 
     // AC only loop.
     for (((c, q), dq), isc) in c_chunks.zip(q_chunks).zip(dq_chunks).zip(i_chunks) {
-        let coeff0 = load_aq_sse2_i32x4(&c[0..4]);
-        let coeff1 = load_aq_sse2_i32x4(&c[4..8]);
+        let (c_halves, _) = c.as_chunks::<4>();
+        let (q_halves, _) = q.as_chunks_mut::<4>();
+        let (dq_halves, _) = dq.as_chunks_mut::<4>();
+        let coeff0 = load_aq_sse2_i32x4(&c_halves[0]);
+        let coeff1 = load_aq_sse2_i32x4(&c_halves[1]);
         let coeff0_sign = _mm_srai_epi32::<31>(coeff0);
         let coeff1_sign = _mm_srai_epi32::<31>(coeff1);
         let mut qcoeff0 = aq_sse2_invert_sign_32(coeff0, coeff0_sign);
@@ -309,10 +315,10 @@ fn highbd_quantize_b_64x64_adaptive_loop_sse2(
 
         let all_zero = _mm_or_si128(cmp_mask0, cmp_mask1);
         if _mm_movemask_epi8(all_zero) == 0 {
-            store_aq_sse2_i32x4(&mut q[0..4], zero);
-            store_aq_sse2_i32x4(&mut q[4..8], zero);
-            store_aq_sse2_i32x4(&mut dq[0..4], zero);
-            store_aq_sse2_i32x4(&mut dq[4..8], zero);
+            store_aq_sse2_i32x4(&mut q_halves[0], zero);
+            store_aq_sse2_i32x4(&mut q_halves[1], zero);
+            store_aq_sse2_i32x4(&mut dq_halves[0], zero);
+            store_aq_sse2_i32x4(&mut dq_halves[1], zero);
             continue;
         }
         highbd_calculate_qcoeff::<LOG_SCALE, { 16 - LOG_SCALE }>(
@@ -329,13 +335,13 @@ fn highbd_quantize_b_64x64_adaptive_loop_sse2(
         );
         qcoeff0 = _mm_and_si128(aq_sse2_invert_sign_32(qcoeff0, coeff0_sign), cmp_mask0);
         qcoeff1 = _mm_and_si128(aq_sse2_invert_sign_32(qcoeff1, coeff1_sign), cmp_mask1);
-        store_aq_sse2_i32x4(&mut q[0..4], qcoeff0);
-        store_aq_sse2_i32x4(&mut q[4..8], qcoeff1);
+        store_aq_sse2_i32x4(&mut q_halves[0], qcoeff0);
+        store_aq_sse2_i32x4(&mut q_halves[1], qcoeff1);
 
         let dq0 = highbd_calculate_dqcoeff::<LOG_SCALE>(qcoeff0, dequant);
         let dq1 = highbd_calculate_dqcoeff::<LOG_SCALE>(qcoeff1, dequant);
-        store_aq_sse2_i32x4(&mut dq[0..4], dq0);
-        store_aq_sse2_i32x4(&mut dq[4..8], dq1);
+        store_aq_sse2_i32x4(&mut dq_halves[0], dq0);
+        store_aq_sse2_i32x4(&mut dq_halves[1], dq1);
     }
 
     if is_found0 != 0 {

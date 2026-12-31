@@ -46,11 +46,11 @@ fn subtract32_vec_avx2(s: __m256i, p: __m256i) -> (__m256i, __m256i) {
 pub unsafe extern "C-unwind" fn aom_subtract_block_avx2(
     rows: i32,
     cols: i32,
-    mut diff_ptr: *mut i16,
+    diff_ptr: *mut i16,
     diff_stride: isize,
-    mut src_ptr: *const u8,
+    src_ptr: *const u8,
     src_stride: isize,
-    mut pred_ptr: *const u8,
+    pred_ptr: *const u8,
     pred_stride: isize,
 ) {
     // SAFETY: caller guarantees `src_ptr` and `pred_ptr` each point to `rows` readable,
@@ -59,29 +59,29 @@ pub unsafe extern "C-unwind" fn aom_subtract_block_avx2(
     // row for `cols` in `{16, 32, 64, 128}`) not overlapping `src_ptr` or `pred_ptr`.
     match cols {
         16 => {
-            for _ in 0..rows {
-                let s = _mm_lddqu_si128(src_ptr as *const __m128i);
-                let p = _mm_lddqu_si128(pred_ptr as *const __m128i);
-                _mm256_store_si256(diff_ptr as *mut __m256i, subtract16_vec_avx2(s, p));
-                src_ptr = src_ptr.offset(src_stride);
-                pred_ptr = pred_ptr.offset(pred_stride);
-                diff_ptr = diff_ptr.offset(diff_stride);
+            for r in 0..rows.max(0) as isize {
+                let s = _mm_lddqu_si128(src_ptr.offset(r * src_stride) as *const __m128i);
+                let p = _mm_lddqu_si128(pred_ptr.offset(r * pred_stride) as *const __m128i);
+                _mm256_store_si256(
+                    diff_ptr.offset(r * diff_stride) as *mut __m256i,
+                    subtract16_vec_avx2(s, p),
+                );
             }
         }
         32 | 64 | 128 => {
             let chunks = (cols / 32) as usize;
-            for _ in 0..rows {
+            for r in 0..rows.max(0) as isize {
+                let src_row = src_ptr.offset(r * src_stride);
+                let pred_row = pred_ptr.offset(r * pred_stride);
+                let diff_row = diff_ptr.offset(r * diff_stride);
                 for c in 0..chunks {
                     let off = c * 32;
-                    let s = _mm256_lddqu_si256(src_ptr.add(off) as *const __m256i);
-                    let p = _mm256_lddqu_si256(pred_ptr.add(off) as *const __m256i);
+                    let s = _mm256_lddqu_si256(src_row.add(off) as *const __m256i);
+                    let p = _mm256_lddqu_si256(pred_row.add(off) as *const __m256i);
                     let (d0, d1) = subtract32_vec_avx2(s, p);
-                    _mm256_store_si256(diff_ptr.add(off) as *mut __m256i, d0);
-                    _mm256_store_si256(diff_ptr.add(off + 16) as *mut __m256i, d1);
+                    _mm256_store_si256(diff_row.add(off) as *mut __m256i, d0);
+                    _mm256_store_si256(diff_row.add(off + 16) as *mut __m256i, d1);
                 }
-                src_ptr = src_ptr.offset(src_stride);
-                pred_ptr = pred_ptr.offset(pred_stride);
-                diff_ptr = diff_ptr.offset(diff_stride);
             }
         }
         // Upstream: aom_subtract_block_sse2() (NASM only, see above).

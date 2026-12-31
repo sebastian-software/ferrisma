@@ -17,7 +17,7 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn load_err_i16x16_avx2(s: &[i16]) -> __m256i {
+fn load_err_i16x16_avx2(s: &[i16; 16]) -> __m256i {
     _mm256_setr_epi16(
         s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13],
         s[14], s[15],
@@ -26,7 +26,7 @@ fn load_err_i16x16_avx2(s: &[i16]) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn load_err_tran_low16_avx2(s: &[tran_low_t]) -> __m256i {
+fn load_err_tran_low16_avx2(s: &[tran_low_t; 16]) -> __m256i {
     let x0 = _mm256_setr_epi32(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]);
     let x1 = _mm256_setr_epi32(s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15]);
     let y = _mm256_packs_epi32(x0, x1);
@@ -35,7 +35,7 @@ fn load_err_tran_low16_avx2(s: &[tran_low_t]) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn av1_block_error_block_size16_avx2(coeff: &[i16], dqcoeff: &[i16]) -> __m256i {
+fn av1_block_error_block_size16_avx2(coeff: &[i16; 16], dqcoeff: &[i16; 16]) -> __m256i {
     let _coeff = load_err_i16x16_avx2(coeff);
     let _dqcoeff = load_err_i16x16_avx2(dqcoeff);
     // d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15
@@ -50,12 +50,14 @@ fn av1_block_error_block_size16_avx2(coeff: &[i16], dqcoeff: &[i16]) -> __m256i 
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn av1_block_error_block_size32_avx2(coeff: &[i16], dqcoeff: &[i16], sse_256: &mut __m256i) {
+fn av1_block_error_block_size32_avx2(coeff: &[i16; 32], dqcoeff: &[i16; 32], sse_256: &mut __m256i) {
     let zero = _mm256_setzero_si256();
-    let _coeff_0 = load_err_i16x16_avx2(&coeff[0..16]);
-    let _dqcoeff_0 = load_err_i16x16_avx2(&dqcoeff[0..16]);
-    let _coeff_1 = load_err_i16x16_avx2(&coeff[16..32]);
-    let _dqcoeff_1 = load_err_i16x16_avx2(&dqcoeff[16..32]);
+    let (c, _) = coeff.as_chunks::<16>();
+    let (dq, _) = dqcoeff.as_chunks::<16>();
+    let _coeff_0 = load_err_i16x16_avx2(&c[0]);
+    let _dqcoeff_0 = load_err_i16x16_avx2(&dq[0]);
+    let _coeff_1 = load_err_i16x16_avx2(&c[1]);
+    let _dqcoeff_1 = load_err_i16x16_avx2(&dq[1]);
 
     let diff_0 = _mm256_sub_epi16(_dqcoeff_0, _coeff_0);
     let diff_1 = _mm256_sub_epi16(_dqcoeff_1, _coeff_1);
@@ -74,15 +76,17 @@ fn av1_block_error_block_size32_avx2(coeff: &[i16], dqcoeff: &[i16], sse_256: &m
 #[target_feature(enable = "avx2")]
 fn av1_block_error_block_size64_avx2(coeff: &[i16], dqcoeff: &[i16], sse_256: &mut __m256i) {
     let zero = _mm256_setzero_si256();
-    for (c, dq) in coeff.chunks_exact(64).zip(dqcoeff.chunks_exact(64)) {
-        let _coeff_0 = load_err_i16x16_avx2(&c[0..16]);
-        let _dqcoeff_0 = load_err_i16x16_avx2(&dq[0..16]);
-        let _coeff_1 = load_err_i16x16_avx2(&c[16..32]);
-        let _dqcoeff_1 = load_err_i16x16_avx2(&dq[16..32]);
-        let _coeff_2 = load_err_i16x16_avx2(&c[32..48]);
-        let _dqcoeff_2 = load_err_i16x16_avx2(&dq[32..48]);
-        let _coeff_3 = load_err_i16x16_avx2(&c[48..64]);
-        let _dqcoeff_3 = load_err_i16x16_avx2(&dq[48..64]);
+    for (c64, dq64) in coeff.as_chunks::<64>().0.iter().zip(dqcoeff.as_chunks::<64>().0) {
+        let (c, _) = c64.as_chunks::<16>();
+        let (dq, _) = dq64.as_chunks::<16>();
+        let _coeff_0 = load_err_i16x16_avx2(&c[0]);
+        let _dqcoeff_0 = load_err_i16x16_avx2(&dq[0]);
+        let _coeff_1 = load_err_i16x16_avx2(&c[1]);
+        let _dqcoeff_1 = load_err_i16x16_avx2(&dq[1]);
+        let _coeff_2 = load_err_i16x16_avx2(&c[2]);
+        let _dqcoeff_2 = load_err_i16x16_avx2(&dq[2]);
+        let _coeff_3 = load_err_i16x16_avx2(&c[3]);
+        let _dqcoeff_3 = load_err_i16x16_avx2(&dq[3]);
 
         let diff_0 = _mm256_sub_epi16(_dqcoeff_0, _coeff_0);
         let diff_1 = _mm256_sub_epi16(_dqcoeff_1, _coeff_1);
@@ -114,10 +118,12 @@ fn av1_block_error_lp_slice_avx2(coeff: &[i16], dqcoeff: &[i16]) -> i64 {
     debug_assert!(coeff.len() % 16 == 0);
     let mut sse_256 = _mm256_setzero_si256();
 
-    if coeff.len() == 16 {
-        sse_256 = av1_block_error_block_size16_avx2(coeff, dqcoeff);
-    } else if coeff.len() == 32 {
-        av1_block_error_block_size32_avx2(coeff, dqcoeff, &mut sse_256);
+    if let (Ok(c16), Ok(dq16)) = (<&[i16; 16]>::try_from(coeff), <&[i16; 16]>::try_from(dqcoeff)) {
+        sse_256 = av1_block_error_block_size16_avx2(c16, dq16);
+    } else if let (Ok(c32), Ok(dq32)) =
+        (<&[i16; 32]>::try_from(coeff), <&[i16; 32]>::try_from(dqcoeff))
+    {
+        av1_block_error_block_size32_avx2(c32, dq32, &mut sse_256);
     } else {
         av1_block_error_block_size64_avx2(coeff, dqcoeff, &mut sse_256);
     }
@@ -158,7 +164,7 @@ fn av1_block_error_slice_avx2(coeff: &[tran_low_t], dqcoeff: &[tran_low_t]) -> (
     let mut sse_reg = _mm256_setzero_si256();
     let mut ssz_reg = _mm256_setzero_si256();
 
-    for (c, dq) in coeff.chunks_exact(16).zip(dqcoeff.chunks_exact(16)) {
+    for (c, dq) in coeff.as_chunks::<16>().0.iter().zip(dqcoeff.as_chunks::<16>().0) {
         let mut coeff_reg = load_err_tran_low16_avx2(c);
         let mut dqcoeff_reg = load_err_tran_low16_avx2(dq);
         dqcoeff_reg = _mm256_sub_epi16(dqcoeff_reg, coeff_reg);

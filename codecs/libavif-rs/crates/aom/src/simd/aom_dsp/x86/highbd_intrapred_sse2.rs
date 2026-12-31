@@ -19,7 +19,7 @@
 //
 // Translation notes:
 // - `(void)x;` becomes `let _ = x;`.
-// - `uint16_t **dst` parameters of the store helpers become `*mut *mut u16`.
+// - Store helpers take `dst: *mut u16` directly and index rows by `stride`.
 // - `(int16_t)` arguments of `_mm_set1_epi16` become `as i16`.
 use core::arch::x86_64::*;
 

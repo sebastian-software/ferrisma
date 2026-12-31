@@ -14,9 +14,8 @@
 //
 // Translation notes:
 // - The C local `in` is a Rust keyword and is spelled `in_`.
-// - DECLARE_ALIGNED(16, static const ...) tables stay function-local statics
-//   in a 16-byte aligned wrapper; `v_const` keeps its declared five rows, the
-//   fifth zero-initialised as in C.
+// - Small constant lookup tables are stored as `const` arrays and loaded via
+//   value-based SSE4.1 intrinsics (`set_i8x16` / `set_i16x8`).
 // - `(char)` / `int` arguments to `_mm_set1_epi8` and `_mm_set1_epi16` are
 //   cast to `i8` / `i16`, the parameter types of the intrinsics, which keeps
 //   the low 8 / 16 bits as the C conversions do.

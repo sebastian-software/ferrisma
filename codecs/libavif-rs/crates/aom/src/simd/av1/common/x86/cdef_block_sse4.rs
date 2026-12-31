@@ -277,44 +277,24 @@ fn constrain16(a: v256, b: v256, threshold: u32, adjdamp: u32) -> v256 {
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn get_max_primary_sse4(
-    is_lowbd: bool,
-    tap: &[v256; 4],
+fn get_max_4taps_sse4<const IS_LOWBD: bool>(
+    t0: v256,
+    t1: v256,
+    t2: v256,
+    t3: v256,
     mut max: v256,
     cdef_large_value_mask: v256,
 ) -> v256 {
-    if is_lowbd {
-        let mut max_u8 = tap[0];
-        max_u8 = v256_max_u8(max_u8, tap[1]);
-        max_u8 = v256_max_u8(max_u8, tap[2]);
-        max_u8 = v256_max_u8(max_u8, tap[3]);
+    if IS_LOWBD {
+        let mut max_u8 = v256_max_u8(t0, t1);
+        max_u8 = v256_max_u8(max_u8, t2);
+        max_u8 = v256_max_u8(max_u8, t3);
         max = v256_max_s16(max, v256_and(max_u8, cdef_large_value_mask));
     } else {
-        for &t in tap {
-            max = v256_max_s16(max, v256_and(t, cdef_large_value_mask));
-        }
-    }
-    max
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn get_max_secondary_sse4(
-    is_lowbd: bool,
-    tap: &[v256; 8],
-    mut max: v256,
-    cdef_large_value_mask: v256,
-) -> v256 {
-    if is_lowbd {
-        let mut max_u8 = tap[0];
-        for &t in &tap[1..] {
-            max_u8 = v256_max_u8(max_u8, t);
-        }
-        max = v256_max_s16(max, v256_and(max_u8, cdef_large_value_mask));
-    } else {
-        for &t in tap {
-            max = v256_max_s16(max, v256_and(t, cdef_large_value_mask));
-        }
+        max = v256_max_s16(max, v256_and(t0, cdef_large_value_mask));
+        max = v256_max_s16(max, v256_and(t1, cdef_large_value_mask));
+        max = v256_max_s16(max, v256_and(t2, cdef_large_value_mask));
+        max = v256_max_s16(max, v256_and(t3, cdef_large_value_mask));
     }
     max
 }
@@ -322,79 +302,89 @@ fn get_max_secondary_sse4(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 #[allow(clippy::too_many_arguments)]
-fn filter_v256_step_sse4(
-    is_lowbd: bool,
+fn accum_pri_4taps_sse4<const IS_LOWBD: bool, const CLIP: bool>(
     row: v256,
-    pri_taps_vecs: Option<[v256; 4]>,
-    sec_taps_vecs: Option<[v256; 8]>,
+    t0: v256,
+    t1: v256,
+    t2: v256,
+    t3: v256,
     pri_strength: u32,
-    sec_strength: u32,
     pri_damping: u32,
-    sec_damping: u32,
     pri_weights: [i32; 2],
-    sec_weights: [i32; 2],
+    cdef_large_value_mask: v256,
+    sum: &mut v256,
+    min: &mut v256,
+    max: &mut v256,
+) {
+    let p0 = constrain16(t0, row, pri_strength, pri_damping);
+    let p1 = constrain16(t1, row, pri_strength, pri_damping);
+    *sum = v256_add_16(
+        *sum,
+        v256_mullo_s16(v256_dup_16(pri_weights[0] as u16), v256_add_16(p0, p1)),
+    );
+    let p2 = constrain16(t2, row, pri_strength, pri_damping);
+    let p3 = constrain16(t3, row, pri_strength, pri_damping);
+    *sum = v256_add_16(
+        *sum,
+        v256_mullo_s16(v256_dup_16(pri_weights[1] as u16), v256_add_16(p2, p3)),
+    );
+    if CLIP {
+        *max = get_max_4taps_sse4::<IS_LOWBD>(t0, t1, t2, t3, *max, cdef_large_value_mask);
+        *min = v256_min_s16(*min, t0);
+        *min = v256_min_s16(*min, t1);
+        *min = v256_min_s16(*min, t2);
+        *min = v256_min_s16(*min, t3);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+#[allow(clippy::too_many_arguments)]
+fn accum_sec_4taps_sse4<const IS_LOWBD: bool, const CLIP: bool>(
+    row: v256,
+    t0: v256,
+    t1: v256,
+    t2: v256,
+    t3: v256,
+    sec_strength: u32,
+    sec_damping: u32,
+    weight: i32,
+    cdef_large_value_mask: v256,
+    sum: &mut v256,
+    min: &mut v256,
+    max: &mut v256,
+) {
+    let p0 = constrain16(t0, row, sec_strength, sec_damping);
+    let p1 = constrain16(t1, row, sec_strength, sec_damping);
+    let p2 = constrain16(t2, row, sec_strength, sec_damping);
+    let p3 = constrain16(t3, row, sec_strength, sec_damping);
+    *sum = v256_add_16(
+        *sum,
+        v256_mullo_s16(
+            v256_dup_16(weight as u16),
+            v256_add_16(v256_add_16(p0, p1), v256_add_16(p2, p3)),
+        ),
+    );
+    if CLIP {
+        *max = get_max_4taps_sse4::<IS_LOWBD>(t0, t1, t2, t3, *max, cdef_large_value_mask);
+        *min = v256_min_s16(*min, t0);
+        *min = v256_min_s16(*min, t1);
+        *min = v256_min_s16(*min, t2);
+        *min = v256_min_s16(*min, t3);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn finalize_filter_sse4<const HAS_PRI: bool, const HAS_SEC: bool>(
+    row: v256,
+    mut sum: v256,
+    min: v256,
+    max: v256,
 ) -> v256 {
-    let clipping_required = pri_taps_vecs.is_some() && sec_taps_vecs.is_some();
-    let cdef_large_value_mask = v256_dup_16((!CDEF_VERY_LARGE) as u16);
-    let mut sum = v256_zero();
-    let mut min = row;
-    let mut max = row;
-
-    if let Some(tap) = pri_taps_vecs {
-        let p0 = constrain16(tap[0], row, pri_strength, pri_damping);
-        let p1 = constrain16(tap[1], row, pri_strength, pri_damping);
-        sum = v256_add_16(
-            sum,
-            v256_mullo_s16(v256_dup_16(pri_weights[0] as u16), v256_add_16(p0, p1)),
-        );
-        let p2 = constrain16(tap[2], row, pri_strength, pri_damping);
-        let p3 = constrain16(tap[3], row, pri_strength, pri_damping);
-        sum = v256_add_16(
-            sum,
-            v256_mullo_s16(v256_dup_16(pri_weights[1] as u16), v256_add_16(p2, p3)),
-        );
-        if clipping_required {
-            max = get_max_primary_sse4(is_lowbd, &tap, max, cdef_large_value_mask);
-            for t in tap {
-                min = v256_min_s16(min, t);
-            }
-        }
-    }
-
-    if let Some(tap) = sec_taps_vecs {
-        let p0 = constrain16(tap[0], row, sec_strength, sec_damping);
-        let p1 = constrain16(tap[1], row, sec_strength, sec_damping);
-        let p2 = constrain16(tap[2], row, sec_strength, sec_damping);
-        let p3 = constrain16(tap[3], row, sec_strength, sec_damping);
-        sum = v256_add_16(
-            sum,
-            v256_mullo_s16(
-                v256_dup_16(sec_weights[0] as u16),
-                v256_add_16(v256_add_16(p0, p1), v256_add_16(p2, p3)),
-            ),
-        );
-        let p4 = constrain16(tap[4], row, sec_strength, sec_damping);
-        let p5 = constrain16(tap[5], row, sec_strength, sec_damping);
-        let p6 = constrain16(tap[6], row, sec_strength, sec_damping);
-        let p7 = constrain16(tap[7], row, sec_strength, sec_damping);
-        sum = v256_add_16(
-            sum,
-            v256_mullo_s16(
-                v256_dup_16(sec_weights[1] as u16),
-                v256_add_16(v256_add_16(p4, p5), v256_add_16(p6, p7)),
-            ),
-        );
-        if clipping_required {
-            max = get_max_secondary_sse4(is_lowbd, &tap, max, cdef_large_value_mask);
-            for t in tap {
-                min = v256_min_s16(min, t);
-            }
-        }
-    }
-
     sum = v256_add_16(sum, v256_cmplt_s16(sum, v256_zero()));
     let mut res = v256_add_16(row, v256_shr_n_s16::<4>(v256_add_16(sum, v256_dup_16(8))));
-    if clipping_required {
+    if HAS_PRI && HAS_SEC {
         res = v256_min_s16(v256_max_s16(res, min), max);
     }
     res
@@ -427,8 +417,7 @@ unsafe fn load_8x2_v256_sse4(in_: *const u16, base_row: i32, off: i32) -> v256 {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn filter_block_4x4(
-    is_lowbd: i32,
+unsafe fn filter_block_4x4<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_SEC: bool>(
     dest: *mut c_void,
     dstride: i32,
     in_: *const u16,
@@ -439,12 +428,10 @@ unsafe fn filter_block_4x4(
     mut sec_damping: i32,
     coeff_shift: i32,
     height: i32,
-    enable_primary: i32,
-    enable_secondary: i32,
 ) {
     // SAFETY: caller guarantees `in_` sits inside a CDEF-padded buffer with `CDEF_BSTRIDE` row
     // stride covering `height` rows of 4 `u16` samples plus 2-pixel border on all sides, and
-    // `dest` has `height` writable rows of 4 `u8` (when `is_lowbd != 0`) or `u16` samples at
+    // `dest` has `height` writable rows of 4 `u8` (when `IS_LOWBD`) or `u16` samples at
     // `dstride`.
     let dst8 = dest as *mut u8;
     let dst16 = dest as *mut u16;
@@ -456,10 +443,11 @@ unsafe fn filter_block_4x4(
     let s2o2 = cdef_dir(dir - 2, 1);
     let pri_weights = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize];
     let sec_weights = cdef_sec_taps;
-    if enable_primary != 0 && pri_strength != 0 {
+    let cdef_large_value_mask = v256_dup_16((!CDEF_VERY_LARGE) as u16);
+    if HAS_PRI && pri_strength != 0 {
         pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
-    if enable_secondary != 0 && sec_strength != 0 {
+    if HAS_SEC && sec_strength != 0 {
         sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
     let mut i: i32 = 0;
@@ -470,39 +458,57 @@ unsafe fn filter_block_4x4(
             v64_load_aligned(in_.offset(((i + 2) * CDEF_BSTRIDE) as isize).cast()),
             v64_load_aligned(in_.offset(((i + 3) * CDEF_BSTRIDE) as isize).cast()),
         );
-        let pri = (enable_primary != 0).then(|| {
-            [
+        let mut sum = v256_zero();
+        let mut min = row;
+        let mut max = row;
+        if HAS_PRI {
+            accum_pri_4taps_sse4::<IS_LOWBD, HAS_SEC>(
+                row,
                 load_4x4_v256_sse4(in_, i, po1),
                 load_4x4_v256_sse4(in_, i, -po1),
                 load_4x4_v256_sse4(in_, i, po2),
                 load_4x4_v256_sse4(in_, i, -po2),
-            ]
-        });
-        let sec = (enable_secondary != 0).then(|| {
-            [
+                pri_strength as u32,
+                pri_damping as u32,
+                pri_weights,
+                cdef_large_value_mask,
+                &mut sum,
+                &mut min,
+                &mut max,
+            );
+        }
+        if HAS_SEC {
+            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+                row,
                 load_4x4_v256_sse4(in_, i, s1o1),
                 load_4x4_v256_sse4(in_, i, -s1o1),
                 load_4x4_v256_sse4(in_, i, s2o1),
                 load_4x4_v256_sse4(in_, i, -s2o1),
+                sec_strength as u32,
+                sec_damping as u32,
+                sec_weights[0],
+                cdef_large_value_mask,
+                &mut sum,
+                &mut min,
+                &mut max,
+            );
+            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+                row,
                 load_4x4_v256_sse4(in_, i, s1o2),
                 load_4x4_v256_sse4(in_, i, -s1o2),
                 load_4x4_v256_sse4(in_, i, s2o2),
                 load_4x4_v256_sse4(in_, i, -s2o2),
-            ]
-        });
-        let res = filter_v256_step_sse4(
-            is_lowbd != 0,
-            row,
-            pri,
-            sec,
-            pri_strength as u32,
-            sec_strength as u32,
-            pri_damping as u32,
-            sec_damping as u32,
-            pri_weights,
-            sec_weights,
-        );
-        if is_lowbd != 0 {
+                sec_strength as u32,
+                sec_damping as u32,
+                sec_weights[1],
+                cdef_large_value_mask,
+                &mut sum,
+                &mut min,
+                &mut max,
+            );
+        }
+        let res = finalize_filter_sse4::<HAS_PRI, HAS_SEC>(row, sum, min, max);
+        if IS_LOWBD {
             let res_128 = v256_low_v128(v256_pack_s16_u8(res, res));
             u32_store_aligned(
                 dst8.offset(((i + 0) * dstride) as isize).cast(),
@@ -545,8 +551,7 @@ unsafe fn filter_block_4x4(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn filter_block_8x8(
-    is_lowbd: i32,
+unsafe fn filter_block_8x8<const IS_LOWBD: bool, const HAS_PRI: bool, const HAS_SEC: bool>(
     dest: *mut c_void,
     dstride: i32,
     in_: *const u16,
@@ -557,12 +562,10 @@ unsafe fn filter_block_8x8(
     mut sec_damping: i32,
     coeff_shift: i32,
     height: i32,
-    enable_primary: i32,
-    enable_secondary: i32,
 ) {
     // SAFETY: caller guarantees `in_` sits inside a 16-byte-aligned CDEF-padded buffer with
     // `CDEF_BSTRIDE` row stride covering `height` rows of 8 `u16` samples plus 2-pixel border on
-    // all sides, and `dest` has `height` writable rows of 8 `u8` (when `is_lowbd != 0`) or `u16`
+    // all sides, and `dest` has `height` writable rows of 8 `u8` (when `IS_LOWBD`) or `u16`
     // samples at `dstride`.
     let dst8 = dest as *mut u8;
     let dst16 = dest as *mut u16;
@@ -574,10 +577,11 @@ unsafe fn filter_block_8x8(
     let s2o2 = cdef_dir(dir - 2, 1);
     let pri_weights = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize];
     let sec_weights = cdef_sec_taps;
-    if enable_primary != 0 && pri_strength != 0 {
+    let cdef_large_value_mask = v256_dup_16((!CDEF_VERY_LARGE) as u16);
+    if HAS_PRI && pri_strength != 0 {
         pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
-    if enable_secondary != 0 && sec_strength != 0 {
+    if HAS_SEC && sec_strength != 0 {
         sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
     let mut i: i32 = 0;
@@ -586,39 +590,57 @@ unsafe fn filter_block_8x8(
             v128_load_aligned(in_.offset((i * CDEF_BSTRIDE) as isize).cast()),
             v128_load_aligned(in_.offset(((i + 1) * CDEF_BSTRIDE) as isize).cast()),
         );
-        let pri = (enable_primary != 0).then(|| {
-            [
+        let mut sum = v256_zero();
+        let mut min = row;
+        let mut max = row;
+        if HAS_PRI {
+            accum_pri_4taps_sse4::<IS_LOWBD, HAS_SEC>(
+                row,
                 load_8x2_v256_sse4(in_, i, po1),
                 load_8x2_v256_sse4(in_, i, -po1),
                 load_8x2_v256_sse4(in_, i, po2),
                 load_8x2_v256_sse4(in_, i, -po2),
-            ]
-        });
-        let sec = (enable_secondary != 0).then(|| {
-            [
+                pri_strength as u32,
+                pri_damping as u32,
+                pri_weights,
+                cdef_large_value_mask,
+                &mut sum,
+                &mut min,
+                &mut max,
+            );
+        }
+        if HAS_SEC {
+            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+                row,
                 load_8x2_v256_sse4(in_, i, s1o1),
                 load_8x2_v256_sse4(in_, i, -s1o1),
                 load_8x2_v256_sse4(in_, i, s2o1),
                 load_8x2_v256_sse4(in_, i, -s2o1),
+                sec_strength as u32,
+                sec_damping as u32,
+                sec_weights[0],
+                cdef_large_value_mask,
+                &mut sum,
+                &mut min,
+                &mut max,
+            );
+            accum_sec_4taps_sse4::<IS_LOWBD, HAS_PRI>(
+                row,
                 load_8x2_v256_sse4(in_, i, s1o2),
                 load_8x2_v256_sse4(in_, i, -s1o2),
                 load_8x2_v256_sse4(in_, i, s2o2),
                 load_8x2_v256_sse4(in_, i, -s2o2),
-            ]
-        });
-        let res = filter_v256_step_sse4(
-            is_lowbd != 0,
-            row,
-            pri,
-            sec,
-            pri_strength as u32,
-            sec_strength as u32,
-            pri_damping as u32,
-            sec_damping as u32,
-            pri_weights,
-            sec_weights,
-        );
-        if is_lowbd != 0 {
+                sec_strength as u32,
+                sec_damping as u32,
+                sec_weights[1],
+                cdef_large_value_mask,
+                &mut sum,
+                &mut min,
+                &mut max,
+            );
+        }
+        let res = finalize_filter_sse4::<HAS_PRI, HAS_SEC>(row, sum, min, max);
+        if IS_LOWBD {
             let res_128 = v256_low_v128(v256_pack_s16_u8(res, res));
             v64_store_aligned(
                 dst8.offset((i * dstride) as isize).cast(),
@@ -644,8 +666,7 @@ unsafe fn filter_block_8x8(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn copy_block_4xh(
-    is_lowbd: i32,
+unsafe fn copy_block_4xh<const IS_LOWBD: bool>(
     dest: *mut c_void,
     dstride: i32,
     in_: *const u16,
@@ -653,7 +674,7 @@ unsafe fn copy_block_4xh(
 ) {
     // SAFETY: caller guarantees `in_` has `height` (multiple of 4) readable, initialized rows of
     // 4 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable rows of 4 `u8` (when
-    // `is_lowbd != 0`) or `u16` samples at `dstride`.
+    // `IS_LOWBD`) or `u16` samples at `dstride`.
     let dst8 = dest as *mut u8;
     let dst16 = dest as *mut u16;
     let mut i: i32 = 0;
@@ -666,7 +687,7 @@ unsafe fn copy_block_4xh(
             v64_load_aligned(in_.offset(((i + 2) * CDEF_BSTRIDE) as isize).cast()),
             v64_load_aligned(in_.offset(((i + 3) * CDEF_BSTRIDE) as isize).cast()),
         );
-        if is_lowbd != 0 {
+        if IS_LOWBD {
             let res_128 = v128_pack_s16_u8(row1, row0);
             u32_store_aligned(
                 dst8.offset(((i + 0) * dstride) as isize).cast(),
@@ -708,8 +729,7 @@ unsafe fn copy_block_4xh(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn copy_block_8xh(
-    is_lowbd: i32,
+unsafe fn copy_block_8xh<const IS_LOWBD: bool>(
     dest: *mut c_void,
     dstride: i32,
     in_: *const u16,
@@ -717,14 +737,14 @@ unsafe fn copy_block_8xh(
 ) {
     // SAFETY: caller guarantees `in_` is 16-byte aligned with `height` (even) readable,
     // initialized rows of 8 `u16` samples at `CDEF_BSTRIDE`, and `dest` has `height` writable
-    // rows of 8 `u8` (when `is_lowbd != 0`) or `u16` samples at `dstride`.
+    // rows of 8 `u8` (when `IS_LOWBD`) or `u16` samples at `dstride`.
     let dst8 = dest as *mut u8;
     let dst16 = dest as *mut u16;
     let mut i: i32 = 0;
     while i < height {
         let row0 = v128_load_aligned(in_.offset((i * CDEF_BSTRIDE) as isize).cast());
         let row1 = v128_load_aligned(in_.offset(((i + 1) * CDEF_BSTRIDE) as isize).cast());
-        if is_lowbd != 0 {
+        if IS_LOWBD {
             let res_128 = v128_pack_s16_u8(row1, row0);
             v64_store_aligned(
                 dst8.offset((i * dstride) as isize).cast(),
@@ -760,9 +780,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_0_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` (when
     // `block_width == 8`) or `filter_block_4x4` (when `block_width == 4`) extents for 8-bit `dest`.
     if block_width == 8 {
-        filter_block_8x8(1, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 1);
+        filter_block_8x8::<true, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     } else {
-        filter_block_4x4(1, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 1);
+        filter_block_4x4::<true, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     }
 }
 
@@ -784,9 +804,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_1_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
     // extents for 8-bit `dest`.
     if block_width == 8 {
-        filter_block_8x8(1, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 0);
+        filter_block_8x8::<true, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     } else {
-        filter_block_4x4(1, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 0);
+        filter_block_4x4::<true, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     }
 }
 
@@ -808,9 +828,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_2_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
     // extents for 8-bit `dest`.
     if block_width == 8 {
-        filter_block_8x8(1, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 0, 1);
+        filter_block_8x8::<true, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     } else {
-        filter_block_4x4(1, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 0, 1);
+        filter_block_4x4::<true, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     }
 }
 
@@ -832,9 +852,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_3_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh`
     // extents for 8-bit `dest`.
     if block_width == 8 {
-        copy_block_8xh(1, dest, dstride, in_, block_height);
+        copy_block_8xh::<true>(dest, dstride, in_, block_height);
     } else {
-        copy_block_4xh(1, dest, dstride, in_, block_height);
+        copy_block_4xh::<true>(dest, dstride, in_, block_height);
     }
 }
 
@@ -856,9 +876,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_0_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
     // extents for 16-bit `dest`.
     if block_width == 8 {
-        filter_block_8x8(0, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 1);
+        filter_block_8x8::<false, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     } else {
-        filter_block_4x4(0, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 1);
+        filter_block_4x4::<false, true, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     }
 }
 
@@ -880,9 +900,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_1_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
     // extents for 16-bit `dest`.
     if block_width == 8 {
-        filter_block_8x8(0, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 0);
+        filter_block_8x8::<false, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     } else {
-        filter_block_4x4(0, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 1, 0);
+        filter_block_4x4::<false, true, false>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     }
 }
 
@@ -904,9 +924,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_2_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `filter_block_8x8` / `filter_block_4x4`
     // extents for 16-bit `dest`.
     if block_width == 8 {
-        filter_block_8x8(0, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 0, 1);
+        filter_block_8x8::<false, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     } else {
-        filter_block_4x4(0, dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height, 0, 1);
+        filter_block_4x4::<false, false, true>(dest, dstride, in_, pri_strength, sec_strength, dir, pri_damping, sec_damping, coeff_shift, block_height);
     }
 }
 
@@ -928,9 +948,9 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_3_sse4_1(
     // SAFETY: caller guarantees `in_` and `dest` satisfy `copy_block_8xh` / `copy_block_4xh`
     // extents for 16-bit `dest`.
     if block_width == 8 {
-        copy_block_8xh(0, dest, dstride, in_, block_height);
+        copy_block_8xh::<false>(dest, dstride, in_, block_height);
     } else {
-        copy_block_4xh(0, dest, dstride, in_, block_height);
+        copy_block_4xh::<false>(dest, dstride, in_, block_height);
     }
 }
 
@@ -947,13 +967,19 @@ pub unsafe extern "C-unwind" fn cdef_copy_rect8_16bit_to_16bit_sse4_1(
     // SAFETY: caller guarantees `src` has `height` readable, initialized rows of `width` `u16`
     // samples at `sstride`, and `dst` has `height` writable rows of `width` `u16` slots at
     // `dstride` not overlapping `src`.
-    let w = width.max(0) as usize;
-    for i in 0..height.max(0) as isize {
-        core::ptr::copy_nonoverlapping(
-            src.offset(i * sstride as isize),
-            dst.offset(i * dstride as isize),
-            w,
-        );
+    let mut i: i32 = 0;
+    while i < height {
+        let mut j: i32 = 0;
+        while j < (width & !0x7) {
+            let row = v128_load_unaligned(src.offset((i * sstride + j) as isize).cast());
+            v128_store_unaligned(dst.offset((i * dstride + j) as isize).cast(), row);
+            j += 8;
+        }
+        while j < width {
+            *dst.offset((i * dstride + j) as isize) = *src.offset((i * sstride + j) as isize);
+            j += 1;
+        }
+        i += 1;
     }
 }
 

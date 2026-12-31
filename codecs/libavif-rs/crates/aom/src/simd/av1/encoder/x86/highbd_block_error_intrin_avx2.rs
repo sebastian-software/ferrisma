@@ -39,7 +39,7 @@ fn highbd_block_error_slice_avx2(
     let shift = 2 * (bps - 8);
     let rounding = (1i32 << shift) >> 1;
 
-    for (c, dq) in coeff.chunks_exact(16).zip(dqcoeff.chunks_exact(16)) {
+    for (c, dq) in coeff.as_chunks::<16>().0.iter().zip(dqcoeff.as_chunks::<16>().0) {
         let mm256_coeff = _mm256_setr_epi32(c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
         let mm256_coeff2 = _mm256_setr_epi32(c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]);
         let mm256_dqcoeff =

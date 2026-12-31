@@ -52,7 +52,7 @@ fn load_aq_avx2_i16x8_to_i32x8(s: &[i16; 8]) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn load_aq_avx2_i16x16(s: &[i16]) -> __m256i {
+fn load_aq_avx2_i16x16(s: &[i16; 16]) -> __m256i {
     _mm256_setr_epi16(
         s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13],
         s[14], s[15],
@@ -61,13 +61,13 @@ fn load_aq_avx2_i16x16(s: &[i16]) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn load_aq_avx2_i32x8(s: &[tran_low_t]) -> __m256i {
+fn load_aq_avx2_i32x8(s: &[tran_low_t; 8]) -> __m256i {
     _mm256_setr_epi32(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn store_aq_avx2_i32x8(dst: &mut [MaybeUninit<tran_low_t>], v: __m256i) {
+fn store_aq_avx2_i32x8(dst: &mut [MaybeUninit<tran_low_t>; 8], v: __m256i) {
     let lo = _mm256_castsi256_si128(v);
     let hi = _mm256_extracti128_si256::<1>(v);
     dst[0].write(_mm_extract_epi32::<0>(lo));
@@ -97,7 +97,7 @@ fn aq_avx2_non_zero_count(mask: __m256i) -> i32 {
 #[target_feature(enable = "avx2")]
 fn highbd_update_mask1_avx2(
     cmp_mask: __m256i,
-    iscan_chunk: &[i16],
+    iscan_chunk: &[i16; 16],
     is_found: &mut i32,
     mask: &mut __m256i,
 ) {
@@ -116,7 +116,7 @@ fn highbd_update_mask0_avx2(
     qcoeff0: __m256i,
     qcoeff1: __m256i,
     threshold: &[__m256i; 2],
-    iscan_chunk: &[i16],
+    iscan_chunk: &[i16; 16],
     is_found: &mut i32,
     mask: &mut __m256i,
 ) {
@@ -170,10 +170,11 @@ fn highbd_calculate_dqcoeff_avx2<const LOG_SCALE: i32>(
 fn highbd_store_coefficients_avx2(
     coeff0: __m256i,
     coeff1: __m256i,
-    dst: &mut [MaybeUninit<tran_low_t>],
+    dst: &mut [MaybeUninit<tran_low_t>; 16],
 ) {
-    store_aq_avx2_i32x8(&mut dst[0..8], coeff0);
-    store_aq_avx2_i32x8(&mut dst[8..16], coeff1);
+    let (halves, _) = dst.as_chunks_mut::<8>();
+    store_aq_avx2_i32x8(&mut halves[0], coeff0);
+    store_aq_avx2_i32x8(&mut halves[1], coeff1);
 }
 
 #[inline]
@@ -242,10 +243,10 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
         }
     };
 
-    let mut c_chunks = coeff.chunks_exact(16);
-    let mut q_chunks = qcoeff.chunks_exact_mut(16);
-    let mut dq_chunks = dqcoeff.chunks_exact_mut(16);
-    let mut i_chunks = iscan.chunks_exact(16);
+    let mut c_chunks = coeff.as_chunks::<16>().0.iter();
+    let mut q_chunks = qcoeff.as_chunks_mut::<16>().0.iter_mut();
+    let mut dq_chunks = dqcoeff.as_chunks_mut::<16>().0.iter_mut();
+    let mut i_chunks = iscan.as_chunks::<16>().0.iter();
 
     // Do DC and first 15 AC.
     if let (Some(c), Some(q), Some(dq), Some(isc)) = (
@@ -254,9 +255,10 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
         dq_chunks.next(),
         i_chunks.next(),
     ) {
-        let coeff0 = load_aq_avx2_i32x8(&c[0..8]);
+        let (c_halves, _) = c.as_chunks::<8>();
+        let coeff0 = load_aq_avx2_i32x8(&c_halves[0]);
         let mut qcoeff0 = _mm256_abs_epi32(coeff0);
-        let coeff1 = load_aq_avx2_i32x8(&c[8..16]);
+        let coeff1 = load_aq_avx2_i32x8(&c_halves[1]);
         let mut qcoeff1 = _mm256_abs_epi32(coeff1);
         highbd_update_mask0_avx2(qcoeff0, qcoeff1, &threshold, isc, &mut is_found0, &mut mask0);
         let temp0 = _mm256_cmpgt_epi32(qcoeff0, zbin);
@@ -290,9 +292,10 @@ fn highbd_quantize_b_adaptive_loop_avx2<const LOG_SCALE: i32, const QSHIFT: i32>
 
     // AC only loop.
     for (((c, q), dq), isc) in c_chunks.zip(q_chunks).zip(dq_chunks).zip(i_chunks) {
-        let coeff0 = load_aq_avx2_i32x8(&c[0..8]);
+        let (c_halves, _) = c.as_chunks::<8>();
+        let coeff0 = load_aq_avx2_i32x8(&c_halves[0]);
         let mut qcoeff0 = _mm256_abs_epi32(coeff0);
-        let coeff1 = load_aq_avx2_i32x8(&c[8..16]);
+        let coeff1 = load_aq_avx2_i32x8(&c_halves[1]);
         let mut qcoeff1 = _mm256_abs_epi32(coeff1);
         highbd_update_mask0_avx2(qcoeff0, qcoeff1, &threshold, isc, &mut is_found0, &mut mask0);
         let temp0 = _mm256_cmpgt_epi32(qcoeff0, zbin);

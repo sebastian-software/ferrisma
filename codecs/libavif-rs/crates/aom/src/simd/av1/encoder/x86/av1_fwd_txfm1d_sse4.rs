@@ -20,11 +20,10 @@
 // - The three functions are external in C but are not RTCD functions; they are
 //   called only by the other hand-translated forward transforms, so they are
 //   plain `pub unsafe fn` items with the `sse4.1` target feature of this file.
-// - C arrays become zero-initialized stack arrays that are only accessed
-//   through a raw pointer to their first element (`buf0[i]` -> `*buf0.add(i)`),
-//   and the array parameters stay raw pointers
-//   (`input[startidx]` -> `*input.offset(startidx as isize)`). The C code never
-//   reads a local element before writing it.
+// - Internal butterfly stages run in safe `#[target_feature(enable = "sse4.1")]`
+//   helpers over fixed-size stack arrays (`&mut [__m128i; 32]` / `&mut [__m128i; 64]`);
+//   raw-pointer strided loads and stores stay confined to the three `pub unsafe fn`
+//   entry points.
 // - The btf_32_* macros come from av1_txfm1d_sse4.rs and are invoked with the
 //   C arguments in the C order. The int8_t `cos_bit` of av1_fdct64_sse4_1 is
 //   widened with `as i32` where C promotes it to int (cospi_arr, the rounding
@@ -40,19 +39,21 @@ use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{
     btf_32_sse4_1_type0, btf_32_sse4_1_type1, btf_32_type0_sse4_1_new, btf_32_type1_sse4_1_new,
 };
 
+const FDCT32_OUT_ORDER: [u8; 32] = [
+    0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30, 1, 17, 9, 25, 5, 21, 13, 29, 3, 19,
+    11, 27, 7, 23, 15, 31,
+];
+
+const FDCT64_OUT_ORDER: [u8; 64] = [
+    0, 32, 16, 48, 8, 40, 24, 56, 4, 36, 20, 52, 12, 44, 28, 60, 2, 34, 18, 50, 10, 42, 26, 58, 6,
+    38, 22, 54, 14, 46, 30, 62, 1, 33, 17, 49, 9, 41, 25, 57, 5, 37, 21, 53, 13, 45, 29, 61, 3, 35,
+    19, 51, 11, 43, 27, 59, 7, 39, 23, 55, 15, 47, 31, 63,
+];
+
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn fdct32_arr_sse4_1(input: &[__m128i; 32], cos_bit: i32) -> [__m128i; 32] {
-    let mut buf0 = [_mm_setzero_si128(); 32];
-    let mut buf1 = [_mm_setzero_si128(); 32];
+fn fdct32_stages_2_to_8_sse4_1(buf0: &mut [__m128i; 32], buf1: &mut [__m128i; 32], cos_bit: i32) {
     let cospi = cospi_slice(cos_bit);
-
-    // stage 0
-    // stage 1
-    for i in 0..16 {
-        buf1[i] = _mm_add_epi32(input[i], input[31 - i]);
-        buf1[31 - i] = _mm_sub_epi32(input[i], input[31 - i]);
-    }
 
     // stage 2
     buf0[0] = _mm_add_epi32(buf1[0], buf1[15]);
@@ -291,42 +292,6 @@ fn fdct32_arr_sse4_1(input: &[__m128i; 32], cos_bit: i32) -> [__m128i; 32] {
                          buf0[22], buf0[25], cos_bit);
     btf_32_sse4_1_type1!(cospi[6], cospi[58], buf1[23], buf1[24], buf0[23],
                          buf0[24], cos_bit);
-
-    // stage 9
-    let mut out = [_mm_setzero_si128(); 32];
-    out[0] = buf0[0];
-    out[31] = buf0[31];
-    out[1] = buf0[16];
-    out[30] = buf0[15];
-    out[2] = buf0[8];
-    out[29] = buf0[23];
-    out[3] = buf0[24];
-    out[28] = buf0[7];
-    out[4] = buf0[4];
-    out[27] = buf0[27];
-    out[5] = buf0[20];
-    out[26] = buf0[11];
-    out[6] = buf0[12];
-    out[25] = buf0[19];
-    out[7] = buf0[28];
-    out[24] = buf0[3];
-    out[8] = buf0[2];
-    out[23] = buf0[29];
-    out[9] = buf0[18];
-    out[22] = buf0[13];
-    out[10] = buf0[10];
-    out[21] = buf0[21];
-    out[11] = buf0[26];
-    out[20] = buf0[5];
-    out[12] = buf0[6];
-    out[19] = buf0[25];
-    out[13] = buf0[22];
-    out[18] = buf0[9];
-    out[14] = buf0[14];
-    out[17] = buf0[17];
-    out[15] = buf0[30];
-    out[16] = buf0[1];
-    out
 }
 
 #[target_feature(enable = "sse4.1")]
@@ -339,19 +304,24 @@ pub unsafe fn av1_fdct32_sse4_1(
     // SAFETY: caller guarantees `input` has 32 initialized `__m128i` values at offsets
     // `i * stride` (`0..32`), `output` has 32 writable `__m128i` slots at offsets
     // `i * stride` (may alias `input`), and `cos_bit` is in `10..=13`.
-    let mut in_arr = [_mm_setzero_si128(); 32];
-    for i in 0..32 {
-        in_arr[i] = *input.offset((i as i32 * stride) as isize);
+    let mut buf0 = [_mm_setzero_si128(); 32];
+    let mut buf1 = [_mm_setzero_si128(); 32];
+    let s = stride as isize;
+    for i in 0..16usize {
+        let lo = *input.offset(i as isize * s);
+        let hi = *input.offset((31 - i) as isize * s);
+        buf1[i] = _mm_add_epi32(lo, hi);
+        buf1[31 - i] = _mm_sub_epi32(lo, hi);
     }
-    let out_arr = fdct32_arr_sse4_1(&in_arr, cos_bit);
-    for i in 0..32 {
-        *output.offset((i as i32 * stride) as isize) = out_arr[i];
+    fdct32_stages_2_to_8_sse4_1(&mut buf0, &mut buf1, cos_bit);
+    for (i, &src_idx) in FDCT32_OUT_ORDER.iter().enumerate() {
+        *output.offset(i as isize * s) = buf0[(src_idx & 31) as usize];
     }
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn fdct64_arr_sse4_1(input: &[__m128i; 64], cos_bit: i8) -> [__m128i; 64] {
+fn fdct64_stages_2_to_10_sse4_1(x1: &mut [__m128i; 64], x2: &mut [__m128i; 64], cos_bit: i8) {
     let cospi = cospi_slice(cos_bit as i32);
     let __rounding: __m128i = _mm_set1_epi32(1 << (cos_bit as i32 - 1));
 
@@ -433,14 +403,6 @@ fn fdct64_arr_sse4_1(input: &[__m128i; 64], cos_bit: i8) -> [__m128i; 64] {
     let cospi_p29: __m128i = _mm_set1_epi32(cospi[29]);
     let cospi_p03: __m128i = _mm_set1_epi32(cospi[3]);
     let cospi_p61: __m128i = _mm_set1_epi32(cospi[61]);
-
-    // stage 1
-    let mut x1 = [_mm_setzero_si128(); 64];
-    let mut x2 = [_mm_setzero_si128(); 64];
-    for i in 0..32 {
-        x1[i] = _mm_add_epi32(input[i], input[63 - i]);
-        x1[63 - i] = _mm_sub_epi32(input[i], input[63 - i]);
-    }
 
     // stage 2
     x2[0] = _mm_add_epi32(x1[0], x1[31]);
@@ -1035,74 +997,6 @@ fn fdct64_arr_sse4_1(input: &[__m128i; 64], cos_bit: i8) -> [__m128i; 64] {
                              x2[49], __rounding, cos_bit);
     btf_32_type1_sse4_1_new!(cospi_p03, cospi_p61, x1[47], x1[48], x2[47],
                              x2[48], __rounding, cos_bit);
-
-    // stage 11
-    let mut out = [_mm_setzero_si128(); 64];
-    out[0] = x2[0];
-    out[63] = x2[63];
-    out[1] = x2[32];
-    out[62] = x2[31];
-    out[2] = x2[16];
-    out[61] = x2[47];
-    out[3] = x2[48];
-    out[60] = x2[15];
-    out[4] = x2[8];
-    out[59] = x2[55];
-    out[5] = x2[40];
-    out[58] = x2[23];
-    out[6] = x2[24];
-    out[57] = x2[39];
-    out[7] = x2[56];
-    out[56] = x2[7];
-    out[8] = x2[4];
-    out[55] = x2[59];
-    out[9] = x2[36];
-    out[54] = x2[27];
-    out[10] = x2[20];
-    out[53] = x2[43];
-    out[11] = x2[52];
-    out[52] = x2[11];
-    out[12] = x2[12];
-    out[51] = x2[51];
-    out[13] = x2[44];
-    out[50] = x2[19];
-    out[14] = x2[28];
-    out[49] = x2[35];
-    out[15] = x2[60];
-    out[48] = x2[3];
-    out[16] = x2[2];
-    out[47] = x2[61];
-    out[17] = x2[34];
-    out[46] = x2[29];
-    out[18] = x2[18];
-    out[45] = x2[45];
-    out[19] = x2[50];
-    out[44] = x2[13];
-    out[20] = x2[10];
-    out[43] = x2[53];
-    out[21] = x2[42];
-    out[42] = x2[21];
-    out[22] = x2[26];
-    out[41] = x2[37];
-    out[23] = x2[58];
-    out[40] = x2[5];
-    out[24] = x2[6];
-    out[39] = x2[57];
-    out[25] = x2[38];
-    out[38] = x2[25];
-    out[26] = x2[22];
-    out[37] = x2[41];
-    out[27] = x2[54];
-    out[36] = x2[9];
-    out[28] = x2[14];
-    out[35] = x2[49];
-    out[29] = x2[46];
-    out[34] = x2[17];
-    out[30] = x2[30];
-    out[33] = x2[33];
-    out[31] = x2[62];
-    out[32] = x2[1];
-    out
 }
 
 #[target_feature(enable = "sse4.1")]
@@ -1116,13 +1010,19 @@ pub unsafe fn av1_fdct64_sse4_1(
     // SAFETY: caller guarantees `input` has 64 initialized `__m128i` values at offsets
     // `i * instride` (`0..64`), `output` has 64 writable `__m128i` slots at offsets
     // `i * outstride` (may alias `input`), and `cos_bit` is in `10..=13`.
-    let mut in_arr = [_mm_setzero_si128(); 64];
-    for i in 0..64 {
-        in_arr[i] = *input.offset((i as i32 * instride) as isize);
+    let mut x1 = [_mm_setzero_si128(); 64];
+    let mut x2 = [_mm_setzero_si128(); 64];
+    let is = instride as isize;
+    for i in 0..32usize {
+        let lo = *input.offset(i as isize * is);
+        let hi = *input.offset((63 - i) as isize * is);
+        x1[i] = _mm_add_epi32(lo, hi);
+        x1[63 - i] = _mm_sub_epi32(lo, hi);
     }
-    let out_arr = fdct64_arr_sse4_1(&in_arr, cos_bit);
-    for i in 0..64 {
-        *output.offset((i as i32 * outstride) as isize) = out_arr[i];
+    fdct64_stages_2_to_10_sse4_1(&mut x1, &mut x2, cos_bit);
+    let os = outstride as isize;
+    for (i, &src_idx) in FDCT64_OUT_ORDER.iter().enumerate() {
+        *output.offset(i as isize * os) = x2[(src_idx & 63) as usize];
     }
 }
 
