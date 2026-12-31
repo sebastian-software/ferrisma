@@ -13,8 +13,7 @@
 // upstream/aom/av1/common/arm/highbd_wiener_convolve_neon.c (ADR 0056).
 // Intrinsic sequences, helper structure, and names follow the original. The
 // function-generating C macros become macro_rules! that receive the generated
-// function names explicitly. C locals that the original leaves uninitialized
-// start zeroed here.
+// function names explicitly.
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
@@ -23,7 +22,13 @@ use crate::types::WienerConvolveParams;
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::*;
-use crate::simd::av1__common__arm__wiener_convolve_neon::get_wiener_filter_taps;
+use crate::simd::av1__common__arm__cfl_neon::load_u16x4;
+use crate::simd::av1__common__arm__highbd_reconintra_neon::store_u16x8_to_array;
+use crate::simd::av1__common__arm__wiener_convolve_neon::{
+    MAX_SB_SIZE, WIENER_IM_COLS8, WienerVert5State, WienerVert7State, get_wiener_filter_taps,
+    load_im_s16x8, load_wiener_filter_s16x4, wiener_vert_5tap_init, wiener_vert_7tap_init,
+    with_wiener_im_buf,
+};
 
 // aom_dsp/aom_filter.h
 const FILTER_BITS: i32 = 7;
@@ -33,16 +38,15 @@ const WIENER_ROUND0_BITS: i32 = 3;
 fn WIENER_CLAMP_LIMIT(r0: i32, bd: i32) -> i32 {
     1 << (bd + 1 + FILTER_BITS - r0)
 }
-// av1/common/enums.h
-const MAX_SB_SIZE: i32 = 128;
 // av1/common/restoration.h
 const WIENER_WIN: i32 = 7;
 const WIENER_WIN_REDUCED: i32 = WIENER_WIN - 2;
 
 macro_rules! hbd_wiener_5tap_horiz {
-    ($convolve:ident, $add_src:ident, $shift:expr) => {
-        #[inline(always)]
-        unsafe fn $convolve(
+    ($convolve:ident, $row_fn:ident, $shift:expr) => {
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $convolve(
             s0: int16x8_t,
             s1: int16x8_t,
             s2: int16x8_t,
@@ -73,49 +77,50 @@ macro_rules! hbd_wiener_5tap_horiz {
             vminq_u16(vcombine_u16(res_lo, res_hi), im_max_val)
         }
 
-        #[inline(always)]
-        unsafe fn $add_src(
-            mut src_ptr: *const u16,
-            src_stride: isize,
-            mut dst_ptr: *mut u16,
-            dst_stride: isize,
-            w: i32,
-            mut h: i32,
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $row_fn(
+            src_row: &[u16],
+            dst_row: &mut [[u16; 8]],
             x_filter: int16x4_t,
             round_vec: int32x4_t,
             im_max_val: uint16x8_t,
         ) {
-            loop {
-                let mut s: *const i16 = src_ptr as *const i16;
-                let mut d: *mut u16 = dst_ptr;
-                let mut width: i32 = w;
-
-                loop {
-                    let mut s0: int16x8_t = core::mem::zeroed();
-                    let mut s1: int16x8_t = core::mem::zeroed();
-                    let mut s2: int16x8_t = core::mem::zeroed();
-                    let mut s3: int16x8_t = core::mem::zeroed();
-                    let mut s4: int16x8_t = core::mem::zeroed();
-                    load_s16_8x5(s, 1, &mut s0, &mut s1, &mut s2, &mut s3, &mut s4);
-
-                    let d0: uint16x8_t =
-                        $convolve(s0, s1, s2, s3, s4, x_filter, round_vec, im_max_val);
-
-                    vst1q_u16(d, d0);
-
-                    s = s.offset(8);
-                    d = d.offset(8);
-                    width -= 8;
-                    if width == 0 {
-                        break;
-                    }
-                }
-                src_ptr = src_ptr.offset(src_stride);
-                dst_ptr = dst_ptr.offset(dst_stride);
-                h -= 1;
-                if h == 0 {
-                    break;
-                }
+            let n = dst_row.len();
+            let (chunks, tail) = src_row.as_chunks::<8>();
+            if n == 0 || chunks.len() < n {
+                return;
+            }
+            let mut cur = load_im_s16x8(&chunks[0]);
+            for (d, next_chunk) in dst_row[..n - 1].iter_mut().zip(&chunks[1..n]) {
+                let next = load_im_s16x8(next_chunk);
+                let d0 = $convolve(
+                    cur,
+                    vextq_s16::<1>(cur, next),
+                    vextq_s16::<2>(cur, next),
+                    vextq_s16::<3>(cur, next),
+                    vextq_s16::<4>(cur, next),
+                    x_filter,
+                    round_vec,
+                    im_max_val,
+                );
+                *d = store_u16x8_to_array(d0);
+                cur = next;
+            }
+            if let [t0, t1, t2, t3, ..] = *tail {
+                let next =
+                    vcombine_s16(vreinterpret_s16_u16(load_u16x4(&[t0, t1, t2, t3])), vdup_n_s16(0));
+                let d0 = $convolve(
+                    cur,
+                    vextq_s16::<1>(cur, next),
+                    vextq_s16::<2>(cur, next),
+                    vextq_s16::<3>(cur, next),
+                    vextq_s16::<4>(cur, next),
+                    x_filter,
+                    round_vec,
+                    im_max_val,
+                );
+                dst_row[n - 1] = store_u16x8_to_array(d0);
             }
         }
     };
@@ -123,19 +128,20 @@ macro_rules! hbd_wiener_5tap_horiz {
 
 hbd_wiener_5tap_horiz!(
     highbd_wiener_convolve5_8_2d_h,
-    highbd_convolve_add_src_5tap_horiz,
+    highbd_convolve_add_src_5tap_horiz_row,
     WIENER_ROUND0_BITS
 );
 hbd_wiener_5tap_horiz!(
     highbd_12_wiener_convolve5_8_2d_h,
-    highbd_12_convolve_add_src_5tap_horiz,
+    highbd_12_convolve_add_src_5tap_horiz_row,
     WIENER_ROUND0_BITS + 2
 );
 
 macro_rules! hbd_wiener_7tap_horiz {
-    ($convolve:ident, $add_src:ident, $shift:expr) => {
-        #[inline(always)]
-        unsafe fn $convolve(
+    ($convolve:ident, $row_fn:ident, $shift:expr) => {
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $convolve(
             s0: int16x8_t,
             s1: int16x8_t,
             s2: int16x8_t,
@@ -170,54 +176,53 @@ macro_rules! hbd_wiener_7tap_horiz {
             vminq_u16(vcombine_u16(res_lo, res_hi), im_max_val)
         }
 
-        #[inline(always)]
-        unsafe fn $add_src(
-            mut src_ptr: *const u16,
-            src_stride: isize,
-            mut dst_ptr: *mut u16,
-            dst_stride: isize,
-            w: i32,
-            mut h: i32,
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $row_fn(
+            src_row: &[u16],
+            dst_row: &mut [[u16; 8]],
             x_filter: int16x4_t,
             round_vec: int32x4_t,
             im_max_val: uint16x8_t,
         ) {
-            loop {
-                let mut s: *const i16 = src_ptr as *const i16;
-                let mut d: *mut u16 = dst_ptr;
-                let mut width: i32 = w;
-
-                loop {
-                    let mut s0: int16x8_t = core::mem::zeroed();
-                    let mut s1: int16x8_t = core::mem::zeroed();
-                    let mut s2: int16x8_t = core::mem::zeroed();
-                    let mut s3: int16x8_t = core::mem::zeroed();
-                    let mut s4: int16x8_t = core::mem::zeroed();
-                    let mut s5: int16x8_t = core::mem::zeroed();
-                    let mut s6: int16x8_t = core::mem::zeroed();
-                    load_s16_8x7(
-                        s, 1, &mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, &mut s6,
-                    );
-
-                    let d0: uint16x8_t = $convolve(
-                        s0, s1, s2, s3, s4, s5, s6, x_filter, round_vec, im_max_val,
-                    );
-
-                    vst1q_u16(d, d0);
-
-                    s = s.offset(8);
-                    d = d.offset(8);
-                    width -= 8;
-                    if width == 0 {
-                        break;
-                    }
-                }
-                src_ptr = src_ptr.offset(src_stride);
-                dst_ptr = dst_ptr.offset(dst_stride);
-                h -= 1;
-                if h == 0 {
-                    break;
-                }
+            let n = dst_row.len();
+            let (chunks, tail) = src_row.as_chunks::<8>();
+            if n == 0 || chunks.len() < n {
+                return;
+            }
+            let mut cur = load_im_s16x8(&chunks[0]);
+            for (d, next_chunk) in dst_row[..n - 1].iter_mut().zip(&chunks[1..n]) {
+                let next = load_im_s16x8(next_chunk);
+                let d0 = $convolve(
+                    cur,
+                    vextq_s16::<1>(cur, next),
+                    vextq_s16::<2>(cur, next),
+                    vextq_s16::<3>(cur, next),
+                    vextq_s16::<4>(cur, next),
+                    vextq_s16::<5>(cur, next),
+                    vextq_s16::<6>(cur, next),
+                    x_filter,
+                    round_vec,
+                    im_max_val,
+                );
+                *d = store_u16x8_to_array(d0);
+                cur = next;
+            }
+            if let [t0, t1, t2, t3, t4, t5, ..] = *tail {
+                let next = load_im_s16x8(&[t0, t1, t2, t3, t4, t5, 0, 0]);
+                let d0 = $convolve(
+                    cur,
+                    vextq_s16::<1>(cur, next),
+                    vextq_s16::<2>(cur, next),
+                    vextq_s16::<3>(cur, next),
+                    vextq_s16::<4>(cur, next),
+                    vextq_s16::<5>(cur, next),
+                    vextq_s16::<6>(cur, next),
+                    x_filter,
+                    round_vec,
+                    im_max_val,
+                );
+                dst_row[n - 1] = store_u16x8_to_array(d0);
             }
         }
     };
@@ -225,19 +230,20 @@ macro_rules! hbd_wiener_7tap_horiz {
 
 hbd_wiener_7tap_horiz!(
     highbd_wiener_convolve7_8_2d_h,
-    highbd_convolve_add_src_7tap_horiz,
+    highbd_convolve_add_src_7tap_horiz_row,
     WIENER_ROUND0_BITS
 );
 hbd_wiener_7tap_horiz!(
     highbd_12_wiener_convolve7_8_2d_h,
-    highbd_12_convolve_add_src_7tap_horiz,
+    highbd_12_convolve_add_src_7tap_horiz_row,
     WIENER_ROUND0_BITS + 2
 );
 
 macro_rules! hbd_wiener_5tap_vert {
-    ($convolve:ident, $add_src:ident, $shift:expr) => {
-        #[inline(always)]
-        unsafe fn $convolve(
+    ($convolve:ident, $x4_fn:ident, $x1_fn:ident, $shift:expr) => {
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $convolve(
             s0: int16x8_t,
             s1: int16x8_t,
             s2: int16x8_t,
@@ -271,97 +277,68 @@ macro_rules! hbd_wiener_5tap_vert {
             vminq_u16(vcombine_u16(res_lo, res_hi), res_max_val)
         }
 
-        #[inline(always)]
-        unsafe fn $add_src(
-            mut src_ptr: *const u16,
-            src_stride: isize,
-            mut dst_ptr: *mut u16,
-            dst_stride: isize,
-            mut w: i32,
-            h: i32,
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $x4_fn(
+            st: &mut WienerVert5State,
+            rows: &[[[u16; 8]; WIENER_IM_COLS8]; 4],
+            col: usize,
             y_filter: int16x4_t,
             round_vec: int32x4_t,
             res_max_val: uint16x8_t,
-        ) {
-            loop {
-                let mut s: *const i16 = src_ptr as *const i16;
-                let mut d: *mut u16 = dst_ptr;
-                let mut height: i32 = h;
+        ) -> [uint16x8_t; 4] {
+            let c = col & (WIENER_IM_COLS8 - 1);
+            let [s0, s1, s2, s3] = st.0;
+            let s4 = load_im_s16x8(&rows[0][c]);
+            let s5 = load_im_s16x8(&rows[1][c]);
+            let s6 = load_im_s16x8(&rows[2][c]);
+            let s7 = load_im_s16x8(&rows[3][c]);
+            st.0 = [s4, s5, s6, s7];
+            [
+                $convolve(s0, s1, s2, s3, s4, y_filter, round_vec, res_max_val),
+                $convolve(s1, s2, s3, s4, s5, y_filter, round_vec, res_max_val),
+                $convolve(s2, s3, s4, s5, s6, y_filter, round_vec, res_max_val),
+                $convolve(s3, s4, s5, s6, s7, y_filter, round_vec, res_max_val),
+            ]
+        }
 
-                while height > 3 {
-                    let mut s0: int16x8_t = core::mem::zeroed();
-                    let mut s1: int16x8_t = core::mem::zeroed();
-                    let mut s2: int16x8_t = core::mem::zeroed();
-                    let mut s3: int16x8_t = core::mem::zeroed();
-                    let mut s4: int16x8_t = core::mem::zeroed();
-                    let mut s5: int16x8_t = core::mem::zeroed();
-                    let mut s6: int16x8_t = core::mem::zeroed();
-                    let mut s7: int16x8_t = core::mem::zeroed();
-                    load_s16_8x8(
-                        s, src_stride, &mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5,
-                        &mut s6, &mut s7,
-                    );
-
-                    let d0: uint16x8_t =
-                        $convolve(s0, s1, s2, s3, s4, y_filter, round_vec, res_max_val);
-                    let d1: uint16x8_t =
-                        $convolve(s1, s2, s3, s4, s5, y_filter, round_vec, res_max_val);
-                    let d2: uint16x8_t =
-                        $convolve(s2, s3, s4, s5, s6, y_filter, round_vec, res_max_val);
-                    let d3: uint16x8_t =
-                        $convolve(s3, s4, s5, s6, s7, y_filter, round_vec, res_max_val);
-
-                    store_u16_8x4(d, dst_stride, d0, d1, d2, d3);
-
-                    s = s.offset(4 * src_stride);
-                    d = d.offset(4 * dst_stride);
-                    height -= 4;
-                }
-
-                while height != 0 {
-                    height -= 1;
-                    let mut s0: int16x8_t = core::mem::zeroed();
-                    let mut s1: int16x8_t = core::mem::zeroed();
-                    let mut s2: int16x8_t = core::mem::zeroed();
-                    let mut s3: int16x8_t = core::mem::zeroed();
-                    let mut s4: int16x8_t = core::mem::zeroed();
-                    load_s16_8x5(s, src_stride, &mut s0, &mut s1, &mut s2, &mut s3, &mut s4);
-
-                    let d0: uint16x8_t =
-                        $convolve(s0, s1, s2, s3, s4, y_filter, round_vec, res_max_val);
-
-                    vst1q_u16(d, d0);
-
-                    s = s.offset(src_stride);
-                    d = d.offset(dst_stride);
-                }
-
-                src_ptr = src_ptr.offset(8);
-                dst_ptr = dst_ptr.offset(8);
-                w -= 8;
-                if w == 0 {
-                    break;
-                }
-            }
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $x1_fn(
+            st: &mut WienerVert5State,
+            row: &[[u16; 8]; WIENER_IM_COLS8],
+            col: usize,
+            y_filter: int16x4_t,
+            round_vec: int32x4_t,
+            res_max_val: uint16x8_t,
+        ) -> uint16x8_t {
+            let c = col & (WIENER_IM_COLS8 - 1);
+            let [s0, s1, s2, s3] = st.0;
+            let s4 = load_im_s16x8(&row[c]);
+            st.0 = [s1, s2, s3, s4];
+            $convolve(s0, s1, s2, s3, s4, y_filter, round_vec, res_max_val)
         }
     };
 }
 
 hbd_wiener_5tap_vert!(
     highbd_wiener_convolve5_8_2d_v,
-    highbd_convolve_add_src_5tap_vert,
+    highbd_convolve_add_src_5tap_vert_x4,
+    highbd_convolve_add_src_5tap_vert_x1,
     2 * FILTER_BITS - WIENER_ROUND0_BITS
 );
 hbd_wiener_5tap_vert!(
     highbd_12_wiener_convolve5_8_2d_v,
-    highbd_12_convolve_add_src_5tap_vert,
+    highbd_12_convolve_add_src_5tap_vert_x4,
+    highbd_12_convolve_add_src_5tap_vert_x1,
     2 * FILTER_BITS - WIENER_ROUND0_BITS - 2
 );
 
 macro_rules! hbd_wiener_7tap_vert {
-    ($convolve:ident, $add_src:ident, $shift:expr) => {
-        #[inline(always)]
-        unsafe fn $convolve(
+    ($convolve:ident, $x4_fn:ident, $x1_fn:ident, $shift:expr) => {
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $convolve(
             s0: int16x8_t,
             s1: int16x8_t,
             s2: int16x8_t,
@@ -400,103 +377,195 @@ macro_rules! hbd_wiener_7tap_vert {
             vminq_u16(vcombine_u16(res_lo, res_hi), res_max_val)
         }
 
-        #[inline(always)]
-        unsafe fn $add_src(
-            mut src_ptr: *const u16,
-            src_stride: isize,
-            mut dst_ptr: *mut u16,
-            dst_stride: isize,
-            mut w: i32,
-            h: i32,
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $x4_fn(
+            st: &mut WienerVert7State,
+            rows: &[[[u16; 8]; WIENER_IM_COLS8]; 4],
+            col: usize,
             y_filter: int16x4_t,
             round_vec: int32x4_t,
             res_max_val: uint16x8_t,
-        ) {
-            loop {
-                let mut s: *const i16 = src_ptr as *const i16;
-                let mut d: *mut u16 = dst_ptr;
-                let mut height: i32 = h;
+        ) -> [uint16x8_t; 4] {
+            let c = col & (WIENER_IM_COLS8 - 1);
+            let [s0, s1, s2, s3, s4, s5] = st.0;
+            let s6 = load_im_s16x8(&rows[0][c]);
+            let s7 = load_im_s16x8(&rows[1][c]);
+            let s8 = load_im_s16x8(&rows[2][c]);
+            let s9 = load_im_s16x8(&rows[3][c]);
+            st.0 = [s4, s5, s6, s7, s8, s9];
+            [
+                $convolve(s0, s1, s2, s3, s4, s5, s6, y_filter, round_vec, res_max_val),
+                $convolve(s1, s2, s3, s4, s5, s6, s7, y_filter, round_vec, res_max_val),
+                $convolve(s2, s3, s4, s5, s6, s7, s8, y_filter, round_vec, res_max_val),
+                $convolve(s3, s4, s5, s6, s7, s8, s9, y_filter, round_vec, res_max_val),
+            ]
+        }
 
-                while height > 3 {
-                    let mut s0: int16x8_t = core::mem::zeroed();
-                    let mut s1: int16x8_t = core::mem::zeroed();
-                    let mut s2: int16x8_t = core::mem::zeroed();
-                    let mut s3: int16x8_t = core::mem::zeroed();
-                    let mut s4: int16x8_t = core::mem::zeroed();
-                    let mut s5: int16x8_t = core::mem::zeroed();
-                    let mut s6: int16x8_t = core::mem::zeroed();
-                    let mut s7: int16x8_t = core::mem::zeroed();
-                    let mut s8: int16x8_t = core::mem::zeroed();
-                    let mut s9: int16x8_t = core::mem::zeroed();
-                    load_s16_8x10(
-                        s, src_stride, &mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5,
-                        &mut s6, &mut s7, &mut s8, &mut s9,
-                    );
-
-                    let d0: uint16x8_t =
-                        $convolve(s0, s1, s2, s3, s4, s5, s6, y_filter, round_vec, res_max_val);
-                    let d1: uint16x8_t =
-                        $convolve(s1, s2, s3, s4, s5, s6, s7, y_filter, round_vec, res_max_val);
-                    let d2: uint16x8_t =
-                        $convolve(s2, s3, s4, s5, s6, s7, s8, y_filter, round_vec, res_max_val);
-                    let d3: uint16x8_t =
-                        $convolve(s3, s4, s5, s6, s7, s8, s9, y_filter, round_vec, res_max_val);
-
-                    store_u16_8x4(d, dst_stride, d0, d1, d2, d3);
-
-                    s = s.offset(4 * src_stride);
-                    d = d.offset(4 * dst_stride);
-                    height -= 4;
-                }
-
-                while height != 0 {
-                    height -= 1;
-                    let mut s0: int16x8_t = core::mem::zeroed();
-                    let mut s1: int16x8_t = core::mem::zeroed();
-                    let mut s2: int16x8_t = core::mem::zeroed();
-                    let mut s3: int16x8_t = core::mem::zeroed();
-                    let mut s4: int16x8_t = core::mem::zeroed();
-                    let mut s5: int16x8_t = core::mem::zeroed();
-                    let mut s6: int16x8_t = core::mem::zeroed();
-                    load_s16_8x7(
-                        s, src_stride, &mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5,
-                        &mut s6,
-                    );
-
-                    let d0: uint16x8_t =
-                        $convolve(s0, s1, s2, s3, s4, s5, s6, y_filter, round_vec, res_max_val);
-
-                    vst1q_u16(d, d0);
-
-                    s = s.offset(src_stride);
-                    d = d.offset(dst_stride);
-                }
-
-                src_ptr = src_ptr.offset(8);
-                dst_ptr = dst_ptr.offset(8);
-                w -= 8;
-                if w == 0 {
-                    break;
-                }
-            }
+        #[inline]
+        #[target_feature(enable = "neon")]
+        fn $x1_fn(
+            st: &mut WienerVert7State,
+            row: &[[u16; 8]; WIENER_IM_COLS8],
+            col: usize,
+            y_filter: int16x4_t,
+            round_vec: int32x4_t,
+            res_max_val: uint16x8_t,
+        ) -> uint16x8_t {
+            let c = col & (WIENER_IM_COLS8 - 1);
+            let [s0, s1, s2, s3, s4, s5] = st.0;
+            let s6 = load_im_s16x8(&row[c]);
+            st.0 = [s1, s2, s3, s4, s5, s6];
+            $convolve(s0, s1, s2, s3, s4, s5, s6, y_filter, round_vec, res_max_val)
         }
     };
 }
 
 hbd_wiener_7tap_vert!(
     highbd_wiener_convolve7_8_2d_v,
-    highbd_convolve_add_src_7tap_vert,
+    highbd_convolve_add_src_7tap_vert_x4,
+    highbd_convolve_add_src_7tap_vert_x1,
     2 * FILTER_BITS - WIENER_ROUND0_BITS
 );
 hbd_wiener_7tap_vert!(
     highbd_12_wiener_convolve7_8_2d_v,
-    highbd_12_convolve_add_src_7tap_vert,
+    highbd_12_convolve_add_src_7tap_vert_x4,
+    highbd_12_convolve_add_src_7tap_vert_x1,
     2 * FILTER_BITS - WIENER_ROUND0_BITS - 2
 );
 
-#[repr(C, align(16))]
-struct Aligned16<T>(T);
+struct HbdWienerSetup {
+    x_taps: i32,
+    y_taps: i32,
+    x_filter: int16x4_t,
+    y_filter: int16x4_t,
+    im_max_val: uint16x8_t,
+    horiz_round: int32x4_t,
+    res_max_val: uint16x8_t,
+    vert_round: int32x4_t,
+}
 
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_wiener_setup(
+    x_flt: &[i16; 8],
+    y_flt: &[i16; 8],
+    round_0: i32,
+    round_1: i32,
+    bd: i32,
+) -> HbdWienerSetup {
+    HbdWienerSetup {
+        x_taps: get_wiener_filter_taps(x_flt),
+        y_taps: get_wiener_filter_taps(y_flt),
+        x_filter: load_wiener_filter_s16x4(x_flt),
+        y_filter: load_wiener_filter_s16x4(y_flt),
+        im_max_val: vdupq_n_u16((WIENER_CLAMP_LIMIT(round_0, bd) - 1) as u16),
+        horiz_round: vdupq_n_s32(1 << (bd + FILTER_BITS - 1)),
+        res_max_val: vdupq_n_u16(((1 << bd) - 1) as u16),
+        vert_round: vdupq_n_s32(-(1 << (bd + round_1 - 1))),
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_wiener_horiz_row(
+    is_12: bool,
+    is_5tap: bool,
+    src_row: &[u16],
+    dst_row: &mut [[u16; 8]],
+    s: &HbdWienerSetup,
+) {
+    match (is_12, is_5tap) {
+        (true, true) => highbd_12_convolve_add_src_5tap_horiz_row(
+            src_row, dst_row, s.x_filter, s.horiz_round, s.im_max_val,
+        ),
+        (true, false) => highbd_12_convolve_add_src_7tap_horiz_row(
+            src_row, dst_row, s.x_filter, s.horiz_round, s.im_max_val,
+        ),
+        (false, true) => highbd_convolve_add_src_5tap_horiz_row(
+            src_row, dst_row, s.x_filter, s.horiz_round, s.im_max_val,
+        ),
+        (false, false) => highbd_convolve_add_src_7tap_horiz_row(
+            src_row, dst_row, s.x_filter, s.horiz_round, s.im_max_val,
+        ),
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_wiener_vert_5tap_x4(
+    is_12: bool,
+    st: &mut WienerVert5State,
+    rows: &[[[u16; 8]; WIENER_IM_COLS8]; 4],
+    col: usize,
+    s: &HbdWienerSetup,
+) -> [uint16x8_t; 4] {
+    if is_12 {
+        highbd_12_convolve_add_src_5tap_vert_x4(st, rows, col, s.y_filter, s.vert_round, s.res_max_val)
+    } else {
+        highbd_convolve_add_src_5tap_vert_x4(st, rows, col, s.y_filter, s.vert_round, s.res_max_val)
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_wiener_vert_7tap_x4(
+    is_12: bool,
+    st: &mut WienerVert7State,
+    rows: &[[[u16; 8]; WIENER_IM_COLS8]; 4],
+    col: usize,
+    s: &HbdWienerSetup,
+) -> [uint16x8_t; 4] {
+    if is_12 {
+        highbd_12_convolve_add_src_7tap_vert_x4(st, rows, col, s.y_filter, s.vert_round, s.res_max_val)
+    } else {
+        highbd_convolve_add_src_7tap_vert_x4(st, rows, col, s.y_filter, s.vert_round, s.res_max_val)
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_wiener_vert_5tap_x1(
+    is_12: bool,
+    st: &mut WienerVert5State,
+    row: &[[u16; 8]; WIENER_IM_COLS8],
+    col: usize,
+    s: &HbdWienerSetup,
+) -> uint16x8_t {
+    if is_12 {
+        highbd_12_convolve_add_src_5tap_vert_x1(st, row, col, s.y_filter, s.vert_round, s.res_max_val)
+    } else {
+        highbd_convolve_add_src_5tap_vert_x1(st, row, col, s.y_filter, s.vert_round, s.res_max_val)
+    }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn highbd_wiener_vert_7tap_x1(
+    is_12: bool,
+    st: &mut WienerVert7State,
+    row: &[[u16; 8]; WIENER_IM_COLS8],
+    col: usize,
+    s: &HbdWienerSetup,
+) -> uint16x8_t {
+    if is_12 {
+        highbd_12_convolve_add_src_7tap_vert_x1(st, row, col, s.y_filter, s.vert_round, s.res_max_val)
+    } else {
+        highbd_convolve_add_src_7tap_vert_x1(st, row, col, s.y_filter, s.vert_round, s.res_max_val)
+    }
+}
+
+// SAFETY: caller guarantees `w` is a positive multiple of 8 with `w <= 128`,
+// `0 < h <= 128`, `bd` is 8, 10, or 12, `x_filter` and `y_filter` each point
+// to 8 readable `i16` taps with tap 7 zero, `conv_params` is a readable
+// `WienerConvolveParams`, `src8` and `dst8` are `CONVERT_TO_BYTEPTR`-encoded
+// `u16` buffers where `src` has `(h + y_taps - 1)` readable initialized rows
+// of `(w + x_taps - 1)` `u16` pixels starting at
+// `src.offset(-(x_taps / 2) - (y_taps / 2) * src_stride)` with stride
+// `src_stride`, and `dst` has `h` writable (possibly uninitialized) rows of
+// `w` `u16` pixels at stride `dst_stride` (`src` and `dst` may alias because
+// the horizontal pass reads all of `src` into the disjoint thread-local
+// scratch buffer before the vertical pass writes `dst`).
 pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_neon(
     src8: *const u8,
     src_stride: isize,
@@ -511,86 +580,61 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_neon(
     conv_params: *const WienerConvolveParams,
     bd: i32,
 ) {
-    debug_assert!(w % 8 == 0);
-    debug_assert!(w <= MAX_SB_SIZE && h <= MAX_SB_SIZE);
+    let x_flt: [i16; 8] = core::slice::from_raw_parts(x_filter, 8).try_into().unwrap();
+    let y_flt: [i16; 8] = core::slice::from_raw_parts(y_filter, 8).try_into().unwrap();
+    debug_assert!(w % 8 == 0 && (w as usize) <= MAX_SB_SIZE && (h as usize) <= MAX_SB_SIZE);
     debug_assert!(x_step_q4 == 16 && y_step_q4 == 16);
-    debug_assert!(*x_filter.offset(7) == 0 && *y_filter.offset(7) == 0);
 
-    let mut im_block: Aligned16<[u16; ((MAX_SB_SIZE + WIENER_WIN - 1) * MAX_SB_SIZE) as usize]> =
-        Aligned16([0; ((MAX_SB_SIZE + WIENER_WIN - 1) * MAX_SB_SIZE) as usize]);
-
-    let x_filter_taps: i32 = get_wiener_filter_taps(x_filter);
-    let y_filter_taps: i32 = get_wiener_filter_taps(y_filter);
-    let mut x_filter_s16: int16x4_t = vld1_s16(x_filter);
-    let mut y_filter_s16: int16x4_t = vld1_s16(y_filter);
-    // Add 128 to tap 3. (Needed for rounding.)
-    x_filter_s16 = vadd_s16(x_filter_s16, vcreate_s16(128u64 << 48));
-    y_filter_s16 = vadd_s16(y_filter_s16, vcreate_s16(128u64 << 48));
-
-    let im_stride: i32 = MAX_SB_SIZE;
-    let im_h: i32 = h + y_filter_taps - 1;
-    let horiz_offset: i32 = x_filter_taps / 2;
-    let vert_offset: i32 = (y_filter_taps / 2) * src_stride as i32;
-
-    let extraprec_clamp_limit: i32 = WIENER_CLAMP_LIMIT((*conv_params).round_0, bd);
-    let im_max_val: uint16x8_t = vdupq_n_u16((extraprec_clamp_limit - 1) as u16);
-    let horiz_round_vec: int32x4_t = vdupq_n_s32(1 << (bd + FILTER_BITS - 1));
-
-    let res_max_val: uint16x8_t = vdupq_n_u16(((1 << bd) - 1) as u16);
-    let vert_round_vec: int32x4_t = vdupq_n_s32(-(1 << (bd + (*conv_params).round_1 - 1)));
-
+    let s = highbd_wiener_setup(&x_flt, &y_flt, (*conv_params).round_0, (*conv_params).round_1, bd);
+    let (wu, hu, cols8) = (w as usize, h as usize, (w as usize) >> 3);
+    assert!(hu <= MAX_SB_SIZE && cols8 <= WIENER_IM_COLS8);
+    let im_h = (h + s.y_taps - 1) as usize;
+    let src_row_w = wu + (s.x_taps - 1) as usize;
     let src: *mut u16 = CONVERT_TO_SHORTPTR(src8);
     let dst: *mut u16 = CONVERT_TO_SHORTPTR(dst8);
-    let src_start: *const u16 = src.offset(-(horiz_offset as isize) - vert_offset as isize);
-    let im: *mut u16 = im_block.0.as_mut_ptr();
+    let src_start: *const u16 =
+        src.offset(-(s.x_taps as isize / 2) - (s.y_taps as isize / 2) * src_stride);
+    let (is_12, is_5h, is_5v) =
+        (bd == 12, s.x_taps == WIENER_WIN_REDUCED, s.y_taps == WIENER_WIN_REDUCED);
 
-    if bd == 12 {
-        if x_filter_taps == WIENER_WIN_REDUCED {
-            highbd_12_convolve_add_src_5tap_horiz(
-                src_start, src_stride, im, im_stride as isize, w, im_h, x_filter_s16,
-                horiz_round_vec, im_max_val,
-            );
-        } else {
-            highbd_12_convolve_add_src_7tap_horiz(
-                src_start, src_stride, im, im_stride as isize, w, im_h, x_filter_s16,
-                horiz_round_vec, im_max_val,
-            );
+    with_wiener_im_buf(|im| {
+        for (row, dst_row) in im.0[..im_h].iter_mut().enumerate() {
+            let src_row =
+                core::slice::from_raw_parts(src_start.offset(row as isize * src_stride), src_row_w);
+            highbd_wiener_horiz_row(is_12, is_5h, src_row, &mut dst_row[..cols8], &s);
         }
-
-        if y_filter_taps == WIENER_WIN_REDUCED {
-            highbd_12_convolve_add_src_5tap_vert(
-                im, im_stride as isize, dst, dst_stride, w, h, y_filter_s16, vert_round_vec,
-                res_max_val,
-            );
+        if is_5v {
+            let (rows4, rows1) = im.0[4..4 + hu].as_chunks::<4>();
+            for col in 0..cols8 {
+                let mut d = dst.add(col << 3);
+                let mut st = wiener_vert_5tap_init(&im.0, col);
+                for r4 in rows4 {
+                    let out = highbd_wiener_vert_5tap_x4(is_12, &mut st, r4, col, &s);
+                    store_u16_8x4(d, dst_stride, out[0], out[1], out[2], out[3]);
+                    d = d.wrapping_offset(4 * dst_stride);
+                }
+                for r1 in rows1 {
+                    let d0 = highbd_wiener_vert_5tap_x1(is_12, &mut st, r1, col, &s);
+                    vst1q_u16(d, d0);
+                    d = d.wrapping_offset(dst_stride);
+                }
+            }
         } else {
-            highbd_12_convolve_add_src_7tap_vert(
-                im, im_stride as isize, dst, dst_stride, w, h, y_filter_s16, vert_round_vec,
-                res_max_val,
-            );
+            let (rows4, rows1) = im.0[6..6 + hu].as_chunks::<4>();
+            for col in 0..cols8 {
+                let mut d = dst.add(col << 3);
+                let mut st = wiener_vert_7tap_init(&im.0, col);
+                for r4 in rows4 {
+                    let out = highbd_wiener_vert_7tap_x4(is_12, &mut st, r4, col, &s);
+                    store_u16_8x4(d, dst_stride, out[0], out[1], out[2], out[3]);
+                    d = d.wrapping_offset(4 * dst_stride);
+                }
+                for r1 in rows1 {
+                    let d0 = highbd_wiener_vert_7tap_x1(is_12, &mut st, r1, col, &s);
+                    vst1q_u16(d, d0);
+                    d = d.wrapping_offset(dst_stride);
+                }
+            }
         }
-    } else {
-        if x_filter_taps == WIENER_WIN_REDUCED {
-            highbd_convolve_add_src_5tap_horiz(
-                src_start, src_stride, im, im_stride as isize, w, im_h, x_filter_s16,
-                horiz_round_vec, im_max_val,
-            );
-        } else {
-            highbd_convolve_add_src_7tap_horiz(
-                src_start, src_stride, im, im_stride as isize, w, im_h, x_filter_s16,
-                horiz_round_vec, im_max_val,
-            );
-        }
-
-        if y_filter_taps == WIENER_WIN_REDUCED {
-            highbd_convolve_add_src_5tap_vert(
-                im, im_stride as isize, dst, dst_stride, w, h, y_filter_s16, vert_round_vec,
-                res_max_val,
-            );
-        } else {
-            highbd_convolve_add_src_7tap_vert(
-                im, im_stride as isize, dst, dst_stride, w, h, y_filter_s16, vert_round_vec,
-                res_max_val,
-            );
-        }
-    }
+    });
 }
