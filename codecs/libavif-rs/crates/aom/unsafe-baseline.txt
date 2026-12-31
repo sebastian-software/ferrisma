@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 134614 133363
+lines 142442 118833
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -165,7 +165,7 @@ module libaom/av1/encoder/motion_search_facade.rs 9 0
 module libaom/av1/encoder/mv_prec.rs 6 0
 module libaom/av1/encoder/nonrd_opt.rs 10 0
 module libaom/av1/encoder/nonrd_pickmode.rs 15 0
-module libaom/av1/encoder/palette.rs 16 0
+module libaom/av1/encoder/palette.rs 14 0
 module libaom/av1/encoder/partition_search.rs 37 0
 module libaom/av1/encoder/partition_strategy.rs 25 0
 module libaom/av1/encoder/pass2_strategy.rs 38 0
@@ -287,8 +287,8 @@ module simd/av1/common/x86/cfl_avx2.rs 54 0
 module simd/av1/common/x86/cfl_sse2.rs 16 0
 module simd/av1/common/x86/cfl_ssse3.rs 131 0
 module simd/av1/common/x86/filterintra_sse4.rs 2 0
-module simd/av1/common/x86/highbd_inv_txfm_avx2.rs 43 43
-module simd/av1/common/x86/highbd_inv_txfm_sse4.rs 68 68
+module simd/av1/common/x86/highbd_inv_txfm_avx2.rs 7 0
+module simd/av1/common/x86/highbd_inv_txfm_sse4.rs 17 0
 module simd/av1/common/x86/highbd_txfm_utility_sse4.rs 5 0
 module simd/av1/common/x86/highbd_wiener_convolve_avx2.rs 1 0
 module simd/av1/common/x86/highbd_wiener_convolve_ssse3.rs 1 0
