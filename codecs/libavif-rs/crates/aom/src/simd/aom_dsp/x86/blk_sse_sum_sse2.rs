@@ -37,133 +37,175 @@
 #![allow(unused_variables, dead_code, clippy::all)]
 
 use crate::aom_dsp::blk_sse_sum::aom_get_blk_sse_sum_c;
+use crate::simd::aom_dsp__x86__intrapred_avx2::ptr_ops::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn sse_sum_wd4_sse2_simd_1(load_pixels_hi: __m128i, one: __m128i, _rw128: &mut [__m128i; 5]) {
-    let [mut load_pixels_low, mut regx2_sum, mut regx_sum, mut sse_buffer, mut sum_buffer] =
-        *_rw128;
-    load_pixels_low = _mm_unpacklo_epi64(load_pixels_low, load_pixels_hi);
-    sum_buffer = _mm_madd_epi16(load_pixels_low, one);
-    sse_buffer = _mm_madd_epi16(load_pixels_low, load_pixels_low);
-    regx_sum = _mm_add_epi32(sum_buffer, regx_sum);
-    regx2_sum = _mm_add_epi32(sse_buffer, regx2_sum);
-    *_rw128 = [load_pixels_low, regx2_sum, regx_sum, sse_buffer, sum_buffer];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-fn sse_sum_wd4_sse2_simd_2(
-    regx2_sum_out: &mut __m128i,
-    temp_buffer1: __m128i,
-    temp_buffer2_out: &mut __m128i,
+fn sse_sum_wd4_sse2_ref_body(
+    (stride, bh, x_sum): (i32, i32, &mut i32),
+    _op0: impl Fn(isize) -> i64,
+    _op1: impl Fn(isize, i64),
 ) {
-    let mut regx2_sum: __m128i = *regx2_sum_out;
-    let mut temp_buffer2: __m128i = *temp_buffer2_out;
-    temp_buffer2 = _mm_unpackhi_epi32(regx2_sum, _mm_setzero_si128());
-    regx2_sum = _mm_add_epi64(temp_buffer1, temp_buffer2);
-    regx2_sum = _mm_add_epi64(regx2_sum, _mm_srli_si128::<8>(regx2_sum));
-    *regx2_sum_out = regx2_sum;
-    *temp_buffer2_out = temp_buffer2;
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn sse_sum_wd4_sse2(
-    data: *const i16,
-    stride: i32,
-    bh: i32,
-    x_sum: *mut i32,
-    x2_sum: *mut i64,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `sse_sum_wd4_sse2`.
-    let mut data_tmp: *const i16 = data;
-    let mut temp_buffer1: __m128i = _mm_setzero_si128();
-    let mut temp_buffer2: __m128i = _mm_setzero_si128();
-    let mut load_pixels_low: __m128i = _mm_setzero_si128();
-    let mut load_pixels_hi: __m128i = _mm_setzero_si128();
-    let mut sum_buffer: __m128i = _mm_setzero_si128();
-    let mut sse_buffer: __m128i = _mm_setzero_si128();
+    let mut data_tmp: isize = 0_isize;
+    let mut temp_buffer1: __m128i;
+    let mut temp_buffer2: __m128i;
+    let mut load_pixels_low: __m128i;
+    let mut load_pixels_hi: __m128i;
+    let mut sum_buffer: __m128i;
+    let mut sse_buffer: __m128i;
     let mut one: __m128i = _mm_set1_epi16(1);
     let mut regx_sum: __m128i = _mm_setzero_si128();
     let mut regx2_sum: __m128i = regx_sum;
     for j in 0..(bh >> 1) {
         // Load 2 rows (8 pixels) at a time.
-        load_pixels_low = _mm_loadl_epi64(data_tmp as *const __m128i);
-        load_pixels_hi = _mm_loadl_epi64(data_tmp.offset(stride as isize) as *const __m128i);
-        let mut _rw128 = [load_pixels_low, regx2_sum, regx_sum, sse_buffer, sum_buffer];
-        sse_sum_wd4_sse2_simd_1(load_pixels_hi, one, &mut _rw128);
-        [load_pixels_low, regx2_sum, regx_sum, sse_buffer, sum_buffer] = _rw128;
-        data_tmp = data_tmp.offset((2 * stride) as isize);
+        load_pixels_low = _mm_cvtsi64_si128(_op0(data_tmp * 2_isize));
+        load_pixels_hi = _mm_cvtsi64_si128(_op0((data_tmp + (stride as isize)) * 2_isize));
+        load_pixels_low = _mm_unpacklo_epi64(load_pixels_low, load_pixels_hi);
+        sum_buffer = _mm_madd_epi16(load_pixels_low, one);
+        sse_buffer = _mm_madd_epi16(load_pixels_low, load_pixels_low);
+        regx_sum = _mm_add_epi32(sum_buffer, regx_sum);
+        regx2_sum = _mm_add_epi32(sse_buffer, regx2_sum);
+        data_tmp = data_tmp + ((2 * stride) as isize);
     }
     regx_sum = _mm_add_epi32(regx_sum, _mm_srli_si128::<8>(regx_sum));
     regx_sum = _mm_add_epi32(regx_sum, _mm_srli_si128::<4>(regx_sum));
     *x_sum = _mm_cvtsi128_si32(regx_sum);
     temp_buffer1 = _mm_unpacklo_epi32(regx2_sum, _mm_setzero_si128());
-    sse_sum_wd4_sse2_simd_2(&mut regx2_sum, temp_buffer1, &mut temp_buffer2);
-    *x2_sum += _mm_cvtsi128_si64(regx2_sum);
+    temp_buffer2 = _mm_unpackhi_epi32(regx2_sum, _mm_setzero_si128());
+    regx2_sum = _mm_add_epi64(temp_buffer1, temp_buffer2);
+    regx2_sum = _mm_add_epi64(regx2_sum, _mm_srli_si128::<8>(regx2_sum));
+    _op1(0_isize, _mm_cvtsi128_si64(regx2_sum));
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn sse_sum_wd8_sse2_simd_1(_esc128: &mut [__m128i; 6]) {
+fn sse_sum_wd8_sse2_ref_body(
+    (stride, bh, x_sum, loop_cycles): (i32, i32, &mut i32, i32),
+    _op0: impl Fn(isize) -> __m128i,
+    _op1: impl Fn(isize, i64),
+) {
+    let mut data_tmp: isize = 0;
+    let mut temp_buffer1: __m128i;
+    let mut temp_buffer2: __m128i;
     let mut one: __m128i = _mm_set1_epi16(1);
     let mut regx_sum: __m128i = _mm_setzero_si128();
     let mut regx2_sum: __m128i = regx_sum;
-    let mut load_pixels: __m128i = _mm_setzero_si128();
-    let mut sum_buffer: __m128i = _mm_setzero_si128();
-    let mut sse_buffer: __m128i = _mm_setzero_si128();
-    *_esc128 = [
-        one,
-        regx_sum,
-        regx2_sum,
-        load_pixels,
-        sum_buffer,
-        sse_buffer,
-    ];
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-unsafe fn sse_sum_wd8_sse2(
-    data: *const i16,
-    stride: i32,
-    bh: i32,
-    x_sum: *mut i32,
-    x2_sum: *mut i64,
-    loop_cycles: i32,
-) {
-    // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `sse_sum_wd8_sse2`.
-    let mut data_tmp: *const i16 = core::ptr::null();
-    let mut temp_buffer1: __m128i = _mm_setzero_si128();
-    let mut temp_buffer2: __m128i = _mm_setzero_si128();
-    let mut _esc128 = [_mm_setzero_si128(); 6];
-    sse_sum_wd8_sse2_simd_1(&mut _esc128);
-    let [mut one, mut regx_sum, mut regx2_sum, mut load_pixels, mut sum_buffer, mut sse_buffer] =
-        _esc128;
+    let mut load_pixels: __m128i;
+    let mut sum_buffer: __m128i;
+    let mut sse_buffer: __m128i;
     for i in 0..loop_cycles {
-        data_tmp = data.offset((8 * i) as isize);
+        data_tmp = (8 * i) as isize;
         for j in 0..bh {
             // Load 1 row (8-pixels) at a time.
-            load_pixels = _mm_loadu_si128(data_tmp as *const __m128i);
+            load_pixels = _op0(data_tmp * 2_isize);
             sum_buffer = _mm_madd_epi16(load_pixels, one);
             sse_buffer = _mm_madd_epi16(load_pixels, load_pixels);
             regx_sum = _mm_add_epi32(sum_buffer, regx_sum);
             regx2_sum = _mm_add_epi32(sse_buffer, regx2_sum);
-            data_tmp = data_tmp.offset(stride as isize);
+            data_tmp = data_tmp + (stride as isize);
         }
     }
     regx_sum = _mm_add_epi32(regx_sum, _mm_srli_si128::<8>(regx_sum));
     regx_sum = _mm_add_epi32(regx_sum, _mm_srli_si128::<4>(regx_sum));
     *x_sum += _mm_cvtsi128_si32(regx_sum);
     temp_buffer1 = _mm_unpacklo_epi32(regx2_sum, _mm_setzero_si128());
-    sse_sum_wd4_sse2_simd_2(&mut regx2_sum, temp_buffer1, &mut temp_buffer2);
-    *x2_sum += _mm_cvtsi128_si64(regx2_sum);
+    temp_buffer2 = _mm_unpackhi_epi32(regx2_sum, _mm_setzero_si128());
+    regx2_sum = _mm_add_epi64(temp_buffer1, temp_buffer2);
+    regx2_sum = _mm_add_epi64(regx2_sum, _mm_srli_si128::<8>(regx2_sum));
+    _op1(0_isize, _mm_cvtsi128_si64(regx2_sum));
 }
 
 // This functions adds SSE2 Support for the functions 'get_blk_sse_sum_c'
+#[inline]
+#[target_feature(enable = "sse2")]
+fn aom_get_blk_sse_sum_sse2_body<
+    _F0: Fn(isize) -> i32,
+    _F1: Fn(isize) -> i64,
+    _F2: Fn(isize) -> __m128i,
+    _F3: Fn(isize, i64),
+    _F4: Fn(isize, i32),
+>(
+    (_op4, _op2, _op5): (_F0, _F1, _F2),
+    (_op1, _op0, stride, bw, bh): (_F3, _F4, i32, i32, i32),
+    _op3: impl Fn(isize, i64),
+    _op6: impl Fn(i32, i32, i32),
+) {
+    _op0(0_isize, 0);
+    _op1(0_isize, 0);
+    if bh & 3 == 0 {
+        match bw {
+            4 => {
+                {
+                    let mut _prw_3 = 0;
+                    sse_sum_wd4_sse2_ref_body((stride, bh, &mut _prw_3), &_op2, &_op3);
+                    _op0(0_isize, _prw_3);
+                };
+            }
+            8 | 16 => {
+                {
+                    let mut _prw_3 = _op4(0_isize);
+                    sse_sum_wd8_sse2_ref_body((stride, bh, &mut _prw_3, bw >> 3), &_op5, &_op3);
+                    _op0(0_isize, _prw_3);
+                };
+            }
+            32 => {
+                // For widths 32 and 64, the registers may overflow. So compute
+                // partial widths at a time.
+                if bh <= 32 {
+                    {
+                        let mut _prw_3 = _op4(0_isize);
+                        sse_sum_wd8_sse2_ref_body((stride, bh, &mut _prw_3, bw >> 3), &_op5, &_op3);
+                        _op0(0_isize, _prw_3);
+                    };
+                } else {
+                    {
+                        let mut _prw_3 = _op4(0_isize);
+                        sse_sum_wd8_sse2_ref_body((stride, 32, &mut _prw_3, bw >> 3), &_op5, &_op3);
+                        _op0(0_isize, _prw_3);
+                    };
+                    {
+                        let mut _prw_3 = _op4(0_isize);
+                        sse_sum_wd8_sse2_ref_body(
+                            (stride, 32, &mut _prw_3, bw >> 3),
+                            |o| _op5((((32 * stride) as isize) * 2_isize) + o),
+                            &_op3,
+                        );
+                        _op0(0_isize, _prw_3);
+                    };
+                }
+            }
+            64 => {
+                if bh <= 16 {
+                    {
+                        let mut _prw_3 = _op4(0_isize);
+                        sse_sum_wd8_sse2_ref_body((stride, bh, &mut _prw_3, bw >> 3), &_op5, &_op3);
+                        _op0(0_isize, _prw_3);
+                    };
+                } else {
+                    for i in (0..bh).step_by(16) {
+                        {
+                            let mut _prw_3 = _op4(0_isize);
+                            sse_sum_wd8_sse2_ref_body(
+                                (stride, 16, &mut _prw_3, bw >> 3),
+                                |o| _op5((((i * stride) as isize) * 2_isize) + o),
+                                &_op3,
+                            );
+                            _op0(0_isize, _prw_3);
+                        };
+                    }
+                }
+            }
+            _ => {
+                _op6(stride, bw, bh);
+            }
+        }
+    } else {
+        _op6(stride, bw, bh);
+    }
+}
+
 #[target_feature(enable = "sse2")]
 pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_sse2(
     data: *const i16,
@@ -174,54 +216,10 @@ pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_sse2(
     x2_sum: *mut i64,
 ) {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`data`, `x_sum`, `x2_sum`) are valid for the region and alignment accessed by `aom_get_blk_sse_sum_sse2`.
-    *x_sum = 0;
-    *x2_sum = 0;
-    if bh & 3 == 0 {
-        match bw {
-            4 => {
-                sse_sum_wd4_sse2(data, stride, bh, x_sum, x2_sum);
-            }
-            8 | 16 => {
-                sse_sum_wd8_sse2(data, stride, bh, x_sum, x2_sum, bw >> 3);
-            }
-            32 => {
-                // For widths 32 and 64, the registers may overflow. So compute
-                // partial widths at a time.
-                if bh <= 32 {
-                    sse_sum_wd8_sse2(data, stride, bh, x_sum, x2_sum, bw >> 3);
-                } else {
-                    sse_sum_wd8_sse2(data, stride, 32, x_sum, x2_sum, bw >> 3);
-                    sse_sum_wd8_sse2(
-                        data.offset((32 * stride) as isize),
-                        stride,
-                        32,
-                        x_sum,
-                        x2_sum,
-                        bw >> 3,
-                    );
-                }
-            }
-            64 => {
-                if bh <= 16 {
-                    sse_sum_wd8_sse2(data, stride, bh, x_sum, x2_sum, bw >> 3);
-                } else {
-                    for i in (0..bh).step_by(16) {
-                        sse_sum_wd8_sse2(
-                            data.offset((i * stride) as isize),
-                            stride,
-                            16,
-                            x_sum,
-                            x2_sum,
-                            bw >> 3,
-                        );
-                    }
-                }
-            }
-            _ => {
-                aom_get_blk_sse_sum_c(data, stride, bw, bh, x_sum, x2_sum);
-            }
-        }
-    } else {
-        aom_get_blk_sse_sum_c(data, stride, bw, bh, x_sum, x2_sum);
-    }
+    aom_get_blk_sse_sum_sse2_body(
+        (_rd(x_sum.cast_const()), _rdu_b(data), _rdu_b(data)),
+        (_wr(x2_sum), _wr(x_sum), stride, bw, bh),
+        |o, v| unsafe { *x2_sum.offset(o) += v },
+        |a1, a2, a3| unsafe { aom_get_blk_sse_sum_c(data, a1, a2, a3, x_sum, x2_sum) },
+    );
 }

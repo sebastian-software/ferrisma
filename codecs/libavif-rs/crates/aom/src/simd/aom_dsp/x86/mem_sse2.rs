@@ -76,17 +76,25 @@ pub unsafe fn loadh_epi64(src: *const core::ffi::c_void, s: __m128i) -> __m128i 
 
 #[inline]
 #[target_feature(enable = "sse2")]
+fn load_8bit_4x4_to_1_reg_sse2_body(byte_stride: i32, _op0: impl Fn(isize) -> i32) -> __m128i {
+    return _mm_setr_epi32(
+        _op0((0 * byte_stride) as isize),
+        _op0((1 * byte_stride) as isize),
+        _op0((2 * byte_stride) as isize),
+        _op0((3 * byte_stride) as isize),
+    );
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 pub unsafe fn load_8bit_4x4_to_1_reg_sse2(
     src: *const core::ffi::c_void,
     byte_stride: i32,
 ) -> __m128i {
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments (`src`) are valid for the region and alignment accessed by `load_8bit_4x4_to_1_reg_sse2`.
-    return _mm_setr_epi32(
-        loadu_int32((src as *mut i8).offset((0 * byte_stride) as isize) as *const core::ffi::c_void),
-        loadu_int32((src as *mut i8).offset((1 * byte_stride) as isize) as *const core::ffi::c_void),
-        loadu_int32((src as *mut i8).offset((2 * byte_stride) as isize) as *const core::ffi::c_void),
-        loadu_int32((src as *mut i8).offset((3 * byte_stride) as isize) as *const core::ffi::c_void),
-    );
+    return load_8bit_4x4_to_1_reg_sse2_body(byte_stride, |o0| unsafe {
+        loadu_int32(src.offset(o0))
+    });
 }
 
 #[inline]
