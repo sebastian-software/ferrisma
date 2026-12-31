@@ -24,26 +24,59 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "sse2")]
+pub(crate) fn highbd_transpose4x8_8x4_low_sse2_val(
+    x0: __m128i,
+    x1: __m128i,
+    x2: __m128i,
+    x3: __m128i,
+) -> [__m128i; 4] {
+    let zero = _mm_setzero_si128();
+    let w0 = _mm_unpacklo_epi16(x0, x1); // 00 10 01 11 02 12 03 13
+    let w1 = _mm_unpacklo_epi16(x2, x3); // 20 30 21 31 22 32 23 33
+    let ww0 = _mm_unpacklo_epi32(w0, w1); // 00 10 20 30 01 11 21 31
+    let ww1 = _mm_unpackhi_epi32(w0, w1); // 02 12 22 32 03 13 23 33
+    [
+        _mm_unpacklo_epi64(ww0, zero), // 00 10 20 30 xx xx xx xx
+        _mm_unpackhi_epi64(ww0, zero), // 01 11 21 31 xx xx xx xx
+        _mm_unpacklo_epi64(ww1, zero), // 02 12 22 32 xx xx xx xx
+        _mm_unpackhi_epi64(ww1, zero), // 03 13 23 33 xx xx xx xx
+    ]
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 pub unsafe fn highbd_transpose4x8_8x4_low_sse2(x0: *const __m128i, x1: *const __m128i,
                                                x2: *const __m128i, x3: *const __m128i,
                                                d0: *mut __m128i, d1: *mut __m128i,
                                                d2: *mut __m128i, d3: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
+    // reference valid, aligned `__m128i` values.
+    let [r0, r1, r2, r3] = highbd_transpose4x8_8x4_low_sse2_val(*x0, *x1, *x2, *x3);
+    *d0 = r0;
+    *d1 = r1;
+    *d2 = r2;
+    *d3 = r3;
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn highbd_transpose4x8_8x4_high_sse2_val(
+    x0: __m128i,
+    x1: __m128i,
+    x2: __m128i,
+    x3: __m128i,
+) -> [__m128i; 4] {
     let zero = _mm_setzero_si128();
-    let w0: __m128i;
-    let w1: __m128i;
-    let ww0: __m128i;
-    let ww1: __m128i;
-
-    w0 = _mm_unpacklo_epi16(*x0, *x1); // 00 10 01 11 02 12 03 13
-    w1 = _mm_unpacklo_epi16(*x2, *x3); // 20 30 21 31 22 32 23 33
-
-    ww0 = _mm_unpacklo_epi32(w0, w1); // 00 10 20 30 01 11 21 31
-    ww1 = _mm_unpackhi_epi32(w0, w1); // 02 12 22 32 03 13 23 33
-
-    *d0 = _mm_unpacklo_epi64(ww0, zero); // 00 10 20 30 xx xx xx xx
-    *d1 = _mm_unpackhi_epi64(ww0, zero); // 01 11 21 31 xx xx xx xx
-    *d2 = _mm_unpacklo_epi64(ww1, zero); // 02 12 22 32 xx xx xx xx
-    *d3 = _mm_unpackhi_epi64(ww1, zero); // 03 13 23 33 xx xx xx xx
+    let w0 = _mm_unpackhi_epi16(x0, x1); // 04 14 05 15 06 16 07 17
+    let w1 = _mm_unpackhi_epi16(x2, x3); // 24 34 25 35 26 36 27 37
+    let ww2 = _mm_unpacklo_epi32(w0, w1); // 04 14 24 34 05 15 25 35
+    let ww3 = _mm_unpackhi_epi32(w0, w1); // 06 16 26 36 07 17 27 37
+    [
+        _mm_unpacklo_epi64(ww2, zero), // 04 14 24 34 xx xx xx xx
+        _mm_unpackhi_epi64(ww2, zero), // 05 15 25 35 xx xx xx xx
+        _mm_unpacklo_epi64(ww3, zero), // 06 16 26 36 xx xx xx xx
+        _mm_unpackhi_epi64(ww3, zero), // 07 17 27 37 xx xx xx xx
+    ]
 }
 
 #[inline]
@@ -52,22 +85,21 @@ pub unsafe fn highbd_transpose4x8_8x4_high_sse2(x0: *const __m128i, x1: *const _
                                                 x2: *const __m128i, x3: *const __m128i,
                                                 d4: *mut __m128i, d5: *mut __m128i,
                                                 d6: *mut __m128i, d7: *mut __m128i) {
-    let w0: __m128i;
-    let w1: __m128i;
-    let ww2: __m128i;
-    let ww3: __m128i;
-    let zero = _mm_setzero_si128();
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
+    // reference valid, aligned `__m128i` values.
+    let [r4, r5, r6, r7] = highbd_transpose4x8_8x4_high_sse2_val(*x0, *x1, *x2, *x3);
+    *d4 = r4;
+    *d5 = r5;
+    *d6 = r6;
+    *d7 = r7;
+}
 
-    w0 = _mm_unpackhi_epi16(*x0, *x1); // 04 14 05 15 06 16 07 17
-    w1 = _mm_unpackhi_epi16(*x2, *x3); // 24 34 25 35 26 36 27 37
-
-    ww2 = _mm_unpacklo_epi32(w0, w1); //  04 14 24 34 05 15 25 35
-    ww3 = _mm_unpackhi_epi32(w0, w1); //  06 16 26 36 07 17 27 37
-
-    *d4 = _mm_unpacklo_epi64(ww2, zero); // 04 14 24 34 xx xx xx xx
-    *d5 = _mm_unpackhi_epi64(ww2, zero); // 05 15 25 35 xx xx xx xx
-    *d6 = _mm_unpacklo_epi64(ww3, zero); // 06 16 26 36 xx xx xx xx
-    *d7 = _mm_unpackhi_epi64(ww3, zero); // 07 17 27 37 xx xx xx xx
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn highbd_transpose4x8_8x4_sse2_val(x: [__m128i; 4]) -> [__m128i; 8] {
+    let [r0, r1, r2, r3] = highbd_transpose4x8_8x4_low_sse2_val(x[0], x[1], x[2], x[3]);
+    let [r4, r5, r6, r7] = highbd_transpose4x8_8x4_high_sse2_val(x[0], x[1], x[2], x[3]);
+    [r0, r1, r2, r3, r4, r5, r6, r7]
 }
 
 // here in and out pointers (x and d) should be different! we don't store their
@@ -81,22 +113,29 @@ pub unsafe fn highbd_transpose4x8_8x4_sse2(x0: *const __m128i, x1: *const __m128
                                            d2: *mut __m128i, d3: *mut __m128i,
                                            d4: *mut __m128i, d5: *mut __m128i,
                                            d6: *mut __m128i, d7: *mut __m128i) {
-    // input
-    // x0 00 01 02 03 04 05 06 07
-    // x1 10 11 12 13 14 15 16 17
-    // x2 20 21 22 23 24 25 26 27
-    // x3 30 31 32 33 34 35 36 37
-    // output
-    // 00 10 20 30 xx xx xx xx
-    // 01 11 21 31 xx xx xx xx
-    // 02 12 22 32 xx xx xx xx
-    // 03 13 23 33 xx xx xx xx
-    // 04 14 24 34 xx xx xx xx
-    // 05 15 25 35 xx xx xx xx
-    // 06 16 26 36 xx xx xx xx
-    // 07 17 27 37 xx xx xx xx
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
+    // reference valid, aligned `__m128i` values.
     highbd_transpose4x8_8x4_low_sse2(x0, x1, x2, x3, d0, d1, d2, d3);
     highbd_transpose4x8_8x4_high_sse2(x0, x1, x2, x3, d4, d5, d6, d7);
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn highbd_transpose8x8_low_sse2_val(x: [__m128i; 8]) -> [__m128i; 4] {
+    let w0 = _mm_unpacklo_epi16(x[0], x[1]); // 00 10 01 11 02 12 03 13
+    let w1 = _mm_unpacklo_epi16(x[2], x[3]); // 20 30 21 31 22 32 23 33
+    let w2 = _mm_unpacklo_epi16(x[4], x[5]); // 40 50 41 51 42 52 43 53
+    let w3 = _mm_unpacklo_epi16(x[6], x[7]); // 60 70 61 71 62 72 63 73
+    let ww0 = _mm_unpacklo_epi32(w0, w1); // 00 10 20 30 01 11 21 31
+    let ww1 = _mm_unpacklo_epi32(w2, w3); // 40 50 60 70 41 51 61 71
+    let ww2 = _mm_unpackhi_epi32(w0, w1); // 02 12 22 32 03 13 23 33
+    let ww3 = _mm_unpackhi_epi32(w2, w3); // 42 52 62 72 43 53 63 73
+    [
+        _mm_unpacklo_epi64(ww0, ww1), // 00 10 20 30 40 50 60 70
+        _mm_unpackhi_epi64(ww0, ww1), // 01 11 21 31 41 51 61 71
+        _mm_unpacklo_epi64(ww2, ww3), // 02 12 22 32 42 52 62 72
+        _mm_unpackhi_epi64(ww2, ww3), // 03 13 23 33 43 53 63 73
+    ]
 }
 
 #[inline]
@@ -108,37 +147,32 @@ pub unsafe fn highbd_transpose8x8_low_sse2(x0: *const __m128i, x1: *const __m128
                                            x6: *const __m128i, x7: *const __m128i,
                                            d0: *mut __m128i, d1: *mut __m128i,
                                            d2: *mut __m128i, d3: *mut __m128i) {
-    let w0: __m128i;
-    let w1: __m128i;
-    let w2: __m128i;
-    let w3: __m128i;
-    let mut ww0: __m128i;
-    let mut ww1: __m128i;
-    // x0 00 01 02 03 04 05 06 07
-    // x1 10 11 12 13 14 15 16 17
-    // x2 20 21 22 23 24 25 26 27
-    // x3 30 31 32 33 34 35 36 37
-    // x4 40 41 42 43 44 45 46 47
-    // x5 50 51 52 53 54 55 56 57
-    // x6 60 61 62 63 64 65 66 67
-    // x7 70 71 72 73 74 75 76 77
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
+    // reference valid, aligned `__m128i` values.
+    let [r0, r1, r2, r3] = highbd_transpose8x8_low_sse2_val([*x0, *x1, *x2, *x3, *x4, *x5, *x6, *x7]);
+    *d0 = r0;
+    *d1 = r1;
+    *d2 = r2;
+    *d3 = r3;
+}
 
-    w0 = _mm_unpacklo_epi16(*x0, *x1); // 00 10 01 11 02 12 03 13
-    w1 = _mm_unpacklo_epi16(*x2, *x3); // 20 30 21 31 22 32 23 33
-    w2 = _mm_unpacklo_epi16(*x4, *x5); // 40 50 41 51 42 52 43 53
-    w3 = _mm_unpacklo_epi16(*x6, *x7); // 60 70 61 71 62 72 63 73
-
-    ww0 = _mm_unpacklo_epi32(w0, w1); // 00 10 20 30 01 11 21 31
-    ww1 = _mm_unpacklo_epi32(w2, w3); // 40 50 60 70 41 51 61 71
-
-    *d0 = _mm_unpacklo_epi64(ww0, ww1); // 00 10 20 30 40 50 60 70
-    *d1 = _mm_unpackhi_epi64(ww0, ww1); // 01 11 21 31 41 51 61 71
-
-    ww0 = _mm_unpackhi_epi32(w0, w1); // 02 12 22 32 03 13 23 33
-    ww1 = _mm_unpackhi_epi32(w2, w3); // 42 52 62 72 43 53 63 73
-
-    *d2 = _mm_unpacklo_epi64(ww0, ww1); // 02 12 22 32 42 52 62 72
-    *d3 = _mm_unpackhi_epi64(ww0, ww1); // 03 13 23 33 43 53 63 73
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn highbd_transpose8x8_high_sse2_val(x: [__m128i; 8]) -> [__m128i; 4] {
+    let w0 = _mm_unpackhi_epi16(x[0], x[1]); // 04 14 05 15 06 16 07 17
+    let w1 = _mm_unpackhi_epi16(x[2], x[3]); // 24 34 25 35 26 36 27 37
+    let w2 = _mm_unpackhi_epi16(x[4], x[5]); // 44 54 45 55 46 56 47 57
+    let w3 = _mm_unpackhi_epi16(x[6], x[7]); // 64 74 65 75 66 76 67 77
+    let ww0 = _mm_unpacklo_epi32(w0, w1); // 04 14 24 34 05 15 25 35
+    let ww1 = _mm_unpacklo_epi32(w2, w3); // 44 54 64 74 45 55 65 75
+    let ww2 = _mm_unpackhi_epi32(w0, w1); // 06 16 26 36 07 17 27 37
+    let ww3 = _mm_unpackhi_epi32(w2, w3); // 46 56 66 76 47 57 67 77
+    [
+        _mm_unpacklo_epi64(ww0, ww1), // 04 14 24 34 44 54 64 74
+        _mm_unpackhi_epi64(ww0, ww1), // 05 15 25 35 45 55 65 75
+        _mm_unpacklo_epi64(ww2, ww3), // 06 16 26 36 46 56 66 76
+        _mm_unpackhi_epi64(ww2, ww3), // 07 17 27 37 47 57 67 77
+    ]
 }
 
 #[inline]
@@ -150,36 +184,21 @@ pub unsafe fn highbd_transpose8x8_high_sse2(x0: *const __m128i, x1: *const __m12
                                             x6: *const __m128i, x7: *const __m128i,
                                             d4: *mut __m128i, d5: *mut __m128i,
                                             d6: *mut __m128i, d7: *mut __m128i) {
-    let w0: __m128i;
-    let w1: __m128i;
-    let w2: __m128i;
-    let w3: __m128i;
-    let mut ww0: __m128i;
-    let mut ww1: __m128i;
-    // x0 00 01 02 03 04 05 06 07
-    // x1 10 11 12 13 14 15 16 17
-    // x2 20 21 22 23 24 25 26 27
-    // x3 30 31 32 33 34 35 36 37
-    // x4 40 41 42 43 44 45 46 47
-    // x5 50 51 52 53 54 55 56 57
-    // x6 60 61 62 63 64 65 66 67
-    // x7 70 71 72 73 74 75 76 77
-    w0 = _mm_unpackhi_epi16(*x0, *x1); // 04 14 05 15 06 16 07 17
-    w1 = _mm_unpackhi_epi16(*x2, *x3); // 24 34 25 35 26 36 27 37
-    w2 = _mm_unpackhi_epi16(*x4, *x5); // 44 54 45 55 46 56 47 57
-    w3 = _mm_unpackhi_epi16(*x6, *x7); // 64 74 65 75 66 76 67 77
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
+    // reference valid, aligned `__m128i` values.
+    let [r4, r5, r6, r7] = highbd_transpose8x8_high_sse2_val([*x0, *x1, *x2, *x3, *x4, *x5, *x6, *x7]);
+    *d4 = r4;
+    *d5 = r5;
+    *d6 = r6;
+    *d7 = r7;
+}
 
-    ww0 = _mm_unpacklo_epi32(w0, w1); // 04 14 24 34 05 15 25 35
-    ww1 = _mm_unpacklo_epi32(w2, w3); // 44 54 64 74 45 55 65 75
-
-    *d4 = _mm_unpacklo_epi64(ww0, ww1); // 04 14 24 34 44 54 64 74
-    *d5 = _mm_unpackhi_epi64(ww0, ww1); // 05 15 25 35 45 55 65 75
-
-    ww0 = _mm_unpackhi_epi32(w0, w1); // 06 16 26 36 07 17 27 37
-    ww1 = _mm_unpackhi_epi32(w2, w3); // 46 56 66 76 47 57 67 77
-
-    *d6 = _mm_unpacklo_epi64(ww0, ww1); // 06 16 26 36 46 56 66 76
-    *d7 = _mm_unpackhi_epi64(ww0, ww1); // 07 17 27 37 47 57 67 77
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn highbd_transpose8x8_sse2_val(x: [__m128i; 8]) -> [__m128i; 8] {
+    let [r0, r1, r2, r3] = highbd_transpose8x8_low_sse2_val(x);
+    let [r4, r5, r6, r7] = highbd_transpose8x8_high_sse2_val(x);
+    [r0, r1, r2, r3, r4, r5, r6, r7]
 }
 
 // here in and out pointers (x and d) should be different! we don't store their
@@ -194,6 +213,8 @@ pub unsafe fn highbd_transpose8x8_sse2(x0: *const __m128i, x1: *const __m128i,
                                        d0: *mut __m128i, d1: *mut __m128i, d2: *mut __m128i,
                                        d3: *mut __m128i, d4: *mut __m128i, d5: *mut __m128i,
                                        d6: *mut __m128i, d7: *mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and input/output pointers
+    // reference valid, aligned `__m128i` values.
     highbd_transpose8x8_low_sse2(x0, x1, x2, x3, x4, x5, x6, x7, d0, d1, d2, d3);
     highbd_transpose8x8_high_sse2(x0, x1, x2, x3, x4, x5, x6, x7, d4, d5, d6, d7);
 }

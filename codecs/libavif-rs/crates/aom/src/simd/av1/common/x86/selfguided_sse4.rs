@@ -52,6 +52,7 @@ use core::arch::x86_64::*;
 #[inline]
 #[target_feature(enable = "sse4.1")]
 unsafe fn xx_load_extend_8_32(p: *const core::ffi::c_void) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`p`) are valid for the region and alignment accessed by `xx_load_extend_8_32`.
     return _mm_cvtepu8_epi32(xx_loadl_32(p));
 }
 
@@ -60,6 +61,7 @@ unsafe fn xx_load_extend_8_32(p: *const core::ffi::c_void) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 unsafe fn xx_load_extend_16_32(p: *const core::ffi::c_void) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`p`) are valid for the region and alignment accessed by `xx_load_extend_16_32`.
     return _mm_cvtepu16_epi32(xx_loadl_64(p));
 }
 
@@ -68,7 +70,7 @@ unsafe fn xx_load_extend_16_32(p: *const core::ffi::c_void) -> __m128i {
 // x0+x1+x2+x3
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn scan_32(x: __m128i) -> __m128i {
+fn scan_32(x: __m128i) -> __m128i {
     let x01: __m128i = _mm_add_epi32(x, _mm_slli_si128::<4>(x));
     return _mm_add_epi32(x01, _mm_slli_si128::<8>(x01));
 }
@@ -81,6 +83,19 @@ unsafe fn scan_32(x: __m128i) -> __m128i {
 // of 4.
 #[inline]
 #[target_feature(enable = "sse4.1")]
+fn integral_images_simd_1(_in128: [__m128i; 5], row1_out: &mut __m128i, row2_out: &mut __m128i) {
+    let [above1, above2, ldiff1, ldiff2, x1] = _in128;
+    let x2: __m128i = _mm_madd_epi16(x1, x1);
+    let sc1: __m128i = scan_32(x1);
+    let sc2: __m128i = scan_32(x2);
+    let row1: __m128i = _mm_add_epi32(_mm_add_epi32(sc1, above1), ldiff1);
+    let row2: __m128i = _mm_add_epi32(_mm_add_epi32(sc2, above2), ldiff2);
+    *row1_out = row1;
+    *row2_out = row2;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
 unsafe fn integral_images(
     src: *const u8,
     src_stride: i32,
@@ -90,6 +105,7 @@ unsafe fn integral_images(
     B: *mut i32,
     buf_stride: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`src`, `A`, `B`) are valid for the region and alignment accessed by `integral_images`.
     // Write out the zero top row
     core::ptr::write_bytes(
         A as *mut u8,
@@ -122,11 +138,9 @@ unsafe fn integral_images(
             let x1: __m128i =
                 xx_load_extend_8_32(src.offset(j as isize).offset((i * src_stride) as isize)
                     as *const core::ffi::c_void);
-            let x2: __m128i = _mm_madd_epi16(x1, x1);
-            let sc1: __m128i = scan_32(x1);
-            let sc2: __m128i = scan_32(x2);
-            let row1: __m128i = _mm_add_epi32(_mm_add_epi32(sc1, above1), ldiff1);
-            let row2: __m128i = _mm_add_epi32(_mm_add_epi32(sc2, above2), ldiff2);
+            let mut row1: __m128i = _mm_setzero_si128();
+            let mut row2: __m128i = _mm_setzero_si128();
+            integral_images_simd_1([above1, above2, ldiff1, ldiff2, x1], &mut row1, &mut row2);
             xx_store_128(
                 B.offset(ABj as isize)
                     .offset(((i + 1) * buf_stride) as isize)
@@ -160,6 +174,7 @@ unsafe fn integral_images_highbd(
     B: *mut i32,
     buf_stride: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`src`, `A`, `B`) are valid for the region and alignment accessed by `integral_images_highbd`.
     // Write out the zero top row
     core::ptr::write_bytes(
         A as *mut u8,
@@ -192,11 +207,9 @@ unsafe fn integral_images_highbd(
             let x1: __m128i =
                 xx_load_extend_16_32(src.offset(j as isize).offset((i * src_stride) as isize)
                     as *const core::ffi::c_void);
-            let x2: __m128i = _mm_madd_epi16(x1, x1);
-            let sc1: __m128i = scan_32(x1);
-            let sc2: __m128i = scan_32(x2);
-            let row1: __m128i = _mm_add_epi32(_mm_add_epi32(sc1, above1), ldiff1);
-            let row2: __m128i = _mm_add_epi32(_mm_add_epi32(sc2, above2), ldiff2);
+            let mut row1: __m128i = _mm_setzero_si128();
+            let mut row2: __m128i = _mm_setzero_si128();
+            integral_images_simd_1([above1, above2, ldiff1, ldiff2, x1], &mut row1, &mut row2);
             xx_store_128(
                 B.offset(ABj as isize)
                     .offset(((i + 1) * buf_stride) as isize)
@@ -221,6 +234,7 @@ unsafe fn integral_images_highbd(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 unsafe fn boxsum_from_ii(ii: *const i32, stride: i32, r: i32) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`ii`) are valid for the region and alignment accessed by `boxsum_from_ii`.
     let tl: __m128i = xx_loadu_128(
         ii.offset(-((r + 1) as isize))
             .offset(-(((r + 1) * stride) as isize)) as *const core::ffi::c_void,
@@ -242,13 +256,13 @@ unsafe fn boxsum_from_ii(ii: *const i32, stride: i32, r: i32) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn round_for_shift(shift: u32) -> __m128i {
+fn round_for_shift(shift: u32) -> __m128i {
     return _mm_set1_epi32((1 << shift) >> 1);
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn compute_p(sum1: __m128i, sum2: __m128i, bit_depth: i32, n: i32) -> __m128i {
+fn compute_p(sum1: __m128i, sum2: __m128i, bit_depth: i32, n: i32) -> __m128i {
     let mut an: __m128i;
     let mut bb: __m128i;
     if bit_depth > 8 {
@@ -274,6 +288,73 @@ unsafe fn compute_p(sum1: __m128i, sum2: __m128i, bit_depth: i32, n: i32) -> __m
 // on the sides. A, B, C, D point at logical position (0, 0).
 #[inline]
 #[target_feature(enable = "sse4.1")]
+fn calc_ab_simd_1(mask: &mut [__m128i; 4], ones32: __m128i) {
+    for idx in 0..4 {
+        let shift: __m128i = _mm_cvtsi32_si128(8 * (4 - idx));
+        mask[idx as usize] = _mm_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn calc_ab_simd_2(
+    j: i32,
+    mask: &[__m128i; 4],
+    sum1_out: &mut __m128i,
+    sum2_out: &mut __m128i,
+    width: i32,
+) {
+    let mut sum1: __m128i = *sum1_out;
+    let mut sum2: __m128i = *sum2_out;
+    // When width + 2 isn't a multiple of 4, sum1 and sum2 will contain
+    // some uninitialised data in their upper words. We use a mask to
+    // ensure that these bits are set to 0.
+    let mut idx: i32 = if 4 < width + 1 - j { 4 } else { width + 1 - j };
+    debug_assert!(idx >= 1);
+    if idx < 4 {
+        sum1 = _mm_and_si128(mask[idx as usize], sum1);
+        sum2 = _mm_and_si128(mask[idx as usize], sum2);
+    }
+    *sum1_out = sum1;
+    *sum2_out = sum2;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn calc_ab_simd_3(bit_depth: i32, n: i32, _in128: [__m128i; 4], a_res_out: &mut __m128i) {
+    let [rnd_z, s, sum1, sum2] = _in128;
+    let p: __m128i = compute_p(sum1, sum2, bit_depth, n);
+    let z: __m128i = _mm_min_epi32(
+        _mm_srli_epi32::<{ 20 }>(_mm_add_epi32(_mm_mullo_epi32(p, s), rnd_z)),
+        _mm_set1_epi32(255),
+    );
+    // 'Gather' type instructions are not available pre-AVX2, so synthesize a
+    // gather using scalar loads.
+    let a_res: __m128i = _mm_set_epi32(
+        av1_x_by_xplus1[_mm_extract_epi32::<3>(z) as usize],
+        av1_x_by_xplus1[_mm_extract_epi32::<2>(z) as usize],
+        av1_x_by_xplus1[_mm_extract_epi32::<1>(z) as usize],
+        av1_x_by_xplus1[_mm_extract_epi32::<0>(z) as usize],
+    );
+    *a_res_out = a_res;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn calc_ab_simd_4(_in128: [__m128i; 4], b_res_out: &mut __m128i) {
+    let [a_res, one_over_n, rnd_res, sum1] = _in128;
+    let a_complement: __m128i = _mm_sub_epi32(_mm_set1_epi32(1 << 8), a_res);
+    // sum1 might have lanes greater than 2^15, so we can't use madd to do
+    // multiplication involving sum1. However, a_complement and one_over_n
+    // are both less than 256, so we can multiply them first.
+    let a_comp_over_n: __m128i = _mm_madd_epi16(a_complement, one_over_n);
+    let b_int: __m128i = _mm_mullo_epi32(a_comp_over_n, sum1);
+    let b_res: __m128i = _mm_srli_epi32::<{ 12 }>(_mm_add_epi32(b_int, rnd_res));
+    *b_res_out = b_res;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
 unsafe fn calc_ab(
     A: *mut i32,
     B: *mut i32,
@@ -286,6 +367,7 @@ unsafe fn calc_ab(
     sgr_params_idx: i32,
     radius_idx: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`A`, `B`, `C`, `D`) are valid for the region and alignment accessed by `calc_ab`.
     let mut params: *const sgr_params_type =
         av1_sgr_params.as_ptr().offset(sgr_params_idx as isize);
     let r: i32 = (*params).r[radius_idx as usize];
@@ -297,50 +379,23 @@ unsafe fn calc_ab(
     let rnd_res: __m128i = round_for_shift(12);
     // Set up masks
     let ones32: __m128i = _mm_set_epi32(0, 0, !0, !0);
-    let mut mask: [__m128i; 4] = core::mem::zeroed();
-    for idx in 0..4 {
-        let shift: __m128i = _mm_cvtsi32_si128(8 * (4 - idx));
-        mask[idx as usize] = _mm_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
-    }
+    let mut mask: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    calc_ab_simd_1(&mut mask, ones32);
     for i in -1..height + 1 {
         for j in (-1..width + 1).step_by(4) {
             let mut Cij: *const i32 = C.offset((i * buf_stride) as isize).offset(j as isize);
             let mut Dij: *const i32 = D.offset((i * buf_stride) as isize).offset(j as isize);
             let mut sum1: __m128i = boxsum_from_ii(Dij, buf_stride, r);
             let mut sum2: __m128i = boxsum_from_ii(Cij, buf_stride, r);
-            // When width + 2 isn't a multiple of 4, sum1 and sum2 will contain
-            // some uninitialised data in their upper words. We use a mask to
-            // ensure that these bits are set to 0.
-            let mut idx: i32 = if 4 < width + 1 - j { 4 } else { width + 1 - j };
-            debug_assert!(idx >= 1);
-            if idx < 4 {
-                sum1 = _mm_and_si128(mask[idx as usize], sum1);
-                sum2 = _mm_and_si128(mask[idx as usize], sum2);
-            }
-            let p: __m128i = compute_p(sum1, sum2, bit_depth, n);
-            let z: __m128i = _mm_min_epi32(
-                _mm_srli_epi32::<{ 20 }>(_mm_add_epi32(_mm_mullo_epi32(p, s), rnd_z)),
-                _mm_set1_epi32(255),
-            );
-            // 'Gather' type instructions are not available pre-AVX2, so synthesize a
-            // gather using scalar loads.
-            let a_res: __m128i = _mm_set_epi32(
-                av1_x_by_xplus1[_mm_extract_epi32::<3>(z) as usize],
-                av1_x_by_xplus1[_mm_extract_epi32::<2>(z) as usize],
-                av1_x_by_xplus1[_mm_extract_epi32::<1>(z) as usize],
-                av1_x_by_xplus1[_mm_extract_epi32::<0>(z) as usize],
-            );
+            calc_ab_simd_2(j, &mask, &mut sum1, &mut sum2, width);
+            let mut a_res: __m128i = _mm_setzero_si128();
+            calc_ab_simd_3(bit_depth, n, [rnd_z, s, sum1, sum2], &mut a_res);
             xx_storeu_128(
                 A.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 a_res,
             );
-            let a_complement: __m128i = _mm_sub_epi32(_mm_set1_epi32(1 << 8), a_res);
-            // sum1 might have lanes greater than 2^15, so we can't use madd to do
-            // multiplication involving sum1. However, a_complement and one_over_n
-            // are both less than 256, so we can multiply them first.
-            let a_comp_over_n: __m128i = _mm_madd_epi16(a_complement, one_over_n);
-            let b_int: __m128i = _mm_mullo_epi32(a_comp_over_n, sum1);
-            let b_res: __m128i = _mm_srli_epi32::<{ 12 }>(_mm_add_epi32(b_int, rnd_res));
+            let mut b_res: __m128i = _mm_setzero_si128();
+            calc_ab_simd_4([a_res, one_over_n, rnd_res, sum1], &mut b_res);
             xx_storeu_128(
                 B.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 b_res,
@@ -368,6 +423,7 @@ unsafe fn calc_ab(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 unsafe fn cross_sum(buf: *const i32, stride: i32) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum`.
     let xtl: __m128i =
         xx_loadu_128(buf.offset(-1).offset(-(stride as isize)) as *const core::ffi::c_void);
     let xt: __m128i = xx_loadu_128(buf.offset(-(stride as isize)) as *const core::ffi::c_void);
@@ -396,6 +452,20 @@ unsafe fn cross_sum(buf: *const i32, stride: i32) -> __m128i {
 // across A, B with "cross sums" (see cross_sum implementation above).
 #[inline]
 #[target_feature(enable = "sse4.1")]
+fn final_filter_simd_1(highbd: i32, nb: i32, _in128: [__m128i; 4], w_out: &mut __m128i) {
+    let [a, b, raw, rounding] = _in128;
+    let src: __m128i = if highbd != 0 {
+        _mm_cvtepu16_epi32(raw)
+    } else {
+        _mm_cvtepu8_epi32(raw)
+    };
+    let mut v: __m128i = _mm_add_epi32(_mm_madd_epi16(a, src), b);
+    let mut w: __m128i = _mm_sra_epi32(_mm_add_epi32(v, rounding), _mm_cvtsi32_si128(8 + nb - 4));
+    *w_out = w;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
 unsafe fn final_filter(
     dst: *mut i32,
     dst_stride: i32,
@@ -408,6 +478,7 @@ unsafe fn final_filter(
     height: i32,
     highbd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter`.
     let nb: i32 = 5;
     let rounding: __m128i = round_for_shift((8 + nb - 4) as u32);
     let mut dgd_real: *const u8 = if highbd != 0 {
@@ -428,14 +499,8 @@ unsafe fn final_filter(
             let raw: __m128i =
                 xx_loadl_64(dgd_real.offset(((i * dgd_stride + j) << highbd) as isize)
                     as *const core::ffi::c_void);
-            let src: __m128i = if highbd != 0 {
-                _mm_cvtepu16_epi32(raw)
-            } else {
-                _mm_cvtepu8_epi32(raw)
-            };
-            let mut v: __m128i = _mm_add_epi32(_mm_madd_epi16(a, src), b);
-            let mut w: __m128i =
-                _mm_sra_epi32(_mm_add_epi32(v, rounding), _mm_cvtsi32_si128(8 + nb - 4));
+            let mut w: __m128i = _mm_setzero_si128();
+            final_filter_simd_1(highbd, nb, [a, b, raw, rounding], &mut w);
             xx_storeu_128(
                 dst.offset((i * dst_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 w,
@@ -447,6 +512,25 @@ unsafe fn final_filter(
 // Assumes that C, D are integral images for the original buffer which has been
 // extended to have a padding of SGRPROJ_BORDER_VERT/SGRPROJ_BORDER_HORZ pixels
 // on the sides. A, B, C, D point at logical position (0, 0).
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn calc_ab_fast_simd_1(
+    idx: i32,
+    mask: &[__m128i; 4],
+    sum1_out: &mut __m128i,
+    sum2_out: &mut __m128i,
+) {
+    let mut sum1: __m128i = *sum1_out;
+    let mut sum2: __m128i = *sum2_out;
+    debug_assert!(idx >= 1);
+    if idx < 4 {
+        sum1 = _mm_and_si128(mask[idx as usize], sum1);
+        sum2 = _mm_and_si128(mask[idx as usize], sum2);
+    }
+    *sum1_out = sum1;
+    *sum2_out = sum2;
+}
+
 #[inline]
 #[target_feature(enable = "sse4.1")]
 unsafe fn calc_ab_fast(
@@ -461,6 +545,7 @@ unsafe fn calc_ab_fast(
     sgr_params_idx: i32,
     radius_idx: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`A`, `B`, `C`, `D`) are valid for the region and alignment accessed by `calc_ab_fast`.
     let mut params: *const sgr_params_type =
         av1_sgr_params.as_ptr().offset(sgr_params_idx as isize);
     let r: i32 = (*params).r[radius_idx as usize];
@@ -472,11 +557,8 @@ unsafe fn calc_ab_fast(
     let rnd_res: __m128i = round_for_shift(12);
     // Set up masks
     let ones32: __m128i = _mm_set_epi32(0, 0, !0, !0);
-    let mut mask: [__m128i; 4] = core::mem::zeroed();
-    for idx in 0..4 {
-        let shift: __m128i = _mm_cvtsi32_si128(8 * (4 - idx));
-        mask[idx as usize] = _mm_cvtepi8_epi32(_mm_srl_epi64(ones32, shift));
-    }
+    let mut mask: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    calc_ab_simd_1(&mut mask, ones32);
     for i in (-1..height + 1).step_by(2) {
         for j in (-1..width + 1).step_by(4) {
             let mut Cij: *const i32 = C.offset((i * buf_stride) as isize).offset(j as isize);
@@ -487,35 +569,15 @@ unsafe fn calc_ab_fast(
             // some uninitialised data in their upper words. We use a mask to
             // ensure that these bits are set to 0.
             let mut idx: i32 = if 4 < width + 1 - j { 4 } else { width + 1 - j };
-            debug_assert!(idx >= 1);
-            if idx < 4 {
-                sum1 = _mm_and_si128(mask[idx as usize], sum1);
-                sum2 = _mm_and_si128(mask[idx as usize], sum2);
-            }
-            let p: __m128i = compute_p(sum1, sum2, bit_depth, n);
-            let z: __m128i = _mm_min_epi32(
-                _mm_srli_epi32::<{ 20 }>(_mm_add_epi32(_mm_mullo_epi32(p, s), rnd_z)),
-                _mm_set1_epi32(255),
-            );
-            // 'Gather' type instructions are not available pre-AVX2, so synthesize a
-            // gather using scalar loads.
-            let a_res: __m128i = _mm_set_epi32(
-                av1_x_by_xplus1[_mm_extract_epi32::<3>(z) as usize],
-                av1_x_by_xplus1[_mm_extract_epi32::<2>(z) as usize],
-                av1_x_by_xplus1[_mm_extract_epi32::<1>(z) as usize],
-                av1_x_by_xplus1[_mm_extract_epi32::<0>(z) as usize],
-            );
+            calc_ab_fast_simd_1(idx, &mask, &mut sum1, &mut sum2);
+            let mut a_res: __m128i = _mm_setzero_si128();
+            calc_ab_simd_3(bit_depth, n, [rnd_z, s, sum1, sum2], &mut a_res);
             xx_storeu_128(
                 A.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 a_res,
             );
-            let a_complement: __m128i = _mm_sub_epi32(_mm_set1_epi32(1 << 8), a_res);
-            // sum1 might have lanes greater than 2^15, so we can't use madd to do
-            // multiplication involving sum1. However, a_complement and one_over_n
-            // are both less than 256, so we can multiply them first.
-            let a_comp_over_n: __m128i = _mm_madd_epi16(a_complement, one_over_n);
-            let b_int: __m128i = _mm_mullo_epi32(a_comp_over_n, sum1);
-            let b_res: __m128i = _mm_srli_epi32::<{ 12 }>(_mm_add_epi32(b_int, rnd_res));
+            let mut b_res: __m128i = _mm_setzero_si128();
+            calc_ab_simd_4([a_res, one_over_n, rnd_res, sum1], &mut b_res);
             xx_storeu_128(
                 B.offset((i * buf_stride) as isize).offset(j as isize) as *mut core::ffi::c_void,
                 b_res,
@@ -544,6 +606,7 @@ unsafe fn calc_ab_fast(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 unsafe fn cross_sum_fast_even_row(buf: *const i32, stride: i32) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum_fast_even_row`.
     let xtl: __m128i =
         xx_loadu_128(buf.offset(-1).offset(-(stride as isize)) as *const core::ffi::c_void);
     let xt: __m128i = xx_loadu_128(buf.offset(-(stride as isize)) as *const core::ffi::c_void);
@@ -581,6 +644,7 @@ unsafe fn cross_sum_fast_even_row(buf: *const i32, stride: i32) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 unsafe fn cross_sum_fast_odd_row(buf: *const i32) -> __m128i {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`buf`) are valid for the region and alignment accessed by `cross_sum_fast_odd_row`.
     let xl: __m128i = xx_loadu_128(buf.offset(-1) as *const core::ffi::c_void);
     let x: __m128i = xx_loadu_128(buf as *const core::ffi::c_void);
     let xr: __m128i = xx_loadu_128(buf.offset(1) as *const core::ffi::c_void);
@@ -598,6 +662,34 @@ unsafe fn cross_sum_fast_odd_row(buf: *const i32) -> __m128i {
 // implementations above).
 #[inline]
 #[target_feature(enable = "sse4.1")]
+fn final_filter_fast_simd_1(highbd: i32, nb0: i32, _in128: [__m128i; 4], w_out: &mut __m128i) {
+    let [a, b, raw, rounding0] = _in128;
+    let src: __m128i = if highbd != 0 {
+        _mm_cvtepu16_epi32(raw)
+    } else {
+        _mm_cvtepu8_epi32(raw)
+    };
+    let mut v: __m128i = _mm_add_epi32(_mm_madd_epi16(a, src), b);
+    let mut w: __m128i = _mm_sra_epi32(_mm_add_epi32(v, rounding0), _mm_cvtsi32_si128(8 + nb0 - 4));
+    *w_out = w;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn final_filter_fast_simd_2(highbd: i32, nb1: i32, _in128: [__m128i; 4], w_out: &mut __m128i) {
+    let [a, b, raw, rounding1] = _in128;
+    let src: __m128i = if highbd != 0 {
+        _mm_cvtepu16_epi32(raw)
+    } else {
+        _mm_cvtepu8_epi32(raw)
+    };
+    let mut v: __m128i = _mm_add_epi32(_mm_madd_epi16(a, src), b);
+    let mut w: __m128i = _mm_sra_epi32(_mm_add_epi32(v, rounding1), _mm_cvtsi32_si128(8 + nb1 - 4));
+    *w_out = w;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
 unsafe fn final_filter_fast(
     dst: *mut i32,
     dst_stride: i32,
@@ -610,6 +702,7 @@ unsafe fn final_filter_fast(
     height: i32,
     highbd: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dst`, `A`, `B`, `dgd8`) are valid for the region and alignment accessed by `final_filter_fast`.
     let nb0: i32 = 5;
     let nb1: i32 = 4;
     let rounding0: __m128i = round_for_shift((8 + nb0 - 4) as u32);
@@ -634,14 +727,8 @@ unsafe fn final_filter_fast(
                 let raw: __m128i =
                     xx_loadl_64(dgd_real.offset(((i * dgd_stride + j) << highbd) as isize)
                         as *const core::ffi::c_void);
-                let src: __m128i = if highbd != 0 {
-                    _mm_cvtepu16_epi32(raw)
-                } else {
-                    _mm_cvtepu8_epi32(raw)
-                };
-                let mut v: __m128i = _mm_add_epi32(_mm_madd_epi16(a, src), b);
-                let mut w: __m128i =
-                    _mm_sra_epi32(_mm_add_epi32(v, rounding0), _mm_cvtsi32_si128(8 + nb0 - 4));
+                let mut w: __m128i = _mm_setzero_si128();
+                final_filter_fast_simd_1(highbd, nb0, [a, b, raw, rounding0], &mut w);
                 xx_storeu_128(
                     dst.offset((i * dst_stride) as isize).offset(j as isize)
                         as *mut core::ffi::c_void,
@@ -658,14 +745,8 @@ unsafe fn final_filter_fast(
                 let raw: __m128i =
                     xx_loadl_64(dgd_real.offset(((i * dgd_stride + j) << highbd) as isize)
                         as *const core::ffi::c_void);
-                let src: __m128i = if highbd != 0 {
-                    _mm_cvtepu16_epi32(raw)
-                } else {
-                    _mm_cvtepu8_epi32(raw)
-                };
-                let mut v: __m128i = _mm_add_epi32(_mm_madd_epi16(a, src), b);
-                let mut w: __m128i =
-                    _mm_sra_epi32(_mm_add_epi32(v, rounding1), _mm_cvtsi32_si128(8 + nb1 - 4));
+                let mut w: __m128i = _mm_setzero_si128();
+                final_filter_fast_simd_2(highbd, nb1, [a, b, raw, rounding1], &mut w);
                 xx_storeu_128(
                     dst.offset((i * dst_stride) as isize).offset(j as isize)
                         as *mut core::ffi::c_void,
@@ -689,6 +770,7 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_sse4_1(
     bit_depth: i32,
     highbd: i32,
 ) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dgd8`, `flt0`, `flt1`) are valid for the region and alignment accessed by `av1_selfguided_restoration_sse4_1`.
     let mut buf: *mut i32 = aom_memalign(
         16,
         4 * core::mem::size_of::<i32>() * ((64 + 3 * 2 + 20) * (64 + 3 * 2 + 20)) as usize,
@@ -818,6 +900,17 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_sse4_1(
     return 0;
 }
 
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn av1_apply_selfguided_restoration_sse4_1_simd_1(src: __m128i, _esc128: &mut [__m128i; 4]) {
+    let u: __m128i = _mm_slli_epi16::<{ 4 }>(src);
+    let u_0: __m128i = _mm_cvtepu16_epi32(u);
+    let u_1: __m128i = _mm_cvtepu16_epi32(_mm_srli_si128::<8>(u));
+    let mut v_0: __m128i = _mm_slli_epi32::<{ 7 }>(u_0);
+    let mut v_1: __m128i = _mm_slli_epi32::<{ 7 }>(u_1);
+    *_esc128 = [u_0, u_1, v_0, v_1];
+}
+
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_sse4_1(
     dat8: *const u8,
@@ -832,6 +925,7 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_sse4_1(
     bit_depth: i32,
     highbd: i32,
 ) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`dat8`, `xqd`, `dst8`, `tmpbuf`) are valid for the region and alignment accessed by `av1_apply_selfguided_restoration_sse4_1`.
     let mut flt0: *mut i32 = tmpbuf;
     let mut flt1: *mut i32 =
         flt0.offset(((256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8)) as isize);
@@ -843,7 +937,7 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_sse4_1(
         return ret;
     }
     let mut params: *const sgr_params_type = av1_sgr_params.as_ptr().offset(eps as isize);
-    let mut xq: [i32; 2] = core::mem::zeroed();
+    let mut xq: [i32; 2] = [0; 2];
     av1_decode_xq(xqd, xq.as_mut_ptr(), params);
     let mut xq0: __m128i = _mm_set1_epi32(xq[0]);
     let mut xq1: __m128i = _mm_set1_epi32(xq[1]);
@@ -853,18 +947,16 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_sse4_1(
             let k: i32 = i * width + j;
             let m: i32 = i * dst_stride + j;
             let mut dat8ij: *const u8 = dat8.offset((i * stride) as isize).offset(j as isize);
-            let mut src: __m128i;
+            let mut src: __m128i = _mm_setzero_si128();
             if highbd != 0 {
                 src =
                     xx_loadu_128(((dat8ij as usize) << 1) as *mut u16 as *const core::ffi::c_void);
             } else {
                 src = _mm_cvtepu8_epi16(xx_loadl_64(dat8ij as *const core::ffi::c_void));
             }
-            let u: __m128i = _mm_slli_epi16::<{ 4 }>(src);
-            let u_0: __m128i = _mm_cvtepu16_epi32(u);
-            let u_1: __m128i = _mm_cvtepu16_epi32(_mm_srli_si128::<8>(u));
-            let mut v_0: __m128i = _mm_slli_epi32::<{ 7 }>(u_0);
-            let mut v_1: __m128i = _mm_slli_epi32::<{ 7 }>(u_1);
+            let mut _esc128 = [_mm_setzero_si128(); 4];
+            av1_apply_selfguided_restoration_sse4_1_simd_1(src, &mut _esc128);
+            let [mut u_0, mut u_1, mut v_0, mut v_1] = _esc128;
             if (*params).r[0] > 0 {
                 let f1_0: __m128i = _mm_sub_epi32(
                     xx_loadu_128(flt0.offset(k as isize) as *const core::ffi::c_void),

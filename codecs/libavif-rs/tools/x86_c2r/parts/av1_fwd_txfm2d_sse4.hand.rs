@@ -67,6 +67,9 @@ struct Aligned16<T>(T);
 unsafe fn int16_array_with_stride_to_int32_array_without_stride(input: *const i16, stride: i32,
                                                                 output: *mut i32,
                                                                 txfm1d_size: i32) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `input` is valid for
+    // `txfm1d_size` rows of length `txfm1d_size` at `stride`, and `output` is valid
+    // for `txfm1d_size * txfm1d_size` `i32` elements.
     let mut r: i32;
     let mut c: i32;
     r = 0;
@@ -86,6 +89,8 @@ type TxfmFuncSSE2 = Option<unsafe fn(*mut __m128i, *mut __m128i, i8, *const i8)>
 #[target_feature(enable = "sse4.1")]
 unsafe fn fdct32_sse4_1(input: *mut __m128i, output: *mut __m128i, cos_bit: i8,
                         stage_range: *const i8) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and `input`/`output` point
+    // to valid, aligned 32x32 transform buffers (256 `__m128i` vectors).
     let txfm_size: i32 = 32;
     let num_per_128: i32 = 4;
     let col_num: i32 = txfm_size / num_per_128;
@@ -102,6 +107,8 @@ unsafe fn fdct32_sse4_1(input: *mut __m128i, output: *mut __m128i, cos_bit: i8,
 #[target_feature(enable = "sse4.1")]
 unsafe fn fdct64_new_sse4_1(input: *mut __m128i, output: *mut __m128i, cos_bit: i8,
                             stage_range: *const i8) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and `input`/`output` point
+    // to valid, aligned 64x64 transform buffers (1024 `__m128i` vectors).
     let txfm_size: i32 = 64;
     let num_per_128: i32 = 4;
     let col_num: i32 = txfm_size / num_per_128;
@@ -116,6 +123,8 @@ unsafe fn fdct64_new_sse4_1(input: *mut __m128i, output: *mut __m128i, cos_bit: 
 #[target_feature(enable = "sse4.1")]
 unsafe fn idtx32x32_sse4_1(input: *mut __m128i, output: *mut __m128i, cos_bit: i8,
                            stage_range: *const i8) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and `input`/`output` point
+    // to valid, aligned 32x32 transform buffers (256 `__m128i` vectors).
     let _ = stage_range;
 
     let mut i: i32 = 0;
@@ -141,6 +150,8 @@ fn fwd_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFuncSSE2 {
 #[target_feature(enable = "sse4.1")]
 unsafe fn fwd_txfm2d_sse4_1(input: *const i16, output: *mut i32, stride: i32,
                             cfg: *const TXFM_2D_FLIP_CFG, txfm_buf: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `cfg` is a valid transform
+    // configuration, and `input`/`output`/`txfm_buf` are valid for the configured block size.
     // TODO(sarahparker) This does not currently support rectangular transforms
     // and will break without splitting txfm_size out into row and col size.
     // Rectangular transforms use c code only, so it should be ok for now.
@@ -174,6 +185,8 @@ unsafe fn fwd_txfm2d_sse4_1(input: *const i16, output: *mut i32, stride: i32,
 #[target_feature(enable = "sse4.1")]
 unsafe fn fwd_txfm2d_64x64_sse4_1(input: *const i16, output: *mut i32, stride: i32,
                                   cfg: *const TXFM_2D_FLIP_CFG, txfm_buf: *mut i32) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `cfg` is a valid 64x64
+    // transform configuration, and `input`/`output`/`txfm_buf` are valid for 64x64 blocks.
     debug_assert!((*cfg).tx_size < TX_SIZES);
     let txfm_size: i32 = tx_size_wide[(*cfg).tx_size as usize];
     let shift: *const i8 = (*cfg).shift;
@@ -210,6 +223,8 @@ unsafe fn fwd_txfm2d_64x64_sse4_1(input: *const i16, output: *mut i32, stride: i
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_sse4_1(input: *const i16, output: *mut i32,
                                                             stride: i32, tx_type: TX_TYPE,
                                                             bd: i32) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `input` is valid for a 32x32
+    // block with `stride`, and `output` is valid for 1024 aligned `i32` coefficients.
     let mut txfm_buf: Aligned16<[i32; 1024]> = Aligned16([0; 1024]);
     let mut cfg: TXFM_2D_FLIP_CFG = core::mem::zeroed();
     av1_get_fwd_txfm_cfg(tx_type, TX_32X32, &raw mut cfg);
@@ -221,6 +236,8 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_sse4_1(input: *const i16, o
 pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_sse4_1(input: *const i16, output: *mut i32,
                                                             stride: i32, tx_type: TX_TYPE,
                                                             bd: i32) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available, `input` is valid for a 64x64
+    // block with `stride`, and `output` is valid for 4096 aligned `i32` coefficients.
     let mut txfm_buf: Aligned16<[i32; 4096]> = Aligned16([0; 4096]);
     let mut cfg: TXFM_2D_FLIP_CFG = core::mem::zeroed();
     av1_get_fwd_txfm_cfg(tx_type, TX_64X64, &raw mut cfg);

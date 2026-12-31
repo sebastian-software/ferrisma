@@ -47,7 +47,7 @@ use core::arch::x86_64::*;
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn mm256_add_hi_lo_epi16(val: __m256i) -> __m128i {
+fn mm256_add_hi_lo_epi16(val: __m256i) -> __m128i {
     return _mm_add_epi16(
         _mm256_castsi256_si128(val),
         _mm256_extractf128_si256::<1>(val),
@@ -56,7 +56,7 @@ unsafe fn mm256_add_hi_lo_epi16(val: __m256i) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn mm256_add_hi_lo_epi32(val: __m256i) -> __m128i {
+fn mm256_add_hi_lo_epi32(val: __m256i) -> __m128i {
     return _mm_add_epi32(
         _mm256_castsi256_si128(val),
         _mm256_extractf128_si256::<1>(val),
@@ -65,7 +65,7 @@ unsafe fn mm256_add_hi_lo_epi32(val: __m256i) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance_kernel_avx2(src: __m256i, ref_: __m256i, sse: *mut __m256i, sum: *mut __m256i) {
+fn variance_kernel_avx2_core(src: __m256i, ref_: __m256i, sse: &mut __m256i, sum: &mut __m256i) {
     let adj_sub: __m256i = _mm256_set1_epi16(0xff01_i32 as i16); // (1,-1)
                                                                  // unpack into pairs of source and reference values
     let src_ref0: __m256i = _mm256_unpacklo_epi8(src, ref_);
@@ -82,7 +82,7 @@ unsafe fn variance_kernel_avx2(src: __m256i, ref_: __m256i, sse: *mut __m256i, s
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance_final_from_32bit_sum_avx2(vsse: __m256i, vsum: __m128i, sse: *mut u32) -> i32 {
+fn variance_final_from_32bit_sum_avx2_simd_1(vsse: __m256i, vsum: __m128i, res_out: &mut __m128i) {
     // extract the low lane and add it to the high lane
     let sse_reg_128: __m128i = mm256_add_hi_lo_epi32(vsse);
     // unpack sse and sum registers and add
@@ -91,6 +91,15 @@ unsafe fn variance_final_from_32bit_sum_avx2(vsse: __m256i, vsum: __m128i, sse: 
     let sse_sum: __m128i = _mm_add_epi32(sse_sum_lo, sse_sum_hi);
     // perform the final summation and extract the results
     let res: __m128i = _mm_add_epi32(sse_sum, _mm_srli_si128::<8>(sse_sum));
+    *res_out = res;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn variance_final_from_32bit_sum_avx2(vsse: __m256i, vsum: __m128i, sse: *mut u32) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`sse`) are valid for the region and alignment accessed by `variance_final_from_32bit_sum_avx2`.
+    let mut res: __m128i = _mm_setzero_si128();
+    variance_final_from_32bit_sum_avx2_simd_1(vsse, vsum, &mut res);
     core::ptr::write_unaligned(sse as *mut i32, _mm_cvtsi128_si32(res));
     return _mm_extract_epi32::<1>(res);
 }
@@ -99,6 +108,7 @@ unsafe fn variance_final_from_32bit_sum_avx2(vsse: __m256i, vsum: __m128i, sse: 
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn variance_final_512_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`sse`) are valid for the region and alignment accessed by `variance_final_512_avx2`.
     // extract the low lane and add it to the high lane
     let vsum_128: __m128i = mm256_add_hi_lo_epi16(vsum);
     let vsum_64: __m128i = _mm_add_epi16(vsum_128, _mm_srli_si128::<8>(vsum_128));
@@ -110,6 +120,7 @@ unsafe fn variance_final_512_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn variance_final_1024_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`sse`) are valid for the region and alignment accessed by `variance_final_1024_avx2`.
     // extract the low lane and add it to the high lane
     let vsum_128: __m128i = mm256_add_hi_lo_epi16(vsum);
     let vsum_64: __m128i = _mm_add_epi32(
@@ -121,7 +132,7 @@ unsafe fn variance_final_1024_avx2(vsse: __m256i, vsum: __m256i, sse: *mut u32) 
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn sum_to_32bit_avx2(sum: __m256i) -> __m256i {
+fn sum_to_32bit_avx2(sum: __m256i) -> __m256i {
     let sum_lo: __m256i = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(sum));
     let sum_hi: __m256i = _mm256_cvtepi16_epi32(_mm256_extractf128_si256::<1>(sum));
     return _mm256_add_epi32(sum_lo, sum_hi);
@@ -131,6 +142,7 @@ unsafe fn sum_to_32bit_avx2(sum: __m256i) -> __m256i {
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn variance_final_2048_avx2(vsse: __m256i, mut vsum: __m256i, sse: *mut u32) -> i32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`sse`) are valid for the region and alignment accessed by `variance_final_2048_avx2`.
     vsum = sum_to_32bit_avx2(vsum);
     let vsum_128: __m128i = mm256_add_hi_lo_epi32(vsum);
     return variance_final_from_32bit_sum_avx2(vsse, vsum_128, sse);
@@ -138,50 +150,60 @@ unsafe fn variance_final_2048_avx2(vsse: __m256i, mut vsum: __m256i, sse: *mut u
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance16_kernel_avx2(
+fn variance16_kernel_avx2_simd_1(sse: &mut __m256i, sum: &mut __m256i, _in128: [__m128i; 4]) {
+    let [r0, r1, s0, s1] = _in128;
+    let s: __m256i = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(s0), s1);
+    let r: __m256i = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(r0), r1);
+    variance_kernel_avx2_core(s, r, sse, sum);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn variance16_kernel_avx2_ref(
     src: *const u8,
     src_stride: i32,
     ref_: *const u8,
     ref_stride: i32,
-    sse: *mut __m256i,
-    sum: *mut __m256i,
+    sse: &mut __m256i,
+    sum: &mut __m256i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance16_kernel_avx2_ref`.
     let s0: __m128i = _mm_loadu_si128(src.offset((0 * src_stride) as isize) as *const __m128i);
     let s1: __m128i = _mm_loadu_si128(src.offset((1 * src_stride) as isize) as *const __m128i);
     let r0: __m128i = _mm_loadu_si128(ref_.offset((0 * ref_stride) as isize) as *const __m128i);
     let r1: __m128i = _mm_loadu_si128(ref_.offset((1 * ref_stride) as isize) as *const __m128i);
-    let s: __m256i = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(s0), s1);
-    let r: __m256i = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(r0), r1);
-    variance_kernel_avx2(s, r, sse, sum);
+    variance16_kernel_avx2_simd_1(sse, sum, [r0, r1, s0, s1]);
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance32_kernel_avx2(
+unsafe fn variance32_kernel_avx2_ref(
     src: *const u8,
     ref_: *const u8,
-    sse: *mut __m256i,
-    sum: *mut __m256i,
+    sse: &mut __m256i,
+    sum: &mut __m256i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance32_kernel_avx2_ref`.
     let s: __m256i = _mm256_loadu_si256(src as *const __m256i);
     let r: __m256i = _mm256_loadu_si256(ref_ as *const __m256i);
-    variance_kernel_avx2(s, r, sse, sum);
+    variance_kernel_avx2_core(s, r, sse, sum);
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance16_avx2(
+unsafe fn variance16_avx2_ref(
     mut src: *const u8,
     src_stride: i32,
     mut ref_: *const u8,
     ref_stride: i32,
     h: i32,
-    vsse: *mut __m256i,
-    vsum: *mut __m256i,
+    vsse: &mut __m256i,
+    vsum: &mut __m256i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance16_avx2_ref`.
     *vsum = _mm256_setzero_si256();
     for i in (0..h).step_by(2) {
-        variance16_kernel_avx2(src, src_stride, ref_, ref_stride, vsse, vsum);
+        variance16_kernel_avx2_ref(src, src_stride, ref_, ref_stride, vsse, vsum);
         src = src.offset((2 * src_stride) as isize);
         ref_ = ref_.offset((2 * ref_stride) as isize);
     }
@@ -189,18 +211,19 @@ unsafe fn variance16_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance32_avx2(
+unsafe fn variance32_avx2_ref(
     mut src: *const u8,
     src_stride: i32,
     mut ref_: *const u8,
     ref_stride: i32,
     h: i32,
-    vsse: *mut __m256i,
-    vsum: *mut __m256i,
+    vsse: &mut __m256i,
+    vsum: &mut __m256i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance32_avx2_ref`.
     *vsum = _mm256_setzero_si256();
     for i in 0..h {
-        variance32_kernel_avx2(src, ref_, vsse, vsum);
+        variance32_kernel_avx2_ref(src, ref_, vsse, vsum);
         src = src.offset(src_stride as isize);
         ref_ = ref_.offset(ref_stride as isize);
     }
@@ -208,19 +231,20 @@ unsafe fn variance32_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance64_avx2(
+unsafe fn variance64_avx2_ref(
     mut src: *const u8,
     src_stride: i32,
     mut ref_: *const u8,
     ref_stride: i32,
     h: i32,
-    vsse: *mut __m256i,
-    vsum: *mut __m256i,
+    vsse: &mut __m256i,
+    vsum: &mut __m256i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance64_avx2_ref`.
     *vsum = _mm256_setzero_si256();
     for i in 0..h {
-        variance32_kernel_avx2(src, ref_, vsse, vsum);
-        variance32_kernel_avx2(src.offset(32), ref_.offset(32), vsse, vsum);
+        variance32_kernel_avx2_ref(src, ref_, vsse, vsum);
+        variance32_kernel_avx2_ref(src.offset(32), ref_.offset(32), vsse, vsum);
         src = src.offset(src_stride as isize);
         ref_ = ref_.offset(ref_stride as isize);
     }
@@ -228,21 +252,22 @@ unsafe fn variance64_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn variance128_avx2(
+unsafe fn variance128_avx2_ref(
     mut src: *const u8,
     src_stride: i32,
     mut ref_: *const u8,
     ref_stride: i32,
     h: i32,
-    vsse: *mut __m256i,
-    vsum: *mut __m256i,
+    vsse: &mut __m256i,
+    vsum: &mut __m256i,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `variance128_avx2_ref`.
     *vsum = _mm256_setzero_si256();
     for i in 0..h {
-        variance32_kernel_avx2(src, ref_, vsse, vsum);
-        variance32_kernel_avx2(src.offset(32), ref_.offset(32), vsse, vsum);
-        variance32_kernel_avx2(src.offset(64), ref_.offset(64), vsse, vsum);
-        variance32_kernel_avx2(src.offset(96), ref_.offset(96), vsse, vsum);
+        variance32_kernel_avx2_ref(src, ref_, vsse, vsum);
+        variance32_kernel_avx2_ref(src.offset(32), ref_.offset(32), vsse, vsum);
+        variance32_kernel_avx2_ref(src.offset(64), ref_.offset(64), vsse, vsum);
+        variance32_kernel_avx2_ref(src.offset(96), ref_.offset(96), vsse, vsum);
         src = src.offset(src_stride as isize);
         ref_ = ref_.offset(ref_stride as isize);
     }
@@ -256,17 +281,10 @@ pub unsafe extern "C-unwind" fn aom_variance16x8_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x8_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance16_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        8,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 8, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 7) as u32;
 }
@@ -279,17 +297,10 @@ pub unsafe extern "C-unwind" fn aom_variance16x16_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x16_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance16_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        16,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 16, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 8) as u32;
 }
@@ -302,17 +313,10 @@ pub unsafe extern "C-unwind" fn aom_variance16x32_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x32_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance16_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        32,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 32, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 9) as u32;
 }
@@ -325,17 +329,10 @@ pub unsafe extern "C-unwind" fn aom_variance32x16_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x16_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance32_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        16,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 16, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 9) as u32;
 }
@@ -348,17 +345,10 @@ pub unsafe extern "C-unwind" fn aom_variance32x32_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x32_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance32_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        32,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 32, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_1024_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
 }
@@ -371,17 +361,10 @@ pub unsafe extern "C-unwind" fn aom_variance32x64_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x64_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance32_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        64,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 64, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_2048_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 11) as u32;
 }
@@ -394,17 +377,10 @@ pub unsafe extern "C-unwind" fn aom_variance64x32_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x32_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance64_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        32,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance64_avx2_ref(src, src_stride, ref_, ref_stride, 32, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_2048_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 11) as u32;
 }
@@ -417,17 +393,10 @@ pub unsafe extern "C-unwind" fn aom_variance64x16_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x16_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance64_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        16,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance64_avx2_ref(src, src_stride, ref_, ref_stride, 16, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_1024_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
 }
@@ -440,17 +409,10 @@ pub unsafe extern "C-unwind" fn aom_variance32x8_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance32x8_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance32_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        8,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance32_avx2_ref(src, src_stride, ref_, ref_stride, 8, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 8) as u32;
 }
@@ -463,17 +425,10 @@ pub unsafe extern "C-unwind" fn aom_variance16x64_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x64_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance16_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        64,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 64, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_1024_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 10) as u32;
 }
@@ -486,17 +441,10 @@ pub unsafe extern "C-unwind" fn aom_variance16x4_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance16x4_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
-    let mut vsum: __m256i = core::mem::zeroed();
-    variance16_avx2(
-        src,
-        src_stride,
-        ref_,
-        ref_stride,
-        4,
-        &raw mut vsse,
-        &raw mut vsum,
-    );
+    let mut vsum: __m256i = _mm256_setzero_si256();
+    variance16_avx2_ref(src, src_stride, ref_, ref_stride, 4, &mut vsse, &mut vsum);
     let sum: i32 = variance_final_512_avx2(vsse, vsum, sse);
     return *sse - ((sum as i64 * sum as i64) >> 6) as u32;
 }
@@ -509,18 +457,19 @@ pub unsafe extern "C-unwind" fn aom_variance64x64_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x64_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
     let mut vsum: __m256i = _mm256_setzero_si256();
     for i in 0..64 / 32 {
-        let mut vsum16: __m256i = core::mem::zeroed();
-        variance64_avx2(
+        let mut vsum16: __m256i = _mm256_setzero_si256();
+        variance64_avx2_ref(
             src,
             src_stride,
             ref_,
             ref_stride,
             32,
-            &raw mut vsse,
-            &raw mut vsum16,
+            &mut vsse,
+            &mut vsum16,
         );
         vsum = _mm256_add_epi32(vsum, sum_to_32bit_avx2(vsum16));
         src = src.offset((32 * src_stride) as isize);
@@ -540,18 +489,19 @@ pub unsafe extern "C-unwind" fn aom_variance64x128_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance64x128_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
     let mut vsum: __m256i = _mm256_setzero_si256();
     for i in 0..128 / 32 {
-        let mut vsum16: __m256i = core::mem::zeroed();
-        variance64_avx2(
+        let mut vsum16: __m256i = _mm256_setzero_si256();
+        variance64_avx2_ref(
             src,
             src_stride,
             ref_,
             ref_stride,
             32,
-            &raw mut vsse,
-            &raw mut vsum16,
+            &mut vsse,
+            &mut vsum16,
         );
         vsum = _mm256_add_epi32(vsum, sum_to_32bit_avx2(vsum16));
         src = src.offset((32 * src_stride) as isize);
@@ -571,18 +521,19 @@ pub unsafe extern "C-unwind" fn aom_variance128x64_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance128x64_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
     let mut vsum: __m256i = _mm256_setzero_si256();
     for i in 0..64 / 16 {
-        let mut vsum16: __m256i = core::mem::zeroed();
-        variance128_avx2(
+        let mut vsum16: __m256i = _mm256_setzero_si256();
+        variance128_avx2_ref(
             src,
             src_stride,
             ref_,
             ref_stride,
             16,
-            &raw mut vsse,
-            &raw mut vsum16,
+            &mut vsse,
+            &mut vsum16,
         );
         vsum = _mm256_add_epi32(vsum, sum_to_32bit_avx2(vsum16));
         src = src.offset((16 * src_stride) as isize);
@@ -602,18 +553,19 @@ pub unsafe extern "C-unwind" fn aom_variance128x128_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_variance128x128_avx2`.
     let mut vsse: __m256i = _mm256_setzero_si256();
     let mut vsum: __m256i = _mm256_setzero_si256();
     for i in 0..128 / 16 {
-        let mut vsum16: __m256i = core::mem::zeroed();
-        variance128_avx2(
+        let mut vsum16: __m256i = _mm256_setzero_si256();
+        variance128_avx2_ref(
             src,
             src_stride,
             ref_,
             ref_stride,
             16,
-            &raw mut vsse,
-            &raw mut vsum16,
+            &mut vsse,
+            &mut vsum16,
         );
         vsum = _mm256_add_epi32(vsum, sum_to_32bit_avx2(vsum16));
         src = src.offset((16 * src_stride) as isize);
@@ -633,8 +585,109 @@ pub unsafe extern "C-unwind" fn aom_mse16x16_avx2(
     ref_stride: i32,
     sse: *mut u32,
 ) -> u32 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse`) are valid for the region and alignment accessed by `aom_mse16x16_avx2`.
     aom_variance16x16_avx2(src, src_stride, ref_, ref_stride, sse);
     return *sse;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mse_4xh_16bit_avx2_simd_1(
+    _esc128: &mut [__m128i; 9],
+    _esc256: &mut [__m256i; 9],
+    sum_out: &mut u64,
+) {
+    let mut sum: u64 = 0;
+    let mut dst0_4x8: __m128i = _mm_setzero_si128();
+    let mut dst1_4x8: __m128i = _mm_setzero_si128();
+    let mut dst2_4x8: __m128i = _mm_setzero_si128();
+    let mut dst3_4x8: __m128i = _mm_setzero_si128();
+    let mut dst_16x8: __m128i = _mm_setzero_si128();
+    let mut src0_4x16: __m128i = _mm_setzero_si128();
+    let mut src1_4x16: __m128i = _mm_setzero_si128();
+    let mut src2_4x16: __m128i = _mm_setzero_si128();
+    let mut src3_4x16: __m128i = _mm_setzero_si128();
+    let mut src0_8x16: __m256i = _mm256_setzero_si256();
+    let mut src1_8x16: __m256i = _mm256_setzero_si256();
+    let mut dst_16x16: __m256i = _mm256_setzero_si256();
+    let mut src_16x16: __m256i = _mm256_setzero_si256();
+    let mut res0_4x64: __m256i = _mm256_setzero_si256();
+    let mut res1_4x64: __m256i = _mm256_setzero_si256();
+    let mut sub_result: __m256i = _mm256_setzero_si256();
+    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    let mut square_result: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    *_esc128 = [
+        dst0_4x8, dst1_4x8, dst2_4x8, dst3_4x8, dst_16x8, src0_4x16, src1_4x16, src2_4x16,
+        src3_4x16,
+    ];
+    *_esc256 = [
+        src0_8x16,
+        src1_8x16,
+        dst_16x16,
+        src_16x16,
+        res0_4x64,
+        res1_4x64,
+        sub_result,
+        zeros,
+        square_result,
+    ];
+    *sum_out = sum;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mse_4xh_16bit_avx2_simd_2(
+    dst_16x16_out: &mut __m256i,
+    dst_16x8_out: &mut __m128i,
+    _in128: [__m128i; 4],
+) {
+    let mut dst_16x16: __m256i = *dst_16x16_out;
+    let mut dst_16x8: __m128i = *dst_16x8_out;
+    let [dst0_4x8, dst1_4x8, dst2_4x8, dst3_4x8] = _in128;
+    dst_16x8 = _mm_unpacklo_epi64(
+        _mm_unpacklo_epi32(dst0_4x8, dst1_4x8),
+        _mm_unpacklo_epi32(dst2_4x8, dst3_4x8),
+    );
+    dst_16x16 = _mm256_cvtepu8_epi16(dst_16x8);
+    *dst_16x16_out = dst_16x16;
+    *dst_16x8_out = dst_16x8;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mse_4xh_16bit_avx2_simd_3(dst_16x16: __m256i, _in128: [__m128i; 4], _rw256: &mut [__m256i; 5]) {
+    let [src0_4x16, src1_4x16, src2_4x16, src3_4x16] = _in128;
+    let [mut square_result, mut src0_8x16, mut src1_8x16, mut src_16x16, mut sub_result] = *_rw256;
+    src0_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(src0_4x16, src1_4x16));
+    src1_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(src2_4x16, src3_4x16));
+    src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
+    // r15 r14 r13------------r1 r0  - 16 bit
+    sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
+    // s7 s6 s5 s4 s3 s2 s1 s0 - 32bit
+    src_16x16 = _mm256_madd_epi16(sub_result, sub_result);
+    // accumulation of result
+    square_result = _mm256_add_epi32(square_result, src_16x16);
+    *_rw256 = [square_result, src0_8x16, src1_8x16, src_16x16, sub_result];
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mse_4xh_16bit_avx2_simd_4(
+    res0_4x64_out: &mut __m256i,
+    res1_4x64_out: &mut __m256i,
+    square_result: __m256i,
+    zeros: __m256i,
+) {
+    let mut res0_4x64: __m256i = *res0_4x64_out;
+    let mut res1_4x64: __m256i = *res1_4x64_out;
+    // s5 s4 s1 s0  - 64bit
+    res0_4x64 = _mm256_unpacklo_epi32(square_result, zeros);
+    // s7 s6 s3 s2 - 64bit
+    res1_4x64 = _mm256_unpackhi_epi32(square_result, zeros);
+    // r3 r2 r1 r0 - 64bit
+    res0_4x64 = _mm256_add_epi64(res0_4x64, res1_4x64);
+    *res0_4x64_out = res0_4x64;
+    *res1_4x64_out = res1_4x64;
 }
 
 #[inline]
@@ -646,25 +699,15 @@ unsafe fn mse_4xh_16bit_avx2(
     sstride: i32,
     h: i32,
 ) -> u64 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_4xh_16bit_avx2`.
+    let mut _esc128 = [_mm_setzero_si128(); 9];
+    let mut _esc256 = [_mm256_setzero_si256(); 9];
     let mut sum: u64 = 0;
-    let mut dst0_4x8: __m128i;
-    let mut dst1_4x8: __m128i;
-    let mut dst2_4x8: __m128i;
-    let mut dst3_4x8: __m128i;
-    let mut dst_16x8: __m128i;
-    let mut src0_4x16: __m128i;
-    let mut src1_4x16: __m128i;
-    let mut src2_4x16: __m128i;
-    let mut src3_4x16: __m128i;
-    let mut src0_8x16: __m256i;
-    let mut src1_8x16: __m256i;
-    let mut dst_16x16: __m256i;
-    let mut src_16x16: __m256i;
-    let mut res0_4x64: __m256i;
-    let mut res1_4x64: __m256i;
-    let mut sub_result: __m256i;
-    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
-    let mut square_result: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    mse_4xh_16bit_avx2_simd_1(&mut _esc128, &mut _esc256, &mut sum);
+    let [mut dst0_4x8, mut dst1_4x8, mut dst2_4x8, mut dst3_4x8, mut dst_16x8, mut src0_4x16, mut src1_4x16, mut src2_4x16, mut src3_4x16] =
+        _esc128;
+    let [mut src0_8x16, mut src1_8x16, mut dst_16x16, mut src_16x16, mut res0_4x64, mut res1_4x64, mut sub_result, mut zeros, mut square_result] =
+        _esc256;
     for i in (0..h).step_by(4) {
         dst0_4x8 = _mm_cvtsi32_si128(core::ptr::read_unaligned(
             dst.offset(((i + 0) * dstride) as isize) as *const i32,
@@ -678,31 +721,24 @@ unsafe fn mse_4xh_16bit_avx2(
         dst3_4x8 = _mm_cvtsi32_si128(core::ptr::read_unaligned(
             dst.offset(((i + 3) * dstride) as isize) as *const i32,
         ));
-        dst_16x8 = _mm_unpacklo_epi64(
-            _mm_unpacklo_epi32(dst0_4x8, dst1_4x8),
-            _mm_unpacklo_epi32(dst2_4x8, dst3_4x8),
+        mse_4xh_16bit_avx2_simd_2(
+            &mut dst_16x16,
+            &mut dst_16x8,
+            [dst0_4x8, dst1_4x8, dst2_4x8, dst3_4x8],
         );
-        dst_16x16 = _mm256_cvtepu8_epi16(dst_16x8);
         src0_4x16 = _mm_loadl_epi64(src.offset(((i + 0) * sstride) as isize) as *const __m128i);
         src1_4x16 = _mm_loadl_epi64(src.offset(((i + 1) * sstride) as isize) as *const __m128i);
         src2_4x16 = _mm_loadl_epi64(src.offset(((i + 2) * sstride) as isize) as *const __m128i);
         src3_4x16 = _mm_loadl_epi64(src.offset(((i + 3) * sstride) as isize) as *const __m128i);
-        src0_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(src0_4x16, src1_4x16));
-        src1_8x16 = _mm256_castsi128_si256(_mm_unpacklo_epi64(src2_4x16, src3_4x16));
-        src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
-        // r15 r14 r13------------r1 r0  - 16 bit
-        sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
-        // s7 s6 s5 s4 s3 s2 s1 s0 - 32bit
-        src_16x16 = _mm256_madd_epi16(sub_result, sub_result);
-        // accumulation of result
-        square_result = _mm256_add_epi32(square_result, src_16x16);
+        let mut _rw256 = [square_result, src0_8x16, src1_8x16, src_16x16, sub_result];
+        mse_4xh_16bit_avx2_simd_3(
+            dst_16x16,
+            [src0_4x16, src1_4x16, src2_4x16, src3_4x16],
+            &mut _rw256,
+        );
+        [square_result, src0_8x16, src1_8x16, src_16x16, sub_result] = _rw256;
     }
-    // s5 s4 s1 s0  - 64bit
-    res0_4x64 = _mm256_unpacklo_epi32(square_result, zeros);
-    // s7 s6 s3 s2 - 64bit
-    res1_4x64 = _mm256_unpackhi_epi32(square_result, zeros);
-    // r3 r2 r1 r0 - 64bit
-    res0_4x64 = _mm256_add_epi64(res0_4x64, res1_4x64);
+    mse_4xh_16bit_avx2_simd_4(&mut res0_4x64, &mut res1_4x64, square_result, zeros);
     // r1+r3 r2+r0 - 64bit
     let sum_1x64: __m128i = _mm_add_epi64(
         _mm256_castsi256_si128(res0_4x64),
@@ -721,6 +757,98 @@ unsafe fn mse_4xh_16bit_avx2(
 // buffer, thus dstride is a frame level stride.
 #[inline]
 #[target_feature(enable = "avx2")]
+fn mse_4xh_quad_16bit_avx2_simd_1(
+    _esc128: &mut [__m128i; 4],
+    _esc256: &mut [__m256i; 12],
+    sum_out: &mut u64,
+) {
+    let mut sum: u64 = 0;
+    let mut dst0_16x8: __m128i = _mm_setzero_si128();
+    let mut dst1_16x8: __m128i = _mm_setzero_si128();
+    let mut dst2_16x8: __m128i = _mm_setzero_si128();
+    let mut dst3_16x8: __m128i = _mm_setzero_si128();
+    let mut dst0_16x16: __m256i = _mm256_setzero_si256();
+    let mut dst1_16x16: __m256i = _mm256_setzero_si256();
+    let mut dst2_16x16: __m256i = _mm256_setzero_si256();
+    let mut dst3_16x16: __m256i = _mm256_setzero_si256();
+    let mut res0_4x64: __m256i = _mm256_setzero_si256();
+    let mut res1_4x64: __m256i = _mm256_setzero_si256();
+    let mut sub_result_0: __m256i = _mm256_setzero_si256();
+    let mut sub_result_1: __m256i = _mm256_setzero_si256();
+    let mut sub_result_2: __m256i = _mm256_setzero_si256();
+    let mut sub_result_3: __m256i = _mm256_setzero_si256();
+    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    let mut square_result: __m256i = zeros;
+    *_esc128 = [dst0_16x8, dst1_16x8, dst2_16x8, dst3_16x8];
+    *_esc256 = [
+        dst0_16x16,
+        dst1_16x16,
+        dst2_16x16,
+        dst3_16x16,
+        res0_4x64,
+        res1_4x64,
+        sub_result_0,
+        sub_result_1,
+        sub_result_2,
+        sub_result_3,
+        zeros,
+        square_result,
+    ];
+    *sum_out = sum;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mse_4xh_quad_16bit_avx2_simd_2(_in256: [__m256i; 4], _rw256: &mut [__m256i; 9]) {
+    let [dst0_16x16, dst1_16x16, dst2_16x16, dst3_16x16] = _in256;
+    let [mut square_result, mut src0_16x16, mut src1_16x16, mut src2_16x16, mut src3_16x16, mut sub_result_0, mut sub_result_1, mut sub_result_2, mut sub_result_3] =
+        *_rw256;
+    // r00 r10 r02 r12
+    let mut tmp0_16x16: __m256i = _mm256_unpacklo_epi64(src0_16x16, src1_16x16);
+    // r01 r11 r03 r13
+    let mut tmp1_16x16: __m256i = _mm256_unpackhi_epi64(src0_16x16, src1_16x16);
+    // r20 r30 r22 r32
+    let mut tmp2_16x16: __m256i = _mm256_unpacklo_epi64(src2_16x16, src3_16x16);
+    // r21 r31 r23 r33
+    let mut tmp3_16x16: __m256i = _mm256_unpackhi_epi64(src2_16x16, src3_16x16);
+    // r00 r10 r20 r30
+    src0_16x16 = _mm256_permute2f128_si256::<0x20>(tmp0_16x16, tmp2_16x16);
+    // r01 r11 r21 r31
+    src1_16x16 = _mm256_permute2f128_si256::<0x20>(tmp1_16x16, tmp3_16x16);
+    // r02 r12 r22 r32
+    src2_16x16 = _mm256_permute2f128_si256::<0x31>(tmp0_16x16, tmp2_16x16);
+    // r03 r13 r23 r33
+    src3_16x16 = _mm256_permute2f128_si256::<0x31>(tmp1_16x16, tmp3_16x16);
+    // r15 r14 r13------------r1 r0  - 16 bit
+    sub_result_0 = _mm256_abs_epi16(_mm256_sub_epi16(src0_16x16, dst0_16x16));
+    sub_result_1 = _mm256_abs_epi16(_mm256_sub_epi16(src1_16x16, dst1_16x16));
+    sub_result_2 = _mm256_abs_epi16(_mm256_sub_epi16(src2_16x16, dst2_16x16));
+    sub_result_3 = _mm256_abs_epi16(_mm256_sub_epi16(src3_16x16, dst3_16x16));
+    // s7 s6 s5 s4 s3 s2 s1 s0    - 32bit
+    src0_16x16 = _mm256_madd_epi16(sub_result_0, sub_result_0);
+    src1_16x16 = _mm256_madd_epi16(sub_result_1, sub_result_1);
+    src2_16x16 = _mm256_madd_epi16(sub_result_2, sub_result_2);
+    src3_16x16 = _mm256_madd_epi16(sub_result_3, sub_result_3);
+    // accumulation of result
+    src0_16x16 = _mm256_add_epi32(src0_16x16, src1_16x16);
+    src2_16x16 = _mm256_add_epi32(src2_16x16, src3_16x16);
+    let square_result_0: __m256i = _mm256_add_epi32(src0_16x16, src2_16x16);
+    square_result = _mm256_add_epi32(square_result, square_result_0);
+    *_rw256 = [
+        square_result,
+        src0_16x16,
+        src1_16x16,
+        src2_16x16,
+        src3_16x16,
+        sub_result_0,
+        sub_result_1,
+        sub_result_2,
+        sub_result_3,
+    ];
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn mse_4xh_quad_16bit_avx2(
     dst: *mut u8,
     dstride: i32,
@@ -728,23 +856,14 @@ unsafe fn mse_4xh_quad_16bit_avx2(
     src_blk_stride: i32,
     h: i32,
 ) -> u64 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_4xh_quad_16bit_avx2`.
+    let mut _esc128 = [_mm_setzero_si128(); 4];
+    let mut _esc256 = [_mm256_setzero_si256(); 12];
     let mut sum: u64 = 0;
-    let mut dst0_16x8: __m128i;
-    let mut dst1_16x8: __m128i;
-    let mut dst2_16x8: __m128i;
-    let mut dst3_16x8: __m128i;
-    let mut dst0_16x16: __m256i;
-    let mut dst1_16x16: __m256i;
-    let mut dst2_16x16: __m256i;
-    let mut dst3_16x16: __m256i;
-    let mut res0_4x64: __m256i;
-    let mut res1_4x64: __m256i;
-    let mut sub_result_0: __m256i;
-    let mut sub_result_1: __m256i;
-    let mut sub_result_2: __m256i;
-    let mut sub_result_3: __m256i;
-    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
-    let mut square_result: __m256i = zeros;
+    mse_4xh_quad_16bit_avx2_simd_1(&mut _esc128, &mut _esc256, &mut sum);
+    let [mut dst0_16x8, mut dst1_16x8, mut dst2_16x8, mut dst3_16x8] = _esc128;
+    let [mut dst0_16x16, mut dst1_16x16, mut dst2_16x16, mut dst3_16x16, mut res0_4x64, mut res1_4x64, mut sub_result_0, mut sub_result_1, mut sub_result_2, mut sub_result_3, mut zeros, mut square_result] =
+        _esc256;
     let mut src_temp: *mut u16 = src;
     for i in (0..h).step_by(4) {
         dst0_16x8 = _mm_loadu_si128(
@@ -778,45 +897,35 @@ unsafe fn mse_4xh_quad_16bit_avx2(
         // All rows of 4th 4x4 block - r30 r31 r32 r33
         let mut src3_16x16: __m256i =
             _mm256_loadu_si256(src_temp.offset((3 * src_blk_stride) as isize) as *const __m256i);
-        // r00 r10 r02 r12
-        let mut tmp0_16x16: __m256i = _mm256_unpacklo_epi64(src0_16x16, src1_16x16);
-        // r01 r11 r03 r13
-        let mut tmp1_16x16: __m256i = _mm256_unpackhi_epi64(src0_16x16, src1_16x16);
-        // r20 r30 r22 r32
-        let mut tmp2_16x16: __m256i = _mm256_unpacklo_epi64(src2_16x16, src3_16x16);
-        // r21 r31 r23 r33
-        let mut tmp3_16x16: __m256i = _mm256_unpackhi_epi64(src2_16x16, src3_16x16);
-        // r00 r10 r20 r30
-        src0_16x16 = _mm256_permute2f128_si256::<0x20>(tmp0_16x16, tmp2_16x16);
-        // r01 r11 r21 r31
-        src1_16x16 = _mm256_permute2f128_si256::<0x20>(tmp1_16x16, tmp3_16x16);
-        // r02 r12 r22 r32
-        src2_16x16 = _mm256_permute2f128_si256::<0x31>(tmp0_16x16, tmp2_16x16);
-        // r03 r13 r23 r33
-        src3_16x16 = _mm256_permute2f128_si256::<0x31>(tmp1_16x16, tmp3_16x16);
-        // r15 r14 r13------------r1 r0  - 16 bit
-        sub_result_0 = _mm256_abs_epi16(_mm256_sub_epi16(src0_16x16, dst0_16x16));
-        sub_result_1 = _mm256_abs_epi16(_mm256_sub_epi16(src1_16x16, dst1_16x16));
-        sub_result_2 = _mm256_abs_epi16(_mm256_sub_epi16(src2_16x16, dst2_16x16));
-        sub_result_3 = _mm256_abs_epi16(_mm256_sub_epi16(src3_16x16, dst3_16x16));
-        // s7 s6 s5 s4 s3 s2 s1 s0    - 32bit
-        src0_16x16 = _mm256_madd_epi16(sub_result_0, sub_result_0);
-        src1_16x16 = _mm256_madd_epi16(sub_result_1, sub_result_1);
-        src2_16x16 = _mm256_madd_epi16(sub_result_2, sub_result_2);
-        src3_16x16 = _mm256_madd_epi16(sub_result_3, sub_result_3);
-        // accumulation of result
-        src0_16x16 = _mm256_add_epi32(src0_16x16, src1_16x16);
-        src2_16x16 = _mm256_add_epi32(src2_16x16, src3_16x16);
-        let square_result_0: __m256i = _mm256_add_epi32(src0_16x16, src2_16x16);
-        square_result = _mm256_add_epi32(square_result, square_result_0);
+        let mut _rw256 = [
+            square_result,
+            src0_16x16,
+            src1_16x16,
+            src2_16x16,
+            src3_16x16,
+            sub_result_0,
+            sub_result_1,
+            sub_result_2,
+            sub_result_3,
+        ];
+        mse_4xh_quad_16bit_avx2_simd_2(
+            [dst0_16x16, dst1_16x16, dst2_16x16, dst3_16x16],
+            &mut _rw256,
+        );
+        [
+            square_result,
+            src0_16x16,
+            src1_16x16,
+            src2_16x16,
+            src3_16x16,
+            sub_result_0,
+            sub_result_1,
+            sub_result_2,
+            sub_result_3,
+        ] = _rw256;
         src_temp = src_temp.offset(16);
     }
-    // s5 s4 s1 s0  - 64bit
-    res0_4x64 = _mm256_unpacklo_epi32(square_result, zeros);
-    // s7  s6  s3  s2 - 64bit
-    res1_4x64 = _mm256_unpackhi_epi32(square_result, zeros);
-    // r3 r2 r1 r0 - 64bit
-    res0_4x64 = _mm256_add_epi64(res0_4x64, res1_4x64);
+    mse_4xh_16bit_avx2_simd_4(&mut res0_4x64, &mut res1_4x64, square_result, zeros);
     // r1+r3 r2+r0 - 64bit
     let sum_1x64: __m128i = _mm_add_epi64(
         _mm256_castsi256_si128(res0_4x64),
@@ -831,6 +940,60 @@ unsafe fn mse_4xh_quad_16bit_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
+fn mse_8xh_16bit_avx2_simd_1(
+    _esc128: &mut [__m128i; 3],
+    _esc256: &mut [__m256i; 9],
+    sum_out: &mut u64,
+) {
+    let mut sum: u64 = 0;
+    let mut dst0_8x8: __m128i = _mm_setzero_si128();
+    let mut dst1_8x8: __m128i = _mm_setzero_si128();
+    let mut dst3_16x8: __m128i = _mm_setzero_si128();
+    let mut src0_8x16: __m256i = _mm256_setzero_si256();
+    let mut src1_8x16: __m256i = _mm256_setzero_si256();
+    let mut src_16x16: __m256i = _mm256_setzero_si256();
+    let mut dst_16x16: __m256i = _mm256_setzero_si256();
+    let mut res0_4x64: __m256i = _mm256_setzero_si256();
+    let mut res1_4x64: __m256i = _mm256_setzero_si256();
+    let mut sub_result: __m256i = _mm256_setzero_si256();
+    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    let mut square_result: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    *_esc128 = [dst0_8x8, dst1_8x8, dst3_16x8];
+    *_esc256 = [
+        src0_8x16,
+        src1_8x16,
+        src_16x16,
+        dst_16x16,
+        res0_4x64,
+        res1_4x64,
+        sub_result,
+        zeros,
+        square_result,
+    ];
+    *sum_out = sum;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mse_8xh_16bit_avx2_simd_2(
+    src_16x16_out: &mut __m256i,
+    sub_result_out: &mut __m256i,
+    _in256: [__m256i; 3],
+) {
+    let mut src_16x16: __m256i = *src_16x16_out;
+    let mut sub_result: __m256i = *sub_result_out;
+    let [dst_16x16, src0_8x16, src1_8x16] = _in256;
+    src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
+    // r15 r14 r13 - - - r1 r0 - 16 bit
+    sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
+    // s7 s6 s5 s4 s3 s2 s1 s0 - 32bit
+    src_16x16 = _mm256_madd_epi16(sub_result, sub_result);
+    *src_16x16_out = src_16x16;
+    *sub_result_out = sub_result;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn mse_8xh_16bit_avx2(
     dst: *mut u8,
     dstride: i32,
@@ -838,19 +1001,14 @@ unsafe fn mse_8xh_16bit_avx2(
     sstride: i32,
     h: i32,
 ) -> u64 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_8xh_16bit_avx2`.
+    let mut _esc128 = [_mm_setzero_si128(); 3];
+    let mut _esc256 = [_mm256_setzero_si256(); 9];
     let mut sum: u64 = 0;
-    let mut dst0_8x8: __m128i;
-    let mut dst1_8x8: __m128i;
-    let mut dst3_16x8: __m128i;
-    let mut src0_8x16: __m256i;
-    let mut src1_8x16: __m256i;
-    let mut src_16x16: __m256i;
-    let mut dst_16x16: __m256i;
-    let mut res0_4x64: __m256i;
-    let mut res1_4x64: __m256i;
-    let mut sub_result: __m256i;
-    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
-    let mut square_result: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    mse_8xh_16bit_avx2_simd_1(&mut _esc128, &mut _esc256, &mut sum);
+    let [mut dst0_8x8, mut dst1_8x8, mut dst3_16x8] = _esc128;
+    let [mut src0_8x16, mut src1_8x16, mut src_16x16, mut dst_16x16, mut res0_4x64, mut res1_4x64, mut sub_result, mut zeros, mut square_result] =
+        _esc256;
     for i in (0..h).step_by(2) {
         dst0_8x8 = _mm_loadl_epi64(dst.offset(((i + 0) * dstride) as isize) as *const __m128i);
         dst1_8x8 = _mm_loadl_epi64(dst.offset(((i + 1) * dstride) as isize) as *const __m128i);
@@ -863,20 +1021,15 @@ unsafe fn mse_8xh_16bit_avx2(
             _mm256_castsi128_si256(_mm_loadu_si128(src.offset(((i + 1) * sstride) as isize)
                 as *mut __m128i
                 as *const __m128i));
-        src_16x16 = _mm256_permute2x128_si256::<0x20>(src0_8x16, src1_8x16);
-        // r15 r14 r13 - - - r1 r0 - 16 bit
-        sub_result = _mm256_abs_epi16(_mm256_sub_epi16(src_16x16, dst_16x16));
-        // s7 s6 s5 s4 s3 s2 s1 s0 - 32bit
-        src_16x16 = _mm256_madd_epi16(sub_result, sub_result);
+        mse_8xh_16bit_avx2_simd_2(
+            &mut src_16x16,
+            &mut sub_result,
+            [dst_16x16, src0_8x16, src1_8x16],
+        );
         // accumulation of result
         square_result = _mm256_add_epi32(square_result, src_16x16);
     }
-    // s5 s4 s1 s0  - 64bit
-    res0_4x64 = _mm256_unpacklo_epi32(square_result, zeros);
-    // s7 s6 s3 s2 - 64bit
-    res1_4x64 = _mm256_unpackhi_epi32(square_result, zeros);
-    // r3 r2 r1 r0 - 64bit
-    res0_4x64 = _mm256_add_epi64(res0_4x64, res1_4x64);
+    mse_4xh_16bit_avx2_simd_4(&mut res0_4x64, &mut res1_4x64, square_result, zeros);
     // r1+r3 r2+r0 - 64bit
     let sum_1x64: __m128i = _mm_add_epi64(
         _mm256_castsi256_si128(res0_4x64),
@@ -895,6 +1048,71 @@ unsafe fn mse_8xh_16bit_avx2(
 // buffer, thus dstride is a frame level stride.
 #[inline]
 #[target_feature(enable = "avx2")]
+fn mse_8xh_dual_16bit_avx2_simd_1(
+    _esc256: &mut [__m256i; 8],
+    sum_out: &mut u64,
+    dst0_16x8_out: &mut __m128i,
+    dst1_16x8_out: &mut __m128i,
+) {
+    let mut sum: u64 = 0;
+    let mut dst0_16x8: __m128i = _mm_setzero_si128();
+    let mut dst1_16x8: __m128i = _mm_setzero_si128();
+    let mut dst0_16x16: __m256i = _mm256_setzero_si256();
+    let mut dst1_16x16: __m256i = _mm256_setzero_si256();
+    let mut res0_4x64: __m256i = _mm256_setzero_si256();
+    let mut res1_4x64: __m256i = _mm256_setzero_si256();
+    let mut sub_result_0: __m256i = _mm256_setzero_si256();
+    let mut sub_result_1: __m256i = _mm256_setzero_si256();
+    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
+    let mut square_result: __m256i = zeros;
+    *_esc256 = [
+        dst0_16x16,
+        dst1_16x16,
+        res0_4x64,
+        res1_4x64,
+        sub_result_0,
+        sub_result_1,
+        zeros,
+        square_result,
+    ];
+    *sum_out = sum;
+    *dst0_16x8_out = dst0_16x8;
+    *dst1_16x8_out = dst1_16x8;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn mse_8xh_dual_16bit_avx2_simd_2(
+    dst0_16x16: __m256i,
+    dst1_16x16: __m256i,
+    _rw256: &mut [__m256i; 5],
+) {
+    let [mut square_result, mut src0_16x16, mut src1_16x16, mut sub_result_0, mut sub_result_1] =
+        *_rw256;
+    // r00 r10 - 128bit
+    let mut tmp0_16x16: __m256i = _mm256_permute2f128_si256::<0x20>(src0_16x16, src1_16x16);
+    // r01 r11 - 128bit
+    let mut tmp1_16x16: __m256i = _mm256_permute2f128_si256::<0x31>(src0_16x16, src1_16x16);
+    // r15 r14 r13------------r1 r0 - 16 bit
+    sub_result_0 = _mm256_abs_epi16(_mm256_sub_epi16(tmp0_16x16, dst0_16x16));
+    sub_result_1 = _mm256_abs_epi16(_mm256_sub_epi16(tmp1_16x16, dst1_16x16));
+    // s7 s6 s5 s4 s3 s2 s1 s0 - 32bit each
+    src0_16x16 = _mm256_madd_epi16(sub_result_0, sub_result_0);
+    src1_16x16 = _mm256_madd_epi16(sub_result_1, sub_result_1);
+    // accumulation of result
+    src0_16x16 = _mm256_add_epi32(src0_16x16, src1_16x16);
+    square_result = _mm256_add_epi32(square_result, src0_16x16);
+    *_rw256 = [
+        square_result,
+        src0_16x16,
+        src1_16x16,
+        sub_result_0,
+        sub_result_1,
+    ];
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
 unsafe fn mse_8xh_dual_16bit_avx2(
     dst: *mut u8,
     dstride: i32,
@@ -902,17 +1120,14 @@ unsafe fn mse_8xh_dual_16bit_avx2(
     src_blk_stride: i32,
     h: i32,
 ) -> u64 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `mse_8xh_dual_16bit_avx2`.
+    let mut _esc256 = [_mm256_setzero_si256(); 8];
     let mut sum: u64 = 0;
-    let mut dst0_16x8: __m128i;
-    let mut dst1_16x8: __m128i;
-    let mut dst0_16x16: __m256i;
-    let mut dst1_16x16: __m256i;
-    let mut res0_4x64: __m256i;
-    let mut res1_4x64: __m256i;
-    let mut sub_result_0: __m256i;
-    let mut sub_result_1: __m256i;
-    let zeros: __m256i = _mm256_broadcastsi128_si256(_mm_setzero_si128());
-    let mut square_result: __m256i = zeros;
+    let mut dst0_16x8: __m128i = _mm_setzero_si128();
+    let mut dst1_16x8: __m128i = _mm_setzero_si128();
+    mse_8xh_dual_16bit_avx2_simd_1(&mut _esc256, &mut sum, &mut dst0_16x8, &mut dst1_16x8);
+    let [mut dst0_16x16, mut dst1_16x16, mut res0_4x64, mut res1_4x64, mut sub_result_0, mut sub_result_1, mut zeros, mut square_result] =
+        _esc256;
     let mut src_temp: *mut u16 = src;
     for i in (0..h).step_by(2) {
         dst0_16x8 = _mm_loadu_si128(
@@ -930,27 +1145,24 @@ unsafe fn mse_8xh_dual_16bit_avx2(
         // 2 rows of 2nd 8x8 block - r10 r11
         let mut src1_16x16: __m256i =
             _mm256_loadu_si256(src_temp.offset(src_blk_stride as isize) as *const __m256i);
-        // r00 r10 - 128bit
-        let mut tmp0_16x16: __m256i = _mm256_permute2f128_si256::<0x20>(src0_16x16, src1_16x16);
-        // r01 r11 - 128bit
-        let mut tmp1_16x16: __m256i = _mm256_permute2f128_si256::<0x31>(src0_16x16, src1_16x16);
-        // r15 r14 r13------------r1 r0 - 16 bit
-        sub_result_0 = _mm256_abs_epi16(_mm256_sub_epi16(tmp0_16x16, dst0_16x16));
-        sub_result_1 = _mm256_abs_epi16(_mm256_sub_epi16(tmp1_16x16, dst1_16x16));
-        // s7 s6 s5 s4 s3 s2 s1 s0 - 32bit each
-        src0_16x16 = _mm256_madd_epi16(sub_result_0, sub_result_0);
-        src1_16x16 = _mm256_madd_epi16(sub_result_1, sub_result_1);
-        // accumulation of result
-        src0_16x16 = _mm256_add_epi32(src0_16x16, src1_16x16);
-        square_result = _mm256_add_epi32(square_result, src0_16x16);
+        let mut _rw256 = [
+            square_result,
+            src0_16x16,
+            src1_16x16,
+            sub_result_0,
+            sub_result_1,
+        ];
+        mse_8xh_dual_16bit_avx2_simd_2(dst0_16x16, dst1_16x16, &mut _rw256);
+        [
+            square_result,
+            src0_16x16,
+            src1_16x16,
+            sub_result_0,
+            sub_result_1,
+        ] = _rw256;
         src_temp = src_temp.offset(16);
     }
-    // s5 s4 s1 s0  - 64bit
-    res0_4x64 = _mm256_unpacklo_epi32(square_result, zeros);
-    // s7 s6 s3 s2 - 64bit
-    res1_4x64 = _mm256_unpackhi_epi32(square_result, zeros);
-    // r3 r2 r1 r0 - 64bit
-    res0_4x64 = _mm256_add_epi64(res0_4x64, res1_4x64);
+    mse_4xh_16bit_avx2_simd_4(&mut res0_4x64, &mut res1_4x64, square_result, zeros);
     // r1+r3 r2+r0 - 64bit
     let sum_1x64: __m128i = _mm_add_epi64(
         _mm256_castsi256_si128(res0_4x64),
@@ -972,6 +1184,7 @@ pub unsafe extern "C-unwind" fn aom_mse_wxh_16bit_avx2(
     w: i32,
     h: i32,
 ) -> u64 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_wxh_16bit_avx2`.
     debug_assert!(
         (w == 8 || w == 4) && (h == 8 || h == 4),
         "w=8/4 and h=8/4 must be satisfied"
@@ -1002,6 +1215,7 @@ pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_avx2(
     w: i32,
     h: i32,
 ) -> u64 {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`dst`, `src`) are valid for the region and alignment accessed by `aom_mse_16xh_16bit_avx2`.
     debug_assert!(
         (w == 8 || w == 4) && (h == 8 || h == 4),
         "w=8/4 and h=8/4 must be satisfied"
@@ -1022,37 +1236,50 @@ pub unsafe extern "C-unwind" fn aom_mse_16xh_16bit_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn calc_sum_sse_wd32_avx2(
-    src: *const u8,
-    ref_: *const u8,
-    set_one_minusone: __m256i,
-    sse_8x16: *mut __m256i,
-    sum_8x16: *mut __m256i,
+fn calc_sum_sse_wd32_avx2_simd_1(
+    sse_8x16: &mut [__m256i; 2],
+    sum_8x16: &mut [__m256i; 2],
+    _in256: [__m256i; 3],
 ) {
-    let s00_256: __m256i = _mm256_loadu_si256(src as *const __m256i);
-    let r00_256: __m256i = _mm256_loadu_si256(ref_ as *const __m256i);
+    let [r00_256, s00_256, set_one_minusone] = _in256;
     let u_low_256: __m256i = _mm256_unpacklo_epi8(s00_256, r00_256);
     let u_high_256: __m256i = _mm256_unpackhi_epi8(s00_256, r00_256);
     let diff0: __m256i = _mm256_maddubs_epi16(u_low_256, set_one_minusone);
     let diff1: __m256i = _mm256_maddubs_epi16(u_high_256, set_one_minusone);
-    *sse_8x16 = _mm256_add_epi32(*sse_8x16, _mm256_madd_epi16(diff0, diff0));
-    *sse_8x16.offset(1) = _mm256_add_epi32(*sse_8x16.offset(1), _mm256_madd_epi16(diff1, diff1));
-    *sum_8x16 = _mm256_add_epi16(*sum_8x16, diff0);
-    *sum_8x16.offset(1) = _mm256_add_epi16(*sum_8x16.offset(1), diff1);
+    sse_8x16[0] = _mm256_add_epi32(sse_8x16[0], _mm256_madd_epi16(diff0, diff0));
+    sse_8x16[1] = _mm256_add_epi32(sse_8x16[1], _mm256_madd_epi16(diff1, diff1));
+    sum_8x16[0] = _mm256_add_epi16(sum_8x16[0], diff0);
+    sum_8x16[1] = _mm256_add_epi16(sum_8x16[1], diff1);
 }
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn calc_sum_sse_order(
-    sse_hx16: *mut __m256i,
-    sum_hx16: *mut __m256i,
-    tot_sse: *mut u32,
-    tot_sum: *mut i32,
-) -> __m256i {
+unsafe fn calc_sum_sse_wd32_avx2_ref(
+    src: *const u8,
+    ref_: *const u8,
+    set_one_minusone: __m256i,
+    sse_8x16: &mut [__m256i; 2],
+    sum_8x16: &mut [__m256i; 2],
+) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`) are valid for the region and alignment accessed by `calc_sum_sse_wd32_avx2_ref`.
+    let s00_256: __m256i = _mm256_loadu_si256(src as *const __m256i);
+    let r00_256: __m256i = _mm256_loadu_si256(ref_ as *const __m256i);
+    calc_sum_sse_wd32_avx2_simd_1(sse_8x16, sum_8x16, [r00_256, s00_256, set_one_minusone]);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn calc_sum_sse_order_simd_1(
+    sse_hx16: &[__m256i; 2],
+    sum_hx16: &[__m256i; 2],
+    sum_sse_order_add_out: &mut __m256i,
+    sum_sse_order_add_final_out: &mut __m256i,
+    first_value_out: &mut u32,
+) {
     // s00 s01 s10 s11 s20 s21 s30 s31
-    let sse_results: __m256i = _mm256_hadd_epi32(*sse_hx16, *sse_hx16.offset(1));
+    let sse_results: __m256i = _mm256_hadd_epi32(sse_hx16[0], sse_hx16[1]);
     // d00 d01 d02 d03 | d10 d11 d12 d13 | d20 d21 d22 d23 | d30 d31 d32 d33
-    let sum_result_r0: __m256i = _mm256_hadd_epi16(*sum_hx16, *sum_hx16.offset(1));
+    let sum_result_r0: __m256i = _mm256_hadd_epi16(sum_hx16[0], sum_hx16[1]);
     // d00 d01 d10 d11 | d00 d02 d10 d11 | d20 d21 d30 d31 | d20 d21 d30 d31
     let sum_result_1: __m256i = _mm256_hadd_epi16(sum_result_r0, sum_result_r0);
     // d00 d01 d10 d11 d20 d21 d30 d31 | X
@@ -1071,11 +1298,65 @@ unsafe fn calc_sum_sse_order(
         _mm256_hadd_epi32(sum_sse_order_add_1, sum_sse_order_add_1);
     // s0
     let first_value: u32 = _mm256_extract_epi32::<0>(sum_sse_order_add_final) as u32;
+    *sum_sse_order_add_out = sum_sse_order_add;
+    *sum_sse_order_add_final_out = sum_sse_order_add_final;
+    *first_value_out = first_value;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn calc_sum_sse_order_ref(
+    sse_hx16: &[__m256i; 2],
+    sum_hx16: &[__m256i; 2],
+    tot_sse: *mut u32,
+    tot_sum: *mut i32,
+) -> __m256i {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`tot_sse`, `tot_sum`) are valid for the region and alignment accessed by `calc_sum_sse_order_ref`.
+    let mut sum_sse_order_add: __m256i = _mm256_setzero_si256();
+    let mut sum_sse_order_add_final: __m256i = _mm256_setzero_si256();
+    let mut first_value: u32 = 0;
+    calc_sum_sse_order_simd_1(
+        sse_hx16,
+        sum_hx16,
+        &mut sum_sse_order_add,
+        &mut sum_sse_order_add_final,
+        &mut first_value,
+    );
     *tot_sse += first_value;
     // d0
     let second_value: i32 = _mm256_extract_epi32::<4>(sum_sse_order_add_final);
     *tot_sum += second_value;
     return sum_sse_order_add;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn get_var_sse_sum_8x8_quad_avx2_simd_1(
+    sse_8x16: &mut [__m256i; 2],
+    sum_8x16: &mut [__m256i; 2],
+    set_one_minusone_out: &mut __m256i,
+) {
+    sum_8x16[0] = _mm256_setzero_si256();
+    sse_8x16[0] = _mm256_setzero_si256();
+    sum_8x16[1] = sum_8x16[0];
+    sse_8x16[1] = sse_8x16[0];
+    let set_one_minusone: __m256i = _mm256_set1_epi16(0xff01_i32 as i16);
+    *set_one_minusone_out = set_one_minusone;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn get_var_sse_sum_8x8_quad_avx2_simd_2(
+    sum_sse_order_add: __m256i,
+    sum_temp8x8: __m128i,
+    variance_8x8_out: &mut __m128i,
+) {
+    // (d0xd0 >> 6)=f0 (d1xd1 >> 6)=f1 (d2xd2 >> 6)=f2 (d3xd3 >> 6)=f3
+    let mull_results: __m128i = _mm_srli_epi32::<{ 6 }>(_mm_mullo_epi32(sum_temp8x8, sum_temp8x8));
+    // s0-f0=v0 s1-f1=v1 s2-f2=v2 s3-f3=v3
+    let variance_8x8: __m128i =
+        _mm_sub_epi32(_mm256_castsi256_si128(sum_sse_order_add), mull_results);
+    *variance_8x8_out = variance_8x8;
 }
 
 #[inline]
@@ -1092,32 +1373,19 @@ unsafe fn get_var_sse_sum_8x8_quad_avx2(
     tot_sum: *mut i32,
     var8x8: *mut u32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse8x8`, `sum8x8`, `tot_sse`, `tot_sum`, `var8x8`) are valid for the region and alignment accessed by `get_var_sse_sum_8x8_quad_avx2`.
     debug_assert!(h <= 128); // May overflow for larger height.
-    let mut sse_8x16: [__m256i; 2] = core::mem::zeroed();
-    let mut sum_8x16: [__m256i; 2] = core::mem::zeroed();
-    sum_8x16[0] = _mm256_setzero_si256();
-    sse_8x16[0] = _mm256_setzero_si256();
-    sum_8x16[1] = sum_8x16[0];
-    sse_8x16[1] = sse_8x16[0];
-    let set_one_minusone: __m256i = _mm256_set1_epi16(0xff01_i32 as i16);
+    let mut sse_8x16: [__m256i; 2] = [_mm256_setzero_si256(); 2];
+    let mut sum_8x16: [__m256i; 2] = [_mm256_setzero_si256(); 2];
+    let mut set_one_minusone: __m256i = _mm256_setzero_si256();
+    get_var_sse_sum_8x8_quad_avx2_simd_1(&mut sse_8x16, &mut sum_8x16, &mut set_one_minusone);
     for i in 0..h {
         // Process 8x32 block of one row.
-        calc_sum_sse_wd32_avx2(
-            src,
-            ref_,
-            set_one_minusone,
-            sse_8x16.as_mut_ptr(),
-            sum_8x16.as_mut_ptr(),
-        );
+        calc_sum_sse_wd32_avx2_ref(src, ref_, set_one_minusone, &mut sse_8x16, &mut sum_8x16);
         src = src.offset(src_stride as isize);
         ref_ = ref_.offset(ref_stride as isize);
     }
-    let sum_sse_order_add: __m256i = calc_sum_sse_order(
-        sse_8x16.as_mut_ptr(),
-        sum_8x16.as_mut_ptr(),
-        tot_sse,
-        tot_sum,
-    );
+    let sum_sse_order_add: __m256i = calc_sum_sse_order_ref(&sse_8x16, &sum_8x16, tot_sse, tot_sum);
     // s0 s1 s2 s3
     _mm_storeu_si128(
         sse8x8 as *mut __m128i,
@@ -1126,13 +1394,42 @@ unsafe fn get_var_sse_sum_8x8_quad_avx2(
     // d0 d1 d2 d3
     let sum_temp8x8: __m128i = _mm256_extractf128_si256::<1>(sum_sse_order_add);
     _mm_storeu_si128(sum8x8 as *mut __m128i, sum_temp8x8);
-    // (d0xd0 >> 6)=f0 (d1xd1 >> 6)=f1 (d2xd2 >> 6)=f2 (d3xd3 >> 6)=f3
-    let mull_results: __m128i = _mm_srli_epi32::<{ 6 }>(_mm_mullo_epi32(sum_temp8x8, sum_temp8x8));
-    // s0-f0=v0 s1-f1=v1 s2-f2=v2 s3-f3=v3
-    let variance_8x8: __m128i =
-        _mm_sub_epi32(_mm256_castsi256_si128(sum_sse_order_add), mull_results);
+    let mut variance_8x8: __m128i = _mm_setzero_si128();
+    get_var_sse_sum_8x8_quad_avx2_simd_2(sum_sse_order_add, sum_temp8x8, &mut variance_8x8);
     // v0 v1 v2 v3
     _mm_storeu_si128(var8x8 as *mut __m128i, variance_8x8);
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn get_var_sse_sum_16x16_dual_avx2_simd_1(
+    sse_16x16: &mut [__m256i; 2],
+    sum_16x16: &mut [__m256i; 2],
+    set_one_minusone_out: &mut __m256i,
+) {
+    sum_16x16[0] = _mm256_setzero_si256();
+    sse_16x16[0] = _mm256_setzero_si256();
+    sum_16x16[1] = sum_16x16[0];
+    sse_16x16[1] = sse_16x16[0];
+    let set_one_minusone: __m256i = _mm256_set1_epi16(0xff01_i32 as i16);
+    *set_one_minusone_out = set_one_minusone;
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+fn get_var_sse_sum_16x16_dual_avx2_simd_2(
+    sum_sse_order_add_1: __m256i,
+    variance_16x16_out: &mut __m128i,
+) {
+    // d0+d1 d2+d3 x x
+    let sum_temp16x16: __m128i = _mm256_extractf128_si256::<1>(sum_sse_order_add_1);
+    // (d0xd0 >> 6)=f0 (d1xd1 >> 6)=f1 (d2xd2 >> 6)=f2 (d3xd3 >> 6)=f3
+    let mull_results: __m128i =
+        _mm_srli_epi32::<{ 8 }>(_mm_mullo_epi32(sum_temp16x16, sum_temp16x16));
+    // s0-f0=v0 s1-f1=v1 s2-f2=v2 s3-f3=v3
+    let variance_16x16: __m128i =
+        _mm_sub_epi32(_mm256_castsi256_si128(sum_sse_order_add_1), mull_results);
+    *variance_16x16_out = variance_16x16;
 }
 
 #[inline]
@@ -1148,46 +1445,28 @@ unsafe fn get_var_sse_sum_16x16_dual_avx2(
     tot_sum: *mut i32,
     var16x16: *mut u32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src`, `ref_`, `sse16x16`, `tot_sse`, `tot_sum`, `var16x16`) are valid for the region and alignment accessed by `get_var_sse_sum_16x16_dual_avx2`.
     debug_assert!(h <= 128); // May overflow for larger height.
-    let mut sse_16x16: [__m256i; 2] = core::mem::zeroed();
-    let mut sum_16x16: [__m256i; 2] = core::mem::zeroed();
-    sum_16x16[0] = _mm256_setzero_si256();
-    sse_16x16[0] = _mm256_setzero_si256();
-    sum_16x16[1] = sum_16x16[0];
-    sse_16x16[1] = sse_16x16[0];
-    let set_one_minusone: __m256i = _mm256_set1_epi16(0xff01_i32 as i16);
+    let mut sse_16x16: [__m256i; 2] = [_mm256_setzero_si256(); 2];
+    let mut sum_16x16: [__m256i; 2] = [_mm256_setzero_si256(); 2];
+    let mut set_one_minusone: __m256i = _mm256_setzero_si256();
+    get_var_sse_sum_16x16_dual_avx2_simd_1(&mut sse_16x16, &mut sum_16x16, &mut set_one_minusone);
     for i in 0..h {
         // Process 16x32 block of one row.
-        calc_sum_sse_wd32_avx2(
-            src,
-            ref_,
-            set_one_minusone,
-            sse_16x16.as_mut_ptr(),
-            sum_16x16.as_mut_ptr(),
-        );
+        calc_sum_sse_wd32_avx2_ref(src, ref_, set_one_minusone, &mut sse_16x16, &mut sum_16x16);
         src = src.offset(src_stride as isize);
         ref_ = ref_.offset(ref_stride as isize);
     }
-    let sum_sse_order_add: __m256i = calc_sum_sse_order(
-        sse_16x16.as_mut_ptr(),
-        sum_16x16.as_mut_ptr(),
-        tot_sse,
-        tot_sum,
-    );
+    let sum_sse_order_add: __m256i =
+        calc_sum_sse_order_ref(&sse_16x16, &sum_16x16, tot_sse, tot_sum);
     let sum_sse_order_add_1: __m256i = _mm256_hadd_epi32(sum_sse_order_add, sum_sse_order_add);
     // s0+s1 s2+s3 x x
     _mm_storel_epi64(
         sse16x16 as *mut __m128i,
         _mm256_castsi256_si128(sum_sse_order_add_1),
     );
-    // d0+d1 d2+d3 x x
-    let sum_temp16x16: __m128i = _mm256_extractf128_si256::<1>(sum_sse_order_add_1);
-    // (d0xd0 >> 6)=f0 (d1xd1 >> 6)=f1 (d2xd2 >> 6)=f2 (d3xd3 >> 6)=f3
-    let mull_results: __m128i =
-        _mm_srli_epi32::<{ 8 }>(_mm_mullo_epi32(sum_temp16x16, sum_temp16x16));
-    // s0-f0=v0 s1-f1=v1 s2-f2=v2 s3-f3=v3
-    let variance_16x16: __m128i =
-        _mm_sub_epi32(_mm256_castsi256_si128(sum_sse_order_add_1), mull_results);
+    let mut variance_16x16: __m128i = _mm_setzero_si128();
+    get_var_sse_sum_16x16_dual_avx2_simd_2(sum_sse_order_add_1, &mut variance_16x16);
     // v0 v1 v2 v3
     _mm_storel_epi64(var16x16 as *mut __m128i, variance_16x16);
 }
@@ -1211,6 +1490,7 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_8x8_quad_avx2(
     tot_sum: *mut i32,
     var8x8: *mut u32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse8x8`, `sum8x8`, `tot_sse`, `tot_sum`, `var8x8`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_8x8_quad_avx2`.
     get_var_sse_sum_8x8_quad_avx2(
         src_ptr,
         source_stride,
@@ -1236,6 +1516,7 @@ pub unsafe extern "C-unwind" fn aom_get_var_sse_sum_16x16_dual_avx2(
     tot_sum: *mut i32,
     var16x16: *mut u32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `avx2` is available and pointer arguments (`src_ptr`, `ref_ptr`, `sse16x16`, `tot_sse`, `tot_sum`, `var16x16`) are valid for the region and alignment accessed by `aom_get_var_sse_sum_16x16_dual_avx2`.
     get_var_sse_sum_16x16_dual_avx2(
         src_ptr,
         source_stride,
