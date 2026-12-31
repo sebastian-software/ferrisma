@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 160814 101356
+lines 162742 99202
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -43,7 +43,7 @@ module libaom/aom_dsp/flow_estimation/flow_estimation.rs 1 0
 module libaom/aom_dsp/flow_estimation/ransac.rs 1 0
 module libaom/aom_dsp/fwd_txfm.rs 2 0
 module libaom/aom_dsp/grain_table.rs 5 0
-module libaom/aom_dsp/intrapred.rs 390 0
+module libaom/aom_dsp/intrapred.rs 383 0
 module libaom/aom_dsp/loopfilter.rs 42 0
 module libaom/aom_dsp/mathutils.rs 0 0 forbid
 module libaom/aom_dsp/noise_model.rs 29 0
@@ -60,7 +60,7 @@ module libaom/aom_dsp/sse.rs 2 0
 module libaom/aom_dsp/ssim.rs 4 0
 module libaom/aom_dsp/subtract.rs 2 0
 module libaom/aom_dsp/sum_squares.rs 5 0
-module libaom/aom_dsp/variance.rs 136 0
+module libaom/aom_dsp/variance.rs 134 0
 module libaom/aom_mem/aom_mem.rs 4 0
 module libaom/aom_ports/bitops.rs 0 0 forbid
 module libaom/aom_ports/mem.rs 0 0 forbid
@@ -74,7 +74,7 @@ module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 44 0
 module libaom/av1/av1_dx_iface.rs 34 0
 module libaom/av1/av1_iface_common.rs 2 0
-module libaom/av1/common/alloccommon.rs 19 0
+module libaom/av1/common/alloccommon.rs 18 0
 module libaom/av1/common/av1_common_int.rs 41 0
 module libaom/av1/common/av1_inv_txfm1d.rs 11 0
 module libaom/av1/common/av1_inv_txfm2d.rs 20 0
