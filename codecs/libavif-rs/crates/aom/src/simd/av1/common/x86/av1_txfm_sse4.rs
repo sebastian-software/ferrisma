@@ -50,51 +50,68 @@ pub fn av1_round_shift_32_sse4_1(vec: __m128i, bit: i32) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn av1_round_shift_array_32_sse4_1(input: *const __m128i, output: *mut __m128i,
-                                              size: i32, bit: i32) {
+fn av1_round_shift_vec_32_sse4_1(v: __m128i, bit: i32) -> __m128i {
     if bit > 0 {
-        let mut i: i32;
-        i = 0;
-        while i < size {
-            *output.offset(i as isize) = av1_round_shift_32_sse4_1(*input.offset(i as isize), bit);
-            i += 1;
+        av1_round_shift_32_sse4_1(v, bit)
+    } else {
+        // _mm_slli_epi32(v, -bit) with a run-time count.
+        _mm_sll_epi32(v, _mm_cvtsi32_si128(-bit))
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn av1_round_shift_slice_32_sse4_1(vecs: &mut [__m128i], bit: i32) {
+    if bit > 0 {
+        for v in vecs {
+            *v = av1_round_shift_32_sse4_1(*v, bit);
         }
     } else {
-        let mut i: i32;
-        i = 0;
-        while i < size {
-            // _mm_slli_epi32(input[i], -bit) with a run-time count.
-            *output.offset(i as isize) =
-                _mm_sll_epi32(*input.offset(i as isize), _mm_cvtsi32_si128(-bit));
-            i += 1;
+        let shift = _mm_cvtsi32_si128(-bit);
+        for v in vecs {
+            // _mm_slli_epi32(*v, -bit) with a run-time count.
+            *v = _mm_sll_epi32(*v, shift);
         }
     }
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn av1_round_shift_rect_array_32_sse4_1(input: *const __m128i, output: *mut __m128i,
-                                                   size: i32, bit: i32, val: i32) {
+fn av1_round_shift_rect_vec_32_sse4_1(v: __m128i, bit: i32, sqrt2: __m128i) -> __m128i {
+    let r0 = av1_round_shift_vec_32_sse4_1(v, bit);
+    let r1 = _mm_mullo_epi32(sqrt2, r0);
+    av1_round_shift_32_sse4_1(r1, NewSqrt2Bits)
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub unsafe fn av1_round_shift_array_32_sse4_1(
+    input: *const __m128i,
+    output: *mut __m128i,
+    size: i32,
+    bit: i32,
+) {
+    // SAFETY: caller guarantees `input` points to `size.max(0)` initialized `__m128i` values
+    // and `output` points to `size.max(0)` writable `__m128i` slots (may alias `input`).
+    for i in 0..size.max(0) as usize {
+        *output.add(i) = av1_round_shift_vec_32_sse4_1(*input.add(i), bit);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+pub unsafe fn av1_round_shift_rect_array_32_sse4_1(
+    input: *const __m128i,
+    output: *mut __m128i,
+    size: i32,
+    bit: i32,
+    val: i32,
+) {
+    // SAFETY: caller guarantees `input` points to `size.max(0)` initialized `__m128i` values
+    // and `output` points to `size.max(0)` writable `__m128i` slots (may alias `input`).
     let sqrt2 = _mm_set1_epi32(val);
-    if bit > 0 {
-        let mut i: i32;
-        i = 0;
-        while i < size {
-            let r0 = av1_round_shift_32_sse4_1(*input.offset(i as isize), bit);
-            let r1 = _mm_mullo_epi32(sqrt2, r0);
-            *output.offset(i as isize) = av1_round_shift_32_sse4_1(r1, NewSqrt2Bits);
-            i += 1;
-        }
-    } else {
-        let mut i: i32;
-        i = 0;
-        while i < size {
-            // _mm_slli_epi32(input[i], -bit) with a run-time count.
-            let r0 = _mm_sll_epi32(*input.offset(i as isize), _mm_cvtsi32_si128(-bit));
-            let r1 = _mm_mullo_epi32(sqrt2, r0);
-            *output.offset(i as isize) = av1_round_shift_32_sse4_1(r1, NewSqrt2Bits);
-            i += 1;
-        }
+    for i in 0..size.max(0) as usize {
+        *output.add(i) = av1_round_shift_rect_vec_32_sse4_1(*input.add(i), bit, sqrt2);
     }
 }
 
@@ -103,7 +120,11 @@ pub unsafe fn av1_round_shift_rect_array_32_sse4_1(input: *const __m128i, output
 // This function assumes `arr` is 16-byte aligned.
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_round_shift_array_sse4_1(arr: *mut i32, size: i32, bit: i32) {
-    let vec: *mut __m128i = arr as *mut __m128i;
-    let vec_size = size >> 2;
-    av1_round_shift_array_32_sse4_1(vec, vec, vec_size, bit);
+    // SAFETY: caller guarantees `arr` is 16-byte aligned and points to `size.max(0)` initialized,
+    // writable `i32` elements (at least `(size >> 2).max(0)` `__m128i` vectors).
+    let vec_size = (size >> 2).max(0) as usize;
+    if vec_size > 0 {
+        let vecs = core::slice::from_raw_parts_mut(arr as *mut __m128i, vec_size);
+        av1_round_shift_slice_32_sse4_1(vecs, bit);
+    }
 }

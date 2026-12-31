@@ -180,9 +180,7 @@ fn main() {
 fn rtcd_selection() -> &'static str {
     use aom::av1::common::av1_rtcd::av1_highbd_quantize_fp;
     use aom::simd::av1__encoder__arm__av1_highbd_quantize_neon::av1_highbd_quantize_fp_neon;
-    // SAFETY: setup_rtcd_internal() assigned the pointer during encoder
-    // initialization, which happened-before this read on this thread.
-    let selected = unsafe { av1_highbd_quantize_fp }.map(|f| f as usize);
+    let selected = av1_highbd_quantize_fp.map(|f| f as usize);
     if selected == Some(av1_highbd_quantize_fp_neon as *const () as usize) {
         "simd(neon)"
     } else {
@@ -198,15 +196,11 @@ fn rtcd_selection() -> &'static str {
     use aom::av1::common::av1_rtcd::{av1_block_error, av1_filter_intra_predictor};
     use aom::simd::av1__common__x86__filterintra_sse4::av1_filter_intra_predictor_sse4_1;
     use aom::simd::av1__encoder__x86__error_intrin_avx2::av1_block_error_avx2;
-    // SAFETY: setup_rtcd_internal() assigned the pointers during encoder
-    // initialization, which happened-before these reads on this thread.
-    let (avx2, sse4) = unsafe {
-        (
-            av1_block_error.map(|f| f as usize) == Some(av1_block_error_avx2 as *const () as usize),
-            av1_filter_intra_predictor.map(|f| f as usize)
-                == Some(av1_filter_intra_predictor_sse4_1 as *const () as usize),
-        )
-    };
+    let (avx2, sse4) = (
+        av1_block_error.map(|f| f as usize) == Some(av1_block_error_avx2 as *const () as usize),
+        av1_filter_intra_predictor.map(|f| f as usize)
+            == Some(av1_filter_intra_predictor_sse4_1 as *const () as usize),
+    );
     match (avx2, sse4) {
         (true, true) => "simd(avx2)",
         (false, true) => "simd(sse4.1)",

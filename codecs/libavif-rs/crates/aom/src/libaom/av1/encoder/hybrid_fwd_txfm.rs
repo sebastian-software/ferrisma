@@ -539,11 +539,8 @@ mod tests {
 
     #[test]
     fn hybrid_fwd_txfm_dispatches_lossless_and_quick_txfm() {
-        // SAFETY: RTCD setup is idempotent and initializes all dispatch tables.
-        unsafe {
-            aom_dsp_rtcd();
-            av1_rtcd();
-        }
+        aom_dsp_rtcd();
+        av1_rtcd();
         let block = crate::platform::Aligned32([
             10i16, -20, 30, -40, 50, -60, 70, -80, 90, -100, 110, -120, 130, -140, 150, -160,
         ]);
