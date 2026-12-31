@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 67341 206210
+lines 74179 193694
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -265,11 +265,11 @@ module simd/aom_dsp/x86/txfm_common_sse2.rs 0 0 forbid
 module simd/aom_dsp/x86/variance_avx2.rs 42 42
 module simd/aom_dsp/x86/variance_sse2.rs 49 49
 module simd/aom_ports/aarch64_cpudetect.rs 5 5
-module simd/av1/common/arm/av1_inv_txfm_neon.rs 48 48
-module simd/av1/common/arm/av1_txfm_neon.rs 1 1
+module simd/av1/common/arm/av1_inv_txfm_neon.rs 5 0
+module simd/av1/common/arm/av1_txfm_neon.rs 1 0
 module simd/av1/common/arm/cdef_block_neon.rs 19 19
 module simd/av1/common/arm/cfl_neon.rs 32 32
-module simd/av1/common/arm/highbd_inv_txfm_neon.rs 97 97
+module simd/av1/common/arm/highbd_inv_txfm_neon.rs 22 0
 module simd/av1/common/arm/highbd_reconintra_neon.rs 2 2
 module simd/av1/common/arm/highbd_wiener_convolve_neon.rs 9 9
 module simd/av1/common/arm/reconintra_neon.rs 4 4
