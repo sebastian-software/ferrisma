@@ -703,6 +703,7 @@ struct DecState {
     new_frame: *mut YV12_BUFFER_CONFIG,
     size: usize,
     psource: *mut *const u8,
+    pool_locked: bool,
 }
 
 impl DecState {
@@ -715,6 +716,7 @@ impl DecState {
             new_frame: ptr::null_mut(),
             size: 0,
             psource: ptr::null_mut(),
+            pool_locked: false,
         }
     }
 
@@ -915,11 +917,18 @@ unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
             R::Unit
         }
         O::PoolLock(lock) => {
-            assert!(!cm.is_null());
+            assert!(
+                !cm.is_null() && !(*cm).buffer_pool.is_null(),
+                "buffer_pool must be non-null"
+            );
             if lock {
+                assert!(!st.pool_locked, "pool must not already be locked");
                 lock_buffer_pool((*cm).buffer_pool);
+                st.pool_locked = true;
             } else {
+                assert!(st.pool_locked, "pool must be locked");
                 unlock_buffer_pool((*cm).buffer_pool);
+                st.pool_locked = false;
             }
             R::Unit
         }
@@ -941,6 +950,8 @@ unsafe fn dec_op(st: &mut DecState, op: core::DecOp<'_>) -> core::DecOut {
                     (*(*cm).cur_frame.as_mut().expect("cf")).buf.corrupted = 1;
                 }
                 if lock {
+                    assert!(!(*cm).buffer_pool.is_null(), "buffer_pool must be non-null");
+                    assert!(!st.pool_locked, "pool must not already be locked");
                     lock_buffer_pool((*cm).buffer_pool);
                 }
                 decrease_ref_count((*cm).cur_frame, (*cm).buffer_pool);
@@ -1484,6 +1495,97 @@ mod tests {
             let _ = dec_op(&mut st, core::DecOp::RemoveFinal(0));
             assert!(st.pbi.is_null());
             let _ = dec_op(&mut st, core::DecOp::RemoveFinal(0));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "buffer_pool must be non-null")]
+    fn dec_op_rejects_pool_lock_with_null_buffer_pool() {
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut st = DecState::pbi(&raw mut *pbi);
+        // SAFETY: `pbi` is valid; `common.buffer_pool` is null and must panic before locking.
+        unsafe {
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(true));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must be locked")]
+    fn dec_op_rejects_pool_unlock_without_lock() {
+        struct MutexGuard(*mut BufferPool, bool);
+        impl Drop for MutexGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `pool` initialized with `MutexInit`.
+                unsafe {
+                    if self.1 {
+                        unlock_buffer_pool(self.0);
+                    }
+                    crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
+                        &raw mut (*self.0).pool_mutex,
+                    ));
+                }
+            }
+        }
+        let mut pool: Box<BufferPool> = boxed_zeroed();
+        let pool_ptr = &raw mut *pool;
+        // SAFETY: `pool_ptr` is exclusively owned and live for the test.
+        unsafe {
+            assert_eq!(
+                crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+                    &raw mut (*pool_ptr).pool_mutex,
+                    ptr::null::<crate::platform::pthread_mutexattr_t>(),
+                )),
+                0
+            );
+        }
+        let _guard = MutexGuard(pool_ptr, false);
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        pbi.common.buffer_pool = pool_ptr;
+        let mut st = DecState::pbi(&raw mut *pbi);
+        // SAFETY: `pbi` and `pool` are valid; unlocking without locking must panic.
+        unsafe {
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(false));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must not already be locked")]
+    fn dec_op_rejects_double_pool_lock() {
+        struct MutexGuard(*mut BufferPool, bool);
+        impl Drop for MutexGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `pool` initialized with `MutexInit`.
+                unsafe {
+                    if self.1 {
+                        unlock_buffer_pool(self.0);
+                    }
+                    crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy(
+                        &raw mut (*self.0).pool_mutex,
+                    ));
+                }
+            }
+        }
+        let mut pool: Box<BufferPool> = boxed_zeroed();
+        let pool_ptr = &raw mut *pool;
+        // SAFETY: `pool_ptr` is exclusively owned and live for the test.
+        unsafe {
+            assert_eq!(
+                crate::platform::sync_op(crate::platform::SyncOp::MutexInit(
+                    &raw mut (*pool_ptr).pool_mutex,
+                    ptr::null::<crate::platform::pthread_mutexattr_t>(),
+                )),
+                0
+            );
+        }
+        let mut guard = MutexGuard(pool_ptr, false);
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        pbi.common.buffer_pool = pool_ptr;
+        let mut st = DecState::pbi(&raw mut *pbi);
+        // SAFETY: `pbi` and `pool` are valid; second `PoolLock(true)` must panic before re-locking.
+        unsafe {
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(true));
+            guard.1 = true;
+            let _ = dec_op(&mut st, core::DecOp::PoolLock(true));
         }
     }
 }

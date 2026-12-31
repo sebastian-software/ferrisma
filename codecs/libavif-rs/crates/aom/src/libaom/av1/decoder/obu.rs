@@ -1028,19 +1028,13 @@ pub(crate) mod core {
         dst_stride: i32,
         rect: TileCopyRect,
     ) -> Option<HbdTileCopyPlan> {
-        c_assert!(
+        assert!(
             src_flags & YV12_FLAG_HIGHBITDEPTH != 0,
-            c"src->flags & YV12_FLAG_HIGHBITDEPTH",
-            c"upstream/aom/av1/decoder/obu.c",
-            412,
-            c"yv12_tile_copy"
+            "hbd tile copy requires highbitdepth src buffer"
         );
-        c_assert!(
+        assert!(
             dst_flags & YV12_FLAG_HIGHBITDEPTH == 0,
-            c"!(dst->flags & YV12_FLAG_HIGHBITDEPTH)",
-            c"upstream/aom/av1/decoder/obu.c",
-            413,
-            c"yv12_tile_copy"
+            "hbd tile copy requires lowbitdepth dst buffer"
         );
         let s_str = usize::try_from(src_stride).expect("non-negative src stride");
         let d_str = usize::try_from(dst_stride).expect("non-negative dst stride");
@@ -2586,9 +2580,25 @@ mod env {
                             dbh,
                             r,
                         );
+                        let src_hbd = (*s).flags & YV12_FLAG_HIGHBITDEPTH != 0;
+                        let dst_hbd = (*dst).flags & YV12_FLAG_HIGHBITDEPTH != 0;
                         if is_hbd_8bit {
+                            assert!(
+                                src_hbd && !dst_hbd,
+                                "hbd-8bit tile copy requires highbitdepth src and lowbitdepth dst"
+                            );
+                            assert!(
+                                (*cm).seq_params.as_ref().is_some_and(|sp| {
+                                    sp.use_highbitdepth != 0 && sp.bit_depth == AOM_BITS_8
+                                }),
+                                "hbd-8bit tile copy requires highbitdepth 8-bit sequence"
+                            );
                             copy_hbd_yv12_tile_to_lbd(s, dst, r, plane);
                         } else {
+                            assert!(
+                                src_hbd == dst_hbd,
+                                "tile copy requires matching src and dst bit-depth flags"
+                            );
                             copy_fn(
                                 s, r.hstart1, r.hend1, r.vstart1, r.vend1, dst, r.hstart2,
                                 r.vstart2,
@@ -3410,6 +3420,132 @@ mod tests {
             start_tile: 0,
             end_tile: 528,
             is_first: 1,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "hbd-8bit tile copy requires highbitdepth src and lowbitdepth dst")]
+    fn obu_env_copy_tile_plane_rejects_hbd_8bit_on_lbd_frame() {
+        use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
+
+        struct FbGuard(*mut YV12_BUFFER_CONFIG, *mut YV12_BUFFER_CONFIG);
+        impl Drop for FbGuard {
+            fn drop(&mut self) {
+                // SAFETY: both pointers refer to live test `YV12_BUFFER_CONFIG`s.
+                unsafe {
+                    aom_free_frame_buffer(self.0);
+                    aom_free_frame_buffer(self.1);
+                }
+            }
+        }
+
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut cur: Box<RefCntBuffer> = boxed_zeroed();
+        let pbi_ptr = &raw mut *pbi;
+        let cur_ptr = &raw mut *cur;
+        // SAFETY: `pbi` and `cur` are exclusively owned local allocations.
+        let _guard = unsafe {
+            let cur_buf = &raw mut (*cur_ptr).buf;
+            let out_buf = &raw mut (*pbi_ptr).tile_list_outbuf;
+            assert_eq!(
+                aom_alloc_frame_buffer(cur_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            assert_eq!(
+                aom_alloc_frame_buffer(out_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            FbGuard(cur_buf, out_buf)
+        };
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi_ptr`, `cur_ptr`, `data`, and `p_end` are live for this test.
+        let (mut env, ok) = unsafe {
+            (*pbi_ptr).common.cur_frame = cur_ptr;
+            (*pbi_ptr).common.seq_params = &raw mut (*pbi_ptr).seq_params;
+            (*pbi_ptr).seq_params.bit_depth = AOM_BITS_8;
+            (*pbi_ptr).seq_params.use_highbitdepth = 0;
+            env::ObuEnv::new(
+                pbi_ptr,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::CopyTilePlane {
+            rect: core::TileCopyRect {
+                hstart1: 0,
+                hend1: 16,
+                vstart1: 0,
+                vend1: 16,
+                hstart2: 0,
+                vstart2: 0,
+            },
+            plane: 0,
+            is_hbd_8bit: true,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "tile copy requires matching src and dst bit-depth flags")]
+    fn obu_env_copy_tile_plane_rejects_mismatched_hbd_flags() {
+        use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
+
+        struct FbGuard(*mut YV12_BUFFER_CONFIG, *mut YV12_BUFFER_CONFIG);
+        impl Drop for FbGuard {
+            fn drop(&mut self) {
+                // SAFETY: both pointers refer to live test `YV12_BUFFER_CONFIG`s.
+                unsafe {
+                    aom_free_frame_buffer(self.0);
+                    aom_free_frame_buffer(self.1);
+                }
+            }
+        }
+
+        let mut pbi: Box<AV1Decoder> = boxed_zeroed();
+        let mut cur: Box<RefCntBuffer> = boxed_zeroed();
+        let pbi_ptr = &raw mut *pbi;
+        let cur_ptr = &raw mut *cur;
+        // SAFETY: `pbi` and `cur` are exclusively owned local allocations.
+        let _guard = unsafe {
+            let cur_buf = &raw mut (*cur_ptr).buf;
+            let out_buf = &raw mut (*pbi_ptr).tile_list_outbuf;
+            assert_eq!(
+                aom_alloc_frame_buffer(cur_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            (*cur_buf).flags = YV12_FLAG_HIGHBITDEPTH;
+            assert_eq!(
+                aom_alloc_frame_buffer(out_buf, 32, 32, 1, 1, 0, 0, 0, false, 0),
+                0
+            );
+            FbGuard(cur_buf, out_buf)
+        };
+        let data = [1u8, 2, 3, 4];
+        let mut p_end: *const u8 = ptr::null();
+        // SAFETY: `pbi_ptr`, `cur_ptr`, `data`, and `p_end` are live for this test.
+        let (mut env, ok) = unsafe {
+            (*pbi_ptr).common.cur_frame = cur_ptr;
+            env::ObuEnv::new(
+                pbi_ptr,
+                data.as_ptr(),
+                data.as_ptr().add(data.len()),
+                &raw mut p_end,
+            )
+        };
+        assert!(ok);
+        let _ = env.op(env::ObuOp::CopyTilePlane {
+            rect: core::TileCopyRect {
+                hstart1: 0,
+                hend1: 16,
+                vstart1: 0,
+                vend1: 16,
+                hstart2: 0,
+                vstart2: 0,
+            },
+            plane: 0,
+            is_hbd_8bit: false,
         });
     }
 

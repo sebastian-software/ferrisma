@@ -972,10 +972,20 @@ mod env {
             let c = self.cpi;
             let (mut bot, mut top) = (0, 0);
             // SAFETY: `self.cpi` is live; dimensions/denominators were validated
-            // above, `unscaled_source` is checked before realloc, and no `&mut *cpi`
-            // borrow is active across FFI calls.
+            // above, `ppi` and `unscaled_source` are checked before dereference,
+            // and no `&mut *cpi` borrow is active across FFI calls.
             unsafe {
                 let cm = &raw mut (*c).common;
+                if matches!(
+                    op,
+                    O::StageFlags
+                        | O::SetTargetRate(_, _)
+                        | O::PickQAndBounds(_, _)
+                        | O::SetFrameSize(_, _)
+                        | O::PostEncodeReallocScaled(_, _)
+                ) {
+                    assert!(!(*c).ppi.is_null(), "cpi.ppi must be non-null");
+                }
                 match op {
                     O::StageFlags => {
                         R::StageFlags(has_no_stats_stage(c) != 0, is_stat_generation_stage(c) != 0)
@@ -1344,5 +1354,14 @@ mod tests {
     #[should_panic]
     fn superres_resolve_luma_plan_rejects_null_buffer_for_nonempty_span() {
         let _ = core::resolve_luma_plan(32, 8, 32, ::core::ptr::null_mut(), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "cpi.ppi must be non-null")]
+    fn superres_env_stage_flags_rejects_null_ppi() {
+        let mut cpi: Box<AV1_COMP> = boxed_zeroed();
+        // SAFETY: `cpi` is a valid exclusively owned `AV1_COMP` with null `ppi`.
+        let mut env = unsafe { env::SuperresEnv::new(&raw mut *cpi) };
+        let _ = env.op(env::SuperresOp::StageFlags);
     }
 }

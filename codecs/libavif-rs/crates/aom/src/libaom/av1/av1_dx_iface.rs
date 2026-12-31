@@ -1144,7 +1144,9 @@ mod env {
     pub(super) struct DxState {
         pub img_self_allocd: i32,
         pub has_worker: bool,
+        pub has_pbi: bool,
         pub has_pool: bool,
+        pub pbi_pool_matches: bool,
         pub has_ext_fb: bool,
         pub num_grain_bufs: usize,
         pub max_grain_bufs: usize,
@@ -1324,7 +1326,11 @@ mod env {
                 DxState {
                     img_self_allocd: c.img.self_allocd,
                     has_worker: !c.frame_worker.is_null(),
+                    has_pbi: pbi.is_some(),
                     has_pool: self.pool_alive && !c.buffer_pool.is_null(),
+                    pbi_pool_matches: pbi.is_some_and(|p| {
+                        !c.buffer_pool.is_null() && (*p).common.buffer_pool == c.buffer_pool
+                    }),
                     has_ext_fb: c.get_ext_fb_cb.is_some() && c.release_ext_fb_cb.is_some(),
                     num_grain_bufs: c.num_grain_image_frame_buffers,
                     max_grain_bufs: c.grain_image_frame_buffers.len(),
@@ -1359,9 +1365,9 @@ mod env {
         }
 
         pub(super) fn init_pool(&mut self, n: u8) -> i32 {
-            assert!(
-                !self.ctx.is_null() && n > 0 && !self.pool_alive && !self.read_state().has_pool
-            );
+            let st = self.read_state();
+            assert!(!self.ctx.is_null() && n > 0 && !self.pool_alive && !st.has_pool);
+            assert!(!st.has_pbi, "cannot initialize pool while decoder exists");
             let p = aom_calloc(1, size_of::<BufferPool>()).cast::<BufferPool>();
             if p.is_null() {
                 return 1;
@@ -1501,6 +1507,10 @@ mod env {
                 O::ExecuteFrameWorker { offset, size } => {
                     assert!(self.pool_alive, "pool must be alive");
                     assert!(
+                        self.read_state().pbi_pool_matches,
+                        "decoder buffer_pool must match context buffer_pool"
+                    );
+                    assert!(
                         !self.data.is_null()
                             && offset.checked_add(*size).is_some_and(|e| e <= self.data_sz)
                     );
@@ -1508,13 +1518,31 @@ mod env {
                 O::CreateDecoder | O::InitFrameBufferCallbacks(_) | O::SyncWorker => {
                     assert!(self.pool_alive, "pool must be alive");
                 }
+                O::DestroyWorker => {
+                    self.sd = ptr::null_mut();
+                    self.grain_params = ptr::null_mut();
+                    self.output_frame_buf = ptr::null_mut();
+                    self.main_img_populated = false;
+                    self.tile_row_cropped = false;
+                    self.tile_col_cropped = false;
+                }
                 O::DestroyPool => {
                     assert!(!self.pool_locked, "pool must not be locked");
                     self.pool_alive = false;
+                    self.sd = ptr::null_mut();
+                    self.grain_params = ptr::null_mut();
+                    self.output_frame_buf = ptr::null_mut();
+                    self.main_img_populated = false;
+                    self.tile_row_cropped = false;
+                    self.tile_col_cropped = false;
                 }
                 O::FreeImgAndCtx => {
                     assert!(!self.pool_locked, "pool must not be locked");
                     self.pool_alive = false;
+                    self.sd = ptr::null_mut();
+                    self.grain_params = ptr::null_mut();
+                    self.output_frame_buf = ptr::null_mut();
+                    self.main_img_populated = false;
                 }
                 O::LockPool(true) => {
                     assert!(self.pool_alive, "pool must be alive");
@@ -1533,27 +1561,43 @@ mod env {
                 O::SetNumGrainBufs(n) => {
                     assert!(*n <= MAX_NUM_SPATIAL_LAYERS as usize);
                 }
-                O::FetchRawFrame(j) if *j >= MAX_NUM_SPATIAL_LAYERS as usize => {
-                    return R::Bool(false);
+                O::FetchRawFrame(j) => {
+                    assert!(self.pool_alive, "pool must be alive");
+                    if *j >= MAX_NUM_SPATIAL_LAYERS as usize {
+                        return R::Bool(false);
+                    }
                 }
                 O::SynthesizeFilmGrain {
                     grain_idx,
+                    fmt,
                     w_even,
                     h_even,
-                    ..
                 } => {
+                    assert!(self.pool_alive, "pool must be alive");
+                    let st = self.read_state();
+                    let expected_w = super::core::even_dimension(st.img_d_w);
+                    let expected_h = super::core::even_dimension(st.img_d_h);
                     assert!(
-                        self.pool_alive
-                            && self.main_img_populated
-                            && *grain_idx < MAX_NUM_SPATIAL_LAYERS as usize
-                            && *w_even > 0
+                        *w_even > 0
                             && *h_even > 0
+                            && *fmt == st.img_fmt
+                            && *w_even == expected_w
+                            && *h_even == expected_h,
+                        "grain synthesis format/dimensions must match context image"
+                    );
+                    assert!(
+                        self.main_img_populated && *grain_idx < MAX_NUM_SPATIAL_LAYERS as usize,
+                        "main image must be populated and grain_idx in bounds"
                     );
                 }
                 O::PopulateMainImage => {
+                    assert!(self.pool_alive, "pool must be alive");
                     self.main_img_populated = true;
                     self.tile_row_cropped = false;
                     self.tile_col_cropped = false;
+                }
+                O::FinalizeMainImageAndCheckGrain => {
+                    assert!(self.pool_alive, "pool must be alive");
                 }
                 O::PopulateTileListImage => {
                     self.main_img_populated = false;
@@ -2892,6 +2936,7 @@ mod tests {
         // SAFETY: `priv_box` is a valid local allocation.
         let mut env =
             unsafe { env::DxEnv::new(&raw mut *priv_box, ptr::null(), 0, ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
         assert!(matches!(
             env.op(env::DxOp::FetchRawFrame(MAX_NUM_SPATIAL_LAYERS as usize)),
             env::DxOut::Bool(false)
@@ -2900,6 +2945,149 @@ mod tests {
             env.op(env::DxOp::FetchRawFrame(usize::MAX)),
             env::DxOut::Bool(false)
         ));
+        env.op(env::DxOp::DestroyPool);
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must be alive")]
+    fn dx_env_rejects_fetch_raw_frame_after_destroy_pool() {
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        // SAFETY: `priv_box` is a valid exclusively owned allocation.
+        let mut env =
+            unsafe { env::DxEnv::new(&raw mut *priv_box, ptr::null(), 0, ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
+        env.op(env::DxOp::DestroyPool);
+        let _ = env.op(env::DxOp::FetchRawFrame(0));
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must be alive")]
+    fn dx_env_rejects_populate_main_image_after_destroy_pool() {
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        // SAFETY: `priv_box` is a valid exclusively owned allocation.
+        let mut env =
+            unsafe { env::DxEnv::new(&raw mut *priv_box, ptr::null(), 0, ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
+        env.op(env::DxOp::DestroyPool);
+        let _ = env.op(env::DxOp::PopulateMainImage);
+    }
+
+    #[test]
+    #[should_panic(expected = "pool must be alive")]
+    fn dx_env_rejects_finalize_main_image_after_destroy_pool() {
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        // SAFETY: `priv_box` is a valid exclusively owned allocation.
+        let mut env =
+            unsafe { env::DxEnv::new(&raw mut *priv_box, ptr::null(), 0, ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
+        env.op(env::DxOp::DestroyPool);
+        let _ = env.op(env::DxOp::FinalizeMainImageAndCheckGrain);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot initialize pool while decoder exists")]
+    fn dx_env_rejects_reinit_pool_with_live_decoder() {
+        struct Cleanup(*mut aom_codec_alg_priv);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `priv_box`; detach
+                // the test-owned `pbi` before tearing down worker and pool so
+                // Miri stays leak-free without mismatched frees.
+                unsafe {
+                    let w = (*self.0).frame_worker;
+                    if !w.is_null() && !(*w).data1.is_null() {
+                        (*(*w).data1.cast::<FrameWorkerData>()).pbi = ptr::null_mut();
+                    }
+                    let mut env = env::DxEnv::new(self.0, ptr::null(), 0, ptr::null_mut());
+                    env.op(env::DxOp::DestroyWorker);
+                    env.op(env::DxOp::DestroyPool);
+                }
+            }
+        }
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = Cleanup(priv_ptr);
+        // SAFETY: `priv_box` and `pbi_box` are exclusively owned for this test.
+        let mut env = unsafe { env::DxEnv::new(priv_ptr, ptr::null(), 0, ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
+        assert!(env.alloc_worker());
+        assert!(env.alloc_worker_data());
+        // SAFETY: worker and `data1` were just allocated above.
+        unsafe {
+            pbi_box.common.buffer_pool = (*priv_ptr).buffer_pool;
+            (*(*(*priv_ptr).frame_worker).data1.cast::<FrameWorkerData>()).pbi = &raw mut *pbi_box;
+        }
+        env.op(env::DxOp::DestroyPool);
+        let _ = env.init_pool(16);
+    }
+
+    #[test]
+    #[should_panic(expected = "decoder buffer_pool must match context buffer_pool")]
+    fn dx_env_rejects_execute_with_mismatched_pbi_pool() {
+        struct Cleanup(*mut aom_codec_alg_priv);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `priv_box`; detach
+                // the test-owned `pbi` before tearing down worker and pool.
+                unsafe {
+                    let w = (*self.0).frame_worker;
+                    if !w.is_null() && !(*w).data1.is_null() {
+                        (*(*w).data1.cast::<FrameWorkerData>()).pbi = ptr::null_mut();
+                    }
+                    let mut env = env::DxEnv::new(self.0, ptr::null(), 0, ptr::null_mut());
+                    env.op(env::DxOp::DestroyWorker);
+                    env.op(env::DxOp::DestroyPool);
+                }
+            }
+        }
+        let mut pbi_box: Box<AV1Decoder> = boxed_zeroed();
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        let buf = [1u8, 2, 3, 4];
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = Cleanup(priv_ptr);
+        // SAFETY: `priv_box`, `pbi_box`, and `buf` are exclusively owned for this test.
+        let mut env =
+            unsafe { env::DxEnv::new(priv_ptr, buf.as_ptr(), buf.len(), ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
+        assert!(env.alloc_worker());
+        assert!(env.alloc_worker_data());
+        // SAFETY: worker and `data1` were just allocated above; `pbi_box.common.buffer_pool`
+        // remains null (mismatched from `(*priv_ptr).buffer_pool`).
+        unsafe {
+            (*(*(*priv_ptr).frame_worker).data1.cast::<FrameWorkerData>()).pbi = &raw mut *pbi_box;
+        }
+        let _ = env.op(env::DxOp::ExecuteFrameWorker { offset: 0, size: 1 });
+    }
+
+    #[test]
+    #[should_panic(expected = "grain synthesis format/dimensions must match context image")]
+    fn dx_env_rejects_synthesize_film_grain_dimension_mismatch() {
+        struct PoolGuard(*mut aom_codec_alg_priv);
+        impl Drop for PoolGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` points to the live test `priv_box`.
+                unsafe {
+                    let mut env = env::DxEnv::new(self.0, ptr::null(), 0, ptr::null_mut());
+                    env.op(env::DxOp::DestroyPool);
+                }
+            }
+        }
+        let mut priv_box: Box<aom_codec_alg_priv> = boxed_zeroed();
+        priv_box.img.fmt = AOM_IMG_FMT_I420;
+        priv_box.img.d_w = 64;
+        priv_box.img.d_h = 64;
+        let priv_ptr = &raw mut *priv_box;
+        let _guard = PoolGuard(priv_ptr);
+        // SAFETY: `priv_box` is exclusively owned for this test.
+        let mut env = unsafe { env::DxEnv::new(priv_ptr, ptr::null(), 0, ptr::null_mut()) };
+        assert_eq!(env.init_pool(4), 0);
+        let _ = env.op(env::DxOp::SynthesizeFilmGrain {
+            grain_idx: 0,
+            fmt: AOM_IMG_FMT_I420,
+            w_even: 2,
+            h_even: 2,
+        });
     }
 
     #[test]
