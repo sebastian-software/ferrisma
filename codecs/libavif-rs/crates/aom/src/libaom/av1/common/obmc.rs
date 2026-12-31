@@ -99,37 +99,6 @@ mod core {
         }
     }
 
-    #[cfg(test)]
-    #[inline]
-    pub(super) fn walk_overlappable_neighbors<N: Copy>(
-        start: i32,
-        end: i32,
-        nb_max: i32,
-        is_above: bool,
-        mut load_node: impl FnMut(i32) -> N,
-        mut node_bsize: impl FnMut(N) -> BLOCK_SIZE,
-        mut is_overlappable: impl FnMut(N) -> bool,
-        mut visit: impl FnMut(i32, u8, N),
-    ) {
-        let mut w = NeighborWalker {
-            start,
-            end,
-            nb_max,
-            is_above,
-            nb_count: 0,
-            pos: start,
-            step: 0,
-        };
-        while let Some(off) = w.next_offset() {
-            let mut node = load_node(start + off as i32);
-            if let Some(sample) = w.refine_offset(node_bsize(node)) {
-                node = load_node(start + sample as i32);
-            }
-            if let Some((rel, step)) = w.advance(is_overlappable(node)) {
-                visit(rel, step, node);
-            }
-        }
-    }
     pub(super) struct WalkSetup {
         pub walker: NeighborWalker,
         pub xd_mi: *mut *mut MB_MODE_INFO,
@@ -164,8 +133,9 @@ mod core {
             blk_dim: dim,
         })
     }
+
     #[inline]
-    pub(super) fn run_walk<F, G, H, V>(
+    pub(super) fn run_walk<N: Copy, F, G, H, V>(
         mut w: NeighborWalker,
         blk_dim: u8,
         mut load: F,
@@ -173,10 +143,10 @@ mod core {
         mut is_ok: H,
         mut visit: V,
     ) where
-        F: FnMut(isize) -> *mut MB_MODE_INFO,
-        G: FnMut(*mut MB_MODE_INFO) -> BLOCK_SIZE,
-        H: FnMut(*mut MB_MODE_INFO) -> bool,
-        V: FnMut(i32, u8, *mut MB_MODE_INFO),
+        F: FnMut(isize) -> N,
+        G: FnMut(N) -> BLOCK_SIZE,
+        H: FnMut(N) -> bool,
+        V: FnMut(i32, u8, N),
     {
         while let Some(off) = w.next_offset() {
             let mut nb = load(off);
@@ -252,12 +222,10 @@ mod tests {
             (BLOCK_8X8, true, 2usize),
         ];
         let mut visited = Vec::new();
-        core::walk_overlappable_neighbors(
-            0,
+        core::run_walk(
+            core::NeighborWalker::new(0, 4, 4, 10, true),
             4,
-            10,
-            true,
-            |col| cells[col as usize],
+            |off| cells[off as usize],
             |c| c.0,
             |c| c.1,
             |rel, step, c| visited.push((rel, step, c.2)),
@@ -268,12 +236,10 @@ mod tests {
 
         // With nb_max = 1, stops after first overlappable neighbor.
         let mut capped = Vec::new();
-        core::walk_overlappable_neighbors(
-            0,
+        core::run_walk(
+            core::NeighborWalker::new(0, 4, 4, 1, true),
             4,
-            1,
-            true,
-            |col| cells[col as usize],
+            |off| cells[off as usize],
             |c| c.0,
             |c| c.1,
             |rel, step, c| capped.push((rel, step, c.2)),

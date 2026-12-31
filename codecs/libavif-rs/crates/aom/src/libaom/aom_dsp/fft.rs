@@ -958,26 +958,37 @@ mod core {
         }
     }
 
-    pub(super) fn ifft_gen_pack_dc_nyquist(input: &[f32], output: &mut [f32], n: usize) {
+    pub(super) fn ifft_gen_pack_dc_nyquist(
+        input: crate::aom_dsp::variance::Plane2D<'_, f32>,
+        output: &mut [f32],
+        n: usize,
+    ) {
         let half = n / 2;
         for y in 0..half + 1 {
-            output[y * n] = input[2 * y * n];
-            output[y * n + 1] = input[2 * (y * n + half)];
+            let row = input.row(y);
+            output[y * n] = row[0];
+            output[y * n + 1] = row[2 * half];
         }
         for y in half + 1..n {
-            output[y * n] = input[2 * (y - half) * n + 1];
-            output[y * n + 1] = input[2 * ((y - half) * n + half) + 1];
+            let row = input.row(y - half);
+            output[y * n] = row[1];
+            output[y * n + 1] = row[2 * half + 1];
         }
     }
 
-    pub(super) fn ifft_gen_pack_interior(input: &[f32], output: &mut [f32], n: usize) {
+    pub(super) fn ifft_gen_pack_interior(
+        input: crate::aom_dsp::variance::Plane2D<'_, f32>,
+        output: &mut [f32],
+        n: usize,
+    ) {
         let half = n / 2;
         for y in 0..n {
+            let row = input.row(y);
             for x in 1..half {
-                output[y * n + (x + 1)] = input[2 * (y * n + x)];
+                output[y * n + (x + 1)] = row[2 * x];
             }
             for x in 1..half {
-                output[y * n + (x + half)] = input[2 * (y * n + x) + 1];
+                output[y * n + (x + half)] = row[2 * x + 1];
             }
         }
     }
@@ -1187,9 +1198,11 @@ pub unsafe extern "C-unwind" fn aom_fft32x32_float_c(
     run_fft_2d::<32, 1024, core::Fft32>(input, temp, output);
 }
 
-// SAFETY: caller guarantees `input`, `temp`, and `output` satisfy the sizes
-// required by `n` and the provided callback pointers `fft_single`, `fft_multi`,
-// `ifft_multi`, and `transpose`, with `vec_size > 0`.
+// SAFETY: caller guarantees `input` holds initialized half-spectrum complex
+// entries for `y in 0..n, x in 0..=n/2` at row stride `2 * n`, `temp` and
+// `output` are disjoint `n * n`-float writable buffers satisfying the provided
+// callback pointers `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`,
+// with `vec_size > 0`.
 pub unsafe extern "C-unwind" fn aom_ifft_2d_gen(
     inp: *const f32,
     tmp: *mut f32,
@@ -1203,9 +1216,10 @@ pub unsafe extern "C-unwind" fn aom_ifft_2d_gen(
 ) {
     let (fs, fm, im, tr) = (fs.unwrap(), fm.unwrap(), im.unwrap(), tr.unwrap());
     let (nu, n2) = (n as usize, (n as usize) * (n as usize));
-    core::ifft_gen_pack_dc_nyquist(sl(inp, 2 * n2), slm(out, n2), nu);
+    let pl = Plane2D::from_raw(inp, (2 * nu) as isize, 2 * (nu / 2 + 1), nu);
+    core::ifft_gen_pack_dc_nyquist(pl, slm(out, n2), nu);
     core::for_step(0, 2, vs, |i| im(out.offset(i), tmp.offset(i), n));
-    core::ifft_gen_pack_interior(sl(inp, 2 * n2), slm(out, n2), nu);
+    core::ifft_gen_pack_interior(pl, slm(out, n2), nu);
     core::for_step(2, vs, 1, |y| fs(out.offset(y), tmp.offset(y), n));
     core::for_step(vs.max(2), n, vs, |y| fm(out.offset(y), tmp.offset(y), n));
     core::ifft_gen_combine_halves(sl(tmp, n2), slm(out, n2), nu);

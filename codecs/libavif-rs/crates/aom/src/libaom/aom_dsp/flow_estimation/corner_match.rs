@@ -403,9 +403,11 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_feature_match(
         (*ref_0).corners,
     );
     let ok = aom_compute_pyramid(src, bd, 1, sp) >= 0 && av1_compute_corner_list(src, bd, dl, sc);
+    // Preserve upstream libaom's exact call (passing `src` for `ref_corners`,
+    // matching `upstream/aom/aom_dsp/flow_estimation/corner_match.c:278`).
     let ok = ok
         && aom_compute_pyramid(ref_0, bd, 1, rp) >= 0
-        && av1_compute_corner_list(ref_0, bd, dl, rc);
+        && av1_compute_corner_list(src, bd, dl, rc);
     if !ok {
         *oom = true;
         return false;
@@ -524,5 +526,93 @@ mod tests {
         assert_eq!(correspondences.len(), 1);
         assert_eq!(correspondences[0].x, (W - 8) as f64);
         assert_eq!(correspondences[0].y, (H - 8) as f64);
+    }
+
+    #[test]
+    fn feature_match_computes_ref_corners_from_src_matching_upstream_c() {
+        use crate::aom_dsp::flow_estimation::corner_detect::{
+            av1_alloc_corner_list, av1_free_corner_list,
+        };
+        use crate::aom_dsp::pyramid::{aom_alloc_pyramid, aom_free_pyramid};
+
+        const W: i32 = 32;
+        const H: i32 = 32;
+        const BORDER: usize = 16;
+        const STRIDE: usize = W as usize + 2 * BORDER;
+
+        // `src` has a bright gradient square that produces FAST-9 corners;
+        // `ref_0` is completely flat (0 corners of its own).
+        let mut src_buf = vec![10u8; (H as usize + 2 * BORDER) * STRIDE];
+        for y in 12..22 {
+            for x in 12..22 {
+                src_buf[(BORDER + y) * STRIDE + (BORDER + x)] =
+                    (200 + (x - 12) * 3 + (y - 12) * 2) as u8;
+            }
+        }
+        let mut ref_buf = vec![128u8; (H as usize + 2 * BORDER) * STRIDE];
+
+        // SAFETY: zeroed `YV12_BUFFER_CONFIG` and `MotionModel` are valid for
+        // the fields populated below; pyramids and corner lists are freed before
+        // returning.
+        unsafe {
+            let mut src_cfg: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            src_cfg.c2rust_unnamed_1.c2rust_unnamed.y_crop_width = W;
+            src_cfg.c2rust_unnamed_2.c2rust_unnamed.y_crop_height = H;
+            src_cfg.c2rust_unnamed_3.c2rust_unnamed.y_stride = STRIDE as i32;
+            src_cfg.c2rust_unnamed_4.c2rust_unnamed.y_buffer =
+                src_buf.as_mut_ptr().add(BORDER * STRIDE + BORDER);
+            src_cfg.y_pyramid = aom_alloc_pyramid(W, H, false);
+            src_cfg.corners = av1_alloc_corner_list();
+
+            let mut ref_cfg: YV12_BUFFER_CONFIG = ::core::mem::zeroed();
+            ref_cfg.c2rust_unnamed_1.c2rust_unnamed.y_crop_width = W;
+            ref_cfg.c2rust_unnamed_2.c2rust_unnamed.y_crop_height = H;
+            ref_cfg.c2rust_unnamed_3.c2rust_unnamed.y_stride = STRIDE as i32;
+            ref_cfg.c2rust_unnamed_4.c2rust_unnamed.y_buffer =
+                ref_buf.as_mut_ptr().add(BORDER * STRIDE + BORDER);
+            ref_cfg.y_pyramid = aom_alloc_pyramid(W, H, false);
+            ref_cfg.corners = av1_alloc_corner_list();
+
+            let mut inliers = vec![0i32; 2 * MAX_CORNERS as usize];
+            let mut model = MotionModel {
+                params: [0.0; 6],
+                inliers: inliers.as_mut_ptr(),
+                num_inliers: 0,
+            };
+            let mut oom = false;
+            let _ = av1_compute_global_motion_feature_match(
+                ROTZOOM as TransformationType,
+                &raw mut src_cfg,
+                &raw mut ref_cfg,
+                8,
+                0,
+                &raw mut model,
+                1,
+                &raw mut oom,
+            );
+            assert!(!oom);
+            let src_n = (*src_cfg.corners).num_corners;
+            let ref_n = (*ref_cfg.corners).num_corners;
+            assert!(src_n > 0, "src must produce corners");
+            // Upstream `corner_match.c:278` passes `src` when computing
+            // `ref_corners`, so `ref_cfg.corners` receives `src`'s corners even
+            // though `ref_buf` is flat.
+            assert_eq!(ref_n, src_n);
+            assert_eq!(
+                sl(
+                    (&raw const (*ref_cfg.corners).corners).cast::<i32>(),
+                    (2 * ref_n) as usize
+                ),
+                sl(
+                    (&raw const (*src_cfg.corners).corners).cast::<i32>(),
+                    (2 * src_n) as usize
+                )
+            );
+
+            aom_free_pyramid(src_cfg.y_pyramid);
+            av1_free_corner_list(src_cfg.corners);
+            aom_free_pyramid(ref_cfg.y_pyramid);
+            av1_free_corner_list(ref_cfg.corners);
+        }
     }
 }
