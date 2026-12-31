@@ -54,11 +54,13 @@ const C: i32 = 60801;
 // care about a single value.
 #[inline]
 #[target_feature(enable = "sse3")]
-unsafe fn nn_propagate_8to1(inputs: *const f32, weights: *const f32, output: *mut __m128) {
-    let inputs_h: __m128 = _mm_loadu_ps(inputs.offset(4));
-    let inputs_l: __m128 = _mm_loadu_ps(inputs);
-    let weights_h: __m128 = _mm_loadu_ps(weights.offset(4));
-    let weights_l: __m128 = _mm_loadu_ps(weights);
+fn nn_propagate_8to1_simd_1(
+    inputs_h: __m128,
+    inputs_l: __m128,
+    output: &mut __m128,
+    weights_h: __m128,
+    weights_l: __m128,
+) {
     let mul_h: __m128 = _mm_mul_ps(inputs_h, weights_h);
     let mul_l: __m128 = _mm_mul_ps(inputs_l, weights_l);
     // [7 6 5 4] [3 2 1 0] (weight and input indices)
@@ -71,12 +73,24 @@ unsafe fn nn_propagate_8to1(inputs: *const f32, weights: *const f32, output: *mu
     *output = _mm_add_ps(*output, hadd2);
 }
 
+#[inline]
+#[target_feature(enable = "sse3")]
+unsafe fn nn_propagate_8to1_ref(inputs: *const f32, weights: *const f32, output: &mut __m128) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`) are valid for the region and alignment accessed by `nn_propagate_8to1_ref`.
+    let inputs_h: __m128 = _mm_loadu_ps(inputs.offset(4));
+    let inputs_l: __m128 = _mm_loadu_ps(inputs);
+    let weights_h: __m128 = _mm_loadu_ps(weights.offset(4));
+    let weights_l: __m128 = _mm_loadu_ps(weights);
+    nn_propagate_8to1_simd_1(inputs_h, inputs_l, output, weights_h, weights_l);
+}
+
 #[target_feature(enable = "sse3")]
 pub unsafe fn av1_nn_propagate_4to1_sse3(
     inputs: *const f32,
     weights: *const f32,
     output: *mut __m128,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `output`) are valid for the region and alignment accessed by `av1_nn_propagate_4to1_sse3`.
     let inputs128: __m128 = _mm_loadu_ps(inputs);
     let weights128: __m128 = _mm_loadu_ps(weights);
     let mul: __m128 = _mm_mul_ps(inputs128, weights128);
@@ -95,8 +109,9 @@ pub unsafe fn av1_nn_propagate_4to4_sse3(
     outputs: *mut __m128,
     num_inputs: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `outputs`) are valid for the region and alignment accessed by `av1_nn_propagate_4to4_sse3`.
     let inputs128: __m128 = _mm_loadu_ps(inputs);
-    let mut hadd: [__m128; 2] = core::mem::zeroed();
+    let mut hadd: [__m128; 2] = [_mm_setzero_ps(); 2];
     for i in 0..2 {
         // For each pair of outputs
         let weight0: __m128 = _mm_loadu_ps(weights.offset((2 * i * num_inputs) as isize));
@@ -120,8 +135,9 @@ pub unsafe fn av1_nn_propagate_4to8_sse3(
     out_l: *mut __m128,
     num_inputs: i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`, `out_h`, `out_l`) are valid for the region and alignment accessed by `av1_nn_propagate_4to8_sse3`.
     let inputs128: __m128 = _mm_loadu_ps(inputs);
-    let mut hadd: [__m128; 4] = core::mem::zeroed();
+    let mut hadd: [__m128; 4] = [_mm_setzero_ps(); 4];
     for i in 0..4 {
         // For each pair of outputs
         let weight0: __m128 = _mm_loadu_ps(weights.offset((2 * i * num_inputs) as isize));
@@ -144,24 +160,7 @@ pub unsafe fn av1_nn_propagate_4to8_sse3(
 
 #[inline]
 #[target_feature(enable = "sse3")]
-unsafe fn nn_propagate_8to4(
-    inputs: *const f32,
-    weights: *const f32,
-    outputs: *mut __m128,
-    num_inputs: i32,
-) {
-    let inputs_h: __m128 = _mm_loadu_ps(inputs.offset(4));
-    let inputs_l: __m128 = _mm_loadu_ps(inputs);
-    // [7 6 5 4] [3 2 1 0] (input indices)
-    let mut add: [__m128; 4] = core::mem::zeroed();
-    for i in 0..4 {
-        // For each output:
-        let weight_h: __m128 = _mm_loadu_ps(weights.offset((i * num_inputs + 4) as isize));
-        let weight_l: __m128 = _mm_loadu_ps(weights.offset((i * num_inputs) as isize));
-        let mul_h: __m128 = _mm_mul_ps(inputs_h, weight_h);
-        let mul_l: __m128 = _mm_mul_ps(inputs_l, weight_l);
-        add[i as usize] = _mm_add_ps(mul_l, mul_h);
-    }
+fn nn_propagate_8to4_simd_1(add: &[__m128; 4], outputs: &mut __m128) {
     // add[0] = [7+3 6+2 5+1 4+0]
     // add[1] = [15+11 14+10 13+9 12+8]
     // add[2] = [23+19 22+18 21+17 20+16]
@@ -178,7 +177,31 @@ unsafe fn nn_propagate_8to4(
 
 #[inline]
 #[target_feature(enable = "sse3")]
-unsafe fn nn_activate8(out_h: *mut __m128, out_l: *mut __m128) {
+unsafe fn nn_propagate_8to4_ref(
+    inputs: *const f32,
+    weights: *const f32,
+    outputs: &mut __m128,
+    num_inputs: i32,
+) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`inputs`, `weights`) are valid for the region and alignment accessed by `nn_propagate_8to4_ref`.
+    let inputs_h: __m128 = _mm_loadu_ps(inputs.offset(4));
+    let inputs_l: __m128 = _mm_loadu_ps(inputs);
+    // [7 6 5 4] [3 2 1 0] (input indices)
+    let mut add: [__m128; 4] = [_mm_setzero_ps(); 4];
+    for i in 0..4 {
+        // For each output:
+        let weight_h: __m128 = _mm_loadu_ps(weights.offset((i * num_inputs + 4) as isize));
+        let weight_l: __m128 = _mm_loadu_ps(weights.offset((i * num_inputs) as isize));
+        let mul_h: __m128 = _mm_mul_ps(inputs_h, weight_h);
+        let mul_l: __m128 = _mm_mul_ps(inputs_l, weight_l);
+        add[i as usize] = _mm_add_ps(mul_l, mul_h);
+    }
+    nn_propagate_8to4_simd_1(&add, outputs);
+}
+
+#[inline]
+#[target_feature(enable = "sse3")]
+fn nn_activate8_core(out_h: &mut __m128, out_l: &mut __m128) {
     let zero: __m128 = _mm_setzero_ps();
     *out_h = _mm_max_ps(*out_h, zero);
     *out_l = _mm_max_ps(*out_l, zero);
@@ -186,13 +209,45 @@ unsafe fn nn_activate8(out_h: *mut __m128, out_l: *mut __m128) {
 
 #[inline]
 #[target_feature(enable = "sse3")]
-unsafe fn nn_activate4(x: *mut __m128) {
+fn nn_activate4_core(x: &mut __m128) {
     *x = _mm_max_ps(*x, _mm_setzero_ps());
 }
 
 // Calculate prediction based on the given input features and neural net config.
 // Assume there are no more than NN_MAX_NODES_PER_LAYER nodes in each hidden
 // layer.
+#[inline]
+#[target_feature(enable = "sse3")]
+fn av1_nn_predict_sse3_simd_1(out_h_out: &mut __m128, out_l_out: &mut __m128, output_layer: bool) {
+    let mut out_h: __m128 = *out_h_out;
+    let mut out_l: __m128 = *out_l_out;
+    if !output_layer {
+        nn_activate8_core(&mut out_h, &mut out_l);
+    }
+    *out_h_out = out_h;
+    *out_l_out = out_l;
+}
+
+#[inline]
+#[target_feature(enable = "sse3")]
+fn av1_nn_predict_sse3_simd_2(output_layer: bool, outputs_out: &mut __m128) {
+    let mut outputs: __m128 = *outputs_out;
+    if !output_layer {
+        nn_activate4_core(&mut outputs);
+    }
+    *outputs_out = outputs;
+}
+
+#[inline]
+#[target_feature(enable = "sse3")]
+fn av1_nn_predict_sse3_simd_3(output_layer: bool, total_out: &mut __m128) {
+    let mut total: __m128 = *total_out;
+    if !output_layer {
+        nn_activate4_core(&mut total);
+    }
+    *total_out = total;
+}
+
 #[target_feature(enable = "sse3")]
 pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
     mut input_nodes: *const f32,
@@ -200,7 +255,9 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
     reduce_prec: i32,
     output: *mut f32,
 ) {
-    let mut buf: [[f32; (NN_MAX_NODES_PER_LAYER) as usize]; 2] = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`input_nodes`, `nn_config`, `output`) are valid for the region and alignment accessed by `av1_nn_predict_sse3`.
+    let mut buf: [[f32; (NN_MAX_NODES_PER_LAYER) as usize]; 2] =
+        [[0.0; (NN_MAX_NODES_PER_LAYER) as usize]; 2];
     let mut buf_index: i32 = 0;
     let mut num_inputs: i32 = (*nn_config).num_inputs;
     // Hidden layers, except the final iteration is the output layer.
@@ -231,9 +288,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
                         num_inputs,
                     );
                 }
-                if !output_layer {
-                    nn_activate8(&raw mut out_h, &raw mut out_l);
-                }
+                av1_nn_predict_sse3_simd_1(&mut out_h, &mut out_l, output_layer);
                 _mm_storeu_ps(output_nodes.offset((out + 4) as isize), out_h);
                 _mm_storeu_ps(output_nodes.offset(out as isize), out_l);
             }
@@ -241,16 +296,14 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
             for out in (0..num_outputs).step_by(4) {
                 let mut outputs: __m128 = _mm_loadu_ps(layer_bias.offset(out as isize));
                 for in_ in (0..num_inputs).step_by(8) {
-                    nn_propagate_8to4(
+                    nn_propagate_8to4_ref(
                         input_nodes.offset(in_ as isize),
                         layer_weights.offset((out * num_inputs + in_) as isize),
-                        &raw mut outputs,
+                        &mut outputs,
                         num_inputs,
                     );
                 }
-                if !output_layer {
-                    nn_activate4(&raw mut outputs);
-                }
+                av1_nn_predict_sse3_simd_2(output_layer, &mut outputs);
                 _mm_storeu_ps(output_nodes.offset(out as isize), outputs);
             }
         } else if num_inputs % 4 == 0 && num_outputs % 4 == 0 {
@@ -264,24 +317,20 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
                         num_inputs,
                     );
                 }
-                if !output_layer {
-                    nn_activate4(&raw mut outputs);
-                }
+                av1_nn_predict_sse3_simd_2(output_layer, &mut outputs);
                 _mm_storeu_ps(output_nodes.offset(out as isize), outputs);
             }
         } else if num_inputs % 8 == 0 {
             for out in 0..num_outputs {
                 let mut total: __m128 = _mm_load1_ps(layer_bias.offset(out as isize));
                 for in_ in (0..num_inputs).step_by(8) {
-                    nn_propagate_8to1(
+                    nn_propagate_8to1_ref(
                         input_nodes.offset(in_ as isize),
                         layer_weights.offset((out * num_inputs + in_) as isize),
-                        &raw mut total,
+                        &mut total,
                     );
                 }
-                if !output_layer {
-                    nn_activate4(&raw mut total);
-                }
+                av1_nn_predict_sse3_simd_3(output_layer, &mut total);
                 *output_nodes.offset(out as isize) = _mm_cvtss_f32(total);
             }
         } else if num_inputs % 4 == 0 {
@@ -294,9 +343,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
                         &raw mut total,
                     );
                 }
-                if !output_layer {
-                    nn_activate4(&raw mut total);
-                }
+                av1_nn_predict_sse3_simd_3(output_layer, &mut total);
                 *output_nodes.offset(out as isize) = _mm_cvtss_f32(total);
             }
         } else {
@@ -310,9 +357,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
                         _mm_load1_ps(layer_weights.offset((num_inputs * out + in_node) as isize));
                     total = _mm_add_ps(total, _mm_mul_ps(input, weight));
                 }
-                if !output_layer {
-                    nn_activate4(&raw mut total);
-                }
+                av1_nn_predict_sse3_simd_3(output_layer, &mut total);
                 *output_nodes.offset(out as isize) = _mm_cvtss_f32(total);
             }
         }
@@ -329,7 +374,7 @@ pub unsafe extern "C-unwind" fn av1_nn_predict_sse3(
 // Function. Neural Computation, 11(4):853–862, 1999.
 #[inline]
 #[target_feature(enable = "sse3")]
-unsafe fn approx_exp(mut y: __m128) -> __m128 {
+fn approx_exp(mut y: __m128) -> __m128 {
     // (1 << 23) / ln(2)
     // Offset for the exponent according to IEEE floating point standard.
     // Magic number controls the accuracy of approximation
@@ -342,7 +387,7 @@ unsafe fn approx_exp(mut y: __m128) -> __m128 {
 
 #[inline]
 #[target_feature(enable = "sse3")]
-unsafe fn reduce_max(mut reg: __m128) -> __m128 {
+fn reduce_max(mut reg: __m128) -> __m128 {
     let mut tmp_reg: __m128;
     tmp_reg = _mm_shuffle_ps::<0x4e>(reg, reg); // 01 00 11 10
     reg = _mm_max_ps(reg, tmp_reg);
@@ -353,7 +398,7 @@ unsafe fn reduce_max(mut reg: __m128) -> __m128 {
 
 #[inline]
 #[target_feature(enable = "sse3")]
-unsafe fn reduce_sum(mut reg: __m128) -> __m128 {
+fn reduce_sum(mut reg: __m128) -> __m128 {
     let mut tmp_reg: __m128;
     tmp_reg = _mm_shuffle_ps::<0x4e>(reg, reg); // 01 00 11 10
     reg = _mm_add_ps(reg, tmp_reg);
@@ -362,15 +407,19 @@ unsafe fn reduce_sum(mut reg: __m128) -> __m128 {
     return reg;
 }
 
+#[inline]
 #[target_feature(enable = "sse3")]
-pub unsafe extern "C-unwind" fn av1_nn_fast_softmax_16_sse3(input: *const f32, output: *mut f32) {
-    // Clips at -10 to avoid underflowing
-    let clipper: __m128 = _mm_set1_ps(-10.0f32);
-    // Load in 16 values
-    let mut in_0: __m128 = _mm_loadu_ps(input);
-    let mut in_1: __m128 = _mm_loadu_ps(input.offset(4));
-    let mut in_2: __m128 = _mm_loadu_ps(input.offset(8));
-    let mut in_3: __m128 = _mm_loadu_ps(input.offset(12));
+fn av1_nn_fast_softmax_16_sse3_simd_1(
+    clipper: __m128,
+    in_0_out: &mut __m128,
+    in_1_out: &mut __m128,
+    in_2_out: &mut __m128,
+    in_3_out: &mut __m128,
+) {
+    let mut in_0: __m128 = *in_0_out;
+    let mut in_1: __m128 = *in_1_out;
+    let mut in_2: __m128 = *in_2_out;
+    let mut in_3: __m128 = *in_3_out;
     // Get the max
     let mut max_0: __m128 = _mm_max_ps(in_0, in_1);
     let mut max_1: __m128 = _mm_max_ps(in_2, in_3);
@@ -400,6 +449,23 @@ pub unsafe extern "C-unwind" fn av1_nn_fast_softmax_16_sse3(input: *const f32, o
     in_1 = _mm_div_ps(in_1, sum);
     in_2 = _mm_div_ps(in_2, sum);
     in_3 = _mm_div_ps(in_3, sum);
+    *in_0_out = in_0;
+    *in_1_out = in_1;
+    *in_2_out = in_2;
+    *in_3_out = in_3;
+}
+
+#[target_feature(enable = "sse3")]
+pub unsafe extern "C-unwind" fn av1_nn_fast_softmax_16_sse3(input: *const f32, output: *mut f32) {
+    // SAFETY: Caller guarantees x86-64 `sse3` is available and pointer arguments (`input`, `output`) are valid for the region and alignment accessed by `av1_nn_fast_softmax_16_sse3`.
+    // Clips at -10 to avoid underflowing
+    let clipper: __m128 = _mm_set1_ps(-10.0f32);
+    // Load in 16 values
+    let mut in_0: __m128 = _mm_loadu_ps(input);
+    let mut in_1: __m128 = _mm_loadu_ps(input.offset(4));
+    let mut in_2: __m128 = _mm_loadu_ps(input.offset(8));
+    let mut in_3: __m128 = _mm_loadu_ps(input.offset(12));
+    av1_nn_fast_softmax_16_sse3_simd_1(clipper, &mut in_0, &mut in_1, &mut in_2, &mut in_3);
     _mm_storeu_ps(output, in_0);
     _mm_storeu_ps(output.offset(4), in_1);
     _mm_storeu_ps(output.offset(8), in_2);

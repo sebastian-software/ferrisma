@@ -45,6 +45,29 @@ const TX_PAD_BOTTOM: i32 = 4;
 
 // SSE2
 // SSE4.1
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn av1_txb_init_levels_sse4_1_simd_1(_in128: [__m128i; 3], lsAB_out: &mut __m128i) {
+    let [coeffA, coeffB, zeros] = _in128;
+    let coeffAB: __m128i = _mm_packs_epi32(coeffA, coeffB);
+    let absAB: __m128i = _mm_abs_epi16(coeffAB);
+    let absAB8: __m128i = _mm_packs_epi16(absAB, zeros);
+    let lsAB: __m128i = _mm_unpacklo_epi32(absAB8, zeros);
+    *lsAB_out = lsAB;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn av1_txb_init_levels_sse4_1_simd_2(_in128: [__m128i; 4], absABCD_out: &mut __m128i) {
+    let [coeffA, coeffB, coeffC, coeffD] = _in128;
+    let coeffAB: __m128i = _mm_packs_epi32(coeffA, coeffB);
+    let coeffCD: __m128i = _mm_packs_epi32(coeffC, coeffD);
+    let absAB: __m128i = _mm_abs_epi16(coeffAB);
+    let absCD: __m128i = _mm_abs_epi16(coeffCD);
+    let absABCD: __m128i = _mm_packs_epi16(absAB, absCD);
+    *absABCD_out = absABCD;
+}
+
 #[target_feature(enable = "sse4.1")]
 pub unsafe extern "C-unwind" fn av1_txb_init_levels_sse4_1(
     coeff: *const i32,
@@ -52,6 +75,7 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_sse4_1(
     height: i32,
     levels: *mut u8,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`coeff`, `levels`) are valid for the region and alignment accessed by `av1_txb_init_levels_sse4_1`.
     let stride: i32 = height + TX_PAD_HOR;
     let zeros: __m128i = _mm_setzero_si128();
     let bottom_len: i32 = (core::mem::size_of::<u8>() * (TX_PAD_BOTTOM * stride) as usize) as i32;
@@ -71,10 +95,8 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_sse4_1(
         loop {
             let coeffA: __m128i = xx_loadu_128(cf as *const core::ffi::c_void);
             let coeffB: __m128i = xx_loadu_128(cf.offset(4) as *const core::ffi::c_void);
-            let coeffAB: __m128i = _mm_packs_epi32(coeffA, coeffB);
-            let absAB: __m128i = _mm_abs_epi16(coeffAB);
-            let absAB8: __m128i = _mm_packs_epi16(absAB, zeros);
-            let lsAB: __m128i = _mm_unpacklo_epi32(absAB8, zeros);
+            let mut lsAB: __m128i = _mm_setzero_si128();
+            av1_txb_init_levels_sse4_1_simd_1([coeffA, coeffB, zeros], &mut lsAB);
             xx_storeu_128(ls as *mut core::ffi::c_void, lsAB);
             ls = ls.offset((stride << 1) as isize);
             cf = cf.offset((height << 1) as isize);
@@ -106,11 +128,8 @@ pub unsafe extern "C-unwind" fn av1_txb_init_levels_sse4_1(
                 let coeffB: __m128i = xx_loadu_128(cf.offset(4) as *const core::ffi::c_void);
                 let coeffC: __m128i = xx_loadu_128(cf.offset(8) as *const core::ffi::c_void);
                 let coeffD: __m128i = xx_loadu_128(cf.offset(12) as *const core::ffi::c_void);
-                let coeffAB: __m128i = _mm_packs_epi32(coeffA, coeffB);
-                let coeffCD: __m128i = _mm_packs_epi32(coeffC, coeffD);
-                let absAB: __m128i = _mm_abs_epi16(coeffAB);
-                let absCD: __m128i = _mm_abs_epi16(coeffCD);
-                let absABCD: __m128i = _mm_packs_epi16(absAB, absCD);
+                let mut absABCD: __m128i = _mm_setzero_si128();
+                av1_txb_init_levels_sse4_1_simd_2([coeffA, coeffB, coeffC, coeffD], &mut absABCD);
                 xx_storeu_128(ls.offset(j as isize) as *mut core::ffi::c_void, absABCD);
                 j += 16;
                 cf = cf.offset(16);

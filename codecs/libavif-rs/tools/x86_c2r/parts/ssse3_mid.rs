@@ -97,6 +97,8 @@ pub(crate) use btf_16_adds_subs_out_sse2;
 #[inline]
 #[target_feature(enable = "ssse3")]
 pub unsafe fn round_shift_16bit_ssse3(in_: *mut __m128i, size: i32, bit: i32) {
+    // SAFETY: Caller guarantees x86-64 `ssse3` is available and `in_` points
+    // to a valid, aligned buffer of at least `size` `__m128i` vectors.
     if bit < 0 {
         let scale: __m128i = _mm_set1_epi16((1 << (15 + bit)) as i16);
         for i in 0..size {

@@ -80,8 +80,30 @@ pub(crate) use btf_16_sse2;
 #[inline]
 #[target_feature(enable = "sse2")]
 pub unsafe fn flip_buf_sse2(in_: *mut __m128i, out: *mut __m128i, size: i32) {
+    // SAFETY: Caller guarantees x86-64 `sse2` is available and `in_` and `out`
+    // point to valid, aligned buffers of at least `size` `__m128i` vectors.
     for i in 0..size {
         *out.offset((size - i - 1) as isize) = *in_.offset(i as isize);
     }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(crate) fn btf_16_w4_sse2_val(
+    w0: __m128i,
+    w1: __m128i,
+    __rounding: __m128i,
+    cos_bit: i8,
+    in0: __m128i,
+    in1: __m128i,
+) -> (__m128i, __m128i) {
+    let t0: __m128i = _mm_unpacklo_epi16(in0, in1);
+    let u0: __m128i = _mm_madd_epi16(t0, w0);
+    let v0: __m128i = _mm_madd_epi16(t0, w1);
+    let a0: __m128i = _mm_add_epi32(u0, __rounding);
+    let b0: __m128i = _mm_add_epi32(v0, __rounding);
+    let c0: __m128i = _mm_sra_epi32(a0, _mm_cvtsi32_si128(cos_bit as i32));
+    let d0: __m128i = _mm_sra_epi32(b0, _mm_cvtsi32_si128(cos_bit as i32));
+    (_mm_packs_epi32(c0, c0), _mm_packs_epi32(d0, c0))
 }
 

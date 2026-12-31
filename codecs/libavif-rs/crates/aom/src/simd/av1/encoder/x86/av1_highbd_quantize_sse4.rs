@@ -43,29 +43,29 @@ use core::arch::x86_64::*;
 // param[0-2] : rounding/quan/dequan constants
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn quantize_coeff_phase1(
-    coeff: *mut __m128i,
-    param: *const __m128i,
+fn quantize_coeff_phase1_core(
+    coeff: &mut __m128i,
+    param: &[__m128i; 4],
     shift: i32,
     scale: i32,
-    qcoeff: *mut __m128i,
-    dquan: *mut __m128i,
-    sign: *mut __m128i,
+    qcoeff: &mut [__m128i; 3],
+    dquan: &mut [__m128i; 1],
+    sign: &mut __m128i,
 ) {
     let zero: __m128i = _mm_setzero_si128();
     let one: __m128i = _mm_set1_epi32(1);
     *sign = _mm_cmplt_epi32(*coeff, zero);
     *sign = _mm_or_si128(*sign, one);
     *coeff = _mm_abs_epi32(*coeff);
-    *qcoeff = _mm_add_epi32(*coeff, *param);
-    *qcoeff.offset(1) = _mm_unpackhi_epi32(*qcoeff, zero);
-    *qcoeff = _mm_unpacklo_epi32(*qcoeff, zero);
-    *qcoeff = _mm_mul_epi32(*qcoeff, *param.offset(1));
-    *qcoeff = _mm_srl_epi64(*qcoeff, _mm_cvtsi32_si128(shift));
-    *dquan = _mm_mul_epi32(*qcoeff, *param.offset(2));
-    *dquan = _mm_srl_epi64(*dquan, _mm_cvtsi32_si128(scale));
+    qcoeff[0] = _mm_add_epi32(*coeff, param[0]);
+    qcoeff[1] = _mm_unpackhi_epi32(qcoeff[0], zero);
+    qcoeff[0] = _mm_unpacklo_epi32(qcoeff[0], zero);
+    qcoeff[0] = _mm_mul_epi32(qcoeff[0], param[1]);
+    qcoeff[0] = _mm_srl_epi64(qcoeff[0], _mm_cvtsi32_si128(shift));
+    dquan[0] = _mm_mul_epi32(qcoeff[0], param[2]);
+    dquan[0] = _mm_srl_epi64(dquan[0], _mm_cvtsi32_si128(scale));
     let abs_s: __m128i = _mm_sll_epi32(*coeff, _mm_cvtsi32_si128(1 + scale));
-    *qcoeff.offset(2) = _mm_cmplt_epi32(abs_s, *param.offset(3));
+    qcoeff[2] = _mm_cmplt_epi32(abs_s, param[3]);
 }
 
 // Coefficient quantization phase 2
@@ -81,6 +81,7 @@ unsafe fn quantize_coeff_phase2(
     qAddr: *mut i32,
     dqAddr: *mut i32,
 ) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`qcoeff`, `dquan`, `sign`, `param`, `qAddr`, `dqAddr`) are valid for the region and alignment accessed by `quantize_coeff_phase2`.
     let mut mask0L: __m128i = _mm_set_epi32(-1, -1, 0, 0);
     let mut mask0H: __m128i = _mm_set_epi32(0, 0, -1, -1);
     *qcoeff.offset(1) = _mm_mul_epi32(*qcoeff.offset(1), *param.offset(1));
@@ -108,26 +109,44 @@ unsafe fn quantize_coeff_phase2(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn find_eob(qcoeff_ptr: *mut i32, iscan: *const i16, eob: *mut __m128i) {
-    let zero: __m128i = _mm_setzero_si128();
-    let mut mask: __m128i;
-    let mut iscanIdx: __m128i;
-    let q0: __m128i = _mm_loadu_si128(qcoeff_ptr as *const __m128i);
-    let q1: __m128i = _mm_loadu_si128(qcoeff_ptr.offset(4) as *const __m128i);
+fn find_eob_simd_1(mask_out: &mut __m128i, _in128: [__m128i; 3]) {
+    let mut mask: __m128i = *mask_out;
+    let [q0, q1, zero] = _in128;
     let mut nz_flag0: __m128i = _mm_cmpeq_epi32(q0, zero);
     let mut nz_flag1: __m128i = _mm_cmpeq_epi32(q1, zero);
     nz_flag0 = _mm_cmpeq_epi32(nz_flag0, zero);
     nz_flag1 = _mm_cmpeq_epi32(nz_flag1, zero);
     mask = _mm_packs_epi32(nz_flag0, nz_flag1);
-    iscanIdx = _mm_loadu_si128(iscan as *const __m128i);
-    iscanIdx = _mm_sub_epi16(iscanIdx, mask);
-    iscanIdx = _mm_and_si128(iscanIdx, mask);
-    *eob = _mm_max_epi16(*eob, iscanIdx);
+    *mask_out = mask;
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn get_accumulated_eob(eob: *mut __m128i) -> u16 {
+fn find_eob_simd_2(eob: &mut __m128i, iscanIdx_out: &mut __m128i, mask: __m128i) {
+    let mut iscanIdx: __m128i = *iscanIdx_out;
+    iscanIdx = _mm_sub_epi16(iscanIdx, mask);
+    iscanIdx = _mm_and_si128(iscanIdx, mask);
+    *eob = _mm_max_epi16(*eob, iscanIdx);
+    *iscanIdx_out = iscanIdx;
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+unsafe fn find_eob_ref(qcoeff_ptr: *mut i32, iscan: *const i16, eob: &mut __m128i) {
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`qcoeff_ptr`, `iscan`) are valid for the region and alignment accessed by `find_eob_ref`.
+    let zero: __m128i = _mm_setzero_si128();
+    let mut mask: __m128i = _mm_setzero_si128();
+    let mut iscanIdx: __m128i = _mm_setzero_si128();
+    let q0: __m128i = _mm_loadu_si128(qcoeff_ptr as *const __m128i);
+    let q1: __m128i = _mm_loadu_si128(qcoeff_ptr.offset(4) as *const __m128i);
+    find_eob_simd_1(&mut mask, [q0, q1, zero]);
+    iscanIdx = _mm_loadu_si128(iscan as *const __m128i);
+    find_eob_simd_2(eob, &mut iscanIdx, mask);
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn get_accumulated_eob_core(eob: &mut __m128i) -> u16 {
     let mut eob_shuffled: __m128i;
     let mut eobValue: u16 = 0;
     eob_shuffled = _mm_shuffle_epi32::<0xe>(*eob);
@@ -156,11 +175,12 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
     mut iscan: *const i16,
     log_scale: i32,
 ) {
-    let mut coeff: [__m128i; 2] = core::mem::zeroed();
-    let mut qcoeff: [__m128i; 3] = core::mem::zeroed();
-    let mut dequant: [__m128i; 2] = core::mem::zeroed();
-    let mut qparam: [__m128i; 4] = core::mem::zeroed();
-    let mut coeff_sign: __m128i = core::mem::zeroed();
+    // SAFETY: Caller guarantees x86-64 `sse4.1` is available and pointer arguments (`coeff_ptr`, `zbin_ptr`, `round_ptr`, `quant_ptr`, `quant_shift_ptr`, `qcoeff_ptr`, `dqcoeff_ptr`, `dequant_ptr`, `eob_ptr`, `scan`, `iscan`) are valid for the region and alignment accessed by `av1_highbd_quantize_fp_sse4_1`.
+    let mut coeff: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    let mut qcoeff: [__m128i; 3] = [_mm_setzero_si128(); 3];
+    let mut dequant: [__m128i; 2] = [_mm_setzero_si128(); 2];
+    let mut qparam: [__m128i; 4] = [_mm_setzero_si128(); 4];
+    let mut coeff_sign: __m128i = _mm_setzero_si128();
     let mut eob: __m128i = _mm_setzero_si128();
     let mut src: *const i32 = coeff_ptr;
     let mut quanAddr: *mut i32 = qcoeff_ptr;
@@ -197,14 +217,14 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
         *dequant_ptr as i32,
     );
     // DC and first 3 AC
-    quantize_coeff_phase1(
-        coeff.as_mut_ptr(),
-        qparam.as_mut_ptr() as *const __m128i,
+    quantize_coeff_phase1_core(
+        &mut coeff[0],
+        &qparam,
         shift,
         log_scale,
-        qcoeff.as_mut_ptr(),
-        dequant.as_mut_ptr(),
-        &raw mut coeff_sign,
+        &mut qcoeff,
+        (&mut dequant[..1]).try_into().unwrap(),
+        &mut coeff_sign,
     );
     // update round/quan/dquan for AC
     qparam[0] = _mm_unpackhi_epi64(qparam[0], qparam[0]);
@@ -223,14 +243,14 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
     );
     // next 4 AC
     coeff[1] = _mm_loadu_si128(src.offset(coeff_stride as isize) as *const __m128i);
-    quantize_coeff_phase1(
-        coeff.as_mut_ptr().offset(1),
-        qparam.as_mut_ptr() as *const __m128i,
+    quantize_coeff_phase1_core(
+        &mut coeff[1],
+        &qparam,
         shift,
         log_scale,
-        qcoeff.as_mut_ptr(),
-        dequant.as_mut_ptr(),
-        &raw mut coeff_sign,
+        &mut qcoeff,
+        (&mut dequant[..1]).try_into().unwrap(),
+        &mut coeff_sign,
     );
     quantize_coeff_phase2(
         qcoeff.as_mut_ptr(),
@@ -242,7 +262,7 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
         quanAddr.offset(quan_stride as isize),
         dquanAddr.offset(quan_stride as isize),
     );
-    find_eob(quanAddr, iscan, &raw mut eob);
+    find_eob_ref(quanAddr, iscan, &mut eob);
     count -= 8;
     // loop for the rest of AC
     while count > 0 {
@@ -252,14 +272,14 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
         iscan = iscan.offset((quan_stride << 1) as isize);
         coeff[0] = _mm_loadu_si128(src as *const __m128i);
         coeff[1] = _mm_loadu_si128(src.offset(coeff_stride as isize) as *const __m128i);
-        quantize_coeff_phase1(
-            coeff.as_mut_ptr(),
-            qparam.as_mut_ptr() as *const __m128i,
+        quantize_coeff_phase1_core(
+            &mut coeff[0],
+            &qparam,
             shift,
             log_scale,
-            qcoeff.as_mut_ptr(),
-            dequant.as_mut_ptr(),
-            &raw mut coeff_sign,
+            &mut qcoeff,
+            (&mut dequant[..1]).try_into().unwrap(),
+            &mut coeff_sign,
         );
         quantize_coeff_phase2(
             qcoeff.as_mut_ptr(),
@@ -271,14 +291,14 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
             quanAddr,
             dquanAddr,
         );
-        quantize_coeff_phase1(
-            coeff.as_mut_ptr().offset(1),
-            qparam.as_mut_ptr() as *const __m128i,
+        quantize_coeff_phase1_core(
+            &mut coeff[1],
+            &qparam,
             shift,
             log_scale,
-            qcoeff.as_mut_ptr(),
-            dequant.as_mut_ptr(),
-            &raw mut coeff_sign,
+            &mut qcoeff,
+            (&mut dequant[..1]).try_into().unwrap(),
+            &mut coeff_sign,
         );
         quantize_coeff_phase2(
             qcoeff.as_mut_ptr(),
@@ -290,8 +310,8 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_fp_sse4_1(
             quanAddr.offset(quan_stride as isize),
             dquanAddr.offset(quan_stride as isize),
         );
-        find_eob(quanAddr, iscan, &raw mut eob);
+        find_eob_ref(quanAddr, iscan, &mut eob);
         count -= 8;
     }
-    *eob_ptr = get_accumulated_eob(&raw mut eob);
+    *eob_ptr = get_accumulated_eob_core(&mut eob);
 }
