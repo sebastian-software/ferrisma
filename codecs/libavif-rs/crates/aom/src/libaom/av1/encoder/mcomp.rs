@@ -3663,15 +3663,29 @@ fn convert_to_byteptr_u16(p: *mut u16) -> *mut u8 {
 }
 
 mod raw_host {
+    use ::core::cell::Cell;
     use ::core::marker::PhantomData;
     use ::core::mem::{size_of, MaybeUninit};
     use ::core::ptr;
 
     use super::*;
+    use crate::av1::common::common_data::{mi_size_high_log2, mi_size_wide_log2};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HostMode {
+        Fullpel,
+        Subpel,
+        DsSad,
+        Hash,
+        IntPro,
+        Warp,
+        MvPred,
+    }
 
     /// Private motion-search FFI host. Only constructed via `pub(super) unsafe fn`
     /// constructors inside `unsafe` public shims.
     pub(super) struct RawMcompHost<'a> {
+        mode: HostMode,
         mcp: *const MV_COST_PARAMS,
         fp: *const FULLPEL_MOTION_SEARCH_PARAMS,
         vp: *const SUBPEL_SEARCH_VAR_PARAMS,
@@ -3681,18 +3695,25 @@ mod raw_host {
         ref_2d: *const buf_2d,
         vfp: *const aom_variance_fn_ptr_t,
         hash_it: *mut VectorIterator,
+        hash_remaining: Cell<usize>,
         last_list: *mut int_mv,
         last_list_len: usize,
         hash_bsize: BLOCK_SIZE,
         hash_mib_log2: i32,
         err: *mut aom_internal_error_info,
         is_scaled: bool,
+        full_limits: FullMvLimits,
+        subpel_limits: SubpelMvLimits,
+        off_min: isize,
+        off_max: isize,
+        intpro_bounds: [i32; 4], // [max_left, max_right, max_top, max_bottom]
         _marker: PhantomData<&'a mut ()>,
     }
 
     impl<'a> RawMcompHost<'a> {
-        fn empty() -> Self {
+        fn empty(mode: HostMode) -> Self {
             Self {
+                mode,
                 mcp: ptr::null(),
                 fp: ptr::null(),
                 vp: ptr::null(),
@@ -3702,21 +3723,66 @@ mod raw_host {
                 ref_2d: ptr::null(),
                 vfp: ptr::null(),
                 hash_it: ptr::null_mut(),
+                hash_remaining: Cell::new(0),
                 last_list: ptr::null_mut(),
                 last_list_len: 0,
                 hash_bsize: BLOCK_4X4,
                 hash_mib_log2: 0,
                 err: ptr::null_mut(),
                 is_scaled: false,
+                full_limits: FullMvLimits {
+                    col_min: 1,
+                    col_max: 0,
+                    row_min: 1,
+                    row_max: 0,
+                },
+                subpel_limits: SubpelMvLimits {
+                    col_min: 1,
+                    col_max: 0,
+                    row_min: 1,
+                    row_max: 0,
+                },
+                off_min: 1,
+                off_max: 0,
+                intpro_bounds: [0; 4],
                 _marker: PhantomData,
             }
         }
 
+        fn compute_off_range(lim: &FullMvLimits, stride: i32) -> (isize, isize) {
+            if lim.row_min > lim.row_max || lim.col_min > lim.col_max {
+                return (1, 0);
+            }
+            let rs = stride as isize;
+            let (r_lo, r_hi) = if rs >= 0 {
+                (
+                    (lim.row_min as isize).saturating_mul(rs),
+                    (lim.row_max as isize).saturating_mul(rs),
+                )
+            } else {
+                (
+                    (lim.row_max as isize).saturating_mul(rs),
+                    (lim.row_min as isize).saturating_mul(rs),
+                )
+            };
+            (
+                r_lo.saturating_add(lim.col_min as isize),
+                r_hi.saturating_add(lim.col_max as isize),
+            )
+        }
+
         // SAFETY: caller guarantees `fp` points to a valid `FULLPEL_MOTION_SEARCH_PARAMS` for `'a`.
         pub(super) unsafe fn for_fullpel(fp: *const FULLPEL_MOTION_SEARCH_PARAMS) -> Self {
-            let mut h = Self::empty();
+            let mut h = Self::empty(HostMode::Fullpel);
             h.fp = fp;
             h.mcp = &raw const (*fp).mv_cost_params;
+            h.full_limits = (*fp).mv_limits;
+            let r = (*fp).ms_buffers.ref_0;
+            if !r.is_null() {
+                let (lo, hi) = Self::compute_off_range(&h.full_limits, (*r).stride);
+                h.off_min = lo;
+                h.off_max = hi;
+            }
             h
         }
 
@@ -3730,11 +3796,12 @@ mod raw_host {
             last_list_len: usize,
             check_scale: bool,
         ) -> Self {
-            let mut h = Self::empty();
+            let mut h = Self::empty(HostMode::Subpel);
             h.xd = xd;
             h.cm = cm;
             h.vp = &raw const (*ms_params).var_params;
             h.mcp = &raw const (*ms_params).mv_cost_params;
+            h.subpel_limits = (*ms_params).mv_limits;
             h.last_list = last_list;
             h.last_list_len = if last_list.is_null() {
                 0
@@ -3799,46 +3866,72 @@ mod raw_host {
 
         // SAFETY: caller guarantees all non-null pointers in `init` are valid for `'a`.
         pub(super) unsafe fn for_misc(init: MiscInit) -> Self {
-            let mut h = Self::empty();
             match init {
-                MiscInit::DsSad(s, r, v, bs) => {
+                MiscInit::DsSad(s, r, v, bs, lim) => {
+                    let mut h = Self::empty(HostMode::DsSad);
                     h.src_2d = s;
                     h.ref_2d = r;
                     h.vfp = v;
                     h.hash_bsize = bs;
+                    h.full_limits = lim;
+                    h
                 }
-                MiscInit::Hash(fp, mcp, xd, cm, it, bs, mib) => {
+                MiscInit::Hash(fp, mcp, xd, cm, it, bs, mib, count) => {
+                    let mut h = Self::empty(HostMode::Hash);
                     h.fp = fp;
                     h.mcp = mcp;
                     h.xd = xd;
                     h.cm = cm;
                     h.hash_it = it;
+                    h.hash_remaining = Cell::new(count);
                     h.hash_bsize = bs;
                     h.hash_mib_log2 = mib;
+                    if !fp.is_null() {
+                        h.full_limits = (*fp).mv_limits;
+                    }
+                    h
                 }
-                MiscInit::IntPro(s, r, v, bs, err) => {
+                MiscInit::IntPro(s, r, v, bs, err, bounds) => {
+                    let mut h = Self::empty(HostMode::IntPro);
                     h.src_2d = s;
                     h.ref_2d = r;
                     h.vfp = v;
                     h.hash_bsize = bs;
                     h.err = err;
+                    h.intpro_bounds = bounds;
+                    h.full_limits = FullMvLimits {
+                        col_min: -bounds[0],
+                        col_max: bounds[1],
+                        row_min: -bounds[2],
+                        row_max: bounds[3],
+                    };
+                    h
                 }
                 MiscInit::Warp(mcp, xd, cm, s, v, bs) => {
+                    let mut h = Self::empty(HostMode::Warp);
                     h.mcp = mcp;
                     h.xd = xd;
                     h.cm = cm;
                     h.src_2d = s;
                     h.vfp = v;
                     h.hash_bsize = bs;
+                    h
                 }
-                MiscInit::MvPred(mcp, s, r, v) => {
+                MiscInit::MvPred(mcp, s, r, v, mv) => {
+                    let mut h = Self::empty(HostMode::MvPred);
                     h.mcp = mcp;
                     h.src_2d = s;
                     h.ref_2d = r;
                     h.vfp = v;
+                    h.full_limits = FullMvLimits {
+                        col_min: i32::from(mv.col),
+                        col_max: i32::from(mv.col),
+                        row_min: i32::from(mv.row),
+                        row_max: i32::from(mv.row),
+                    };
+                    h
                 }
             }
-            h
         }
     }
 
@@ -3848,6 +3941,7 @@ mod raw_host {
             *const buf_2d,
             *const aom_variance_fn_ptr_t,
             BLOCK_SIZE,
+            FullMvLimits,
         ),
         Hash(
             *const FULLPEL_MOTION_SEARCH_PARAMS,
@@ -3857,6 +3951,7 @@ mod raw_host {
             *mut VectorIterator,
             BLOCK_SIZE,
             i32,
+            usize,
         ),
         IntPro(
             *const buf_2d,
@@ -3864,6 +3959,7 @@ mod raw_host {
             *const aom_variance_fn_ptr_t,
             BLOCK_SIZE,
             *mut aom_internal_error_info,
+            [i32; 4],
         ),
         Warp(
             *const MV_COST_PARAMS,
@@ -3878,6 +3974,7 @@ mod raw_host {
             *const buf_2d,
             *const buf_2d,
             *const aom_variance_fn_ptr_t,
+            FULLPEL_MV,
         ),
     }
 
@@ -3885,7 +3982,29 @@ mod raw_host {
         fn mop(&self, op: core::McompOp<'_>) -> core::McompOut {
             match op {
                 core::McompOp::DsSadPair(_) | core::McompOp::MvCostRaw(_) => {
-                    // SAFETY: `self.ref_2d`/`self.src_2d`/`self.vfp` or `self.mcp` are valid.
+                    match &op {
+                        core::McompOp::DsSadPair(mv) => {
+                            assert!(
+                                self.mode == HostMode::DsSad
+                                    && !self.src_2d.is_null()
+                                    && !self.ref_2d.is_null()
+                                    && !self.vfp.is_null()
+                                    && core::is_fullmv_in_range(&self.full_limits, *mv),
+                                "DsSadPair mode or MV OOB"
+                            );
+                        }
+                        core::McompOp::MvCostRaw(d) => {
+                            assert!(
+                                !matches!(self.mode, HostMode::DsSad | HostMode::IntPro)
+                                    && !self.mcp.is_null()
+                                    && (-MV_MAX..=MV_MAX).contains(&i32::from(d.row))
+                                    && (-MV_MAX..=MV_MAX).contains(&i32::from(d.col)),
+                                "MvCostRaw mode or MV delta OOB"
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                    // SAFETY: host mode, non-null pointers, and MV/table bounds verified above.
                     unsafe {
                         match op {
                             core::McompOp::DsSadPair(mv) => {
@@ -3893,6 +4012,10 @@ mod raw_host {
                                     self.ref_2d,
                                     self.src_2d,
                                     (*self.vfp).sdsf.expect("non-null"),
+                                );
+                                assert!(
+                                    !(*s0).buf.is_null() && !(*r0).buf.is_null(),
+                                    "null DsSadPair buf"
                                 );
                                 let (rs, ss, sb, ba) = (
                                     (*r0).stride,
@@ -3907,10 +4030,15 @@ mod raw_host {
                             }
                             core::McompOp::MvCostRaw(d) => {
                                 let mvc = (&raw const (*self.mcp).mvcost).cast::<*const i32>();
+                                let (j, r, c) = ((*self.mcp).mvjcost, *mvc.add(0), *mvc.add(1));
+                                assert!(
+                                    !j.is_null() && !r.is_null() && !c.is_null(),
+                                    "null mvcost table"
+                                );
                                 core::McompOut::I32(
-                                    *(*self.mcp).mvjcost.add(mv_joint(d) as usize)
-                                        + *(*mvc.add(0)).offset(d.row as isize)
-                                        + *(*mvc.add(1)).offset(d.col as isize),
+                                    *j.add(mv_joint(d) as usize)
+                                        + *r.offset(d.row as isize)
+                                        + *c.offset(d.col as isize),
                                 )
                             }
                             _ => unreachable!(),
@@ -3918,10 +4046,24 @@ mod raw_host {
                     }
                 }
                 core::McompOp::FullpelSadOff(off) => {
-                    // SAFETY: `self.fp` and its `ms_buffers`/`vfp` are valid for `off`.
+                    assert!(
+                        self.mode == HostMode::Fullpel
+                            && !self.fp.is_null()
+                            && off >= self.off_min
+                            && off <= self.off_max,
+                        "FullpelSadOff mode or offset OOB"
+                    );
+                    // SAFETY: `self.fp` mode and `off` within `[off_min, off_max]` verified above.
                     let sad = unsafe {
                         let mb = &raw const (*self.fp).ms_buffers;
                         let (s, r) = ((*mb).src, (*mb).ref_0);
+                        assert!(
+                            !s.is_null()
+                                && !r.is_null()
+                                && !(*s).buf.is_null()
+                                && !(*r).buf.is_null(),
+                            "null fullpel buf"
+                        );
                         let p = (*r).buf.offset(off);
                         if !(*mb).mask.is_null() {
                             (*(*self.fp).vfp).msdf.expect("non-null")(
@@ -3949,13 +4091,30 @@ mod raw_host {
                     core::McompOut::U32(sad)
                 }
                 core::McompOp::FullpelSadMv(mv, allow_comp) => {
-                    // SAFETY: `self.fp` (or `src_2d`/`ref_2d`/`vfp`) is valid for `mv`.
+                    assert!(
+                        matches!(
+                            self.mode,
+                            HostMode::Fullpel
+                                | HostMode::Hash
+                                | HostMode::IntPro
+                                | HostMode::MvPred
+                        ) && core::is_fullmv_in_range(&self.full_limits, mv),
+                        "FullpelSadMv mode or MV OOB"
+                    );
+                    // SAFETY: host mode and `mv` within `full_limits` verified above.
                     let sad = unsafe {
                         let (s, r) = if !self.fp.is_null() {
                             ((*self.fp).ms_buffers.src, (*self.fp).ms_buffers.ref_0)
                         } else {
                             (self.src_2d, self.ref_2d)
                         };
+                        assert!(
+                            !s.is_null()
+                                && !r.is_null()
+                                && !(*s).buf.is_null()
+                                && !(*r).buf.is_null(),
+                            "null fullpel sad buf"
+                        );
                         let p = get_buf_from_fullmv(r, &mv);
                         if allow_comp && !self.fp.is_null() && !(*self.fp).ms_buffers.mask.is_null()
                         {
@@ -4002,16 +4161,36 @@ mod raw_host {
                     core::McompOut::U32(sad)
                 }
                 core::McompOp::FullpelBatch(is_x4, offs) => {
+                    let count = if is_x4 { 4 } else { 3 };
+                    assert!(
+                        self.mode == HostMode::Fullpel
+                            && !self.fp.is_null()
+                            && offs[..count]
+                                .iter()
+                                .all(|&o| o >= self.off_min && o <= self.off_max),
+                        "FullpelBatch mode or offset OOB"
+                    );
                     let mut sads = [0u32; 4];
-                    // SAFETY: `self.fp` and the 4 reference offsets are valid for batch SAD.
+                    // SAFETY: `self.fp` mode and all active offsets verified in `[off_min, off_max]`.
                     unsafe {
                         let (s, r) = ((*self.fp).ms_buffers.src, (*self.fp).ms_buffers.ref_0);
+                        assert!(
+                            !s.is_null()
+                                && !r.is_null()
+                                && !(*s).buf.is_null()
+                                && !(*r).buf.is_null(),
+                            "null batch buf"
+                        );
                         let rb = (*r).buf;
                         let ptrs = [
                             rb.offset(offs[0]).cast_const(),
                             rb.offset(offs[1]).cast_const(),
                             rb.offset(offs[2]).cast_const(),
-                            rb.offset(offs[3]).cast_const(),
+                            if is_x4 {
+                                rb.offset(offs[3]).cast_const()
+                            } else {
+                                ptr::null()
+                            },
                         ];
                         (if is_x4 {
                             (*self.fp).sdx4df
@@ -4029,7 +4208,27 @@ mod raw_host {
                     core::McompOut::Batch(sads)
                 }
                 core::McompOp::FullpelVar(_, _) | core::McompOp::RetryFullSadCheck(_) => {
-                    // SAFETY: `self.fp` (or `vfp`/`src_2d`/`ref_2d`) is valid for variance/SAD.
+                    match &op {
+                        core::McompOp::FullpelVar(mv, _) => {
+                            assert!(
+                                matches!(
+                                    self.mode,
+                                    HostMode::Fullpel | HostMode::Hash | HostMode::MvPred
+                                ) && core::is_fullmv_in_range(&self.full_limits, *mv),
+                                "FullpelVar mode or MV OOB"
+                            );
+                        }
+                        core::McompOp::RetryFullSadCheck(mv) => {
+                            assert!(
+                                self.mode == HostMode::Fullpel
+                                    && !self.fp.is_null()
+                                    && core::is_fullmv_in_range(&self.full_limits, *mv),
+                                "RetryFullSadCheck mode or MV OOB"
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                    // SAFETY: host mode and `mv` within `full_limits` verified above.
                     unsafe {
                         match op {
                             core::McompOp::FullpelVar(mv, allow_comp) => {
@@ -4043,6 +4242,14 @@ mod raw_host {
                                 } else {
                                     (self.vfp, self.src_2d, self.ref_2d)
                                 };
+                                assert!(
+                                    !vfp.is_null()
+                                        && !s.is_null()
+                                        && !r.is_null()
+                                        && !(*s).buf.is_null()
+                                        && !(*r).buf.is_null(),
+                                    "null FullpelVar ptr"
+                                );
                                 let ra = get_buf_from_fullmv(r, &mv);
                                 let dist = if allow_comp
                                     && !self.fp.is_null()
@@ -4093,6 +4300,14 @@ mod raw_host {
                                     (*self.fp).ms_buffers.src,
                                     (*self.fp).ms_buffers.ref_0,
                                 );
+                                assert!(
+                                    !vfp.is_null()
+                                        && !s.is_null()
+                                        && !r.is_null()
+                                        && !(*s).buf.is_null()
+                                        && !(*r).buf.is_null(),
+                                    "null RetryFullSadCheck ptr"
+                                );
                                 let ba = get_buf_from_fullmv(r, &mv);
                                 core::McompOut::PairI32(
                                     (*vfp).sdf.expect("non-null")(
@@ -4116,11 +4331,37 @@ mod raw_host {
                 core::McompOp::ObmcSadOff(_)
                 | core::McompOp::ObmcSadMv(_)
                 | core::McompOp::ObmcVarMv(_) => {
-                    // SAFETY: `self.fp` has valid OBMC variance/SAD pointers and buffers.
+                    assert!(
+                        self.mode == HostMode::Fullpel && !self.fp.is_null(),
+                        "OBMC fullpel op requires Fullpel host"
+                    );
+                    match &op {
+                        core::McompOp::ObmcSadOff(off) => {
+                            assert!(
+                                *off >= self.off_min && *off <= self.off_max,
+                                "ObmcSadOff OOB"
+                            )
+                        }
+                        core::McompOp::ObmcSadMv(mv) | core::McompOp::ObmcVarMv(mv) => {
+                            assert!(
+                                core::is_fullmv_in_range(&self.full_limits, *mv),
+                                "Obmc fullpel MV OOB"
+                            )
+                        }
+                        _ => unreachable!(),
+                    }
+                    // SAFETY: `self.fp` mode and offset/MV bounds verified above.
                     let val = unsafe {
                         let (mb, r) = (
                             &raw const (*self.fp).ms_buffers,
                             (*self.fp).ms_buffers.ref_0,
+                        );
+                        assert!(
+                            !r.is_null()
+                                && !(*r).buf.is_null()
+                                && !(*mb).wsrc.is_null()
+                                && !(*mb).obmc_mask.is_null(),
+                            "null OBMC fullpel buf"
                         );
                         match op {
                             core::McompOp::ObmcSadOff(off) => {
@@ -4155,15 +4396,31 @@ mod raw_host {
                     core::McompOut::U32(val)
                 }
                 core::McompOp::SubpelErr(mv, kind) => {
+                    assert!(
+                        self.mode == HostMode::Subpel
+                            && !self.vp.is_null()
+                            && !self.xd.is_null()
+                            && (kind != 1 || !self.cm.is_null())
+                            && core::is_subpelmv_in_range(&self.subpel_limits, mv),
+                        "SubpelErr mode or MV OOB"
+                    );
                     let (sx, sy) = (
                         core::get_subpel_part(i32::from(mv.col)),
                         core::get_subpel_part(i32::from(mv.row)),
                     );
                     let mut sse = 0u32;
-                    // SAFETY: `self.vp`, `self.xd`, and `self.cm` satisfy `RawMcompHost` invariant.
+                    // SAFETY: `Subpel` host mode, non-null pointers, and `subpel_limits` verified above.
                     let err = unsafe {
                         let (vp, mb) = (self.vp, &raw const (*self.vp).ms_buffers);
                         let (s, r, vfp) = ((*mb).src, (*mb).ref_0, (*vp).vfp);
+                        assert!(
+                            !s.is_null()
+                                && !r.is_null()
+                                && !vfp.is_null()
+                                && !(*s).buf.is_null()
+                                && !(*r).buf.is_null(),
+                            "null SubpelErr buf"
+                        );
                         let (sb, ss, rs, r0) = (
                             (*s).buf,
                             (*s).stride,
@@ -4305,11 +4562,41 @@ mod raw_host {
                 core::McompOp::ObmcSubpelUp(_)
                 | core::McompOp::ObmcSubpelOrig(_)
                 | core::McompOp::ObmcSubpelInitOrig => {
+                    assert!(
+                        self.mode == HostMode::Subpel && !self.vp.is_null(),
+                        "OBMC subpel op requires Subpel host"
+                    );
+                    match &op {
+                        core::McompOp::ObmcSubpelUp(cand) => {
+                            assert!(
+                                !self.xd.is_null()
+                                    && !self.cm.is_null()
+                                    && core::is_subpelmv_in_range(&self.subpel_limits, *cand),
+                                "ObmcSubpelUp MV OOB"
+                            );
+                        }
+                        core::McompOp::ObmcSubpelOrig(cand) => {
+                            assert!(
+                                core::is_subpelmv_in_range(&self.subpel_limits, *cand),
+                                "ObmcSubpelOrig MV OOB"
+                            );
+                        }
+                        core::McompOp::ObmcSubpelInitOrig => {}
+                        _ => unreachable!(),
+                    }
                     let mut sse = 0u32;
-                    // SAFETY: `self.vp`, `self.xd`, and `self.cm` are valid for OBMC subpel evaluation.
+                    // SAFETY: `Subpel` host mode, non-null pointers, and `subpel_limits` verified above.
                     let err = unsafe {
                         let (vp, mb) = (self.vp, &raw const (*self.vp).ms_buffers);
                         let r = (*mb).ref_0;
+                        assert!(
+                            !r.is_null()
+                                && !(*r).buf.is_null()
+                                && !(*mb).wsrc.is_null()
+                                && !(*mb).obmc_mask.is_null()
+                                && !(*vp).vfp.is_null(),
+                            "null OBMC subpel buf"
+                        );
                         match op {
                             core::McompOp::ObmcSubpelUp(cand) => {
                                 let (st, w, h) =
@@ -4395,6 +4682,10 @@ mod raw_host {
                     core::McompOut::Subpel(err, sse)
                 }
                 core::McompOp::CheckLastMv(iter, cur) => {
+                    assert!(
+                        self.mode == HostMode::Subpel,
+                        "CheckLastMv requires Subpel host"
+                    );
                     let idx = usize::try_from(iter).expect("negative subpel iter");
                     assert!(
                         !self.last_list.is_null() && idx < self.last_list_len,
@@ -4414,7 +4705,19 @@ mod raw_host {
                     core::McompOut::Bool(repeated)
                 }
                 core::McompOp::HashNextBlock(_) | core::McompOp::HashIsDvValid(_) => {
-                    // SAFETY: `self.hash_it`, `self.cm`, and `self.xd` satisfy `RawMcompHost` invariant.
+                    assert!(self.mode == HostMode::Hash, "Hash op requires Hash host");
+                    match &op {
+                        core::McompOp::HashNextBlock(_) => {
+                            let rem = self.hash_remaining.get();
+                            assert!(!self.hash_it.is_null() && rem > 0, "hash iterator OOB");
+                            self.hash_remaining.set(rem - 1);
+                        }
+                        core::McompOp::HashIsDvValid(_) => {
+                            assert!(!self.cm.is_null() && !self.xd.is_null(), "null hash ctx");
+                        }
+                        _ => unreachable!(),
+                    }
+                    // SAFETY: `Hash` host mode, non-null pointers, and remaining bucket count verified above.
                     unsafe {
                         match op {
                             core::McompOp::HashNextBlock(h2) => {
@@ -4453,6 +4756,33 @@ mod raw_host {
                     bhl,
                     is_screen,
                 } => {
+                    assert!(
+                        self.mode == HostMode::IntPro
+                            && !self.src_2d.is_null()
+                            && !self.ref_2d.is_null(),
+                        "IntProRun requires IntPro host"
+                    );
+                    let (exp_bw, exp_bh) = core::block_dims(self.hash_bsize);
+                    let (exp_bwl, exp_bhl) = (
+                        i32::from(mi_size_wide_log2[self.hash_bsize as usize]),
+                        i32::from(mi_size_high_log2[self.hash_bsize as usize]),
+                    );
+                    let [ml, mr, mt, mb] = self.intpro_bounds;
+                    assert!(
+                        left >= 0
+                            && right >= 0
+                            && top >= 0
+                            && bottom >= 0
+                            && left <= ml
+                            && right <= mr
+                            && top <= mt
+                            && bottom <= mb
+                            && bw == exp_bw
+                            && bh == exp_bh
+                            && bwl == exp_bwl
+                            && bhl == exp_bhl,
+                        "int_pro dims OOB"
+                    );
                     let (w_ref, h_ref) = (left + right + bw, top + bottom + bh);
                     assert!(w_ref > 0 && h_ref > 0 && bw > 0 && bh > 0, "int_pro dims");
                     let hb = aom_malloc((w_ref as usize) * size_of::<i16>()) as *mut i16;
@@ -4461,7 +4791,7 @@ mod raw_host {
                     let sv = aom_malloc((bh as usize) * size_of::<i16>()) as *mut i16;
                     let (mut sc, mut sr) = (0, 0);
                     // SAFETY: `hb`/`vb`/`sh`/`sv` are checked for null, freed before return,
-                    // and `src_2d`/`ref_2d` cover the integral-projection search window.
+                    // and `src_2d`/`ref_2d` bounds were validated against `intpro_bounds` above.
                     let (row, col) = unsafe {
                         if hb.is_null() || vb.is_null() || sh.is_null() || sv.is_null() {
                             aom_free(hb.cast());
@@ -4480,6 +4810,7 @@ mod raw_host {
                             (*self.ref_2d).buf,
                             (*self.ref_2d).stride,
                         );
+                        assert!(!sb.is_null() && !pb.is_null(), "null int_pro buf");
                         aom_int_pro_row_c(hb, pb.offset(-(left as isize)), rs, w_ref, bh, row_norm);
                         aom_int_pro_col_c(
                             vb,
@@ -4518,9 +4849,25 @@ mod raw_host {
                     core::McompOut::IntPro(FULLPEL_MV { row, col }, sc, sr)
                 }
                 core::McompOp::IntProSad4(mv) => {
+                    let [ml, mr, mt, mb] = self.intpro_bounds;
+                    assert!(
+                        self.mode == HostMode::IntPro
+                            && !self.src_2d.is_null()
+                            && !self.ref_2d.is_null()
+                            && !self.vfp.is_null()
+                            && i32::from(mv.col) - 1 >= -ml
+                            && i32::from(mv.col) + 1 <= mr
+                            && i32::from(mv.row) - 1 >= -mt
+                            && i32::from(mv.row) + 1 <= mb,
+                        "IntProSad4 mode or MV OOB"
+                    );
                     let mut out = [0u32; 4];
-                    // SAFETY: `self.ref_2d`, `self.src_2d`, and `self.vfp` are valid for 4-neighbor SAD.
+                    // SAFETY: `IntPro` mode and 1-pel neighbor bounds verified above.
                     unsafe {
+                        assert!(
+                            !(*self.src_2d).buf.is_null() && !(*self.ref_2d).buf.is_null(),
+                            "null IntProSad4 buf"
+                        );
                         let (rb, rs) =
                             (get_buf_from_fullmv(self.ref_2d, &mv), (*self.ref_2d).stride);
                         let pos = [
@@ -4540,21 +4887,32 @@ mod raw_host {
                     core::McompOut::Batch(out)
                 }
                 core::McompOp::WarpBuildCost | core::McompOp::WarpProject { .. } => {
+                    assert!(
+                        self.mode == HostMode::Warp
+                            && !self.cm.is_null()
+                            && !self.xd.is_null()
+                            && !self.vfp.is_null()
+                            && !self.src_2d.is_null(),
+                        "Warp op requires Warp host"
+                    );
                     if let core::McompOp::WarpProject {
                         pts,
                         pts_r,
                         total_samples,
+                        bsize,
                         ..
                     } = &op
                     {
                         assert!(
-                            *total_samples >= 0
+                            (*bsize as usize) < BLOCK_SIZES_ALL as usize
+                                && *total_samples >= 0
+                                && *total_samples <= LEAST_SQUARES_SAMPLES_MAX
                                 && pts.len() >= (*total_samples as usize) * 2
                                 && pts_r.len() >= (*total_samples as usize) * 2,
-                            "warp pts OOB"
+                            "warp bsize/total_samples/pts OOB"
                         );
                     }
-                    // SAFETY: `self.cm`, `self.xd`, `self.vfp`, and `self.src_2d` are valid; `pts`/`pts_r` checked above.
+                    // SAFETY: `Warp` host mode, non-null pointers, `bsize`, and `pts`/`pts_r` verified above.
                     unsafe {
                         match op {
                             core::McompOp::WarpBuildCost => {
@@ -4584,6 +4942,10 @@ mod raw_host {
                                 total_samples,
                                 bsize,
                             } => {
+                                assert!(
+                                    !(*self.xd).mi.is_null() && !(*(*self.xd).mi).is_null(),
+                                    "null warp mbmi"
+                                );
                                 let mbmi = *(*self.xd).mi;
                                 if total_samples > 1 {
                                     (*mbmi).num_proj_ref = av1_selectSamples(
@@ -4594,6 +4956,11 @@ mod raw_host {
                                         bsize,
                                     );
                                 }
+                                let np = usize::from((*mbmi).num_proj_ref);
+                                assert!(
+                                    np * 2 <= pts.len() && np * 2 <= pts_r.len(),
+                                    "warp num_proj_ref OOB"
+                                );
                                 if av1_find_projection(
                                     i32::from((*mbmi).num_proj_ref),
                                     pts.as_mut_ptr(),
@@ -4744,7 +5111,13 @@ pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
         height: (*cpi).common.height,
         is_kf: u32::from((*ppi).gf_group.update_type[(*cpi).gf_frame_index as usize]) == KF_UPDATE,
     };
-    let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::DsSad(s0, r0, vfp, bsize));
+    let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::DsSad(
+        s0,
+        r0,
+        vfp,
+        bsize,
+        (*x).mv_limits,
+    ));
     core::make_default_fullpel_ms_params_core(
         &h,
         &mut *ms_params,
@@ -4982,10 +5355,11 @@ pub unsafe extern "C-unwind" fn av1_intrabc_hash_search(
         &raw mut h2,
         is_cur_buf_hbd(xd),
     );
-    let (count, mut it) = (
-        av1_hash_table_count(rfh, h1) as i32,
-        av1_hash_get_first_iterator(rfh, h1),
-    );
+    let count = av1_hash_table_count(rfh, h1) as i32;
+    if count <= 1 {
+        return i32::MAX;
+    }
+    let mut it = av1_hash_get_first_iterator(rfh, h1);
     let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::Hash(
         ms_params,
         &raw const (*ms_params).mv_cost_params,
@@ -4994,6 +5368,7 @@ pub unsafe extern "C-unwind" fn av1_intrabc_hash_search(
         &raw mut it,
         (*ms_params).bsize,
         (*(*cpi).common.seq_params).mib_size_log2,
+        count as usize,
     ));
     core::intrabc_hash_driver(
         &h,
@@ -5062,12 +5437,21 @@ pub unsafe extern "C-unwind" fn av1_int_pro_motion_estimation(
             MAX_MB_PLANE,
         );
     }
+    let (ip_bw, ip_bh) = core::block_dims(bsize);
+    let ip_border = (*cpi).oxcf.border_in_pixels;
+    let ip_bounds = [
+        ((mi_col << 2) + ip_border).max(0),
+        ((*cm).width + ip_border - (mi_col << 2) - ip_bw).max(0),
+        ((mi_row << 2) + ip_border).max(0),
+        ((*cm).height + ip_border - (mi_row << 2) - ip_bh).max(0),
+    ];
     let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::IntPro(
         &raw const (*x).plane[0].src,
         &raw const (*xd).plane[0].pre[0],
         &raw const (*(*cpi).ppi).fn_ptr[bsize as usize],
         bsize,
         (*xd).error_info,
+        ip_bounds,
     ));
     let sad = core::int_pro_driver(
         &h,
@@ -5314,8 +5698,13 @@ pub unsafe extern "C-unwind" fn av1_get_mvpred_sse(
     src: *const buf_2d,
     pre: *const buf_2d,
 ) -> i32 {
-    let h =
-        raw_host::RawMcompHost::for_misc(raw_host::MiscInit::MvPred(mv_cost_params, src, pre, vfp));
+    let h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::MvPred(
+        mv_cost_params,
+        src,
+        pre,
+        vfp,
+        best_mv,
+    ));
     core::get_mvpred_sse_driver(&h, &*mv_cost_params, *(*mv_cost_params).ref_mv, best_mv)
 }
 
@@ -5553,6 +5942,188 @@ mod tests {
                 h.mop(core::McompOp::CheckLastMv(3, mv1));
             }))
             .is_err());
+
+            // Mode & bounds probes on `RawMcompHost`:
+            // 1. MvCostRaw on DsSad host panics.
+            let ds_h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::DsSad(
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+                ::core::ptr::null(),
+                BLOCK_16X16,
+                FullMvLimits {
+                    col_min: 0,
+                    col_max: 0,
+                    row_min: 0,
+                    row_max: 0,
+                },
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ds_h.mop(core::McompOp::MvCostRaw(MV { row: 0, col: 0 }));
+            }))
+            .is_err());
+
+            // 2. FullpelSadOff, MvCostRaw (delta OOB), FullpelSadMv (MV OOB), SubpelErr (MV OOB).
+            let mut ref_buf = [0u8; 64 * 64];
+            let ref_p = ref_buf.as_mut_ptr();
+            let r2d = buf_2d {
+                buf: ref_p,
+                buf0: ref_p,
+                width: 16,
+                height: 16,
+                stride: 64,
+            };
+            let mut fp_params = MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed().assume_init();
+            fp_params.ms_buffers.ref_0 = &raw const r2d;
+            fp_params.mv_limits = FullMvLimits {
+                col_min: -4,
+                col_max: 4,
+                row_min: -4,
+                row_max: 4,
+            };
+            let fp_h = raw_host::RawMcompHost::for_fullpel(&raw const fp_params);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fp_h.mop(core::McompOp::FullpelSadOff(10_000));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fp_h.mop(core::McompOp::MvCostRaw(MV {
+                    row: (MV_MAX + 1) as i16,
+                    col: 0,
+                }));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fp_h.mop(core::McompOp::FullpelSadMv(
+                    FULLPEL_MV { row: 100, col: 0 },
+                    false,
+                ));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                h.mop(core::McompOp::SubpelErr(MV { row: 100, col: 0 }, 0));
+            }))
+            .is_err());
+
+            // 3. HashNextBlock bounds check against remaining count.
+            let mut dummy_it = MaybeUninit::<VectorIterator>::zeroed().assume_init();
+            let hash_h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::Hash(
+                &raw const fp_params,
+                &raw const fp_params.mv_cost_params,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+                &raw mut dummy_it,
+                BLOCK_16X16,
+                4,
+                0,
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hash_h.mop(core::McompOp::HashNextBlock(0));
+            }))
+            .is_err());
+
+            // 4. IntProRun dimension validation.
+            let ip_h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::IntPro(
+                &raw const r2d,
+                &raw const r2d,
+                ::core::ptr::null(),
+                BLOCK_16X16,
+                ::core::ptr::null_mut(),
+                [16, 16, 16, 16],
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ip_h.mop(core::McompOp::IntProRun {
+                    left: 32,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    bw: 16,
+                    bh: 16,
+                    row_norm: 0,
+                    col_norm: 0,
+                    bwl: 2,
+                    bhl: 2,
+                    is_screen: false,
+                });
+            }))
+            .is_err());
+
+            // 5. WarpProject bsize / total_samples validation.
+            let mut xd_w = Box::new(MaybeUninit::<MACROBLOCKD>::zeroed().assume_init());
+            let vfp_w = MaybeUninit::<aom_variance_fn_ptr_t>::zeroed().assume_init();
+            let warp_h = raw_host::RawMcompHost::for_misc(raw_host::MiscInit::Warp(
+                &raw const fp_params.mv_cost_params,
+                &raw mut *xd_w,
+                &raw const (*cpi).common,
+                &raw const r2d,
+                &raw const vfp_w,
+                BLOCK_16X16,
+            ));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut pts = [0i32; 4];
+                let mut pts_r = [0i32; 4];
+                warp_h.mop(core::McompOp::WarpProject {
+                    mv: MV { row: 0, col: 0 },
+                    pts: &mut pts,
+                    pts_r: &mut pts_r,
+                    total_samples: 9,
+                    bsize: BLOCK_16X16,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut pts = [0i32; 4];
+                let mut pts_r = [0i32; 4];
+                warp_h.mop(core::McompOp::WarpProject {
+                    mv: MV { row: 0, col: 0 },
+                    pts: &mut pts,
+                    pts_r: &mut pts_r,
+                    total_samples: 1,
+                    bsize: BLOCK_SIZES_ALL,
+                });
+            }))
+            .is_err());
+
+            // 6. Blocking #1 regression: `av1_intrabc_hash_search` returns `i32::MAX`
+            // without aborting when hash bucket `count == 0`.
+            let mut hash_info = Box::new(MaybeUninit::<IntraBCHashInfo>::zeroed().assume_init());
+            let mut hbuf0 = vec![0u32; 4096];
+            let mut hbuf1 = vec![0u32; 4096];
+            hash_info.hash_value_buffer = [hbuf0.as_mut_ptr(), hbuf1.as_mut_ptr()];
+            crate::av1::encoder::hash_motion::av1_hash_table_init(&raw mut *hash_info);
+            assert!(crate::av1::encoder::hash_motion::av1_hash_table_create(
+                &raw mut (*hash_info).intrabc_hash_table,
+            ));
+            (*cpi).common.current_frame.frame_type = KEY_FRAME as FRAME_TYPE;
+            (*cpi).common.features.allow_screen_content_tools = true;
+            (*cpi).common.features.allow_intrabc = true;
+            (*cpi).common.seq_params = &raw mut (*ppi).seq_params;
+            (*ppi).seq_params.mib_size_log2 = 4;
+            let mut src_buf = [0u8; 64 * 64];
+            let src_p = src_buf.as_mut_ptr();
+            let s2d = buf_2d {
+                buf: src_p,
+                buf0: src_p,
+                width: 16,
+                height: 16,
+                stride: 64,
+            };
+            let cur_yv = MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed().assume_init();
+            xd_w.cur_buf = &raw const cur_yv;
+            let mut hash_ms = MaybeUninit::<FULLPEL_MOTION_SEARCH_PARAMS>::zeroed().assume_init();
+            hash_ms.bsize = BLOCK_16X16;
+            hash_ms.ms_buffers.src = &raw const s2d;
+            let mut best_mv = FULLPEL_MV { row: 0, col: 0 };
+            let res = av1_intrabc_hash_search(
+                cpi,
+                &raw const *xd_w,
+                &raw const hash_ms,
+                &raw mut *hash_info,
+                &raw mut best_mv,
+            );
+            assert_eq!(res, i32::MAX);
+            crate::av1::encoder::hash_motion::av1_hash_table_destroy(
+                &raw mut (*hash_info).intrabc_hash_table,
+            );
 
             // Concurrent `av1_make_default_fullpel_ms_params` + `av1_make_default_subpel_ms_params`
             // sharing one `*const AV1_COMP` across two worker threads (Rule B).

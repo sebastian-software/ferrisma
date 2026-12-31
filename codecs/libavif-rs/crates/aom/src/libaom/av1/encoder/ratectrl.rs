@@ -5280,6 +5280,7 @@ pub extern "C-unwind" fn av1_find_qindex(
 }
 
 mod raw_host {
+    use ::core::cell::Cell;
     use ::core::marker::PhantomData;
     use ::core::mem::size_of;
     use ::core::ptr;
@@ -5287,16 +5288,36 @@ mod raw_host {
 
     use super::*;
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum RcAccess {
+        ReadOnly,
+        FpmtMut,
+        MainMut,
+    }
+
+    struct BorrowGuard<'b>(&'b Cell<bool>);
+    impl Drop for BorrowGuard<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
     /// Private pixel/FFI host for `ratectrl.rs`. Only constructed via
     /// `pub(super) unsafe fn new` inside `unsafe` public shims.
     pub(super) struct RawRcHost<'a> {
         cpi: *mut AV1_COMP,
         frame_input: *const EncodeFrameInput,
-        allow_mut: bool,
+        access: RcAccess,
+        borrowed: Cell<bool>,
         src_y: *const u8,
         src_st: i32,
+        src_w_lim: i32,
+        src_h_lim: i32,
         other_y: *const u8,
         other_st: i32,
+        other_w_lim: i32,
+        other_h_lim: i32,
+        other_border: i32,
         max_r: i32,
         max_c: i32,
         vf: aom_variance_fn_t,
@@ -5307,20 +5328,27 @@ mod raw_host {
 
     impl<'a> RawRcHost<'a> {
         // SAFETY: caller guarantees any non-null `cpi` and `frame_input` are valid
-        // for `'a`; `allow_mut` is true only on exclusive main-thread calls.
+        // for `'a`; `RcAccess::MainMut` holds only on exclusive main-thread calls,
+        // `RcAccess::FpmtMut` holds only when `cpi` is mutable on the calling FPMT/main thread.
         pub(super) unsafe fn new(
             cpi: *mut AV1_COMP,
             frame_input: *const EncodeFrameInput,
-            allow_mut: bool,
+            access: RcAccess,
         ) -> Self {
             Self {
                 cpi,
                 frame_input,
-                allow_mut,
+                access,
+                borrowed: Cell::new(false),
                 src_y: ptr::null(),
                 src_st: 0,
+                src_w_lim: 0,
+                src_h_lim: 0,
                 other_y: ptr::null(),
                 other_st: 0,
+                other_w_lim: 0,
+                other_h_lim: 0,
+                other_border: 0,
                 max_r: 0,
                 max_c: 0,
                 vf: None,
@@ -5335,8 +5363,13 @@ mod raw_host {
             cpi: *mut AV1_COMP,
             src_y: *const u8,
             src_st: i32,
+            src_w_lim: i32,
+            src_h_lim: i32,
             other_y: *const u8,
             other_st: i32,
+            other_w_lim: i32,
+            other_h_lim: i32,
+            other_border: i32,
             max_r: i32,
             max_c: i32,
             vf: aom_variance_fn_t,
@@ -5346,11 +5379,17 @@ mod raw_host {
             Self {
                 cpi,
                 frame_input: ptr::null(),
-                allow_mut: false,
+                access: RcAccess::ReadOnly,
+                borrowed: Cell::new(false),
                 src_y,
                 src_st,
+                src_w_lim,
+                src_h_lim,
                 other_y,
                 other_st,
+                other_w_lim,
+                other_h_lim,
+                other_border,
                 max_r,
                 max_c,
                 vf,
@@ -5431,7 +5470,25 @@ mod raw_host {
             i32,
             FRAME_TYPE,
         ),
-        prc: PRIMARY_RATE_CONTROL,
+        prc: (
+            [f64; 4],
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            i32,
+            f32,
+            i32,
+            [i32; 4],
+            [i32; 4],
+            [i32; 7],
+        ),
         bias_rf: bool,
         tp: (i32, i32, i32, i32),
         prev: Option<(i32, i32)>,
@@ -5485,23 +5542,23 @@ mod raw_host {
             cur_fp_level: r.gf.3,
             cur_layer_depth: r.gf.4,
             cur_frame_type: r.gf.5,
-            prc_rcf: r.prc.rate_correction_factors,
-            prc_buf_level: r.prc.buffer_level,
-            prc_opt_buf: r.prc.optimal_buffer_level,
-            prc_max_buf: r.prc.maximum_buffer_size,
-            prc_tot_target: r.prc.total_target_bits,
-            prc_tot_actual: r.prc.total_actual_bits,
-            prc_this_kf_forced: r.prc.this_key_frame_forced,
-            prc_last_boosted: r.prc.last_boosted_qindex,
-            prc_last_kf_q: r.prc.last_kf_qindex,
-            prc_kf_boost: r.prc.kf_boost,
-            prc_gfu_boost: r.prc.gfu_boost,
-            prc_gfu_boost_avg: r.prc.gfu_boost_average,
-            prc_arf_boost_factor: r.prc.arf_boost_factor,
-            prc_arf_q: r.prc.arf_q,
-            prc_avg_q: r.prc.avg_frame_qindex,
-            prc_last_q: r.prc.last_q,
-            prc_active_best_q: r.prc.active_best_quality,
+            prc_rcf: r.prc.0,
+            prc_buf_level: r.prc.1,
+            prc_opt_buf: r.prc.2,
+            prc_max_buf: r.prc.3,
+            prc_tot_target: r.prc.4,
+            prc_tot_actual: r.prc.5,
+            prc_this_kf_forced: r.prc.6,
+            prc_last_boosted: r.prc.7,
+            prc_last_kf_q: r.prc.8,
+            prc_kf_boost: r.prc.9,
+            prc_gfu_boost: r.prc.10,
+            prc_gfu_boost_avg: r.prc.11,
+            prc_arf_boost_factor: r.prc.12,
+            prc_arf_q: r.prc.13,
+            prc_avg_q: r.prc.14,
+            prc_last_q: r.prc.15,
+            prc_active_best_q: r.prc.16,
             bias_recovery_frame: r.bias_rf,
             twopass_scalars: r.tp,
             prev_dims: r.prev,
@@ -5531,12 +5588,23 @@ mod raw_host {
             ) -> R,
         ) -> R {
             assert!(
-                self.allow_mut && !self.cpi.is_null(),
+                self.access == RcAccess::MainMut && !self.cpi.is_null(),
                 "with_main_mut requires exclusive main-thread cpi"
             );
-            // SAFETY: `self.allow_mut` holds only on main-thread shims with valid `cpi`/`ppi`.
+            assert!(
+                !self.borrowed.replace(true),
+                "re-entrant RawRcHost::with_main_mut"
+            );
+            let _guard = BorrowGuard(&self.borrowed);
+            // SAFETY: `RcAccess::MainMut` holds only on main-thread shims with valid `cpi`/`ppi`,
+            // and `self.borrowed` prevents re-entrant mutable borrows or `op` calls.
             let (c, seq, p_rc, gf, rtc, us, lc) = unsafe {
                 let (cpi, ppi) = (self.cpi, (*self.cpi).ppi);
+                let seq_p = (*cpi).common.seq_params;
+                assert!(
+                    !ppi.is_null() && !seq_p.is_null(),
+                    "with_main_mut null ppi or seq_params"
+                );
                 let (lc_p, n) = (
                     (*cpi).svc.layer_context,
                     ((*cpi).svc.number_spatial_layers * (*cpi).svc.number_temporal_layers).max(0)
@@ -5547,13 +5615,14 @@ mod raw_host {
                 } else {
                     &mut []
                 };
+                let use_svc = (*ppi).use_svc;
                 (
                     &mut *cpi,
-                    &*(*cpi).common.seq_params,
+                    &*seq_p,
                     &mut (*ppi).p_rc,
                     &mut (*ppi).gf_group,
                     &mut (*ppi).rtc_ref,
-                    (*ppi).use_svc,
+                    use_svc,
                     lc,
                 )
             };
@@ -5561,6 +5630,10 @@ mod raw_host {
         }
 
         fn op(&self, op: core_impl::RcOp<'_>) -> core_impl::RcOut {
+            assert!(
+                !self.borrowed.get(),
+                "re-entrant RawRcHost::op during with_main_mut"
+            );
             let mut intpro_bufs = (
                 ptr::null_mut::<i16>(),
                 ptr::null_mut::<i16>(),
@@ -5568,22 +5641,66 @@ mod raw_host {
                 ptr::null_mut::<i16>(),
             );
             match &op {
-                core_impl::RcOp::Vf64Pre(_, r, c)
-                | core_impl::RcOp::Vf64Spatial(r, c)
-                | core_impl::RcOp::Sdf64(r, c) => {
+                core_impl::RcOp::Vf64Pre(_, r, c) => {
                     assert!(
-                        *r >= 0 && *c >= 0 && *r < self.max_r && *c < self.max_c,
-                        "rc block OOB"
+                        !self.other_y.is_null()
+                            && self.vf.is_some()
+                            && *r >= 0
+                            && *c >= 0
+                            && *r < self.max_r
+                            && *c < self.max_c
+                            && (*r + 1) * 64 <= self.other_h_lim
+                            && (*c + 1) * 64 <= self.other_w_lim,
+                        "rc vf64_pre OOB"
+                    );
+                }
+                core_impl::RcOp::Vf64Spatial(r, c) => {
+                    assert!(
+                        !self.src_y.is_null()
+                            && self.vf.is_some()
+                            && *r >= 0
+                            && *c >= 0
+                            && *r < self.max_r
+                            && *c < self.max_c
+                            && (*r + 1) * 64 <= self.src_h_lim
+                            && (*c + 1) * 64 <= self.src_w_lim,
+                        "rc vf64_spatial OOB"
+                    );
+                }
+                core_impl::RcOp::Sdf64(r, c) => {
+                    assert!(
+                        !self.src_y.is_null()
+                            && !self.other_y.is_null()
+                            && self.sdf.is_some()
+                            && *r >= 0
+                            && *c >= 0
+                            && *r < self.max_r
+                            && *c < self.max_c
+                            && (*r + 1) * 64 <= self.src_h_lim
+                            && (*c + 1) * 64 <= self.src_w_lim
+                            && (*r + 1) * 64 <= self.other_h_lim
+                            && (*c + 1) * 64 <= self.other_w_lim,
+                        "rc sdf64 OOB"
                     );
                 }
                 core_impl::RcOp::Avg4x4(r, c) => {
                     assert!(
-                        *r >= 0 && *c >= 0 && *r < self.max_r * 64 && *c < self.max_c * 64,
+                        !self.src_y.is_null()
+                            && *r >= 0
+                            && *c >= 0
+                            && *r + 4 <= self.src_h_lim
+                            && *c + 4 <= self.src_w_lim,
                         "rc pel OOB"
                     );
                 }
                 core_impl::RcOp::IntProMatch {
-                    s_w, s_h, bw, bh, ..
+                    pos_col,
+                    pos_row,
+                    s_w,
+                    s_h,
+                    bw,
+                    bh,
+                    ..
                 } => {
                     assert!(
                         *s_w >= 0
@@ -5591,7 +5708,15 @@ mod raw_host {
                             && *bw > 0
                             && *bh > 0
                             && !self.src_y.is_null()
-                            && !self.other_y.is_null(),
+                            && !self.other_y.is_null()
+                            && *pos_row >= 0
+                            && *pos_col >= 0
+                            && *pos_row + *bh <= self.src_h_lim
+                            && *pos_col + *bw <= self.src_w_lim
+                            && *pos_row - *s_h >= -self.other_border
+                            && *pos_row + *s_h + *bh <= self.other_h_lim
+                            && *pos_col - *s_w >= -self.other_border
+                            && *pos_col + *s_w + *bw <= self.other_w_lim,
                         "rc intpro OOB"
                     );
                     let (rw, rh) = (((*s_w << 1) + *bw) as usize, ((*s_h << 1) + *bh) as usize);
@@ -5602,14 +5727,36 @@ mod raw_host {
                         aom_malloc((*bh as usize) * size_of::<i16>()).cast(),
                     );
                 }
+                core_impl::RcOp::ApplyPickQ { .. } | core_impl::RcOp::ApplyRcfPlan(_) => {
+                    assert!(
+                        self.access != RcAccess::ReadOnly && !self.cpi.is_null(),
+                        "mutating RcOp rejected on ReadOnly host"
+                    );
+                }
+                core_impl::RcOp::FreeSadBlk
+                | core_impl::RcOp::AllocSadBlk(_)
+                | core_impl::RcOp::SvcUpdateRestore
+                | core_impl::RcOp::SvcResetKeyLayer
+                | core_impl::RcOp::RunSceneDetect
+                | core_impl::RcOp::RunSpatialVar(_, _)
+                | core_impl::RcOp::RestoreAndDropUpdate
+                | core_impl::RcOp::RunSceneDetectBody { .. }
+                | core_impl::RcOp::PostencodePreUpdate(_) => {
+                    assert!(
+                        self.access == RcAccess::MainMut && !self.cpi.is_null(),
+                        "main-thread mutating RcOp requires MainMut host"
+                    );
+                }
                 _ => assert!(!self.cpi.is_null(), "null cpi"),
             }
-            // SAFETY: `RawRcHost` invariant + bounds checks above guarantee valid pointers;
-            // FPMT-reachable arms use disjoint leaf raw projections only.
+            // SAFETY: `RawRcHost` invariant + access/re-entrancy/bounds checks above guarantee valid
+            // pointers. FPMT-reachable reads copy per-frame `cpi` sub-structs by value (no `&*cpi`)
+            // and read shared `ppi` (`gf_group`, `p_rc`, `twopass`, `rtc_ref`) strictly via leaf fields.
             let res = unsafe {
                 let cpi = self.cpi;
                 let read_bpm = || -> BpmRaw {
                     let cm = &raw const (*cpi).common;
+                    assert!(!(*cm).seq_params.is_null(), "null seq_params");
                     BpmRaw {
                         bit_depth: (*(*cm).seq_params).bit_depth,
                         frame_type: (*cm).current_frame.frame_type,
@@ -5627,13 +5774,26 @@ mod raw_host {
                     core_impl::RcOp::ReadBpmSnap => RawRcRes::Bpm(read_bpm()),
                     core_impl::RcOp::ReadFpmtSnap(gf_index) => {
                         let (cm, ppi) = (&raw const (*cpi).common, (*cpi).ppi);
+                        assert!(
+                            !ppi.is_null() && !(*cm).seq_params.is_null(),
+                            "ReadFpmtSnap null ppi or seq_params"
+                        );
                         let (seq, cur_gi) = ((*cm).seq_params, (*cpi).gf_frame_index as usize);
                         let gi = if gf_index >= 0 {
                             gf_index as usize
                         } else {
                             cur_gi
                         };
-                        let (gf, tp) = (&raw const (*ppi).gf_group, &raw const (*ppi).twopass);
+                        assert!(
+                            gi < MAX_STATIC_GF_GROUP_LENGTH as usize
+                                && cur_gi < MAX_STATIC_GF_GROUP_LENGTH as usize,
+                            "ReadFpmtSnap gf_index OOB"
+                        );
+                        let (gf, tp, p_rc) = (
+                            &raw const (*ppi).gf_group,
+                            &raw const (*ppi).twopass,
+                            &raw const (*ppi).p_rc,
+                        );
                         let (prev, lc0, cr) = (
                             (*cm).prev_frame,
                             (*cpi).svc.layer_context,
@@ -5672,7 +5832,25 @@ mod raw_host {
                                 (*gf).layer_depth[cur_gi],
                                 (*gf).frame_type[cur_gi],
                             ),
-                            prc: ptr::read(&raw const (*ppi).p_rc),
+                            prc: (
+                                (*p_rc).rate_correction_factors,
+                                (*p_rc).buffer_level,
+                                (*p_rc).optimal_buffer_level,
+                                (*p_rc).maximum_buffer_size,
+                                (*p_rc).total_target_bits,
+                                (*p_rc).total_actual_bits,
+                                (*p_rc).this_key_frame_forced,
+                                (*p_rc).last_boosted_qindex,
+                                (*p_rc).last_kf_qindex,
+                                (*p_rc).kf_boost,
+                                (*p_rc).gfu_boost,
+                                (*p_rc).gfu_boost_average,
+                                (*p_rc).arf_boost_factor,
+                                (*p_rc).arf_q,
+                                (*p_rc).avg_frame_qindex,
+                                (*p_rc).last_q,
+                                (*p_rc).active_best_quality,
+                            ),
                             bias_rf: (*ppi).rtc_ref.bias_recovery_frame,
                             tp: (
                                 (*tp).last_kfgroup_zeromotion_pct,
@@ -5913,15 +6091,39 @@ mod raw_host {
                                 LAST_FRAME as MV_REFERENCE_FRAME,
                             ),
                         );
+                        assert!(
+                            sb_r >= 0 && sb_c >= 0 && !usrc.is_null() && !yv.is_null(),
+                            "RunCbrRecSseIfMatch invalid dims or null plane"
+                        );
                         let v = if (*usrc).c2rust_unnamed.widths == (*yv).c2rust_unnamed.widths
                             && (*usrc).c2rust_unnamed_0.heights == (*yv).c2rust_unnamed_0.heights
                         {
+                            let (sw, sh) = (
+                                (*usrc).c2rust_unnamed.c2rust_unnamed.y_width + (*usrc).border,
+                                (*usrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*usrc).border,
+                            );
+                            let (ow, oh) = (
+                                (*yv).c2rust_unnamed.widths[0] + (*yv).border,
+                                (*yv).c2rust_unnamed_0.heights[0] + (*yv).border,
+                            );
+                            assert!(
+                                sb_r * 64 <= sh
+                                    && sb_c * 64 <= sw
+                                    && sb_r * 64 <= oh
+                                    && sb_c * 64 <= ow,
+                                "RunCbrRecSseIfMatch sb dims OOB"
+                            );
                             let h = Self::with_planes(
                                 cpi,
                                 (*usrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
                                 (*usrc).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                                sw,
+                                sh,
                                 (*yv).c2rust_unnamed_4.buffers[0],
                                 (*yv).c2rust_unnamed_3.strides[0],
+                                ow,
+                                oh,
+                                (*yv).border,
                                 sb_r,
                                 sb_c,
                                 (*(*cpi).ppi).fn_ptr[BLOCK_64X64 as usize].vf,
@@ -5971,16 +6173,40 @@ mod raw_host {
                         RawRcRes::Out(core_impl::RcOut::Unit)
                     }
                     core_impl::RcOp::RunSceneDetect => {
+                        assert!(
+                            !self.frame_input.is_null(),
+                            "RunSceneDetect null frame_input"
+                        );
                         av1_rc_scene_detection_onepass_rt(cpi, self.frame_input);
                         RawRcRes::Out(core_impl::RcOut::Unit)
                     }
                     core_impl::RcOp::RunSpatialVar(sb_r, sb_c) => {
+                        assert!(
+                            sb_r >= 0
+                                && sb_c >= 0
+                                && !self.frame_input.is_null()
+                                && !(*self.frame_input).source.is_null(),
+                            "RunSpatialVar null frame_input or negative dims"
+                        );
                         let src = (*self.frame_input).source;
+                        let (sw, sh) = (
+                            (*src).c2rust_unnamed.c2rust_unnamed.y_width + (*src).border,
+                            (*src).c2rust_unnamed_0.c2rust_unnamed.y_height + (*src).border,
+                        );
+                        assert!(
+                            sb_r * 64 <= sh && sb_c * 64 <= sw,
+                            "RunSpatialVar sb dims OOB"
+                        );
                         let h = Self::with_planes(
                             ptr::null_mut(),
                             (*src).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
                             (*src).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                            sw,
+                            sh,
                             ptr::null(),
+                            0,
+                            0,
+                            0,
                             0,
                             sb_r,
                             sb_c,
@@ -6043,6 +6269,10 @@ mod raw_host {
                         av1_check_ref_is_low_spatial_res_super_frame(cpi, f),
                     )),
                     core_impl::RcOp::SceneDetectInputInfo => {
+                        assert!(
+                            !self.frame_input.is_null(),
+                            "SceneDetectInputInfo null frame_input"
+                        );
                         let (usrc, ulast) =
                             ((*self.frame_input).source, (*self.frame_input).last_source);
                         let (sw, sh, dm) = if !usrc.is_null() && !ulast.is_null() {
@@ -6110,8 +6340,13 @@ mod raw_host {
                             ptr::null_mut(),
                             (*usrc).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
                             (*usrc).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                            (*usrc).c2rust_unnamed.c2rust_unnamed.y_width + (*usrc).border,
+                            (*usrc).c2rust_unnamed_0.c2rust_unnamed.y_height + (*usrc).border,
                             (*ulast).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
                             (*ulast).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                            (*ulast).c2rust_unnamed.c2rust_unnamed.y_width + (*ulast).border,
+                            (*ulast).c2rust_unnamed_0.c2rust_unnamed.y_height + (*ulast).border,
+                            (*ulast).border,
                             setup.sb_rows,
                             setup.sb_cols,
                             None,
@@ -6161,7 +6396,7 @@ pub unsafe extern "C-unwind" fn av1_rc_bits_per_mb(
     correction_factor: f64,
     accurate_estimate: i32,
 ) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), false);
+    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), raw_host::RcAccess::ReadOnly);
     let core_impl::RcOut::Bpm(s) = core_impl::RcOps::op(&h, core_impl::RcOp::ReadBpmSnap) else {
         unreachable!()
     };
@@ -6180,7 +6415,7 @@ pub unsafe extern "C-unwind" fn av1_estimate_bits_at_q(
     q: i32,
     correction_factor: f64,
 ) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), false);
+    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), raw_host::RcAccess::ReadOnly);
     let core_impl::RcOut::Bpm(s) = core_impl::RcOps::op(&h, core_impl::RcOp::ReadBpmSnap) else {
         unreachable!()
     };
@@ -6203,7 +6438,7 @@ pub unsafe extern "C-unwind" fn av1_rc_init(oxcf: *const AV1EncoderConfig, rc: *
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi` and
 // (when `use_svc != 0`) allocated `svc.layer_context`.
 pub unsafe extern "C-unwind" fn av1_rc_drop_frame(cpi: *mut AV1_COMP) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), true);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
     core_impl::RcOps::with_main_mut(&h, |c, _, p_rc, _, _, us, lc| {
         core_impl::rc_drop_frame_core(&mut c.rc, &c.oxcf, &c.common, &c.svc, p_rc, us, lc)
     })
@@ -6217,7 +6452,7 @@ pub unsafe extern "C-unwind" fn av1_rc_update_rate_correction_factors(
     width: i32,
     height: i32,
 ) {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), false);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::FpmtMut);
     core_impl::update_rcf_driver(&h, is_encode_stage, width, height);
 }
 
@@ -6231,7 +6466,7 @@ pub unsafe extern "C-unwind" fn av1_rc_regulate_q(
     width: i32,
     height: i32,
 ) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), false);
+    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), raw_host::RcAccess::ReadOnly);
     core_impl::regulate_q_driver(
         &h,
         target_bits_per_frame,
@@ -6252,7 +6487,7 @@ pub unsafe extern "C-unwind" fn av1_rc_pick_q_and_bounds(
     bottom_index: *mut i32,
     top_index: *mut i32,
 ) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), false);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::FpmtMut);
     let res = core_impl::pick_q_driver(&h, width, height, gf_index);
     top_index.write(res.top);
     bottom_index.write(res.bottom);
@@ -6302,14 +6537,14 @@ pub unsafe extern "C-unwind" fn av1_rc_set_frame_target(
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi` and
 // (when `use_svc != 0`) allocated `svc.layer_context`.
 pub unsafe extern "C-unwind" fn av1_rc_postencode_update(cpi: *mut AV1_COMP, bytes_used: u64) {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), true);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
     core_impl::postencode_update_driver(&h, bytes_used);
 }
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi` and
 // (when `use_svc != 0`) allocated `svc.layer_context`.
 pub unsafe extern "C-unwind" fn av1_rc_postencode_update_drop_frame(cpi: *mut AV1_COMP) {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), true);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
     core_impl::RcOps::with_main_mut(&h, |c, _, p_rc, _, _, us, lc| {
         core_impl::rc_postencode_update_drop_frame_core(
             &mut c.rc, &mut c.svc, &c.oxcf, &c.common, p_rc, us, lc,
@@ -6341,7 +6576,7 @@ pub unsafe extern "C-unwind" fn av1_compute_qdelta_by_rate(
     qindex: i32,
     rate_target_ratio: f64,
 ) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), false);
+    let h = raw_host::RawRcHost::new(cpi.cast_mut(), ptr::null(), raw_host::RcAccess::ReadOnly);
     let core_impl::RcOut::Bpm(s) = core_impl::RcOps::op(&h, core_impl::RcOp::ReadBpmSnap) else {
         unreachable!()
     };
@@ -6366,7 +6601,7 @@ pub unsafe extern "C-unwind" fn av1_rc_update_framerate(
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`.
 pub unsafe extern "C-unwind" fn av1_set_target_rate(cpi: *mut AV1_COMP, width: i32, height: i32) {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), true);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
     let core_impl::RcOut::Flags([_, _, _, is_scaled], _, sc) =
         core_impl::RcOps::op(&h, core_impl::RcOp::QueryFlags)
     else {
@@ -6455,7 +6690,7 @@ pub unsafe extern "C-unwind" fn av1_calc_iframe_target_size_one_pass_cbr(
 
 // SAFETY: caller guarantees `cpi` points to a valid `AV1_COMP` with valid `ppi`.
 pub unsafe extern "C-unwind" fn av1_adjust_gf_refresh_qp_one_pass_rt(cpi: *mut AV1_COMP) {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), true);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
     let core_impl::RcOut::Flags([is_rp, ..], cr_pct, _) =
         core_impl::RcOps::op(&h, core_impl::RcOp::QueryFlags)
     else {
@@ -6485,7 +6720,7 @@ pub unsafe extern "C-unwind" fn av1_rc_scene_detection_onepass_rt(
     cpi: *mut AV1_COMP,
     frame_input: *const EncodeFrameInput,
 ) {
-    let h = raw_host::RawRcHost::new(cpi, frame_input, true);
+    let h = raw_host::RawRcHost::new(cpi, frame_input, raw_host::RcAccess::MainMut);
     core_impl::scene_detect_driver(&h);
 }
 
@@ -6497,7 +6732,7 @@ pub unsafe extern "C-unwind" fn av1_get_one_pass_rt_params(
     frame_input: *const EncodeFrameInput,
     frame_flags: u32,
 ) {
-    let h = raw_host::RawRcHost::new(cpi, frame_input, true);
+    let h = raw_host::RawRcHost::new(cpi, frame_input, raw_host::RcAccess::MainMut);
     frame_type.write(core_impl::rt_params_driver(&h, frame_flags));
 }
 
@@ -6508,7 +6743,7 @@ pub unsafe extern "C-unwind" fn av1_encodedframe_overshoot_cbr(
     cpi: *mut AV1_COMP,
     q: *mut i32,
 ) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), true);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
     let il = core_impl::check_inter_layer_pred(
         (*cpi).svc.spatial_layer_id,
         (*cpi).ref_frame_flags,
@@ -6531,7 +6766,7 @@ pub unsafe extern "C-unwind" fn av1_postencode_drop_cbr(
     cpi: *mut AV1_COMP,
     size: *mut usize,
 ) -> i32 {
-    let h = raw_host::RawRcHost::new(cpi, ptr::null(), true);
+    let h = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
     core_impl::postencode_drop_cbr_driver(&h, &mut *size)
 }
 
@@ -6855,7 +7090,7 @@ mod tests {
             (*cpi).rc.best_quality = 0;
             (*cpi).rc.worst_quality = 255;
 
-            let host = raw_host::RawRcHost::new(cpi, ptr::null(), false);
+            let host = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::ReadOnly);
             // OOB block/pel indices must panic rather than offset unchecked.
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 host.op(core_impl::RcOp::Sdf64(2, 0));
@@ -6865,17 +7100,81 @@ mod tests {
                 host.op(core_impl::RcOp::Avg4x4(-1, 0));
             }))
             .is_err());
-            // `with_main_mut` must reject read-only (`allow_mut == false`) hosts.
+            // `with_main_mut` and mutating `ApplyPickQ` must reject `ReadOnly` hosts.
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 host.with_main_mut(|_, _, _, _, _, _, _| {});
             }))
             .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.op(core_impl::RcOp::ApplyPickQ {
+                    set_max: true,
+                    rec_sse: None,
+                    awq: None,
+                    arf_q: None,
+                });
+            }))
+            .is_err());
+            // Null `frame_input` in `SceneDetectInputInfo` panics cleanly.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.op(core_impl::RcOp::SceneDetectInputInfo);
+            }))
+            .is_err());
+            // Null plane / OOB dims in `RunCbrRecSseIfMatch` and `RunSpatialVar` panic cleanly.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.op(core_impl::RcOp::RunCbrRecSseIfMatch(1, 1));
+            }))
+            .is_err());
+            let main_host = raw_host::RawRcHost::new(cpi, ptr::null(), raw_host::RcAccess::MainMut);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::RunSpatialVar(1, 1));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                main_host.op(core_impl::RcOp::IntProMatch {
+                    pos_col: 0,
+                    pos_row: 0,
+                    s_w: 8,
+                    s_h: 8,
+                    bw: 16,
+                    bh: 16,
+                    row_norm: 0,
+                    col_norm: 0,
+                });
+            }))
+            .is_err());
+            // Frame-edge `RunSpatialVar` with non-null plane rejects OOB block dims.
+            let mut y_buf = [0u8; 64 * 64];
+            let mut yv = MaybeUninit::<YV12_BUFFER_CONFIG>::zeroed().assume_init();
+            yv.c2rust_unnamed.c2rust_unnamed.y_width = 60;
+            yv.c2rust_unnamed_0.c2rust_unnamed.y_height = 60;
+            yv.c2rust_unnamed_3.c2rust_unnamed.y_stride = 64;
+            yv.c2rust_unnamed_4.c2rust_unnamed.y_buffer = y_buf.as_mut_ptr();
+            yv.border = 0;
+            let mut fin = MaybeUninit::<EncodeFrameInput>::zeroed().assume_init();
+            fin.source = &raw mut yv;
+            let fin_host =
+                raw_host::RawRcHost::new(cpi, &raw const fin, raw_host::RcAccess::MainMut);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fin_host.op(core_impl::RcOp::RunSpatialVar(1, 1));
+            }))
+            .is_err());
+            // Re-entrant `with_main_mut` and `op` inside `with_main_mut` must panic cleanly.
+            main_host.with_main_mut(|_, _, _, _, _, _, _| {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    main_host.with_main_mut(|_, _, _, _, _, _, _| {});
+                }))
+                .is_err());
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    main_host.op(core_impl::RcOp::ReadBpmSnap);
+                }))
+                .is_err());
+            });
 
             // AllocSadBlk + FreeSadBlk maintain null-on-free invariant via aom_calloc/aom_free.
-            host.op(core_impl::RcOp::AllocSadBlk(4));
+            main_host.op(core_impl::RcOp::AllocSadBlk(4));
             assert!(!(*cpi).src_sad_blk_64x64.is_null());
             assert_eq!((*cpi).src_sad_blk_alloc_size, 4);
-            host.op(core_impl::RcOp::FreeSadBlk);
+            main_host.op(core_impl::RcOp::FreeSadBlk);
             assert!((*cpi).src_sad_blk_64x64.is_null());
             assert_eq!((*cpi).src_sad_blk_alloc_size, 0);
 

@@ -1850,6 +1850,8 @@ mod raw_host {
         tx_size: TX_SIZE,
         mi_row: i32,
         mi_col: i32,
+        mi_rows: i32,
+        mi_cols: i32,
         bw: i32,
         bh: i32,
         src_mb_buffer: *mut u8,
@@ -1861,6 +1863,7 @@ mod raw_host {
         rec_stride_pool: [i32; 3],
         predictor: *mut u8,
         stats_len: usize,
+        block_active: bool,
         _marker: PhantomData<&'a mut ()>,
     }
 
@@ -1923,8 +1926,12 @@ mod raw_host {
         ) -> (Self, core::TplRowConfig) {
             let td = &raw const (*(*cpi).ppi).tpl_data;
             let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
-            let cfg = core::build_tpl_row_cfg(
+            let (mi_rows, mi_cols) = (
+                (*cpi).common.mi_params.mi_rows,
                 (*cpi).common.mi_params.mi_cols,
+            );
+            let cfg = core::build_tpl_row_cfg(
+                mi_cols,
                 mi_row,
                 bsize,
                 (*td).tpl_stats_block_mis_log2,
@@ -1941,6 +1948,8 @@ mod raw_host {
                     tx_size,
                     mi_row,
                     mi_col: 0,
+                    mi_rows,
+                    mi_cols,
                     bw: 0,
                     bh: 0,
                     src_mb_buffer: ptr::null_mut(),
@@ -1952,6 +1961,7 @@ mod raw_host {
                     rec_stride_pool: [0; 3],
                     predictor: ptr::null_mut(),
                     stats_len,
+                    block_active: false,
                     _marker: PhantomData,
                 },
                 cfg,
@@ -2050,6 +2060,10 @@ mod raw_host {
                         (*xd).mb_to_left_edge = -(mc * 32);
                         (*xd).mb_to_right_edge = ((*mp).mi_cols - mw - mc) * 8;
                         let (cb, rp) = ((*xd).cur_buf, (*tf).rec_picture);
+                        assert!(
+                            !cb.is_null() && !rp.is_null(),
+                            "tpl begin_block null cur_buf or rec_picture"
+                        );
                         let (s_st, d_st) = (
                             (*cb).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                             (*rp).c2rust_unnamed_3.c2rust_unnamed.y_stride,
@@ -2156,7 +2170,14 @@ mod raw_host {
                         }
                     }
                     RowFfi::ReadNeighborMv(pos, r) => {
+                        assert!(
+                            pos >= 0
+                                && (pos as usize) < self.stats_len
+                                && r < INTER_REFS_PER_FRAME as usize,
+                            "tpl neighbor pos OOB"
+                        );
                         let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
+                        assert!(!(*tf).tpl_stats_ptr.is_null(), "null tpl_stats_ptr");
                         RowFfiOut::Mv((*(*tf).tpl_stats_ptr.offset(pos as isize)).mv[r])
                     }
                     RowFfi::IntraCost(mode, use_sad) => {
@@ -2194,6 +2215,10 @@ mod raw_host {
                         })
                     }
                     RowFfi::ResetMbmiIntra => {
+                        assert!(
+                            !(*xd).mi.is_null() && !(*(*xd).mi).is_null(),
+                            "null tpl mbmi"
+                        );
                         let m = *(*xd).mi;
                         (*m).ref_frame[0] = INTRA_FRAME as MV_REFERENCE_FRAME;
                         (*m).ref_frame[1] = NONE_FRAME as MV_REFERENCE_FRAME;
@@ -2202,6 +2227,7 @@ mod raw_host {
                     }
                     RowFfi::PruneMvSad(rf_u, mv) => {
                         let rf = (*td).src_ref_frame[rf_u];
+                        assert!(!rf.is_null(), "null tpl src_ref_frame");
                         let st = (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride;
                         let rmb =
                             (*rf).c2rust_unnamed_4.c2rust_unnamed.y_buffer.offset(
@@ -2220,6 +2246,7 @@ mod raw_host {
                     }
                     RowFfi::MotionEst(rf_u, center_mv) => {
                         let (rf, sf) = ((*td).src_ref_frame[rf_u], &raw const (*cpi).sf.tpl_sf);
+                        assert!(!rf.is_null(), "null tpl src_ref_frame");
                         let (st, rw) = (
                             (*rf).c2rust_unnamed_3.c2rust_unnamed.y_stride,
                             (*rf).c2rust_unnamed.c2rust_unnamed.y_width,
@@ -2327,6 +2354,7 @@ mod raw_host {
                     }
                     RowFfi::InterCost(rf_idx, mut mv, use_sad) => {
                         let rf = (*td).src_ref_frame[rf_idx as usize];
+                        assert!(!rf.is_null(), "null tpl src_ref_frame");
                         let (pred, p_st) = if u32::from((*cpi).sf.tpl_sf.subpel_force_stop)
                             != FULL_PEL
                         {
@@ -2394,6 +2422,7 @@ mod raw_host {
                             [(*td).src_ref_frame[rf0], (*td).src_ref_frame[rf1]],
                             *(*xd).mi,
                         );
+                        assert!(!rfp[0].is_null() && !rfp[1].is_null(), "null tpl comp ref");
                         (*mbmi).ref_frame[0] = (rf0 as i32 + LAST_FRAME) as MV_REFERENCE_FRAME;
                         (*mbmi).ref_frame[1] = (rf1 as i32 + LAST_FRAME) as MV_REFERENCE_FRAME;
                         (*mbmi).mode = NEW_NEWMV as PREDICTION_MODE;
@@ -2593,6 +2622,7 @@ mod raw_host {
                             } else {
                                 let (mut bmv, rf) =
                                     ((**(*xd).mi).mv[r0 as usize], rps[r0 as usize]);
+                                assert!(!rf.is_null(), "null tpl rd ref");
                                 let rb = buf_2d {
                                     buf: ptr::null_mut(),
                                     buf0: (*rf).c2rust_unnamed_4.buffers[p_idx],
@@ -2748,6 +2778,7 @@ mod raw_host {
                         RowFfiOut::Rd(Some((rate, re, sse)))
                     }
                     RowFfi::FinishBlock(mw, mh, s_idx, stats) => {
+                        assert!(!(*xd).mi.is_null(), "null tpl xd.mi");
                         let (mi_st, mbmi) = ((*cm).mi_params.mi_stride, *(*xd).mi);
                         let (mx, my) = (
                             ((*xd).mb_to_right_edge >> (3 + MI_SIZE_LOG2)) + mw,
@@ -2759,6 +2790,7 @@ mod raw_host {
                             }
                         }
                         let tf = (*td).tpl_frame.offset((*td).frame_idx as isize);
+                        assert!(!(*tf).tpl_stats_ptr.is_null(), "null tpl_stats_ptr");
                         (*tf).tpl_stats_ptr.add(s_idx).write(stats);
                         RowFfiOut::Unit
                     }
@@ -2785,6 +2817,18 @@ mod raw_host {
             tx_size: TX_SIZE,
             border_in_pixels: i32,
         ) -> core::TplBlockCtx {
+            assert!(
+                mi_row >= 0
+                    && mi_col >= 0
+                    && mi_row < self.mi_rows
+                    && mi_col < self.mi_cols
+                    && mi_width > 0
+                    && mi_height > 0
+                    && (bsize as usize) < BLOCK_SIZES_ALL as usize
+                    && (tx_size as usize) < TX_SIZES_ALL as usize,
+                "tpl begin_block coords/bsize OOB"
+            );
+            self.block_active = false;
             self.mi_row = mi_row;
             self.mi_col = mi_col;
             self.bw = 4 << i32::from(mi_size_wide_log2[bsize as usize]);
@@ -2817,6 +2861,7 @@ mod raw_host {
             else {
                 unreachable!()
             };
+            self.block_active = true;
             let mut neighbor_mvs = [[int_mv { as_int: 0 }; 3]; 7];
             for r in 0..INTER_REFS_PER_FRAME as usize {
                 if valid_refs[r] {
@@ -2870,6 +2915,7 @@ mod raw_host {
         }
 
         fn eval_block(&mut self, op: core::TplBlockEval) -> core::TplBlockEvalOut {
+            assert!(self.block_active, "tpl eval_block before begin_block");
             match op {
                 core::TplBlockEval::IntraCost { mode, use_pred_sad } => {
                     match self.row_ffi(RowFfi::IntraCost(mode, use_pred_sad)) {
@@ -2910,6 +2956,10 @@ mod raw_host {
                     }
                 }
                 core::TplBlockEval::SetSingleBestMbmi { rf_idx, mv } => {
+                    assert!(
+                        (0..INTER_REFS_PER_FRAME).contains(&rf_idx),
+                        "tpl ref_idx OOB"
+                    );
                     self.row_ffi(RowFfi::SetSingleMbmi(rf_idx, mv));
                     core::TplBlockEvalOut::Unit
                 }
@@ -2924,6 +2974,11 @@ mod raw_host {
                     }
                 }
                 core::TplBlockEval::SetCompBestMbmi { r0, r1 } => {
+                    assert!(
+                        (0..INTER_REFS_PER_FRAME).contains(&r0)
+                            && (0..INTER_REFS_PER_FRAME).contains(&r1),
+                        "tpl comp ref_idx OOB"
+                    );
                     self.row_ffi(RowFfi::SetCompMbmi(r0, r1));
                     core::TplBlockEvalOut::Unit
                 }
@@ -2945,6 +3000,7 @@ mod raw_host {
             do_recon: i32,
             plane: i32,
         ) -> Option<(i32, i64, i64)> {
+            assert!(self.block_active, "tpl eval_rd_plane before begin_block");
             assert!((0..MAX_MB_PLANE).contains(&plane), "tpl plane OOB");
             match ref_spec {
                 core::RdRefSpec::SingleSrc(r) | core::RdRefSpec::SingleRec(r) => {
@@ -2974,9 +3030,11 @@ mod raw_host {
             store_idx: i32,
             stats: TplDepStats,
         ) {
+            assert!(self.block_active, "tpl finish_block before begin_block");
             let s_idx = usize::try_from(store_idx).expect("negative tpl store_idx");
             assert!(s_idx < self.stats_len, "tpl store_idx OOB");
             self.row_ffi(RowFfi::FinishBlock(mi_width, mi_height, s_idx, stats));
+            self.block_active = false;
         }
     }
 
@@ -3218,6 +3276,13 @@ mod raw_host {
                         rmp,
                         rpm,
                     } => {
+                        assert!(
+                            !tf_base.is_null()
+                                && (0..MAX_TPL_FRAME_IDX).contains(&gf_index)
+                                && (is_overlay && !is_extend
+                                    || proc_cnt < MAX_LAG_BUFFERS as usize),
+                            "tpl BindFrame index OOB"
+                        );
                         let cm = &raw mut (*cpi).common;
                         let buf = av1_lookahead_peek(
                             (*ppi).lookahead,
@@ -3334,12 +3399,17 @@ mod raw_host {
                         SetupFfiOut::Unit
                     }
                     SetupFfi::RunFrameDispenser(fi_i, gop_len, pq) => {
+                        assert!(
+                            !tf_base.is_null() && (0..MAX_TPL_FRAME_IDX).contains(&fi_i),
+                            "tpl RunFrameDispenser frame index OOB"
+                        );
                         let (cm, gf, fi, tf) = (
                             &raw mut (*cpi).common,
                             &raw mut (*ppi).gf_group,
                             fi_i as usize,
                             tf_base.offset(fi_i as isize),
                         );
+                        assert!(!(*tf).gf_picture.is_null(), "tpl null gf_picture");
                         let (this_f, ctd) = ((*tf).gf_picture, &raw mut (*cpi).td);
                         let (x, xd) = (&raw mut (*ctd).mb, &raw mut (*ctd).mb.e_mbd);
                         let rp = is_frame_eligible_for_ref_pruning(
@@ -3510,6 +3580,12 @@ mod raw_host {
                         SetupFfiOut::Unit
                     }
                     SetupFfi::SynthMeta(fi) => {
+                        assert!(
+                            !tf_base.is_null()
+                                && fi >= -(REF_FRAMES as i32) - 1
+                                && fi < MAX_TPL_FRAME_IDX,
+                            "tpl SynthMeta frame index OOB"
+                        );
                         let cf = tf_base.offset(fi as isize);
                         SetupFfiOut::SynthMeta(
                             (*tf_base).stride,
@@ -3518,9 +3594,19 @@ mod raw_host {
                         )
                     }
                     SetupFfi::SynthRead(fi, pos) => {
-                        let s = *(*tf_base.offset(fi as isize))
-                            .tpl_stats_ptr
-                            .offset(pos as isize);
+                        assert!(
+                            !tf_base.is_null()
+                                && fi >= -(REF_FRAMES as i32) - 1
+                                && fi < MAX_TPL_FRAME_IDX,
+                            "tpl SynthRead frame index OOB"
+                        );
+                        let tf = tf_base.offset(fi as isize);
+                        let cap = ((*tf).height * (*tf).stride).max(0) as usize;
+                        assert!(
+                            !(*tf).tpl_stats_ptr.is_null() && pos >= 0 && (pos as usize) < cap,
+                            "tpl SynthRead pos OOB"
+                        );
+                        let s = *(*tf).tpl_stats_ptr.offset(pos as isize);
                         let f0 = if s.ref_frame_index[0] >= 0 {
                             get_fullmv_from_mv(&raw const s.mv[s.ref_frame_index[0] as usize].as_mv)
                         } else {
@@ -3534,11 +3620,29 @@ mod raw_host {
                         SetupFfiOut::SynthBlock(s, [f0, f1])
                     }
                     SetupFfi::SynthDims(rmi) => {
+                        assert!(
+                            !tf_base.is_null()
+                                && rmi >= -(REF_FRAMES as i32) - 1
+                                && rmi < MAX_TPL_FRAME_IDX,
+                            "tpl SynthDims frame index OOB"
+                        );
                         let rtf = tf_base.offset(rmi as isize);
                         SetupFfiOut::Dims((*rtf).mi_rows, (*rtf).mi_cols, (*rtf).stride)
                     }
                     SetupFfi::SynthAccum(rmi, idx, dd, dr) => {
-                        let des = (*tf_base.offset(rmi as isize)).tpl_stats_ptr.add(idx);
+                        assert!(
+                            !tf_base.is_null()
+                                && rmi >= -(REF_FRAMES as i32) - 1
+                                && rmi < MAX_TPL_FRAME_IDX,
+                            "tpl SynthAccum frame index OOB"
+                        );
+                        let rtf = tf_base.offset(rmi as isize);
+                        let cap = ((*rtf).height * (*rtf).stride).max(0) as usize;
+                        assert!(
+                            !(*rtf).tpl_stats_ptr.is_null() && idx < cap,
+                            "tpl SynthAccum pos OOB"
+                        );
+                        let des = (*rtf).tpl_stats_ptr.add(idx);
                         (*des).mc_dep_dist += dd;
                         (*des).mc_dep_rate += dr;
                         SetupFfiOut::Unit
@@ -3554,8 +3658,16 @@ mod raw_host {
                         SetupFfiOut::Unit
                     }
                     SetupFfi::FrameImportance(idx) => {
+                        assert!(
+                            !tf_base.is_null() && (0..MAX_TPL_FRAME_IDX).contains(&idx),
+                            "tpl FrameImportance index OOB"
+                        );
                         let tf = tf_base.offset(idx as isize);
-                        let len = ((*tf).height * (*tf).stride) as usize;
+                        let len = ((*tf).height * (*tf).stride).max(0) as usize;
+                        assert!(
+                            len == 0 || !(*tf).tpl_stats_ptr.is_null(),
+                            "null tpl_stats_ptr"
+                        );
                         let s = if len > 0 {
                             slice::from_raw_parts((*tf).tpl_stats_ptr, len)
                         } else {
@@ -3599,6 +3711,7 @@ mod raw_host {
                         SetupFfiOut::Unit
                     }
                     SetupFfi::AllocRecFrame(f, pool, w, h, border, align) => {
+                        assert!(f < MAX_LAG_BUFFERS as usize, "tpl AllocRecFrame index OOB");
                         (*td).tpl_stats_pool[f] = pool;
                         if pool.is_null() {
                             aom_internal_error(
@@ -4448,7 +4561,8 @@ mod tests {
             (*cpi).oxcf.q_cfg.aq_mode = NO_AQ as AQ_MODE;
             (*cpi).tpl_rdmult_scaling_factors = src_factors.as_mut_ptr();
 
-            // Bounds checks on `RawTplRowHost` reject OOB ref index, plane, and store_idx.
+            // Bounds & state checks on `RawTplRowHost`:
+            // 1. Operations before `begin_block` panic cleanly (ResetMbmiIntra, PruneMvSad, finish_block).
             let (mut host, _) = raw_host::RawTplRowHost::new(
                 cpi,
                 &raw mut *x0,
@@ -4457,6 +4571,24 @@ mod tests {
                 BLOCK_16X16,
                 TX_16X16 as TX_SIZE,
             );
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.eval_block(core::TplBlockEval::ResetMbmiIntra);
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.finish_block(0, 0, 4, 4, 0, core::zero_tpl_dep_stats());
+            }))
+            .is_err());
+            // 2. OOB coordinates in `begin_block` panic cleanly.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.begin_block(-1, 0, 4, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.begin_block(0, 32, 4, 4, BLOCK_16X16, TX_16X16 as TX_SIZE, 0);
+            }))
+            .is_err());
+            // 3. OOB ref index, plane, store_idx, and null ref pointer in `PruneMvSad`.
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 host.eval_block(core::TplBlockEval::PruneMvSad {
                     rf_u: INTER_REFS_PER_FRAME as usize,
@@ -4470,6 +4602,23 @@ mod tests {
             .is_err());
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 host.finish_block(0, 0, 4, 4, 4, core::zero_tpl_dep_stats());
+            }))
+            .is_err());
+
+            // 4. `RawTplSetupHost` rejects OOB frame indices in `setup_op`.
+            use super::core::TplSetupHost;
+            let mut setup_host = raw_host::RawTplSetupHost::new(cpi);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                setup_host.setup_op(core::TplSetupOp::FrameImportance(MAX_TPL_FRAME_IDX));
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                setup_host.setup_op(core::TplSetupOp::SynthesizeFrame {
+                    frame_idx: MAX_TPL_FRAME_IDX,
+                    bsize: BLOCK_16X16,
+                    mi_rows: 4,
+                    mi_cols: 4,
+                });
             }))
             .is_err());
 

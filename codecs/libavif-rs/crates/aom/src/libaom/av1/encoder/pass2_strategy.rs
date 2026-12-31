@@ -5181,6 +5181,10 @@ mod raw_host {
             let (cpi, seq, lap, frames_left, flags) = unsafe {
                 let c = self.cpi;
                 let p = (*c).ppi;
+                assert!(
+                    !(*c).common.seq_params.is_null(),
+                    "RawPass2Host::read_cfg null seq_params"
+                );
                 (
                     &*c,
                     &*(*c).common.seq_params,
@@ -5202,6 +5206,10 @@ mod raw_host {
         fn read_level_ctx(&self) -> core::LevelCtx {
             // SAFETY: `self.cpi`, `(*self.cpi).common.seq_params`, and `(*self.cpi).ppi` are valid.
             let (cm, seq, lp) = unsafe {
+                assert!(
+                    !(*self.cpi).common.seq_params.is_null(),
+                    "RawPass2Host::read_level_ctx null seq_params"
+                );
                 (
                     &(*self.cpi).common,
                     &*(*self.cpi).common.seq_params,
@@ -5305,8 +5313,29 @@ mod raw_host {
                 }
                 core::StatsOp::SetPosFromMarkOffset { mark, offset } => {
                     let p = self.mark_ptr(mark);
-                    // SAFETY: `p` and `offset` stay within the stats buffer range.
-                    unsafe { (*self.cpi).twopass_frame.stats_in = p.offset(offset) };
+                    assert!(
+                        !start.is_null()
+                            && !end.is_null()
+                            && !p.is_null()
+                            && start <= end
+                            && p >= start
+                            && p <= end,
+                        "SetPosFromMarkOffset invalid stats mark"
+                    );
+                    // SAFETY: `p`, `start`, and `end` belong to the same stats buffer;
+                    // `new_off` is verified within `[0, len]`.
+                    unsafe {
+                        let len = end.offset_from(start);
+                        let new_off = p
+                            .offset_from(start)
+                            .checked_add(offset)
+                            .expect("SetPosFromMarkOffset overflow");
+                        assert!(
+                            new_off >= 0 && new_off <= len,
+                            "SetPosFromMarkOffset out of bounds"
+                        );
+                        (*self.cpi).twopass_frame.stats_in = start.offset(new_off);
+                    }
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::SetThisFrameFromMark(mark) => {
@@ -5320,23 +5349,58 @@ mod raw_host {
                 core::StatsOp::StatsInGtStart => core::StatsOpOut::Bool(cur > start),
                 core::StatsOp::StatsInEndIsNull => core::StatsOpOut::Bool(end.is_null()),
                 core::StatsOp::StatsInOffsetFromStart => {
-                    // SAFETY: `cur` and `start` belong to the same stats allocation.
+                    if start.is_null() || cur.is_null() {
+                        return core::StatsOpOut::Isize(0);
+                    }
+                    assert!(
+                        !end.is_null() && cur >= start && cur <= end,
+                        "StatsInOffsetFromStart out of bounds"
+                    );
+                    // SAFETY: `cur` is within `[start, end]` of the same stats allocation.
                     core::StatsOpOut::Isize(unsafe { cur.offset_from(start) })
                 }
                 core::StatsOp::AvailableFramesFromCur => {
-                    // SAFETY: `end` and `cur` belong to the same stats allocation.
+                    if cur.is_null() || end.is_null() || end <= cur {
+                        return core::StatsOpOut::I32(0);
+                    }
+                    assert!(
+                        !start.is_null() && cur >= start,
+                        "AvailableFramesFromCur out of bounds"
+                    );
+                    // SAFETY: `cur` and `end` belong to the same stats allocation with `cur < end`.
                     core::StatsOpOut::I32(unsafe { end.offset_from(cur) as i32 })
                 }
                 core::StatsOp::AdvanceClamped(d) => {
-                    // SAFETY: `cur` and `end` belong to the same stats allocation.
+                    assert!(
+                        !start.is_null()
+                            && !end.is_null()
+                            && !cur.is_null()
+                            && start <= end
+                            && cur >= start
+                            && cur <= end,
+                        "AdvanceClamped invalid stats ptr"
+                    );
+                    // SAFETY: `new_off` is clamped to `[0, end - start]` before offsetting `start`.
                     unsafe {
-                        let adv = cur.offset(d as isize);
-                        (*self.cpi).twopass_frame.stats_in = adv.min(end);
+                        let len = end.offset_from(start);
+                        let new_off = cur
+                            .offset_from(start)
+                            .saturating_add(d as isize)
+                            .clamp(0, len);
+                        (*self.cpi).twopass_frame.stats_in = start.offset(new_off);
                     }
                     core::StatsOpOut::Unit
                 }
                 core::StatsOp::StepBackOne => {
-                    // SAFETY: caller verified `cur > start`.
+                    assert!(
+                        !start.is_null()
+                            && !end.is_null()
+                            && !cur.is_null()
+                            && cur > start
+                            && cur <= end,
+                        "StepBackOne at or before start"
+                    );
+                    // SAFETY: `cur > start && cur <= end` verified above.
                     unsafe { (*self.cpi).twopass_frame.stats_in = cur.offset(-1) };
                     core::StatsOpOut::Unit
                 }
@@ -5347,25 +5411,42 @@ mod raw_host {
                 }
                 core::StatsOp::ReadOffset(off) => {
                     let s = self.all_stats();
-                    // SAFETY: `cur` and `start` belong to the same stats allocation.
+                    if s.is_empty() || cur.is_null() || cur < start || cur > end {
+                        return core::StatsOpOut::Stat(None);
+                    }
+                    // SAFETY: `cur` is within `[start, end]` of the same stats allocation.
                     let cur_idx = unsafe { cur.offset_from(start) };
-                    let idx = cur_idx + off as isize;
+                    let idx = cur_idx.checked_add(off as isize);
                     core::StatsOpOut::Stat(
-                        usize::try_from(idx).ok().and_then(|u| s.get(u).copied()),
+                        idx.and_then(|v| usize::try_from(v).ok())
+                            .and_then(|u| s.get(u).copied()),
                     )
                 }
                 core::StatsOp::InputStats { lap } => {
-                    if cur >= end {
+                    if start.is_null()
+                        || end.is_null()
+                        || cur.is_null()
+                        || cur < start
+                        || cur >= end
+                    {
                         return core::StatsOpOut::Stat(None);
                     }
-                    // SAFETY: `cur < end` in the initialized stats buffer; LAP shifts `[1..rem]`.
+                    // SAFETY: `start <= cur < end` in the initialized stats buffer; LAP pointers checked below.
                     let fps = unsafe {
                         let tp = &raw mut (*(*self.cpi).ppi).twopass;
                         let ctx = (*tp).stats_buf_ctx;
+                        assert!(!ctx.is_null(), "InputStats null stats_buf_ctx");
                         let v = *cur;
                         if lap {
                             let rem = ((*ctx).stats_in_end.offset_from(cur) - 1) as usize;
-                            ptr::copy((*tp).frame_stats_arr[1], (*tp).frame_stats_arr[0], rem);
+                            let (dst, src) = ((*tp).frame_stats_arr[0], (*tp).frame_stats_arr[1]);
+                            assert!(
+                                !dst.is_null() && !src.is_null(),
+                                "InputStats LAP null frame_stats_arr"
+                            );
+                            if rem > 0 {
+                                ptr::copy(src, dst, rem);
+                            }
                             (*ctx).stats_in_end = (*ctx).stats_in_end.offset(-1);
                         } else {
                             (*self.cpi).twopass_frame.stats_in = cur.offset(1);
@@ -5391,26 +5472,38 @@ mod raw_host {
                     core::StatsOpOut::Unit
                 }
                 other => {
-                    // SAFETY: `self.cpi`, `stats_buf_ctx`, and `firstpass_info` are valid.
+                    // SAFETY: `self.cpi` and `firstpass_info` are valid; `ctx` and its fields are checked below.
                     unsafe {
                         let tp = &raw mut (*(*self.cpi).ppi).twopass;
                         let ctx = (*tp).stats_buf_ctx;
                         match other {
                             core::StatsOp::TotalStats => core::StatsOpOut::Stat(
-                                (!(*ctx).total_stats.is_null()).then(|| *(*ctx).total_stats),
+                                (!ctx.is_null() && !(*ctx).total_stats.is_null())
+                                    .then(|| *(*ctx).total_stats),
                             ),
                             core::StatsOp::TotalLeftStats => core::StatsOpOut::Stat(
-                                (!(*ctx).total_left_stats.is_null())
+                                (!ctx.is_null() && !(*ctx).total_left_stats.is_null())
                                     .then(|| *(*ctx).total_left_stats),
                             ),
                             core::StatsOp::CopyTotalToLeft => {
+                                assert!(
+                                    !ctx.is_null()
+                                        && !(*ctx).total_stats.is_null()
+                                        && !(*ctx).total_left_stats.is_null(),
+                                    "CopyTotalToLeft null stats_buf_ctx"
+                                );
                                 *(*ctx).total_left_stats = *(*ctx).total_stats;
                                 core::StatsOpOut::Unit
                             }
                             core::StatsOp::InitSecondPassSummary => {
-                                if end.is_null() {
+                                if ctx.is_null() || end.is_null() {
                                     core::StatsOpOut::Stat(None)
                                 } else {
+                                    assert!(
+                                        !(*ctx).total_stats.is_null()
+                                            && !(*ctx).total_left_stats.is_null(),
+                                        "InitSecondPassSummary null total_stats"
+                                    );
                                     let s = *end;
                                     *(*ctx).total_stats = s;
                                     *(*ctx).total_left_stats = s;
@@ -5418,7 +5511,8 @@ mod raw_host {
                                 }
                             }
                             core::StatsOp::IsWaveletEnergyInvalid => core::StatsOpOut::Bool(
-                                is_fp_wavelet_energy_invalid((*ctx).total_stats) != 0,
+                                ctx.is_null()
+                                    || is_fp_wavelet_energy_invalid((*ctx).total_stats) != 0,
                             ),
                             core::StatsOp::FpFutureCount(i) => core::StatsOpOut::I32(
                                 av1_firstpass_info_future_count(&raw const (*tp).firstpass_info, i),
@@ -6275,6 +6369,17 @@ mod tests {
             }));
             assert!(ran);
 
+            // Null `stats_buf_ctx` yields `None` on `TotalStats` without null deref.
+            assert!(matches!(
+                host.stats_op(p2core::StatsOp::TotalStats),
+                p2core::StatsOpOut::Stat(None)
+            ));
+            // Null `seq_params` in `read_cfg` panics cleanly.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host.read_cfg();
+            }))
+            .is_err());
+
             // Save a mark and verify OOB mark panics instead of indexing unchecked.
             let m0 = match host.stats_op(p2core::StatsOp::SavePos) {
                 p2core::StatsOpOut::Mark(m) => m,
@@ -6285,6 +6390,51 @@ mod tests {
                 host.stats_op(p2core::StatsOp::ResetPos(1));
             }));
             assert!(oob.is_err());
+
+            // With a real 3-entry stats buffer: verify `StepBackOne`, `AdvanceClamped`,
+            // `SetPosFromMarkOffset`, and `InputStats { lap: true }` null/bounds checks.
+            let mut stats_buf = [MaybeUninit::<FIRSTPASS_STATS>::zeroed().assume_init(); 3];
+            let stats_base = stats_buf.as_mut_ptr();
+            let mut buf_ctx = MaybeUninit::<STATS_BUFFER_CTX>::zeroed().assume_init();
+            buf_ctx.stats_in_start = stats_base;
+            buf_ctx.stats_in_end = stats_base.add(3);
+            (*ppi).twopass.stats_buf_ctx = &raw mut buf_ctx;
+            (*cpi).twopass_frame.stats_in = stats_base;
+            let mut host2 = raw_host::RawPass2Host::new(cpi);
+            let m_start = match host2.stats_op(p2core::StatsOp::SavePos) {
+                p2core::StatsOpOut::Mark(m) => m,
+                _ => panic!("expected mark"),
+            };
+            // StepBackOne at start must panic.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::StepBackOne);
+            }))
+            .is_err());
+            // SetPosFromMarkOffset with negative or past-end offset must panic.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::SetPosFromMarkOffset {
+                    mark: m_start,
+                    offset: -1,
+                });
+            }))
+            .is_err());
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::SetPosFromMarkOffset {
+                    mark: m_start,
+                    offset: 4,
+                });
+            }))
+            .is_err());
+            // AdvanceClamped clamps cleanly within `[start, end]` without OOB pointer arithmetic.
+            host2.stats_op(p2core::StatsOp::AdvanceClamped(100));
+            assert_eq!((*cpi).twopass_frame.stats_in, buf_ctx.stats_in_end);
+            host2.stats_op(p2core::StatsOp::AdvanceClamped(-100));
+            assert_eq!((*cpi).twopass_frame.stats_in, buf_ctx.stats_in_start);
+            // InputStats { lap: true } with null frame_stats_arr must panic cleanly.
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host2.stats_op(p2core::StatsOp::InputStats { lap: true });
+            }))
+            .is_err());
 
             drop(Box::from_raw(cpi.cast::<MaybeUninit<AV1_COMP>>()));
             drop(Box::from_raw(ppi.cast::<MaybeUninit<AV1_PRIMARY>>()));
