@@ -148,8 +148,8 @@ unsafe fn prepare_weights_for_5x5_convolve_ref(
     prepare_weights_for_5x5_convolve_ref_body(
         (off, cstep, shuffle_weight, weight_mask_0, weight_mask_1),
         _rd(layer_config_weights),
-        _wra(weight),
-        _rdu(weight.cast_const()),
+        _wr(weight.cast::<f32>()),
+        _rdu(weight.cast::<f32>().cast_const()),
     );
 }
 

@@ -98,36 +98,6 @@ fn horver_correlation_4x4_ref_body(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn horver_correlation_4x4_simd_1(
-    pixels: __m256i,
-    x2_sum_32: &mut __m256i,
-    x_sum_32: &mut __m256i,
-    xy_sum_32: &mut __m256i,
-    xz_sum_32: &mut __m256i,
-) {
-    // pixels = [d c b a h g f e] [l k j i p o n m] as i16
-    let slli: __m256i = _mm256_slli_epi64::<{ 16 }>(pixels);
-    // slli = [c b a 0 g f e 0] [k j i 0 o n m 0] as i16
-    let madd_xy: __m256i = _mm256_madd_epi16(pixels, slli);
-    // madd_xy = [bc+cd ab fg+gh ef] [jk+kl ij no+op mn] as i32
-    *xy_sum_32 = _mm256_add_epi32(*xy_sum_32, madd_xy);
-    // Permute control [3 2] [1 0] => [2 1] [0 0], 0b10010000 = 0x90
-    let perm: __m256i = _mm256_permute4x64_epi64::<0x90>(slli);
-    // perm = [g f e 0 k j i 0] [o n m 0 o n m 0] as i16
-    let madd_xz: __m256i = _mm256_madd_epi16(slli, perm);
-    // madd_xz = [cg+bf ae gk+fj ei] [ko+jn im oo+nn mm] as i32
-    *xz_sum_32 = _mm256_add_epi32(*xz_sum_32, madd_xz);
-    // Sum every element in slli (and then also their squares)
-    let madd1_slli: __m256i = _mm256_madd_epi16(slli, _mm256_set1_epi16(1));
-    // madd1_slli = [c+b a g+f e] [k+j i o+n m] as i32
-    *x_sum_32 = _mm256_add_epi32(*x_sum_32, madd1_slli);
-    let madd_slli: __m256i = _mm256_madd_epi16(slli, slli);
-    // madd_slli = [cc+bb aa gg+ff ee] [kk+jj ii oo+nn mm] as i32
-    *x2_sum_32 = _mm256_add_epi32(*x2_sum_32, madd_slli);
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
 fn av1_get_horver_correlation_full_avx2_body<
     _F0: Fn(usize, isize) -> f32,
     _F1: Fn(usize, isize, f32),

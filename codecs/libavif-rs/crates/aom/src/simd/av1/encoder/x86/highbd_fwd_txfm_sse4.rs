@@ -833,6 +833,7 @@ fn fdct4x8_col(x: [__m128i; 8], bit: i32) -> [__m128i; 8] {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn fdct4x8_in_place(buf: &mut [__m128i], bit: i32, col_num: usize) {
+    let buf = &mut buf[..7 * col_num + 1];
     let mut x = [_mm_setzero_si128(); 8];
     for r in 0..8 {
         x[r] = buf[r * col_num];
@@ -946,6 +947,7 @@ fn fadst8x8_col(in_: [__m128i; 8], bit: i32) -> [__m128i; 8] {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn fadst8x8_in_place(buf: &mut [__m128i], bit: i32, col_num: usize) {
+    let buf = &mut buf[..8 * col_num];
     for col in 0..col_num {
         let mut x = [_mm_setzero_si128(); 8];
         for r in 0..8 {
@@ -971,6 +973,7 @@ fn idtx_double8(in_: [__m128i; 8]) -> [__m128i; 8] {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn idtx8x8_in_place(buf: &mut [__m128i], col_num: usize) {
+    let buf = &mut buf[..8 * col_num];
     for i in 0..col_num {
         let mut x = [_mm_setzero_si128(); 8];
         for r in 0..8 {
@@ -986,6 +989,7 @@ fn idtx8x8_in_place(buf: &mut [__m128i], col_num: usize) {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn idtx32x8_in_place(buf: &mut [__m128i]) {
+    let buf = &mut buf[..58];
     for j in 0..2 {
         let mut x = [_mm_setzero_si128(); 8];
         for r in 0..8 {
@@ -1658,6 +1662,8 @@ fn fdct16x16_col(in_: [__m128i; 16], bit: i32) -> [__m128i; 16] {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn fdct16x16_slice(in_: &[__m128i], out: &mut [__m128i], bit: i32, col_num: usize) {
+    let n = 16 * col_num;
+    let (in_, out) = (&in_[..n], &mut out[..n]);
     for col in 0..col_num {
         let mut x = [_mm_setzero_si128(); 16];
         for r in 0..16 {
@@ -1673,6 +1679,7 @@ fn fdct16x16_slice(in_: &[__m128i], out: &mut [__m128i], bit: i32, col_num: usiz
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn fdct16x16_in_place(buf: &mut [__m128i], bit: i32, col_num: usize) {
+    let buf = &mut buf[..16 * col_num];
     for col in 0..col_num {
         let mut x = [_mm_setzero_si128(); 16];
         for r in 0..16 {
@@ -1835,6 +1842,8 @@ fn fadst16x16_col(in_: [__m128i; 16], bit: i32) -> [__m128i; 16] {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn fadst16x16_slice(in_: &[__m128i], out: &mut [__m128i], bit: i32, num_cols: usize) {
+    let n = 16 * num_cols;
+    let (in_, out) = (&in_[..n], &mut out[..n]);
     for col in 0..num_cols {
         let mut x = [_mm_setzero_si128(); 16];
         for r in 0..16 {
@@ -1850,6 +1859,7 @@ fn fadst16x16_slice(in_: &[__m128i], out: &mut [__m128i], bit: i32, num_cols: us
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn fadst16x16_in_place(buf: &mut [__m128i], bit: i32, num_cols: usize) {
+    let buf = &mut buf[..16 * num_cols];
     for col in 0..num_cols {
         let mut x = [_mm_setzero_si128(); 16];
         for r in 0..16 {
@@ -1899,8 +1909,9 @@ fn idtx16x16_scale(v: __m128i) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn idtx16x16_slice(in_: &[__m128i], out: &mut [__m128i], col_num: usize) {
-    for i in 0..(16 * col_num) {
-        out[i] = idtx16x16_scale(in_[i]);
+    let n = 16 * col_num;
+    for (d, &s) in out[..n].iter_mut().zip(in_[..n].iter()) {
+        *d = idtx16x16_scale(s);
     }
 }
 
@@ -3071,7 +3082,7 @@ fn av1_fwd_txfm2d_64x16_body(
     zero_tail(
         (txfm_size_row * 32) as isize,
         0,
-        (txfm_size_row * 32) as usize,
+        (txfm_size_row * 32) as usize * core::mem::size_of::<i32>(),
     );
 }
 

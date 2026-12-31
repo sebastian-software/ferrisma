@@ -92,22 +92,6 @@ pub unsafe fn fidentity4x4_new_sse2(input: *const __m128i, output: *mut __m128i,
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub(crate) fn fidentity4x4_new_sse2_body(
-    cos_bit: i8,
-    _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
-) {
-    let _ = cos_bit;
-    let one: __m128i = _mm_set1_epi16(1);
-    for i in 0..4 {
-        let a: __m128i = _mm_unpacklo_epi16(_op0(i as isize), one);
-        let b: __m128i = scale_round_sse2(a, NewSqrt2);
-        _op1(i as isize, _mm_packs_epi32(b, b));
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn fidentity8x4_new_sse2_core(input: &[__m128i; 4], output: &mut [__m128i; 4], cos_bit: i8) {
     let _ = cos_bit;
     let one: __m128i = _mm_set1_epi16(1);
@@ -130,24 +114,6 @@ pub unsafe fn fidentity8x4_new_sse2(input: *const __m128i, output: *mut __m128i,
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub(crate) fn fidentity8x4_new_sse2_body(
-    cos_bit: i8,
-    _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
-) {
-    let _ = cos_bit;
-    let one: __m128i = _mm_set1_epi16(1);
-    for i in 0..4 {
-        let a_lo: __m128i = _mm_unpacklo_epi16(_op0(i as isize), one);
-        let a_hi: __m128i = _mm_unpackhi_epi16(_op0(i as isize), one);
-        let b_lo: __m128i = scale_round_sse2(a_lo, NewSqrt2);
-        let b_hi: __m128i = scale_round_sse2(a_hi, NewSqrt2);
-        _op1(i as isize, _mm_packs_epi32(b_lo, b_hi));
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn fidentity8x8_new_sse2_core(input: &[__m128i; 8], output: &mut [__m128i; 8], cos_bit: i8) {
     let _ = cos_bit;
     output[0] = _mm_adds_epi16(input[0], input[0]);
@@ -166,24 +132,6 @@ pub unsafe fn fidentity8x8_new_sse2(input: *const __m128i, output: *mut __m128i,
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 8 `__m128i`), `output` (>= 8 `__m128i`).
     let input_v: [__m128i; 8] = core::ptr::read(input as *const [__m128i; 8]);
     fidentity8x8_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 8]), cos_bit);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-pub(crate) fn fidentity8x8_new_sse2_body(
-    cos_bit: i8,
-    _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
-) {
-    let _ = cos_bit;
-    _op1(0_isize, _mm_adds_epi16(_op0(0_isize), _op0(0_isize)));
-    _op1(1_isize, _mm_adds_epi16(_op0(1_isize), _op0(1_isize)));
-    _op1(2_isize, _mm_adds_epi16(_op0(2_isize), _op0(2_isize)));
-    _op1(3_isize, _mm_adds_epi16(_op0(3_isize), _op0(3_isize)));
-    _op1(4_isize, _mm_adds_epi16(_op0(4_isize), _op0(4_isize)));
-    _op1(5_isize, _mm_adds_epi16(_op0(5_isize), _op0(5_isize)));
-    _op1(6_isize, _mm_adds_epi16(_op0(6_isize), _op0(6_isize)));
-    _op1(7_isize, _mm_adds_epi16(_op0(7_isize), _op0(7_isize)));
 }
 
 #[inline]
@@ -463,24 +411,6 @@ pub unsafe fn fidentity8x16_new_sse2(input: *const __m128i, output: *mut __m128i
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub(crate) fn fidentity8x16_new_sse2_body(
-    cos_bit: i8,
-    _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
-) {
-    let _ = cos_bit;
-    let one: __m128i = _mm_set1_epi16(1);
-    for i in 0..16 {
-        let a_lo: __m128i = _mm_unpacklo_epi16(_op0(i as isize), one);
-        let a_hi: __m128i = _mm_unpackhi_epi16(_op0(i as isize), one);
-        let b_lo: __m128i = scale_round_sse2(a_lo, 2 * NewSqrt2);
-        let b_hi: __m128i = scale_round_sse2(a_hi, 2 * NewSqrt2);
-        _op1(i as isize, _mm_packs_epi32(b_lo, b_hi));
-    }
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
 fn fidentity8x32_new_sse2_core(input: &[__m128i; 32], output: &mut [__m128i; 32], cos_bit: i8) {
     let _ = cos_bit;
     for i in 0..32 {
@@ -494,19 +424,6 @@ pub unsafe fn fidentity8x32_new_sse2(input: *const __m128i, output: *mut __m128i
     // SAFETY: Caller guarantees x86-64 `sse2` is available and pointer arguments point to valid, aligned buffers: `input` (>= 32 `__m128i`), `output` (>= 32 `__m128i`).
     let input_v: [__m128i; 32] = core::ptr::read(input as *const [__m128i; 32]);
     fidentity8x32_new_sse2_core(&input_v, &mut *(output as *mut [__m128i; 32]), cos_bit);
-}
-
-#[inline]
-#[target_feature(enable = "sse2")]
-pub(crate) fn fidentity8x32_new_sse2_body(
-    cos_bit: i8,
-    _op0: impl Fn(isize) -> __m128i,
-    _op1: impl Fn(isize, __m128i),
-) {
-    let _ = cos_bit;
-    for i in 0..32 {
-        _op1(i as isize, _mm_slli_epi16::<{ 2 }>(_op0(i as isize)));
-    }
 }
 
 pub static col_txfm8x32_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [

@@ -1645,10 +1645,7 @@ fn aom_smooth_predictor_8x16_ssse3_body<_F0: Fn(isize, i64)>(
     dst = dst + (stride << 3);
     smooth_pred_8xh_body(
         (8, stride, 1),
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            wh[2]
-        },
+        |o: isize| wh[((2) + o) as usize],
         |o: isize| pixels[o as usize],
         |o: isize| ww[o as usize],
         |o, v| _op2((dst) + o, v),
@@ -1688,52 +1685,31 @@ fn aom_smooth_predictor_8x32_ssse3_body<_F0: Fn(isize, i64)>(
     smooth_pred_8xh_body(
         (8, stride, 0),
         |o: isize| wh[o as usize],
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            pixels[0]
-        },
+        |o: isize| pixels[((0) + o) as usize],
         |o: isize| ww[o as usize],
         |o, v| _op2((dst) + o, v),
     );
     dst = dst + (stride << 3);
     smooth_pred_8xh_body(
         (8, stride, 1),
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            wh[2]
-        },
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            pixels[0]
-        },
+        |o: isize| wh[((2) + o) as usize],
+        |o: isize| pixels[((0) + o) as usize],
         |o: isize| ww[o as usize],
         |o, v| _op2((dst) + o, v),
     );
     dst = dst + (stride << 3);
     smooth_pred_8xh_body(
         (8, stride, 0),
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            wh[4]
-        },
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            pixels[4]
-        },
+        |o: isize| wh[((4) + o) as usize],
+        |o: isize| pixels[((4) + o) as usize],
         |o: isize| ww[o as usize],
         |o, v| _op2((dst) + o, v),
     );
     dst = dst + (stride << 3);
     smooth_pred_8xh_body(
         (8, stride, 1),
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            wh[6]
-        },
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            pixels[4]
-        },
+        |o: isize| wh[((6) + o) as usize],
+        |o: isize| pixels[((4) + o) as usize],
         |o: isize| ww[o as usize],
         |o, v| _op2((dst) + o, v),
     );
@@ -1779,18 +1755,6 @@ unsafe fn Load4(src: *const core::ffi::c_void) -> __m128i {
         core::mem::size_of::<i32>(),
     );
     return _mm_cvtsi32_si128(val);
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-fn LoadLo8_body(_op0: impl Fn(isize) -> i64) -> __m128i {
-    return _mm_cvtsi64_si128(_op0(0_isize));
-}
-
-#[inline]
-#[target_feature(enable = "ssse3")]
-fn LoadUnaligned16_body(_op0: impl Fn(isize) -> __m128i) -> __m128i {
-    return _op0(0_isize);
 }
 
 #[inline]
@@ -2289,10 +2253,7 @@ fn aom_smooth_v_predictor_4x16_ssse3_body<_F0: Fn(isize, i32)>(
     dst = dst + (stride << 3);
     write_smooth_vertical4xh_body(
         (8, stride),
-        |o: isize| {
-            debug_assert_eq!(o, 0);
-            weights[2]
-        },
+        |o: isize| weights[((2) + o) as usize],
         |o: isize| {
             debug_assert_eq!(o, 0);
             pixels

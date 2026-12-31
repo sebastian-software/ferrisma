@@ -93,35 +93,6 @@ fn init_qp_ref_body(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-fn init_qp_simd_1(
-    dequant: __m128i,
-    log_scale: i32,
-    qp: &mut [__m256i; 3],
-    quant: __m128i,
-    round_out: &mut __m128i,
-    thr: &mut __m256i,
-) {
-    let mut round: __m128i = *round_out;
-    if log_scale > 0 {
-        let rnd: __m128i = _mm_set1_epi16(((1 as i32) << (log_scale - 1)) as i16);
-        round = _mm_add_epi16(round, rnd);
-        round = _mm_sra_epi16(round, _mm_cvtsi32_si128(log_scale));
-    }
-    init_one_qp_core(round, &mut qp[0]);
-    init_one_qp_core(quant, &mut qp[1]);
-    if log_scale == 1 {
-        qp[1] = _mm256_sll_epi16(qp[1], _mm_cvtsi32_si128(log_scale));
-    }
-    init_one_qp_core(dequant, &mut qp[2]);
-    *thr = _mm256_sra_epi16(qp[2], _mm_cvtsi32_si128(1 + log_scale));
-    // Subtracting 1 here eliminates a _mm256_cmpeq_epi16() instruction when
-    // calculating the zbin mask.
-    *thr = _mm256_sub_epi16(*thr, _mm256_set1_epi16(1));
-    *round_out = round;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
 fn update_qp_core(thr: &mut __m256i, qp: &mut [__m256i; 3]) {
     qp[0] = _mm256_permute2x128_si256::<0x11>(qp[0], qp[0]);
     qp[1] = _mm256_permute2x128_si256::<0x11>(qp[1], qp[1]);
@@ -159,27 +130,6 @@ fn quantize_lp_16_first_ref_body(
     _op1(0_isize, qcoeff);
     _op2(0_isize, dqcoeff);
     let iscan: __m256i = _op3(0_isize);
-    let iscan_plus1: __m256i = _mm256_sub_epi16(iscan, nz_mask);
-    let nz_iscan: __m256i = _mm256_and_si256(iscan_plus1, nz_mask);
-    *eob = _mm256_max_epi16(*eob, nz_iscan);
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn quantize_lp_16_first_simd_1(_in256: [__m256i; 4], _esc256: &mut [__m256i; 3]) {
-    let [coeff, dequant256, quant256, round256] = _in256;
-    let abs_coeff: __m256i = _mm256_abs_epi16(coeff);
-    let tmp_rnd: __m256i = _mm256_adds_epi16(abs_coeff, round256);
-    let abs_qcoeff: __m256i = _mm256_mulhi_epi16(tmp_rnd, quant256);
-    let qcoeff: __m256i = _mm256_sign_epi16(abs_qcoeff, coeff);
-    let dqcoeff: __m256i = _mm256_mullo_epi16(qcoeff, dequant256);
-    let nz_mask: __m256i = _mm256_cmpgt_epi16(abs_qcoeff, _mm256_setzero_si256());
-    *_esc256 = [qcoeff, dqcoeff, nz_mask];
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-fn quantize_lp_16_first_simd_2(eob: &mut __m256i, iscan: __m256i, nz_mask: __m256i) {
     let iscan_plus1: __m256i = _mm256_sub_epi16(iscan, nz_mask);
     let nz_iscan: __m256i = _mm256_and_si256(iscan_plus1, nz_mask);
     *eob = _mm256_max_epi16(*eob, nz_iscan);

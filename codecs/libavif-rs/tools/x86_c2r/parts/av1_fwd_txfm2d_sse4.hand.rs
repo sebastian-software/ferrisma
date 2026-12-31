@@ -173,7 +173,8 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_32x32_sse4_1(
     let mut txfm_buf: Aligned16<[i32; 1024]> = Aligned16([0; 1024]);
     let mut cfg: TXFM_2D_FLIP_CFG = core::mem::zeroed();
     av1_get_fwd_txfm_cfg(tx_type, TX_32X32, &raw mut cfg);
-    let (bp, b128, o128) = (txfm_buf.0.as_mut_ptr(), txfm_buf.0.as_mut_ptr() as *mut __m128i, output as *mut __m128i);
+    let bp = txfm_buf.0.as_mut_ptr();
+    let (b128, o128) = (bp.cast::<__m128i>(), output.cast::<__m128i>());
     let s = [*cfg.shift.add(0), *cfg.shift.add(1), *cfg.shift.add(2)];
     fwd_txfm2d_sse4_1_body(
         (stride, cfg.tx_size, s, cfg.cos_bit_col, cfg.cos_bit_row, cfg.txfm_type_col, cfg.txfm_type_row),

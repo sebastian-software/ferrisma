@@ -113,58 +113,6 @@ fn horver_correlation_4x4_ref_body(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn horver_correlation_4x4_simd_1(
-    pixelsa: __m128i,
-    pixelsb: __m128i,
-    x2_sum_32: &mut __m128i,
-    x_sum_32: &mut __m128i,
-    xy_sum_32: &mut __m128i,
-    xz_sum_32: &mut __m128i,
-) {
-    // pixelsa = [d c b a l k j i] as i16
-    // pixelsb = [h g f e p o n m] as i16
-    let slli_a: __m128i = _mm_slli_epi64::<{ 16 }>(pixelsa);
-    let slli_b: __m128i = _mm_slli_epi64::<{ 16 }>(pixelsb);
-    // slli_a = [c b a 0 k j i 0] as i16
-    // slli_b = [g f e 0 o n m 0] as i16
-    let xy_madd_a: __m128i = _mm_madd_epi16(pixelsa, slli_a);
-    let xy_madd_b: __m128i = _mm_madd_epi16(pixelsb, slli_b);
-    // xy_madd_a = [bc+cd ab jk+kl ij] as i32
-    // xy_madd_b = [fg+gh ef no+op mn] as i32
-    let xy32: __m128i = _mm_hadd_epi32(xy_madd_b, xy_madd_a);
-    // xy32 = [ab+bc+cd ij+jk+kl ef+fg+gh mn+no+op] as i32
-    *xy_sum_32 = _mm_add_epi32(*xy_sum_32, xy32);
-    let xz_madd_a: __m128i = _mm_madd_epi16(slli_a, slli_b);
-    // xz_madd_a = [bf+cg ae jn+ko im] i32
-    let swap_b: __m128i = _mm_srli_si128::<8>(slli_b);
-    // swap_b = [0 0 0 0 g f e 0] as i16
-    let xz_madd_b: __m128i = _mm_madd_epi16(slli_a, swap_b);
-    // xz_madd_b = [0 0 gk+fj ei] i32
-    let xz32: __m128i = _mm_hadd_epi32(xz_madd_b, xz_madd_a);
-    // xz32 = [ae+bf+cg im+jn+ko 0 ei+fj+gk] i32
-    *xz_sum_32 = _mm_add_epi32(*xz_sum_32, xz32);
-    // Now calculate the straight sums, x_sum += a+b+c+e+f+g+i+j+k
-    // (sum up every element in slli_a and swap_b)
-    let sum_slli_a: __m128i = _mm_hadd_epi16(slli_a, slli_a);
-    let sum_slli_a32: __m128i = _mm_cvtepi16_epi32(sum_slli_a);
-    // sum_slli_a32 = [c+b a k+j i] as i32
-    let swap_b32: __m128i = _mm_cvtepi16_epi32(swap_b);
-    // swap_b32 = [g f e 0] as i32
-    *x_sum_32 = _mm_add_epi32(*x_sum_32, sum_slli_a32);
-    *x_sum_32 = _mm_add_epi32(*x_sum_32, swap_b32);
-    // sum = [c+b+g a+f k+j+e i] as i32
-    // Also sum their squares
-    let slli_a_2: __m128i = _mm_madd_epi16(slli_a, slli_a);
-    let swap_b_2: __m128i = _mm_madd_epi16(swap_b, swap_b);
-    // slli_a_2 = [c2+b2 a2 k2+j2 i2]
-    // swap_b_2 = [0 0 g2+f2 e2]
-    let sum2: __m128i = _mm_hadd_epi32(slli_a_2, swap_b_2);
-    // sum2 = [0 g2+f2+e2 c2+b2+a2 k2+j2+i2]
-    *x2_sum_32 = _mm_add_epi32(*x2_sum_32, sum2);
-}
-
-#[inline]
-#[target_feature(enable = "sse4.1")]
 fn av1_get_horver_correlation_full_sse4_1_body<
     _F0: Fn(usize, isize) -> f32,
     _F1: Fn(usize, isize, f32),

@@ -375,6 +375,7 @@ class Printer:
 
     def _poff_ptr_expr(self, base_id, off_var, is_bytes, target_ptr_t=None, infer_ok=False):
         shim_expr, orig_elem, orig_const = self.closure_bases[base_id]
+        assert orig_elem[0] != 'arr', f'array pointee {base_id} ({orig_elem}) must be cast to flat element pointer'
         if is_bytes:
             if elem_size(orig_elem) == 1:
                 base_at = f'{shim_expr}.offset({off_var})'
@@ -1241,7 +1242,18 @@ class Printer:
             return E(f'{{ let _p = {p.code}; (_p.0, _p.1 {delta}) }}', p.typ, 'atom')
         if p.typ[0] == 'poff':
             _, base_id, elem_t, is_const, is_bytes = p.typ
-            scale = elem_size(elem_t) if is_bytes else 1
+            if elem_t[0] == 'arr' and not is_bytes:
+                if not str(elem_t[2]).isdigit():
+                    raise _ClosureBail(f'non-constant array stride {elem_t} in poff ptr_offset')
+                scale = int(elem_t[2])
+                inner_t = elem_t[1]
+                while inner_t[0] == 'arr':
+                    if not str(inner_t[2]).isdigit():
+                        raise _ClosureBail(f'non-constant nested array stride {inner_t} in poff ptr_offset')
+                    scale *= int(inner_t[2])
+                    inner_t = inner_t[1]
+            else:
+                scale = elem_size(elem_t) if is_bytes else 1
             if scale is None:
                 raise _ClosureBail(f'unknown scale for byte offset on {elem_t}')
             if idx.typ[0] == 'lit' and idx.code.lstrip('-').isdigit():
@@ -3553,6 +3565,12 @@ class Printer:
                     ua = a
                     while isinstance(ua, c_ast.Cast):
                         ua = ua.expr
+                    if isinstance(ua, c_ast.UnaryOp) and ua.op == '&' and isinstance(ua.expr, c_ast.ArrayRef):
+                        ba_s = self._try_expr_no_bail(ua.expr.name)
+                        if ba_s is not None and ba_s.typ[0] in ('arr', 'slice') and '{' not in ba_s.code:
+                            oa_s = self.cast(self.as_int(self.expr(ua.expr.subscript)), ('int', 'isize'))
+                            ptr_arg_map[rn] = ('safe_arr', ba_s.code, ba_s.typ[1], oa_s.code, pt[1])
+                            continue
                     if isinstance(ua, c_ast.BinaryOp) and ua.op == '+':
                         ba_s = self._try_expr_no_bail(ua.left)
                         if ba_s is not None and ba_s.typ[0] in ('arr', 'slice') and '{' not in ba_s.code:
@@ -3563,10 +3581,14 @@ class Printer:
                     if ae is not None and ae.typ[0] in ('arr', 'slice') and '{' not in ae.code:
                         ptr_arg_map[rn] = ('safe_arr', ae.code, ae.typ[1], '0_isize', pt[1])
                         continue
-                    pl_v = self.place_from_addr(ua)
-                    if pl_v is not None and '{' not in pl_v.code:
-                        ptr_arg_map[rn] = ('safe_val', pl_v.code, pl_v.typ, pt[1])
-                        continue
+                    # Single-value closure lowering is ONLY sound for true scalar local variables (`&local`),
+                    # NEVER for array elements (`&arr[k]`) which callees may index at offsets > 0.
+                    if isinstance(ua, c_ast.UnaryOp) and ua.op == '&' and isinstance(ua.expr, c_ast.ID):
+                        pl_v = self.place_from_addr(ua)
+                        if pl_v is not None and '{' not in pl_v.code:
+                            assert '[' not in pl_v.code, f'refusing safe_val lowering on indexed place {pl_v.code}'
+                            ptr_arg_map[rn] = ('safe_val', pl_v.code, pl_v.typ, pt[1])
+                            continue
                     raise _ClosureBail('body_twin non-poff arg')
                 elif pt[0] == 'ref':
                     # Promoted `_ref` helper parameter (`&mut __m128i` or `&mut u32`)
@@ -3695,6 +3717,7 @@ class Printer:
                         raise _ClosureBail(f'array decay of {arr_c}')
                     if ent_h is not None and ent_h[0] == 'safe_val':
                         _, val_c, c_elem, h_elem = ent_h
+                        assert '[' not in val_c, f'refusing offset-0 safe_val closure on indexed expression {val_c}'
                         if not h_isb and elem_t == c_elem and elem_size(h_elem) == elem_size(c_elem):
                             fwd_clos_args.append(f'|o: isize| {{ debug_assert_eq!(o, 0); {val_c} }}')
                             continue
@@ -5058,7 +5081,11 @@ class Printer:
             for p, t in params:
                 rn = rename(p)
                 if t[0] == 'ptr':
-                    self.closure_bases[rn] = (rn, t[1], t[2])
+                    flat_t = t[1]
+                    while flat_t[0] == 'arr':
+                        flat_t = flat_t[1]
+                    base_expr = f'{rn}.cast::<{rust_type(flat_t)}>()' if flat_t != t[1] else rn
+                    self.closure_bases[rn] = (base_expr, flat_t, t[2])
                     poff_t = ('poff', rn, t[1], t[2], False)
                     init_scope[p] = poff_t
                     if assigned_param(fd.body, p):
@@ -5228,6 +5255,7 @@ class Printer:
                             consumed.add(gi)
                         bids = [key_per_idx[gi][1] for gi in gidxs]
                         oelem = bases_snap[bids[0]][1]
+                        assert oelem[0] != 'arr', f'array pointee in merged closure {bids} ({oelem})'
                         all_same_c = len({bases_snap[b][2] for b in bids}) == 1
                         arr_elems = []
                         for bi, b in enumerate(bids):
@@ -5395,6 +5423,7 @@ class Printer:
                         if bid not in bases_snap:
                             return clos
                         se, oelem, sc = bases_snap[bid]
+                        assert oelem[0] != 'arr', f'array pointee in _compact_op_clos read {bid} ({oelem})'
                         use_b = isb and elem_size(oelem) != 1
                         pa = se if sc else f'{se}.cast_const()'
                         if not unal and not use_b and elem_t == oelem:
@@ -5407,6 +5436,7 @@ class Printer:
                         if op_s != '=' or bid not in bases_snap:
                             return clos
                         se, oelem, sc = bases_snap[bid]
+                        assert oelem[0] != 'arr', f'array pointee in _compact_op_clos write {bid} ({oelem})'
                         if sc:
                             return clos
                         use_b = isb and elem_size(oelem) != 1
@@ -5845,7 +5875,7 @@ class Printer:
                             'av1_fwd_txfm_avx2.h': 'crate::simd::av1__encoder__x86__av1_fwd_txfm2d_avx2',
                         }
                         _src_base = Path(self.cfg.get('source', '')).name
-                        pub_mod_path = _pub_mods.get(_src_base) if is_pub else None
+                        pub_mod_path = _pub_mods.get(_src_base) if (is_pub and not name.startswith('fidentity')) else None
                         saved_em_b = set(self.emitted_comments)
                         cb_res = self.try_closure_safe_body(
                             fd, name, ret, params, 100, force_body_twin=True, pub_body=(pub_mod_path is not None)
@@ -6154,7 +6184,7 @@ class Printer:
                 'av1_fwd_txfm_avx2.h': 'crate::simd::av1__encoder__x86__av1_fwd_txfm2d_avx2',
             }
             _src_base_n = Path(self.cfg.get('source', '')).name
-            pub_mod_n = _pub_mods_n.get(_src_base_n) if (is_pub and not is_export and not is_extern_c) else None
+            pub_mod_n = _pub_mods_n.get(_src_base_n) if (is_pub and not is_export and not is_extern_c and not name.startswith('fidentity')) else None
             allow_twin = (not is_export and not is_extern_c and name not in self.cfg.get('shared', {}))
             clifted = self.try_closure_safe_body(
                 fd, name, ret, params, orig_u_lines,
@@ -6926,25 +6956,64 @@ def translate(config_path, work=None):
         elif isinstance(ext, c_ast.Typedef):
             continue
     p.flush_comments(10 ** 9)
-    # Upgrade B: delete dead private `unsafe fn` wrappers and unused optional `_core` `*_body` twins.
-    prunables = (
-        [(wname, s_idx, e_idx, is_ref, False) for wname, s_idx, e_idx, is_ref in p.private_wrappers]
-        + [(bname, s_idx, e_idx, False, True) for bname, s_idx, e_idx in p.optional_core_bodies]
-    )
-    prunables.sort(key=lambda x: x[1], reverse=True)
-    for wname, s_idx, e_idx, is_ref, is_opt_body in prunables:
-        if not is_opt_body and (wname in shared or wname in _addr_taken_fns or wname in p.exports or wname in p.public):
-            continue
-        pat = re.compile(r'\b' + re.escape(wname) + r'\b')
-        used_elsewhere = any(
-            pat.search(line)
-            for idx_l, line in enumerate(p.out)
-            if not (s_idx <= idx_l < e_idx) and not line.lstrip().startswith('//')
-        )
-        if not used_elsewhere:
-            del p.out[s_idx:e_idx]
-        elif is_ref and os.environ.get('C2R_VERBOSE'):
-            print(f'note: {config_path.name}: fallback wrapper {wname} kept alongside {wname}_ref', file=sys.stderr)
+    # Upgrade B: fixed-point pruning of dead private wrappers and orphaned private `_core` / `_simd_*` / `_body` helpers.
+    protected = set(shared) | set(_addr_taken_fns) | set(p.exports) | set(p.public)
+    wrapper_names = {wname for wname, _, _, _ in p.private_wrappers} | {bname for bname, _, _ in p.optional_core_bodies}
+    fn_hdr_re = re.compile(r'^(unsafe\s+)?fn\s+([A-Za-z_]\w*)\b')
+    changed = True
+    while changed:
+        changed = False
+        # Find top-level private `fn` spans in `p.out`.
+        spans = []
+        idx_l = 0
+        n_lines = len(p.out)
+        while idx_l < n_lines:
+            m_fn = fn_hdr_re.match(p.out[idx_l])
+            if m_fn:
+                fname = m_fn.group(2)
+                is_prunable = (
+                    (fname in wrapper_names and fname not in protected)
+                    or (fname not in protected and (
+                        fname.endswith('_core')
+                        or fname.endswith('_body')
+                        or '_simd_' in fname
+                    ))
+                )
+                if is_prunable:
+                    s_idx = idx_l
+                    while s_idx > 0 and (p.out[s_idx - 1].startswith('#[') or p.out[s_idx - 1].startswith('//')):
+                        if p.out[s_idx - 1].startswith('//'):
+                            break
+                        s_idx -= 1
+                    depth = 0
+                    e_idx = idx_l
+                    seen_open = False
+                    while e_idx < n_lines:
+                        for ch in p.out[e_idx]:
+                            if ch == '{':
+                                depth += 1
+                                seen_open = True
+                            elif ch == '}':
+                                depth -= 1
+                        e_idx += 1
+                        if seen_open and depth == 0:
+                            break
+                    while e_idx < n_lines and p.out[e_idx] == '':
+                        e_idx += 1
+                    spans.append((fname, s_idx, e_idx))
+                    idx_l = e_idx
+                    continue
+            idx_l += 1
+        for fname, s_idx, e_idx in reversed(spans):
+            pat = re.compile(r'\b' + re.escape(fname) + r'\b')
+            used_elsewhere = any(
+                pat.search(line)
+                for i_l, line in enumerate(p.out)
+                if not (s_idx <= i_l < e_idx) and not line.lstrip().startswith('//')
+            )
+            if not used_elsewhere:
+                del p.out[s_idx:e_idx]
+                changed = True
     if object_consts:
         p.out[:0] = [f'const {n}: i32 = {v};' for n, v, _ in object_consts] + ['']
     if failed:
