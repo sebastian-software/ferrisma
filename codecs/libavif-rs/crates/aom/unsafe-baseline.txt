@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 159509 102880
+lines 160814 101356
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -72,7 +72,7 @@ module libaom/aom_scale/generic/yv12extend.rs 16 0
 module libaom/aom_util/aom_thread.rs 8 0
 module libaom/av1/arg_defs.rs 0 0 forbid
 module libaom/av1/av1_cx_iface.rs 44 0
-module libaom/av1/av1_dx_iface.rs 68 68
+module libaom/av1/av1_dx_iface.rs 34 0
 module libaom/av1/av1_iface_common.rs 2 0
 module libaom/av1/common/alloccommon.rs 19 0
 module libaom/av1/common/av1_common_int.rs 41 0
@@ -114,11 +114,11 @@ module libaom/av1/common/txb_common.rs 5 0
 module libaom/av1/common/warped_motion.rs 8 0
 module libaom/av1/decoder/decodeframe.rs 92 0
 module libaom/av1/decoder/decodemv.rs 17 0
-module libaom/av1/decoder/decoder.rs 19 19
+module libaom/av1/decoder/decoder.rs 16 0
 module libaom/av1/decoder/decodetxb.rs 1 0
 module libaom/av1/decoder/detokenize.rs 1 0
 module libaom/av1/decoder/grain_synthesis.rs 1 0
-module libaom/av1/decoder/obu.rs 25 25
+module libaom/av1/decoder/obu.rs 7 0
 module libaom/av1/decoder/types.rs 0 0 forbid
 module libaom/av1/encoder/allintra_vis.rs 14 0
 module libaom/av1/encoder/aq_complexity.rs 3 0
