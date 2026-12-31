@@ -2552,6 +2552,45 @@ mod env {
     use super::core;
     use super::*;
 
+    #[cold]
+    #[inline(never)]
+    fn oob_panic(msg: &'static str) -> ! {
+        panic!("{msg}")
+    }
+
+    #[inline]
+    fn check_copy_frame_mvs_bounds(
+        mi_row: i32,
+        mi_col: i32,
+        xm: i32,
+        ym: i32,
+        mi_rows: i32,
+        mi_cols: i32,
+        mvs_ok: bool,
+    ) {
+        if xm < 0 || ym < 0 {
+            oob_panic("CopyFrameMvs negative extent");
+        }
+        let (xh, yh) = ((i64::from(xm) + 1) >> 1, (i64::from(ym) + 1) >> 1);
+        if xh > 0 && yh > 0 {
+            let (mv_rows, mv_cols) = ((i64::from(mi_rows) + 1) >> 1, (i64::from(mi_cols) + 1) >> 1);
+            let (r0, c0) = (i64::from(mi_row) >> 1, i64::from(mi_col) >> 1);
+            let ok = mvs_ok
+                && mi_rows >= 0
+                && mi_cols >= 0
+                && mi_row >= 0
+                && mi_col >= 0
+                && r0.checked_add(yh).is_some_and(|e| e <= mv_rows)
+                && c0.checked_add(xh).is_some_and(|e| e <= mv_cols)
+                && mv_rows
+                    .checked_mul(mv_cols)
+                    .is_some_and(|n| isize::try_from(n).is_ok());
+            if !ok {
+                oob_panic("CopyFrameMvs out of bounds or null mvs");
+            }
+        }
+    }
+
     pub(super) struct MvEnv {
         cm: *mut AV1_COMMON,
         dcb: *mut DecoderCodingBlock,
@@ -2758,7 +2797,19 @@ mod env {
                             mi_col,
                         ) != 0;
                     }
-                    F::CopyFrameMvs(xm, ym) => f_cfm(cm, m, mi_row, mi_col, xm, ym),
+                    F::CopyFrameMvs(xm, ym) => {
+                        let cf = *(&raw const (*cm).cur_frame);
+                        check_copy_frame_mvs_bounds(
+                            mi_row,
+                            mi_col,
+                            xm,
+                            ym,
+                            *(&raw const (*cm).mi_params.mi_rows),
+                            *(&raw const (*cm).mi_params.mi_cols),
+                            !cf.is_null() && !(*(&raw const (*cf).mvs)).is_null(),
+                        );
+                        f_cfm(cm, m, mi_row, mi_col, xm, ym);
+                    }
                     F::RefMvCount(i, o) => *o = (*dcb).ref_mv_count[i],
                     F::CorruptError(msg) => f_err(err_p, ec, msg.as_ptr().cast()),
                     F::InvalidModeError(mo, r0, r1) => f_err(err_p, ec, inv_fmt, mo, r0, r1),
@@ -3199,8 +3250,18 @@ mod env {
                 C::SpatialSegPred(c, p) => self.ffi(F::SpatialSegPred(c, p)),
                 C::PaletteCache(pl, c, n) => self.ffi(F::PaletteCache(pl, c, n)),
                 C::CollectNeighborsRefCounts => self.ffi(F::CollectNeighborsRefCounts),
-                C::FindMvRefs(rf, mv, cx) => self.ffi(F::FindMvRefs(rf, mv, cx)),
-                C::ModeContextAnalyzer(cx, o) => self.ffi(F::ModeContextAnalyzer(cx, o)),
+                C::FindMvRefs(rf, mv, cx) => {
+                    if !(0..29).contains(&rf) {
+                        oob_panic("FindMvRefs ref_frame out of bounds");
+                    }
+                    self.ffi(F::FindMvRefs(rf, mv, cx))
+                }
+                C::ModeContextAnalyzer(cx, o) => {
+                    if !(0..29).contains(&self.query(core::MvQuery::RefFrameType)) {
+                        oob_panic("ModeContextAnalyzer ref_frame_type out of bounds");
+                    }
+                    self.ffi(F::ModeContextAnalyzer(cx, o))
+                }
                 C::FindBestRefMvs(hp, mv, no, eo, fi) => {
                     self.ffi(F::FindBestRefMvs(hp, mv, no, eo, fi))
                 }
@@ -3944,5 +4005,77 @@ mod tests {
         let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
         let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
         env.exec(MvCmd::CopyFrameMvs(1, 1));
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_null_cur_frame_on_copy_frame_mvs() {
+        use super::core::{MvCmd, MvOps};
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        cm.mi_params.mi_rows = 8;
+        cm.mi_params.mi_cols = 8;
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        dcb.xd.mi = &raw mut mi_slot;
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        env.exec(MvCmd::CopyFrameMvs(2, 2));
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_oob_rect_on_copy_frame_mvs() {
+        use super::core::{MvCmd, MvOps};
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut cf: Box<RefCntBuffer> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut mvs: Vec<MV_REF> = vec![unsafe { ::core::mem::zeroed() }; 4];
+        cf.mvs = mvs.as_mut_ptr();
+        cm.cur_frame = &raw mut *cf;
+        cm.mi_params.mi_rows = 4;
+        cm.mi_params.mi_cols = 4;
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        dcb.xd.mi = &raw mut mi_slot;
+        dcb.xd.mi_row = 2;
+        dcb.xd.mi_col = 2;
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        env.exec(MvCmd::CopyFrameMvs(4, 2));
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_oob_ref_frame_on_mode_context_analyzer() {
+        use super::core::{MvCmd, MvOps};
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mbmi.ref_frame = [30, NONE_FRAME as MV_REFERENCE_FRAME];
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        dcb.xd.mi = &raw mut mi_slot;
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        let mut cx = [0i16; 29];
+        let mut out = 0i16;
+        env.exec(MvCmd::ModeContextAnalyzer(&mut cx, &mut out));
+    }
+
+    #[test]
+    #[should_panic]
+    fn mv_env_rejects_negative_ref_frame_on_mode_context_analyzer() {
+        use super::core::{MvCmd, MvOps};
+        let mut cm: Box<AV1_COMMON> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut dcb: Box<DecoderCodingBlock> = Box::new(unsafe { ::core::mem::zeroed() });
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        mbmi.ref_frame = [-1, NONE_FRAME as MV_REFERENCE_FRAME];
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        dcb.xd.mi = &raw mut mi_slot;
+        let mut r: aom_reader = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { env::MvEnv::new(&raw mut *cm, &raw mut *dcb, &raw mut r) };
+        let mut cx = [0i16; 29];
+        let mut out = 0i16;
+        env.exec(MvCmd::ModeContextAnalyzer(&mut cx, &mut out));
     }
 }

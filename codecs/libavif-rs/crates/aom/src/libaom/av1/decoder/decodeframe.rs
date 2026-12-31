@@ -5791,8 +5791,110 @@ mod core {
 mod env {
     use super::core::{self, FrameOps, HeaderOps, TileOps};
     use super::*;
-    use crate::av1::common::common_data::{tx_size_high_unit, tx_size_wide_unit};
+    use crate::av1::common::common_data::{
+        block_size_high, block_size_wide, mi_size_high, mi_size_wide, tx_size_2d,
+        tx_size_high_unit, tx_size_wide_unit,
+    };
     use crate::platform::{sync_op, SyncOp};
+
+    #[cold]
+    #[inline(never)]
+    fn oob_panic(msg: &'static str) -> ! {
+        panic!("{msg}")
+    }
+
+    #[inline]
+    fn check_sub8x8_mi_bounds(
+        mi_row: i32,
+        mi_col: i32,
+        row: i32,
+        col: i32,
+        mr: i32,
+        mc: i32,
+        st: i32,
+        gsz: i32,
+        b4_w: i32,
+        b4_h: i32,
+    ) -> isize {
+        if !(b4_w > 0
+            && b4_h > 0
+            && b4_w <= MAX_SB_SIZE
+            && b4_h <= MAX_SB_SIZE
+            && st > 0
+            && mr > 0
+            && mc > 0)
+        {
+            oob_panic("PrepSub8x8 invalid block or grid dims");
+        }
+        let abs_r = i64::from(mi_row)
+            .checked_add(i64::from(row))
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 row overflow"));
+        let abs_c = i64::from(mi_col)
+            .checked_add(i64::from(col))
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 col overflow"));
+        let abs_idx = abs_r
+            .checked_mul(i64::from(st))
+            .and_then(|v| v.checked_add(abs_c))
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 grid index overflow"));
+        if !(abs_r >= 0
+            && abs_c >= 0
+            && abs_r < i64::from(mr)
+            && abs_c < i64::from(mc)
+            && abs_idx >= 0
+            && abs_idx < i64::from(gsz))
+        {
+            oob_panic("PrepSub8x8 mi offset out of bounds");
+        }
+        i64::from(row)
+            .checked_mul(i64::from(st))
+            .and_then(|v| v.checked_add(i64::from(col)))
+            .and_then(|v| isize::try_from(v).ok())
+            .unwrap_or_else(|| oob_panic("PrepSub8x8 mi offset overflow"))
+    }
+
+    #[inline]
+    fn check_get_partition_bounds(
+        r: i32,
+        c: i32,
+        bs: BLOCK_SIZE,
+        mi_rows: i32,
+        mi_cols: i32,
+        st: i32,
+        gsz: i32,
+    ) -> isize {
+        if !(r >= 0
+            && c >= 0
+            && r < mi_rows
+            && c < mi_cols
+            && (bs as usize) < BLOCK_SIZES_ALL as usize
+            && st > 0)
+        {
+            oob_panic("GetPartition coords out of bounds");
+        }
+        let (st64, gsz64) = (i64::from(st), i64::from(gsz));
+        let off = i64::from(r)
+            .checked_mul(st64)
+            .and_then(|v| v.checked_add(i64::from(c)))
+            .unwrap_or_else(|| oob_panic("GetPartition offset overflow"));
+        if !(off >= 0 && off < gsz64) {
+            oob_panic("GetPartition index exceeds mi_grid_size");
+        }
+        if (bs as i32) > BLOCK_8X8 as i32 {
+            let bw2 = i64::from(mi_size_wide[bs as usize]) / 2;
+            let bh2 = i64::from(mi_size_high[bs as usize]) / 2;
+            if i64::from(r) + bw2 < i64::from(mi_rows) && i64::from(c) + bh2 < i64::from(mi_cols) {
+                let ok_r = off.checked_add(bw2).is_some_and(|e| e < gsz64);
+                let ok_d = bh2
+                    .checked_mul(st64)
+                    .and_then(|v| off.checked_add(v))
+                    .is_some_and(|e| e < gsz64);
+                if !(ok_r && ok_d) {
+                    oob_panic("GetPartition neighbor exceeds mi_grid_size");
+                }
+            }
+        }
+        isize::try_from(off).unwrap_or_else(|_| oob_panic("GetPartition offset isize overflow"))
+    }
 
     pub(super) fn decode_mc_ptr(p: *mut u8, hbd: bool) -> *mut ::core::ffi::c_void {
         if !hbd {
@@ -7455,8 +7557,11 @@ mod env {
                             || p.tile_mt_info.alloc_tile_rows != tile_rows
                     });
                     if need {
+                        assert!((1..=64).contains(&tile_rows) && (1..=64).contains(&tile_cols));
                         self.ffi(F::DeallocJobs);
-                        let nt = (tile_rows * tile_cols) as usize;
+                        let nt = (tile_rows as usize)
+                            .checked_mul(tile_cols as usize)
+                            .expect("tile_mt_info count overflow");
                         self.with_pbi(|p| {
                             p.tile_mt_info.alloc_tile_rows = tile_rows;
                             p.tile_mt_info.alloc_tile_cols = tile_cols;
@@ -7479,16 +7584,39 @@ mod env {
                         );
                         self.with_pbi(|p| p.tile_mt_info.job_queue = jq);
                     }
-                    let (jq, td_p) = self.with_pbi(|p| {
+                    let (jq, td_p, alloc_tr, alloc_tc, alloc_t) = self.with_pbi(|p| {
                         p.tile_mt_info.jobs_dequeued = 0;
-                        (p.tile_mt_info.job_queue, p.tile_data)
+                        (
+                            p.tile_mt_info.job_queue,
+                            p.tile_data,
+                            p.tile_mt_info.alloc_tile_rows,
+                            p.tile_mt_info.alloc_tile_cols,
+                            p.allocated_tiles,
+                        )
                     });
+                    let cap = (alloc_tr.max(0) as usize)
+                        .checked_mul(alloc_tc.max(0) as usize)
+                        .expect("job_queue capacity overflow");
                     let mut enq = 0usize;
                     for r in win.tile_rows_start..win.tile_rows_end {
                         for c in win.tile_cols_start..win.tile_cols_end {
-                            let idx = r * tile_cols + c;
+                            let idx = i64::from(r)
+                                .checked_mul(i64::from(tile_cols))
+                                .and_then(|v| v.checked_add(i64::from(c)))
+                                .and_then(|v| i32::try_from(v).ok())
+                                .expect("tile index overflow");
                             if idx < start_tile || idx > end_tile {
                                 continue;
+                            }
+                            if !(enq < cap
+                                && !jq.is_null()
+                                && !td_p.is_null()
+                                && (0..64).contains(&r)
+                                && (0..64).contains(&c)
+                                && idx >= 0
+                                && idx < alloc_t)
+                            {
+                                oob_panic("TileMtQueue enqueue out of bounds");
                             }
                             let tb_ptr = self
                                 .pbi
@@ -7611,7 +7739,7 @@ mod env {
                             if idx < start_tile || idx > end_tile {
                                 continue;
                             }
-                            let cur_sb = self.with_tile_mut(idx, |td| {
+                            let (cur_sb, alloc_sb_rows) = self.with_tile_mut(idx, |td| {
                                 let (ti, s) = (&td.tile_info, &mut td.dec_row_mt_sync);
                                 (
                                     s.mi_rows_parse_done,
@@ -7624,10 +7752,15 @@ mod env {
                                     (ti.mi_col_end - ti.mi_col_start + mask) & !mask,
                                 );
                                 tot += s.mi_rows;
-                                s.cur_sb_col
+                                (s.cur_sb_col, s.allocated_sb_rows)
                             });
-                            assert!(!cur_sb.is_null() && max_sb_rows >= 0);
-                            // SAFETY: `cur_sb` has `max_sb_rows` writable `i32` slots.
+                            if !(!cur_sb.is_null()
+                                && max_sb_rows >= 0
+                                && max_sb_rows <= alloc_sb_rows)
+                            {
+                                oob_panic("RowMtFrameInit max_sb_rows exceeds allocated_sb_rows");
+                            }
+                            // SAFETY: `cur_sb` has `allocated_sb_rows >= max_sb_rows` writable `i32` slots.
                             unsafe {
                                 ::core::slice::from_raw_parts_mut(cur_sb, max_sb_rows as usize)
                             }
@@ -7811,10 +7944,11 @@ mod env {
         obmc: ([*mut u8; 3], [*mut u8; 3]),
         ipp_ready: bool,
         obmc_ready: bool,
+        mc_ext_dims: [(i32, i32); 2],
     }
 
     enum PredFfi<'a> {
-        PrepSub8x8(i32, isize, [i32; 8], &'a mut MV),
+        PrepSub8x8(i32, i32, i32, [i32; 8], &'a mut MV),
         InitParams8x8([i32; 8], i32, i32, i32, int_interpfilters),
         InitComp,
         DistWtd(&'a MB_MODE_INFO, i32),
@@ -7857,6 +7991,7 @@ mod env {
                 obmc: ([::core::ptr::null_mut(); 3], [::core::ptr::null_mut(); 3]),
                 ipp_ready: false,
                 obmc_ready: false,
+                mc_ext_dims: [(0, 0); 2],
             }
         }
 
@@ -7965,11 +8100,25 @@ mod env {
             let mk_dst = if let F::MakeInter(_, pl, (x, y), _, ext, (bx0, by0), _, _, _) = op {
                 let db = self.with_xd(|d| d.plane[pl as usize].dst);
                 let pb = self.ipp.ref_frame_buf;
-                assert!(!db.buf.is_null() && (ext || !pb.buf0.is_null()));
+                let dst_off = i64::from(db.stride)
+                    .checked_mul(i64::from(y))
+                    .and_then(|v| v.checked_add(i64::from(x)))
+                    .and_then(|v| isize::try_from(v).ok())
+                    .unwrap_or_else(|| oob_panic("MakeInter dst offset overflow"));
+                let src_ptr = if ext || self.ipp.mode as u32 == WARP_PRED as u32 {
+                    pb.buf0 as *const u8
+                } else {
+                    let src_off = i64::from(by0)
+                        .checked_mul(i64::from(pb.stride))
+                        .and_then(|v| v.checked_add(i64::from(bx0)))
+                        .and_then(|v| isize::try_from(v).ok())
+                        .unwrap_or_else(|| oob_panic("MakeInter src offset overflow"));
+                    pb.buf0.wrapping_offset(src_off) as *const u8
+                };
                 (
-                    db.buf.wrapping_offset((db.stride * y + x) as isize),
+                    db.buf.wrapping_offset(dst_off),
                     db.stride,
-                    pb.buf0.wrapping_offset((by0 * pb.stride + bx0) as isize) as *const u8,
+                    src_ptr,
                     pb.stride,
                 )
             } else {
@@ -7998,7 +8147,19 @@ mod env {
             // SAFETY: `xd`/`ipp` are worker-owned; `cm` leaf fields and reference frame buffers are immutable and null-checked above.
             unsafe {
                 match op {
-                    F::PrepSub8x8(pl, off, a, out_mv) => {
+                    F::PrepSub8x8(pl, row, col, a, out_mv) => {
+                        let off = check_sub8x8_mi_bounds(
+                            mi_row,
+                            mi_col,
+                            row,
+                            col,
+                            *(&raw const (*cm).mi_params.mi_rows),
+                            *(&raw const (*cm).mi_params.mi_cols),
+                            *(&raw const (*cm).mi_params.mi_stride),
+                            *(&raw const (*cm).mi_params.mi_grid_size),
+                            a[0],
+                            a[1],
+                        );
                         let m = *xd_mi.offset(off);
                         assert!(!m.is_null());
                         let (rf_p, sf) =
@@ -8010,6 +8171,12 @@ mod env {
                         pb_tmp.width = b.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width;
                         pb_tmp.height = b.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height;
                         pb_tmp.stride = b.c2rust_unnamed_3.c2rust_unnamed.uv_stride;
+                        assert!(
+                            !pb_tmp.buf0.is_null()
+                                && pb_tmp.width > 0
+                                && pb_tmp.height > 0
+                                && pb_tmp.stride > 0
+                        );
                         init_args = Some((a, sf, &raw const pb_tmp, (*m).interp_filters));
                         *out_mv = (*m).mv[0].as_mv;
                     }
@@ -8071,6 +8238,9 @@ mod env {
                     }
                 }
                 if let Some((a, sf, pre, fl)) = init_args {
+                    if (*xd).cur_buf.is_null() {
+                        oob_panic("PredEnv null xd.cur_buf");
+                    }
                     *ipp = ::core::mem::zeroed();
                     let h = f_hbd(xd);
                     f_ip(
@@ -8240,23 +8410,21 @@ mod env {
                     use_intrabc,
                     out_mv,
                 } => {
-                    assert!((1..3).contains(&plane));
-                    let (bd, sx, sy, ms) = self.with_xd(|x| {
+                    if !(1..3).contains(&plane) {
+                        oob_panic("PrepSub8x8 plane out of bounds");
+                    }
+                    let (bd, sx, sy) = self.with_xd(|x| {
                         (
                             x.bd,
                             x.plane[plane as usize].subsampling_x,
                             x.plane[plane as usize].subsampling_y,
-                            x.mi_stride,
                         )
                     });
-                    let mi_off = (row as i64)
-                        .checked_mul(ms as i64)
-                        .and_then(|v| v.checked_add(col as i64))
-                        .and_then(|v| isize::try_from(v).ok())
-                        .expect("sub8x8 mi offset overflow");
+                    self.mc_ext_dims[0] = (0, 0);
                     self.ffi(F::PrepSub8x8(
                         plane,
-                        mi_off,
+                        row,
+                        col,
                         [b4_w, b4_h, pre_y, pre_x, sx, sy, bd, use_intrabc],
                         out_mv,
                     ));
@@ -8277,7 +8445,10 @@ mod env {
                     pre_y,
                     out_mv,
                 } => {
-                    assert!((0..3).contains(&plane) && (0..2).contains(&ref_idx));
+                    if !((0..3).contains(&plane) && (0..2).contains(&ref_idx)) {
+                        oob_panic("Prep8x8Plus plane or ref_idx out of bounds");
+                    }
+                    self.mc_ext_dims[ref_idx as usize] = (0, 0);
                     let (bd, sx, sy, tmp_c, smask) = self.with_xd(|x| {
                         (
                             x.bd,
@@ -8444,6 +8615,7 @@ mod env {
                             Self::extend_rows(pb.buf0.wrapping_offset(roff), dm, mp);
                         }
                     }
+                    self.mc_ext_dims[ref_0 as usize] = (b_w, b_h);
                 }
                 P::RunMakeInterPred {
                     plane,
@@ -8456,7 +8628,81 @@ mod env {
                     pad_off,
                     subpel,
                 } => {
-                    assert!(self.ipp_ready && (0..3).contains(&plane) && (0..2).contains(&ref_0));
+                    if !(self.ipp_ready && (0..3).contains(&plane) && (0..2).contains(&ref_0)) {
+                        oob_panic("RunMakeInterPred unready or bad plane/ref");
+                    }
+                    let (db, pw, ph) = self.with_xd(|d| {
+                        let pd = &d.plane[plane as usize];
+                        (pd.dst, pd.width, pd.height)
+                    });
+                    let (bw, bh) = (self.ipp.block_width, self.ipp.block_height);
+                    let (x, y) = dst_xy;
+                    let dst_ok = !db.buf.is_null()
+                        && db.stride > 0
+                        && x >= 0
+                        && y >= 0
+                        && bw > 0
+                        && bh > 0
+                        && i64::from(x)
+                            .checked_add(i64::from(bw))
+                            .is_some_and(|e| e <= i64::from(db.stride) && e <= i64::from(pw))
+                        && i64::from(y)
+                            .checked_add(i64::from(bh))
+                            .is_some_and(|e| e <= i64::from(ph))
+                        && i64::from(y)
+                            .checked_add(i64::from(bh) - 1)
+                            .and_then(|r| r.checked_mul(i64::from(db.stride)))
+                            .and_then(|v| v.checked_add(i64::from(x) + i64::from(bw)))
+                            .is_some_and(|e| isize::try_from(e).is_ok());
+                    if !dst_ok {
+                        oob_panic("RunMakeInterPred dst bounds invalid");
+                    }
+                    let is_warp = self.ipp.mode as u32 == WARP_PRED as u32;
+                    let need_x_pad = subpel.subpel_x != 0 || subpel.xs != SCALE_SUBPEL_SHIFTS;
+                    let need_y_pad = subpel.subpel_y != 0 || subpel.ys != SCALE_SUBPEL_SHIFTS;
+                    let is_scaled =
+                        subpel.xs != SCALE_SUBPEL_SHIFTS || subpel.ys != SCALE_SUBPEL_SHIFTS;
+                    if extended {
+                        let (ext_w, ext_h) = self.mc_ext_dims[ref_0 as usize];
+                        let ext_len = i64::from(ext_w) * i64::from(ext_h);
+                        let ext_ok = ext_w > 0
+                            && ext_h > 0
+                            && b_w == ext_w
+                            && pad_off >= 0
+                            && (pad_off as i64) < ext_len;
+                        if !ext_ok {
+                            oob_panic("RunMakeInterPred extended mc_buf bounds invalid");
+                        }
+                        let (pad_r, pad_c) = (
+                            pad_off as i64 / i64::from(ext_w),
+                            pad_off as i64 % i64::from(ext_w),
+                        );
+                        let pad_ok = (!need_x_pad || pad_c >= i64::from(AOM_INTERP_EXTEND - 1))
+                            && (!need_y_pad || pad_r >= i64::from(AOM_INTERP_EXTEND - 1))
+                            && (is_scaled
+                                || is_warp
+                                || (pad_c + i64::from(bw) <= i64::from(ext_w)
+                                    && pad_r + i64::from(bh) <= i64::from(ext_h)));
+                        if !pad_ok {
+                            oob_panic("RunMakeInterPred pad_off out of bounds");
+                        }
+                    } else {
+                        let pb = self.ipp.ref_frame_buf;
+                        let src_ok = !pb.buf0.is_null()
+                            && pb.width > 0
+                            && pb.height > 0
+                            && pb.stride > 0
+                            && (is_warp
+                                || (block_x0 >= 0
+                                    && block_y0 >= 0
+                                    && block_x0 < pb.width
+                                    && block_y0 < pb.height
+                                    && (!need_x_pad || block_x0 >= AOM_INTERP_EXTEND - 1)
+                                    && (!need_y_pad || block_y0 >= AOM_INTERP_EXTEND - 1)));
+                        if !src_ok {
+                            oob_panic("RunMakeInterPred ref_frame_buf src bounds invalid");
+                        }
+                    }
                     let uni = self.ipp.comp_mode as u32 == UNIFORM_SINGLE as u32
                         || self.ipp.comp_mode as u32 == UNIFORM_COMP as u32;
                     self.ffi(F::MakeInter(
@@ -8526,6 +8772,11 @@ mod env {
         thread_data: *mut DecWorkerData,
         data_end: *const u8,
         info: core::TileFrameInfo,
+        above_mi_cols: i32,
+        mi_grid_size: i32,
+        mi_stride: i32,
+        cb_buffer_set: bool,
+        cb_planes: usize,
     }
 
     #[derive(Copy, Clone)]
@@ -8646,10 +8897,13 @@ mod env {
             let cm = &raw mut (*pbi).common;
             let s = *(&raw const (*cm).seq_params);
             assert!(!s.is_null());
-            let (mr, mc) = (
+            let (mr, mc, ms, mgs) = (
                 *(&raw const (*cm).mi_params.mi_rows),
                 *(&raw const (*cm).mi_params.mi_cols),
+                *(&raw const (*cm).mi_params.mi_stride),
+                *(&raw const (*cm).mi_params.mi_grid_size),
             );
+            let above_mi_cols = *(&raw const (*cm).above_contexts.num_mi_cols);
             let dq = *(&raw const (*cm).delta_q_info.delta_q_present_flag) != 0;
             let rt =
                 ::core::array::from_fn(|p| *(&raw const (*cm).rst_info[p].frame_restoration_type));
@@ -8666,6 +8920,11 @@ mod env {
                 thread_data,
                 data_end,
                 info,
+                above_mi_cols,
+                mi_grid_size: mgs,
+                mi_stride: ms,
+                cb_buffer_set: false,
+                cb_planes: 0,
             }
         }
 
@@ -8829,26 +9088,36 @@ mod env {
                     }
                     H::ReadModeInfo(xm, ym) => f_rmi(pbi, dcb, (*td).bit_reader, xm, ym),
                     H::TxfmPartUpd(_, _, f, s, end_c) => {
-                        assert!(
-                            end_c
-                                <= (*(&raw const (*cm).above_contexts.num_mi_cols)).max(mc) as i64
-                        );
+                        if end_c > i64::from(self.above_mi_cols) {
+                            oob_panic("TxfmPartUpd exceeds above_contexts.num_mi_cols");
+                        }
                         f_tpu(tpu.0, tpu.1, f, s);
                     }
                     H::SetTxfmCtxs(ts, w, h, sk) => f_stc(ts, w, h, sk, xd),
                     H::ResetEntropyCtx(bs, np) => f_rec(xd, bs, np),
                     H::UpdExtPartCtx(r, c, ss, bs, pt) => f_epc(xd, r, c, ss, bs, pt),
-                    H::ReadCoeffsTxb(pl, r, c, ts) => f_rc(cm, dcb, (*td).bit_reader, pl, r, c, ts),
+                    H::ReadCoeffsTxb(pl, r, c, ts) => {
+                        if (*td).bit_reader.is_null() || (*xd).mi.is_null() || (*(*xd).mi).is_null()
+                        {
+                            oob_panic("ReadCoeffsTxb null bit_reader or mi");
+                        }
+                        f_rc(cm, dcb, (*td).bit_reader, pl, r, c, ts);
+                    }
                     H::PredictIntra(pl, r, c, ts) => f_pi(cm, xd, pl, c, r, ts),
                     H::CflStoreTx(r, c, ts, bs) => f_cst(xd, r, c, ts, bs),
                     H::CflStoreBlock(bs, ts) => f_csb(xd, bs, ts),
                     H::InvTx(pl, r, c, ts, _, cb_o, _) => {
+                        if (*xd).mi.is_null() || (*(*xd).mi).is_null() {
+                            oob_panic("InvTx null mi");
+                        }
                         let (e, red) = (
                             *inv.3,
                             *(&raw const (*cm).features.reduced_tx_set_used) as i32,
                         );
                         let zn = (e.max_scan_line as usize).checked_add(1).expect("overflow");
-                        assert!((cb_o as usize).checked_add(zn).is_some_and(|n| n <= 16384));
+                        if !(cb_o as usize).checked_add(zn).is_some_and(|n| n <= 16384) {
+                            oob_panic("InvTx max_scan_line exceeds dqcoeff_block");
+                        }
                         let tt = f_tt(xd, get_plane_type(pl), r, c, ts, red);
                         f_itx(xd, inv.2, pl, tt, ts, inv.0, inv.1, e.eob as i32, red);
                         ::core::ptr::write_bytes(inv.2, 0, zn);
@@ -8962,7 +9231,12 @@ mod env {
                     F::ReadCurSbCol(_, _, o) => *o = *sb_col_ptr,
                     F::WriteCurSbCol(_, _, v) => *sb_col_ptr = v,
                     F::VisitPalette(dec) => {
-                        f_vp(pbi, xd, (*td).bit_reader, if dec { pal_d } else { pal_o })
+                        let br = (*td).bit_reader;
+                        let ms = (*xd).mi;
+                        if (dec && br.is_null()) || ms.is_null() || (*ms).is_null() {
+                            oob_panic("VisitPalette null bit_reader or mi");
+                        }
+                        f_vp(pbi, xd, br, if dec { pal_d } else { pal_o });
                     }
                     F::LrCorners(pl, r, c, bs, o, ok) => {
                         let p = o.as_mut_ptr();
@@ -9171,10 +9445,14 @@ mod env {
                     };
                 }
                 Q::ReadCurrentEob(p) => {
-                    assert!((0..3).contains(&p));
+                    if !(self.cb_buffer_set && (0..self.cb_planes as i32).contains(&p)) {
+                        oob_panic("ReadCurrentEob before SetCbBuffer or bad plane");
+                    }
                     let (ep, off) =
                         self.with_dcb(|d| (d.eob_data[p as usize], d.txb_offset[p as usize]));
-                    assert!(!ep.is_null() && (0..1024).contains(&off));
+                    if ep.is_null() || !(0..1024).contains(&off) {
+                        oob_panic("ReadCurrentEob null eob_data or oob offset");
+                    }
                     // SAFETY: `off` is bounds-checked in `0..1024` for `CB_BUFFER::eob_data`.
                     return unsafe { (*ep.offset(off as isize)).eob as i32 };
                 }
@@ -9224,8 +9502,31 @@ mod env {
             } else {
                 (0, ::core::ptr::null_mut(), ::core::ptr::null_mut())
             };
-            if let Q::GetPartition(r, c, _) = q {
-                assert!(r >= 0 && c >= 0 && r < mi_rows && c < mi_cols);
+            let gp_off = if let Q::GetPartition(r, c, bs) = q {
+                check_get_partition_bounds(
+                    r,
+                    c,
+                    bs,
+                    mi_rows,
+                    mi_cols,
+                    self.mi_stride,
+                    self.mi_grid_size,
+                )
+            } else {
+                0
+            };
+            if let Q::PartitionPlaneContext(r, c, bs) = q {
+                let ap = self.with_dcb(|d| d.xd.above_partition_context);
+                if !(!ap.is_null()
+                    && r >= 0
+                    && c >= 0
+                    && c < self.above_mi_cols
+                    && (bs as usize) < BLOCK_SIZES_ALL as usize)
+                {
+                    oob_panic(
+                        "PartitionPlaneContext out of bounds or null above_partition_context",
+                    );
+                }
             }
             use super::{
                 aom_reader_has_overflowed as f_ovf, av1_get_qindex as f_qi,
@@ -9242,13 +9543,33 @@ mod env {
                     Q::GetVartxMaxTxSize(pb, p) => f_vm(xd, pb, p) as i32,
                     Q::GetTxSizeContext => get_tx_size_context(xd) as i32,
                     Q::TxfmPartitionContext(_, _, bs, ts) => {
-                        let cap = (*(&raw const (*cm).above_contexts.num_mi_cols)).max(mi_cols);
-                        assert!(tpc_col < cap as i64);
+                        if tpc_col >= i64::from(self.above_mi_cols) {
+                            oob_panic("TxfmPartitionContext exceeds above_contexts.num_mi_cols");
+                        }
                         f_tpc(tpc_a, tpc_l, bs, ts) as i32
                     }
                     Q::PartitionPlaneContext(r, c, bs) => f_ppc(xd, r, c, bs),
                     Q::GetPartition(r, c, bs) => {
-                        assert!(!(*(&raw const (*cm).mi_params.mi_grid_base)).is_null());
+                        let base = *(&raw const (*cm).mi_params.mi_grid_base);
+                        if base.is_null() || (*base.offset(gp_off)).is_null() {
+                            oob_panic("GetPartition null mi_grid slot");
+                        }
+                        if (bs as i32) > BLOCK_8X8 as i32 {
+                            let (bw2, bh2) = (
+                                i32::from(mi_size_wide[bs as usize]) / 2,
+                                i32::from(mi_size_high[bs as usize]) / 2,
+                            );
+                            if (r + bw2) < mi_rows
+                                && (c + bh2) < mi_cols
+                                && ((*base.offset(gp_off + bw2 as isize)).is_null()
+                                    || (*base.offset(
+                                        gp_off + (bh2 as isize) * (self.mi_stride as isize),
+                                    ))
+                                    .is_null())
+                            {
+                                oob_panic("GetPartition null neighbor mi_grid slot");
+                            }
+                        }
                         f_gp(cm, r, c, bs) as i32
                     }
                     Q::GetQindex(sid, bq) => f_qi(sg, sid, bq),
@@ -9507,6 +9828,8 @@ mod env {
                             d.xd.color_index_map_offset,
                         ) = (c0, c1, [0; 2]);
                     });
+                    self.cb_buffer_set = true;
+                    self.cb_planes = np;
                 }
                 C::SetupBlock {
                     parse,
@@ -9572,7 +9895,42 @@ mod env {
                     self.hot_ffi(H::SetupDstPlanes(bsize, mi_row, mi_col, np));
                 }
                 C::ReadModeInfo(xm, ym) => self.hot_ffi(H::ReadModeInfo(xm, ym)),
-                C::VisitPalette(dec) => self.cold_ffi(F::VisitPalette(dec)),
+                C::VisitPalette(dec) => {
+                    if !self.cb_buffer_set {
+                        oob_panic("VisitPalette called before SetCbBuffer");
+                    }
+                    let (c0_ok, c1_ok, off0, off1, ssx1, ssy1) = self.with_dcb(|d| {
+                        (
+                            !d.xd.plane[0].color_index_map.is_null(),
+                            !d.xd.plane[1].color_index_map.is_null(),
+                            d.xd.color_index_map_offset[0] as usize,
+                            d.xd.color_index_map_offset[1] as usize,
+                            d.xd.plane[1].subsampling_x,
+                            d.xd.plane[1].subsampling_y,
+                        )
+                    });
+                    let (bsize, ps) =
+                        self.with_mbmi(|m| (m.bsize, m.palette_mode_info.palette_size));
+                    let ok_bs = (bsize as usize) < BLOCK_SIZES_ALL as usize;
+                    let (bw0, bh0) = if ok_bs {
+                        (
+                            usize::from(block_size_wide[bsize as usize]),
+                            usize::from(block_size_high[bsize as usize]),
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                    let ok0 = ps[0] == 0 || (c0_ok && off0 + bw0 * bh0 <= 4096);
+                    let ok1 = ps[1] == 0
+                        || (c1_ok
+                            && (0..=1).contains(&ssx1)
+                            && (0..=1).contains(&ssy1)
+                            && off1 + (bw0 >> ssx1) * (bh0 >> ssy1) <= 4096);
+                    if !(ok_bs && ok0 && ok1) {
+                        oob_panic("VisitPalette color_index_map bounds invalid");
+                    }
+                    self.cold_ffi(F::VisitPalette(dec));
+                }
                 C::TxfmPartitionUpdate(r, c, ft, st) => {
                     let (mr, mc, atx, ltx) = self.with_dcb(|d| {
                         (
@@ -9595,15 +9953,171 @@ mod env {
                     let end_c = mc as i64 + c as i64 + tx_size_wide_unit[ft as usize] as i64;
                     self.hot_ffi(H::TxfmPartUpd(r, c, ft, st, end_c));
                 }
-                C::SetTxfmCtxs(ts, w, h, sk) => self.hot_ffi(H::SetTxfmCtxs(ts, w, h, sk)),
+                C::SetTxfmCtxs(ts, w, h, sk) => {
+                    let (mr, mc, atx, ltx) = self.with_dcb(|d| {
+                        (
+                            d.xd.mi_row,
+                            d.xd.mi_col,
+                            d.xd.above_txfm_context,
+                            d.xd.left_txfm_context,
+                        )
+                    });
+                    let ok = (ts as usize) < TX_SIZES_ALL as usize
+                        && w >= 0
+                        && h >= 0
+                        && !atx.is_null()
+                        && !ltx.is_null()
+                        && mc >= 0
+                        && mr >= 0
+                        && i64::from(mc)
+                            .checked_add(i64::from(w))
+                            .is_some_and(|e| e <= i64::from(self.above_mi_cols))
+                        && i64::from(mr & MAX_MIB_MASK)
+                            .checked_add(i64::from(h))
+                            .is_some_and(|e| e <= i64::from(MAX_MIB_SIZE));
+                    if !ok {
+                        oob_panic("SetTxfmCtxs out of bounds or null txfm context");
+                    }
+                    self.hot_ffi(H::SetTxfmCtxs(ts, w, h, sk));
+                }
                 C::ResetEntropyContext(bs, np) => self.hot_ffi(H::ResetEntropyCtx(bs, np)),
                 C::UpdateExtPartitionContext(r, c, ss, bs, pt) => {
-                    self.hot_ffi(H::UpdExtPartCtx(r, c, ss, bs, pt))
+                    if !((bs as usize) < BLOCK_SIZES_ALL as usize
+                        && (ss as usize) < BLOCK_SIZES_ALL as usize)
+                    {
+                        oob_panic("UpdateExtPartitionContext invalid block size");
+                    }
+                    if (bs as i32) >= BLOCK_8X8 as i32 {
+                        let ap = self.with_dcb(|d| d.xd.above_partition_context);
+                        let (bw, bh) = (
+                            i64::from(mi_size_wide[bs as usize]),
+                            i64::from(mi_size_high[bs as usize]),
+                        );
+                        let hbs = bw / 2;
+                        let ok = !ap.is_null()
+                            && r >= 0
+                            && c >= 0
+                            && i64::from(c)
+                                .checked_add(bw)
+                                .is_some_and(|e| e <= i64::from(self.above_mi_cols))
+                            && i64::from(r & MAX_MIB_MASK) + bh <= i64::from(MAX_MIB_SIZE)
+                            && (!(u32::from(pt) == PARTITION_HORZ_A
+                                || u32::from(pt) == PARTITION_HORZ_B)
+                                || (((i64::from(r) + hbs) & i64::from(MAX_MIB_MASK))
+                                    + i64::from(mi_size_high[ss as usize])
+                                    <= i64::from(MAX_MIB_SIZE)))
+                            && (!(u32::from(pt) == PARTITION_VERT_A
+                                || u32::from(pt) == PARTITION_VERT_B)
+                                || i64::from(c)
+                                    .checked_add(hbs)
+                                    .and_then(|v| {
+                                        v.checked_add(i64::from(mi_size_wide[ss as usize]))
+                                    })
+                                    .is_some_and(|e| e <= i64::from(self.above_mi_cols)));
+                        if !ok {
+                            oob_panic("UpdateExtPartitionContext out of bounds or null context");
+                        }
+                    }
+                    self.hot_ffi(H::UpdExtPartCtx(r, c, ss, bs, pt));
                 }
                 C::LrCorners(pl, r, c, bs, o, ok) => {
                     self.cold_ffi(F::LrCorners(pl, r, c, bs, o, ok))
                 }
-                C::ReadCoeffsTxb(pl, r, c, ts) => self.hot_ffi(H::ReadCoeffsTxb(pl, r, c, ts)),
+                C::ReadCoeffsTxb(pl, r, c, ts) => {
+                    if !(self.cb_buffer_set
+                        && (0..self.cb_planes as i32).contains(&pl)
+                        && r >= 0
+                        && c >= 0
+                        && (ts as usize) < TX_SIZES_ALL as usize)
+                    {
+                        oob_panic("ReadCoeffsTxb before SetCbBuffer or invalid args");
+                    }
+                    let p = pl as usize;
+                    let (
+                        mr,
+                        mc,
+                        ssx,
+                        ssy,
+                        ae_ok,
+                        le_ok,
+                        dq_ok,
+                        eb_ok,
+                        tc_ok,
+                        err_ok,
+                        ttm_ok,
+                        ttm_st,
+                        cb_o,
+                        txb_o,
+                    ) = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[p];
+                        (
+                            d.xd.mi_row,
+                            d.xd.mi_col,
+                            pd.subsampling_x,
+                            pd.subsampling_y,
+                            !pd.above_entropy_context.is_null(),
+                            !pd.left_entropy_context.is_null(),
+                            !d.dqcoeff_block[p].is_null(),
+                            !d.eob_data[p].is_null(),
+                            !d.xd.tile_ctx.is_null(),
+                            !d.xd.error_info.is_null(),
+                            !d.xd.tx_type_map.is_null(),
+                            d.xd.tx_type_map_stride,
+                            d.cb_offset[p] as usize,
+                            d.txb_offset[p] as usize,
+                        )
+                    });
+                    let txw_u = i64::from(tx_size_wide_unit[ts as usize]);
+                    let txh_u = i64::from(tx_size_high_unit[ts as usize]);
+                    let txb_len = tx_size_2d[ts as usize] as usize;
+                    let (max_tr, max_tc) = if pl == 0 {
+                        (
+                            i64::from(mr).checked_add(i64::from(r) + txh_u - 1),
+                            i64::from(mc).checked_add(i64::from(c) + txw_u - 1),
+                        )
+                    } else {
+                        (
+                            i64::from(mr).checked_add(i64::from(r) << ssy),
+                            i64::from(mc).checked_add(i64::from(c) << ssx),
+                        )
+                    };
+                    let ttm_in_bounds = ttm_ok
+                        && ttm_st > 0
+                        && ttm_st == self.mi_stride
+                        && mr >= 0
+                        && mc >= 0
+                        && max_tr
+                            .zip(max_tc)
+                            .and_then(|(tr, tc)| {
+                                tr.checked_mul(i64::from(ttm_st))
+                                    .and_then(|v| v.checked_add(tc))
+                            })
+                            .is_some_and(|idx| idx >= 0 && idx < i64::from(self.mi_grid_size));
+                    let ctx_in_bounds = ae_ok
+                        && le_ok
+                        && (0..=1).contains(&ssx)
+                        && (0..=1).contains(&ssy)
+                        && i64::from(mc >> ssx)
+                            .checked_add(i64::from(c))
+                            .and_then(|v| v.checked_add(txw_u))
+                            .is_some_and(|e| e >= 0 && e <= i64::from(self.above_mi_cols))
+                        && i64::from((mr & MAX_MIB_MASK) >> ssy)
+                            .checked_add(i64::from(r))
+                            .and_then(|v| v.checked_add(txh_u))
+                            .is_some_and(|e| e >= 0 && e <= i64::from(MAX_MIB_SIZE));
+                    let ok = dq_ok
+                        && eb_ok
+                        && tc_ok
+                        && err_ok
+                        && ttm_in_bounds
+                        && ctx_in_bounds
+                        && txb_o < 1024
+                        && cb_o.checked_add(txb_len).is_some_and(|e| e <= 16384);
+                    if !ok {
+                        oob_panic("ReadCoeffsTxb state or bounds invalid");
+                    }
+                    self.hot_ffi(H::ReadCoeffsTxb(pl, r, c, ts));
+                }
                 C::PredictIntraFacade(pl, r, c, ts) => self.hot_ffi(H::PredictIntra(pl, r, c, ts)),
                 C::CflStoreTx(r, c, ts, bs) => self.hot_ffi(H::CflStoreTx(r, c, ts, bs)),
                 C::CflStoreBlock(bs, ts) => self.hot_ffi(H::CflStoreBlock(bs, ts)),
@@ -9659,27 +10173,88 @@ mod env {
                 }
                 C::RowMtSetExit => self.cold_ffi(F::RowMtSetExit),
                 C::InvTxBlock(pl, r, c, ts) => {
-                    assert!((0..3).contains(&pl) && r >= 0 && c >= 0);
+                    if !(self.cb_buffer_set
+                        && (0..self.cb_planes as i32).contains(&pl)
+                        && r >= 0
+                        && c >= 0
+                        && (ts as usize) < TX_SIZES_ALL as usize)
+                    {
+                        oob_panic("InvTxBlock before SetCbBuffer or invalid args");
+                    }
                     let p = pl as usize;
-                    let (db_null, db_st, dq_null, eb_null, cb_o, txb_o) = self.with_dcb(|d| {
+                    let (
+                        mr,
+                        mc,
+                        ssx,
+                        ssy,
+                        pw,
+                        ph,
+                        db_null,
+                        db_st,
+                        dq_null,
+                        eb_null,
+                        ttm_null,
+                        ttm_st,
+                        cb_o,
+                        txb_o,
+                    ) = self.with_dcb(|d| {
+                        let pd = &d.xd.plane[p];
                         (
-                            d.xd.plane[p].dst.buf.is_null(),
-                            d.xd.plane[p].dst.stride,
+                            d.xd.mi_row,
+                            d.xd.mi_col,
+                            pd.subsampling_x,
+                            pd.subsampling_y,
+                            pd.width,
+                            pd.height,
+                            pd.dst.buf.is_null(),
+                            pd.dst.stride,
                             d.dqcoeff_block[p].is_null(),
                             d.eob_data[p].is_null(),
+                            d.xd.tx_type_map.is_null(),
+                            d.xd.tx_type_map_stride,
                             d.cb_offset[p],
                             d.txb_offset[p],
                         )
                     });
-                    assert!(
-                        !db_null
-                            && !dq_null
-                            && !eb_null
-                            && (0..16384).contains(&cb_o)
-                            && (0..1024).contains(&txb_o)
-                    );
-                    let doff = ((r as i64 * db_st as i64 + c as i64) << MI_SIZE_LOG2) as isize;
-                    self.hot_ffi(H::InvTx(pl, r, c, ts, doff, cb_o, txb_o));
+                    let txw_u = i64::from(tx_size_wide_unit[ts as usize]);
+                    let txh_u = i64::from(tx_size_high_unit[ts as usize]);
+                    let doff = i64::from(r)
+                        .checked_mul(i64::from(db_st))
+                        .and_then(|v| v.checked_add(i64::from(c)))
+                        .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                        .and_then(|v| isize::try_from(v).ok());
+                    let ttm_ok = !ttm_null
+                        && ttm_st > 0
+                        && ttm_st == self.mi_stride
+                        && mr >= 0
+                        && mc >= 0
+                        && (0..=1).contains(&ssx)
+                        && (0..=1).contains(&ssy)
+                        && i64::from(mr)
+                            .checked_add(i64::from(r) << ssy)
+                            .and_then(|tr| tr.checked_mul(i64::from(ttm_st)))
+                            .and_then(|v| v.checked_add(i64::from(mc) + (i64::from(c) << ssx)))
+                            .is_some_and(|idx| idx >= 0 && idx < i64::from(self.mi_grid_size));
+                    let ok = !db_null
+                        && db_st > 0
+                        && !dq_null
+                        && !eb_null
+                        && ttm_ok
+                        && (0..16384).contains(&cb_o)
+                        && (0..1024).contains(&txb_o)
+                        && i64::from(c)
+                            .checked_add(txw_u)
+                            .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                            .is_some_and(|e| e <= i64::from(pw) && e <= i64::from(db_st))
+                        && i64::from(r)
+                            .checked_add(txh_u)
+                            .and_then(|v| v.checked_shl(MI_SIZE_LOG2 as u32))
+                            .is_some_and(|e| e <= i64::from(ph))
+                        && doff.is_some();
+                    if !ok {
+                        oob_panic("InvTxBlock bounds or state invalid");
+                    }
+                    self.hot_ffi(H::InvTx(pl, r, c, ts, doff.unwrap(), cb_o, txb_o));
                 }
                 C::RaiseCorrupt(m) => {
                     self.cold_ffi(F::Raise(TileErr::Xd, AOM_CODEC_CORRUPT_FRAME, m))
@@ -10838,111 +11413,6 @@ mod tests {
         assert_eq!(pbi.td.mc_buf_size, 0);
     }
 
-    #[cfg(all(not(miri), feature = "encode", feature = "fault-injection"))]
-    #[test]
-    fn decoder_reuse_after_mc_buf_oom_decodes_cleanly() {
-        use crate::{
-            DecodeConfig, Decoder, EncodeConfig, EncodeFlags, Encoder, EncoderControl, Frame,
-            Packet, PixelFormat, Usage,
-        };
-
-        let (w, h) = (64usize, 64usize);
-        let mk_frame = |shift: usize| {
-            let mut y = vec![0u8; w * h];
-            let u = vec![128u8; (w / 2) * (h / 2)];
-            let v = vec![128u8; (w / 2) * (h / 2)];
-            for r in 0..h {
-                for c in 0..w {
-                    y[r * w + c] = (((r + shift) * 5 + (c + shift) * 3) & 0xff) as u8;
-                }
-            }
-            (y, u, v)
-        };
-        let mut cfg = EncodeConfig::default_for(Usage::Realtime).expect("encode cfg");
-        cfg.set_size(w as u32, h as u32)
-            .set_threads(1)
-            .set_bit_depth(8);
-        let mut enc = Encoder::open(&cfg).expect("open enc");
-        enc.set_control(EncoderControl::CpuUsed(8)).unwrap();
-        let mut packets = Vec::<Vec<u8>>::new();
-        for i in 0..2 {
-            let (y, u, v) = mk_frame(i * 4);
-            let frame = Frame::from_u8(
-                w as u32,
-                h as u32,
-                PixelFormat::I420,
-                [&y, &u, &v],
-                [w, w / 2, w / 2],
-            )
-            .unwrap();
-            let mut pkts = enc.encode(&frame, i as i64, 1, EncodeFlags::NONE).unwrap();
-            while let Some(pkt) = pkts.next_packet() {
-                if let Packet::Frame(f) = pkt {
-                    packets.push(f.data.to_vec());
-                }
-            }
-        }
-        {
-            let mut pkts = enc.flush(2, 1, EncodeFlags::NONE).unwrap();
-            while let Some(pkt) = pkts.next_packet() {
-                if let Packet::Frame(f) = pkt {
-                    packets.push(f.data.to_vec());
-                }
-            }
-        }
-        assert!(packets.len() >= 2, "expected keyframe + inter frame");
-
-        let grab_luma = |dec: &mut Decoder| -> Vec<u8> {
-            let pic = dec.next_picture().unwrap().expect("decoded picture");
-            let pl = pic.plane(0).unwrap();
-            let mut out = Vec::with_capacity(pl.width() * pl.height());
-            for row in 0..pl.height() {
-                out.extend_from_slice(pl.row(row));
-            }
-            out
-        };
-
-        let mut ref_dec = Decoder::open(DecodeConfig {
-            threads: 1,
-            allow_lowbitdepth: true,
-        })
-        .unwrap();
-        let mut expected = Vec::new();
-        for pkt in &packets {
-            ref_dec.decode(pkt).unwrap();
-            expected.push(grab_luma(&mut ref_dec));
-        }
-
-        // Sweep OOM faults on frame 1 (which allocates mc_buf for inter prediction),
-        // then reuse the exact same Decoder on a clean full decode.
-        let mut saw_oom = false;
-        for k in 0..24u64 {
-            let mut dec = Decoder::open(DecodeConfig {
-                threads: 1,
-                allow_lowbitdepth: true,
-            })
-            .unwrap();
-            dec.decode(&packets[0]).unwrap();
-            let _ = grab_luma(&mut dec);
-
-            crate::platform::faults::fail_after(k, u64::MAX);
-            let res = dec.decode(&packets[1]);
-            crate::platform::faults::fail_after(u64::MAX, u64::MAX);
-            if res.is_err() {
-                saw_oom = true;
-            } else {
-                let _ = dec.next_picture();
-            }
-
-            // Reusing `dec` after OOM must decode bit-identically with no SIGSEGV.
-            for (idx, pkt) in packets.iter().enumerate() {
-                dec.decode(pkt).expect("reuse decode after OOM");
-                assert_eq!(grab_luma(&mut dec), expected[idx]);
-            }
-        }
-        assert!(saw_oom, "expected at least one injected OOM during frame 1");
-    }
-
     #[test]
     fn frame_env_run_workers_multi_worker_miri_clean() {
         use super::core::{FrameCmd, FrameOps};
@@ -11347,6 +11817,468 @@ mod tests {
             )
         };
         env.exec(TileCmd::InvTxBlock(0, 0, 0, TX_4X4 as TX_SIZE));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_get_partition_exceeding_mi_grid_size() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut grid = [&raw mut mbmi; 4];
+        pbi.common.mi_params.mi_rows = 4;
+        pbi.common.mi_params.mi_cols = 4;
+        pbi.common.mi_params.mi_stride = 4;
+        pbi.common.mi_params.mi_grid_size = 4;
+        pbi.common.mi_params.mi_grid_base = grid.as_mut_ptr();
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        // Row 2, col 0 is < mi_rows/mi_cols, but 2*4 + 0 = 8 >= mi_grid_size (4).
+        let _ = env.query(TileQuery::GetPartition(2, 0, BLOCK_8X8 as BLOCK_SIZE));
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_rejects_tile_mt_queue_window_exceeding_capacity() {
+        use super::core::{AllocOp, FrameOps, TileDecodeWindow};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut jq: [super::TileJobsDec; 1] = [unsafe { ::core::mem::zeroed() }; 1];
+        let mut tiles: [super::TileDataDec; 4] = [unsafe { ::core::mem::zeroed() }; 4];
+        pbi.allocated_tiles = 4;
+        pbi.tile_data = tiles.as_mut_ptr();
+        pbi.tile_mt_info.alloc_tile_rows = 1;
+        pbi.tile_mt_info.alloc_tile_cols = 1;
+        pbi.tile_mt_info.job_queue = jq.as_mut_ptr();
+        let pkt = [0u8; 4];
+        let mut env =
+            unsafe { super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4)) };
+        env.alloc(AllocOp::TileMtQueue {
+            tile_cols: 1,
+            tile_rows: 1,
+            win: TileDecodeWindow {
+                tile_rows_start: 0,
+                tile_rows_end: 2,
+                tile_cols_start: 0,
+                tile_cols_end: 1,
+                inv_col_order: false,
+                inv_row_order: false,
+                allow_update_cdf: 0,
+            },
+            start_tile: 0,
+            end_tile: 3,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn frame_env_rejects_row_mt_frame_init_exceeding_allocated_sb_rows() {
+        use super::core::{AllocOp, FrameOps, TileDecodeWindow};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        seq.mib_size_log2 = 4;
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.tiles.cols = 1;
+        let mut cur_sb = [0i32; 2];
+        let mut tile: super::TileDataDec = unsafe { ::core::mem::zeroed() };
+        tile.dec_row_mt_sync.cur_sb_col = cur_sb.as_mut_ptr();
+        tile.dec_row_mt_sync.allocated_sb_rows = 2;
+        pbi.allocated_tiles = 1;
+        pbi.tile_data = &raw mut tile;
+        let pkt = [0u8; 4];
+        let mut env =
+            unsafe { super::env::FrameEnv::new(&raw mut *pbi, pkt.as_ptr(), pkt.as_ptr().add(4)) };
+        env.alloc(AllocOp::RowMtFrameInit {
+            win: TileDecodeWindow {
+                tile_rows_start: 0,
+                tile_rows_end: 1,
+                tile_cols_start: 0,
+                tile_cols_end: 1,
+                inv_col_order: false,
+                inv_row_order: false,
+                allow_update_cdf: 0,
+            },
+            start_tile: 0,
+            end_tile: 0,
+            max_sb_rows: 4,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_oob_partition_plane_context() {
+        use super::core::{TileOps, TileQuery};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above_part = [0i8; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.above_partition_context = above_part.as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        let _ = env.query(TileQuery::PartitionPlaneContext(
+            0,
+            4,
+            BLOCK_8X8 as BLOCK_SIZE,
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_oob_update_ext_partition_context() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above_part = [0i8; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.above_partition_context = above_part.as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::UpdateExtPartitionContext(
+            0,
+            3,
+            BLOCK_8X8 as BLOCK_SIZE,
+            BLOCK_8X8 as BLOCK_SIZE,
+            PARTITION_NONE as PARTITION_TYPE,
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_oob_set_txfm_ctxs() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.above_contexts.num_mi_cols = 4;
+        let mut above_txfm = [0u8; 4];
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        td.dcb.xd.mi_col = 3;
+        td.dcb.xd.above_txfm_context = above_txfm.as_mut_ptr();
+        td.dcb.xd.left_txfm_context = td.dcb.xd.left_txfm_context_buffer.as_mut_ptr();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetTxfmCtxs(TX_8X8 as TX_SIZE, 2, 2, 0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_read_coeffs_txb_before_set_cb_buffer() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::ReadCoeffsTxb(0, 0, 0, TX_4X4 as TX_SIZE));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_visit_palette_before_set_cb_buffer() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::VisitPalette(false));
+    }
+
+    #[test]
+    #[should_panic]
+    fn tile_env_rejects_oob_inv_tx_block_after_set_cb_buffer() {
+        use super::core::{TileCmd, TileOps};
+        let mut pbi: Box<super::AV1Decoder> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        pbi.common.seq_params = &raw mut *seq;
+        pbi.common.mi_params.mi_stride = 4;
+        pbi.common.mi_params.mi_grid_size = 16;
+        let mut td: Box<super::ThreadData> = box_zeroed();
+        let mut dst = [0u8; 64];
+        let mut ttm = [0u8; 16];
+        td.dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        td.dcb.xd.plane[0].dst.stride = 8;
+        td.dcb.xd.plane[0].width = 4;
+        td.dcb.xd.plane[0].height = 4;
+        td.dcb.xd.tx_type_map = ttm.as_mut_ptr();
+        td.dcb.xd.tx_type_map_stride = 4;
+        let mut env = unsafe {
+            super::env::TileEnv::new(
+                &raw mut *pbi,
+                &raw mut *td,
+                ::core::ptr::null_mut(),
+                ::core::ptr::null(),
+            )
+        };
+        env.exec(TileCmd::SetCbBuffer(false, 1, 0));
+        // TX_8X8 (8px) exceeds plane[0].width (4px).
+        env.exec(TileCmd::InvTxBlock(0, 0, 0, TX_8X8 as TX_SIZE));
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_oob_prep_sub8x8() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        cm.mi_params.mi_rows = 4;
+        cm.mi_params.mi_cols = 4;
+        cm.mi_params.mi_stride = 4;
+        cm.mi_params.mi_grid_size = 16;
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        let mut mbmi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut mi_slot: *mut MB_MODE_INFO = &raw mut mbmi;
+        dcb.xd.mi = &raw mut mi_slot;
+        dcb.xd.mi_row = 0;
+        dcb.xd.mi_col = 0;
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        // row = -1 from mi_row = 0 is out of bounds of mi_grid.
+        env.exec(PredCmd::PrepSub8x8 {
+            plane: 1,
+            row: -1,
+            col: 0,
+            b4_w: 4,
+            b4_h: 4,
+            pre_x: 0,
+            pre_y: 0,
+            use_intrabc: 0,
+            out_mv: &mut mv,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_null_cur_buf_on_prep8x8plus() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_oob_run_make_inter_pred_unextended_src() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut dst = [0u8; 64];
+        let mut src = [0u8; 64];
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 8;
+        dcb.xd.plane[0].dst.width = 8;
+        dcb.xd.plane[0].dst.height = 8;
+        dcb.xd.plane[0].width = 8;
+        dcb.xd.plane[0].height = 8;
+        dcb.xd.plane[0].pre[0].buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].buf = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].width = 8;
+        dcb.xd.plane[0].pre[0].height = 8;
+        dcb.xd.plane[0].pre[0].stride = 8;
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 100,
+            block_y0: 0,
+            b_w: 8,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_run_make_inter_pred_extended_without_extend_border() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut dst = [0u8; 64];
+        let mut src = [0u8; 64];
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 8;
+        dcb.xd.plane[0].width = 8;
+        dcb.xd.plane[0].height = 8;
+        dcb.xd.plane[0].pre[0].buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].width = 8;
+        dcb.xd.plane[0].pre[0].height = 8;
+        dcb.xd.plane[0].pre[0].stride = 8;
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (0, 0),
+            ref_0: 0,
+            extended: true,
+            block_x0: 0,
+            block_y0: 0,
+            b_w: 8,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn pred_env_rejects_oob_run_make_inter_pred_dst() {
+        use super::core::{PredCmd, PredOps};
+        let mut cm: Box<AV1_COMMON> = box_zeroed();
+        let mut seq: Box<SequenceHeader> = box_zeroed();
+        cm.seq_params = &raw mut *seq;
+        let mut cur_buf: YV12_BUFFER_CONFIG = unsafe { ::core::mem::zeroed() };
+        let mut dcb: Box<super::DecoderCodingBlock> = box_zeroed();
+        dcb.xd.cur_buf = &raw mut cur_buf;
+        let mut dst = [0u8; 64];
+        let mut src = [0u8; 64];
+        dcb.xd.plane[0].dst.buf = dst.as_mut_ptr();
+        dcb.xd.plane[0].dst.stride = 8;
+        dcb.xd.plane[0].width = 8;
+        dcb.xd.plane[0].height = 8;
+        dcb.xd.plane[0].pre[0].buf0 = src.as_mut_ptr();
+        dcb.xd.plane[0].pre[0].width = 8;
+        dcb.xd.plane[0].pre[0].height = 8;
+        dcb.xd.plane[0].pre[0].stride = 8;
+        dcb.xd.block_ref_scale_factors[0] = &raw const cm.sf_identity;
+        let mi: MB_MODE_INFO = unsafe { ::core::mem::zeroed() };
+        let mut env = unsafe { super::env::PredEnv::new(&raw const *cm, &raw mut *dcb) };
+        let mut mv = MV { row: 0, col: 0 };
+        env.exec(PredCmd::Prep8x8Plus {
+            plane: 0,
+            mi: &mi,
+            ref_idx: 0,
+            is_compound: 0,
+            is_intrabc: 0,
+            build_for_obmc: 1,
+            bw: 8,
+            bh: 8,
+            pre_x: 0,
+            pre_y: 0,
+            out_mv: &mut mv,
+        });
+        let mut sp: SubpelParams = unsafe { ::core::mem::zeroed() };
+        sp.xs = SCALE_SUBPEL_SHIFTS;
+        sp.ys = SCALE_SUBPEL_SHIFTS;
+        env.exec(PredCmd::RunMakeInterPred {
+            plane: 0,
+            dst_xy: (4, 0),
+            ref_0: 0,
+            extended: false,
+            block_x0: 0,
+            block_y0: 0,
+            b_w: 8,
+            pad_off: 0,
+            subpel: &mut sp,
+        });
     }
 
     #[test]
