@@ -1140,9 +1140,17 @@ mod env {
             let (n32, n64) = (::core::ptr::null_mut(), ::core::ptr::null_mut());
             let (rt, dt) = (&raw mut t.rate, &raw mut t.dist);
             let (sk, ss) = (&raw mut t.skip_txfm, &raw mut t.sse);
-            // SAFETY: `bsize == self.bsize` and plane bounds checked above; `self.cpi`, `self.x`, and `self.orig_dst` are valid for `self.bsize` per `new`.
+            // SAFETY: `bsize == self.bsize` and `0 <= plane_from <= plane_to < MAX_MB_PLANE`
+            // are checked above; both plane bounds are checked against `av1_num_planes(cm)`
+            // below before touching plane buffers; `self.cpi`, `self.x`, and `self.orig_dst`
+            // are valid for `self.bsize` per `new`.
             unsafe {
                 let (cm, xd) = (&raw const (*self.cpi).common, &raw mut (*self.x).e_mbd);
+                let np = av1_num_planes(cm);
+                assert!(
+                    pf < np && pt < np,
+                    "eval_model_rd plane exceeds av1_num_planes"
+                );
                 let (r, c) = (*(&raw const (*xd).mi_row), *(&raw const (*xd).mi_col));
                 if is_skip_build_pred == 0 {
                     av1_enc_build_inter_predictor(cm, xd, r, c, self.orig_dst, bs, pf, pt);
@@ -1646,6 +1654,24 @@ mod tests {
         let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
         let mut b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
         let _ = b.eval_model_rd(BLOCK_16X16, 0, MAX_MB_PLANE, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "eval_model_rd plane exceeds av1_num_planes")]
+    fn raw_interp_backend_rejects_chroma_eval_on_monochrome() {
+        let mut seq: SequenceHeader = unsafe { ::core::mem::zeroed() };
+        seq.monochrome = 1;
+        let mut x = Box::<MACROBLOCK>::new_uninit();
+        let mut cpi = Box::<AV1_COMP>::new_uninit();
+        // SAFETY: `cpi` points to allocated storage; initialize only `common.seq_params`
+        // read by `av1_num_planes` before `eval_model_rd` panics.
+        unsafe {
+            *(&raw mut (*cpi.as_mut_ptr()).common.seq_params) = &raw mut seq;
+        }
+        let tmp: BUFFER_SET = unsafe { ::core::mem::zeroed() };
+        let mut stats: [INTERPOLATION_FILTER_STATS; 128] = unsafe { ::core::mem::zeroed() };
+        let mut b = make_dummy_raw_backend(&mut x, &cpi, &tmp, &tmp, &mut stats);
+        let _ = b.eval_model_rd(BLOCK_16X16, 1, 2, 1);
     }
 
     #[test]

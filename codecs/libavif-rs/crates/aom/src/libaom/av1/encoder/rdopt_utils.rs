@@ -17,7 +17,7 @@ use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::common::blockd::{
     av1_get_block_dimensions, have_newmv_in_inter_mode, is_inter_mode, mbmi_has_second_ref,
-    mbmi_is_global_mv_block, mbmi_is_inter,
+    mbmi_is_inter,
 };
 use crate::av1::common::cfl::is_cfl_allowed;
 use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels_log2_lookup};
@@ -2383,6 +2383,13 @@ pub(crate) mod core_impl {
                 .enable_winner_mode_for_tx_size_srch,
         };
         is_winner_mode_processing_enabled(&input)
+    }
+
+    #[inline]
+    fn mbmi_is_global_mv_block(mbmi: &MB_MODE_INFO, wmtype: TransformationType) -> bool {
+        matches!(mbmi.mode as u32, GLOBALMV | GLOBAL_GLOBALMV)
+            && (wmtype as i32) > TRANSLATION as i32
+            && block_size_wide[mbmi.bsize as usize].min(block_size_high[mbmi.bsize as usize]) >= 8
     }
 
     #[inline]

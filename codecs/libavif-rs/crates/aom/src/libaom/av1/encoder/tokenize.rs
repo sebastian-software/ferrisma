@@ -14,7 +14,7 @@
 
 use crate::aom_mem::aom_mem::aom_free;
 use crate::av1::common::av1_common_int::av1_num_planes;
-use crate::av1::common::blockd::av1_reset_entropy_context;
+use crate::av1::common::blockd::{av1_get_block_dimensions, av1_reset_entropy_context};
 use crate::av1::encoder::encodetxb::{av1_record_txb_context, av1_update_and_record_txb_context};
 use crate::av1::encoder::types::*;
 use crate::types::*;
@@ -27,7 +27,7 @@ pub(crate) mod core_impl {
 
     use crate::aom_dsp::prob::update_cdf_slice;
     use crate::av1::common::blockd::{
-        av1_get_adjusted_tx_size, av1_get_max_uv_txsize, av1_get_txb_size_index, block_dimensions,
+        av1_get_adjusted_tx_size, av1_get_max_uv_txsize, av1_get_txb_size_index,
         get_plane_block_size,
     };
     use crate::av1::common::common_data::{
@@ -488,15 +488,6 @@ pub(crate) mod core_impl {
             inter_tx_size,
         }
     }
-    pub(super) fn color_map_dims_from_xd(
-        bsize: BLOCK_SIZE,
-        plane: i32,
-        xd: &MACROBLOCKD,
-    ) -> (usize, usize, usize, usize) {
-        let dims = block_dimensions(bsize, plane, xd);
-        color_map_dims(dims.rows_within_bounds, dims.cols_within_bounds, dims.width)
-    }
-
     pub(super) fn run_sb_vartx_planes(
         bsize: BLOCK_SIZE,
         mbmi_bsize: BLOCK_SIZE,
@@ -572,7 +563,17 @@ pub unsafe extern "C-unwind" fn av1_cost_color_map(
     }
     let (xd, p) = (&raw const (*x).e_mbd, plane as usize);
     let n = (*(&raw const (**(*(&raw const (*xd).mi))).palette_mode_info.palette_size))[p] as usize;
-    let (rows, cols, st, len) = core_impl::color_map_dims_from_xd(bsize, plane, &*xd);
+    let (mut pw, mut r, mut c) = (0, 0, 0);
+    av1_get_block_dimensions(
+        bsize,
+        plane,
+        xd,
+        &raw mut pw,
+        core::ptr::null_mut(),
+        &raw mut r,
+        &raw mut c,
+    );
+    let (rows, cols, st, len) = core_impl::color_map_dims(r, c, pw);
     let map = core::slice::from_raw_parts(*(&raw const (*xd).plane[p].color_index_map), len);
     let mc = &raw const (*x).mode_costs;
     let cost: &[[[i32; 8]; 5]] = if plane != 0 {
@@ -603,7 +604,17 @@ pub unsafe extern "C-unwind" fn av1_tokenize_color_map(
     }
     let (xd, p) = (&raw const (*x).e_mbd, plane as usize);
     let n = (*(&raw const (**(*(&raw const (*xd).mi))).palette_mode_info.palette_size))[p] as usize;
-    let (rows, cols, st, len) = core_impl::color_map_dims_from_xd(bsize, plane, &*xd);
+    let (mut pw, mut r, mut c) = (0, 0, 0);
+    av1_get_block_dimensions(
+        bsize,
+        plane,
+        xd,
+        &raw mut pw,
+        core::ptr::null_mut(),
+        &raw mut r,
+        &raw mut c,
+    );
+    let (rows, cols, st, len) = core_impl::color_map_dims(r, c, pw);
     let map = core::slice::from_raw_parts(*(&raw const (*xd).plane[p].color_index_map), len);
     let toks = core::slice::from_raw_parts_mut((*t).cast(), rows * cols);
     let tc = *(&raw const (*xd).tile_ctx);
@@ -845,8 +856,7 @@ mod tests {
                                 &raw mut c,
                             );
                         }
-                        let (rows, cols, stride, len) =
-                            core_impl::color_map_dims_from_xd(bsize, plane, &xd);
+                        let (rows, cols, stride, len) = core_impl::color_map_dims(r, c, w);
                         assert_eq!(
                             rows, r as usize,
                             "rows mismatch bs={bs_idx} p={plane} ss=({ss_x},{ss_y})"
@@ -876,14 +886,24 @@ mod tests {
         xd.mb_to_right_edge = 64;
         xd.plane[1].subsampling_x = 1;
         xd.plane[1].subsampling_y = 1;
-        assert_eq!(
-            core_impl::color_map_dims_from_xd(BLOCK_4X16, 1, &xd),
-            (8, 4, 4, 32)
-        );
-        assert_eq!(
-            core_impl::color_map_dims_from_xd(BLOCK_16X4, 1, &xd),
-            (4, 8, 8, 32)
-        );
+        let query_dims = |bsize: BLOCK_SIZE| -> (usize, usize, usize, usize) {
+            let (mut w, mut r, mut c) = (0, 0, 0);
+            // SAFETY: `xd` is initialized and out pointers are valid.
+            unsafe {
+                av1_get_block_dimensions(
+                    bsize,
+                    1,
+                    &raw const xd,
+                    &raw mut w,
+                    core::ptr::null_mut(),
+                    &raw mut r,
+                    &raw mut c,
+                );
+            }
+            core_impl::color_map_dims(r, c, w)
+        };
+        assert_eq!(query_dims(BLOCK_4X16), (8, 4, 4, 32));
+        assert_eq!(query_dims(BLOCK_16X4), (4, 8, 8, 32));
     }
 
     #[cfg(all(not(miri), feature = "encode"))]
