@@ -1198,11 +1198,12 @@ pub unsafe extern "C-unwind" fn aom_fft32x32_float_c(
     run_fft_2d::<32, 1024, core::Fft32>(input, temp, output);
 }
 
-// SAFETY: caller guarantees `input` holds initialized half-spectrum complex
-// entries for `y in 0..n, x in 0..=n/2` at row stride `2 * n`, `temp` and
-// `output` are disjoint `n * n`-float writable buffers satisfying the provided
-// callback pointers `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`,
-// with `vec_size > 0`.
+// SAFETY: caller guarantees `input` holds initialized edge entries for
+// `y in 0..=n/2, x in 0..=n/2` (`n + 2` floats per row at stride `2 * n`) and
+// interior entries for `y in 0..n, x in 1..n/2` (`n` floats per row at stride
+// `2 * n`), `temp` and `output` are disjoint `n * n`-float writable buffers
+// satisfying `fft_single`, `fft_multi`, `ifft_multi`, and `transpose`, with
+// `vec_size > 0`.
 pub unsafe extern "C-unwind" fn aom_ifft_2d_gen(
     inp: *const f32,
     tmp: *mut f32,
@@ -1216,10 +1217,11 @@ pub unsafe extern "C-unwind" fn aom_ifft_2d_gen(
 ) {
     let (fs, fm, im, tr) = (fs.unwrap(), fm.unwrap(), im.unwrap(), tr.unwrap());
     let (nu, n2) = (n as usize, (n as usize) * (n as usize));
-    let pl = Plane2D::from_raw(inp, (2 * nu) as isize, 2 * (nu / 2 + 1), nu);
-    core::ifft_gen_pack_dc_nyquist(pl, slm(out, n2), nu);
+    let edges = Plane2D::from_raw(inp, (2 * nu) as isize, nu + 2, nu / 2 + 1);
+    let interior = Plane2D::from_raw(inp, (2 * nu) as isize, nu, nu);
+    core::ifft_gen_pack_dc_nyquist(edges, slm(out, n2), nu);
     core::for_step(0, 2, vs, |i| im(out.offset(i), tmp.offset(i), n));
-    core::ifft_gen_pack_interior(pl, slm(out, n2), nu);
+    core::ifft_gen_pack_interior(interior, slm(out, n2), nu);
     core::for_step(2, vs, 1, |y| fs(out.offset(y), tmp.offset(y), n));
     core::for_step(vs.max(2), n, vs, |y| fm(out.offset(y), tmp.offset(y), n));
     core::ifft_gen_combine_halves(sl(tmp, n2), slm(out, n2), nu);
@@ -1367,5 +1369,66 @@ mod tests {
             aom_fft1d_8_float(ptr, ptr, 1);
         }
         assert_eq!(inp, out_sep);
+    }
+
+    #[test]
+    fn ifft_2d_gen_n4_exact_28_float_input_matches_ifft4x4() {
+        unsafe extern "C-unwind" fn ifft1d_4_cb(i: *const f32, o: *mut f32, s: i32) {
+            let inp = ::core::array::from_fn(|k| *i.offset(k as isize * s as isize));
+            let out = core::ifft1d_4(inp);
+            for (k, &v) in out.iter().enumerate() {
+                *o.offset(k as isize * s as isize) = v;
+            }
+        }
+        unsafe extern "C-unwind" fn transpose_cb(i: *const f32, o: *mut f32, n: i32) {
+            let nu = n as usize;
+            for y in 0..nu {
+                for x in 0..nu {
+                    *o.add(x * nu + y) = *i.add(y * nu + x);
+                }
+            }
+        }
+
+        let mut src = [0.0f32; 16];
+        for (i, v) in src.iter_mut().enumerate() {
+            *v = ((i * 23 + 7) % 31) as f32 * 0.5 - 7.5;
+        }
+        let mut temp_ref = [0.0f32; 16];
+        let mut freq = [0.0f32; 32];
+        let mut expected = [0.0f32; 16];
+        // SAFETY: valid 4x4 forward/inverse FFT buffers.
+        unsafe {
+            aom_fft4x4_float_c(src.as_ptr(), temp_ref.as_mut_ptr(), freq.as_mut_ptr());
+            aom_ifft4x4_float_c(freq.as_ptr(), temp_ref.as_mut_ptr(), expected.as_mut_ptr());
+        }
+
+        // Allocate strictly 28 floats (highest index read by C at n=4 is 27:
+        // edges `0..=2` x `0..6` -> max 21, interior `0..4` x `0..4` -> max 27).
+        let tight: Vec<f32> = freq[..28].to_vec();
+        let mut temp = [0.0f32; 16];
+        let mut out = [0.0f32; 16];
+        // SAFETY: `tight` covers all 28 floats read at `n = 4`; `temp` and `out`
+        // are disjoint 16-float buffers.
+        unsafe {
+            aom_ifft_2d_gen(
+                tight.as_ptr(),
+                temp.as_mut_ptr(),
+                out.as_mut_ptr(),
+                4,
+                Some(aom_fft1d_4_float),
+                Some(aom_fft1d_4_float),
+                Some(ifft1d_4_cb),
+                Some(transpose_cb),
+                1,
+            );
+        }
+        assert_eq!(out, expected);
+        for (i, (&got, &orig)) in out.iter().zip(&src).enumerate() {
+            assert!(
+                (got / 16.0 - orig).abs() < 1e-3,
+                "idx={i}: expected {orig}, got {}",
+                got / 16.0
+            );
+        }
     }
 }
