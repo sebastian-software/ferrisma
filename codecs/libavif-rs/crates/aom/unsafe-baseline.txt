@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 149473 111057
+lines 152319 107462
 module api.rs 0 0 forbid
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -267,14 +267,14 @@ module simd/aom_dsp/x86/variance_sse2.rs 46 0
 module simd/aom_ports/aarch64_cpudetect.rs 0 0 forbid
 module simd/av1/common/arm/av1_inv_txfm_neon.rs 5 0
 module simd/av1/common/arm/av1_txfm_neon.rs 1 0
-module simd/av1/common/arm/cdef_block_neon.rs 19 19
-module simd/av1/common/arm/cfl_neon.rs 32 32
+module simd/av1/common/arm/cdef_block_neon.rs 6 0
+module simd/av1/common/arm/cfl_neon.rs 17 0
 module simd/av1/common/arm/highbd_inv_txfm_neon.rs 22 0
-module simd/av1/common/arm/highbd_reconintra_neon.rs 2 2
-module simd/av1/common/arm/highbd_wiener_convolve_neon.rs 9 9
-module simd/av1/common/arm/reconintra_neon.rs 4 4
-module simd/av1/common/arm/selfguided_neon.rs 23 23
-module simd/av1/common/arm/wiener_convolve_neon.rs 10 10
+module simd/av1/common/arm/highbd_reconintra_neon.rs 2 0
+module simd/av1/common/arm/highbd_wiener_convolve_neon.rs 1 0
+module simd/av1/common/arm/reconintra_neon.rs 3 0
+module simd/av1/common/arm/selfguided_neon.rs 3 0
+module simd/av1/common/arm/wiener_convolve_neon.rs 1 0
 module simd/av1/common/av1_txfm.rs 0 0 forbid
 module simd/av1/common/inv_txfm_tables.rs 0 0 forbid
 module simd/av1/common/x86/av1_inv_txfm_avx2.rs 34 0
