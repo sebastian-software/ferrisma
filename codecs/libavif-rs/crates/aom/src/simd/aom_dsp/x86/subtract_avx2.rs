@@ -41,6 +41,46 @@ fn subtract32_vec_avx2(s: __m256i, p: __m256i) -> (__m256i, __m256i) {
     )
 }
 
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+fn subtract_block_core_avx2(
+    rows: i32,
+    cols: i32,
+    mut load16_src: impl FnMut(isize) -> __m128i,
+    mut load16_pred: impl FnMut(isize) -> __m128i,
+    mut store16_diff: impl FnMut(isize, __m256i),
+    mut load32_src: impl FnMut(isize, usize) -> __m256i,
+    mut load32_pred: impl FnMut(isize, usize) -> __m256i,
+    mut store32_diff: impl FnMut(isize, usize, __m256i),
+    fallback: impl FnOnce(),
+) {
+    match cols {
+        16 => {
+            for r in 0..rows.max(0) as isize {
+                let s = load16_src(r);
+                let p = load16_pred(r);
+                store16_diff(r, subtract16_vec_avx2(s, p));
+            }
+        }
+        32 | 64 | 128 => {
+            let chunks = (cols / 32) as usize;
+            for r in 0..rows.max(0) as isize {
+                for c in 0..chunks {
+                    let off = c * 32;
+                    let s = load32_src(r, off);
+                    let p = load32_pred(r, off);
+                    let (d0, d1) = subtract32_vec_avx2(s, p);
+                    store32_diff(r, off, d0);
+                    store32_diff(r, off + 16, d1);
+                }
+            }
+        }
+        // Upstream: aom_subtract_block_sse2() (NASM only, see above).
+        _ => fallback(),
+    }
+}
+
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C-unwind" fn aom_subtract_block_avx2(
@@ -57,43 +97,15 @@ pub unsafe extern "C-unwind" fn aom_subtract_block_avx2(
     // initialized rows of `cols` `u8` samples at `src_stride`/`pred_stride`, and `diff_ptr`
     // points to `rows` writable rows of `cols` `i16` slots at `diff_stride` (32-byte aligned per
     // row for `cols` in `{16, 32, 64, 128}`) not overlapping `src_ptr` or `pred_ptr`.
-    match cols {
-        16 => {
-            for r in 0..rows.max(0) as isize {
-                let s = _mm_lddqu_si128(src_ptr.offset(r * src_stride) as *const __m128i);
-                let p = _mm_lddqu_si128(pred_ptr.offset(r * pred_stride) as *const __m128i);
-                _mm256_store_si256(
-                    diff_ptr.offset(r * diff_stride) as *mut __m256i,
-                    subtract16_vec_avx2(s, p),
-                );
-            }
-        }
-        32 | 64 | 128 => {
-            let chunks = (cols / 32) as usize;
-            for r in 0..rows.max(0) as isize {
-                let src_row = src_ptr.offset(r * src_stride);
-                let pred_row = pred_ptr.offset(r * pred_stride);
-                let diff_row = diff_ptr.offset(r * diff_stride);
-                for c in 0..chunks {
-                    let off = c * 32;
-                    let s = _mm256_lddqu_si256(src_row.add(off) as *const __m256i);
-                    let p = _mm256_lddqu_si256(pred_row.add(off) as *const __m256i);
-                    let (d0, d1) = subtract32_vec_avx2(s, p);
-                    _mm256_store_si256(diff_row.add(off) as *mut __m256i, d0);
-                    _mm256_store_si256(diff_row.add(off + 16) as *mut __m256i, d1);
-                }
-            }
-        }
-        // Upstream: aom_subtract_block_sse2() (NASM only, see above).
-        _ => aom_subtract_block_c(
-            rows,
-            cols,
-            diff_ptr,
-            diff_stride,
-            src_ptr,
-            src_stride,
-            pred_ptr,
-            pred_stride,
-        ),
-    }
+    subtract_block_core_avx2(
+        rows,
+        cols,
+        |r| _mm_lddqu_si128(src_ptr.offset(r * src_stride) as *const __m128i),
+        |r| _mm_lddqu_si128(pred_ptr.offset(r * pred_stride) as *const __m128i),
+        |r, v| _mm256_store_si256(diff_ptr.offset(r * diff_stride) as *mut __m256i, v),
+        |r, off| _mm256_lddqu_si256(src_ptr.offset(r * src_stride).add(off) as *const __m256i),
+        |r, off| _mm256_lddqu_si256(pred_ptr.offset(r * pred_stride).add(off) as *const __m256i),
+        |r, off, v| _mm256_store_si256(diff_ptr.offset(r * diff_stride).add(off) as *mut __m256i, v),
+        || aom_subtract_block_c(rows, cols, diff_ptr, diff_stride, src_ptr, src_stride, pred_ptr, pred_stride),
+    );
 }

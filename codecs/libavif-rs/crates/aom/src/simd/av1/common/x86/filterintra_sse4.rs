@@ -91,31 +91,38 @@ fn pack_below_4x2_sse4_1(prev_r1: u32, cur_r1: u32, prev_r2: u32, prev_r3: u32) 
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn filter_4xh_sse4_1(
-    dst: *mut u8,
-    stride: isize,
-    above: *const u8,
-    left: *const u8,
+fn read_le_u32(s: &[u8]) -> u32 {
+    u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn read_le_i64(s: &[u8]) -> i64 {
+    i64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn filter_4xh_core_sse4_1(
+    above_m1: &[u8],
+    left: &[u8],
     taps: &[__m128i; 4],
     height: usize,
+    mut store_u32: impl FnMut(usize, usize, u32),
 ) {
-    // SAFETY: caller guarantees `height` is in `{4, 8, 16}`, `above` is readable and initialized
-    // for `-1..4`, `left` is readable and initialized for `0..height`, and `dst` has `height`
-    // writable rows of 4 `u8` samples at `stride`.
-    let above_m1 = above.offset(-1);
-    let top = _mm_cvtsi32_si128((above_m1 as *const i32).read_unaligned());
-    let mut pixels = _mm_insert_epi8::<4>(top, *above_m1.add(4) as i8 as i32);
+    let top = _mm_cvtsi32_si128(read_le_u32(above_m1) as i32);
+    let mut pixels = _mm_insert_epi8::<4>(top, above_m1[4] as i8 as i32);
     let mut left_v = if height == 4 {
-        _mm_cvtsi32_si128((left as *const i32).read_unaligned())
+        _mm_cvtsi32_si128(read_le_u32(left) as i32)
     } else {
-        _mm_cvtsi64_si128((left as *const i64).read_unaligned())
+        _mm_cvtsi64_si128(read_le_i64(left))
     };
     left_v = _mm_slli_si128::<5>(left_v);
 
     pixels = _mm_shuffle_epi32::<DUPLICATE_FIRST_HALF>(_mm_or_si128(left_v, pixels));
     let (r0, mut r1) = filter_4x2_u32_sse4_1(pixels, taps);
-    (dst as *mut u32).write_unaligned(r0);
-    (dst.offset(stride) as *mut u32).write_unaligned(r1);
+    store_u32(0, 0, r0);
+    store_u32(1, 0, r1);
 
     let pixel_order1 = _mm_set1_epi64x(0x0F08070302010006);
 
@@ -124,11 +131,11 @@ unsafe fn filter_4xh_sse4_1(
         pixel_order1,
     );
     let (r2, r3) = filter_4x2_u32_sse4_1(pixels, taps);
-    (dst.offset(2 * stride) as *mut u32).write_unaligned(r2);
-    (dst.offset(3 * stride) as *mut u32).write_unaligned(r3);
+    store_u32(2, 0, r2);
+    store_u32(3, 0, r3);
     r1 = r3;
 
-    let mut y: isize = 4;
+    let mut y: usize = 4;
     if height == 16 {
         left_v = _mm_slli_si128::<1>(left_v);
         let pixel_order2 = _mm_set1_epi64x(0x0F0B0A0302010009);
@@ -138,8 +145,8 @@ unsafe fn filter_4xh_sse4_1(
             pixel_order2,
         );
         let (a, b) = filter_4x2_u32_sse4_1(pixels, taps);
-        (dst.offset(y * stride) as *mut u32).write_unaligned(a);
-        (dst.offset((y + 1) * stride) as *mut u32).write_unaligned(b);
+        store_u32(y, 0, a);
+        store_u32(y + 1, 0, b);
         r1 = b;
         y += 2;
 
@@ -149,10 +156,10 @@ unsafe fn filter_4xh_sse4_1(
             _mm_or_si128(left_v, _mm_cvtsi32_si128(r1 as i32)),
             pixel_order2,
         );
-        left_v = _mm_cvtsi64_si128((left.add(8) as *const i64).read_unaligned());
+        left_v = _mm_cvtsi64_si128(read_le_i64(&left[8..]));
         let (a, b) = filter_4x2_u32_sse4_1(pixels, taps);
-        (dst.offset(y * stride) as *mut u32).write_unaligned(a);
-        (dst.offset((y + 1) * stride) as *mut u32).write_unaligned(b);
+        store_u32(y, 0, a);
+        store_u32(y + 1, 0, b);
         r1 = b;
         y += 2;
 
@@ -163,8 +170,8 @@ unsafe fn filter_4xh_sse4_1(
             pixel_order1,
         );
         let (a, b) = filter_4x2_u32_sse4_1(pixels, taps);
-        (dst.offset(y * stride) as *mut u32).write_unaligned(a);
-        (dst.offset((y + 1) * stride) as *mut u32).write_unaligned(b);
+        store_u32(y, 0, a);
+        store_u32(y + 1, 0, b);
         r1 = b;
         y += 2;
 
@@ -174,8 +181,8 @@ unsafe fn filter_4xh_sse4_1(
             pixel_order1,
         );
         let (a, b) = filter_4x2_u32_sse4_1(pixels, taps);
-        (dst.offset(y * stride) as *mut u32).write_unaligned(a);
-        (dst.offset((y + 1) * stride) as *mut u32).write_unaligned(b);
+        store_u32(y, 0, a);
+        store_u32(y + 1, 0, b);
         r1 = b;
         y += 2;
     }
@@ -187,8 +194,8 @@ unsafe fn filter_4xh_sse4_1(
             pixel_order1,
         );
         let (a, b) = filter_4x2_u32_sse4_1(pixels, taps);
-        (dst.offset(y * stride) as *mut u32).write_unaligned(a);
-        (dst.offset((y + 1) * stride) as *mut u32).write_unaligned(b);
+        store_u32(y, 0, a);
+        store_u32(y + 1, 0, b);
         r1 = b;
         y += 2;
 
@@ -198,8 +205,116 @@ unsafe fn filter_4xh_sse4_1(
             pixel_order1,
         );
         let (a, b) = filter_4x2_u32_sse4_1(pixels, taps);
-        (dst.offset(y * stride) as *mut u32).write_unaligned(a);
-        (dst.offset((y + 1) * stride) as *mut u32).write_unaligned(b);
+        store_u32(y, 0, a);
+        store_u32(y + 1, 0, b);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+#[allow(clippy::too_many_arguments)]
+fn filter_intra_predictor_core_sse4_1(
+    bw: usize,
+    bh: usize,
+    above_m1: &[u8],
+    left: &[u8],
+    mode: usize,
+    mut load_dst_u32: impl FnMut(usize, usize) -> u32,
+    mut load_dst_u8: impl FnMut(usize, usize) -> u8,
+    mut store_dst_u32: impl FnMut(usize, usize, u32),
+) {
+    let taps = load_filter_taps(mode);
+
+    if bw == 4 {
+        filter_4xh_core_sse4_1(above_m1, left, &taps, bh, store_dst_u32);
+        return;
+    }
+
+    let pixel_order1 = _mm_set1_epi64x(0x0F09080403020100);
+    let pixel_order2 = _mm_set1_epi64x(0x0F0A090302010008);
+
+    // Row band y = 0..4.
+    let above8 = _mm_cvtsi64_si128(read_le_i64(above_m1));
+    let mut left_v = _mm_slli_si128::<8>(_mm_cvtsi32_si128(read_le_u32(left) as i32));
+    let pixels = _mm_shuffle_epi8(_mm_or_si128(above8, left_v), pixel_order1);
+    let (mut prev_r0, mut prev_r1) = filter_4x2_u32_sse4_1(pixels, &taps);
+    store_dst_u32(0, 0, prev_r0);
+    store_dst_u32(1, 0, prev_r1);
+
+    left_v = _mm_srli_si128::<1>(left_v);
+    let pixels = _mm_shuffle_epi8(
+        _mm_or_si128(_mm_cvtsi32_si128(prev_r1 as i32), left_v),
+        pixel_order2,
+    );
+    let (mut prev_r2, mut prev_r3) = filter_4x2_u32_sse4_1(pixels, &taps);
+    store_dst_u32(2, 0, prev_r2);
+    store_dst_u32(3, 0, prev_r3);
+
+    let mut x = 4usize;
+    while x < bw {
+        let pixels = pack_7bytes_sse4_1(
+            read_le_u32(&above_m1[x..]),
+            above_m1[x + 4],
+            (prev_r0 >> 24) as u8,
+            (prev_r1 >> 24) as u8,
+        );
+        let (r0, r1) = filter_4x2_u32_sse4_1(pixels, &taps);
+        store_dst_u32(0, x, r0);
+        store_dst_u32(1, x, r1);
+
+        let pixels = pack_below_4x2_sse4_1(prev_r1, r1, prev_r2, prev_r3);
+        let (r2, r3) = filter_4x2_u32_sse4_1(pixels, &taps);
+        store_dst_u32(2, x, r2);
+        store_dst_u32(3, x, r3);
+        prev_r0 = r0;
+        prev_r1 = r1;
+        prev_r2 = r2;
+        prev_r3 = r3;
+        x += 4;
+    }
+
+    let mut y = 4usize;
+    while y < bh {
+        let p_above = _mm_cvtsi32_si128(load_dst_u32(y - 1, 0) as i32);
+        let mut left_v = _mm_slli_si128::<8>(_mm_cvtsi32_si128(read_le_u32(&left[y - 1..]) as i32));
+        left_v = _mm_insert_epi8::<12>(left_v, left[y + 3] as i8 as i32);
+        let pixels = _mm_shuffle_epi8(_mm_or_si128(p_above, left_v), pixel_order2);
+        let (mut prev_r0, mut prev_r1) = filter_4x2_u32_sse4_1(pixels, &taps);
+        store_dst_u32(y, 0, prev_r0);
+        store_dst_u32(y + 1, 0, prev_r1);
+
+        left_v = _mm_srli_si128::<2>(left_v);
+        let pixels = _mm_shuffle_epi8(
+            _mm_or_si128(_mm_cvtsi32_si128(prev_r1 as i32), left_v),
+            pixel_order2,
+        );
+        let (mut prev_r2, mut prev_r3) = filter_4x2_u32_sse4_1(pixels, &taps);
+        store_dst_u32(y + 2, 0, prev_r2);
+        store_dst_u32(y + 3, 0, prev_r3);
+
+        let mut x = 4usize;
+        while x < bw {
+            let pixels = pack_7bytes_sse4_1(
+                load_dst_u32(y - 1, x - 1),
+                load_dst_u8(y - 1, x + 3),
+                (prev_r0 >> 24) as u8,
+                (prev_r1 >> 24) as u8,
+            );
+            let (r0, r1) = filter_4x2_u32_sse4_1(pixels, &taps);
+            store_dst_u32(y, x, r0);
+            store_dst_u32(y + 1, x, r1);
+
+            let pixels = pack_below_4x2_sse4_1(prev_r1, r1, prev_r2, prev_r3);
+            let (r2, r3) = filter_4x2_u32_sse4_1(pixels, &taps);
+            store_dst_u32(y + 2, x, r2);
+            store_dst_u32(y + 3, x, r3);
+            prev_r0 = r0;
+            prev_r1 = r1;
+            prev_r2 = r2;
+            prev_r3 = r3;
+            x += 4;
+        }
+        y += 4;
     }
 }
 
@@ -215,116 +330,17 @@ pub unsafe extern "C-unwind" fn av1_filter_intra_predictor_sse4_1(
     // SAFETY: caller guarantees `tx_size` has `bw, bh <= 32` (multiples of 4), `mode` in `0..5`,
     // `above` is readable and initialized for `-1..bw`, `left` is readable and initialized for
     // `0..bh`, and `dst` has `bh` writable rows of `bw` `u8` samples at `stride` not overlapping
-    // `above` or `left`.
+    // `above` or `left`. Each band `y >= 4` only reads row `y - 1` written by the prior band.
     let bw = tx_size_wide[tx_size as usize] as usize;
     let bh = tx_size_high[tx_size as usize] as usize;
-    let taps = load_filter_taps(mode as usize);
-
-    if bw == 4 {
-        filter_4xh_sse4_1(dst, stride, above, left, &taps, bh);
-        return;
-    }
-
-    let pixel_order1 = _mm_set1_epi64x(0x0F09080403020100);
-    let pixel_order2 = _mm_set1_epi64x(0x0F0A090302010008);
-    let above_m1 = above.offset(-1);
-
-    // Row band y = 0..4.
-    let row0 = dst;
-    let row1 = dst.offset(stride);
-    let row2 = dst.offset(2 * stride);
-    let row3 = dst.offset(3 * stride);
-
-    let above8 = _mm_cvtsi64_si128((above_m1 as *const i64).read_unaligned());
-    let mut left_v = _mm_slli_si128::<8>(_mm_cvtsi32_si128((left as *const i32).read_unaligned()));
-    let pixels = _mm_shuffle_epi8(_mm_or_si128(above8, left_v), pixel_order1);
-    let (mut prev_r0, mut prev_r1) = filter_4x2_u32_sse4_1(pixels, &taps);
-    (row0 as *mut u32).write_unaligned(prev_r0);
-    (row1 as *mut u32).write_unaligned(prev_r1);
-
-    left_v = _mm_srli_si128::<1>(left_v);
-    let pixels = _mm_shuffle_epi8(
-        _mm_or_si128(_mm_cvtsi32_si128(prev_r1 as i32), left_v),
-        pixel_order2,
+    filter_intra_predictor_core_sse4_1(
+        bw,
+        bh,
+        core::slice::from_raw_parts(above.offset(-1), bw + 1),
+        core::slice::from_raw_parts(left, bh),
+        mode as usize,
+        |y, x| (dst.offset(y as isize * stride).add(x) as *const u32).read_unaligned(),
+        |y, x| *dst.offset(y as isize * stride).add(x),
+        |y, x, v| (dst.offset(y as isize * stride).add(x) as *mut u32).write_unaligned(v),
     );
-    let (mut prev_r2, mut prev_r3) = filter_4x2_u32_sse4_1(pixels, &taps);
-    (row2 as *mut u32).write_unaligned(prev_r2);
-    (row3 as *mut u32).write_unaligned(prev_r3);
-
-    let mut x = 4usize;
-    while x < bw {
-        let a_ptr = above_m1.add(x);
-        let pixels = pack_7bytes_sse4_1(
-            (a_ptr as *const u32).read_unaligned(),
-            *a_ptr.add(4),
-            (prev_r0 >> 24) as u8,
-            (prev_r1 >> 24) as u8,
-        );
-        let (r0, r1) = filter_4x2_u32_sse4_1(pixels, &taps);
-        (row0.add(x) as *mut u32).write_unaligned(r0);
-        (row1.add(x) as *mut u32).write_unaligned(r1);
-
-        let pixels = pack_below_4x2_sse4_1(prev_r1, r1, prev_r2, prev_r3);
-        let (r2, r3) = filter_4x2_u32_sse4_1(pixels, &taps);
-        (row2.add(x) as *mut u32).write_unaligned(r2);
-        (row3.add(x) as *mut u32).write_unaligned(r3);
-        prev_r0 = r0;
-        prev_r1 = r1;
-        prev_r2 = r2;
-        prev_r3 = r3;
-        x += 4;
-    }
-
-    let mut y = 4usize;
-    while y < bh {
-        let prev_row = dst.offset((y as isize - 1) * stride);
-        let row0 = dst.offset(y as isize * stride);
-        let row1 = dst.offset((y as isize + 1) * stride);
-        let row2 = dst.offset((y as isize + 2) * stride);
-        let row3 = dst.offset((y as isize + 3) * stride);
-
-        let p_above = _mm_cvtsi32_si128((prev_row as *const i32).read_unaligned());
-        let mut left_v = _mm_slli_si128::<8>(_mm_cvtsi32_si128(
-            (left.add(y - 1) as *const i32).read_unaligned(),
-        ));
-        left_v = _mm_insert_epi8::<12>(left_v, *left.add(y + 3) as i8 as i32);
-        let pixels = _mm_shuffle_epi8(_mm_or_si128(p_above, left_v), pixel_order2);
-        let (mut prev_r0, mut prev_r1) = filter_4x2_u32_sse4_1(pixels, &taps);
-        (row0 as *mut u32).write_unaligned(prev_r0);
-        (row1 as *mut u32).write_unaligned(prev_r1);
-
-        left_v = _mm_srli_si128::<2>(left_v);
-        let pixels = _mm_shuffle_epi8(
-            _mm_or_si128(_mm_cvtsi32_si128(prev_r1 as i32), left_v),
-            pixel_order2,
-        );
-        let (mut prev_r2, mut prev_r3) = filter_4x2_u32_sse4_1(pixels, &taps);
-        (row2 as *mut u32).write_unaligned(prev_r2);
-        (row3 as *mut u32).write_unaligned(prev_r3);
-
-        let mut x = 4usize;
-        while x < bw {
-            let p_ptr = prev_row.add(x - 1);
-            let pixels = pack_7bytes_sse4_1(
-                (p_ptr as *const u32).read_unaligned(),
-                *p_ptr.add(4),
-                (prev_r0 >> 24) as u8,
-                (prev_r1 >> 24) as u8,
-            );
-            let (r0, r1) = filter_4x2_u32_sse4_1(pixels, &taps);
-            (row0.add(x) as *mut u32).write_unaligned(r0);
-            (row1.add(x) as *mut u32).write_unaligned(r1);
-
-            let pixels = pack_below_4x2_sse4_1(prev_r1, r1, prev_r2, prev_r3);
-            let (r2, r3) = filter_4x2_u32_sse4_1(pixels, &taps);
-            (row2.add(x) as *mut u32).write_unaligned(r2);
-            (row3.add(x) as *mut u32).write_unaligned(r3);
-            prev_r0 = r0;
-            prev_r1 = r1;
-            prev_r2 = r2;
-            prev_r3 = r3;
-            x += 4;
-        }
-        y += 4;
-    }
 }
