@@ -12,23 +12,23 @@
 // Ported from upstream/aom/aom_scale/generic/yv12config.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use ::core::mem::MaybeUninit;
+use ::core::ptr::null_mut;
 
 use crate::aom::aom_image::{
     aom_img_metadata_alloc, aom_img_metadata_array_alloc, aom_img_metadata_array_free,
 };
-use crate::aom_dsp::flow_estimation::corner_detect::{
-    av1_alloc_corner_list, av1_free_corner_list, av1_get_corner_list_size,
-};
-use crate::aom_dsp::pyramid::{aom_alloc_pyramid, aom_free_pyramid, aom_get_pyramid_alloc_size};
+use crate::aom_dsp::flow_estimation::corner_detect::{av1_alloc_corner_list, av1_free_corner_list};
+use crate::aom_dsp::pyramid::{aom_alloc_pyramid, aom_free_pyramid};
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
-use crate::platform::c_assert;
 use crate::types::*;
 
 #[forbid(unsafe_code)]
 mod core {
-    use ::core::mem::MaybeUninit;
+    use ::core::ptr::{null_mut, without_provenance_mut};
 
+    use crate::aom_dsp::flow_estimation::corner_detect::av1_get_corner_list_size;
+    use crate::aom_dsp::pyramid::aom_get_pyramid_alloc_size;
+    use crate::platform::c_assert;
     use crate::types::{
         yv12_buffer_config_buffers, yv12_buffer_config_crop_heights,
         yv12_buffer_config_crop_widths, yv12_buffer_config_heights,
@@ -116,7 +116,6 @@ mod core {
         {
             return None;
         }
-        // Only support allocating buffers whose border is a multiple of 32.
         if (border & 0x1f) != 0 {
             return None;
         }
@@ -193,6 +192,65 @@ mod core {
         })
     }
 
+    pub(super) fn prepare_realloc_layout(
+        width: i32,
+        height: i32,
+        ss_x: i32,
+        ss_y: i32,
+        use_highbitdepth: i32,
+        border: i32,
+        byte_alignment: i32,
+        alloc_pyramid: bool,
+        alloc_y_plane_only: bool,
+    ) -> Option<FrameBufferLayout> {
+        let extra = if alloc_pyramid {
+            let pyramid_sz =
+                aom_get_pyramid_alloc_size(width, height, use_highbitdepth != 0) as u64;
+            let corner_sz = av1_get_corner_list_size() as u64;
+            pyramid_sz.checked_add(corner_sz)?
+        } else {
+            0
+        };
+        compute_frame_buffer_layout(
+            width,
+            height,
+            ss_x,
+            ss_y,
+            use_highbitdepth,
+            border,
+            byte_alignment,
+            alloc_y_plane_only,
+            extra,
+        )
+    }
+
+    pub(super) fn validate_ext_fb_target(
+        layout: &FrameBufferLayout,
+        fb_is_null: bool,
+    ) -> Option<usize> {
+        let external_frame_size = layout.external_frame_size?;
+        c_assert!(
+            !fb_is_null,
+            c"fb != NULL",
+            c"upstream/aom/aom_scale/generic/yv12config.c",
+            102,
+            c"realloc_frame_buffer_aligned"
+        );
+        (!fb_is_null).then_some(external_frame_size)
+    }
+
+    pub(super) fn align_ext_fb_base(
+        fb_data: *mut u8,
+        fb_size: usize,
+        external_frame_size: usize,
+    ) -> Option<*mut u8> {
+        if fb_data.is_null() || fb_size < external_frame_size {
+            return None;
+        }
+        let delta = align_up_delta(fb_data.addr(), BUFFER_ALLOC_ALIGN);
+        Some(fb_data.wrapping_add(delta))
+    }
+
     pub(super) fn compute_8bit_plane_offsets(
         base_addr: usize,
         layout: &FrameBufferLayout,
@@ -227,8 +285,6 @@ mod core {
         Some(PlaneOffsets { y, uv })
     }
 
-    /// Computes `CONVERT_TO_BYTEPTR`-encoded half-addresses for high-bit-depth
-    /// plane pointers without invoking out-of-bounds pointer arithmetic.
     pub(super) fn compute_highbd_half_addrs(
         base_addr: usize,
         layout: &FrameBufferLayout,
@@ -259,9 +315,26 @@ mod core {
         Some(PlaneOffsets { y, uv })
     }
 
-    #[inline]
-    pub(super) fn zero_yv12_alloc(buf: &mut [MaybeUninit<u8>]) {
-        buf.fill(MaybeUninit::new(0));
+    pub(super) fn compute_plane_ptrs(
+        base: *mut u8,
+        layout: &FrameBufferLayout,
+    ) -> Option<(*mut u8, *mut u8, *mut u8)> {
+        if base.is_null() {
+            return Some((null_mut(), null_mut(), null_mut()));
+        }
+        if layout.high_bit_depth {
+            let addrs = compute_highbd_half_addrs(base.expose_provenance(), layout)?;
+            let (u, v) = addrs.uv.map_or((null_mut(), null_mut()), |(u, v)| {
+                (without_provenance_mut(u), without_provenance_mut(v))
+            });
+            Some((without_provenance_mut(addrs.y), u, v))
+        } else {
+            let offs = compute_8bit_plane_offsets(base.addr(), layout)?;
+            let (u, v) = offs.uv.map_or((null_mut(), null_mut()), |(u, v)| {
+                (base.wrapping_add(u), base.wrapping_add(v))
+            });
+            Some((base.wrapping_add(offs.y), u, v))
+        }
     }
 
     pub(super) fn apply_layout_fields(
@@ -319,6 +392,51 @@ mod core {
         };
         ybf.use_external_reference_buffers = 0;
     }
+
+    pub(super) fn realloc_flow(
+        ybf_null: bool,
+        g: [i32; 7],
+        pyr: bool,
+        yo: bool,
+        has_cb: bool,
+        cur_alloc_sz: usize,
+        mut acquire_buf: impl FnMut(bool, &FrameBufferLayout) -> Option<*mut u8>,
+        mut apply_and_extras: impl FnMut(&FrameBufferLayout, *mut u8, *mut u8, *mut u8, bool) -> bool,
+    ) -> i32 {
+        const ERR: i32 = crate::types::AOM_CODEC_MEM_ERROR as i32;
+        if ybf_null {
+            return ERR;
+        }
+        let Some(l) = prepare_realloc_layout(g[0], g[1], g[2], g[3], g[4], g[5], g[6], pyr, yo)
+        else {
+            return ERR;
+        };
+        let need_alloc = has_cb || l.frame_size > cur_alloc_sz;
+        let Some(base) = acquire_buf(need_alloc, &l) else {
+            return ERR;
+        };
+        let Some((yb, ub, vb)) = compute_plane_ptrs(base, &l) else {
+            return ERR;
+        };
+        if !apply_and_extras(&l, yb, ub, vb, pyr) {
+            return ERR;
+        }
+        0
+    }
+
+    pub(super) fn copy_metadata_flow(
+        dst_sz: usize,
+        mut clone_entry: impl FnMut(usize) -> bool,
+        mut on_fail: impl FnMut(),
+    ) -> i32 {
+        for i in 0..dst_sz {
+            if !clone_entry(i) {
+                on_fail();
+                return -1;
+            }
+        }
+        0
+    }
 }
 
 #[inline]
@@ -343,8 +461,10 @@ pub unsafe extern "C-unwind" fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONF
     if !(*ybf).corners.is_null() {
         av1_free_corner_list((*ybf).corners);
     }
-    aom_remove_metadata_from_frame_buffer(ybf);
-    ::core::ptr::write_bytes(ybf, 0, 1);
+    (
+        aom_remove_metadata_from_frame_buffer(ybf),
+        ::core::ptr::write_bytes(ybf, 0, 1),
+    );
     0
 }
 
@@ -354,173 +474,93 @@ pub unsafe extern "C-unwind" fn aom_free_frame_buffer(ybf: *mut YV12_BUFFER_CONF
 // libaom external frame buffer callback contract for `cb_priv`.
 pub unsafe extern "C-unwind" fn aom_realloc_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
-    width: i32,
-    height: i32,
-    ss_x: i32,
-    ss_y: i32,
-    use_highbitdepth: i32,
-    border: i32,
-    byte_alignment: i32,
+    w: i32,
+    h: i32,
+    sx: i32,
+    sy: i32,
+    hbd: i32,
+    b: i32,
+    align: i32,
     fb: *mut aom_codec_frame_buffer_t,
     cb: aom_get_frame_buffer_cb_fn_t,
-    cb_priv: *mut ::core::ffi::c_void,
-    alloc_pyramid: bool,
-    alloc_y_plane_only: i32,
+    priv_: *mut ::core::ffi::c_void,
+    pyr: bool,
+    yo: i32,
 ) -> i32 {
-    if ybf.is_null() {
-        return AOM_CODEC_MEM_ERROR as i32;
-    }
-
-    let extra_alloc_size = if alloc_pyramid {
-        let pyramid_sz = aom_get_pyramid_alloc_size(width, height, use_highbitdepth != 0) as u64;
-        let corner_sz = av1_get_corner_list_size() as u64;
-        match pyramid_sz.checked_add(corner_sz) {
-            Some(total) => total,
-            None => return AOM_CODEC_MEM_ERROR as i32,
-        }
-    } else {
+    let cur_sz = if ybf.is_null() {
         0
-    };
-
-    let Some(layout) = core::compute_frame_buffer_layout(
-        width,
-        height,
-        ss_x,
-        ss_y,
-        use_highbitdepth,
-        border,
-        byte_alignment,
-        alloc_y_plane_only != 0,
-        extra_alloc_size,
-    ) else {
-        return AOM_CODEC_MEM_ERROR as i32;
-    };
-
-    if let Some(get_fb) = cb {
-        let Some(external_frame_size) = layout.external_frame_size else {
-            return AOM_CODEC_MEM_ERROR as i32;
-        };
-        c_assert!(
-            !fb.is_null(),
-            c"fb != NULL",
-            c"upstream/aom/aom_scale/generic/yv12config.c",
-            102,
-            c"realloc_frame_buffer_aligned"
-        );
-        if fb.is_null() {
-            return AOM_CODEC_MEM_ERROR as i32;
-        }
-        // Do not hold `&mut *ybf` across external callback invocation.
-        if get_fb(cb_priv, external_frame_size, fb) < 0 {
-            return AOM_CODEC_MEM_ERROR as i32;
-        }
-        let fb_data = (*fb).data;
-        let fb_size = (*fb).size;
-        if fb_data.is_null() || fb_size < external_frame_size {
-            return AOM_CODEC_MEM_ERROR as i32;
-        }
-        let align_delta = core::align_up_delta(fb_data.addr(), core::BUFFER_ALLOC_ALIGN);
-        (*ybf).buffer_alloc = fb_data.add(align_delta);
-    } else if layout.frame_size > (*ybf).buffer_alloc_sz {
-        let old_alloc = (*ybf).buffer_alloc;
-        (*ybf).buffer_alloc = ::core::ptr::null_mut();
-        (*ybf).buffer_alloc_sz = 0;
-        aom_free(old_alloc.cast());
-
-        let allocated = aom_memalign(core::BUFFER_ALLOC_ALIGN, layout.frame_size).cast::<u8>();
-        if allocated.is_null() {
-            return AOM_CODEC_MEM_ERROR as i32;
-        }
-        if layout.frame_size > 0 {
-            let uninit = ::core::slice::from_raw_parts_mut(
-                allocated.cast::<MaybeUninit<u8>>(),
-                layout.frame_size,
-            );
-            core::zero_yv12_alloc(uninit);
-        }
-        (*ybf).buffer_alloc = allocated;
-        (*ybf).buffer_alloc_sz = layout.frame_size;
-    }
-
-    let base = (*ybf).buffer_alloc;
-    let (y_buffer, u_buffer, v_buffer) = if base.is_null() {
-        (
-            ::core::ptr::null_mut(),
-            ::core::ptr::null_mut(),
-            ::core::ptr::null_mut(),
-        )
-    } else if layout.high_bit_depth {
-        // Expose `base` provenance so downstream `CONVERT_TO_SHORTPTR`
-        // (`(addr << 1) as *mut u16`) recovers valid provenance for the
-        // `u16` buffer without performing out-of-bounds `.offset()` on halved
-        // addresses.
-        let base_addr = base.expose_provenance();
-        let Some(addrs) = core::compute_highbd_half_addrs(base_addr, &layout) else {
-            return AOM_CODEC_MEM_ERROR as i32;
-        };
-        let y_ptr = ::core::ptr::without_provenance_mut(addrs.y);
-        let (u_ptr, v_ptr) = match addrs.uv {
-            Some((u, v)) => (
-                ::core::ptr::without_provenance_mut(u),
-                ::core::ptr::without_provenance_mut(v),
-            ),
-            None => (::core::ptr::null_mut(), ::core::ptr::null_mut()),
-        };
-        (y_ptr, u_ptr, v_ptr)
     } else {
-        let Some(offsets) = core::compute_8bit_plane_offsets(base.addr(), &layout) else {
-            return AOM_CODEC_MEM_ERROR as i32;
-        };
-        let y_ptr = base.add(offsets.y);
-        let (u_ptr, v_ptr) = match offsets.uv {
-            Some((u, v)) => (base.add(u), base.add(v)),
-            None => (::core::ptr::null_mut(), ::core::ptr::null_mut()),
-        };
-        (y_ptr, u_ptr, v_ptr)
+        (*ybf).buffer_alloc_sz
     };
-
-    core::apply_layout_fields(&mut *ybf, &layout, y_buffer, u_buffer, v_buffer);
-
-    if !(*ybf).y_pyramid.is_null() {
-        let old_pyramid = (*ybf).y_pyramid;
-        (*ybf).y_pyramid = ::core::ptr::null_mut();
-        aom_free_pyramid(old_pyramid);
-    }
-    if !(*ybf).corners.is_null() {
-        let old_corners = (*ybf).corners;
-        (*ybf).corners = ::core::ptr::null_mut();
-        av1_free_corner_list(old_corners);
-    }
-    if alloc_pyramid {
-        let pyramid = aom_alloc_pyramid(width, height, use_highbitdepth != 0);
-        if pyramid.is_null() {
-            return AOM_CODEC_MEM_ERROR as i32;
-        }
-        let corners = av1_alloc_corner_list();
-        if corners.is_null() {
-            aom_free_pyramid(pyramid);
-            return AOM_CODEC_MEM_ERROR as i32;
-        }
-        (*ybf).y_pyramid = pyramid;
-        (*ybf).corners = corners;
-    }
-    (*ybf).corrupted = 0;
-    0
+    core::realloc_flow(
+        ybf.is_null(),
+        [w, h, sx, sy, hbd, b, align],
+        pyr,
+        yo != 0,
+        cb.is_some(),
+        cur_sz,
+        |need, l| {
+            if let Some(get_fb) = cb {
+                let sz = core::validate_ext_fb_target(l, fb.is_null())?;
+                if get_fb(priv_, sz, fb) < 0 {
+                    return None;
+                }
+                (*ybf).buffer_alloc = core::align_ext_fb_base((*fb).data, (*fb).size, sz)?;
+            } else if need {
+                let old = ::core::mem::replace(&mut (*ybf).buffer_alloc, null_mut());
+                ((*ybf).buffer_alloc_sz = 0, aom_free(old.cast()));
+                let a = aom_memalign(core::BUFFER_ALLOC_ALIGN, l.frame_size).cast::<u8>();
+                if a.is_null() {
+                    return None;
+                }
+                if l.frame_size > 0 {
+                    a.write_bytes(0, l.frame_size);
+                }
+                ((*ybf).buffer_alloc, (*ybf).buffer_alloc_sz) = (a, l.frame_size);
+            }
+            Some((*ybf).buffer_alloc)
+        },
+        |l, yb, ub, vb, want_pyr| {
+            core::apply_layout_fields(&mut *ybf, l, yb, ub, vb);
+            let op = ::core::mem::replace(&mut (*ybf).y_pyramid, null_mut());
+            let oc = ::core::mem::replace(&mut (*ybf).corners, null_mut());
+            if !op.is_null() {
+                aom_free_pyramid(op);
+            }
+            if !oc.is_null() {
+                av1_free_corner_list(oc);
+            }
+            if want_pyr {
+                let p = aom_alloc_pyramid(w, h, hbd != 0);
+                if p.is_null() {
+                    return false;
+                }
+                let c = av1_alloc_corner_list();
+                if c.is_null() {
+                    aom_free_pyramid(p);
+                    return false;
+                }
+                ((*ybf).y_pyramid, (*ybf).corners) = (p, c);
+            }
+            (*ybf).corrupted = 0;
+            true
+        },
+    )
 }
 
 // SAFETY: caller guarantees `ybf` is either null or points to a valid
 // `YV12_BUFFER_CONFIG` (zero-initialized or previously allocated).
 pub unsafe extern "C-unwind" fn aom_alloc_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
-    width: i32,
-    height: i32,
-    ss_x: i32,
-    ss_y: i32,
-    use_highbitdepth: i32,
-    border: i32,
-    byte_alignment: i32,
-    alloc_pyramid: bool,
-    alloc_y_plane_only: i32,
+    w: i32,
+    h: i32,
+    sx: i32,
+    sy: i32,
+    hbd: i32,
+    b: i32,
+    a: i32,
+    pyr: bool,
+    yo: i32,
 ) -> i32 {
     if ybf.is_null() {
         return AOM_CODEC_MEM_ERROR as i32;
@@ -528,18 +568,18 @@ pub unsafe extern "C-unwind" fn aom_alloc_frame_buffer(
     aom_free_frame_buffer(ybf);
     aom_realloc_frame_buffer(
         ybf,
-        width,
-        height,
-        ss_x,
-        ss_y,
-        use_highbitdepth,
-        border,
-        byte_alignment,
-        ::core::ptr::null_mut(),
+        w,
+        h,
+        sx,
+        sy,
+        hbd,
+        b,
+        a,
+        null_mut(),
         None,
-        ::core::ptr::null_mut(),
-        alloc_pyramid,
-        alloc_y_plane_only,
+        null_mut(),
+        pyr,
+        yo,
     )
 }
 
@@ -550,9 +590,7 @@ pub unsafe extern "C-unwind" fn aom_remove_metadata_from_frame_buffer(
     ybf: *mut YV12_BUFFER_CONFIG,
 ) {
     if !ybf.is_null() && !(*ybf).metadata.is_null() {
-        let meta = (*ybf).metadata;
-        (*ybf).metadata = ::core::ptr::null_mut();
-        aom_img_metadata_array_free(meta);
+        aom_img_metadata_array_free(::core::mem::replace(&mut (*ybf).metadata, null_mut()));
     }
 }
 
@@ -571,38 +609,32 @@ pub unsafe extern "C-unwind" fn aom_copy_metadata_to_frame_buffer(
         return 0;
     }
     aom_remove_metadata_from_frame_buffer(ybf);
-    let sz = (*arr).sz;
-    let dst_arr = aom_img_metadata_array_alloc(sz);
-    if dst_arr.is_null() {
+    let (sz, dst) = ((*arr).sz, aom_img_metadata_array_alloc((*arr).sz));
+    if dst.is_null() {
         return -1;
     }
-    (*ybf).metadata = dst_arr;
-    let dst_sz = (*dst_arr).sz;
-    let mut failed = false;
-    if dst_sz > 0 {
-        let src_entries = ::core::slice::from_raw_parts((*arr).metadata_array, dst_sz);
-        let dst_entries = ::core::slice::from_raw_parts_mut((*dst_arr).metadata_array, dst_sz);
-        for (dst_slot, &src_ptr) in dst_entries.iter_mut().zip(src_entries) {
-            if src_ptr.is_null() {
-                failed = true;
-                break;
-            }
-            let src = &*src_ptr;
-            let copied = aom_img_metadata_alloc(src.type_0, src.payload, src.sz, src.insert_flag);
-            if copied.is_null() {
-                failed = true;
-                break;
-            }
-            *dst_slot = copied;
-        }
+    (*ybf).metadata = dst;
+    let r = core::copy_metadata_flow(
+        (*dst).sz,
+        |i| {
+            let sp = *(*arr).metadata_array.add(i);
+            let cp = if sp.is_null() {
+                null_mut()
+            } else {
+                aom_img_metadata_alloc((*sp).type_0, (*sp).payload, (*sp).sz, (*sp).insert_flag)
+            };
+            *(*dst).metadata_array.add(i) = cp;
+            !cp.is_null()
+        },
+        || {
+            aom_img_metadata_array_free(dst);
+            (*ybf).metadata = null_mut();
+        },
+    );
+    if r == 0 {
+        (*dst).sz = sz;
     }
-    if failed {
-        aom_img_metadata_array_free(dst_arr);
-        (*ybf).metadata = ::core::ptr::null_mut();
-        return -1;
-    }
-    (*dst_arr).sz = sz;
-    0
+    r
 }
 
 #[cfg(test)]
@@ -611,23 +643,17 @@ mod tests {
     use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 
     fn zeroed_ybf() -> YV12_BUFFER_CONFIG {
-        // SAFETY: `YV12_BUFFER_CONFIG` is a C POD struct of integers, pointers,
-        // and integer-backed CICP typedefs where all-zeros is a valid state.
         unsafe { ::core::mem::zeroed() }
     }
 
     #[test]
     fn layout_rejects_unaligned_border_negative_and_overflow() {
-        // Unaligned border (must be a multiple of 32).
         assert!(core::compute_frame_buffer_layout(64, 64, 1, 1, 0, 16, 0, false, 0).is_none());
-        // Negative inputs.
         assert!(core::compute_frame_buffer_layout(-1, 64, 1, 1, 0, 32, 0, false, 0).is_none());
         assert!(core::compute_frame_buffer_layout(64, -1, 1, 1, 0, 32, 0, false, 0).is_none());
         assert!(core::compute_frame_buffer_layout(64, 64, -1, 0, 0, 32, 0, false, 0).is_none());
         assert!(core::compute_frame_buffer_layout(64, 64, 0, 0, 0, -32, 0, false, 0).is_none());
-        // Non-power-of-two byte alignment.
         assert!(core::compute_frame_buffer_layout(64, 64, 1, 1, 0, 32, 48, false, 0).is_none());
-        // Overflow in aligned dimensions and allocation cap.
         assert!(
             core::compute_frame_buffer_layout(i32::MAX, 64, 0, 0, 0, 32, 0, false, 0).is_none()
         );
@@ -642,19 +668,16 @@ mod tests {
     #[test]
     fn alloc_8bit_and_highbd_alignment_and_reuse() {
         let mut ybf = zeroed_ybf();
-        // SAFETY: allocates, inspects, reallocates, and frees a local frame buffer.
         unsafe {
-            // Null target fails cleanly.
             assert_eq!(
-                aom_alloc_frame_buffer(::core::ptr::null_mut(), 32, 32, 1, 1, 0, 32, 64, false, 0),
+                aom_alloc_frame_buffer(null_mut(), 32, 32, 1, 1, 0, 32, 64, false, 0),
                 AOM_CODEC_MEM_ERROR as i32
             );
             assert_eq!(
-                aom_free_frame_buffer(::core::ptr::null_mut()),
+                aom_free_frame_buffer(null_mut()),
                 AOM_CODEC_MEM_ERROR as i32
             );
 
-            // 8-bit 4:2:0 allocation with 64-byte plane alignment and odd crop size.
             assert_eq!(
                 aom_alloc_frame_buffer(&raw mut ybf, 37, 29, 1, 1, 0, 32, 64, false, 0),
                 0
@@ -671,7 +694,6 @@ mod tests {
             assert_eq!(ybf.c2rust_unnamed_4.c2rust_unnamed.u_buffer.addr() % 64, 0);
             assert_eq!(ybf.c2rust_unnamed_4.c2rust_unnamed.v_buffer.addr() % 64, 0);
 
-            // Reallocating to a smaller size reuses `buffer_alloc`.
             let initial_alloc = ybf.buffer_alloc;
             let initial_sz = ybf.buffer_alloc_sz;
             assert_eq!(
@@ -684,9 +706,9 @@ mod tests {
                     0,
                     32,
                     32,
-                    ::core::ptr::null_mut(),
+                    null_mut(),
                     None,
-                    ::core::ptr::null_mut(),
+                    null_mut(),
                     false,
                     1,
                 ),
@@ -697,7 +719,6 @@ mod tests {
             assert!(ybf.c2rust_unnamed_4.c2rust_unnamed.u_buffer.is_null());
             assert!(ybf.c2rust_unnamed_4.c2rust_unnamed.v_buffer.is_null());
 
-            // High-bit-depth allocation produces valid `CONVERT_TO_SHORTPTR`-decodable planes.
             assert_eq!(
                 aom_alloc_frame_buffer(&raw mut ybf, 24, 20, 1, 1, 1, 32, 32, false, 0),
                 0
@@ -705,7 +726,6 @@ mod tests {
             assert_eq!(ybf.flags, YV12_FLAG_HIGHBITDEPTH);
             let y16 = CONVERT_TO_SHORTPTR(ybf.c2rust_unnamed_4.c2rust_unnamed.y_buffer);
             assert_eq!(y16.addr() % (32 * 2), 0);
-            // Write and read a sample via the decoded `u16` pointer (verifies Miri provenance).
             *y16 = 0x03FF;
             assert_eq!(*y16, 0x03FF);
 
@@ -732,8 +752,6 @@ mod tests {
             fb: *mut aom_codec_frame_buffer_t,
         ) -> i32 {
             let state = &mut *cb_priv.cast::<ExtState>();
-            // Verify Miri permits reading `*ybf` during the external callback
-            // (proving `aom_realloc_frame_buffer` does not hold `&mut *ybf`).
             state.observed_alloc_sz = (*state.ybf_ptr).buffer_alloc_sz;
             if state.fail {
                 return -1;
@@ -753,21 +771,19 @@ mod tests {
 
         let mut ybf = zeroed_ybf();
         let mut fb = aom_codec_frame_buffer_t {
-            data: ::core::ptr::null_mut(),
+            data: null_mut(),
             size: 0,
-            priv_0: ::core::ptr::null_mut(),
+            priv_0: null_mut(),
         };
         let mut state = ExtState {
             storage: Vec::new(),
-            offset: 7, // intentionally misaligned base pointer
+            offset: 7,
             fail: false,
             short_size: false,
             ybf_ptr: &raw const ybf,
             observed_alloc_sz: usize::MAX,
         };
 
-        // SAFETY: exercises external buffer callback with misaligned backing storage
-        // and both failure modes, without retaining dangling pointers.
         unsafe {
             assert_eq!(
                 aom_realloc_frame_buffer(
@@ -793,7 +809,6 @@ mod tests {
             *ybf.c2rust_unnamed_4.c2rust_unnamed.y_buffer = 77;
             assert_eq!(*ybf.c2rust_unnamed_4.c2rust_unnamed.y_buffer, 77);
 
-            // Callback reporting insufficient size is rejected.
             state.short_size = true;
             state.ybf_ptr = &raw const ybf;
             assert_eq!(
@@ -815,7 +830,6 @@ mod tests {
                 AOM_CODEC_MEM_ERROR as i32
             );
 
-            // Callback failure is rejected.
             state.short_size = false;
             state.fail = true;
             state.ybf_ptr = &raw const ybf;
@@ -838,7 +852,6 @@ mod tests {
                 AOM_CODEC_MEM_ERROR as i32
             );
 
-            // `buffer_alloc_sz == 0`, so `aom_free_frame_buffer` does not free external memory.
             assert_eq!(aom_free_frame_buffer(&raw mut ybf), 0);
         }
     }
@@ -847,8 +860,6 @@ mod tests {
     fn metadata_copy_self_copy_and_remove() {
         let mut ybf = zeroed_ybf();
         let payload = [1u8, 2, 3, 4];
-        // SAFETY: allocates a single-entry metadata array, copies it into `ybf`,
-        // verifies self-copy and removal, and frees all allocated metadata.
         unsafe {
             assert_eq!(
                 aom_copy_metadata_to_frame_buffer(&raw mut ybf, ::core::ptr::null()),
@@ -870,7 +881,6 @@ mod tests {
                 &payload
             );
 
-            // Self-copy is a no-op returning 0.
             assert_eq!(
                 aom_copy_metadata_to_frame_buffer(&raw mut ybf, ybf.metadata),
                 0
